@@ -80,8 +80,9 @@ export function parseNewSessionChoice(value: unknown): NewSessionChoice | undefi
 /** One agent's settings, keeping only what is valid: a stored file may be older or hand-edited. */
 function parseAgentPreferences(agentKind: AgentKindId, value: unknown): AgentPreferences | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const { executable, launch } = value as { executable?: unknown; launch?: unknown }
+  const { executable, launch, promptSuggestions } = value as { executable?: unknown; launch?: unknown; promptSuggestions?: unknown }
   const parsed: AgentPreferences = {}
+  if (agentKind === 'omp' && typeof promptSuggestions === 'boolean') parsed.promptSuggestions = promptSuggestions
   if (typeof executable === 'string' && executable !== '' && validExecutable(executable)) parsed.executable = executable
   if (launch !== undefined && launchOptionsFault(agentKind, launch) === null) {
     const options = launchOptions(agentKind, launch)
@@ -305,12 +306,14 @@ export class SettingsStore {
   setAgentPreferences(agentKind: unknown, value: unknown): AgentPreferencesMap {
     if (!isAgentKindId(agentKind)) throw new Error('Unknown agent')
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Agent settings must be an object')
-    const { executable, launch } = value as { executable?: unknown; launch?: unknown }
+    const { executable, launch, promptSuggestions } = value as { executable?: unknown; launch?: unknown; promptSuggestions?: unknown }
     if (executable !== undefined && executable !== '' && !validExecutable(executable))
       throw new Error('Executable must be blank or an executable absolute path')
     if (agentKind === 'gjc' && executable !== undefined) throw new Error('GJC executable is saved with the GJC settings')
     const fault = launch === undefined ? null : launchOptionsFault(agentKind, launch)
     if (fault) throw new Error(fault)
+    if (promptSuggestions !== undefined && (agentKind !== 'omp' || typeof promptSuggestions !== 'boolean'))
+      throw new Error('Prompt suggestions are an omp setting and must be true or false')
     const next: AgentPreferences = { ...this.preferences.agents[agentKind] }
     if (executable !== undefined) {
       if (executable === '') delete next.executable
@@ -321,6 +324,7 @@ export class SettingsStore {
       if (options) next.launch = options
       else delete next.launch
     }
+    if (typeof promptSuggestions === 'boolean') next.promptSuggestions = promptSuggestions
     const agents = { ...this.preferences.agents }
     if (Object.keys(next).length > 0) agents[agentKind] = next
     else delete agents[agentKind]

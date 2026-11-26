@@ -4,7 +4,6 @@ import {
   IDLE_SUGGESTION,
   suggestionObsolete,
   suggestionReducer,
-  windowIsAttended,
 } from "./prompt-suggestion";
 import type { SuggestionContext, SuggestionEvent, SuggestionState } from "./prompt-suggestion";
 
@@ -124,13 +123,5 @@ describe("what makes a suggestion obsolete", () => {
   it("only a clean composer accepts a request", () => {
     expect(composerAcceptsSuggestion(ready)).toBe(true);
     expect(composerAcceptsSuggestion({ ...ready, queued: true })).toBe(false);
-  });
-});
-
-describe("window attention", () => {
-  it("needs a visible and focused window", () => {
-    expect(windowIsAttended({ visibilityState: "visible", hasFocus: () => true })).toBe(true);
-    expect(windowIsAttended({ visibilityState: "hidden", hasFocus: () => true })).toBe(false);
-    expect(windowIsAttended({ visibilityState: "visible", hasFocus: () => false })).toBe(false);
   });
 });

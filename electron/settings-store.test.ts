@@ -152,6 +152,17 @@ describe('SettingsStore', () => {
     expect(new SettingsStore(userData, root).get().agents).toEqual(saved.agents)
   })
 
+  it('keeps omp\'s prompt suggestion switch and refuses it elsewhere', () => {
+    const userData = temporaryDirectory()
+    const root = temporaryDirectory()
+    const store = new SettingsStore(userData, root)
+    expect(store.setAgentPreferences('omp', { promptSuggestions: false })).toEqual({ omp: { promptSuggestions: false } })
+    expect(new SettingsStore(userData, root).get().agents.omp).toEqual({ promptSuggestions: false })
+    expect(store.setAgentPreferences('omp', { promptSuggestions: true }).omp).toEqual({ promptSuggestions: true })
+    expect(() => store.setAgentPreferences('claude', { promptSuggestions: false })).toThrow(/omp setting/)
+    expect(() => store.setAgentPreferences('omp', { promptSuggestions: 'no' })).toThrow(/omp setting/)
+  })
+
   it('accepts a configured custom GJC model profile', () => {
     const workspace = temporaryDirectory()
     expect(parsePreferences({ modelPreset: 'GOAT', workspace }, workspace).modelPreset).toBe('GOAT')

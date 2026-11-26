@@ -5,7 +5,6 @@ import {
   SUGGESTION_TIMEOUT_MS,
   suggestionObsolete,
   suggestionReducer,
-  windowIsAttended,
 } from "./prompt-suggestion";
 import type { SuggestionContext } from "./prompt-suggestion";
 
@@ -46,7 +45,7 @@ export function usePromptSuggestion({
 
   const trigger = useCallback(() => {
     const { context: current, request: ask } = latest.current;
-    if (!ask || !composerAcceptsSuggestion(current) || !windowIsAttended(document)) return;
+    if (!ask || !composerAcceptsSuggestion(current)) return;
     const requestId = (nextRequestId.current += 1);
     dispatch({ type: "request", sessionId: current.sessionId, requestId });
     clearTimeout(timer.current);

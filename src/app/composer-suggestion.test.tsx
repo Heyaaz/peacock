@@ -353,26 +353,14 @@ describe("composer next-input suggestion", () => {
 });
 
 describe("when a suggestion is requested", () => {
-  it("asks nothing when the window is unfocused", async () => {
+  it("asks even when the window is unfocused and hidden, so it waits for the user's return", async () => {
     const test = await mount();
     try {
       focused = false;
-      await test.complete();
-      await settle();
-      expect(test.request).not.toHaveBeenCalled();
-      expect(test.ghost()).toBeNull();
-    } finally {
-      await test.close();
-    }
-  });
-
-  it("asks nothing when the window is hidden", async () => {
-    const test = await mount();
-    try {
       visibility = "hidden";
       await test.complete();
       await settle();
-      expect(test.request).not.toHaveBeenCalled();
+      expect(test.request).toHaveBeenCalledTimes(1);
     } finally {
       await test.close();
     }

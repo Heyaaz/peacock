@@ -312,6 +312,11 @@ export interface AgentPreferences {
   executable?: string;
   /** The model, effort and permission mode a new session of this agent starts with. */
   launch?: AgentLaunchOptions;
+  /**
+   * omp's next-input suggestion (one side question to the session's model per
+   * finished turn). Unset means on; GJC keeps its own `promptSuggestions` setting.
+   */
+  promptSuggestions?: boolean;
 }
 
 export type AgentPreferencesMap = Partial<Record<AgentKindId, AgentPreferences>>;

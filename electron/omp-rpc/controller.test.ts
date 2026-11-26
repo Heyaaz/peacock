@@ -8,6 +8,7 @@ import type { AgentAvailability } from "../../shared/terminal-ipc.js";
 import { OmpRpcController, ompRpcArgs, sessionOfOmpToolId } from "./controller.js";
 import { FakeRpcProcess, settle } from "./fake-process.test-util.js";
 import { OmpRpcSessionStore } from "./session-store.js";
+import { PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-prompt-suggestion.js";
 import type { PrepareWorktree } from "../worktree-service.js";
 
 type Row = { dir: string; frame: Record<string, unknown> };
@@ -36,7 +37,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -224,6 +225,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
     ...(options.recapIdleMs !== undefined ? { recapIdleMs: options.recapIdleMs } : {}),
     commandRules: commandRules as never,
     ...(options.prepareWorktree ? { prepareWorktree: options.prepareWorktree } : {}),
+    ...(options.promptSuggestions !== undefined ? { promptSuggestionsEnabled: () => options.promptSuggestions! } : {}),
   });
   const answerBash = (data: Record<string, unknown>) => {
     const call = bashCalls.shift()!;
@@ -829,19 +831,42 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
     await expect(answer).resolves.toBe("A desktop app.");
   });
 
-  it("predicts the next input from a side question, one line without quotes", async () => {
+  it("predicts the next input with GJC's request and strict JSON reply", async () => {
     const context = setup();
     const session = await newChat(context);
     await context.controller.refreshSessionContext(session.id);
     const child = context.processes[0]!.child;
     const suggestion = context.controller.suggestNextInput(session.id);
     await settle();
-    expect(child.sent("btw")[0]).toMatchObject({ type: "btw" });
+    expect(child.sent("btw")[0]).toMatchObject({ type: "btw", question: PROMPT_SUGGESTION_REQUEST });
     child.emitFrames({
       type: "btw_record",
-      record: { id: "btw-1", status: "complete", answer: "\"add a test for it\"\n", question: "q" },
+      record: { id: "btw-1", status: "complete", answer: '```json\n{"suggestion":" add a test for it "}\n```', question: "q" },
     });
     await expect(suggestion).resolves.toBe("add a test for it");
+  });
+
+  it("treats a reply outside the JSON contract as no suggestion", async () => {
+    const context = setup();
+    const session = await newChat(context);
+    await context.controller.refreshSessionContext(session.id);
+    const child = context.processes[0]!.child;
+    const suggestion = context.controller.suggestNextInput(session.id);
+    await settle();
+    child.emitFrames({
+      type: "btw_record",
+      record: { id: "btw-1", status: "complete", answer: "add a test for it", question: "q" },
+    });
+    await expect(suggestion).resolves.toBeNull();
+  });
+
+  it("asks omp nothing while the suggestion setting is off", async () => {
+    const context = setup({ promptSuggestions: false });
+    const session = await newChat(context);
+    await context.controller.refreshSessionContext(session.id);
+    const child = context.processes[0]!.child;
+    await expect(context.controller.suggestNextInput(session.id)).resolves.toBeNull();
+    expect(child.sent("btw")).toEqual([]);
   });
 
   it("does not ask for a suggestion while a turn is working", async () => {

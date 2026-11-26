@@ -81,16 +81,3 @@ export function suggestionObsolete(
     (state.sessionId !== context.sessionId || !composerAcceptsSuggestion(context))
   );
 }
-
-export interface WindowActivity {
-  visibilityState: string;
-  hasFocus(): boolean;
-}
-
-/**
- * A suggestion costs one more call to the session's model, so it is only worth
- * asking for when someone is looking: the window is visible and focused.
- */
-export function windowIsAttended(activity: WindowActivity): boolean {
-  return activity.visibilityState === "visible" && activity.hasFocus();
-}

@@ -158,9 +158,11 @@ request), a likely next message appears in it as ghost text. Tab takes it, Esc
 dismisses it, and typing anything drops it. In a GJC chat it is asked of the
 session's own model through `btw.ask` and follows GJC's `promptSuggestions`
 setting: with that off no request is made. An omp chat asks omp's own side
-question (`btw` over RPC) once per finished turn. Either way it runs only while
-the window is visible and focused, and a suggestion that has not arrived after 30
-seconds is dropped. Other agents' chats offer none.
+question (`btw` over RPC) once per finished turn, with GJC's request and its strict
+one-line JSON reply, and follows Settings > Agents > omp > Suggestions (on unless
+turned off). It is asked whether or not the window has focus, so a suggestion is
+waiting when you come back, and one that has not arrived after 30 seconds is
+dropped. Other agents' chats offer none.
 
 ## Away recap
 

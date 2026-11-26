@@ -58,6 +58,7 @@ import { isLiveRowId, OmpLiveRows } from "./live-rows.js";
 import { OmpRpcClient, type RpcFrame, type RpcProcess, type RpcPromptResult } from "./rpc-client.js";
 import { OMP_RPC_SESSION_PREFIX, type OmpRpcSessionRecord, type OmpRpcSessionStore } from "./session-store.js";
 import { transcriptSyncEvents } from "./transcript-sync.js";
+import { parsePromptSuggestion, PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-prompt-suggestion.js";
 import {
   approvalChoices,
   approvalDetail,
@@ -94,6 +95,8 @@ export interface OmpRpcControllerOptions {
   };
   /** How long a chat stays idle before its recap is asked for (tests shorten it). */
   recapIdleMs?: number;
+  /** Settings › 에이전트 › omp's next-input suggestion; absent means on. Off asks omp nothing. */
+  promptSuggestionsEnabled?(): boolean;
   /** Fills a new chat's worktree from its project's settings (copied files, setup script). */
   prepareWorktree?: PrepareWorktree;
   /** Git for making and taking back a chat's worktree (tests hand in a fake). */
@@ -230,8 +233,6 @@ const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000;
 const RECAP_IDLE_MS = 240_000;
 const RECAP_PROMPT =
   "The user stepped away from this session. Summarize where things stand for someone coming back: what was being worked on, what finished, and the next step. 3-5 short bullets, no preamble, no tool calls, in the language the user writes in.";
-const SUGGESTION_PROMPT =
-  "Predict the single most likely next message the user would send in this conversation. Reply with only that message -- no quotes, no label, no explanation, in the language the user writes in.";
 /** How many models the composer's picker lists: omp's whole catalog (P4: 286 on this Mac). */
 const MODEL_PICKER_LIMIT = 1000;
 /** omp's chat model roles a picker scope names, in omp's order (config/model-roles.ts). */
@@ -1594,13 +1595,16 @@ export class OmpRpcController implements AgentRuntimeController {
   /**
    * The composer's next-input ghost text. omp's TUI predicts the next message
    * after a completed turn; over RPC it is one side question, which answers from
-   * the conversation without writing to it. Nothing runs unless the chat is idle
-   * and already has an omp, so a suggestion cannot spawn one.
+   * the conversation without writing to it. The request and its strict JSON reply
+   * are GJC's (`gjc-sdk-prompt-suggestion.ts`), so both chats suggest alike. Nothing
+   * runs while the setting is off, or unless the chat is idle and already has an
+   * omp, so a suggestion cannot spawn one.
    */
   async suggestNextInput(sessionId: string): Promise<string | null> {
+    if (this.options.promptSuggestionsEnabled?.() === false) return null;
     const client = this.chats.get(sessionId)?.client;
     if (!client || client.exited || this.chat(sessionId).working) return null;
-    return suggestionLine(await this.sideQuestion(client, SUGGESTION_PROMPT));
+    return parsePromptSuggestion(await this.sideQuestion(client, PROMPT_SUGGESTION_REQUEST));
   }
 
   private async sideQuestion(client: OmpRpcClient, question: string): Promise<string> {
@@ -2312,18 +2316,6 @@ function sideTurn(entry: Record<string, unknown>): { status: string; answer: str
     answer: string(turn.answer) ?? "",
     ...(string(turn.error) ? { error: string(turn.error) } : {}),
   };
-}
-
-/** A side question's answer as the ghost text: one line, no quotes, no label, not an essay. */
-function suggestionLine(answer: string): string | null {
-  const text = answer.replace(/^```[\w-]*\n?/u, "").replace(/\n?```$/u, "").trim();
-  const line = text.split(/\r?\n/u).map((part) => part.trim()).find(Boolean);
-  if (!line) return null;
-  const cleaned = line
-    .replace(/^(?:suggestion|next message|다음 메시지)\s*[:：]\s*/iu, "")
-    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/gu, "")
-    .trim();
-  return cleaned && cleaned.length <= 400 ? cleaned : null;
 }
 
 function dropOptions(tool: ToolActivity): ToolActivity {

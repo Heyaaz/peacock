@@ -138,7 +138,8 @@ Each clip is the real app on its built-in sample data.
   keeps working. Nothing is added to the transcript.
 - **Next-input suggestion.** When a GJC or omp turn ends, the composer offers a
   likely next message. Tab takes it, Esc dismisses it. GJC follows its
-  `promptSuggestions` setting; omp asks one side question per turn.
+  `promptSuggestions` setting; omp asks one side question per turn, switched in
+  Settings > Agents > omp.
 - **Changed files and review.** In GJC and omp chats, and beside a Claude Code,
   omp or Codex terminal, see the session's diff, comment on lines, and send the
   comments back as a review (typed into the terminal for Claude Code and omp;

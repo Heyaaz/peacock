@@ -155,6 +155,7 @@ export function AgentsSettingsPanel({
       const next = await bridge.setAgentPreferences(id, {
         executable: draft.executable?.trim() ?? "",
         launch: draft.launch ?? {},
+        ...(id === "omp" ? { promptSuggestions: draft.promptSuggestions !== false } : {}),
       });
       onAgents(next);
       setDrafts((current) => ({ ...current, [id]: next[id] ?? {} }));
@@ -226,6 +227,18 @@ export function AgentsSettingsPanel({
                 )}
               </Field>
             </div>
+            {id === "omp" && (
+              <label className="agent-card__signin">
+                <span className="agent-card__label">{t("입력 제안")}</span>
+                <small>{t("턴이 끝날 때마다 다음에 보낼 메시지를 예측해 흐린 글씨로 보여 줍니다 (세션 모델을 한 번 더 부릅니다). 저장하면 바로 적용됩니다.")}</small>
+                <input
+                  type="checkbox"
+                  aria-label={t`${label} 다음 입력 제안`}
+                  checked={draft.promptSuggestions !== false}
+                  onChange={(event) => editDraft(id, (current) => ({ ...current, promptSuggestions: event.target.checked }))}
+                />
+              </label>
+            )}
             <div className="agent-card__signin">
               <span className="agent-card__label">{t("로그인")}</span>
               {id === "omp" && detection?.installed && ompAccountsBridge ? (
