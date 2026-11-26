@@ -313,11 +313,6 @@ export class OmpRpcClient {
     this.write(frame);
   }
 
-  /** Whether `close()` has started; a caller must start a new process instead of reusing this one. */
-  get isClosing(): boolean {
-    return this.closing;
-  }
-
   /** Ends stdin (omp exits when its input ends), then terminates what is still running. */
   close(graceMs = 2000): void {
     if (this.exitInfo) return;

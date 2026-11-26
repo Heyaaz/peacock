@@ -94,8 +94,6 @@ export interface OmpRpcControllerOptions {
   };
   /** How long a chat stays idle before its recap is asked for (tests shorten it). */
   recapIdleMs?: number;
-  /** How long an idle chat keeps its omp; the next message resumes the session file (tests shorten it). */
-  idleSuspendMs?: number;
   /** Fills a new chat's worktree from its project's settings (copied files, setup script). */
   prepareWorktree?: PrepareWorktree;
   /** Git for making and taking back a chat's worktree (tests hand in a fake). */
@@ -204,8 +202,6 @@ interface ChatRuntime {
   shellRuns: number;
   /** The idle recap asked for after a finished turn, while the chat stays quiet. */
   recapTimer?: ReturnType<typeof setTimeout>;
-  /** Stops omp after the chat has been idle; any new work clears it. */
-  suspendTimer?: ReturnType<typeof setTimeout>;
 }
 
 /** A side question waiting for its answer (`btw`). */
@@ -228,8 +224,6 @@ const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000;
  * second request while the user is still reading it.
  */
 const RECAP_IDLE_MS = 240_000;
-/** An idle chat keeps its omp for this long; the session file is the state, so the next message resumes it. */
-const IDLE_SUSPEND_MS = 10 * 60_000;
 const RECAP_PROMPT =
   "The user stepped away from this session. Summarize where things stand for someone coming back: what was being worked on, what finished, and the next step. 3-5 short bullets, no preamble, no tool calls, in the language the user writes in.";
 const SUGGESTION_PROMPT =
@@ -271,8 +265,6 @@ export class OmpRpcController implements AgentRuntimeController {
   private readonly pairedCalls = new Map<string, Set<string>>();
   /** Side questions by omp's record id. */
   private readonly sideQuestions = new Map<string, PendingSideQuestion>();
-  /** Clients close()d by the idle suspension: their exit is expected and says nothing to the user. */
-  private readonly intentionalCloses = new WeakSet<OmpRpcClient>();
   /** Renames that wait for the chat's omp to start. */
   private readonly pendingNames = new Map<string, string>();
   private disposed = false;
@@ -833,8 +825,7 @@ export class OmpRpcController implements AgentRuntimeController {
   protected ensureProcess(sessionId: string): Promise<OmpRpcClient> {
     if (this.disposed) return Promise.reject(new Error("The app is closing"));
     const chat = this.chat(sessionId);
-    this.clearSuspend(sessionId);
-    if (chat.client && !chat.client.exited && !chat.client.isClosing) return Promise.resolve(chat.client);
+    if (chat.client && !chat.client.exited) return Promise.resolve(chat.client);
     if (chat.starting) return chat.starting;
     const starting = this.startProcess(sessionId).finally(() => {
       if (chat.starting === starting) chat.starting = undefined;
@@ -871,7 +862,6 @@ export class OmpRpcController implements AgentRuntimeController {
       if (chat.client === client) chat.client = undefined;
       throw error;
     }
-    this.scheduleSuspend(sessionId, client);
     return client;
   }
 
@@ -896,7 +886,6 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   private stopProcess(sessionId: string): void {
-    this.clearSuspend(sessionId);
     const chat = this.chats.get(sessionId);
     this.clearRecap(sessionId);
     chat?.client?.close();
@@ -1654,7 +1643,6 @@ export class OmpRpcController implements AgentRuntimeController {
     // omp's own "while you were away" recap is TUI-only. Tern leaves a completion
     // check instead of asking for a summary once a finished turn stays quiet.
     if (result.status === "completed" && result.agentInvoked) this.scheduleRecap(sessionId, client);
-    this.scheduleSuspend(sessionId, client);
     void this.refreshState(sessionId, client).catch((error: unknown) => this.log(`could not read the state of ${sessionId}`, error));
   }
 
@@ -1697,53 +1685,10 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.recapTimer = undefined;
   }
 
-  /**
-   * Stops an idle chat's omp after `IDLE_SUSPEND_MS`. omp's session file holds the
-   * conversation, so the next message starts a new process on it. A chat with a
-   * turn, queue, card, recap, side question, shell command or resync still in
-   * flight keeps its process. The close is intentional: it adds no warning row.
-   */
-  private scheduleSuspend(sessionId: string, client: OmpRpcClient): void {
-    const chat = this.chats.get(sessionId);
-    if (!chat) return;
-    this.clearSuspend(sessionId);
-    const timer = setTimeout(() => {
-      chat.suspendTimer = undefined;
-      if (
-        this.disposed ||
-        chat.client !== client ||
-        chat.working ||
-        chat.compacting ||
-        chat.retry ||
-        chat.starting ||
-        chat.resyncTimer ||
-        chat.recapTimer ||
-        chat.userShell ||
-        chat.queue.steering.length > 0 ||
-        chat.queue.followUp.length > 0 ||
-        this.waitingOnUser(sessionId) ||
-        this.sideQuestions.size > 0
-      )
-        return;
-      this.intentionalCloses.add(client);
-      client.close();
-    }, this.options.idleSuspendMs ?? IDLE_SUSPEND_MS);
-    timer.unref?.();
-    chat.suspendTimer = timer;
-  }
-
-  private clearSuspend(sessionId: string): void {
-    const chat = this.chats.get(sessionId);
-    if (!chat?.suspendTimer) return;
-    clearTimeout(chat.suspendTimer);
-    chat.suspendTimer = undefined;
-  }
-
   private onExit(sessionId: string, client: OmpRpcClient, info: { code: number | null; signal: string | null; stderr: string }): void {
     this.clearRecap(sessionId);
     const chat = this.chats.get(sessionId);
     if (!chat || chat.client !== client) return;
-    const intentional = this.intentionalCloses.delete(client);
     chat.client = undefined;
     if (this.disposed) return;
     const wasWorking = chat.working;
@@ -1754,7 +1699,7 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitLive(sessionId, chat.live.cancelOpenTools());
     chat.compacting = false;
     chat.retry = undefined;
-    const expected = intentional || (info.code === 0 && !wasWorking);
+    const expected = info.code === 0 && !wasWorking;
     if (!expected) {
       const last = info.stderr.trim().split("\n").at(-1) ?? "";
       const how = info.signal ? `signal ${info.signal}` : `code ${info.code ?? "?"}`;
