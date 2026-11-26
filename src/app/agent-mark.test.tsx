@@ -17,7 +17,8 @@ describe("AgentMark", () => {
     for (const kind of ["omp", "gjc", "claude", "codex", "shell"] as const)
       expect(render(kind)).toContain(`data-agent="${kind}"`);
     expect(render("omp")).toContain("<svg");
-    expect(render("gjc")).toContain("🦀");
+    expect(render("gjc")).toContain("<img");
+    expect(render("gjc")).toContain('data-agent="gjc"');
   });
 
   it("falls back to the generic bot when the agent is unknown", () => {

@@ -594,3 +594,9 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 ```
+
+## Gajae Code character
+
+`src/assets/gjc-character.png` is the Gajae Code character mascot from
+[Yeachan-Heo/gajae-code](https://github.com/Yeachan-Heo/gajae-code), used under
+the MIT License. Copyright (c) 2025-2026 Yeachan-Heo and Gajae Code Contributors.
