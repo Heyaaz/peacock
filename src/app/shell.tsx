@@ -129,6 +129,7 @@ export {
   composerTurnLive,
   escapeCancelsRun,
   isTextEntryTarget,
+  modalDialogOpen,
   syncAppBadge,
   unreadBadgeCount,
 } from "./shell-model";

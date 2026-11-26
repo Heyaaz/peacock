@@ -3,7 +3,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AgentSession, BackendConnection, TranscriptItem } from "../backend/types";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
 import type { NewSessionInput } from "./dialogs";
-import { escapeCancelsRun, invalidLinkMessage, isTextEntryTarget } from "./shell-model";
+import { escapeCancelsRun, invalidLinkMessage, isTextEntryTarget, modalDialogOpen } from "./shell-model";
 import type { CenterView } from "./shell-model";
 import { parallelGroupIdOf } from "./sidebar-model";
 
@@ -155,7 +155,9 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
           shiftKey: event.shiftKey,
           defaultPrevented: event.defaultPrevented,
           textEntry: isTextEntryTarget(event.target),
-          surfaceOpen: dismissibleSurfaceOpen,
+          // The gate above names the surfaces the shell owns; modals (the conversation
+          // tree, settings, context, search) report themselves only in the DOM.
+          surfaceOpen: dismissibleSurfaceOpen || modalDialogOpen(document),
         })
       )
         return;

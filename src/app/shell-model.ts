@@ -149,6 +149,17 @@ export function isTextEntryTarget(target: unknown): boolean {
 }
 
 /**
+ * Whether a modal dialog is on screen. Escape closes that dialog; letting the shell
+ * also abort the run behind it is the bug this guard prevents. The dialogs do not all
+ * report their open state upward, so read the attribute they share.
+ */
+export function modalDialogOpen(scope: {
+  querySelector(selector: string): unknown;
+}): boolean {
+  return scope.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
  * Whether a transcript still shows work in progress: something streaming, or a
  * tool mid-execution.
  *

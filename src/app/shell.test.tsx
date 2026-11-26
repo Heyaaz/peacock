@@ -14,6 +14,7 @@ import App, {
   composerTurnLive,
   escapeCancelsRun,
   isTextEntryTarget,
+  modalDialogOpen,
   syncAppBadge,
   unreadBadgeCount,
 } from "./shell";
@@ -244,6 +245,20 @@ describe("Escape routing", () => {
     expect(escapeCancelsRun(press({ surfaceOpen: true }))).toBe(false);
   });
 
+  it("finds a modal dialog for that same guard", () => {
+    const asked: string[] = [];
+    expect(
+      modalDialogOpen({
+        querySelector: (selector) => {
+          asked.push(selector);
+          return {};
+        },
+      }),
+    ).toBe(true);
+    expect(asked).toEqual(['[aria-modal="true"]']);
+    expect(modalDialogOpen({ querySelector: () => null })).toBe(false);
+  });
+
   it("ignores keys, chords and keys something else already took", () => {
     expect(escapeCancelsRun(press({ key: "Enter" }))).toBe(false);
     expect(escapeCancelsRun(press({ metaKey: true }))).toBe(false);
@@ -441,6 +456,11 @@ describe("Escape keyboard routing", () => {
     expect(shell).not.toContain(
       'window.addEventListener("keydown", abortWithEscape, true)',
     );
+  });
+
+  it("checks for a modal dialog before cancelling the run", async () => {
+    const shell = await source("src/app/use-shell-shortcuts.ts");
+    expect(shell).toContain("modalDialogOpen(document)");
   });
 
   it("counts the resume picker among the surfaces that own Escape", async () => {
