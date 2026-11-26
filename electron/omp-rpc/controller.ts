@@ -465,6 +465,17 @@ export class OmpRpcController implements AgentRuntimeController {
       ack = (await prompt.accepted) as { agentInvoked?: unknown } | undefined;
     } catch (error) {
       chat.working = wasWorking;
+      // omp can report a turn this window has not seen yet (its session was opened
+      // or resumed elsewhere). A prompt then bounces; steer or queue it the same way.
+      const refusal = error instanceof Error ? error.message : String(error);
+      if (!wasWorking && /already processing/iu.test(refusal)) {
+        await client.call({ type: steer ? "steer" : "follow_up", message, ...(images ? { images } : {}) });
+        chat.working = true;
+        chat.turnStartedAt ??= Date.now();
+        this.options.store.touch(sessionId);
+        this.applyStatus(sessionId, "running");
+        return steer ? "steer" : "prompt";
+      }
       throw error;
     }
     // a slash command omp answered itself (`/context`, `/session`): no turn, no prompt_result

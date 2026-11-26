@@ -58,6 +58,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
   );
   const processes: { child: FakeRpcProcess; command: string; args: readonly string[]; env: Record<string, string> }[] = [];
   let prompts = 0;
+  let busyPrompt = false;
   let goal: Record<string, unknown> | null = null;
   const modes = { fast: false, autoCompaction: true };
   const bashCalls: { child: FakeRpcProcess; frame: Record<string, unknown> }[] = [];
@@ -108,8 +109,20 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
           ),
         );
       else if (frame.type === "prompt") {
-        prompts += 1;
-        answer();
+        if (busyPrompt)
+          queueMicrotask(() =>
+            child.emitFrames({
+              id: frame.id,
+              type: "response",
+              command: "prompt",
+              success: false,
+              error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
+            }),
+          );
+        else {
+          prompts += 1;
+          answer();
+        }
       } else if (frame.type === "get_model_picker")
         answer({
           rows: [
@@ -216,7 +229,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
     const call = bashCalls.shift()!;
     call.child.emitFrames({ id: call.frame.id, type: "response", command: "bash", success: true, data });
   };
-  return { directory, workspace, sessionFile, store, events, claim, detect, controller, processes, spawn, prompts: () => prompts, addRule, bashCalls, answerBash };
+  return { directory, workspace, sessionFile, store, events, claim, detect, controller, processes, spawn, prompts: () => prompts, addRule, bashCalls, answerBash, setBusyPrompt: (value: boolean) => { busyPrompt = value; } };
 }
 
 async function newChat(context: ReturnType<typeof setup>, title = "chat") {
@@ -398,6 +411,20 @@ describe("OmpRpcController", () => {
     expect(child.sent("follow_up")[0]).toMatchObject({ message: "then this" });
     await context.controller.cancelRun(session.id);
     expect(child.sent("abort")).toHaveLength(1);
+  });
+
+  it("steers a turn omp reports as processing although this window had not seen it", async () => {
+    const context = setup();
+    const session = await newChat(context);
+    context.setBusyPrompt(true);
+    await expect(
+      context.controller.sendMessage(session.id, { text: "/steer look here", images: [], files: [] }),
+    ).resolves.toBe("steer");
+    context.setBusyPrompt(false);
+    const child = context.processes[0]!.child;
+    expect(child.sent("prompt")[0]).toMatchObject({ message: "look here" });
+    expect(child.sent("steer").at(-1)).toMatchObject({ message: "look here" });
+    expect((await context.controller.listSessions())[0]!.status).toBe("running");
   });
 
   it("closes the turn when omp ends in the middle of it, and resumes the session file on the next send", async () => {
