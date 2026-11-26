@@ -28,6 +28,11 @@ const CONTENT_EVENTS: Array<{ type: AgentEvent["type"]; withId: unknown; without
     withoutId: { type: "transcript.appended", item: {} },
   },
   {
+    type: "transcript.removed",
+    withId: { type: "transcript.removed", sessionId: "s1", itemId: "i1" },
+    withoutId: { type: "transcript.removed", itemId: "i1" },
+  },
+  {
     type: "transcript.synced",
     withId: { type: "transcript.synced", sessionId: "s1", items: [] },
     withoutId: { type: "transcript.synced", items: [] },

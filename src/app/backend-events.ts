@@ -139,6 +139,20 @@ export function createBackendEventHandler(
         transcriptsRef.current = next;
         return next;
       });
+    } else if (event.type === "transcript.removed") {
+      if (tracksTranscriptSession(event.sessionId))
+        noteTranscriptEvent(event.sessionId, [event.itemId]);
+      setTranscripts((current) => {
+        const items = current[event.sessionId];
+        if (!items?.some((item) => item.id === event.itemId)) return current;
+        const next = cacheTranscript(
+          current,
+          event.sessionId,
+          items.filter((item) => item.id !== event.itemId),
+        );
+        transcriptsRef.current = next;
+        return next;
+      });
     } else if (event.type === "transcript.invalidated") {
       transcriptRevisionsRef.current.delete(event.sessionId);
       if (tracksTranscriptSession(event.sessionId))

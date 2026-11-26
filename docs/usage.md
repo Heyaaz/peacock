@@ -167,9 +167,9 @@ seconds is dropped. Other agents' chats offer none.
 In an omp chat, a completed turn that then stays quiet for four minutes (omp's
 own default `recap.idleSeconds`) gets one more side question: a short "where
 things stand" recap. It arrives as a check and the recap text in the transcript,
-without a `While you were away` label. It is asked only after a completed turn,
-at most once per turn, and never while another turn or queued work is live. GJC
-chats do not have it.
+without a `While you were away` label, and it leaves the transcript once the next
+turn starts. It is asked only after a completed turn, at most once per turn, and
+never while another turn or queued work is live. GJC chats do not have it.
 
 ## File mentions
 

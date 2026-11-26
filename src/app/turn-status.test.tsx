@@ -61,6 +61,23 @@ describe("TurnStatusLine", () => {
     const node = await mount(createElement(TurnStatusLine, { running: false, status: { activity: "old" } }));
     expect(node.querySelector(".turn-status-line")).toBeNull();
   });
+
+  it("closes the todo checklist on Escape instead of letting the turn's abort take it", async () => {
+    const node = await mount(
+      createElement(TurnStatusLine, {
+        running: true,
+        status: { turnStartedAtMs: Date.now(), todo: [{ name: "Build", tasks: [{ content: "write" }] }] },
+      }),
+    );
+    await act(async () => node.querySelector<HTMLButtonElement>(".turn-status-todo > button")!.click());
+    expect(node.querySelector(".turn-status-todo-menu")).not.toBeNull();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => {
+      document.dispatchEvent(escape);
+    });
+    expect(escape.defaultPrevented).toBe(true);
+    expect(node.querySelector(".turn-status-todo-menu")).toBeNull();
+  });
 });
 
 describe("SubagentsPanel", () => {

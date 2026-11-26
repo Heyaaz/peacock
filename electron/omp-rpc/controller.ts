@@ -202,6 +202,10 @@ interface ChatRuntime {
   shellRuns: number;
   /** The idle recap asked for after a finished turn, while the chat stays quiet. */
   recapTimer?: ReturnType<typeof setTimeout>;
+  /** The recap notice on screen; a new submission takes it away. */
+  recapRow?: string;
+  /** Bumped when a submission dismisses the recap, so an answer still in flight is dropped. */
+  recapEpoch: number;
 }
 
 /** A side question waiting for its answer (`btw`). */
@@ -428,7 +432,7 @@ export class OmpRpcController implements AgentRuntimeController {
   async sendMessage(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery> {
     const record = this.options.store.get(sessionId);
     if (!record) throw new AgentUnsupportedError("sending messages", sessionId);
-    this.clearRecap(sessionId);
+    this.dismissRecap(sessionId);
     const text = input.text.trim();
     this.checkAttachments(sessionId, input);
     // `!command` runs in omp's shell (RPC `bash`), `!!command` keeps its output out of the model's context
@@ -1548,7 +1552,7 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   async steerSession(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery> {
-    this.clearRecap(sessionId);
+    this.dismissRecap(sessionId);
     if (!this.chat(sessionId).working) return this.sendMessage(sessionId, input);
     const client = await this.ensureProcess(sessionId);
     const images = await this.images(input);
@@ -1557,7 +1561,7 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   async queueFollowUp(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery> {
-    this.clearRecap(sessionId);
+    this.dismissRecap(sessionId);
     if (!this.chat(sessionId).working) return this.sendMessage(sessionId, input);
     const client = await this.ensureProcess(sessionId);
     const images = await this.images(input);
@@ -1656,11 +1660,13 @@ export class OmpRpcController implements AgentRuntimeController {
     const chat = this.chats.get(sessionId);
     if (!chat) return;
     this.clearRecap(sessionId);
+    const epoch = chat.recapEpoch;
     const timer = setTimeout(() => {
       chat.recapTimer = undefined;
       if (
         this.disposed ||
         chat.client !== client ||
+        chat.recapEpoch !== epoch ||
         chat.working ||
         chat.queue.steering.length > 0 ||
         chat.queue.followUp.length > 0
@@ -1668,9 +1674,9 @@ export class OmpRpcController implements AgentRuntimeController {
         return;
       void this.sideQuestion(client, RECAP_PROMPT)
         .then((answer) => {
-          if (this.chats.get(sessionId) !== chat || chat.client !== client || chat.working) return;
+          if (this.chats.get(sessionId) !== chat || chat.client !== client || chat.recapEpoch !== epoch || chat.working) return;
           const recap = answer.replace(/^```[\w-]*\n?/u, "").replace(/\n?```$/u, "").trim().slice(0, 4000);
-          if (recap) this.addNotice(sessionId, "", recap, "neutral", { hideTitle: true });
+          if (recap) chat.recapRow = this.addNotice(sessionId, "", recap, "neutral", { hideTitle: true });
         })
         .catch(() => undefined);
     }, this.options.recapIdleMs ?? RECAP_IDLE_MS);
@@ -1683,6 +1689,27 @@ export class OmpRpcController implements AgentRuntimeController {
     if (!chat?.recapTimer) return;
     clearTimeout(chat.recapTimer);
     chat.recapTimer = undefined;
+  }
+
+  /**
+   * Takes away the recap a finished turn left on screen: the user is back and the
+   * next turn makes it stale. The notice is a live row the file never holds, so the
+   * window is told to drop exactly that row (a tail sync would also drop the echo
+   * the composer just painted for the new prompt).
+   */
+  private dismissRecap(sessionId: string): void {
+    this.clearRecap(sessionId);
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    chat.recapEpoch += 1;
+    const rowId = chat.recapRow;
+    chat.recapRow = undefined;
+    if (!rowId || !chat.live.items().some((item) => item.id === rowId)) return;
+    chat.live.retain((item) => item.id !== rowId);
+    chat.liveVersion += 1;
+    if (chat.published) chat.published = chat.published.filter((item) => item.id !== rowId);
+    if (chat.baseline) chat.baseline = chat.baseline.filter((item) => item.id !== rowId);
+    this.options.emit({ type: "transcript.removed", sessionId, itemId: rowId });
   }
 
   private onExit(sessionId: string, client: OmpRpcClient, info: { code: number | null; signal: string | null; stderr: string }): void {
@@ -1717,7 +1744,7 @@ export class OmpRpcController implements AgentRuntimeController {
     content: string,
     tone: NoticeActivity["tone"],
     options: { hideTitle?: boolean } = {},
-  ): void {
+  ): string {
     const chat = this.chat(sessionId);
     chat.notices += 1;
     const row: NoticeActivity = {
@@ -1731,6 +1758,7 @@ export class OmpRpcController implements AgentRuntimeController {
       ...(options.hideTitle ? { hideTitle: true } : {}),
     };
     this.emitLive(sessionId, chat.live.put(row));
+    return row.id;
   }
 
   /** Hands the window what changed in the live rows, and keeps the baseline in step. */
@@ -1898,6 +1926,7 @@ export class OmpRpcController implements AgentRuntimeController {
         subagents: new Map(),
         readingOutput: 0,
         shellRuns: 0,
+        recapEpoch: 0,
       };
       this.chats.set(sessionId, chat);
     }
