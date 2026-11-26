@@ -110,8 +110,6 @@ export interface TranscriptProps {
   sentRequestToken?: number;
   /** Session row the progress emoticon reads. Absent on a session with no row. */
   turnSession?: TurnSessionHint | null;
-  /** The status line above the composer already names the running step. */
-  statusLineActivity?: boolean;
   /** The retry GJC is waiting on, shown on the working row while it lasts. */
   retry?: SessionRetry;
   onControlRetry?: (action: "now" | "abort") => void;
@@ -188,7 +186,6 @@ export function Transcript({
   onRetryDelivery,
   sentRequestToken = 0,
   turnSession = null,
-  statusLineActivity = false,
   retry,
   onControlRetry,
   compacting = false,
@@ -362,10 +359,7 @@ export function Transcript({
     );
     if (resolved.stored) turnClockRef.current.set(sessionId, resolved.stored);
     else turnClockRef.current.delete(sessionId);
-    const blocks = appendProgressBlock(
-      grouped,
-      statusLineActivity ? withoutStatusLineWork(resolved.progress) : resolved.progress,
-    );
+    const blocks = appendProgressBlock(grouped, withoutStatusLineWork(resolved.progress));
     return [
       ...blocks,
       ...renderedAttempts.map((attempt) => ({
@@ -374,7 +368,7 @@ export function Transcript({
           attempt,
         })),
     ];
-  }, [renderedAttempts, grouped, items, sessionId, statusLineActivity, turnPhase, turnRetrying, turnStatus]);
+  }, [renderedAttempts, grouped, items, sessionId, turnPhase, turnRetrying, turnStatus]);
   // The restoration runs across frames and has to name the anchored block, so it reads the
   // current blocks rather than the ones its effect closed over.
   const blocksRef = useRef(rows);

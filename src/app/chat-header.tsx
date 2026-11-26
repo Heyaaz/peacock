@@ -75,14 +75,10 @@ export function ChatHeader({
       <span>
         <strong>{selectedSession.title}</strong>
         <small>
-          {selectedSession.status !== "running" && (
-            <>
-              <span
-                className={`presence-inline presence-inline--${selectedSession.phase === "compacting" ? "compacting" : selectedSession.status}`}
-              />
-              {statusLabel(selectedSession.status, selectedSession.phase)}
-            </>
-          )}
+          <span
+            className={`presence-inline presence-inline--${selectedSession.phase === "compacting" ? "compacting" : selectedSession.status}`}
+          />
+          {statusLabel(selectedSession.status, selectedSession.phase)}
           {selectedSession.attachment === "terminal-only" && (
             <span className="chat-sync">{t("제어 연결 없음 · 기록 동기화 중")}</span>
           )}

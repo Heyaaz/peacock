@@ -386,9 +386,10 @@ export function appendProgressBlock(
 }
 
 /**
- * The progress row to show once the composer's status line already names the running
- * step. Plain work belongs to that line; a fixed phrase (compaction, a model retry), a
- * queued message, and the terminal states keep their row.
+ * The progress row to show at the end of the conversation. Plain work (no fixed
+ * phrase) belongs to the status line above the composer and never gets a row
+ * here; a fixed phrase (compaction, a model retry), a queued message, and the
+ * terminal states keep their row.
  */
 export function withoutStatusLineWork(progress: ProgressBlock | null): ProgressBlock | null {
   if (!progress || progress.queuedMessage) return progress;
