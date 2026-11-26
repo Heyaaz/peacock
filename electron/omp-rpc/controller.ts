@@ -2094,14 +2094,20 @@ const TREE_PREVIEW_CHARS = 140;
  */
 export function flattenSessionTree(value: unknown, leafId: string | undefined, branchable?: ReadonlySet<string>): SessionTreeEntry[] {
   const parents = new Map<string, string | undefined>();
-  const visit = (nodes: unknown, parent: string | undefined): void => {
-    for (const node of Array.isArray(nodes) ? nodes.map(record) : []) {
+  // omp nests each entry under the one before it, so a long chat is a chain as deep
+  // as its history. Both passes use an explicit stack: recursing here overflows the
+  // JS stack on a conversation of a few thousand entries.
+  const pending: Array<{ nodes: unknown; parent: string | undefined }> = [{ nodes: value, parent: undefined }];
+  while (pending.length > 0) {
+    const { nodes, parent } = pending.pop()!;
+    const list = Array.isArray(nodes) ? nodes.map(record) : [];
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const node = list[index]!;
       const id = string(record(node.entry).id);
       if (id) parents.set(id, parent);
-      visit(node.children, id ?? parent);
+      pending.push({ nodes: node.children, parent: id ?? parent });
     }
-  };
-  visit(value, undefined);
+  }
   const path = new Set<string>();
   for (let id = leafId; id !== undefined && !path.has(id); id = parents.get(id)) path.add(id);
   const preview = (text: string) => {
@@ -2116,37 +2122,40 @@ export function flattenSessionTree(value: unknown, leafId: string | undefined, b
           .map((block) => string(block.text) ?? "")
           .join(" ");
   const rows: SessionTreeEntry[] = [];
-  const walk = (nodes: unknown, depth: number): void => {
+  const stack: Array<{ node: Record<string, unknown>; depth: number }> = [];
+  const pushLevel = (nodes: unknown, depth: number): void => {
     const list = Array.isArray(nodes) ? nodes.map(record) : [];
     // the branch the conversation is on reads first; the others indent under the fork point
     const ordered = [...list].sort((left, right) => Number(path.has(string(record(right.entry).id) ?? "")) - Number(path.has(string(record(left.entry).id) ?? "")));
-    ordered.forEach((node, index) => {
-      const entry = record(node.entry);
-      const id = string(entry.id);
-      const childDepth = depth + (list.length > 1 && index > 0 ? 1 : 0);
-      const message = record(entry.message);
-      let row: Omit<SessionTreeEntry, "depth" | "onPath" | "current" | "id"> | undefined;
-      if (entry.type === "message" && message.role === "user") row = { role: "user", text: preview(textOf(message.content)) };
-      else if (entry.type === "message" && message.role === "assistant") {
-        const text = preview(textOf(message.content));
-        const tools = (Array.isArray(message.content) ? message.content.map(record) : []).filter((block) => block.type === "toolCall").map((block) => string(block.name) ?? "tool");
-        row = text ? { role: "assistant", text } : tools.length > 0 ? { role: "tool", text: tools.join(", ") } : undefined;
-      } else if (entry.type === "compaction") row = { role: "compaction", text: preview(string(entry.summary) ?? "") };
-      else if (entry.type === "branch_summary") row = { role: "branch_summary", text: preview(string(entry.summary) ?? "") };
-      if (row && id)
-        rows.push({
-          id,
-          ...row,
-          depth: childDepth,
-          onPath: path.has(id),
-          ...(row.role === "user" && branchable?.has(id) ? { rewritable: true } : {}),
-          current: id === leafId,
-          ...(string(node.label) ? { label: string(node.label)! } : {}),
-        });
-      walk(node.children, childDepth);
-    });
+    for (let index = ordered.length - 1; index >= 0; index -= 1)
+      stack.push({ node: ordered[index]!, depth: depth + (list.length > 1 && index > 0 ? 1 : 0) });
   };
-  walk(value, 0);
+  pushLevel(value, 0);
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    const entry = record(node.entry);
+    const id = string(entry.id);
+    const message = record(entry.message);
+    let row: Omit<SessionTreeEntry, "depth" | "onPath" | "current" | "id"> | undefined;
+    if (entry.type === "message" && message.role === "user") row = { role: "user", text: preview(textOf(message.content)) };
+    else if (entry.type === "message" && message.role === "assistant") {
+      const text = preview(textOf(message.content));
+      const tools = (Array.isArray(message.content) ? message.content.map(record) : []).filter((block) => block.type === "toolCall").map((block) => string(block.name) ?? "tool");
+      row = text ? { role: "assistant", text } : tools.length > 0 ? { role: "tool", text: tools.join(", ") } : undefined;
+    } else if (entry.type === "compaction") row = { role: "compaction", text: preview(string(entry.summary) ?? "") };
+    else if (entry.type === "branch_summary") row = { role: "branch_summary", text: preview(string(entry.summary) ?? "") };
+    if (row && id)
+      rows.push({
+        id,
+        ...row,
+        depth,
+        onPath: path.has(id),
+        ...(row.role === "user" && branchable?.has(id) ? { rewritable: true } : {}),
+        current: id === leafId,
+        ...(string(node.label) ? { label: string(node.label)! } : {}),
+      });
+    pushLevel(node.children, depth);
+  }
   // the leaf is often a bookkeeping entry: mark the last shown entry on the path as where the chat is
   if (!rows.some((row) => row.current)) {
     const last = [...rows].reverse().find((row) => row.onPath);
