@@ -184,8 +184,8 @@ export const TranscriptItemView = memo(function TranscriptItemView({
       <article className={`notice-card notice-card--${item.tone}`}>
         <Check size={16} />
         <span>
-          <strong>{item.title}</strong>
-          <small>{item.content}</small>
+          <strong>{t(item.title)}</strong>
+          <small>{t(item.content)}</small>
         </span>
         {isRunFailure && onRetryLastRequest && (
           <button
