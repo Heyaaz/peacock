@@ -852,6 +852,39 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
       vi.useRealTimers();
     }
   });
+
+  it("takes the away recap away when the next turn starts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const context = setup({ recapIdleMs: 5 });
+      const session = await newChat(context);
+      await context.controller.refreshSessionContext(session.id);
+      await context.controller.sendMessage(session.id, { text: "go", images: [], files: [] });
+      const child = context.processes[0]!.child;
+      child.emitFrames(
+        { type: "message_start", messageId: "m1", message: { role: "user", content: [{ type: "text", text: "go" }] } },
+        { type: "message_end", messageId: "m1", message: { role: "user", content: [{ type: "text", text: "go" }] } },
+      );
+      child.emitFrames({ type: "prompt_result", id: child.sent("prompt")[0]!.id, agentInvoked: true, status: "completed", sessionSettled: true });
+      await settle();
+      vi.advanceTimersByTime(5);
+      await settle();
+      child.emitFrames({ type: "btw_record", record: { id: "btw-1", status: "complete", answer: "- finished", question: "q" } });
+      await settle();
+      expect(context.events).toContainEqual({ type: "transcript.appended", item: expect.objectContaining({ title: "While you were away" }) });
+      // the window holds the recap when the next prompt arrives
+      await context.controller.getTranscriptChanges(session.id);
+      const before = context.events.length;
+      await context.controller.sendMessage(session.id, { text: "next", images: [], files: [] });
+      const removed = context.events.slice(before).flatMap((event) => (event.type === "transcript.removed" ? [event] : []));
+      expect(removed).toHaveLength(1);
+      expect(removed[0]!.itemId).toContain(":ui:notice-");
+      const after = await context.controller.getTranscriptChanges(session.id);
+      expect(after.items.some((item) => item.kind === "notice" && item.title === "While you were away")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("OmpRpcController status line and subagents (P6)", () => {

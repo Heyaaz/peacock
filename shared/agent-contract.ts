@@ -1245,6 +1245,8 @@ export type AgentEvent =
   /** Remove the live rail row (also hide/retirement); not proof of history deletion. */
   | { type: "session.deleted"; sessionId: string }
   | { type: "transcript.appended"; item: TranscriptItem }
+  /** Takes one row off the transcript: a transient notice the next turn retired, not history. */
+  | { type: "transcript.removed"; sessionId: string; itemId: string }
   | { type: "transcript.invalidated"; sessionId: string }
   | { type: "transcript.synced"; sessionId: string; items: TranscriptItem[] }
   | {
