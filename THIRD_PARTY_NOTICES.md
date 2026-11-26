@@ -595,8 +595,8 @@ Apache License
    limitations under the License.
 ```
 
-## Gajae Code character
+## Gajae Code App mark
 
-`src/assets/gjc-character.png` is the Gajae Code character mascot from
-[Yeachan-Heo/gajae-code](https://github.com/Yeachan-Heo/gajae-code), used under
-the MIT License. Copyright (c) 2025-2026 Yeachan-Heo and Gajae Code Contributors.
+`src/assets/gjc-mark.svg` is the Gajae Code mascot icon from
+[devswha/gajae-code-app](https://github.com/devswha/gajae-code-app), used under
+the MIT License. Copyright (c) 2026 Hako (devswha).
