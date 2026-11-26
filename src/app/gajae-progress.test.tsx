@@ -13,24 +13,25 @@ function render(props: Parameters<typeof GajaeProgressRow>[0]): string {
 }
 
 describe("GajaeProgressRow", () => {
-  it("shows a rotating working phrase and the coding gajae without a clock or Esc hint", () => {
+  it("names plain work without the old gradient phrase", () => {
     const markup = render({
       kind: "thinking",
     });
     expect(markup).toContain('data-kind="thinking"');
     expect(markup).toContain(`data-emoticon="${gajaeEmoticonFor("thinking")}"`);
-    expect(markup).toContain("생각 중…");
-    expect(markup).not.toContain("Esc");
+    expect(markup).toContain("작업 중");
+    expect(markup).not.toContain("생각 중…");
+    expect(markup).not.toContain("is-shimmer");
     expect(markup).not.toContain("gajae-progress-time");
     expect(markup).toContain('aria-live="polite"');
     expect(markup).not.toContain("응답 대기 중");
   });
 
-  it("renders the working phrase in English when English is selected", () => {
+  it("says in English that a queued message waits for the current step", () => {
     setLanguageMode("en");
-    const markup = render({ kind: "thinking" });
-    expect(markup).toContain("Thinking…");
-    expect(markup).not.toContain("생각 중");
+    const markup = render({ kind: "tool", queuedMessage: true });
+    expect(markup).toContain("Your message is read when the current step finishes");
+    expect(markup).not.toContain("Thinking…");
   });
 
   it("holds a sleepy gajae on the input phrase and does not offer Esc", () => {

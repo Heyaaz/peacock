@@ -1,21 +1,17 @@
 import {
   GAJAE_PROGRESS_ROW_HEIGHT,
   QUIET_AFTER_MS,
-  ROTATING_WORK_LABELS,
   elapsedTurnMs,
   gajaeEmoticonFor,
   type TurnActivityKind,
   type TurnApproval,
   type TurnClock,
 } from "../transcript-utils";
-import { memo, useContext, useEffect, useRef, useState } from "react";
+import { memo, useContext, useEffect, useState } from "react";
 import { t, useLanguage } from "../i18n";
 import { LoginHintContext } from "./login-hint";
 import { formatDuration } from "./format";
 import type { SessionRetry } from "../backend/types";
-
-
-const LABEL_ROTATE_MS = 2400;
 
 /**
  * How long the running turn has worked, when it last produced anything once it has
@@ -144,69 +140,34 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
   // A turn that fails on a Mac with no signed-in provider failed for that reason;
   // GJC's own error says nothing the user can act on.
   const loginCause = kind === "error" && needsSignIn && openLogin !== undefined;
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [labelIndex, setLabelIndex] = useState(0);
-  const rotates = (kind === "thinking" || kind === "tool") && label === undefined;
   const emoticon = gajaeEmoticonFor(kind);
-  const shimmer = kind === "thinking" || kind === "tool";
+  // A message queued into a running turn is the one plain working state with no other
+  // home: the composer's status line cannot see it, so this row carries just its hint.
+  const hintOnly = queuedMessage && (kind === "thinking" || kind === "tool") && label === undefined;
   const shownLabel = loginCause
     ? t("로그인한 AI가 없어 실행하지 못했어요")
-    : rotates
-    ? t(ROTATING_WORK_LABELS[labelIndex] ?? ROTATING_WORK_LABELS[0])
-    : (label ?? (kind === "done" ? t("완료") : ""));
-
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    let rotateTimer = 0;
-    let onScreen = true;
-
-    const stopTimers = (): void => {
-      window.clearInterval(rotateTimer);
-      rotateTimer = 0;
-    };
-    const sync = (): void => {
-      const tabHidden = typeof document !== "undefined" && document.hidden;
-      const paused = tabHidden || !onScreen;
-      root.classList.toggle("is-paused", paused);
-      stopTimers();
-      if (paused || !rotates) return;
-      rotateTimer = window.setInterval(() => {
-        setLabelIndex((index) => (index + 1) % ROTATING_WORK_LABELS.length);
-      }, LABEL_ROTATE_MS);
-    };
-
-    const onVisibility = (): void => sync();
-    document.addEventListener("visibilitychange", onVisibility);
-    const observer =
-      typeof IntersectionObserver === "undefined"
-        ? null
-        : new IntersectionObserver((entries) => {
-            onScreen = entries[0]?.isIntersecting ?? true;
-            sync();
-          });
-    observer?.observe(root);
-    sync();
-    return () => {
-      stopTimers();
-      document.removeEventListener("visibilitychange", onVisibility);
-      observer?.disconnect();
-    };
-  }, [rotates]);
+    : (label ??
+      (kind === "done"
+        ? t("완료")
+        : kind === "thinking" || kind === "tool"
+          ? t("작업 중")
+          : ""));
 
   return (
     <div
-      ref={rootRef}
       className={`gajae-progress gajae-progress--${kind}`}
       style={{ height: GAJAE_PROGRESS_ROW_HEIGHT }}
       data-kind={kind}
       data-emoticon={emoticon}
     >
       <div className="gajae-progress-live">
-        <span
-          className={`gajae-progress-label${shimmer ? " is-shimmer" : ""}`}
-          aria-live="polite"
-        >
+        {hintOnly ? (
+          <span className="gajae-progress-meta">
+            {t("보낸 메시지는 지금 단계가 끝나면 읽힙니다")}
+          </span>
+        ) : (
+          <>
+        <span className="gajae-progress-label" aria-live="polite">
           {shownLabel}
         </span>
         {retry && kind === "thinking" ? (
@@ -250,6 +211,8 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
         {kind === "error" && onRetry && (
           <button type="button" className="gajae-progress-button" onClick={onRetry}>
             {t("다시 시도")} </button>
+        )}
+          </>
         )}
       </div>
     </div>

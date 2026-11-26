@@ -34,6 +34,7 @@ import {
   streamingMarkdownState,
   TRANSCRIPT_BOTTOM_EPSILON_PX,
   turnStartBlockIds,
+  withoutStatusLineWork,
   updateTranscriptItem,
   type TurnActivityKind,
 } from "./transcript-utils";
@@ -1501,6 +1502,33 @@ describe("turnStartBlockIds", () => {
   it("does not mark an assistant message, notice, or tool-run block", () => {
     const blocks = groupTranscriptItems([message, notice, tool("a")]);
     expect(turnStartBlockIds(blocks).size).toBe(0);
+  });
+});
+
+describe("withoutStatusLineWork", () => {
+  const running = { status: "running" as const };
+  const ask = (id: string): TranscriptItem => ({
+    ...message,
+    id,
+    role: "user",
+    content: `ask ${id}`,
+  });
+
+  it("drops the row the status line already covers, and keeps the ones it cannot", () => {
+    const plain = resolveTurnProgress([ask("u1")], running, "s", undefined, 1_000);
+    expect(plain.progress?.work.kind).toBe("thinking");
+    expect(withoutStatusLineWork(plain.progress)).toBeNull();
+
+    const queued = resolveTurnProgress([ask("u1"), ask("u2")], running, "s", plain.stored, 2_000);
+    expect(withoutStatusLineWork(queued.progress)).toBe(queued.progress);
+
+    const retrying = resolveTurnProgress([ask("u1")], { ...running, retrying: true }, "s", undefined, 1_000);
+    expect(retrying.progress?.work.label).toBe("모델 오류");
+    expect(withoutStatusLineWork(retrying.progress)).toBe(retrying.progress);
+
+    const done = resolveTurnProgress([ask("u1")], { status: "idle" }, "s", plain.stored, 3_000);
+    expect(done.progress?.work.kind).toBe("done");
+    expect(withoutStatusLineWork(done.progress)).toBe(done.progress);
   });
 });
 

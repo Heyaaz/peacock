@@ -1566,6 +1566,10 @@ export default function App() {
                   retrying:
                     selectedSession.status === "running" && selectedSession.retry !== undefined,
                 }}
+                statusLineActivity={Boolean(
+                  selectedSession.liveStatus?.activity &&
+                    (selectedSession.status === "running" || selectedSession.status === "waiting"),
+                )}
                 retry={selectedSession.retry}
                 onControlRetry={backend.controlRetry ? controlSelectedRetry : undefined}
                 compacting={selectedSession.phase === "compacting"}

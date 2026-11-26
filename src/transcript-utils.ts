@@ -32,7 +32,7 @@ export type TurnActivityKind =
 
 export interface TurnWork {
   kind: TurnActivityKind;
-  /** Fixed phrase. Absent on working states, which rotate `ROTATING_WORK_LABELS`. */
+  /** Fixed phrase. Absent on plain working states, which the composer's status line names. */
   label?: string;
 }
 
@@ -42,12 +42,6 @@ export interface TurnSessionHint {
   /** GJC is waiting to retry a model call that failed. */
   retrying?: boolean;
 }
-
-export const ROTATING_WORK_LABELS = [
-  "생각 중…",
-  "파일 읽는 중…",
-  "명령 실행 중…",
-] as const;
 
 /** The poses the progress row's mark takes. */
 export const GAJAE_EMOTICONS = [
@@ -389,6 +383,17 @@ export function appendProgressBlock(
 ): readonly (TranscriptBlock | ProgressBlock)[] {
   if (!progress) return blocks;
   return [...blocks, progress];
+}
+
+/**
+ * The progress row to show once the composer's status line already names the running
+ * step. Plain work belongs to that line; a fixed phrase (compaction, a model retry), a
+ * queued message, and the terminal states keep their row.
+ */
+export function withoutStatusLineWork(progress: ProgressBlock | null): ProgressBlock | null {
+  if (!progress || progress.queuedMessage) return progress;
+  const { kind, label } = progress.work;
+  return (kind === "thinking" || kind === "tool") && label === undefined ? null : progress;
 }
 
 /**

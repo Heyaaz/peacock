@@ -157,7 +157,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "이렇게 시작해 보세요": "Try one of these",
   "줄 {0}": "lines {0}",
   "{0}줄": "{0} lines",
-  "명령 실행 중…": "Running commands…",
   모델: "Model",
   "모델 목록을 불러오는 중입니다. 잠시 후 다시 선택하세요.":
     "Loading the model list. Select it again in a moment.",
@@ -225,7 +224,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "새 응답": "New response",
   "새 활동": "New activity",
   "새로 고침": "Refresh",
-  "생각 중…": "Thinking…",
   "생각하는 중": "Thinking",
   "답을 쓰는 중": "Writing a reply",
   "서버 이름": "Server name",
@@ -615,7 +613,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "토큰에서 압축됨": "Compacted from tokens",
   파일: "Changed",
   "파일 {0}개 수정 (+{1} −{2})": "{0} files changed (+{1} −{2})",
-  "파일 읽는 중…": "Reading files…",
   "파일 첨부": "Attach file",
   펼치기: "Expand",
   평일: "Weekdays",

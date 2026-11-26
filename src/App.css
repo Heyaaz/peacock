@@ -4045,42 +4045,6 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.gajae-progress-label.is-shimmer {
-  color: transparent;
-  background-image: linear-gradient(
-    100deg,
-    var(--accent) 0%,
-    var(--accent) 30%,
-    #ffb15c 44%,
-    #fff0c8 50%,
-    #ff9a3c 56%,
-    var(--accent) 70%,
-    var(--accent) 100%
-  );
-  background-size: 260% 100%;
-  background-position: 150% 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 6px rgba(255, 146, 56, 0.45));
-}
-.gajae-progress:not(.is-paused) .gajae-progress-label.is-shimmer {
-  animation: gajae-label-wave 2.2s ease-in-out infinite;
-  will-change: background-position;
-}
-:root[data-theme="light"] .gajae-progress-label.is-shimmer {
-  background-image: linear-gradient(
-    100deg,
-    var(--accent) 0%,
-    var(--accent) 30%,
-    #e06a1a 44%,
-    #ff8a34 50%,
-    #e06a1a 56%,
-    var(--accent) 70%,
-    var(--accent) 100%
-  );
-  filter: drop-shadow(0 0 3px rgba(196, 76, 13, 0.2));
-}
 .gajae-progress-actions {
   display: flex;
   flex: 0 0 auto;
@@ -4118,21 +4082,6 @@ button.diff-line-number:hover {
 }
 .gajae-progress--done .gajae-progress-label {
   color: var(--success);
-}
-@keyframes gajae-label-wave {
-  from {
-    background-position: 150% 0;
-  }
-  to {
-    background-position: -150% 0;
-  }
-}
-.gajae-progress.is-paused,
-.gajae-progress.is-paused *,
-.gajae-progress.is-paused *::before,
-.gajae-progress.is-paused *::after {
-  animation-play-state: paused;
-  will-change: auto;
 }
 @media (prefers-reduced-motion: reduce) {
   .gajae-progress,
