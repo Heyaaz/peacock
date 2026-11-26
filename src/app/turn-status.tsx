@@ -40,6 +40,21 @@ export function TurnStatusLine({
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [started]);
+  useEffect(() => {
+    if (!todoOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" && event.key !== "Esc") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      // A surface nearer the key already took it (a dropdown in the checklist).
+      if (event.defaultPrevented) return;
+      // Consumed on `document`, ahead of the shell's `window` handler: the key
+      // closes this checklist instead of cancelling the turn running behind it.
+      event.preventDefault();
+      setTodoOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [todoOpen]);
   const tasks = (status.todo ?? []).flatMap((phase) => phase.tasks);
   const done = tasks.filter((task) => DONE.has(task.status ?? "")).length;
   // The runtime names its current step ("생각하는 중", "답을 쓰는 중"); the window
