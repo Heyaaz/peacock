@@ -1270,7 +1270,7 @@
   color: var(--text-tertiary);
 }
 .header-avatar--terminal {
-  background: var(--bg-toggle);
+  background: transparent;
   color: var(--text-secondary);
 }
 .chat-identity > span:last-child {
@@ -6126,7 +6126,7 @@ button.diff-line-number:hover {
   height: 38px;
   place-items: center;
   color: var(--text-secondary);
-  background: var(--bg-toggle);
+  background: transparent;
   border-radius: 10px;
 }
 .new-session-dialog h2 {
@@ -10484,7 +10484,7 @@ button.diff-line-number:hover {
   height: 32px;
   place-items: center;
   color: var(--text-secondary);
-  background: var(--bg-toggle);
+  background: transparent;
   border-radius: 9px;
 }
 .agent-card__title {
