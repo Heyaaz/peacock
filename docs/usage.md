@@ -43,7 +43,8 @@ paths in the text.
 
 A finished turn keeps its request and final answer on screen and folds everything
 between them into one line, such as `Worked for 4m`, with a failure count (`1 failed`)
-when a tool failed. Click the line to open the work in order. A running turn, a turn
+when a tool failed and the tokens and cost the work used when the runtime records them
+(`1.3K tok · $0.01`). Click the line to open the work in order. A running turn, a turn
 without a final answer, and a turn still waiting on a question or an approval stay
 open. A turn that finishes while your viewport is inside its work stays open too, so
 the text you are reading does not move. The Details view never folds. Rows carry clock

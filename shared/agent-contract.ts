@@ -821,6 +821,13 @@ export interface ChatMessage {
   streaming?: boolean;
 }
 
+/** What one model call used, as the runtime recorded it for that reply. */
+export interface MessageUsage {
+  tokens: number;
+  /** Absent when the runtime does not price the call (a local model, an unlisted provider). */
+  costUsd?: number;
+}
+
 export interface ToolActivity {
   id: string;
   kind: "tool";
@@ -1197,7 +1204,7 @@ export interface SystemNoticeActivity {
   observedAt?: string;
 }
 
-export type TranscriptItem =
+export type TranscriptItem = (
   | ChatMessage
   | ToolActivity
   | NoticeActivity
@@ -1206,7 +1213,14 @@ export type TranscriptItem =
   | CompactionActivity
   | BranchSummaryActivity
   | SystemNoticeActivity
-  | QuestionActivity;
+  | QuestionActivity
+) & {
+  /**
+   * Usage of the model call that produced this row, when the runtime records it.
+   * A turn's rows share it one per call; whoever sums a turn must sum each row once.
+   */
+  usage?: MessageUsage;
+};
 
 /**
  * A safety-net read of a transcript the caller already has.

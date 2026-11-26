@@ -51,6 +51,22 @@ describe("turnFolds", () => {
     expect(turnFolds([user("u1"), tool("t1", "approval-required"), answer("a1")], true)).toEqual([]);
   });
 
+  it("sums the usage of the calls the turn folded, including its answer", () => {
+    const items = [
+      user("u1"),
+      { ...tool("t1"), usage: { tokens: 1_000, costUsd: 0.01 } },
+      { ...tool("t2"), usage: { tokens: 300 } },
+      { ...answer("a1"), usage: { tokens: 500, costUsd: 0.02 } },
+    ];
+    expect(turnFolds(items, true)[0]).toMatchObject({ tokens: 1_800, costUsd: 0.03 });
+  });
+
+  it("leaves usage out when the runtime recorded none", () => {
+    const fold = turnFolds([user("u1"), tool("t1"), answer("a1")], true)[0]!;
+    expect(fold.tokens).toBeUndefined();
+    expect(fold.costUsd).toBeUndefined();
+  });
+
   it("counts minutes across midnight and gives up on a label it cannot read", () => {
     expect(turnFolds([user("u1", "23:58"), tool("t1"), answer("a1", "00:03")], true)[0]?.minutes).toBe(5);
     expect(turnFolds([user("u1", "now"), tool("t1"), answer("a1", "10:03")], true)[0]?.minutes).toBeNull();
@@ -149,6 +165,15 @@ describe("Transcript turn folds", () => {
     await act(async () => toggle.click());
     expect(view.querySelector(".turn-fold button")!.getAttribute("aria-expanded")).toBe("true");
     expect(view.textContent).toContain("run t1");
+  });
+
+  it("names the tokens and cost under the fold line when the runtime recorded them", async () => {
+    const view = await render([
+      user("u1", "10:00"),
+      { ...tool("t1"), usage: { tokens: 1_500 } },
+      { ...answer("a1", "10:04"), usage: { tokens: 500, costUsd: 0.03 } },
+    ]);
+    expect(view.querySelector(".turn-fold-usage")?.textContent).toBe("2K tok · $0.030");
   });
 
   it("does not fold in the detailed view", async () => {

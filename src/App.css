@@ -3277,6 +3277,9 @@ button.diff-line-number:hover {
 .turn-fold-failed {
   color: var(--danger);
 }
+.turn-fold-usage {
+  font-variant-numeric: tabular-nums;
+}
 .tool-run-collapse {
   align-self: flex-end;
   margin: 2px 8px 0 0;

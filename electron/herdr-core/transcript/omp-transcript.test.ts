@@ -51,6 +51,35 @@ describe("omp transcript", () => {
     ]);
   });
 
+  it("puts a call's usage on the first row of its record, once", () => {
+    const items = parse(
+      HEAD +
+        entry("e1", "c0", { role: "user", content: [{ type: "text", text: "ask" }] }) +
+        line({
+          type: "message",
+          id: "e2",
+          parentId: "e1",
+          timestamp: AT,
+          runtime: { pid: 1 },
+          usage: { input: 100, output: 50, cacheRead: 1000, cacheWrite: 0, totalTokens: 1150, cost: { total: 0.02 } },
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: "one" },
+              { type: "text", text: "two" },
+            ],
+            stopReason: "stop",
+            timestamp: 1,
+          },
+        }),
+    );
+    const answers = items.filter((item) => item.kind === "message" && item.role === "assistant");
+    expect(answers.map((item) => [item.content, item.usage])).toEqual([
+      ["one", { tokens: 1150, costUsd: 0.02 }],
+      ["two", undefined],
+    ]);
+  });
+
   it("keeps the image count of a prompt whose text sits beside the pictures", () => {
     const items = parse(HEAD + entry("e1", "c0", {
       role: "user",

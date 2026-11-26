@@ -645,6 +645,10 @@ export interface TurnFold {
   minutes: number | null;
   /** Failed or denied calls inside the fold, so folding does not hide them. */
   failedCount: number;
+  /** Tokens the folded calls used, summed from the runtime's per-call usage. */
+  tokens?: number;
+  /** What the priced calls cost, summed when the runtime includes a price. */
+  costUsd?: number;
 }
 
 function clockMinutes(label: string): number | null {
@@ -712,6 +716,9 @@ export function turnFolds(
     if (answer < start + 2) return;
     const inner = items.slice(start + 1, answer);
     if (inner.some(needsAnswer)) return;
+    const used = items.slice(start + 1, answer + 1);
+    const tokens = used.reduce((sum, item) => sum + (item.usage?.tokens ?? 0), 0);
+    const cost = used.reduce((sum, item) => sum + (item.usage?.costUsd ?? 0), 0);
     folds.push({
       id: items[start]!.id,
       start: start + 1,
@@ -720,6 +727,8 @@ export function turnFolds(
       failedCount: inner.filter(
         (item) => item.kind === "tool" && (item.status === "failed" || item.status === "denied"),
       ).length,
+      ...(tokens > 0 ? { tokens } : {}),
+      ...(cost > 0 ? { costUsd: cost } : {}),
     });
   });
   return folds;

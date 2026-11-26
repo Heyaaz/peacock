@@ -8,7 +8,7 @@
  * block its entry id and block index, a prompt its entry id, each after the Gajae session id.
  * See THIRD_PARTY_NOTICES.md.
  */
-import type { ToolActivity } from "../../../shared/agent-contract.js";
+import type { MessageUsage, ToolActivity } from "../../../shared/agent-contract.js";
 import {
   bounded,
   callIdPart,
@@ -85,6 +85,27 @@ function piNotice(entry: Row): { text: string; source: string } | null {
 }
 
 const OMP_ROW_TYPES = new Set(["message", "compaction", "custom", "custom_message"]);
+
+/**
+ * What an assistant record says the model call used. omp keeps the usage beside the
+ * message, not among its blocks; `totalTokens` is present on the records it prices.
+ */
+function rowUsage(entry: Row): MessageUsage | undefined {
+  const usage = record(entry.usage);
+  const parts = ["input", "output", "cacheRead", "cacheWrite"].map((key) =>
+    typeof usage[key] === "number" && Number.isFinite(usage[key]) ? (usage[key] as number) : 0,
+  );
+  const total =
+    typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens)
+      ? usage.totalTokens
+      : parts.reduce((sum, value) => sum + value, 0);
+  if (total <= 0) return undefined;
+  const cost = record(usage.cost).total;
+  return {
+    tokens: total,
+    ...(typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? { costUsd: cost } : {}),
+  };
+}
 
 /** Whether a line can hold a row: model changes, titles and the like are passed over unparsed. */
 export function ompLineMayHoldRow(line: string): boolean {
@@ -217,14 +238,21 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
     }
 
     if (message.role === "assistant" && Array.isArray(message.content)) {
+      // The model call's usage belongs to the record, not to one block: park it on the
+      // first row this record creates, so a turn's rows sum it exactly once.
+      let usageRow: string | undefined;
       message.content.forEach((value, index) => {
         const block = record(value);
         if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
           putRow(messageRow(rows, rows.id(entryId, index), "assistant", block.text, ts));
+          usageRow ??= rows.id(entryId, index);
         } else if (block.type === "thinking") {
           // a provider that hides its reasoning leaves `thinking` empty and writes a summary beside it
           const thinking = [block.thinking, block.text, block.summary].map(resultText).find((text) => text.trim().length > 0) ?? "";
-          if (thinking) putRow(thoughtRow(rows, rows.id(entryId, index), thinking, ts));
+          if (thinking) {
+            putRow(thoughtRow(rows, rows.id(entryId, index), thinking, ts));
+            usageRow ??= rows.id(entryId, index);
+          }
         } else if (block.type === "toolCall" && typeof block.name === "string") {
           const input = record(block.arguments);
           const callId = typeof block.id === "string" && block.id.length > 0 ? block.id : undefined;
@@ -232,9 +260,12 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
           if (rows.has(id)) return;
           const summary = typeof block.intent === "string" && block.intent.length > 0 ? block.intent.slice(0, 120) : toolSummary(block.name, input);
           putRow(toolRow(rows, id, block.name, input, summary, ts));
+          usageRow ??= id;
           if (callId) pending.set(callId, id);
         }
       });
+      const usage = rowUsage(entry);
+      if (usage && usageRow) rows.update(usageRow, (row) => ({ ...row, usage }));
       // a provider can place a result beside its call in the same assistant record
       applyResults(message);
       // a failed request (a 401, an overloaded provider) leaves an empty message: its error is the answer
