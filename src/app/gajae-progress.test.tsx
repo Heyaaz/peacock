@@ -27,6 +27,12 @@ describe("GajaeProgressRow", () => {
     expect(markup).not.toContain("응답 대기 중");
   });
 
+  it("keeps the gradient for the compacting phrase alone", () => {
+    const markup = render({ kind: "thinking", label: "세션 context 압축 중" });
+    expect(markup).toContain("is-compacting");
+    expect(markup).not.toContain("is-shimmer");
+  });
+
   it("says in English that a queued message waits for the current step", () => {
     setLanguageMode("en");
     const markup = render({ kind: "tool", queuedMessage: true });

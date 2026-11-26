@@ -10,7 +10,7 @@ import {
 import { memo, useContext, useEffect, useState } from "react";
 import { t, useLanguage } from "../i18n";
 import { LoginHintContext } from "./login-hint";
-import { formatDuration } from "./format";
+import { formatDuration, isCompactingLabel } from "./format";
 import type { SessionRetry } from "../backend/types";
 
 /**
@@ -167,7 +167,10 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
           </span>
         ) : (
           <>
-        <span className="gajae-progress-label" aria-live="polite">
+        <span
+          className={`gajae-progress-label${isCompactingLabel(shownLabel) ? " is-compacting" : ""}`}
+          aria-live="polite"
+        >
           {shownLabel}
         </span>
         {retry && kind === "thinking" ? (

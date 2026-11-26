@@ -50,6 +50,13 @@ describe("TurnStatusLine", () => {
     ]);
   });
 
+  it("gives the compacting step the gradient class rather than the plain activity style", async () => {
+    const node = await mount(
+      createElement(TurnStatusLine, { running: true, status: { activity: "Compacting session context" } }),
+    );
+    expect(node.querySelector(".turn-status-activity")?.className).toBe("turn-status-activity is-compacting");
+  });
+
   it("shows nothing for an idle chat with no todo or context", async () => {
     const node = await mount(createElement(TurnStatusLine, { running: false, status: { activity: "old" } }));
     expect(node.querySelector(".turn-status-line")).toBeNull();

@@ -9219,6 +9219,32 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Compacting is a pause of its own, not the working phrase: it keeps a cool gradient. */
+.gajae-progress-label.is-compacting,
+.turn-status-activity.is-compacting {
+  color: transparent;
+  background-image: linear-gradient(100deg, #6f9dff 0%, #a184ff 45%, #d38fff 58%, #7c8dff 100%);
+  background-size: 220% 100%;
+  background-position: 150% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 6px rgba(150, 130, 255, 0.35));
+  animation: compacting-label-wave 3.2s ease-in-out infinite;
+}
+:root[data-theme="light"] .gajae-progress-label.is-compacting,
+:root[data-theme="light"] .turn-status-activity.is-compacting {
+  background-image: linear-gradient(100deg, #2f6bff 0%, #7a3ff0 50%, #a03fd8 62%, #3f6bff 100%);
+  filter: drop-shadow(0 0 3px rgba(110, 80, 220, 0.22));
+}
+@keyframes compacting-label-wave {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
 .turn-status-todo > button {
   display: inline-flex;
   align-items: center;

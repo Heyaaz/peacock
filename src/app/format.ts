@@ -112,6 +112,14 @@ export function formatDuration(ms: number): string {
   return t`${seconds}초`;
 }
 
+/**
+ * Whether a running phrase is the runtime compacting its context. omp and GJC word it
+ * differently and either may arrive already translated, so this matches the wording.
+ */
+export function isCompactingLabel(value: string): boolean {
+  return /compact(?:ing)? session context|context\s*압축 중/iu.test(value);
+}
+
 export function statusLabel(status: AgentSession["status"], phase?: string): string {
   if (phase === "compacting") return t("대화 정리 중");
   if (status === "starting") return t("시작하는 중");

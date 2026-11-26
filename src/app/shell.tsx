@@ -1566,9 +1566,12 @@ export default function App() {
                   retrying:
                     selectedSession.status === "running" && selectedSession.retry !== undefined,
                 }}
+                // The line above the composer owns the turn's clock and step; the
+                // transcript's plain working row would repeat both.
                 statusLineActivity={Boolean(
-                  selectedSession.liveStatus?.activity &&
-                    (selectedSession.status === "running" || selectedSession.status === "waiting"),
+                  (selectedSession.status === "running" || selectedSession.status === "waiting") &&
+                    (selectedSession.liveStatus?.activity ||
+                      selectedSession.liveStatus?.turnStartedAtMs !== undefined),
                 )}
                 retry={selectedSession.retry}
                 onControlRetry={backend.controlRetry ? controlSelectedRetry : undefined}

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Check, ChevronRight, Circle, CircleDot, ListChecks, MessageSquarePlus, Square, Timer, X } from "lucide-react";
 import type { SessionLiveStatus, SubagentMessage, SubagentSnapshot, TodoSnapshotTask } from "../../shared/agent-contract";
 import { t } from "../i18n";
+import { isCompactingLabel } from "./format";
 
 const DONE = new Set(["completed", "done", "complete"]);
 const ACTIVE = new Set(["in_progress", "in-progress", "active", "running"]);
@@ -61,7 +62,7 @@ export function TurnStatusLine({
         </span>
       )}
       {running && activity && (
-        <span className="turn-status-activity" title={activity}>
+        <span className={`turn-status-activity${isCompactingLabel(activity) ? " is-compacting" : ""}`} title={activity}>
           {activity}
         </span>
       )}
