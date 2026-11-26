@@ -51,6 +51,26 @@ describe("SessionTreeDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => rewrite!.click());
     expect(onNavigate).toHaveBeenCalledWith(ENTRIES[0]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves in place and offers the way back to the leaf it left", async () => {
+    const onNavigate = vi.fn(async () => undefined);
+    const onClose = vi.fn();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(SessionTreeDialog, { load: async () => ENTRIES, onNavigate, onClose })));
+    const move = [...host.querySelectorAll(".session-tree-entry")][3]!.querySelector("button")!;
+    await act(async () => move.click());
+    expect(onNavigate).toHaveBeenCalledWith(ENTRIES[3]);
+    expect(onClose).not.toHaveBeenCalled();
+    const back = host.querySelector<HTMLButtonElement>(".session-tree-back")!;
+    expect(back.textContent).toContain("이전 위치");
+    await act(async () => back.click());
+    expect(onNavigate).toHaveBeenLastCalledWith(ENTRIES[1]);
+    expect(host.querySelector(".session-tree-back")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("opens a long tree on its turns and shows every entry on request", async () => {

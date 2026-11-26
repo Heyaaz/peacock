@@ -1161,6 +1161,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "지금 여기": "You are here",
   "모두 보기": "Show all",
   "요약만": "Turns only",
+  "이전 위치로": "Back to previous position",
   "응답·도구 {0}개를 요약에서 뺐습니다": "{0} replies and tool calls left out of the summary",
   "여기서 다시 쓰기": "Rewrite from here",
   "이 메시지까지를 새 채팅으로 복사합니다": "Copies the conversation up to this message into a new chat",

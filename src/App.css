@@ -10172,6 +10172,25 @@ button.diff-line-number:hover {
 .session-tree-dialog > header .session-tree-filter.is-on {
   color: var(--text-primary);
 }
+.session-tree-dialog > header .session-tree-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 4%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.session-tree-dialog > header > .session-tree-back {
+  margin-left: auto;
+}
+.session-tree-dialog > header .session-tree-filter + .session-tree-back {
+  margin-left: 0;
+}
+.session-tree-dialog > header .session-tree-back ~ .icon-button,
 .session-tree-dialog > header .session-tree-filter ~ .icon-button {
   margin-left: 0;
 }

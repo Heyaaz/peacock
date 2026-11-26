@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CornerDownRight, GitFork, ListTree, PencilLine, X } from "lucide-react";
+import { Undo2, CornerDownRight, GitFork, ListTree, PencilLine, X } from "lucide-react";
 import type { SessionTreeEntry } from "../../shared/agent-contract";
 import { t } from "../i18n";
 
@@ -54,6 +54,8 @@ export function SessionTreeDialog({
   const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
+  /** Leaves this dialog moved away from, newest last: the way back to where the chat was. */
+  const [trail, setTrail] = useState<string[]>([]);
   useEffect(() => {
     let current = true;
     load().then(
@@ -84,6 +86,37 @@ export function SessionTreeDialog({
     }
   };
   const allEntries = loaded.state === "ready" ? loaded.entries : [];
+  const currentId = allEntries.find((entry) => entry.current)?.id;
+  /**
+   * Moves the chat and reloads the tree in place, so another branch is one more click
+   * rather than a closed dialog. The leaf left behind goes on the trail for `goBack`.
+   */
+  const moveTo = async (entry: SessionTreeEntry, remember: boolean): Promise<boolean> => {
+    if (!onNavigate) return false;
+    setBusy(entry.id);
+    setError("");
+    try {
+      await onNavigate(entry);
+      if (remember && currentId && currentId !== entry.id) setTrail((trail) => [...trail, currentId]);
+      setLoaded({ state: "ready", entries: await load() });
+      return true;
+    } catch (failure) {
+      setError(errorText(failure));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+  const goBack = async () => {
+    const target = trail.at(-1);
+    if (!target) return;
+    const entry = allEntries.find((item) => item.id === target);
+    if (!entry) {
+      setTrail((trail) => trail.slice(0, -1));
+      return;
+    }
+    if (await moveTo(entry, false)) setTrail((trail) => trail.slice(0, -1));
+  };
   const summarized = allEntries.length > LONG_TREE && !showAll;
   const shown = summarized ? allEntries.filter(summaryRow) : allEntries;
   const hidden = allEntries.length - shown.length;
@@ -107,6 +140,11 @@ export function SessionTreeDialog({
               onClick={() => setShowAll((open) => !open)}
             >
               {showAll ? t("요약만") : t("모두 보기")}
+            </button>
+          )}
+          {trail.length > 0 && (
+            <button type="button" className="session-tree-back" disabled={busy !== null} onClick={() => void goBack()}>
+              <Undo2 size={12} aria-hidden="true" /> {t("이전 위치로")}
             </button>
           )}
           <button type="button" className="icon-button" aria-label={t("닫기")} onClick={onClose}>
@@ -141,12 +179,12 @@ export function SessionTreeDialog({
                   {(onFork || onNavigate) && (entry.role === "user" || !entry.current) && (
                     <span className="session-tree-actions">
                       {onNavigate && entry.role === "user" && entry.rewritable && (
-                        <button type="button" disabled={busy !== null} title={t("이 메시지 전으로 대화를 옮기고 내용을 입력창에 넣습니다")} onClick={() => void act(entry, onNavigate)}>
+                        <button type="button" disabled={busy !== null} title={t("이 메시지 전으로 대화를 옮기고 내용을 입력창에 넣습니다")} onClick={() => void moveTo(entry, true)}>
                           <PencilLine size={12} aria-hidden="true" /> {t("여기서 다시 쓰기")}
                         </button>
                       )}
                       {onNavigate && entry.role !== "user" && !entry.current && (
-                        <button type="button" disabled={busy !== null} title={t("대화를 이 지점으로 옮깁니다 (같은 세션 파일 안에서)")} onClick={() => void act(entry, onNavigate)}>
+                        <button type="button" disabled={busy !== null} title={t("대화를 이 지점으로 옮깁니다 (같은 세션 파일 안에서)")} onClick={() => void moveTo(entry, true)}>
                           <CornerDownRight size={12} aria-hidden="true" /> {t("여기로 이동")}
                         </button>
                       )}
