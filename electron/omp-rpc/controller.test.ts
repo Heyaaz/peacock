@@ -36,7 +36,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; idleSuspendMs?: number; prepareWorktree?: PrepareWorktree } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -222,6 +222,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
     log: () => undefined,
     resyncDelaysMs: [0, 5, 5],
     ...(options.recapIdleMs !== undefined ? { recapIdleMs: options.recapIdleMs } : {}),
+    ...(options.idleSuspendMs !== undefined ? { idleSuspendMs: options.idleSuspendMs } : {}),
     commandRules: commandRules as never,
     ...(options.prepareWorktree ? { prepareWorktree: options.prepareWorktree } : {}),
   });
@@ -875,6 +876,38 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
         type: "transcript.appended",
         item: expect.objectContaining({ kind: "notice", title: "", content: "- finished the review\n- next: ship it", tone: "neutral", hideTitle: true }),
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops an idle omp and resumes it on the next message", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const context = setup({ recapIdleMs: 5, idleSuspendMs: 20 });
+      const session = await newChat(context);
+      await context.controller.refreshSessionContext(session.id);
+      await context.controller.sendMessage(session.id, { text: "go", images: [], files: [] });
+      const child = context.processes[0]!.child;
+      child.emitFrames({ type: "prompt_result", id: child.sent("prompt")[0]!.id, agentInvoked: true, status: "completed", sessionSettled: true });
+      await settle();
+      vi.advanceTimersByTime(5);
+      await settle();
+      child.emitFrames({ type: "btw_record", record: { id: "btw-1", status: "complete", answer: "- finished", question: "q" } });
+      await settle();
+      expect(child.stdin.writableEnded).toBe(false);
+      vi.advanceTimersByTime(15);
+      await settle();
+      expect(child.stdin.writableEnded).toBe(true);
+      child.exit(0);
+      await settle();
+      expect(
+        context.events.some(
+          (event) => event.type === "transcript.appended" && event.item.kind === "notice" && event.item.title === "omp가 종료되었습니다",
+        ),
+      ).toBe(false);
+      await context.controller.sendMessage(session.id, { text: "again", images: [], files: [] });
+      expect(context.processes).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
