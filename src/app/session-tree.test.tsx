@@ -53,6 +53,28 @@ describe("SessionTreeDialog", () => {
     expect(onNavigate).toHaveBeenCalledWith(ENTRIES[0]);
   });
 
+  it("opens a long tree on its turns and shows every entry on request", async () => {
+    const entries: SessionTreeEntry[] = Array.from({ length: 100 }, (_, index) => ({
+      id: `e${index}`,
+      role: index % 2 === 0 ? "user" : "assistant",
+      text: `row ${index}`,
+      depth: 0,
+      onPath: true,
+      current: index === 99,
+      ...(index % 2 === 0 ? { rewritable: true } : {}),
+    }));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(SessionTreeDialog, { load: async () => entries, onClose: vi.fn() })));
+    expect(host.querySelectorAll(".session-tree-entry")).toHaveLength(51);
+    expect(host.querySelector(".session-tree-filter")?.textContent).toBe("모두 보기");
+    expect(host.querySelector(".context-dialog-status")?.textContent).toContain("49개");
+    await act(async () => host!.querySelector<HTMLButtonElement>(".session-tree-filter")!.click());
+    expect(host.querySelectorAll(".session-tree-entry")).toHaveLength(100);
+    expect(host.querySelector(".session-tree-filter")?.textContent).toBe("요약만");
+  });
+
   it("keeps the dialog open with the reason when omp refuses", async () => {
     const onClose = vi.fn();
     host = document.createElement("div");

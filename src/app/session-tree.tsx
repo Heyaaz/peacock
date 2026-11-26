@@ -13,6 +13,20 @@ const ROLE_LABEL: Record<SessionTreeEntry["role"], string> = {
 
 type Loaded = { state: "loading" } | { state: "ready"; entries: SessionTreeEntry[] } | { state: "failed"; error: string };
 
+/** Past this many entries the tree opens on its turns; the rest is one click away. */
+const LONG_TREE = 80;
+
+/** A row the summary view keeps: a message of yours, a divider, a retry label, or where the chat is. */
+function summaryRow(entry: SessionTreeEntry): boolean {
+  return (
+    entry.role === "user" ||
+    entry.role === "compaction" ||
+    entry.role === "branch_summary" ||
+    entry.current ||
+    entry.label !== undefined
+  );
+}
+
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, "");
@@ -37,6 +51,7 @@ export function SessionTreeDialog({
   onClose: () => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
+  const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -68,6 +83,10 @@ export function SessionTreeDialog({
       setBusy(null);
     }
   };
+  const allEntries = loaded.state === "ready" ? loaded.entries : [];
+  const summarized = allEntries.length > LONG_TREE && !showAll;
+  const shown = summarized ? allEntries.filter(summaryRow) : allEntries;
+  const hidden = allEntries.length - shown.length;
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <section
@@ -80,6 +99,16 @@ export function SessionTreeDialog({
         <header>
           <ListTree size={15} aria-hidden="true" />
           <strong>{t("대화 트리")}</strong>
+          {allEntries.length > LONG_TREE && (
+            <button
+              type="button"
+              className={`session-tree-filter${showAll ? " is-on" : ""}`}
+              aria-pressed={showAll}
+              onClick={() => setShowAll((open) => !open)}
+            >
+              {showAll ? t("요약만") : t("모두 보기")}
+            </button>
+          )}
           <button type="button" className="icon-button" aria-label={t("닫기")} onClick={onClose}>
             <X size={14} />
           </button>
@@ -92,12 +121,12 @@ export function SessionTreeDialog({
             </div>
           )}
           {loaded.state === "failed" && <p className="diff-error">{loaded.error}</p>}
-          {loaded.state === "ready" && loaded.entries.length === 0 && (
+          {loaded.state === "ready" && allEntries.length === 0 && (
             <p className="context-dialog-status">{t("아직 대화가 없습니다")}</p>
           )}
-          {loaded.state === "ready" && loaded.entries.length > 0 && (
+          {loaded.state === "ready" && shown.length > 0 && (
             <ol className="session-tree-list">
-              {loaded.entries.map((entry) => (
+              {shown.map((entry) => (
                 <li
                   key={entry.id}
                   className={`session-tree-entry session-tree-entry--${entry.role}${entry.onPath ? " is-on-path" : ""}${entry.current ? " is-current" : ""}`}
@@ -131,6 +160,9 @@ export function SessionTreeDialog({
                 </li>
               ))}
             </ol>
+          )}
+          {summarized && hidden > 0 && (
+            <p className="context-dialog-status">{t`응답·도구 ${hidden}개를 요약에서 뺐습니다`}</p>
           )}
           {error && <p className="diff-error">{error}</p>}
         </div>
