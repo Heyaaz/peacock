@@ -9240,23 +9240,23 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Compacting is a pause of its own, not the working phrase: it keeps a cool gradient. */
+/* Compacting shares the accent's orange; the slower wave marks it as a pause. */
 .gajae-progress-label.is-compacting,
 .turn-status-activity.is-compacting {
   color: transparent;
-  background-image: linear-gradient(100deg, #6f9dff 0%, #a184ff 45%, #d38fff 58%, #7c8dff 100%);
+  background-image: linear-gradient(100deg, #ff9238 0%, #ffb15c 45%, #fff0c8 58%, #ff8a34 100%);
   background-size: 220% 100%;
   background-position: 150% 0;
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 6px rgba(150, 130, 255, 0.35));
+  filter: drop-shadow(0 0 6px rgba(255, 146, 56, 0.45));
   animation: compacting-label-wave 3.2s ease-in-out infinite;
 }
 :root[data-theme="light"] .gajae-progress-label.is-compacting,
 :root[data-theme="light"] .turn-status-activity.is-compacting {
-  background-image: linear-gradient(100deg, #2f6bff 0%, #7a3ff0 50%, #a03fd8 62%, #3f6bff 100%);
-  filter: drop-shadow(0 0 3px rgba(110, 80, 220, 0.22));
+  background-image: linear-gradient(100deg, #b8470a 0%, #e06a1a 50%, #ff8a34 62%, #a84106 100%);
+  filter: drop-shadow(0 0 3px rgba(196, 76, 13, 0.2));
 }
 @keyframes compacting-label-wave {
   from {
