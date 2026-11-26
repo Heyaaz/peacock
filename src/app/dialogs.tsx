@@ -287,7 +287,7 @@ export function NewSessionDialog({
       >
         <header>
           <span>
-            <AgentMark agentKind={agentKind} size={20} />
+            <AgentMark agentKind={agentKind} size={28} />
           </span>
           <div>
             <h2>{t("새 세션")}</h2>
@@ -320,7 +320,7 @@ export function NewSessionDialog({
                   disabled={!agent.installed}
                   onChange={() => chooseAgent(agent.id)}
                 />{" "}
-                <AgentMark agentKind={agent.id} size={13} />
+                <AgentMark agentKind={agent.id} size={15} />
                 {agent.id === "shell" ? t("셸") : agent.name}
                 {agent.installed
                   ? agent.version

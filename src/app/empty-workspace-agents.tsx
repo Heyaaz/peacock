@@ -31,7 +31,7 @@ export function EmptyWorkspaceAgents({ onPick }: { onPick: (agentKind: AgentKind
       {agents.map((agent) => (
         <li key={agent.id}>
           <button type="button" onClick={() => onPick(agent.id)}>
-            <AgentMark agentKind={agent.id} size={13} />
+            <AgentMark agentKind={agent.id} size={15} />
             {agent.id === "shell" ? t("셸") : agent.name}
           </button>
         </li>

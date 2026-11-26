@@ -47,7 +47,7 @@ function AgentCardHead({ id, detection, checking, status }: { id: SettingsAgent;
   return (
     <header className="agent-card__head">
       <span className="agent-card__icon" aria-hidden="true">
-        <AgentMark agentKind={id} size={17} />
+        <AgentMark agentKind={id} size={22} />
       </span>
       <span className="agent-card__title">
         <strong>{agentCatalogEntry(id).name}</strong>

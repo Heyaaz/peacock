@@ -62,7 +62,7 @@ export function ChatHeader({
   <header className="chat-header">
     <div className="chat-identity">
       <span className="header-avatar header-avatar--terminal">
-        <AgentMark agentKind={selectedSession.agentKind} size={18} />
+        <AgentMark agentKind={selectedSession.agentKind} size={22} />
       </span>
       <span>
         <strong>{selectedSession.title}</strong>
