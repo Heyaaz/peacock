@@ -87,18 +87,21 @@ function piNotice(entry: Row): { text: string; source: string } | null {
 const OMP_ROW_TYPES = new Set(["message", "compaction", "custom", "custom_message"]);
 
 /**
- * What an assistant record says the model call used. omp keeps the usage beside the
- * message, not among its blocks; `totalTokens` is present on the records it prices.
+ * What an assistant record says the model call used. omp stores it on the message
+ * (`message.usage`), priced per call; the cache read is the context every call re-reads,
+ * so the count here is the new work (input, output and cache writes), not that total.
  */
-function rowUsage(entry: Row): MessageUsage | undefined {
-  const usage = record(entry.usage);
-  const parts = ["input", "output", "cacheRead", "cacheWrite"].map((key) =>
-    typeof usage[key] === "number" && Number.isFinite(usage[key]) ? (usage[key] as number) : 0,
-  );
+function rowUsage(entry: Row, message: Row): MessageUsage | undefined {
+  const usage = record(message.usage ?? entry.usage);
+  const count = (key: string): number =>
+    typeof usage[key] === "number" && Number.isFinite(usage[key]) ? (usage[key] as number) : 0;
+  const fresh = count("input") + count("output") + count("cacheWrite");
   const total =
-    typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens)
-      ? usage.totalTokens
-      : parts.reduce((sum, value) => sum + value, 0);
+    fresh > 0
+      ? fresh
+      : typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens)
+        ? usage.totalTokens
+        : 0;
   if (total <= 0) return undefined;
   const cost = record(usage.cost).total;
   return {
@@ -264,7 +267,7 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
           if (callId) pending.set(callId, id);
         }
       });
-      const usage = rowUsage(entry);
+      const usage = rowUsage(entry, message);
       if (usage && usageRow) rows.update(usageRow, (row) => ({ ...row, usage }));
       // a provider can place a result beside its call in the same assistant record
       applyResults(message);
