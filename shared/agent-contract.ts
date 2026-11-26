@@ -1015,6 +1015,8 @@ export interface NoticeActivity {
   content: string;
   tone: "neutral" | "success" | "warning";
   createdAt: string;
+  /** Draw the check and content without a title (the away recap has no label). */
+  hideTitle?: boolean;
 }
 
 export interface ThoughtActivity {

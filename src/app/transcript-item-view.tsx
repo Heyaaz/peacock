@@ -180,6 +180,15 @@ export const TranscriptItemView = memo(function TranscriptItemView({
     // still known (the transcript's own last user message), so retrying it is one
     // click rather than retyping the prompt.
     const isRunFailure = item.id.startsWith("gjc-error-");
+    if (item.hideTitle)
+      return (
+        <article className={`notice-card notice-card--untitled notice-card--${item.tone}`}>
+          <Check size={16} />
+          <div className="notice-card-markdown markdown-body">
+            <MarkdownBody>{item.content}</MarkdownBody>
+          </div>
+        </article>
+      );
     return (
       <article className={`notice-card notice-card--${item.tone}`}>
         <Check size={16} />

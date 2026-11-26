@@ -853,7 +853,7 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
     expect(child.sent("btw")).toEqual([]);
   });
 
-  it("asks for the away recap once a finished turn stays idle", async () => {
+  it("asks for the away recap once a finished turn stays idle, without a label", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const context = setup({ recapIdleMs: 5 });
@@ -873,7 +873,7 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
       await settle();
       expect(context.events).toContainEqual({
         type: "transcript.appended",
-        item: expect.objectContaining({ kind: "notice", title: "While you were away", content: "- finished the review\n- next: ship it" }),
+        item: expect.objectContaining({ kind: "notice", title: "", content: "- finished the review\n- next: ship it", tone: "neutral", hideTitle: true }),
       });
     } finally {
       vi.useRealTimers();

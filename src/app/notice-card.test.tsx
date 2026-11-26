@@ -48,6 +48,24 @@ describe("run-failure notice retry button", () => {
     expect(markup).not.toContain("notice-card-retry");
   });
 
+  it("renders the recap's markdown inside a titleless notice", () => {
+    const markup = render({
+      id: "recap-1",
+      sessionId: "session-1",
+      kind: "notice",
+      title: "",
+      content: "- **finished** the review\n- next: *ship* it",
+      tone: "neutral",
+      hideTitle: true,
+      createdAt: "now",
+    });
+    expect(markup).toContain("notice-card--untitled");
+    expect(markup).toContain("notice-card-markdown");
+    expect(markup).toContain("<strong>finished</strong>");
+    expect(markup).toContain("<em>ship</em>");
+    expect(markup).toContain("<li>");
+  });
+
   it("renders a Korean notice title and body in the window's language", () => {
     setLanguageMode("en");
     const markup = render(

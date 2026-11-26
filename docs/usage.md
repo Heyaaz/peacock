@@ -166,10 +166,10 @@ seconds is dropped. Other agents' chats offer none.
 
 In an omp chat, a completed turn that then stays quiet for four minutes (omp's
 own default `recap.idleSeconds`) gets one more side question: a short "where
-things stand" recap. It arrives as a `While you were away` notice in the
-transcript, so a returning user can catch up without rereading the turn. It is
-asked only after a completed turn, at most once per turn, and never while
-another turn or queued work is live. GJC chats do not have it.
+things stand" recap. It arrives as a check and the recap text in the transcript,
+without a `While you were away` label. It is asked only after a completed turn,
+at most once per turn, and never while another turn or queued work is live. GJC
+chats do not have it.
 
 ## File mentions
 
@@ -521,8 +521,8 @@ session (the dialog's Terminal choice) stays terminal-only.
 - **Next-input suggestion.** After a completed turn the composer offers a likely
   next message as ghost text; Tab takes it, Esc dismisses it. It costs one side
   question per turn.
-- **Away recap.** A finished turn that stays quiet for four minutes gets a
-  `While you were away` recap notice, as in omp's own TUI.
+- **Away recap.** A finished turn that stays quiet for four minutes gets a check
+  and a short recap, without a `While you were away` label.
 - **Sidebar menu.** Export as HTML saves the conversation through a save dialog.
   Renaming the chat renames the omp session too.
 - **Sign-in.** Settings > Agents > Oh My Pi > omp sign-in lists omp's providers and

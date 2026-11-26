@@ -103,7 +103,10 @@ export function StreamingMarkdown({ content }: { content: string }) {
         </MarkdownBody>
       ))}
       {state.pending ? (
-        <span style={{ whiteSpace: "pre-wrap" }}>{state.pending}</span>
+        // The tail has no closing blank line yet, but it can still hold a finished
+        // emphasis or list item. Rendering it as markdown keeps `**bold**` from
+        // waiting for the next paragraph while the reply is still growing.
+        <MarkdownBody streaming>{state.pending}</MarkdownBody>
       ) : null}
     </>
   );

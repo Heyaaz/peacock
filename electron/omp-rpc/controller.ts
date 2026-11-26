@@ -224,7 +224,6 @@ const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000;
  * second request while the user is still reading it.
  */
 const RECAP_IDLE_MS = 240_000;
-const RECAP_TITLE = "While you were away";
 const RECAP_PROMPT =
   "The user stepped away from this session. Summarize where things stand for someone coming back: what was being worked on, what finished, and the next step. 3-5 short bullets, no preamble, no tool calls, in the language the user writes in.";
 const SUGGESTION_PROMPT =
@@ -1641,16 +1640,17 @@ export class OmpRpcController implements AgentRuntimeController {
     if (result.status === "error" && result.error?.message) this.addNotice(sessionId, "작업 실패", result.error.message, "warning");
     this.applyStatus(sessionId, "idle", category);
     this.scheduleResync(sessionId);
-    // omp's own "while you were away" recap is TUI-only; over RPC the same
-    // question is asked here, once a completed turn stays quiet.
+    // omp's own "while you were away" recap is TUI-only. Tern leaves a completion
+    // check instead of asking for a summary once a finished turn stays quiet.
     if (result.status === "completed" && result.agentInvoked) this.scheduleRecap(sessionId, client);
     void this.refreshState(sessionId, client).catch((error: unknown) => this.log(`could not read the state of ${sessionId}`, error));
   }
 
   /**
-   * Asks for the recap Tern shows as "while you were away" once the chat has been
-   * idle for `RECAP_IDLE_MS`. Nothing is asked while a turn, a queued message, or
-   * a new submission keeps the chat busy; only one recap per finished turn.
+   * Asks for the recap Tern shows once a completed turn has been idle for
+   * `RECAP_IDLE_MS`. The row keeps its check and text but has no "While you were
+   * away" label. Nothing is asked while a turn, a queued message, or a new
+   * submission keeps the chat busy; only one recap per finished turn.
    */
   private scheduleRecap(sessionId: string, client: OmpRpcClient): void {
     const chat = this.chats.get(sessionId);
@@ -1669,8 +1669,8 @@ export class OmpRpcController implements AgentRuntimeController {
       void this.sideQuestion(client, RECAP_PROMPT)
         .then((answer) => {
           if (this.chats.get(sessionId) !== chat || chat.client !== client || chat.working) return;
-          const recap = recapText(answer);
-          if (recap) this.addNotice(sessionId, RECAP_TITLE, recap, "neutral");
+          const recap = answer.replace(/^```[\w-]*\n?/u, "").replace(/\n?```$/u, "").trim().slice(0, 4000);
+          if (recap) this.addNotice(sessionId, "", recap, "neutral", { hideTitle: true });
         })
         .catch(() => undefined);
     }, this.options.recapIdleMs ?? RECAP_IDLE_MS);
@@ -1711,7 +1711,13 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   /** A notice row of the controller's own: kept after the turn is read back from the file. */
-  protected addNotice(sessionId: string, title: string, content: string, tone: NoticeActivity["tone"]): void {
+  protected addNotice(
+    sessionId: string,
+    title: string,
+    content: string,
+    tone: NoticeActivity["tone"],
+    options: { hideTitle?: boolean } = {},
+  ): void {
     const chat = this.chat(sessionId);
     chat.notices += 1;
     const row: NoticeActivity = {
@@ -1722,6 +1728,7 @@ export class OmpRpcController implements AgentRuntimeController {
       content,
       tone,
       createdAt: clockLabel(Date.now()),
+      ...(options.hideTitle ? { hideTitle: true } : {}),
     };
     this.emitLive(sessionId, chat.live.put(row));
   }
@@ -2288,11 +2295,6 @@ function suggestionLine(answer: string): string | null {
     .replace(/^["'`“”‘’]+|["'`“”‘’]+$/gu, "")
     .trim();
   return cleaned && cleaned.length <= 400 ? cleaned : null;
-}
-
-/** The recap as the notice card shows it: the answer's text without a code fence. */
-function recapText(answer: string): string {
-  return answer.replace(/^```[\w-]*\n?/u, "").replace(/\n?```$/u, "").trim().slice(0, 4000);
 }
 
 function dropOptions(tool: ToolActivity): ToolActivity {

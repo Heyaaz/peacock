@@ -38,6 +38,16 @@ describe("fenced code block rendering", () => {
     expect(markup).toContain("**unfinished");
     expect(markup).not.toContain("streaming-caret");
   });
+  it("renders markdown in the uncommitted streaming tail", () => {
+    const markup = renderToStaticMarkup(createElement(TranscriptItemView, {
+      item: { ...assistantMessage("**done**\n\n**결론**입니다."), streaming: true },
+      onResolveTool: noop,
+      onReadArtifact: noop,
+    } as never));
+    expect(markup).toContain("<strong>done</strong>");
+    expect(markup).toContain("<strong>결론</strong>");
+  });
+
   it("shows the fence's language and a copy control", () => {
     const markup = render("```ts\nconst x = 1;\n```");
     expect(markup).toContain("code-block-lang");

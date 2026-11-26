@@ -2836,6 +2836,27 @@ button.diff-line-number:hover {
 .notice-card--warning svg {
   color: var(--warning);
 }
+.notice-card--untitled {
+  align-items: flex-start;
+}
+.notice-card--untitled .notice-card-markdown {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.notice-card--untitled .notice-card-markdown p {
+  margin: 0 0 4px;
+}
+.notice-card--untitled .notice-card-markdown ul,
+.notice-card--untitled .notice-card-markdown ol {
+  margin: 0;
+  padding-left: 16px;
+}
+.notice-card--untitled .notice-card-markdown li {
+  margin: 0;
+}
 .notice-card > span {
   display: grid;
   flex: 1 1 auto;
