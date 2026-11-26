@@ -1386,6 +1386,11 @@ export interface SessionTreeEntry {
   label?: string;
   /** A message of the user's that omp can rewrite from (`get_branch_messages`). */
   rewritable?: boolean;
+  /**
+   * omp's active leaf when it is not this row: a bookkeeping or notice entry the tree does not
+   * show. Moving here restores the position exactly; `id` would stop before those entries.
+   */
+  leafId?: string;
 }
 
 export interface ToolDecision {

@@ -1521,6 +1521,9 @@ export default function App() {
                             const text = await backend.navigateSessionTree!(selectedSession.id, entry.id);
                             if (text) prefillComposerDraft(selectedSession.id, text);
                           },
+                          onNavigateLeaf: async (leafId) => {
+                            await backend.navigateSessionTree!(selectedSession.id, leafId);
+                          },
                         }
                       : {}),
                   })}

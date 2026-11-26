@@ -24,6 +24,15 @@ describe("flattenSessionTree", () => {
     expect(rows.every((row) => row.onPath)).toBe(true);
   });
 
+  it("keeps the hidden leaf on the row it marks as current", () => {
+    const root: Tree = {
+      ...turn("u0", "user", "hi"),
+      children: [{ entry: { type: "model_usage", id: "m1" } }],
+    };
+    const rows = flattenSessionTree([root], "m1");
+    expect(rows).toEqual([expect.objectContaining({ id: "u0", current: true, leafId: "m1" })]);
+  });
+
   it("puts the branch the chat is on first and indents the others under the fork", () => {
     const root: Tree = {
       ...turn("u0", "user", "hi"),

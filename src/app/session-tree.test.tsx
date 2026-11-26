@@ -18,7 +18,7 @@ afterEach(() => {
 
 const ENTRIES: SessionTreeEntry[] = [
   { id: "u1", role: "user", text: "first question", depth: 0, onPath: true, current: false, rewritable: true },
-  { id: "a2", role: "assistant", text: "new answer", depth: 0, onPath: true, current: true },
+  { id: "a2", role: "assistant", text: "new answer", depth: 0, onPath: true, current: true, leafId: "c2" },
   { id: "u9", role: "user", text: "abandoned", depth: 1, onPath: false, current: false, rewritable: true },
   { id: "a9", role: "assistant", text: "abandoned answer", depth: 1, onPath: false, current: false },
 ];
@@ -54,13 +54,16 @@ describe("SessionTreeDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("moves in place and offers the way back to the leaf it left", async () => {
+  it("moves in place and goes back to the exact leaf it left, hidden entries included", async () => {
     const onNavigate = vi.fn(async () => undefined);
+    const onNavigateLeaf = vi.fn(async () => undefined);
     const onClose = vi.fn();
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(createElement(SessionTreeDialog, { load: async () => ENTRIES, onNavigate, onClose })));
+    await act(async () =>
+      root!.render(createElement(SessionTreeDialog, { load: async () => ENTRIES, onNavigate, onNavigateLeaf, onClose })),
+    );
     const move = [...host.querySelectorAll(".session-tree-entry")][3]!.querySelector("button")!;
     await act(async () => move.click());
     expect(onNavigate).toHaveBeenCalledWith(ENTRIES[3]);
@@ -68,9 +71,22 @@ describe("SessionTreeDialog", () => {
     const back = host.querySelector<HTMLButtonElement>(".session-tree-back")!;
     expect(back.textContent).toContain("이전 위치");
     await act(async () => back.click());
-    expect(onNavigate).toHaveBeenLastCalledWith(ENTRIES[1]);
+    // a2 is the row the tree shows, but omp's leaf was the hidden c2: restore c2, not a2
+    expect(onNavigateLeaf).toHaveBeenCalledWith("c2");
+    expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(host.querySelector(".session-tree-back")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the row itself when the backend cannot move to a raw leaf", async () => {
+    const onNavigate = vi.fn(async () => undefined);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(SessionTreeDialog, { load: async () => ENTRIES, onNavigate, onClose: vi.fn() })));
+    await act(async () => [...host!.querySelectorAll(".session-tree-entry")][3]!.querySelector("button")!.click());
+    await act(async () => host!.querySelector<HTMLButtonElement>(".session-tree-back")!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith(ENTRIES[1]);
   });
 
   it("opens a long tree on its turns and shows every entry on request", async () => {

@@ -42,12 +42,15 @@ export function SessionTreeDialog({
   load,
   onFork,
   onNavigate,
+  onNavigateLeaf,
   onClose,
 }: {
   load: () => Promise<SessionTreeEntry[]>;
   onFork?: (entry: SessionTreeEntry) => Promise<unknown>;
   /** Moves the conversation to the entry; a user message's text goes to the composer. */
   onNavigate?: (entry: SessionTreeEntry) => Promise<unknown>;
+  /** Moves to omp's exact leaf when the tree can only show the position as an approximate row. */
+  onNavigateLeaf?: (leafId: string) => Promise<unknown>;
   onClose: () => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
@@ -86,18 +89,18 @@ export function SessionTreeDialog({
     }
   };
   const allEntries = loaded.state === "ready" ? loaded.entries : [];
-  const currentId = allEntries.find((entry) => entry.current)?.id;
+  const current = allEntries.find((entry) => entry.current);
+  /** omp's leaf, including the bookkeeping or notice entry the tree cannot show as a row. */
+  const currentLeaf = current ? (onNavigateLeaf ? (current.leafId ?? current.id) : current.id) : undefined;
   /**
    * Moves the chat and reloads the tree in place, so another branch is one more click
    * rather than a closed dialog. The leaf left behind goes on the trail for `goBack`.
    */
-  const moveTo = async (entry: SessionTreeEntry, remember: boolean): Promise<boolean> => {
-    if (!onNavigate) return false;
-    setBusy(entry.id);
+  const navigate = async (busyId: string, work: () => Promise<unknown>): Promise<boolean> => {
+    setBusy(busyId);
     setError("");
     try {
-      await onNavigate(entry);
-      if (remember && currentId && currentId !== entry.id) setTrail((trail) => [...trail, currentId]);
+      await work();
       setLoaded({ state: "ready", entries: await load() });
       return true;
     } catch (failure) {
@@ -107,9 +110,20 @@ export function SessionTreeDialog({
       setBusy(null);
     }
   };
+  const moveTo = async (entry: SessionTreeEntry, remember: boolean): Promise<boolean> => {
+    if (!onNavigate) return false;
+    const left = currentLeaf;
+    const moved = await navigate(entry.id, () => onNavigate(entry));
+    if (moved && remember && left && left !== entry.id) setTrail((trail) => [...trail, left]);
+    return moved;
+  };
   const goBack = async () => {
     const target = trail.at(-1);
     if (!target) return;
+    if (onNavigateLeaf) {
+      if (await navigate(target, () => onNavigateLeaf(target))) setTrail((trail) => trail.slice(0, -1));
+      return;
+    }
     const entry = allEntries.find((item) => item.id === target);
     if (!entry) {
       setTrail((trail) => trail.slice(0, -1));

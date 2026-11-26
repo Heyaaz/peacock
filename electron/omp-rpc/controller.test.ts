@@ -1122,7 +1122,7 @@ describe("OmpRpcController tree, fork and branch", () => {
     const session = await newChat(context);
     await expect(context.controller.getSessionTree(session.id)).resolves.toEqual([
       { id: "u1", role: "user", text: "first question", depth: 0, onPath: true, current: false, rewritable: true },
-      { id: "a2", role: "tool", text: "bash", depth: 0, onPath: true, current: true, label: "retry" },
+      { id: "a2", role: "tool", text: "bash", depth: 0, onPath: true, current: true, label: "retry", leafId: "c2" },
       { id: "a1", role: "assistant", text: "old answer", depth: 1, onPath: false, current: false },
     ]);
   });

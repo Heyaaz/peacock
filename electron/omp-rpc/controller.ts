@@ -2159,7 +2159,11 @@ export function flattenSessionTree(value: unknown, leafId: string | undefined, b
   // the leaf is often a bookkeeping entry: mark the last shown entry on the path as where the chat is
   if (!rows.some((row) => row.current)) {
     const last = [...rows].reverse().find((row) => row.onPath);
-    if (last) last.current = true;
+    if (last) {
+      last.current = true;
+      // that row is not omp's leaf: keep the leaf so a move back restores the hidden entries too
+      if (leafId) last.leafId = leafId;
+    }
   }
   return rows;
 }
