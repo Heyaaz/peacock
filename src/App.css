@@ -6126,8 +6126,9 @@ button.diff-line-number:hover {
   width: 38px;
   height: 38px;
   place-items: center;
-  color: #211009;
-  background: #ff8a34;
+  color: var(--text-secondary);
+  background: var(--bg-toggle);
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
 }
 .new-session-dialog h2 {

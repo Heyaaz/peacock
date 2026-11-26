@@ -1,7 +1,8 @@
-import { Bot, FolderGit2, GitBranch, Layers, ListTree, MessageCircleQuestion, PanelRight, SquareTerminal, Users } from "lucide-react";
+import { FolderGit2, GitBranch, Layers, ListTree, MessageCircleQuestion, PanelRight, Users } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession, ToolViewMode } from "../backend/types";
 import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 import { statusLabel } from "./format";
 import { Dropdown } from "./primitives";
 
@@ -25,8 +26,6 @@ interface ChatHeaderProps {
    * GJC's changed-files and session-info panels have nothing to read for it.
    */
   terminalAgent?: boolean;
-  /** The mark of such an agent: a terminal agent's terminal, or the bot of a chat the app drives (omp's RPC chat). */
-  agentIcon?: "terminal" | "chat";
   /** Absent where the session has one screen only (a phone shows a terminal agent's chat). */
   surfaceToggle?: boolean;
   /** The subagents panel of a chat that lists them (omp's); absent elsewhere. */
@@ -53,7 +52,6 @@ export function ChatHeader({
   sideOpen = false,
   setSideOpen,
   terminalAgent = false,
-  agentIcon = "terminal",
   surfaceToggle = true,
   subagentsOpen = false,
   setSubagentsOpen,
@@ -63,15 +61,9 @@ export function ChatHeader({
   return (
   <header className="chat-header">
     <div className="chat-identity">
-      {terminalAgent ? (
-        <span className="header-avatar header-avatar--terminal">
-          {agentIcon === "chat" ? <Bot size={18} aria-hidden="true" /> : <SquareTerminal size={18} aria-hidden="true" />}
-        </span>
-      ) : (
-        <span className="header-avatar header-avatar--terminal">
-          <Bot size={18} aria-hidden="true" />
-        </span>
-      )}
+      <span className="header-avatar header-avatar--terminal">
+        <AgentMark agentKind={selectedSession.agentKind} size={18} />
+      </span>
       <span>
         <strong>{selectedSession.title}</strong>
         <small>

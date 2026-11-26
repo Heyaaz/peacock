@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Bot, Check, CircleAlert, LoaderCircle } from "lucide-react";
+import { Check, CircleAlert, LoaderCircle } from "lucide-react";
 import type {
   AgentKindId,
   AgentPreferences,
@@ -10,6 +10,7 @@ import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES, CODEX_EFFORTS, OMP_APPROVAL_MODES, type AgentLaunchOptions } from "../../shared/agent-launch";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 import { OmpAccountsSection } from "./omp-accounts-section";
 import { Dropdown } from "./primitives";
 import { SETTINGS_AGENTS, type SettingsAgent } from "./settings-model";
@@ -46,7 +47,7 @@ function AgentCardHead({ id, detection, checking, status }: { id: SettingsAgent;
   return (
     <header className="agent-card__head">
       <span className="agent-card__icon" aria-hidden="true">
-        <Bot size={17} />
+        <AgentMark agentKind={id} size={17} />
       </span>
       <span className="agent-card__title">
         <strong>{agentCatalogEntry(id).name}</strong>

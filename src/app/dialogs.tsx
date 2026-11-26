@@ -26,6 +26,7 @@ import {
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 import { directoryName, sessionTitleText } from "./format";
 import { Dropdown } from "./primitives";
 
@@ -286,7 +287,7 @@ export function NewSessionDialog({
       >
         <header>
           <span>
-            <Plus size={18} />
+            <AgentMark agentKind={agentKind} size={20} />
           </span>
           <div>
             <h2>{t("새 세션")}</h2>
@@ -319,6 +320,7 @@ export function NewSessionDialog({
                   disabled={!agent.installed}
                   onChange={() => chooseAgent(agent.id)}
                 />{" "}
+                <AgentMark agentKind={agent.id} size={13} />
                 {agent.id === "shell" ? t("셸") : agent.name}
                 {agent.installed
                   ? agent.version

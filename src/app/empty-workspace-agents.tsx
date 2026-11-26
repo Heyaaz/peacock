@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Bot, SquareTerminal } from "lucide-react";
 import type { AgentKindId } from "../../shared/agent-contract";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 
 /**
  * The agents installed here, one chip each, for the empty workspace: a click opens the
@@ -31,7 +31,7 @@ export function EmptyWorkspaceAgents({ onPick }: { onPick: (agentKind: AgentKind
       {agents.map((agent) => (
         <li key={agent.id}>
           <button type="button" onClick={() => onPick(agent.id)}>
-            {agent.id === "shell" ? <SquareTerminal size={13} aria-hidden="true" /> : <Bot size={13} aria-hidden="true" />}
+            <AgentMark agentKind={agent.id} size={13} />
             {agent.id === "shell" ? t("셸") : agent.name}
           </button>
         </li>

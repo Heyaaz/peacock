@@ -1500,7 +1500,6 @@ export default function App() {
             setInspectorOpen={setInspectorOpen}
             {...(askSideBackend && !agentChat && selectedCapabilities?.sideQuestion ? { sideOpen, setSideOpen } : {})}
             terminalAgent={agentChat !== null || ompChat !== null}
-            agentIcon={ompChat ? "chat" : "terminal"}
             {...(ompChat ? { subagentsOpen, setSubagentsOpen } : {})}
             {...(selectedCapabilities?.sessionTree && backend.getSessionTree
               ? { onOpenTree: () => setTreeDialogFor(selectedSession.id) }
