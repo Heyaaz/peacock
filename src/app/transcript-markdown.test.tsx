@@ -78,7 +78,7 @@ describe("assistant markdown is parsed once per closed block", () => {
     expect(parsed.texts).toEqual(["**done**"]);
   });
 
-  it("parses only the newly closed block while a reply streams", async () => {
+  it("parses the new block and the streaming tail without reparsing closed blocks", async () => {
     function Parent() {
       const [content, setContent] = useState("**a**\n\n");
       return createElement(
@@ -103,7 +103,7 @@ describe("assistant markdown is parsed once per closed block", () => {
     await act(async () => {
       host.querySelector("button")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(parsed.texts).toEqual(["**a**\n\n", "**b**\n\n"]);
+    expect(parsed.texts).toEqual(["**a**\n\n", "**b**\n\n", "partial"]);
     expect(host.textContent).toContain("partial");
   });
 });
