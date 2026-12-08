@@ -1,0 +1,1362 @@
+import { spawn as spawnChild, type ChildProcessByStdio } from "node:child_process";
+import type { Readable } from "node:stream";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import type {
+  AgentCommand,
+  AgentConfigOption,
+  AgentEvent,
+  AgentSession,
+  BackendConnection,
+  ChatMessage,
+  CreateSessionInput,
+  DiffSnapshot,
+  GitStatusSnapshot,
+  MessageDelivery,
+  NoticeActivity,
+  PlanActivity,
+  SessionStatus,
+  ThoughtActivity,
+  ToolActivity,
+  ToolDecision,
+  TranscriptChange,
+  TranscriptItem,
+  TranscriptPage,
+  TranscriptPageRequest,
+  SessionLiveStatus,
+  TodoSnapshotPhase,
+} from "../../shared/agent-contract.js";
+import { agentCatalogEntry } from "../../shared/agent-catalog.js";
+import { launchOptions } from "../../shared/agent-launch.js";
+import { normalizeRulePrefix, type CommandRuleDecision, type CommandRuleMatch } from "../../shared/command-rules.js";
+import { selectTranscriptPage } from "../../shared/transcript-page.js";
+import type { AgentAvailability } from "../../shared/terminal-ipc.js";
+import { AgentUnsupportedError, type AgentRuntimeController } from "../agent-host.js";
+import type { ResolvedMessageInput } from "../gjc-sdk-model.js";
+import { recentLabel, timestampMs } from "../gjc-sdk-model.js";
+import { clockLabel } from "../herdr-core/transcript/transcript-records.js";
+import { workspaceDiff } from "../herdr-core/workspace-diff.js";
+import {
+  commitChanges,
+  getGitStatus,
+  pushChanges,
+  sessionWorktreePath,
+  stageFiles,
+  unstageFiles,
+  type GitScope,
+} from "../gjc-sdk-git.js";
+import { createSessionWorktree, discardSessionWorktree, type GitRunner, type PrepareWorktree } from "../worktree-service.js";
+import { validDirectory } from "../settings-store.js";
+import { AcpClient, AcpError, type AcpProcess } from "./acp-client.js";
+import {
+  ACP_PROTOCOL_VERSION,
+  type AcpAvailableCommand,
+  type AcpConfigOption,
+  type AcpContentBlock,
+  type AcpInitializeResult,
+  type AcpLoadSessionResult,
+  type AcpNewSessionResult,
+  type AcpPermissionOption,
+  type AcpPermissionOutcome,
+  type AcpPromptResponse,
+  type AcpRequestPermissionRequest,
+  type AcpSessionNotification,
+  type AcpSessionUpdate,
+  type AcpToolCallContent,
+} from "./acp-types.js";
+import { ANTIGRAVITY_ACP_SESSION_PREFIX, type AntigravityAcpSessionRecord, type AntigravityAcpSessionStore } from "./session-store.js";
+
+export interface AntigravityAcpControllerOptions {
+  store: AntigravityAcpSessionStore;
+  detect(): Promise<AgentAvailability>;
+  /** The environment `agy acp` runs with: the allow-listed variables and the login shell's PATH. */
+  environment(): Promise<Record<string, string>>;
+  spawn?(command: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }): AcpProcess;
+  emit(event: AgentEvent): void;
+  claim?(sessionId: string): void;
+  log?(message: string, error?: unknown): void;
+  prepareWorktree?: PrepareWorktree;
+  git?: GitRunner;
+  commandRules?: {
+    decide(projectPath: string, toolName: string, command: string): Promise<CommandRuleMatch | undefined>;
+    add(projectPath: string, prefix: string, decision: CommandRuleDecision): Promise<void>;
+  };
+}
+
+interface PendingApproval {
+  toolId: string;
+  sessionId: string;
+  toolName: string;
+  command?: string;
+  options: AcpPermissionOption[];
+  resolve(response: { outcome: AcpPermissionOutcome }): void;
+}
+
+interface AcpTerminal {
+  child: ChildProcessByStdio<null, Readable, Readable>;
+  output: string;
+  truncated: boolean;
+  limit: number;
+  exit?: { exitCode: number | null; signal: string | null };
+  waiters: (() => void)[];
+}
+
+interface AcpChat {
+  record: AntigravityAcpSessionRecord;
+  client?: AcpClient;
+  starting?: Promise<AcpClient>;
+  acpSessionId?: string;
+  items: TranscriptItem[];
+  messages: Map<string, ChatMessage>;
+  thoughts: Map<string, ThoughtActivity>;
+  tools: Map<string, ToolActivity>;
+  configs: AcpConfigOption[];
+  env: Record<string, string>;
+  mode?: string;
+  usage?: { used: number; size: number };
+  commands: AgentCommand[];
+  revision: number;
+  replaying: boolean;
+  working: boolean;
+  cancelRequested: boolean;
+  turnStartedAt?: number;
+  activity?: string;
+  turnSeq: number;
+  currentAssistant?: string;
+  currentThought?: string;
+  streamingMessages: Set<string>;
+  streamingThoughts: Set<string>;
+  pending: Map<string, PendingApproval>;
+  queued: ResolvedMessageInput[];
+  plan?: PlanActivity;
+  terminals: Map<string, AcpTerminal>;
+}
+
+const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function numberValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function toolStatus(value: string | null | undefined): ToolActivity["status"] {
+  switch (value) {
+    case "in_progress":
+      return "running";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    default:
+      return "pending";
+  }
+}
+
+function commandOf(rawInput: unknown): string | undefined {
+  const input = record(rawInput);
+  const command =
+    text(input.command) ?? text(input.cmd) ?? text(input.commandLine) ?? text(input.CommandLine) ?? text(input.command_line);
+  return command?.trim() || undefined;
+}
+
+function outputOf(content: AcpToolCallContent[] | null | undefined): { output?: string; diff?: string; path?: string } {
+  if (!Array.isArray(content)) return {};
+  const outputs: string[] = [];
+  let diff: string | undefined;
+  let file: string | undefined;
+  for (const entry of content) {
+    if (entry.type === "content" && entry.content.type === "text") outputs.push(entry.content.text);
+    else if (entry.type === "diff") {
+      file ??= entry.path;
+      diff ??= unifiedDiff(entry.path, entry.oldText ?? "", entry.newText);
+    }
+  }
+  return {
+    ...(outputs.length > 0 ? { output: outputs.join("\n") } : {}),
+    ...(diff ? { diff } : {}),
+    ...(file ? { path: file } : {}),
+  };
+}
+
+function unifiedDiff(file: string, before: string, after: string): string {
+  const oldLines = before.split("\n");
+  const newLines = after.split("\n");
+  const body = [
+    ...oldLines.map((line) => `-${line}`),
+    ...newLines.map((line) => `+${line}`),
+  ];
+  return [`--- a/${file}`, `+++ b/${file}`, "@@", ...body].join("\n");
+}
+
+function planPhases(entries: readonly { content: string; status: "pending" | "in_progress" | "completed" }[] | undefined): TodoSnapshotPhase[] {
+  if (!entries || entries.length === 0) return [];
+  return [{ tasks: entries.map((entry) => ({ content: entry.content, status: entry.status })) }];
+}
+
+function configValue(options: AcpConfigOption[], category: string): string | undefined {
+  const option = options.find((entry) => entry.category === category || entry.id === category);
+  return option && typeof option.currentValue === "string" ? option.currentValue : undefined;
+}
+
+function configName(options: AcpConfigOption[], category: string): string | undefined {
+  const option = options.find((entry) => entry.category === category || entry.id === category);
+  if (!option || typeof option.currentValue !== "string") return undefined;
+  const values = option.options ?? [];
+  for (const value of values) {
+    if ("group" in value) {
+      const found = value.options.find((entry) => entry.value === option.currentValue);
+      if (found) return found.name;
+    } else if (value.value === option.currentValue) return value.name;
+  }
+  return option.currentValue;
+}
+
+function toAgentConfigOption(option: AcpConfigOption): AgentConfigOption {
+  const values = option.options ?? [];
+  return {
+    id: option.id,
+    name: option.name,
+    ...(option.category ? { category: option.category } : {}),
+    type: option.type,
+    currentValue: option.currentValue,
+    ...(option.type === "select"
+      ? {
+          options: values.flatMap((value) =>
+            "group" in value
+              ? value.options.map((entry) => ({ value: entry.value, name: entry.name, group: value.name }))
+              : [{ value: value.value, name: value.name }],
+          ),
+        }
+      : {}),
+  };
+}
+
+/** A permission card's answer, resolved when the window or phone chooses one. */
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/**
+ * Antigravity chats driven over the Antigravity CLI's ACP server (`agy acp`), as a
+ * runtime next to GJC and herdr.
+ *
+ * A session is a Gajae id (`agy-<uuid>`) with the folder it works in and, once
+ * `agy` has started for it, the agent's ACP session id. One `agy acp` process per
+ * chat starts when the chat is opened or sent to and ends with the app; opening
+ * the chat again loads its history with `session/load`. The agent's own session
+ * file is its history; this controller keeps the rows of the current process and
+ * replaces them when the agent replays history on load.
+ */
+export class AntigravityAcpController implements AgentRuntimeController {
+  private readonly statuses = new Map<string, SessionStatus>();
+  private readonly unread = new Set<string>();
+  private readonly revisions = new Map<string, number>();
+  private readonly chats = new Map<string, AcpChat>();
+  private disposed = false;
+  private readonly log: (message: string, error?: unknown) => void;
+
+  constructor(private readonly options: AntigravityAcpControllerOptions) {
+    this.log = options.log ?? ((message, error) => console.error(`antigravity acp: ${message}`, error ?? ""));
+  }
+
+  // ---- AgentHost
+
+  async getConnection(): Promise<BackendConnection> {
+    return { state: "connected", backend: "antigravity-acp", label: "Antigravity", detail: "ACP", workspace: "" };
+  }
+
+  reconnect(): Promise<BackendConnection> {
+    return this.getConnection();
+  }
+
+  listSessions(): Promise<AgentSession[]> {
+    return Promise.resolve(this.rows());
+  }
+
+  rows(): AgentSession[] {
+    return this.options.store.list().map((record) => this.row(record));
+  }
+
+  async createSession(input: CreateSessionInput): Promise<AgentSession> {
+    if ((input.agentKind ?? "antigravity") !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
+    if (!validDirectory(input.workspace)) throw new Error("Workspace must be an existing folder");
+    const launch = launchOptions("antigravity", input.launch);
+    const agent = await this.options.detect();
+    if (!agent.installed) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
+    const made =
+      input.isolation === "worktree"
+        ? await createSessionWorktree({
+            workspace: input.workspace,
+            ...(input.worktreeBranch ? { branch: input.worktreeBranch } : {}),
+            ...(this.options.prepareWorktree ? { prepare: this.options.prepareWorktree } : {}),
+            ...(this.options.git ? { git: this.options.git } : {}),
+          })
+        : undefined;
+    let created: AntigravityAcpSessionRecord;
+    try {
+      created = this.options.store.create({
+        title: input.title?.trim() || path.basename(input.workspace) || "Antigravity",
+        workspace: made?.worktree.path ?? input.workspace,
+        ...(launch ? { launch } : {}),
+        ...(made ? { worktree: made.worktree } : {}),
+      });
+    } catch (error) {
+      if (made) await discardSessionWorktree(made, this.options.git);
+      throw error;
+    }
+    this.options.claim?.(created.id);
+    const session = this.row(created);
+    this.options.emit({ type: "session.created", session });
+    return made?.setup ? { ...session, worktreeSetup: made.setup } : session;
+  }
+
+  renameSession(sessionId: string, title: string): Promise<void> {
+    this.options.store.rename(sessionId, title);
+    this.emitUpdated(sessionId);
+    return Promise.resolve();
+  }
+
+  sessionTitle(sessionId: string): string | undefined {
+    return this.options.store.get(sessionId)?.title;
+  }
+
+  hideSession(sessionId: string): void {
+    void this.deleteSession(sessionId).catch((error: unknown) => this.log(`could not hide ${sessionId}`, error));
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    if (!this.options.store.get(sessionId)) return;
+    this.stopProcess(sessionId);
+    this.options.store.delete(sessionId);
+    this.forget(sessionId);
+    this.options.emit({ type: "session.deleted", sessionId });
+  }
+
+  async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
+    return this.chatItems(sessionId);
+  }
+
+  async getTranscriptPage(sessionId: string, request?: TranscriptPageRequest): Promise<TranscriptPage> {
+    if (!this.options.store.get(sessionId)) return EMPTY_PAGE;
+    return selectTranscriptPage(this.chatItems(sessionId), request);
+  }
+
+  async getTranscriptChanges(sessionId: string): Promise<TranscriptChange> {
+    return { kind: "full", items: this.chatItems(sessionId) };
+  }
+
+  async getTranscriptRevision(sessionId: string): Promise<string | undefined> {
+    const revision = this.chats.get(sessionId)?.revision;
+    return revision === undefined || revision === 0 ? undefined : String(revision);
+  }
+
+  watchTranscripts(): void {}
+
+  async refreshSessionContext(sessionId: string): Promise<void> {
+    if (!this.options.store.get(sessionId)) return;
+    await this.ensureProcess(sessionId);
+    this.emitConfig(sessionId);
+    this.emitCommands(sessionId);
+  }
+
+  async sendMessage(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery> {
+    const chat = this.chatFor(sessionId);
+    const body = input.text.trim();
+    if (!body && input.images.length === 0 && input.files.length === 0) throw new Error("The message is empty");
+    const client = await this.ensureProcess(sessionId);
+    if (chat.working) {
+      // ACP has one prompt turn at a time. The next message waits for this one,
+      // rather than being dropped while the composer can still send it.
+      chat.queued.push(input);
+      return "prompt";
+    }
+    const prompt = await this.promptBlocks(chat, input);
+    this.appendUser(chat, input);
+    void this.runPrompt(sessionId, client, prompt);
+    return "prompt";
+  }
+
+  async cancelRun(sessionId: string): Promise<void> {
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    chat.queued = [];
+    chat.cancelRequested = true;
+    for (const pending of chat.pending.values()) {
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+      this.updateTool(chat, pending.toolId, (tool) => ({ ...tool, status: "cancelled" }));
+    }
+    chat.pending.clear();
+    // A cancelled turn must not leave the commands it started running.
+    this.stopTerminals(chat);
+    if (!chat.client || chat.client.exited || !chat.acpSessionId) return;
+    chat.client.notify("session/cancel", { sessionId: chat.acpSessionId });
+    this.setStatus(sessionId, "idle");
+  }
+
+  async markSessionRead(sessionId: string): Promise<void> {
+    if (!this.unread.delete(sessionId)) return;
+    this.emitUpdated(sessionId);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const sessionId of [...this.chats.keys()]) this.stopProcess(sessionId);
+  }
+
+  // ---- approvals and git
+
+  sessionOfTool(toolId: string): string | undefined {
+    const match = new RegExp(`^(${ANTIGRAVITY_ACP_SESSION_PREFIX}[0-9a-f-]{36}):`, "u").exec(toolId);
+    return match?.[1] !== undefined && this.options.store.get(match[1]) !== undefined ? match[1] : undefined;
+  }
+
+  toolDecisionInfo(toolId: string, decision: ToolDecision): { name: string; requiresConfirmation: boolean } {
+    const pending = this.findApproval(toolId);
+    const option = pending?.options.find((entry) => entry.optionId === decision.optionId);
+    return { name: option?.name ?? toolId, requiresConfirmation: option ? option.kind.startsWith("allow") : false };
+  }
+
+  async resolveToolCall(toolId: string, decision: ToolDecision): Promise<void> {
+    const pending = this.findApproval(toolId);
+    if (!pending) throw new Error(`No pending permission for tool call ${toolId}`);
+    const option = pending.options.find((entry) => entry.optionId === decision.optionId);
+    if (!option) throw new Error(`Unknown permission option ${decision.optionId}`);
+    const chat = this.chatFor(pending.sessionId);
+    if (chat.pending.get(toolId) !== pending) throw new Error(`No pending permission for tool call ${toolId}`);
+    let ruleFailure: unknown;
+    if (decision.rule) {
+      try {
+        const prefix = normalizeRulePrefix(decision.rule.prefix);
+        if (!this.options.commandRules || !prefix) throw new Error("Command rules are unavailable for this session");
+        await this.options.commandRules.add(chat.record.workspace, prefix, option.kind.startsWith("allow") ? "allow" : "reject");
+      } catch (error) {
+        ruleFailure = error;
+      }
+    }
+    chat.pending.delete(toolId);
+    pending.resolve({ outcome: { outcome: "selected", optionId: option.optionId } });
+    this.updateTool(chat, toolId, (tool) => ({
+      ...withoutOptions(tool),
+      status: option.kind.startsWith("allow") ? "approved" : "denied",
+    }));
+    this.setStatus(pending.sessionId, chat.pending.size > 0 ? "waiting" : "running");
+    if (ruleFailure) throw ruleFailure;
+  }
+
+  async getDiff(sessionId: string): Promise<DiffSnapshot> {
+    const chat = this.chatFor(sessionId);
+    return workspaceDiff(sessionId, chat.record.workspace);
+  }
+
+  private gitScope(sessionId: string): GitScope {
+    const chat = this.chatFor(sessionId);
+    return {
+      workspace: chat.record.workspace,
+      sessions: new Map([[sessionId, this.row(chat.record)]]),
+      sessionCwds: new Map([[sessionId, chat.record.workspace]]),
+    };
+  }
+
+  getGitStatus(sessionId: string): Promise<GitStatusSnapshot> {
+    return getGitStatus(this.gitScope(sessionId), sessionId);
+  }
+
+  stageFiles(sessionId: string, paths: string[]): Promise<GitStatusSnapshot> {
+    return stageFiles(this.gitScope(sessionId), sessionId, paths);
+  }
+
+  unstageFiles(sessionId: string, paths: string[]): Promise<GitStatusSnapshot> {
+    return unstageFiles(this.gitScope(sessionId), sessionId, paths);
+  }
+
+  commitChanges(sessionId: string, message: string): Promise<GitStatusSnapshot> {
+    return commitChanges(this.gitScope(sessionId), sessionId, message);
+  }
+
+  pushChanges(sessionId: string): Promise<GitStatusSnapshot> {
+    return pushChanges(this.gitScope(sessionId), sessionId);
+  }
+
+  async sessionWorktreePath(sessionId: string): Promise<string | undefined> {
+    return sessionWorktreePath(this.gitScope(sessionId), sessionId);
+  }
+
+  // ---- model, effort and mode
+
+  async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
+    const client = await this.ensureProcess(sessionId);
+    const chat = this.chatFor(sessionId);
+    if (!chat.acpSessionId) throw new Error("Antigravity has not opened this chat yet");
+    const result = await client.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", {
+      sessionId: chat.acpSessionId,
+      configId,
+      value,
+    });
+    if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
+    this.emitConfig(sessionId);
+    this.bump(sessionId);
+    this.emitUpdated(sessionId);
+  }
+
+  async cycleThinking(sessionId: string): Promise<string | undefined> {
+    const chat = this.chatFor(sessionId);
+    const option = chat.configs.find((entry) => entry.category === "thought_level" || entry.id === "thinking");
+    if (!option || option.type !== "select") throw new AgentUnsupportedError("the thinking setting", sessionId);
+    const values = (option.options ?? []).flatMap((value) => ("group" in value ? value.options : [value]));
+    const current = typeof option.currentValue === "string" ? option.currentValue : undefined;
+    const at = values.findIndex((value) => value.value === current);
+    const next = values[(at + 1) % Math.max(values.length, 1)]?.value;
+    if (!next) return current;
+    await this.setSessionConfig(sessionId, option.id, next);
+    return next;
+  }
+
+  // ---- process and ACP methods
+
+  private async ensureProcess(sessionId: string): Promise<AcpClient> {
+    const chat = this.chatFor(sessionId);
+    if (chat.client && !chat.client.exited) return chat.client;
+    if (chat.starting) return chat.starting;
+    chat.starting = this.startProcess(sessionId).finally(() => {
+      chat.starting = undefined;
+    });
+    return chat.starting;
+  }
+
+  private async startProcess(sessionId: string): Promise<AcpClient> {
+    const chat = this.chatFor(sessionId);
+    const agent = await this.options.detect();
+    if (!agent.installed || !agent.binary) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
+    const env = await this.options.environment();
+    chat.env = env;
+    const child = (this.options.spawn ?? defaultSpawn)(agent.binary, ["acp"], { cwd: chat.record.workspace, env });
+    const client = new AcpClient(child, {
+      log: (message, error) => this.log(`${sessionId}: ${message}`, error),
+      onExit: (info) => this.onProcessExit(sessionId, client, info),
+    });
+    chat.client = client;
+    client.onNotification((method, params) => {
+      if (method === "session/update") this.onSessionUpdate(sessionId, client, params as AcpSessionNotification);
+    });
+    client.onRequest(async (method, params, _id) => {
+      if (method === "session/request_permission") return this.onPermissionRequest(sessionId, client, params as AcpRequestPermissionRequest);
+      if (method === "fs/read_text_file") return this.readTextFile(params);
+      if (method === "fs/write_text_file") return this.writeTextFile(params);
+      if (method === "terminal/create") return this.createTerminal(sessionId, params);
+      if (method === "terminal/output") return this.terminalOutput(sessionId, params);
+      if (method === "terminal/wait_for_exit") return this.waitForTerminalExit(sessionId, params);
+      if (method === "terminal/kill") return this.killTerminal(sessionId, params);
+      if (method === "terminal/release") return this.releaseTerminal(sessionId, params);
+      throw new AcpError(`Unsupported client method: ${method}`, -32601);
+    });
+    this.setStatus(sessionId, "idle");
+    try {
+      const init = await client.request<AcpInitializeResult>("initialize", {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
+        clientInfo: { name: "Peacock" },
+      });
+      if (init.protocolVersion !== ACP_PROTOCOL_VERSION)
+        throw new Error(`Antigravity speaks ACP ${init.protocolVersion}; Peacock speaks ${ACP_PROTOCOL_VERSION}`);
+      if (chat.record.acpSessionId) {
+        const previous = chat.items;
+        chat.items = [];
+        chat.messages.clear();
+        chat.thoughts.clear();
+        chat.tools.clear();
+        chat.plan = undefined;
+        chat.replaying = true;
+        try {
+          const loaded = await client.request<AcpLoadSessionResult>(
+            "session/load",
+            { sessionId: chat.record.acpSessionId, cwd: chat.record.workspace, mcpServers: [] },
+            120_000,
+          );
+          chat.acpSessionId = chat.record.acpSessionId;
+          this.applySessionState(chat, loaded);
+        } catch (error) {
+          chat.items = previous;
+          for (const item of previous) this.indexItem(chat, item);
+          this.log(`could not load ${sessionId}`, error);
+          throw error;
+        } finally {
+          chat.replaying = false;
+        }
+        this.bump(sessionId);
+        this.options.emit({ type: "transcript.invalidated", sessionId });
+      } else {
+        const created = await client.request<AcpNewSessionResult>(
+          "session/new",
+          { cwd: chat.record.workspace, mcpServers: [] },
+          120_000,
+        );
+        chat.acpSessionId = created.sessionId;
+        chat.record.acpSessionId = created.sessionId;
+        this.options.store.reportSession(sessionId, created.sessionId);
+        this.applySessionState(chat, created);
+        await this.applyLaunch(sessionId, client, chat.record.launch);
+      }
+      this.emitConfig(sessionId);
+      this.emitCommands(sessionId);
+      this.bump(sessionId);
+      this.setStatus(sessionId, "idle");
+      this.emitUpdated(sessionId);
+      return client;
+    } catch (error) {
+      client.close();
+      if (chat.client === client) chat.client = undefined;
+      throw error;
+    }
+  }
+
+  private onProcessExit(sessionId: string, client: AcpClient, info: { code: number | null; signal: string | null; stderr: string }): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.client !== client) return;
+    chat.client = undefined;
+    for (const pending of chat.pending.values()) {
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+      this.updateTool(chat, pending.toolId, (tool) => ({ ...tool, status: "cancelled" }));
+    }
+    chat.pending.clear();
+    chat.queued = [];
+    this.stopTerminals(chat);
+    for (const id of chat.streamingMessages) {
+      const message = chat.messages.get(id);
+      if (message) this.setItem(chat, { ...message, streaming: false });
+    }
+    for (const id of chat.streamingThoughts) {
+      const thought = chat.thoughts.get(id);
+      if (thought) this.setItem(chat, { ...thought, streaming: false });
+    }
+    chat.streamingMessages.clear();
+    chat.streamingThoughts.clear();
+    chat.working = false;
+    chat.turnStartedAt = undefined;
+    if (info.code !== null && info.code !== 0)
+      this.addNotice(chat, "Antigravity", info.stderr.trim() || `agy acp exited with ${info.code}`, "warning");
+    this.setStatus(sessionId, "idle");
+    this.emitUpdated(sessionId);
+    if (!this.disposed && !client.closing)
+      this.log(`${sessionId}: agy acp exited${info.code === null ? "" : ` (${info.code})`}`);
+  }
+
+  private onSessionUpdate(sessionId: string, client: AcpClient, notification: AcpSessionNotification): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.client !== client) return;
+    const update = notification.update;
+    if (!update || typeof update.sessionUpdate !== "string") return;
+    switch (update.sessionUpdate) {
+      case "user_message_chunk":
+        if (chat.replaying) this.chunkMessage(chat, "user", update);
+        return;
+      case "agent_message_chunk":
+        this.chunkMessage(chat, "assistant", update);
+        return;
+      case "agent_thought_chunk":
+        this.chunkThought(chat, update);
+        return;
+      case "tool_call":
+        this.applyTool(chat, update);
+        return;
+      case "tool_call_update":
+        this.applyTool(chat, update);
+        return;
+      case "plan":
+        this.applyPlan(chat, update);
+        return;
+      case "available_commands_update":
+        if (Array.isArray(update.availableCommands)) {
+          chat.commands = update.availableCommands.map((command) => availableCommand(command));
+          this.emitCommands(sessionId);
+        }
+        return;
+      case "current_mode_update":
+        if (typeof update.currentModeId === "string") {
+          chat.mode = update.currentModeId;
+          const mode = chat.configs.find((entry) => entry.category === "mode" || entry.id === "mode");
+          if (mode) mode.currentValue = update.currentModeId;
+          this.emitConfig(sessionId);
+          this.emitUpdated(sessionId);
+        }
+        return;
+      case "config_option_update":
+        if (Array.isArray(update.configOptions)) {
+          chat.configs = update.configOptions;
+          this.emitConfig(sessionId);
+          this.emitUpdated(sessionId);
+        }
+        return;
+      case "usage_update":
+        if (typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
+          chat.usage = { used: update.used, size: update.size };
+          this.bump(sessionId);
+          this.emitUpdated(sessionId);
+        }
+        return;
+      case "notice":
+        if (typeof update.title === "string")
+          this.addNotice(
+            chat,
+            update.title,
+            typeof update.description === "string" ? update.description : "",
+            update.severity === "error" ? "warning" : update.severity === "success" ? "success" : "neutral",
+          );
+        return;
+      default:
+        // Compaction, subagent and extension updates have no card in this chat yet.
+        return;
+    }
+  }
+
+  private chunkMessage(chat: AcpChat, role: "user" | "assistant", update: AcpSessionUpdate): void {
+    const block = update.content;
+    if (!block || Array.isArray(block) || block.type !== "text" || !block.text) return;
+    const key = update.messageId ?? `${chat.turnSeq}:${role}`;
+    const id = `${chat.record.id}:msg:${key}`;
+    const existing = chat.messages.get(id);
+    if (existing) {
+      const next: ChatMessage = { ...existing, content: existing.content + block.text, streaming: role === "assistant" };
+      this.setItem(chat, next);
+      if (role === "assistant")
+        this.options.emit({ type: "message.delta", sessionId: chat.record.id, messageId: id, delta: block.text, streaming: true });
+      return;
+    }
+    if (role === "assistant" && chat.currentAssistant && chat.currentAssistant !== id) this.settleMessage(chat, chat.currentAssistant);
+    const row: ChatMessage = {
+      id,
+      kind: "message",
+      sessionId: chat.record.id,
+      role,
+      content: block.text,
+      createdAt: clockLabel(Date.now()),
+      streaming: role === "assistant",
+    };
+    this.appendItem(chat, row);
+    if (role === "assistant") {
+      chat.currentAssistant = id;
+      chat.streamingMessages.add(id);
+    }
+  }
+
+  private chunkThought(chat: AcpChat, update: AcpSessionUpdate): void {
+    const block = update.content;
+    if (!block || Array.isArray(block) || block.type !== "text" || !block.text) return;
+    const key = update.messageId ?? `${chat.turnSeq}:thought`;
+    const id = `${chat.record.id}:thought:${key}`;
+    const existing = chat.thoughts.get(id);
+    if (existing) {
+      const next: ThoughtActivity = { ...existing, content: existing.content + block.text, streaming: true };
+      this.setItem(chat, next);
+      this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: block.text, streaming: true });
+      return;
+    }
+    if (chat.currentThought && chat.currentThought !== id) this.settleThought(chat, chat.currentThought);
+    const row: ThoughtActivity = {
+      id,
+      kind: "thought",
+      sessionId: chat.record.id,
+      content: block.text,
+      createdAt: clockLabel(Date.now()),
+      streaming: true,
+    };
+    this.appendItem(chat, row);
+    chat.currentThought = id;
+    chat.streamingThoughts.add(id);
+  }
+
+  private applyTool(chat: AcpChat, update: AcpSessionUpdate): void {
+    if (typeof update.toolCallId !== "string") return;
+    const rowId = `${chat.record.id}:${update.toolCallId}`;
+    const known = chat.tools.get(rowId);
+    const content = outputOf(Array.isArray(update.content) ? update.content : undefined);
+    const rawInput = update.rawInput;
+    const rawOutput = update.rawOutput;
+    const command = commandOf(rawInput);
+    const status = update.status ? toolStatus(update.status) : (known?.status ?? "pending");
+    const name = update.name ?? known?.name ?? update.kind ?? "tool";
+    const description = update.title ?? known?.description ?? name;
+    const target = update.locations?.[0]?.path ?? content.path ?? known?.targetPath;
+    const output = content.output ?? known?.output ?? (typeof rawOutput === "string" ? rawOutput : undefined);
+    const row: ToolActivity = {
+      id: rowId,
+      kind: "tool",
+      sessionId: chat.record.id,
+      name,
+      description,
+      ...(command ?? known?.command ? { command: command ?? known?.command } : {}),
+      status,
+      createdAt: known?.createdAt ?? clockLabel(Date.now()),
+      ...(output ? { output } : {}),
+      ...(content.diff ?? known?.diff ? { diff: content.diff ?? known?.diff } : {}),
+      ...(target ? { targetPath: target } : {}),
+      ...(known?.permissionOptions ? { permissionOptions: known.permissionOptions } : {}),
+    };
+    chat.tools.set(rowId, row);
+    const index = chat.items.findIndex((item) => item.id === rowId);
+    if (index >= 0) {
+      chat.items[index] = row;
+      this.bump(chat.record.id);
+      this.options.emit({ type: "tool.updated", tool: row });
+    } else {
+      this.appendItem(chat, row);
+    }
+  }
+
+  private applyPlan(chat: AcpChat, update: AcpSessionUpdate): void {
+    if (!Array.isArray(update.entries)) return;
+    const id = `${chat.record.id}:plan`;
+    const plan: PlanActivity = {
+      id,
+      kind: "plan",
+      sessionId: chat.record.id,
+      entries: update.entries.map((entry) => ({ content: entry.content, status: entry.status })),
+      createdAt: chat.plan?.createdAt ?? clockLabel(Date.now()),
+    };
+    this.setItem(chat, plan);
+    chat.plan = plan;
+    this.options.emit({ type: "plan.updated", plan });
+  }
+
+  private settleMessage(chat: AcpChat, id: string): void {
+    const message = chat.messages.get(id);
+    if (!message) return;
+    const settled: ChatMessage = { ...message, streaming: false };
+    this.setItem(chat, settled);
+    chat.streamingMessages.delete(id);
+    this.options.emit({ type: "message.updated", message: settled });
+  }
+
+  private settleThought(chat: AcpChat, id: string): void {
+    const thought = chat.thoughts.get(id);
+    if (!thought) return;
+    const settled: ThoughtActivity = { ...thought, streaming: false };
+    this.setItem(chat, settled);
+    chat.streamingThoughts.delete(id);
+    this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: "", streaming: false });
+    this.bump(chat.record.id);
+  }
+
+  // ---- the turn
+
+  private async runPrompt(sessionId: string, client: AcpClient, prompt: AcpContentBlock[]): Promise<void> {
+    const chat = this.chatFor(sessionId);
+    if (!chat.acpSessionId) return;
+    chat.working = true;
+    chat.cancelRequested = false;
+    chat.turnStartedAt = Date.now();
+    chat.turnSeq += 1;
+    chat.activity = "응답을 기다리는 중";
+    this.setStatus(sessionId, "running");
+    this.emitUpdated(sessionId);
+    let failed = false;
+    try {
+      const result = await client.request<AcpPromptResponse>(
+        "session/prompt",
+        { sessionId: chat.acpSessionId, prompt },
+        0,
+      );
+      if (result.stopReason === "refusal") failed = true;
+    } catch (error) {
+      failed = true;
+      if (!chat.cancelRequested) this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
+    } finally {
+      for (const id of [...chat.streamingMessages]) this.settleMessage(chat, id);
+      for (const id of [...chat.streamingThoughts]) this.settleThought(chat, id);
+      chat.working = false;
+      chat.turnStartedAt = undefined;
+      chat.activity = undefined;
+      this.options.store.touch(sessionId);
+      this.setStatus(sessionId, failed ? "failed" : "idle", failed ? "failed" : "completed");
+      this.emitUpdated(sessionId);
+      const next = chat.queued.shift();
+      if (next && !chat.cancelRequested) {
+        const body = await this.promptBlocks(chat, next);
+        this.appendUser(chat, next);
+        void this.runPrompt(sessionId, this.chatFor(sessionId).client ?? client, body);
+      }
+    }
+  }
+
+  private async promptBlocks(chat: AcpChat, input: ResolvedMessageInput): Promise<AcpContentBlock[]> {
+    const blocks: AcpContentBlock[] = [];
+    const body = input.text.trim();
+    if (body) blocks.push({ type: "text", text: body });
+    for (const image of input.images) {
+      const data = image.data || (image.nativePath ? (await readFile(image.nativePath)).toString("base64") : "");
+      if (data) blocks.push({ type: "image", data, mimeType: image.mimeType });
+    }
+    for (const file of input.files) {
+      blocks.push({
+        type: "resource_link",
+        uri: pathToFileURL(file.nativePath).toString(),
+        name: file.name,
+        mimeType: file.mimeType,
+        size: file.size,
+      });
+    }
+    if (blocks.length === 0) blocks.push({ type: "text", text: "" });
+    return blocks;
+  }
+
+  private appendUser(chat: AcpChat, input: ResolvedMessageInput): void {
+    const id = `${chat.record.id}:user:${chat.turnSeq}:${Date.now()}`;
+    const row: ChatMessage = {
+      id,
+      kind: "message",
+      sessionId: chat.record.id,
+      role: "user",
+      content: input.text.trim() || (input.images.length > 0 ? `[${input.images.length} images]` : `[${input.files.length} files]`),
+      ...(input.images.length > 0
+        ? {
+            images: input.images.map((image) => ({
+              id: image.id,
+              name: image.name,
+              mimeType: image.mimeType,
+              data: image.data,
+            })),
+          }
+        : {}),
+      createdAt: clockLabel(Date.now()),
+      streaming: false,
+    };
+    this.appendItem(chat, row);
+  }
+
+  // ---- permissions
+
+  private async onPermissionRequest(sessionId: string, client: AcpClient, params: AcpRequestPermissionRequest): Promise<{ outcome: AcpPermissionOutcome }> {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.client !== client || typeof params?.toolCall?.toolCallId !== "string") return { outcome: { outcome: "cancelled" } };
+    const toolId = `${chat.record.id}:${params.toolCall.toolCallId}`;
+    const tool = params.toolCall;
+    const command = commandOf(tool.rawInput);
+    const options = Array.isArray(params.options) ? params.options : [];
+    if (options.length === 0) return { outcome: { outcome: "cancelled" } };
+    this.applyTool(
+      chat,
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: tool.toolCallId,
+        ...(tool.title ? { title: tool.title } : {}),
+        ...(tool.name ? { name: tool.name } : {}),
+        ...(tool.kind ? { kind: tool.kind } : {}),
+        ...(tool.status ? { status: tool.status } : {}),
+        ...(tool.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+      },
+    );
+    const match = command && this.options.commandRules ? await this.options.commandRules.decide(chat.record.workspace, "bash", command) : undefined;
+    if (match) {
+      const choice = options.find((option) => (match.decision === "allow" ? option.kind.startsWith("allow") : option.kind.startsWith("reject")));
+      if (choice) {
+        this.updateTool(chat, toolId, (row) => ({ ...row, autoDecision: match, status: match.decision === "allow" ? "approved" : "denied" }));
+        return { outcome: { outcome: "selected", optionId: choice.optionId } };
+      }
+    }
+    const permissionOptions = options.map((option) => ({
+      optionId: option.optionId,
+      kind: option.kind,
+      name: option.name,
+    }));
+    const { promise, resolve } = deferred<{ outcome: AcpPermissionOutcome }>();
+    const pending: PendingApproval = {
+      toolId,
+      sessionId,
+      toolName: tool.name ?? tool.title ?? "tool",
+      ...(command ? { command } : {}),
+      options,
+      resolve,
+    };
+    chat.pending.set(toolId, pending);
+    this.updateTool(chat, toolId, (row) => ({ ...row, status: "approval-required", permissionOptions }));
+    this.setStatus(sessionId, "waiting", "permission");
+    return promise;
+  }
+
+  private findApproval(toolId: string): PendingApproval | undefined {
+    for (const chat of this.chats.values()) {
+      const pending = chat.pending.get(toolId);
+      if (pending) return pending;
+    }
+    return undefined;
+  }
+
+  private async readTextFile(request: unknown): Promise<{ content: string }> {
+    const value = record(request);
+    const file = text(value.path);
+    if (!file || !path.isAbsolute(file)) throw new AcpError("File path must be absolute", -32602);
+    const body = await readFile(file, "utf8");
+    if (Buffer.byteLength(body, "utf8") > MAX_FILE_BYTES) throw new AcpError("File is too large", -32602);
+    const line = numberValue(value.line);
+    const limit = numberValue(value.limit);
+    if (line === undefined && limit === undefined) return { content: body };
+    const lines = body.split("\n");
+    const from = Math.max(0, (line ?? 1) - 1);
+    const to = limit === undefined ? lines.length : from + Math.max(0, limit);
+    return { content: lines.slice(from, to).join("\n") };
+  }
+
+  private async writeTextFile(request: unknown): Promise<Record<string, never>> {
+    const value = record(request);
+    const file = text(value.path);
+    const content = text(value.content);
+    if (!file || !path.isAbsolute(file) || content === undefined) throw new AcpError("File path and content are required", -32602);
+    await writeFile(file, content, "utf8");
+    return {};
+  }
+
+  /** ACP terminals: the agent's shell command runs as a client process, with bounded output. */
+  private createTerminal(sessionId: string, request: unknown): { terminalId: string } {
+    const value = record(request);
+    const command = text(value.command);
+    if (!command) throw new AcpError("Terminal command is required", -32602);
+    const chat = this.chatFor(sessionId);
+    const args = Array.isArray(value.args) ? value.args.filter((arg): arg is string => typeof arg === "string") : [];
+    const cwd = text(value.cwd);
+    if (cwd !== undefined && !path.isAbsolute(cwd)) throw new AcpError("Terminal cwd must be absolute", -32602);
+    const env: Record<string, string> = { ...(chat.env ?? process.env) } as Record<string, string>;
+    if (Array.isArray(value.env))
+      for (const entry of value.env) {
+        const variable = record(entry);
+        if (typeof variable.name === "string" && typeof variable.value === "string") env[variable.name] = variable.value;
+      }
+    const child = spawnChild(command, args, {
+      cwd: cwd ?? chat.record.workspace,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const limit = typeof value.outputByteLimit === "number" && value.outputByteLimit > 0 ? Math.floor(value.outputByteLimit) : 1024 * 1024;
+    const terminal: AcpTerminal = { child, output: "", truncated: false, limit, waiters: [] };
+    const append = (chunk: Buffer | string): void => {
+      terminal.output += chunk.toString();
+      const bytes = Buffer.from(terminal.output);
+      if (bytes.byteLength <= limit) return;
+      terminal.truncated = true;
+      let start = bytes.byteLength - limit;
+      // keep the tail on a UTF-8 character boundary, not in the middle of one
+      while (start < bytes.byteLength && (bytes[start]! & 0xc0) === 0x80) start += 1;
+      terminal.output = bytes.subarray(start).toString("utf8");
+    };
+    child.stdout.on("data", append);
+    child.stderr.on("data", append);
+    child.on("error", (error) => {
+      append(error.message);
+      terminal.exit = { exitCode: 1, signal: null };
+      for (const resolve of terminal.waiters.splice(0)) resolve();
+    });
+    child.on("exit", (code, signal) => {
+      terminal.exit = { exitCode: code, signal };
+      for (const resolve of terminal.waiters.splice(0)) resolve();
+    });
+    const terminalId = randomUUID();
+    chat.terminals.set(terminalId, terminal);
+    return { terminalId };
+  }
+
+  private terminalOutput(sessionId: string, request: unknown): Record<string, unknown> {
+    const value = record(request);
+    const terminal = this.chatFor(sessionId).terminals.get(text(value.terminalId) ?? "");
+    if (!terminal) throw new AcpError("Terminal not found", -32002);
+    return {
+      output: terminal.output,
+      truncated: terminal.truncated,
+      ...(terminal.exit
+        ? { exitStatus: { exitCode: terminal.exit.exitCode, signal: terminal.exit.signal } }
+        : {}),
+    };
+  }
+
+  private waitForTerminalExit(sessionId: string, request: unknown): Promise<Record<string, unknown>> {
+    const value = record(request);
+    const terminal = this.chatFor(sessionId).terminals.get(text(value.terminalId) ?? "");
+    if (!terminal) return Promise.reject(new AcpError("Terminal not found", -32002));
+    if (terminal.exit) return Promise.resolve({ exitCode: terminal.exit.exitCode, signal: terminal.exit.signal });
+    return new Promise((resolve) => {
+      terminal.waiters.push(() => resolve({ exitCode: terminal.exit?.exitCode ?? null, signal: terminal.exit?.signal ?? null }));
+    });
+  }
+
+  private killTerminal(sessionId: string, request: unknown): Record<string, never> {
+    const value = record(request);
+    const terminal = this.chatFor(sessionId).terminals.get(text(value.terminalId) ?? "");
+    if (!terminal) throw new AcpError("Terminal not found", -32002);
+    terminal.child.kill("SIGTERM");
+    return {};
+  }
+
+  private releaseTerminal(sessionId: string, request: unknown): Record<string, never> {
+    const value = record(request);
+    const chat = this.chatFor(sessionId);
+    const terminalId = text(value.terminalId) ?? "";
+    const terminal = chat.terminals.get(terminalId);
+    if (!terminal) return {};
+    terminal.child.kill("SIGTERM");
+    chat.terminals.delete(terminalId);
+    return {};
+  }
+
+  private stopTerminals(chat: AcpChat): void {
+    for (const terminal of chat.terminals.values()) terminal.child.kill("SIGTERM");
+    chat.terminals.clear();
+  }
+
+  // ---- session state and rows
+
+  private applySessionState(chat: AcpChat, result: AcpNewSessionResult | AcpLoadSessionResult): void {
+    if (Array.isArray(result.configOptions)) chat.configs = result.configOptions;
+    chat.mode = result.modes?.currentModeId ?? configValue(chat.configs, "mode");
+  }
+
+  private async applyLaunch(sessionId: string, client: AcpClient, launch: AntigravityAcpSessionRecord["launch"]): Promise<void> {
+    if (!launch) return;
+    const chat = this.chatFor(sessionId);
+    if (!chat.acpSessionId) return;
+    const set = async (configId: string, value: string): Promise<void> => {
+      try {
+        const result = await client.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", {
+          sessionId: chat.acpSessionId,
+          configId,
+          value,
+        });
+        if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
+      } catch (error) {
+        this.addNotice(chat, "Antigravity", `설정을 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      }
+    };
+    const model = chat.configs.find((option) => option.category === "model" || option.id === "model");
+    if (launch.model && model) await set(model.id, launch.model);
+    const effort = chat.configs.find((option) => option.category === "thought_level" || option.id === "thinking");
+    if (launch.effort && effort) await set(effort.id, launch.effort);
+    if (launch.permissionMode) {
+      try {
+        await client.request("session/set_mode", { sessionId: chat.acpSessionId, modeId: launch.permissionMode });
+        chat.mode = launch.permissionMode;
+      } catch (error) {
+        this.addNotice(chat, "Antigravity", `모드를 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      }
+    }
+  }
+
+  private emitConfig(sessionId: string): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    this.options.emit({ type: "session.config", sessionId, options: chat.configs.map(toAgentConfigOption) });
+  }
+
+  private emitCommands(sessionId: string): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    // An empty answer is still an answer: the composer's palette stops waiting.
+    this.options.emit({ type: "session.commands", sessionId, commands: chat.commands });
+  }
+
+  private setStatus(sessionId: string, status: SessionStatus, activity?: "completed" | "failed" | "permission"): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    const changed = this.statuses.get(sessionId) !== status;
+    this.statuses.set(sessionId, status);
+    if (changed) this.bump(sessionId);
+    if (activity) this.unread.add(sessionId);
+    if (changed || activity) this.emitUpdated(sessionId);
+    if (activity)
+      this.options.emit({
+        type: "session.activity",
+        sessionId,
+        title: chat.record.title,
+        unread: true,
+        category: activity,
+      });
+  }
+
+  private bump(sessionId: string): void {
+    this.revisions.set(sessionId, (this.revisions.get(sessionId) ?? 0) + 1);
+    const chat = this.chats.get(sessionId);
+    if (chat) chat.revision += 1;
+  }
+
+  private row(record: AntigravityAcpSessionRecord): AgentSession {
+    const chat = this.chats.get(record.id);
+    const folder = path.basename(record.workspace) || record.workspace;
+    const changed = record.updatedAt ?? record.createdAt;
+    const entry = agentCatalogEntry("antigravity");
+    const capabilities = { ...(entry.chatCapabilities ?? entry.capabilities) };
+    const model = chat ? configValue(chat.configs, "model") : undefined;
+    const modelName = chat ? configName(chat.configs, "model") : undefined;
+    const thinking = chat ? configValue(chat.configs, "thought_level") : undefined;
+    const usagePercent = chat?.usage && chat.usage.size > 0 ? Math.round((chat.usage.used / chat.usage.size) * 100) : undefined;
+    const live: SessionLiveStatus = {
+      ...(chat?.turnStartedAt !== undefined ? { turnStartedAtMs: chat.turnStartedAt } : {}),
+      ...(chat?.activity ? { activity: chat.activity } : {}),
+      ...(chat?.plan && chat.plan.entries.length > 0 ? { todo: planPhases(chat.plan.entries) } : {}),
+      ...(usagePercent !== undefined ? { contextPercent: usagePercent } : {}),
+      ...(chat?.usage ? { contextTokens: chat.usage.used, contextWindow: chat.usage.size } : {}),
+    };
+    const baseStatus = this.statuses.get(record.id) ?? "idle";
+    const status = (baseStatus === "running" || baseStatus === "idle") && chat && chat.pending.size > 0 ? "waiting" : baseStatus;
+    return {
+      id: record.id,
+      title: record.title,
+      subtitle: `${agentCatalogEntry("antigravity").name} · ${folder}`,
+      workspace: record.workspace,
+      runtime: "antigravity-acp",
+      status,
+      ...(this.revisions.has(record.id) ? { runRevision: this.revisions.get(record.id) } : {}),
+      updatedAt: recentLabel(changed),
+      updatedAtMs: timestampMs(changed),
+      pinned: false,
+      unread: this.unread.has(record.id),
+      accent: "#3186FF",
+      ownership: "gajae",
+      attachment: "attached",
+      ...(capabilities.approvals ? { approvalChannel: true } : {}),
+      agentKind: "antigravity",
+      surfaces: ["chat"],
+      capabilities,
+      ...(record.worktree ? { worktree: { ...record.worktree } } : {}),
+      ...(model ? { model } : {}),
+      ...(modelName ? { modelDisplay: modelName } : {}),
+      ...(thinking ? { thinking } : {}),
+      ...(chat?.mode ? { mode: chat.mode } : {}),
+      ...(usagePercent !== undefined ? { usagePercent } : {}),
+      ...(Object.keys(live).length > 0 ? { liveStatus: live } : {}),
+    };
+  }
+
+  private emitUpdated(sessionId: string): void {
+    const record = this.options.store.get(sessionId);
+    if (record) this.options.emit({ type: "session.updated", session: this.row(record) });
+  }
+
+  // ---- transcript rows
+
+  private chatFor(sessionId: string): AcpChat {
+    const record = this.options.store.get(sessionId);
+    if (!record) throw new AgentUnsupportedError("this Antigravity chat", sessionId);
+    let chat = this.chats.get(sessionId);
+    if (!chat) {
+      chat = {
+        record,
+        items: [],
+        messages: new Map(),
+        thoughts: new Map(),
+        tools: new Map(),
+        configs: [],
+        env: { ...process.env } as Record<string, string>,
+        commands: [],
+        revision: 0,
+        replaying: false,
+        working: false,
+        cancelRequested: false,
+        turnSeq: 0,
+        streamingMessages: new Set(),
+        streamingThoughts: new Set(),
+        pending: new Map(),
+        queued: [],
+        terminals: new Map(),
+      };
+      this.chats.set(sessionId, chat);
+    }
+    return chat;
+  }
+
+  private chatItems(sessionId: string): TranscriptItem[] {
+    return (this.chats.get(sessionId)?.items ?? []).map((item) => ({ ...item }));
+  }
+
+  private indexItem(chat: AcpChat, item: TranscriptItem): void {
+    if (item.kind === "message") chat.messages.set(item.id, item);
+    else if (item.kind === "thought") chat.thoughts.set(item.id, item);
+    else if (item.kind === "tool") chat.tools.set(item.id, item);
+    else if (item.kind === "plan") chat.plan = item;
+  }
+
+  private appendItem(chat: AcpChat, item: TranscriptItem): void {
+    chat.items.push(item);
+    this.indexItem(chat, item);
+    this.bump(chat.record.id);
+    // History replay is published once, when `session/load` finishes: the window re-reads
+    // the transcript then instead of applying rows it already has.
+    if (!chat.replaying) this.options.emit({ type: "transcript.appended", item });
+  }
+
+  private setItem(chat: AcpChat, item: TranscriptItem): void {
+    const at = chat.items.findIndex((entry) => entry.id === item.id);
+    if (at >= 0) chat.items[at] = item;
+    else chat.items.push(item);
+    this.indexItem(chat, item);
+    this.bump(chat.record.id);
+  }
+
+  private updateTool(chat: AcpChat, toolId: string, change: (tool: ToolActivity) => ToolActivity): void {
+    const current = chat.tools.get(toolId);
+    if (!current) return;
+    const next = change(current);
+    chat.tools.set(toolId, next);
+    this.setItem(chat, next);
+    this.options.emit({ type: "tool.updated", tool: next });
+  }
+
+  private addNotice(chat: AcpChat, title: string, content: string, tone: NoticeActivity["tone"]): void {
+    const row: NoticeActivity = {
+      id: `${chat.record.id}:notice:${Date.now()}:${chat.items.length}`,
+      kind: "notice",
+      sessionId: chat.record.id,
+      title,
+      content,
+      tone,
+      createdAt: clockLabel(Date.now()),
+    };
+    this.appendItem(chat, row);
+  }
+
+  private stopProcess(sessionId: string): void {
+    const chat = this.chats.get(sessionId);
+    chat?.client?.close();
+    if (chat) chat.client = undefined;
+  }
+
+  private forget(sessionId: string): void {
+    this.stopProcess(sessionId);
+    const chat = this.chats.get(sessionId);
+    if (chat) this.stopTerminals(chat);
+    this.chats.delete(sessionId);
+    this.statuses.delete(sessionId);
+    this.unread.delete(sessionId);
+    this.revisions.delete(sessionId);
+  }
+}
+
+function availableCommand(command: AcpAvailableCommand): AgentCommand {
+  return {
+    name: command.name,
+    description: command.description,
+    ...(command.input?.hint ? { hint: command.input.hint } : {}),
+  };
+}
+
+function withoutOptions(tool: ToolActivity): ToolActivity {
+  const { permissionOptions: _options, ...rest } = tool;
+  return rest;
+}
+
+function defaultSpawn(command: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }): AcpProcess {
+  return spawnChild(command, [...args], {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  }) as unknown as AcpProcess;
+}

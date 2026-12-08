@@ -22,6 +22,10 @@ import {
   type RemoteResyncFrame,
 } from "../../shared/remote-protocol.js";
 import type { DeviceStore } from "./devices.js";
+import type {
+  RemoteOperationReceipt,
+  RemoteOperationReceipts,
+} from "./operation-receipts.js";
 import { requiredId, requiredString } from "../gjc-input-validation.js";
 import {
   runRemoteOperation,
@@ -72,6 +76,11 @@ export interface RemoteServerOptions {
   identity?: () => Promise<{ login: string } | undefined>;
   now?: () => number;
   log?: (message: string) => void;
+  /**
+   * Where completed control outcomes outlive the process. Absent keeps them in
+   * memory, which is enough for tests but lets a restart forget what it ran.
+   */
+  receipts?: RemoteOperationReceipts;
   /** How long a device stream may stay blocked on a full queue before it is dropped. */
   stalledStreamMs?: number;
 }
@@ -148,9 +157,39 @@ export class RemoteOperationLog {
     return entry.outcome;
   }
 
-  set(key: string, outcome: RemoteOperationOutcome): void {
+  /** Records one completed outcome and returns what a restart would have to read back. */
+  set(key: string, outcome: RemoteOperationOutcome): RemoteOperationReceipt {
+    const at = this.now();
     this.entries.delete(key);
-    this.entries.set(key, { outcome, at: this.now() });
+    this.entries.set(key, { outcome, at });
+    this.trim();
+    return { key, outcome, at };
+  }
+
+  /** Seeds the log from disk, in the order the outcomes were recorded. */
+  restore(receipts: readonly RemoteOperationReceipt[]): void {
+    const at = this.now();
+    for (const receipt of [...receipts].sort((left, right) => left.at - right.at)) {
+      if (at - receipt.at > this.ttlMs) continue;
+      this.entries.delete(receipt.key);
+      this.entries.set(receipt.key, { outcome: receipt.outcome, at: receipt.at });
+    }
+    this.trim();
+  }
+
+  /** The outcomes still inside the TTL, oldest first: what compaction keeps. */
+  snapshot(): RemoteOperationReceipt[] {
+    const at = this.now();
+    for (const [key, entry] of this.entries)
+      if (at - entry.at > this.ttlMs) this.entries.delete(key);
+    return [...this.entries].map(([key, entry]) => ({
+      key,
+      outcome: entry.outcome,
+      at: entry.at,
+    }));
+  }
+
+  private trim(): void {
     while (this.entries.size > this.limit) {
       const oldest = this.entries.keys().next();
       if (oldest.done) break;
@@ -165,6 +204,12 @@ export class RemoteServer {
   private readonly stalledStreamMs: number;
   private readonly log: (message: string) => void;
   private readonly operationLog = new RemoteOperationLog();
+  /** Reads the log written by an earlier process once, before the port opens. */
+  private restored?: Promise<void>;
+  /** Appends since the last compaction; the file is rewritten when it reaches the limit. */
+  private receiptAppends = 0;
+  /** Serializes receipt writes so a compaction and an append never interleave. */
+  private receiptQueue: Promise<void> = Promise.resolve();
   /**
    * Control operations currently running, keyed by device + operation ID.
    *
@@ -227,7 +272,7 @@ export class RemoteServer {
 
   start(): Promise<RemoteServerAddress> {
     if (this.starting) return this.starting;
-    this.starting = new Promise<RemoteServerAddress>((resolve, reject) => {
+    this.starting = this.restoreReceipts().then(() => new Promise<RemoteServerAddress>((resolve, reject) => {
       const server = createServer((request, response) => {
         void this.handle(request, response).catch((error: unknown) => {
           this.log(`remote request failed: ${describeError(error)}`);
@@ -252,8 +297,25 @@ export class RemoteServer {
         if (typeof this.heartbeat.unref === "function") this.heartbeat.unref();
         resolve({ port: this.port });
       });
-    });
+    }));
     return this.starting;
+  }
+
+  /**
+   * Reads the outcomes a previous process recorded, before any request can be
+   * answered: a duplicate that arrives right after a restart must find them.
+   */
+  private restoreReceipts(): Promise<void> {
+    this.restored ??= (async () => {
+      const receipts = this.options.receipts;
+      if (!receipts) return;
+      try {
+        this.operationLog.restore(await receipts.load());
+      } catch (error) {
+        this.log(`remote operation receipts could not be read: ${describeError(error)}`);
+      }
+    })();
+    return this.restored;
   }
 
   async stop(): Promise<void> {
@@ -840,8 +902,46 @@ export class RemoteServer {
         at: new Date(this.now()).toISOString(),
       };
     }
-    this.operationLog.set(key, outcome);
+    const receipt = this.operationLog.set(key, outcome);
+    await this.persistReceipt(receipt);
     return outcome;
+  }
+
+  /**
+   * Writes the outcome where a restart can read it, before the response goes out.
+   *
+   * The write is awaited so a client that retries only after losing this answer
+   * cannot outrun the receipt. A failed write is logged, not turned into a failed
+   * operation: the command did run, and the user needs its outcome.
+   */
+  private async persistReceipt(receipt: RemoteOperationReceipt): Promise<void> {
+    const written = this.receiptQueue.then(() => this.writeReceipt(receipt));
+    // A failed write is already logged inside; the queue must keep moving.
+    this.receiptQueue = written.catch(() => undefined);
+    await written;
+  }
+
+  private async writeReceipt(receipt: RemoteOperationReceipt): Promise<void> {
+    const receipts = this.options.receipts;
+    if (!receipts) return;
+    try {
+      await receipts.append(receipt);
+    } catch (error) {
+      this.log(`remote operation receipt was not saved: ${describeError(error)}`);
+      return;
+    }
+    this.receiptAppends += 1;
+    if (this.receiptAppends < OPERATION_LOG_LIMIT) return;
+    this.receiptAppends = 0;
+    // Compacted from the same serialized queue, so an append cannot land in the
+    // file this rewrite is replacing.
+    await receipts
+      .compact(this.operationLog.snapshot())
+      .catch((error: unknown) => {
+        this.log(
+          `remote operation receipts could not be compacted: ${describeError(error)}`,
+        );
+      });
   }
 
   private async readJsonBody(

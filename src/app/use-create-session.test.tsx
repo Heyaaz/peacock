@@ -164,6 +164,12 @@ describe("useCreateSession", () => {
       expect(createSession.mock.calls[0]![0]).not.toHaveProperty("worktreeBranch");
     });
 
+    it("sends an Antigravity chat the same request on its ACP runtime", async () => {
+      const { createSession, start } = harness(real({ runtime: "antigravity-acp", agentKind: "antigravity" }));
+      await start(terminal({ agentKind: "antigravity", surface: "chat" }));
+      expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ runtime: "antigravity-acp", agentKind: "antigravity", surface: "chat" }));
+    });
+
     it("shows a session that is starting while its worktree is made, then swaps in the real one", async () => {
       let finish!: (session: AgentSession) => void;
       const slow = new Promise<AgentSession>((resolve) => {

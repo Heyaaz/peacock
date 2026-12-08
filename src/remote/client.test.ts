@@ -83,6 +83,19 @@ function streamResponse(chunks: string[], options: { keepOpen?: boolean } = {}):
   });
 }
 
+/** A stream that stays open, then closes after `ms` on the active clock. */
+function streamClosingAfter(ms: number): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      setTimeout(() => controller.close(), ms);
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
 const snapshotBody = {
   connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp/ws" },
   sessions: [],
@@ -138,6 +151,40 @@ describe("reconnect backoff", () => {
     const high = nextReconnectDelay(4, { ...options, jitter: () => 1 });
     expect(low).toBe(6000);
     expect(high).toBe(10_000);
+  });
+
+  it("keeps growing the delay while the host drops each stream immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const openedAt: number[] = [];
+      let streams = 0;
+      const { fetchImpl } = recorder((call) => {
+        if (call.url.includes(REMOTE_API.events)) {
+          openedAt.push(Date.now());
+          streams += 1;
+          // The first stream ends at once; later ones stay up long enough to count
+          // as a healthy connection.
+          return streams === 1 ? streamResponse([]) : streamClosingAfter(40_000);
+        }
+        if (call.url.includes(REMOTE_API.state)) return jsonResponse(200, snapshotBody);
+        return undefined;
+      });
+      const client = new RemoteClient({
+        baseUrl: "https://host",
+        storage: memoryStorage(TOKEN),
+        fetchImpl,
+        reconnect: { minDelayMs: 100, maxDelayMs: 1000, jitter: () => 0.5 },
+      });
+      client.startRealtime();
+      await vi.advanceTimersByTimeAsync(45_000);
+      // 0: dropped at once, so the retry waits 100ms. 100: this one stays up 40s
+      // and resets the backoff, so its close waits 100ms again, not 200ms.
+      expect(openedAt).toEqual([0, 100, 40_200]);
+      client.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -681,10 +728,9 @@ describe("event stream", () => {
             })}\n\n`,
           ]);
         if (urls.length === 2)
-          return streamResponse(
-            [`event: hello\ndata: ${JSON.stringify({ seq: 0, instance: "new-host" })}\n\n`],
-            { keepOpen: true },
-          );
+          return streamResponse([
+            `event: hello\ndata: ${JSON.stringify({ seq: 0, instance: "new-host" })}\n\n`,
+          ]);
         return streamResponse([], { keepOpen: true });
       }
       if (call.url.includes(REMOTE_API.state)) return jsonResponse(200, snapshotBody);
@@ -700,13 +746,80 @@ describe("event stream", () => {
       reconnect: { minDelayMs: 1, maxDelayMs: 2, jitter: () => 0 },
     });
     client.startRealtime();
-    await vi.waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 });
+    // Stream 1 ends after its frames, stream 2 after the new host's hello, so the
+    // third connection is the one that shows which cursor the client kept.
+    await vi.waitFor(() => expect(urls).toHaveLength(3), { timeout: 2000 });
     expect(urls[1]).toContain("since=6");
     await vi.waitFor(() => expect(resyncs).toBe(1));
-    // The old cursor (6) is gone: a reconnect now resumes from the new host's 0.
-    await client.resume();
-    await vi.waitFor(() => expect(urls).toHaveLength(3), { timeout: 2000 });
+    // The old cursor (6) is gone: the next connection resumes from the new host's 0.
     expect(urls[2]).toContain("since=0");
+    client.dispose();
+  });
+
+  it("keeps a stream that is still delivering when the app resumes", async () => {
+    let streams = 0;
+    let states = 0;
+    const { fetchImpl } = recorder((call) => {
+      if (call.url.includes(REMOTE_API.events)) {
+        streams += 1;
+        return streamResponse(
+          [
+            `event: hello\ndata: ${JSON.stringify({
+              seq: 1,
+              instance: "host",
+              device: { id: "d-1", name: "iPhone", permission: "view" },
+            })}\n\n`,
+          ],
+          { keepOpen: true },
+        );
+      }
+      if (call.url.includes(REMOTE_API.state)) {
+        states += 1;
+        return jsonResponse(200, snapshotBody);
+      }
+      return undefined;
+    });
+    const client = new RemoteClient({
+      baseUrl: "https://host",
+      storage: memoryStorage(TOKEN),
+      fetchImpl,
+      reconnect: { minDelayMs: 1, maxDelayMs: 2, jitter: () => 0 },
+    });
+    client.startRealtime();
+    // The snapshot reports control; the hello's view permission proves the frame
+    // arrived, which is the liveness this test depends on.
+    await vi.waitFor(() => expect(client.permission).toBe("view"), { timeout: 2000 });
+    const statesBefore = states;
+    await client.resume();
+    expect(streams).toBe(1);
+    expect(states).toBe(statesBefore + 1);
+    client.dispose();
+  });
+
+  it("replaces a stream that went quiet before the app resumes", async () => {
+    let clock = 0;
+    let streams = 0;
+    const { fetchImpl } = recorder((call) => {
+      if (call.url.includes(REMOTE_API.events)) {
+        streams += 1;
+        return streamResponse([], { keepOpen: true });
+      }
+      if (call.url.includes(REMOTE_API.state)) return jsonResponse(200, snapshotBody);
+      return undefined;
+    });
+    const client = new RemoteClient({
+      baseUrl: "https://host",
+      storage: memoryStorage(TOKEN),
+      fetchImpl,
+      now: () => clock,
+      reconnect: { minDelayMs: 1, maxDelayMs: 2, jitter: () => 0 },
+    });
+    client.startRealtime();
+    await vi.waitFor(() => expect(streams).toBe(1), { timeout: 2000 });
+    // Longer than the heartbeat window with no bytes: the socket may be gone.
+    clock = 60_000;
+    await client.resume();
+    await vi.waitFor(() => expect(streams).toBe(2), { timeout: 2000 });
     client.dispose();
   });
 

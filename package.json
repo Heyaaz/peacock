@@ -3,7 +3,7 @@
   "productName": "Peacock",
   "private": true,
   "version": "0.3.0",
-  "description": "Peacock: a native macOS desktop app for coding-agent sessions (Claude Code, omp, Codex, GJC).",
+  "description": "Peacock: a native macOS desktop app for coding-agent sessions (Claude Code, omp, Codex, Antigravity, GJC).",
   "license": "MIT",
   "repository": {
     "type": "git",

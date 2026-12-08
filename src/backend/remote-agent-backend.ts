@@ -15,6 +15,7 @@ import {
   type TranscriptPageRequest,
 } from "../../shared/agent-contract";
 import type { ForkSessionInput } from "../../shared/agent-contract";
+import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
 import type { AgentBackend } from "./agent-backend";
 import type {
@@ -304,6 +305,10 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   createSession(_input: CreateSessionInput): Promise<AgentSession> {
+    return this.desktopOnly();
+  }
+
+  handoffSession(_input: HandoffSessionInput): Promise<HandoffResult> {
     return this.desktopOnly();
   }
 

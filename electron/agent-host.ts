@@ -205,6 +205,16 @@ export interface AgentExtrasFacet {
   getSessionTree(sessionId: string): Promise<SessionTreeEntry[]>;
   navigateSessionTree(sessionId: string, entryId: string): Promise<string>;
   abortUserShell(sessionId: string): Promise<void>;
+  /**
+   * A first message for a session the app just made. A terminal agent's terminal
+   * is started when it has none, and the call waits until the agent can take input
+   * (a folder-trust dialog is the user's to answer in the terminal).
+   */
+  sendFirstMessage(
+    sessionId: string,
+    input: ResolvedMessageInput,
+    options?: { timeoutMs?: number },
+  ): Promise<MessageDelivery>;
 }
 
 /** What `AgentRouter` offers: every facet, and the extras it routes to the runtimes that have them. */
@@ -221,6 +231,12 @@ export type AgentRuntimeController = AgentHost &
     hiddenFromRemote?(sessionId: string): boolean;
     /** The session one of its tool ids names, for a runtime whose tool ids carry it. */
     sessionOfTool?(toolId: string): string | undefined;
+    /** A terminal runtime's wait-for-ready send; absent on chat runtimes. */
+    sendWhenReady?(
+      sessionId: string,
+      text: string,
+      options?: { timeoutMs?: number },
+    ): Promise<MessageDelivery>;
   };
 
 /**

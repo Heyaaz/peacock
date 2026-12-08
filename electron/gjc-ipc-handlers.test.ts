@@ -542,7 +542,7 @@ describe("session creation IPC validation", () => {
       expect(() => createSessionInput({ runtime: "herdr", workspace: "relative" })).toThrow("absolute");
       expect(() => createSessionInput({ runtime: "herdr", workspace, isolation: "sandbox" })).toThrow("workspace or worktree");
       expect(() => createSessionInput({ runtime: "herdr", workspace: path.join(workspace, "missing") })).toThrow("existing directory");
-      expect(() => createSessionInput({ runtime: "hermes", workspace })).toThrow("Only GJC, terminal (herdr) and omp chat");
+      expect(() => createSessionInput({ runtime: "hermes", workspace })).toThrow("Only GJC, terminal (herdr), omp chat and Antigravity chat");
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
@@ -563,9 +563,12 @@ describe("session creation IPC validation", () => {
       expect(
         createSessionInput({ runtime: "omp-rpc", workspace, isolation: "worktree", worktreeBranch: "feat/x" }),
       ).toMatchObject({ runtime: "omp-rpc", isolation: "worktree", worktreeBranch: "feat/x", surface: "chat" });
+      expect(
+        createSessionInput({ runtime: "antigravity-acp", workspace, isolation: "worktree", worktreeBranch: "feat/x" }),
+      ).toMatchObject({ runtime: "antigravity-acp", isolation: "worktree", worktreeBranch: "feat/x", surface: "chat" });
       // a branch name has no meaning in the folder itself
       expect(createSessionInput({ runtime: "herdr", workspace, isolation: "workspace", worktreeBranch: "feat/x" })).not.toHaveProperty("worktreeBranch");
-      for (const runtime of ["herdr", "omp-rpc"]) {
+      for (const runtime of ["herdr", "omp-rpc", "antigravity-acp"]) {
         expect(() => createSessionInput({ runtime, workspace, isolation: "worktree", worktreeBranch: "-x" })).toThrow("branch is invalid");
         expect(() => createSessionInput({ runtime, workspace, isolation: "worktree", worktreeBranch: "a..b" })).toThrow("branch is invalid");
         expect(() => createSessionInput({ runtime, workspace, isolation: "worktree", worktreeBranch: "x y" })).toThrow("branch is invalid");

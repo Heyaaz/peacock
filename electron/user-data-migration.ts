@@ -36,6 +36,7 @@ const APP_DATA_FILES = [
   "agent-control-desktop-state.json",
   "terminal-sessions.json",
   "omp-rpc-sessions.json",
+  "antigravity-acp-sessions.json",
   "remote-access.json",
   "remote-devices.json",
   "command-rules.json",

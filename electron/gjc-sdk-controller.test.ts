@@ -399,6 +399,8 @@ describe("confirmed inactive discovery rows", () => {
       internals.discoveredRunState = vi.fn(async () => "idle");
       internals.sessionParentId = vi.fn(async () => undefined);
       const old = { sessionId: "s1", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 };
+      internals.sessions.set("s1", session());
+      internals.sessions.set("s2", session("s2"));
       cli.listSessions.mockResolvedValue([old] as never);
       expect((await controller.listSessions()).map((row) => row.id)).toEqual(["s1"]);
       const transcript = [{ id: "saved", sessionId: "s1", kind: "system", content: "Keep history" }];
@@ -441,6 +443,7 @@ describe("confirmed inactive discovery rows", () => {
       internals.discoveredRunState = vi.fn(async () => "idle");
       internals.sessionParentId = vi.fn(async () => undefined);
       const row = { sessionId: "s1", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 };
+      internals.sessions.set("s1", session());
       cli.listSessions.mockResolvedValue([row] as never);
       await controller.listSessions();
       cli.listSessions.mockResolvedValue([]);
@@ -502,17 +505,44 @@ describe("0.18.12 tool stream", () => {
     } finally { controller.dispose(); }
   });
 
-  it("discovers new CLI sessions while an app prompt is still running", async () => {
+  it("keeps a session this window created listed while another terminal's stays out", async () => {
     const { controller, cli, internals } = harness();
     try {
       internals.lastDiscovered = [session("old")];
       internals.activePromptSessions.add("old");
+      internals.sessions.set("mine", session("mine"));
       internals.locateSharedTranscriptFile = vi.fn(async () => undefined);
       internals.discoveredRunState = vi.fn(async () => "idle");
       internals.sessionParentId = vi.fn(async () => undefined);
-      cli.listSessions.mockResolvedValue([{ sessionId: "new-cli-session", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 }] as never);
-      expect((await controller.listSessions()).map((row) => row.id)).toContain("new-cli-session");
+      cli.listSessions.mockResolvedValue([
+        { sessionId: "mine", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 },
+        { sessionId: "new-cli-session", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 },
+      ] as never);
+      // The broker index carries every live session on the machine; one another
+      // terminal started is not this window's to list until it is opened here.
+      expect((await controller.listSessions()).map((row) => row.id)).toEqual(["mine"]);
       expect(cli.listSessions).toHaveBeenCalledTimes(1);
+    } finally { controller.dispose(); }
+  });
+
+  it("lists a session the history picker opened here, which recorded its workspace", async () => {
+    const { controller, cli, internals } = harness();
+    internals.sessionMetadata = {
+      forgetHiddenOutside: vi.fn(), listWorkspaces: () => ["/repo"],
+      isHidden: () => false, getOwnership: () => undefined,
+      getWorkspace: (id: string) => (id === "opened" ? "/repo" : undefined),
+      getUnread: () => false,
+      getWorktree: () => undefined, getWorkLink: () => undefined, getAlias: () => undefined,
+    };
+    internals.locateSharedTranscriptFile = vi.fn(async () => undefined);
+    internals.discoveredRunState = vi.fn(async () => "idle");
+    internals.sessionParentId = vi.fn(async () => undefined);
+    cli.listSessions.mockResolvedValue([
+      { sessionId: "opened", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 },
+      { sessionId: "elsewhere", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 },
+    ] as never);
+    try {
+      expect((await controller.listSessions()).map((row) => row.id)).toEqual(["opened"]);
     } finally { controller.dispose(); }
   });
 
@@ -2413,8 +2443,9 @@ describe("GjcSdkController CLI seam", () => {
     }
   });
 
-  it("keeps a newly discovered session running when its transcript says so", async () => {
+  it("keeps a known session running when its transcript says so", async () => {
     const { controller, cli, internals } = harness();
+    internals.sessions.set("s1", session());
     (cli.listSessions as any).mockResolvedValue([
       {
         sessionId: "s1",
@@ -2437,8 +2468,9 @@ describe("GjcSdkController CLI seam", () => {
     }
   });
 
-  it("shows a live external session as running while the broker reports activity", async () => {
+  it("shows a live session as running while the broker reports activity", async () => {
     const { controller, cli, internals } = harness();
+    internals.sessions.set("s1", session());
     (cli.listSessions as any).mockResolvedValue([
       {
         sessionId: "s1",
@@ -2699,7 +2731,7 @@ describe("GjcSdkController CLI seam", () => {
     const root = await mkdtemp(path.join(tmpdir(), "session-lineage-"));
     const previous = process.env.GJC_CODING_AGENT_DIR;
     process.env.GJC_CODING_AGENT_DIR = root;
-    const { controller, cli } = harness();
+    const { controller, cli, internals } = harness();
     try {
       await transcriptFile(root, "child", [
         { type: "session", cwd: "/repo", parentSession: "parent" },
@@ -2719,6 +2751,8 @@ describe("GjcSdkController CLI seam", () => {
         { sessionId: "parent", repo: "/repo", live: true, deleted: false, endpointGeneration: 1, runtime: "gjc" },
         { sessionId: "child", repo: "/repo", live: true, deleted: false, endpointGeneration: 1, runtime: "gjc" },
       ]);
+      internals.sessions.set("parent", session("parent"));
+      internals.sessions.set("child", session("child"));
 
       const listed = await controller.listSessions();
       expect(listed.find((row) => row.id === "child")?.parentId).toBe("parent");
@@ -4919,6 +4953,7 @@ describe("shared terminal session control", () => {
     ];
     internals.brokerSessions = vi.fn(async () => rows);
     internals.attachedSessions.add("driven");
+    for (const id of ["stale", "slow", "ok"]) internals.sessions.set(id, session(id));
     (cli.queryItems as any).mockImplementation(async (id: string) => {
       if (id === "stale") throw new SdkCliError("endpoint_stale", "The SDK endpoint is stale or unavailable.");
       if (id === "slow") throw new SdkCliError("timeout", "timed out");

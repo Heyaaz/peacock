@@ -48,6 +48,11 @@ export class SessionMetadataStore {
     return [...new Set(Object.values(this.workspaces))]
   }
 
+  /** The workspace recorded for a session this app created or opened. */
+  getWorkspace(sessionId: string): string | undefined {
+    return this.workspaces[sessionId]
+  }
+
   isHidden(sessionId: string): boolean {
     return this.hidden.has(sessionId)
   }

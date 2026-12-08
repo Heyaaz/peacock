@@ -38,6 +38,10 @@ import { parseDiffScope, type DiffScope } from "../shared/turn-diff.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import type { SessionWorktreeRemoval } from "./session-worktree-removal.js";
 import { projectTranscriptItemForDelivery } from "./transcript-body-preview.js";
+import {
+  handoffRequest,
+  handoffSession as runHandoffSession,
+} from "./provider-handoff.js";
 
 type SessionRemoval = "delete" | "hide";
 
@@ -238,6 +242,9 @@ export function registerGjcIpcHandlers(
   handle(GJC_IPC.createSession, (_event, input: unknown) =>
     controller.createSession(createSessionInput(input)),
   );
+  handle(GJC_IPC.handoffSession, (_event, input: unknown) =>
+    runHandoffSession(controller, handoffRequest(input)),
+  );
   handle(GJC_IPC.forkSession, (_event, input: unknown) => {
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new Error("Fork input is required");
@@ -300,6 +307,22 @@ export function registerGjcIpcHandlers(
           detail: [
             title,
             hostText("목록에서 지우고 이 세션의 omp를 종료합니다. omp의 세션 파일은 omp 기록에 남아 터미널에서 이어 갈 수 있습니다."),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          confirmLabel: "삭제",
+          danger: true,
+        },
+      };
+    if (runtime === "antigravity-acp")
+      return {
+        grant: `${action}:${id}:antigravity`,
+        holder: undefined,
+        content: {
+          message: "세션을 삭제할까요?",
+          detail: [
+            title,
+            hostText("목록에서 지우고 이 세션의 Antigravity를 종료합니다. 대화는 Antigravity 기록에 남아 CLI에서 이어 갈 수 있습니다."),
           ]
             .filter(Boolean)
             .join("\n\n"),

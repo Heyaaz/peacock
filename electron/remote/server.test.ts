@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentEvent,
   TranscriptItem,
@@ -11,6 +11,7 @@ import type {
 } from "../../shared/agent-contract.js";
 import { REMOTE_API, REMOTE_PROTOCOL_VERSION } from "../../shared/remote-protocol.js";
 import { DeviceStore } from "./devices.js";
+import { OperationReceiptFile } from "./operation-receipts.js";
 import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteServer } from "./server.js";
 
@@ -165,6 +166,7 @@ interface Harness {
   devices: DeviceStore;
   host: FakeHost;
   logs: string[];
+  directory: string;
   pair(permission?: "view" | "control"): Promise<{ token: string; deviceId: string }>;
   url(path: string): string;
   origin: string;
@@ -174,10 +176,12 @@ async function harness(
   options: {
     identity?: () => Promise<{ login: string } | undefined>;
     stalledStreamMs?: number;
+    /** Reuse an earlier harness's folder, as a host process restart does. */
+    directory?: string;
   } = {},
 ): Promise<Harness> {
-  const directory = mkdtempSync(path.join(tmpdir(), "gajae-remote-server-"));
-  directories.push(directory);
+  const directory = options.directory ?? mkdtempSync(path.join(tmpdir(), "gajae-remote-server-"));
+  if (!options.directory) directories.push(directory);
   const webRoot = path.join(directory, "web");
   mkdirSync(path.join(webRoot, "assets"), { recursive: true });
   writeFileSync(path.join(webRoot, "index.web.html"), "<!doctype html><title>Gajae remote</title>");
@@ -198,6 +202,9 @@ async function harness(
     allowedOrigins: () => [`http://127.0.0.1:${port}`, "https://mac.tailnet-abcd.ts.net"],
     ...(options.identity ? { identity: options.identity } : {}),
     ...(options.stalledStreamMs !== undefined ? { stalledStreamMs: options.stalledStreamMs } : {}),
+    receipts: new OperationReceiptFile(
+      path.join(directory, "remote-operation-receipts.jsonl"),
+    ),
     log: (message) => logs.push(message),
   });
   await server.start();
@@ -210,6 +217,7 @@ async function harness(
     devices,
     host,
     logs,
+    directory,
     url: (value: string) => `${origin}${value}`,
     origin,
     async pair(permission = "view") {
@@ -770,6 +778,47 @@ describe("remote server control idempotency", () => {
     expect(first.body).toMatchObject({ state: "completed", result: "prompt" });
     expect(second.body).toMatchObject({ state: "completed", result: "prompt" });
     expect(base.host.calls).toEqual(["send:s-1"]);
+  });
+
+  it("replays a recorded outcome after the host restarts", async () => {
+    const first = await harness();
+    const device = await first.pair("control");
+    const body = {
+      operationId: "op-restart-0001",
+      input: { text: "한 번만", images: [], files: [] },
+    };
+    const before = await post(first, device.token, REMOTE_API.messages("s-1"), body);
+    expect(before.body).toMatchObject({ state: "completed", result: "prompt" });
+    expect(first.host.calls).toEqual(["send:s-1"]);
+    // The same folder and device registry, a new process: only the receipt on disk
+    // can tell the retry what the first run did.
+    await first.server.stop();
+    const restarted = await harness({ directory: first.directory });
+    const after = await post(restarted, device.token, REMOTE_API.messages("s-1"), body);
+    expect(after.body).toEqual(before.body);
+    expect(restarted.host.calls).toEqual([]);
+  });
+
+  it("runs the instruction again once its receipt is older than the TTL", async () => {
+    const first = await harness();
+    const device = await first.pair("control");
+    const body = {
+      operationId: "op-expired-0001",
+      input: { text: "다시", images: [], files: [] },
+    };
+    expect((await post(first, device.token, REMOTE_API.messages("s-1"), body)).status).toBe(200);
+    await first.server.stop();
+    const restarted = await harness({ directory: first.directory });
+    // A retry minutes later is a new instruction: the phone's own request timeout
+    // is 15 seconds, so a receipt this old cannot belong to one still in flight.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    try {
+      await post(restarted, device.token, REMOTE_API.messages("s-1"), body);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(restarted.host.calls).toEqual(["send:s-1"]);
   });
 
   it("makes a concurrent duplicate wait instead of running it twice", async () => {

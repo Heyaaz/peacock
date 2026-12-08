@@ -48,12 +48,18 @@ describe("planAgentLaunch", () => {
     expect(fresh.argv.slice(1, 3)).toEqual(["--session-id", "abc"]);
   });
 
-  it("starts omp and codex without hooks", async () => {
+  it("starts omp, codex and Antigravity without hooks", async () => {
     expect(await planAgentLaunch(record({ agentKind: "codex", launch: { effort: "high" } }), deps())).toEqual({
       argv: ["/bin/codex", "-c", 'model_reasoning_effort="high"'],
       env: { GAJAE_SESSION_ID: "terminal-1" },
     });
     expect((await planAgentLaunch(record({ agentKind: "omp" }), deps())).argv).toEqual(["/bin/omp"]);
+    expect(
+      await planAgentLaunch(record({ agentKind: "antigravity", launch: { model: "gemini-3-pro", effort: "high", permissionMode: "auto" } }), deps()),
+    ).toEqual({
+      argv: ["/bin/antigravity", "--model", "gemini-3-pro", "--effort", "high", "--mode", "auto"],
+      env: { GAJAE_SESSION_ID: "terminal-1" },
+    });
   });
 
   it("resumes the omp transcript Gajae found the session writing, while it exists", async () => {

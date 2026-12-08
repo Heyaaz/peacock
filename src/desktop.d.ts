@@ -13,6 +13,7 @@ import type { SessionShortcut } from "../shared/settings-ipc";
 import type { QuickInputDesktopBridge } from "../shared/quick-input";
 import type { OnboardingDesktopBridge } from "../shared/onboarding";
 import type { OmpAccountsDesktopBridge } from "../shared/omp-accounts";
+import type { ModelUsageDesktopBridge } from "../shared/model-usage";
 
 declare global {
   interface AgentControlDesktopBridge {
@@ -35,6 +36,8 @@ declare global {
     readonly onboarding?: OnboardingDesktopBridge;
     /** omp's sign-in for the settings; absent from an older main. */
     readonly ompAccounts?: OmpAccountsDesktopBridge;
+    /** What each subscription has left, read from local traces. */
+    readonly usage?: ModelUsageDesktopBridge;
     onCycleEffort(listener: () => void): () => void;
     onAbortRun(listener: () => void): () => void;
     onSessionShortcut(

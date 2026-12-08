@@ -14,11 +14,13 @@ function render(agentKind: AgentKindId | null): string {
 /** The label beside this mark already names the agent; the mark itself has to say which one. */
 describe("AgentMark", () => {
   it("draws the agent's own mark, not a shared bot", () => {
-    for (const kind of ["omp", "gjc", "claude", "codex", "shell"] as const)
+    for (const kind of ["omp", "gjc", "claude", "codex", "antigravity", "shell"] as const)
       expect(render(kind)).toContain(`data-agent="${kind}"`);
     expect(render("omp")).toContain("<svg");
     expect(render("gjc")).toContain("<img");
     expect(render("gjc")).toContain('data-agent="gjc"');
+    expect(render("antigravity")).toContain('data-agent="antigravity"');
+    expect(render("antigravity")).toContain("<img");
   });
 
   it("falls back to the generic bot when the agent is unknown", () => {

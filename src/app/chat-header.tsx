@@ -1,4 +1,4 @@
-import { FolderGit2, GitBranch, Layers, ListTree, MessageCircleQuestion, PanelRight, Users } from "lucide-react";
+import { ArrowLeftRight, FolderGit2, GitBranch, Layers, ListTree, MessageCircleQuestion, PanelRight, Users } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession, ToolViewMode } from "../backend/types";
 import { t } from "../i18n";
@@ -33,6 +33,8 @@ interface ChatHeaderProps {
   setSubagentsOpen?: (update: (open: boolean) => boolean) => void;
   /** Opens the conversation's tree, where the session has one (omp's chat). */
   onOpenTree?: () => void;
+  /** Hands this conversation to another chat agent; absent where no target exists. */
+  onHandoff?: () => void;
   /** The changed-files panel, for a chat whose folder Gajae reads (GJC's, omp's); defaults to a non-terminal chat. */
   changedFiles?: boolean;
 }
@@ -56,6 +58,7 @@ export function ChatHeader({
   subagentsOpen = false,
   setSubagentsOpen,
   onOpenTree,
+  onHandoff,
   changedFiles,
 }: ChatHeaderProps) {
   return (
@@ -132,6 +135,17 @@ export function ChatHeader({
             { value: "detailed", label: t("상세"), description: t("추론까지 펼침") },
           ]} />
       </div>
+      {onHandoff && (
+        <button
+          className="icon-button"
+          type="button"
+          data-handoff
+          title={t("다른 에이전트로 이어가기")}
+          onClick={onHandoff}
+        >
+          <ArrowLeftRight size={18} />
+        </button>
+      )}
       {onOpenTree && (
         <button className="icon-button" type="button" title={t("대화 트리")} onClick={onOpenTree}>
           <ListTree size={18} />

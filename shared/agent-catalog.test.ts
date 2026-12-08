@@ -42,7 +42,9 @@ describe("agent catalog", () => {
   it("detects every agent but the login shell by an executable", () => {
     for (const entry of AGENT_CATALOG)
       if (entry.id === "shell") expect(entry.binaries).toEqual([]);
-      else expect(entry.binaries).toContain(entry.id);
+      else expect(entry.binaries.length).toBeGreaterThan(0);
+    // Antigravity's CLI is `agy`, not the agent's name.
+    expect(agentCatalogEntry("antigravity").binaries).toEqual(["agy"]);
   });
 
   it("looks for gjc where the app already does", () => {
@@ -60,12 +62,12 @@ describe("agent catalog", () => {
     for (const entry of AGENT_CATALOG) {
       if (entry.surfaces.includes("chat") || entry.transcript) continue;
       const offered = Object.entries(entry.capabilities).filter(([, value]) => value).map(([key]) => key);
-      expect(offered).toEqual(entry.id === "codex" ? ["git"] : []);
+      expect(offered).toEqual(entry.id === "codex" || entry.id === "antigravity" ? ["git"] : []);
     }
   });
 
   it("offers the git panel to every agent whose session works in a folder it can read, and not to a shell", () => {
-    for (const id of ["claude", "omp", "codex", "gjc"] as const) expect(agentCatalogEntry(id).capabilities.git).toBe(true);
+    for (const id of ["claude", "omp", "codex", "antigravity", "gjc"] as const) expect(agentCatalogEntry(id).capabilities.git).toBe(true);
     expect(agentCatalogEntry("shell").capabilities.git).toBe(false);
   });
 
@@ -86,6 +88,8 @@ describe("agent catalog", () => {
 
   it("runs omp's chat screen on its RPC runtime and every other agent's screens where they were", () => {
     expect(sessionRuntimeFor("omp", "chat")).toBe("omp-rpc");
+    expect(sessionRuntimeFor("antigravity", "chat")).toBe("antigravity-acp");
+    expect(sessionRuntimeFor("antigravity", "terminal")).toBe("herdr");
     expect(sessionRuntimeFor("omp", "terminal")).toBe("herdr");
     expect(sessionRuntimeFor("claude", "terminal")).toBe("herdr");
     expect(sessionRuntimeFor("shell", "terminal")).toBe("herdr");
@@ -94,6 +98,9 @@ describe("agent catalog", () => {
     expect(Object.keys(chat).sort()).toEqual([...SESSION_CAPABILITY_KEYS].sort());
     // omp's chat predicts the next input too, from one side question per turn
     expect(chat).toMatchObject({ send: true, streaming: true, approvals: true, questions: true, goal: true, fork: true, suggestion: true, git: true });
+    const antigravity = agentCatalogEntry("antigravity").chatCapabilities!;
+    expect(Object.keys(antigravity).sort()).toEqual([...SESSION_CAPABILITY_KEYS].sort());
+    expect(antigravity).toMatchObject({ send: true, streaming: true, approvals: true, modelConfig: true, thinking: true, git: true, attachments: true });
   });
 
   it("answers which screens an agent supports", () => {
@@ -101,6 +108,8 @@ describe("agent catalog", () => {
     expect(agentSupportsSurface("omp", "chat")).toBe(true);
     expect(agentSupportsSurface("claude", "terminal")).toBe(true);
     expect(agentSupportsSurface("codex", "chat")).toBe(false);
+    expect(agentSupportsSurface("antigravity", "chat")).toBe(true);
+    expect(agentSupportsSurface("antigravity", "terminal")).toBe(true);
     expect(agentSupportsSurface("gjc", "terminal")).toBe(false);
     expect(agentSupportsSurface("shell", "terminal")).toBe(true);
   });

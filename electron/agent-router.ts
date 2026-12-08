@@ -309,6 +309,22 @@ export class AgentRouter implements RoutingAgentHost {
     return this.controllerFor(sessionId).sendMessage(sessionId, input, options);
   }
 
+  /**
+   * A first message for a session the app just made. A terminal agent's terminal
+   * is started when it has none and the call waits for the agent, which is how a
+   * handoff into Claude Code reaches a session no window has opened yet.
+   */
+  sendFirstMessage(
+    sessionId: string,
+    input: ResolvedMessageInput,
+    options?: { timeoutMs?: number },
+  ): Promise<MessageDelivery> {
+    const controller = this.controllerFor(sessionId);
+    if (controller.sendWhenReady)
+      return controller.sendWhenReady(sessionId, input.text, options);
+    return controller.sendMessage(sessionId, input);
+  }
+
   cancelRun(sessionId: string): Promise<void> {
     return this.controllerFor(sessionId).cancelRun(sessionId);
   }

@@ -33,8 +33,8 @@ export function useCreateSession(
         setAppError("");
         const agentKind = input.agentKind ?? "shell";
         const choice: NewSessionChoice = { agentKind, surface: input.surface ?? agentCatalogEntry(agentKind).defaultSurface };
-        // omp's chat screen is an RPC chat of its own (design §10); every other screen is a herdr terminal
-        const runtime: "omp-rpc" | "herdr" = sessionRuntimeFor(agentKind, choice.surface) === "omp-rpc" ? "omp-rpc" : "herdr";
+        // omp and Antigravity chats are RPC conversations of their own; every other screen is a herdr terminal
+        const runtime = sessionRuntimeFor(agentKind, choice.surface);
         const worktree = input.isolation === "worktree";
         const request = {
           runtime,

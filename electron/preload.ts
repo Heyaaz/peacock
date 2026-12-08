@@ -25,8 +25,10 @@ import type {
   NewSessionChoice,
   RuntimeModeId,
 } from "../shared/agent-contract.js";
+import type { HandoffSessionInput } from "../shared/provider-handoff.js";
 import type { ProductivityDesktopBridge } from "../shared/productivity-ipc.js";
 import { OMP_ACCOUNTS_IPC, type OmpAccountsDesktopBridge, type OmpLoginAnswer, type OmpLoginEvent } from "../shared/omp-accounts.js";
+import { MODEL_USAGE_IPC, type ModelUsageDesktopBridge } from "../shared/model-usage.js";
 import type { DesktopIntegrationPreferences } from "../shared/desktop-integration.js";
 import type { GjcSettingChange } from "../shared/gjc-settings.js";
 import type { ProjectSettings } from "../shared/project-settings.js";
@@ -326,6 +328,8 @@ const gjc: GjcDesktopBridge = Object.freeze({
   listSessions: () => ipcRenderer.invoke(GJC_IPC.listSessions),
   createSession: (input: CreateSessionInput) =>
     ipcRenderer.invoke(GJC_IPC.createSession, input),
+  handoffSession: (input: HandoffSessionInput) =>
+    ipcRenderer.invoke(GJC_IPC.handoffSession, input),
   forkSession: (input: ForkSessionInput) =>
     ipcRenderer.invoke(GJC_IPC.forkSession, input),
   renameSession: (sessionId: string, title: string) =>
@@ -743,6 +747,10 @@ const ompAccounts: OmpAccountsDesktopBridge = Object.freeze({
   },
 });
 
+const usage: ModelUsageDesktopBridge = Object.freeze({
+  read: () => ipcRenderer.invoke(MODEL_USAGE_IPC.read),
+});
+
 contextBridge.exposeInMainWorld(
   "agentControlDesktop",
   Object.freeze({
@@ -763,6 +771,7 @@ contextBridge.exposeInMainWorld(
     quickInput,
     onboarding,
     ompAccounts,
+    usage,
     onCycleEffort: (listener: () => void) => {
       const wrapped = () => listener();
       ipcRenderer.on(DESKTOP_IPC.cycleEffort, wrapped);

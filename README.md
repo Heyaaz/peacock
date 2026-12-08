@@ -5,7 +5,7 @@
 <h1 align="center">Peacock</h1>
 
 <p align="center">
-  A desktop home for coding-agent sessions: Claude Code, omp, Codex and <a href="https://github.com/Yeachan-Heo/gajae-code">GJC</a>.<br>
+  A desktop home for coding-agent sessions: Claude Code, omp, Codex, <a href="https://antigravity.google">Antigravity</a> and <a href="https://github.com/Yeachan-Heo/gajae-code">GJC</a>.<br>
   <sub>macOS · Apple silicon</sub>
 </p>
 
@@ -14,20 +14,22 @@
 </p>
 
 Peacock is an Electron app for running coding agents without living in a terminal.
-Pick the agent per session: Claude Code, omp (Oh My Pi), Codex, GJC, or a plain
-shell. Peacock never embeds an agent. Claude Code, omp and Codex run as their own
-CLI in a terminal that herdr-core keeps alive across app restarts. Claude Code
-and omp report their turns and tool approvals back, so an approval waits on a
-card in the window or on a paired phone, and omp also opens on a chat view that
-Peacock drives over omp's RPC mode. GJC sessions go through GJC's public
+Pick the agent per session: Claude Code, omp (Oh My Pi), Codex, Antigravity, GJC,
+or a plain shell. Peacock never embeds an agent. Claude Code, omp, Codex and
+Antigravity run as their own CLI in a terminal that herdr-core keeps alive across
+app restarts. Claude Code and omp report their turns and tool approvals back, so
+an approval waits on a card in the window or on a paired phone. omp also opens on
+a chat view that Peacock drives over omp's RPC mode, and Antigravity opens on a
+chat Peacock drives over its ACP server (`agy acp`). GJC sessions go through GJC's public
 `gjc sdk session` CLI and the session files GJC already writes, so a request
 started in the app can be checked from the terminal and the other way round.
 
 GJC's chat is the richest: questions, goals, side chat and the model picker.
 omp's chat has most of those, plus next-input suggestions, context, subagent and
-conversation-tree views. Claude Code and Codex get their terminal and remote
-access; Claude Code, like omp, also gets status, approval cards, global search
-and parallel runs.
+conversation-tree views. Antigravity's chat has streaming replies, thought
+cards, tool approvals, its model and effort pickers, and attachments. Claude Code,
+Codex and Antigravity get remote access; Claude Code, like omp, also gets status,
+approval cards, global search and parallel runs.
 
 ## Demo
 
@@ -49,8 +51,8 @@ Each clip is the real app on its built-in sample data.
     <td width="50%" valign="top">
       <strong>Pick the agent per session</strong><br>
       <img src="docs/media/feature-agents.gif?v=0.3.0" alt="Choosing an agent in the new session dialog">
-      <sub>Claude Code, omp, Codex, GJC or a shell. omp also opens on its chat, the
-      others on their terminal or conversation.</sub>
+      <sub>Claude Code, omp, Codex, Antigravity, GJC or a shell. omp and
+      Antigravity also open on their chat, the others on their terminal or conversation.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>omp chat at a glance</strong><br>
@@ -101,7 +103,7 @@ Each clip is the real app on its built-in sample data.
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>Review the changes</strong> <sub>GJC, omp and Claude Code (Codex: view only)</sub><br>
+      <strong>Review the changes</strong> <sub>GJC, omp, Claude Code and Antigravity (Codex: view only)</sub><br>
       <img src="docs/media/feature-review.gif?v=0.3.0" alt="Commenting on diff lines in the changed files panel">
       <sub>Select diff lines, comment, and send the comments back to the agent
       as one review.</sub>
@@ -162,8 +164,8 @@ Each clip is the real app on its built-in sample data.
 - **Projects sidebar.** Sessions group by repository, worktrees included.
   Anything waiting on you sits at the top. Switch to a by-status view any time.
 - **Any coding agent.** New sessions open the agent you chose last (on first
-  launch, the first installed of Claude Code, omp, Codex and GJC), on its
-  terminal or chat view, with a permission mode per session. Terminals keep
+  launch, the first installed of Claude Code, omp, Codex, Antigravity and GJC),
+  on its terminal or chat view, with a permission mode per session. Terminals keep
   running while you look elsewhere and after the app quits. Settings > Agents
   shows what was found on this Mac and each agent's defaults.
 - **Repository screen.** Branches, worktrees, issues, pull requests and CI for
@@ -210,8 +212,8 @@ recording are allowed again, and `gajae://` links keep working.
 The app is not notarized yet. macOS blocks a copy downloaded in a browser, so
 use the installer rather than the ZIP on the releases page.
 
-On first launch, Peacock lists the agents it found (Claude Code, omp, Codex, GJC
-and a shell) and asks which one new sessions open. An agent that is already
+On first launch, Peacock lists the agents it found (Claude Code, omp, Codex,
+Antigravity, GJC and a shell) and asks which one new sessions open. An agent that is already
 installed is ready at once: the first session dialog opens on it. GJC is not
 required. Choosing GJC on a Mac without it walks you through setup:
 

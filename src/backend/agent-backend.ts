@@ -41,6 +41,7 @@ import type {
 } from "../../shared/pull-request";
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import type { DiffScope } from "../../shared/turn-diff";
+import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 
 export interface AgentBackend {
   /**
@@ -51,9 +52,12 @@ export interface AgentBackend {
   readonly remoteAccess?: RemoteAccessBridge;
   /** Whether this backend can create terminal sessions, which only the desktop app runs. */
   readonly terminalSessions?: boolean;
+  /** Whether this backend can hand a conversation to another chat agent (desktop only). */
+  readonly handoffSessions?: boolean;
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;
+  handoffSession(input: HandoffSessionInput): Promise<HandoffResult>;
   forkSession(input: ForkSessionInput): Promise<AgentSession>;
   resumeSession(sessionId: string): Promise<AgentSession>;
   listHistorySessions(): Promise<HistorySession[]>;

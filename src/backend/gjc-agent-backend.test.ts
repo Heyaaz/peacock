@@ -19,6 +19,7 @@ import type {
 } from "../../shared/agent-contract";
 
 class FakeGjcBridge implements GjcDesktopBridge {
+  handoffSession = vi.fn();
   previewFile = vi.fn().mockResolvedValue({
     path: "/tmp/file.md",
     name: "file.md",

@@ -46,6 +46,7 @@ import type {
 } from "../../shared/pull-request";
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import type { DiffScope } from "../../shared/turn-diff";
+import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import { StreamDeltaCoalescer } from "./stream-delta-coalescer";
 
 export class GjcAgentBackend implements AgentBackend {
@@ -72,6 +73,10 @@ export class GjcAgentBackend implements AgentBackend {
 
   get terminalSessions(): boolean {
     return Boolean(this.terminal);
+  }
+
+  get handoffSessions(): boolean {
+    return typeof this.bridge.handoffSession === "function";
   }
 
   private emit(event: AgentEvent): void {
@@ -105,10 +110,13 @@ export class GjcAgentBackend implements AgentBackend {
         ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
       });
     }
-    // an omp chat (design §10) is a session of the main process's router, like GJC's
-    if (input.runtime !== "gjc" && input.runtime !== "omp-rpc")
+    // an omp or Antigravity chat is a session of the main process's router, like GJC's
+    if (input.runtime !== "gjc" && input.runtime !== "omp-rpc" && input.runtime !== "antigravity-acp")
       return Promise.reject(new Error("Hermes is not connected yet"));
     return this.bridge.createSession(input);
+  }
+  handoffSession(input: HandoffSessionInput): Promise<HandoffResult> {
+    return this.bridge.handoffSession(input);
   }
   forkSession(input: ForkSessionInput): Promise<AgentSession> {
     return this.bridge.forkSession(input);

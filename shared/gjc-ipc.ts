@@ -15,6 +15,7 @@ export const GJC_IPC = {
   getConnection: "agent-control:gjc:get-connection",
   listSessions: "agent-control:gjc:list-sessions",
   createSession: "agent-control:gjc:create-session",
+  handoffSession: "agent-control:gjc:handoff-session",
   forkSession: "agent-control:gjc:fork-session",
   resumeSession: "agent-control:gjc:resume-session",
   listHistorySessions: "agent-control:gjc:list-history-sessions",

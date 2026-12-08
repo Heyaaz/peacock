@@ -600,3 +600,9 @@ Apache License
 `src/assets/gjc-mark.svg` is the Gajae Code mascot icon from
 [devswha/gajae-code-app](https://github.com/devswha/gajae-code-app), used under
 the MIT License. Copyright (c) 2026 Hako (devswha).
+
+## Antigravity mark
+
+`src/assets/antigravity-mark.png` is the Antigravity mark from
+[antigravity.google](https://antigravity.google), used only to identify the
+Antigravity CLI agent. Antigravity is a trademark of Google LLC.

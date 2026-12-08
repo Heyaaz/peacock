@@ -629,6 +629,7 @@ describe("ParallelRunService with a terminal agent (P6)", () => {
       ["claude", true],
       ["omp", false],
       ["codex", false],
+      ["antigravity", false],
       ["gjc", true],
       ["shell", false],
     ]);

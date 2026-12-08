@@ -73,6 +73,7 @@ describe("capabilitiesOf runtime defaults", () => {
     expect(normalizeRuntimeKind("gjc")).toBe("gjc");
     expect(normalizeRuntimeKind("other")).toBeUndefined();
     expect(normalizeRuntimeKind("omp-rpc")).toBe("omp-rpc");
+    expect(normalizeRuntimeKind("antigravity-acp")).toBe("antigravity-acp");
   });
 
   it("tells a terminal session from a GJC conversation by its runtime or its agent", () => {
@@ -83,6 +84,7 @@ describe("capabilitiesOf runtime defaults", () => {
     expect(runsInTerminal({ runtime: "gjc", agentKind: "gjc" })).toBe(false);
     // an omp RPC chat is a conversation the app drives, though its agent is omp (design §10)
     expect(runsInTerminal({ runtime: "omp-rpc", agentKind: "omp" })).toBe(false);
+    expect(runsInTerminal({ runtime: "antigravity-acp", agentKind: "antigravity" })).toBe(false);
     expect(runsInTerminal({ runtime: "herdr", agentKind: "omp" })).toBe(true);
   });
 
@@ -137,7 +139,7 @@ describe("capabilitiesOf reported values", () => {
 
 describe("agent kinds", () => {
   it("lists the agents the design names", () => {
-    expect([...AGENT_KIND_IDS]).toEqual(["claude", "omp", "codex", "gjc", "shell"]);
+    expect([...AGENT_KIND_IDS]).toEqual(["claude", "omp", "codex", "antigravity", "gjc", "shell"]);
   });
 
   it("recognizes only those names", () => {

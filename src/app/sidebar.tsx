@@ -31,6 +31,7 @@ import {
 } from "./format";
 import type { ParallelGroup } from "../../shared/parallel-run";
 import { Dropdown } from "./primitives";
+import { UsageFooter } from "./usage-footer";
 import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
 import { sessionListModel } from "./sidebar-model";
@@ -756,6 +757,7 @@ function SidebarView({
       </div>
 
       <div className="sidebar-footer">
+        <UsageFooter />
         {appUpdate?.state === "available" && onInstallAppUpdate && (
           <button
             type="button"
@@ -852,7 +854,9 @@ function SidebarView({
                   the only removal that actually completes is hiding the row here.
                   It is a separate item, not a silent substitute: the label says the
                   history stays. */}
-              {!runsInTerminal(contextMenu.session) && contextMenu.session.runtime !== "omp-rpc" && (
+              {!runsInTerminal(contextMenu.session) &&
+                contextMenu.session.runtime !== "omp-rpc" &&
+                contextMenu.session.runtime !== "antigravity-acp" && (
               <button
                 type="button"
                 onClick={() => {

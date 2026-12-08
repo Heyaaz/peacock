@@ -37,6 +37,14 @@ describe("session read performance", () => {
     state.locateSharedTranscriptFile = vi.fn(async () => undefined);
     state.discoveredRunState = vi.fn(async () => "idle");
     state.sessionParentId = vi.fn(async () => undefined);
+    Object.assign(state, {
+      sessionMetadata: {
+        forgetHiddenOutside: vi.fn(), listWorkspaces: () => ["/other-repo"],
+        isHidden: () => false, getOwnership: (id: string) => (id === "elsewhere" ? "gajae" : undefined),
+        getWorkspace: () => undefined, getUnread: () => false,
+        getWorktree: () => undefined, getWorkLink: () => undefined, getAlias: () => undefined,
+      },
+    });
     const list = vi.spyOn(GjcSdkCli.prototype, "listSessions").mockResolvedValue([
       { sessionId: "elsewhere", repo: "/other-repo", live: true, deleted: false, endpointGeneration: 1 },
     ]);
@@ -93,7 +101,8 @@ describe("session read performance", () => {
     state.sessionMetadata = {
       forgetHiddenOutside: vi.fn(), listWorkspaces: () => ["/repo"],
       isHidden: (id: string) => id === "hidden",
-      getOwnership: () => undefined, getUnread: () => false,
+      getOwnership: (id: string) => (id === "live" ? "gajae" : undefined),
+      getWorkspace: () => undefined, getUnread: () => false,
       getWorktree: () => undefined, getWorkLink: () => undefined, getAlias: () => undefined,
     };
     state.locateSharedTranscriptFile = vi.fn(async () => undefined);

@@ -299,6 +299,7 @@ describe("when a turn starts", () => {
     expect(supportsTurnDiff({ ...base, runtime: "herdr", agentKind: "claude", capabilities: { git: true } })).toBe(true);
     expect(supportsTurnDiff({ ...base, runtime: "herdr", agentKind: "omp", capabilities: { git: true } })).toBe(true);
     expect(supportsTurnDiff({ ...base, runtime: "herdr", agentKind: "codex", capabilities: { git: true } })).toBe(false);
+    expect(supportsTurnDiff({ ...base, runtime: "herdr", agentKind: "antigravity", capabilities: { git: true } })).toBe(false);
     expect(supportsTurnDiff({ workspace: "", runtime: "gjc" })).toBe(false);
   });
 

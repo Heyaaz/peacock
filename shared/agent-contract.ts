@@ -10,19 +10,21 @@ import type { AgentLaunchOptions } from "./agent-launch.js";
 import type { PullRequestInput, PullRequestQuery, PullRequestStatus } from "./pull-request.js";
 import type { DiffScope, TurnDiffState } from "./turn-diff.js";
 import type { GithubPullSummary } from "./repo-ipc.js";
+import type { HandoffResult, HandoffSessionInput } from "./provider-handoff.js";
 
 /**
  * Where a session runs.
  *
  * `gjc` is a GJC conversation in the app. `herdr` is every session that runs
- * in a terminal -- Claude Code, omp, codex or a shell -- on herdr-core, or in the
- * app's own pty where herdr-core is unavailable (docs/design/agent-runtime-herdr.md).
- * `omp-rpc` is an omp chat the app drives over `omp --mode rpc-ui` (design §10):
- * a conversation like GJC's, with no terminal. What a session offers comes from
+ * in a terminal -- Claude Code, omp, codex, Antigravity or a shell -- on herdr-core,
+ * or in the app's own pty where herdr-core is unavailable (docs/design/agent-runtime-herdr.md).
+ * `omp-rpc` is an omp chat the app drives over `omp --mode rpc-ui` (design §10)
+ * and `antigravity-acp` is an Antigravity chat the app drives over `agy acp`:
+ * conversations like GJC's, with no terminal. What a session offers comes from
  * its `agentKind`, `surfaces` and `capabilities`, never from the runtime.
  * `hermes` names the mock backend's rows only; no host creates one.
  */
-export type RuntimeKind = "gjc" | "hermes" | "herdr" | "omp-rpc";
+export type RuntimeKind = "gjc" | "hermes" | "herdr" | "omp-rpc" | "antigravity-acp";
 
 /**
  * A runtime name as an older host or client may still send it: hosts before the
@@ -30,7 +32,13 @@ export type RuntimeKind = "gjc" | "hermes" | "herdr" | "omp-rpc";
  */
 export function normalizeRuntimeKind(value: unknown): RuntimeKind | undefined {
   if (value === "terminal") return "herdr";
-  return value === "gjc" || value === "herdr" || value === "hermes" || value === "omp-rpc" ? value : undefined;
+  return value === "gjc" ||
+    value === "herdr" ||
+    value === "hermes" ||
+    value === "omp-rpc" ||
+    value === "antigravity-acp"
+    ? value
+    : undefined;
 }
 
 /**
@@ -39,12 +47,12 @@ export function normalizeRuntimeKind(value: unknown): RuntimeKind | undefined {
  * other than GJC came from a host that ran every such agent in a terminal.
  */
 export function runsInTerminal(session: Pick<AgentSession, "runtime" | "agentKind">): boolean {
-  if (session.runtime === "omp-rpc") return false;
+  if (session.runtime === "omp-rpc" || session.runtime === "antigravity-acp") return false;
   return session.runtime === "herdr" || (session.runtime as string) === "terminal" || (session.agentKind !== undefined && session.agentKind !== "gjc");
 }
 
 /** The coding agents a session can run, as shared/agent-catalog.ts lists them. */
-export const AGENT_KIND_IDS = ["claude", "omp", "codex", "gjc", "shell"] as const;
+export const AGENT_KIND_IDS = ["claude", "omp", "codex", "antigravity", "gjc", "shell"] as const;
 
 export type AgentKindId = (typeof AGENT_KIND_IDS)[number];
 
@@ -1523,6 +1531,11 @@ export interface GjcDesktopBridge {
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;
+  /**
+   * Creates a session of another chat agent in the source's folder and sends it
+   * the source's conversation as its first message. Desktop only.
+   */
+  handoffSession(input: HandoffSessionInput): Promise<HandoffResult>;
   forkSession(input: ForkSessionInput): Promise<AgentSession>;
   resumeSession(sessionId: string): Promise<AgentSession>;
   listHistorySessions(): Promise<HistorySession[]>;

@@ -85,6 +85,10 @@ import { OmpRpcController } from "./omp-rpc/controller.js";
 import { OmpAccounts } from "./omp-rpc/accounts.js";
 import { registerOmpAccountsIpc } from "./omp-accounts-ipc.js";
 import { OmpRpcSessionStore } from "./omp-rpc/session-store.js";
+import { AntigravityAcpController } from "./antigravity-acp/controller.js";
+import { AntigravityAcpSessionStore } from "./antigravity-acp/session-store.js";
+import { readModelUsage } from "./model-usage.js";
+import { MODEL_USAGE_IPC } from "../shared/model-usage.js";
 import { HC_BUNDLE, HC_VERSION } from "./herdr-core/version.js";
 import {
   DesktopIntegration,
@@ -953,6 +957,31 @@ const ompRpc = new OmpRpcController({
   extraArgs: hcAgentSmokePhase ? (process.env.GAJAE_SMOKE_OMP_ARGS?.split(" ").filter(Boolean) ?? []) : [],
 });
 agentRouter.registerRuntime("omp-rpc", ompRpc);
+// Antigravity's chat is its ACP server (`agy acp`), one process per chat, ending with the app.
+const antigravityAcp = new AntigravityAcpController({
+  store: new AntigravityAcpSessionStore(userDataDirectory),
+  detect: () => agentDetector.detect("antigravity"),
+  environment: () => userLoginPath().then((pathValue) => agentEnvironment(process.env, pathValue)),
+  commandRules,
+  prepareWorktree: prepareProjectWorktree,
+  emit: (event) => broadcastAgentEvent(event),
+  claim: (sessionId) => agentRouter.claimSession(sessionId, "antigravity-acp"),
+});
+agentRouter.registerRuntime("antigravity-acp", antigravityAcp);
+// What each subscription has left, read from local traces (Codex rollouts, Claude's
+// status line, `agy -p /usage`). A window may read it at any time; the Antigravity
+// answer is cached in the reader because running its CLI is the only expensive part.
+const unregisterModelUsageIpc = (() => {
+  ipcMain.handle(
+    MODEL_USAGE_IPC.read,
+    ipcSecurity.guarded(async () =>
+      readModelUsage({
+        resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
+      }),
+    ),
+  );
+  return () => ipcMain.removeHandler(MODEL_USAGE_IPC.read);
+})();
 // omp's sign-in in the settings: an omp of its own with no session, started when asked
 const ompAccounts = new OmpAccounts({
   detect: () => agentDetector.detect("omp"),
@@ -1922,6 +1951,7 @@ app.on("before-quit", () => {
   unregisterOmpAccountsIpc();
   ompAccounts.dispose();
   unregisterSettingsIpc();
+  unregisterModelUsageIpc();
   unregisterDesktopServicesIpc();
   unregisterProductivityIpc();
   unregisterAutomationIpc();

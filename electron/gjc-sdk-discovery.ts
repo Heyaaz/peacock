@@ -306,6 +306,12 @@ export async function discoverSessions(host: DiscoveryHost): Promise<AgentSessio
       }
     }),
   );
+  // The broker index carries every live GJC session on this machine, including the
+  // ones another terminal or app started. Only a session this window knows belongs
+  // in the rail: one it created or opened -- recorded as `gajae` ownership or a
+  // workspace of its own -- or one it is driving right now. Anything else stays out
+  // of the list, and its history stays reachable from the history picker, which
+  // records the session like any other once it is opened.
   const listed = [
     ...new Map(
       pages.flat().map((session) => [session.sessionId, session]),
@@ -313,6 +319,13 @@ export async function discoverSessions(host: DiscoveryHost): Promise<AgentSessio
   ]
     .filter((session) => !host.sessionMetadata?.isHidden(session.sessionId))
     .filter((session) => !deadSessionIds.has(session.sessionId))
+    .filter(({ sessionId }) =>
+      host.attachedSessions.has(sessionId) ||
+      host.terminalOnlySessions.has(sessionId) ||
+      host.activePromptSessions.has(sessionId) ||
+      host.sessions.get(sessionId)?.ownership === "gajae" ||
+      host.sessionMetadata?.getOwnership(sessionId) === "gajae" ||
+      host.sessionMetadata?.getWorkspace(sessionId) !== undefined)
     .sort(
       (left, right) =>
         (liveRanks.get(right.sessionId) ?? 0) -

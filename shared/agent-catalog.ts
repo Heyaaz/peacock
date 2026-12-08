@@ -51,7 +51,7 @@ export interface AgentCatalogEntry {
    * runtime's transcript reader: omp's chat is its own RPC process (design §10). Unset means
    * the chat screen reads the terminal agent's transcript.
    */
-  chatRuntime?: "omp-rpc";
+  chatRuntime?: "omp-rpc" | "antigravity-acp";
   /** The most that chat runtime's sessions can offer (`capabilities` stays the terminal's). */
   chatCapabilities?: Readonly<SessionCapabilities>;
   /**
@@ -166,6 +166,31 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     capabilities: { ...none, git: true },
   },
   {
+    id: "antigravity",
+    name: "Antigravity",
+    binaries: ["agy"],
+    installDirs: ["~/.local/bin"],
+    versionArgs: ["--version"],
+    // The CLI's TUI is its terminal; `agy acp` gives it a chat the app drives, and that is
+    // what a new session opens on.
+    surfaces: ["terminal", "chat"],
+    transcript: false,
+    defaultSurface: "chat",
+    capabilities: { ...none, git: true },
+    chatRuntime: "antigravity-acp",
+    chatCapabilities: {
+      ...none,
+      send: true,
+      cancel: true,
+      approvals: true,
+      modelConfig: true,
+      thinking: true,
+      git: true,
+      attachments: true,
+      streaming: true,
+    },
+  },
+  {
     id: "gjc",
     name: "GJC",
     binaries: ["gjc"],
@@ -225,10 +250,11 @@ export function agentCatalogEntry(id: AgentKindId): AgentCatalogEntry {
 }
 
 /**
- * The runtime a new session of this agent runs on for the screen chosen: omp's chat is an RPC
- * session of its own, every other non-GJC agent runs in a herdr terminal (its chat reads that).
+ * The runtime a new session of this agent runs on for the screen chosen: omp's and Antigravity's
+ * chats are RPC sessions of their own, every other non-GJC agent runs in a herdr terminal (its
+ * chat reads that).
  */
-export function sessionRuntimeFor(id: AgentKindId, surface: SessionSurface): "gjc" | "herdr" | "omp-rpc" {
+export function sessionRuntimeFor(id: AgentKindId, surface: SessionSurface): "gjc" | "herdr" | "omp-rpc" | "antigravity-acp" {
   if (id === "gjc") return "gjc";
   const entry = agentCatalogEntry(id);
   return surface === "chat" && entry.chatRuntime ? entry.chatRuntime : "herdr";
@@ -236,11 +262,13 @@ export function sessionRuntimeFor(id: AgentKindId, surface: SessionSurface): "gj
 
 /**
  * The agent a session talks to, from its runtime when it names none: a herdr session without
- * one is a shell, an omp RPC chat is omp's. Hermes is no agent of the catalog.
+ * one is a shell, an omp RPC chat is omp's, an Antigravity ACP chat is Antigravity's. Hermes is
+ * no agent of the catalog.
  */
 export function sessionAgentKind(session: { runtime?: string; agentKind?: AgentKindId }): AgentKindId | undefined {
   if (session.agentKind) return session.agentKind;
   if (session.runtime === "omp-rpc") return "omp";
+  if (session.runtime === "antigravity-acp") return "antigravity";
   if (session.runtime === "herdr") return "shell";
   if (session.runtime === "gjc") return "gjc";
   return undefined;

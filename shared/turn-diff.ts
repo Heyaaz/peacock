@@ -44,12 +44,12 @@ export const TURN_DIFF_UNTRACKED_LIMIT = 5000;
 
 /**
  * Whether the app can see when this session's turns start: a GJC chat, an omp chat and a Claude Code or
- * omp terminal report it as a status change. Codex reports none it can be trusted by, and a shell runs
- * no turns.
+ * omp terminal report it as a status change. Codex and Antigravity report none it can be trusted by,
+ * and a shell runs no turns.
  */
 export function supportsTurnDiff(
   session: Pick<AgentSession, "agentKind" | "runtime" | "capabilities" | "workspace">,
 ): boolean {
-  if (session.agentKind === "codex" || session.agentKind === "shell") return false;
+  if (session.agentKind === "codex" || session.agentKind === "antigravity" || session.agentKind === "shell") return false;
   return capabilitiesOf(session).git && session.workspace.trim() !== "";
 }

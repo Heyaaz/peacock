@@ -35,6 +35,26 @@ describe("createSessionInput for an omp chat (design §10)", () => {
   });
 });
 
+describe("createSessionInput for an Antigravity chat", () => {
+  const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-agy-input-")));
+
+  it("takes Antigravity in a folder as it is, with the launch options it takes", () => {
+    expect(
+      createSessionInput({ runtime: "antigravity-acp", workspace, agentKind: "antigravity", title: "chat", launch: { model: "gemini-4-neon", effort: "high", permissionMode: "auto" } }),
+    ).toEqual({ runtime: "antigravity-acp", workspace, isolation: "workspace", agentKind: "antigravity", surface: "chat", title: "chat", launch: { model: "gemini-4-neon", effort: "high", permissionMode: "auto" } });
+  });
+
+  it("takes a new worktree and refuses another agent or an option Antigravity does not take", () => {
+    expect(createSessionInput({ runtime: "antigravity-acp", workspace, isolation: "worktree", worktreeBranch: "peacock/a-1" })).toMatchObject({
+      runtime: "antigravity-acp",
+      isolation: "worktree",
+      worktreeBranch: "peacock/a-1",
+    });
+    expect(() => createSessionInput({ runtime: "antigravity-acp", workspace, agentKind: "omp" })).toThrow("An Antigravity chat runs Antigravity");
+    expect(() => createSessionInput({ runtime: "antigravity-acp", workspace, launch: { permissionMode: "bypassPermissions" } })).toThrow("not one antigravity takes");
+  });
+});
+
 describe("questionSubmission", () => {
   it.each([
     { kind: "value", value: "  exact option  " },

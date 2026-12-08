@@ -24,8 +24,9 @@ import { Menu, Plus, X } from "lucide-react";
 import { TerminalView } from "./terminal-view";
 import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalChatComposer } from "./terminal-chat-composer";
-import { capabilitiesOf, runsInTerminal, type MessageDelivery, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
+import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
 import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
+import { canHandoffFrom } from "../../shared/provider-handoff";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Composer,
@@ -65,6 +66,7 @@ import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
 import { ChatHeader } from "./chat-header";
+import { HandoffDialog } from "./handoff-dialog";
 import { LoginHintContext } from "./login-hint";
 import { OnboardingView } from "./onboarding-view";
 import type { OnboardingStep } from "../../shared/onboarding";
@@ -214,6 +216,7 @@ export default function App() {
   // which is the one append that may move a view someone had scrolled away from.
   const [sentRequestToken, setSentRequestToken] = useState(0);
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [handoffSource, setHandoffSource] = useState<AgentSession | null>(null);
   const [historySessions, setHistorySessions] = useState<HistorySession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -554,8 +557,12 @@ export default function App() {
       : null;
   const terminalSession = terminalRuntime && !agentChat ? selectedSession : null;
   const chatId = terminalSession ? null : selectedId;
-  // an omp chat (design §10) is a conversation like GJC's, with omp's own features: GJC's reads
-  // (goal, subagents, git) follow what the session says it offers
+  // an omp or Antigravity chat is a conversation like GJC's, with its agent's own features:
+  // GJC's reads (goal, subagents, git) follow what the session says it offers
+  const rpcChat =
+    selectedSession?.runtime === "omp-rpc" || selectedSession?.runtime === "antigravity-acp"
+      ? selectedSession
+      : null;
   const ompChat = selectedSession?.runtime === "omp-rpc" ? selectedSession : null;
   // GJC down takes over the window only where GJC is needed: with nothing selected, or on a
   // GJC session. Another agent's session stays open, its runtime is not GJC's.
@@ -571,8 +578,8 @@ export default function App() {
         ? (agentSurfaces[agentChat.id] ?? agentEntry.defaultSurface)
         : "chat"
       : null;
-  // an omp chat has no terminal of its own here: it always shows its conversation
-  const viewSurface = agentSurface ?? (ompChat ? "chat" : surface);
+  // an RPC chat has no terminal of its own here: it always shows its conversation
+  const viewSurface = agentSurface ?? (rpcChat ? "chat" : surface);
   const setViewSurface = useCallback(
     (next: SessionSurface): void => {
       if (!agentChat) {
@@ -861,7 +868,7 @@ export default function App() {
     terminalRuntime ? null : selectedSession,
     connection,
     language,
-    !ompChat,
+    !rpcChat,
   );
   const recentWorkspaces = useMemo(
     () => [
@@ -1106,6 +1113,34 @@ export default function App() {
       setAppError(error instanceof Error ? error.message : String(error));
     }
   }
+
+  /**
+   * Opens the chosen agent's chat in this folder and sends it the carried
+   * conversation. The host builds the context from the source transcript, so the
+   * window only picks the target.
+   */
+  async function handoffSession(
+    session: AgentSession,
+    targetAgentKind: AgentKindId,
+  ): Promise<void> {
+    const result = await backend.handoffSession({
+      sourceSessionId: await resolveSessionId(session.id),
+      targetAgentKind,
+    });
+    const created = result.session;
+    setSessions((current) => [
+      created,
+      ...current.filter((item) => item.id !== created.id),
+    ]);
+    setSelectedId(created.id);
+    setTranscripts((current) => cacheTranscript(current, created.id, []));
+    setHandoffSource(null);
+  }
+
+  const loadHandoffTranscript = useCallback(
+    (sessionId: string) => backend.getTranscript(sessionId),
+    [backend],
+  );
 
   const { onHideSession, onDeleteSession } = useSessionRemoval(
     backend,
@@ -1499,13 +1534,16 @@ export default function App() {
             inspectorOpen={inspectorOpen}
             setInspectorOpen={setInspectorOpen}
             {...(askSideBackend && !agentChat && selectedCapabilities?.sideQuestion ? { sideOpen, setSideOpen } : {})}
-            terminalAgent={agentChat !== null || ompChat !== null}
+            terminalAgent={agentChat !== null || rpcChat !== null}
             {...(ompChat ? { subagentsOpen, setSubagentsOpen } : {})}
             {...(selectedCapabilities?.sessionTree && backend.getSessionTree
               ? { onOpenTree: () => setTreeDialogFor(selectedSession.id) }
               : {})}
-            surfaceToggle={!ompChat && (!agentChat || agentTerminalReachable)}
-            {...(ompChat ? { changedFiles: Boolean(selectedCapabilities?.git) } : {})}
+            {...(backend.handoffSessions && !remoteViewOnly && canHandoffFrom(selectedSession)
+              ? { onHandoff: () => setHandoffSource(selectedSession) }
+              : {})}
+            surfaceToggle={!rpcChat && (!agentChat || agentTerminalReachable)}
+            {...(rpcChat ? { changedFiles: Boolean(selectedCapabilities?.git) } : {})}
           />
           {treeDialogFor === selectedSession.id && (
             <SessionTreeDialog
@@ -1612,10 +1650,10 @@ export default function App() {
                               (model?.currentValue !== undefined ? String(model.currentValue) : undefined);
                           })(),
                         modelPending: true,
-                        commandExamples: ompChat ? "/compact, /model" : "/compact, /resume",
-                        // an omp chat's folder is its process's: another folder is another session, from 새 세션
-                        recentWorkspaces: ompChat ? [selectedSession.workspace] : recentWorkspaces,
-                        ...(ompChat
+                        commandExamples: ompChat ? "/compact, /model" : rpcChat ? "/model" : "/compact, /resume",
+                        // an RPC chat's folder is its process's: another folder is another session, from 새 세션
+                        recentWorkspaces: rpcChat ? [selectedSession.workspace] : recentWorkspaces,
+                        ...(rpcChat
                           ? {}
                           : {
                               onWorkspaceChange: (workspace: string) =>
@@ -1740,7 +1778,7 @@ export default function App() {
                   )}
                   sessionTitle={selectedSession.title}
                   workspace={selectedSession.workspace}
-                  workspaces={ompChat ? recentWorkspaces.filter((workspace) => workspace !== selectedSession.workspace) : recentWorkspaces}
+                  workspaces={rpcChat ? recentWorkspaces.filter((workspace) => workspace !== selectedSession.workspace) : recentWorkspaces}
                   commands={selectedCommands}
                   commandsLoad={commandsLoad}
                   configOptions={composerConfigOptions}
@@ -1756,8 +1794,8 @@ export default function App() {
                   onFlushQueued={onComposerFlushQueued}
                   onCompact={onComposerCompact}
                   onNewSession={onComposerNewSession}
-                  onLogin={onboardingBridge && !ompChat ? openLogin : undefined}
-                  onResumePicker={!ompChat && !remoteViewOnly ? openResumePickerStable : undefined}
+                  onLogin={onboardingBridge && !rpcChat ? openLogin : undefined}
+                  onResumePicker={!rpcChat && !remoteViewOnly ? openResumePickerStable : undefined}
                   onWorkspaceChange={onComposerWorkspaceChange}
                   onConfigChange={onComposerConfigChange}
                   onCycleThinking={onComposerCycleThinking}
@@ -1781,7 +1819,7 @@ export default function App() {
                 />
               )
             ) : (
-              terminalMounted && !ompChat && (
+              terminalMounted && !rpcChat && (
                 <TerminalView
                   key={selectedSession.workspace || selectedSession.id}
                   cwd={selectedSession.workspace}
@@ -1820,7 +1858,7 @@ export default function App() {
                 }
               />
             )}
-            {surface === "chat" && !agentChat && !ompChat && inspectorOpen && (
+            {viewSurface === "chat" && !agentChat && !rpcChat && inspectorOpen && (
               <Inspector
                 session={selectedSession}
                 transcript={selectedTranscript}
@@ -1831,7 +1869,7 @@ export default function App() {
                 onClose={closeInspector}
               />
             )}
-            {surface === "chat" && !agentChat && (!ompChat || selectedCapabilities?.git) && diffOpen && (
+            {viewSurface === "chat" && !agentChat && (!rpcChat || selectedCapabilities?.git) && diffOpen && (
               <DiffPanel
                 session={selectedSession}
                 backend={backend}
@@ -1929,6 +1967,15 @@ export default function App() {
           busyId={resumingId}
           onClose={() => setResumeOpen(false)}
           onOpen={(sessionId) => void openHistorySession(sessionId)}
+        />
+      )}
+      {handoffSource && (
+        <HandoffDialog
+          source={handoffSource}
+          transcript={transcripts[handoffSource.id] ?? EMPTY_TRANSCRIPT}
+          loadTranscript={loadHandoffTranscript}
+          onCancel={() => setHandoffSource(null)}
+          onHandoff={(target) => handoffSession(handoffSource, target)}
         />
       )}
       {settingsOpen && (

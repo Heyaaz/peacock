@@ -36,6 +36,34 @@ The default model preset is `codex-medium` (Settings > Agents > GJC, Model profi
 default approvals, sign-in and the GJC update check; the other GJC pages (detailed
 settings, MCP servers, skills and plugins, usage, automations) are linked from it.
 
+## Antigravity setup details
+
+Antigravity sessions can open on its terminal or on a chat Peacock drives over the
+Antigravity CLI's Agent Client Protocol server (`agy acp`). Install the CLI with
+Google's installer, then run it once to sign in:
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy
+```
+
+The installer puts `agy` in `~/.local/bin`, one of the places Settings > Agents
+looks when `PATH` has none. Settings > Agents > Antigravity also takes an explicit
+executable, plus the default model, effort (`low` through `max`) and execution
+mode (`default`, `accept-edits`, `auto`, `plan`) for new sessions.
+
+The chat starts one `agy acp` process per conversation. It streams replies and
+thoughts, shows tool calls and approval cards, and lists the model, thinking and
+mode pickers the agent reports. Its transcript is read from ACP: the app replays
+the agent's history with `session/load` after a restart, and search and a paired
+device can read the rows while the chat is open. The terminal screen is the CLI's
+own TUI and has no chat rows.
+
+Antigravity's sign-in lives in its own keyring; Peacock does not store it. A
+paired device reads the same chat rows through the desktop app, which starts the
+chat's process when the conversation is opened; the phone needs the desktop app
+running, as it does for every session.
+
 ## Conversations
 
 Type a request and press Enter. A message takes up to 5 files and 6 images (10 MiB each). Files are sent as local paths. In a GJC chat, images are uploaded to GJC (`turn.image.*`) and reach the model as images with the prompt, on one `gjc sdk serve --stdio` relay per message, because GJC keeps a staged image only on the connection that uploaded it. PNG, JPEG, WebP and still GIF up to 20 MiB qualify. A message with any other image, a GJC without image uploads, or an upload GJC refuses sends its images as local paths instead, which the model opens with GJC `read`. Images sent into a running turn (steer) also go as paths. An omp chat sends images in its prompt along with their local paths, and other files as
@@ -304,11 +332,13 @@ about 15 s, or about 70 s when that GJC left its lock behind (6 of 6 runs passed
 Right-clicking a row also offers Hide from list, which removes only the row and
 leaves GJC's history alone. It is offered for GJC sessions only.
 
-Other agents: Delete on a terminal session (Claude Code, omp, Codex, a shell)
+Other agents: Delete on a terminal session (Claude Code, omp, Codex, Antigravity, a shell)
 asks first, ends its terminal and removes the session from Peacock; the agent's own
 transcript file stays where the agent keeps it. Delete on an omp chat removes it
 from the list and stops its omp process; omp's session file stays in omp's
-history, where a terminal can resume it. Delete on any session started in a worktree Peacock
+history, where a terminal can resume it. Delete on an Antigravity chat stops its
+`agy acp` process and removes the row; the conversation stays in Antigravity's
+history. Delete on any session started in a worktree Peacock
 made also asks whether to remove that worktree and its branch (see
 [Sessions in their own worktree](#sessions-in-their-own-worktree)).
 
@@ -627,6 +657,12 @@ attaching is refused, so the failure is reported on the session rather than
 holding the dialog open.
 
 The full session id sits under the title in the inspector and copies on click.
+
+The rail lists the sessions this window created or opened. A session another
+terminal or app started stays out of it -- the broker index carries every live
+session on the machine, so listing those filled the rail with work that belongs to
+the other window -- until it is opened here from the picker, which records it and
+lists it from then on.
 
 ## Projects and the repository screen
 

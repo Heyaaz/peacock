@@ -81,6 +81,7 @@ const EXTRA_CALLS = new Set([
   "getSessionTree",
   "navigateSessionTree",
   "abortUserShell",
+  "sendFirstMessage",
 ]);
 
 /** Router members that place calls rather than forward them. */
@@ -249,6 +250,27 @@ describe("AgentRouter with a second runtime", () => {
     expect(herdr.sendMessage).not.toHaveBeenCalled();
     expect(gjc.sendMessage).not.toHaveBeenCalled();
     expect(router.sessionOfTool("omp-new:call_1")).toBe("omp-new");
+  });
+
+  it("sends a first message through a terminal runtime's wait-for-ready path", async () => {
+    const router = new AgentRouter(fakeHost());
+    const sendWhenReady = vi.fn(async () => "prompt" as const);
+    router.registerRuntime("herdr", fakeRuntime({ sendWhenReady }));
+    router.claimSession("h1", "herdr");
+
+    await expect(
+      router.sendFirstMessage("h1", input, { timeoutMs: 1234 }),
+    ).resolves.toBe("prompt");
+    expect(sendWhenReady).toHaveBeenCalledWith("h1", "hello", {
+      timeoutMs: 1234,
+    });
+  });
+
+  it("falls back to sendMessage for a runtime without a terminal wait", async () => {
+    const gjc = fakeHost();
+    const router = new AgentRouter(gjc);
+    await router.sendFirstMessage("g1", input);
+    expect(gjc.sendMessage).toHaveBeenCalledWith("g1", input);
   });
 
   it("refuses a facet the owner lacks as a rejected promise, not a throw", async () => {

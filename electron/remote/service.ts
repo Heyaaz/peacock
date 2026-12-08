@@ -8,6 +8,7 @@ import {
   type TailscaleSummary,
 } from "../../shared/remote-protocol.js";
 import { DeviceStore } from "./devices.js";
+import { OperationReceiptFile } from "./operation-receipts.js";
 import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteServer } from "./server.js";
 import { RemoteSettingsStore } from "./settings.js";
@@ -252,6 +253,12 @@ export class RemoteAccessService {
       allowedHosts: () => this.allowedHosts(),
       allowedOrigins: () => this.allowedOrigins(port),
       identity: () => this.ownerIdentity(),
+      receipts: new OperationReceiptFile(
+        path.join(
+          this.options.userDataDirectory,
+          "remote-operation-receipts.jsonl",
+        ),
+      ),
       log: this.log,
     });
     try {

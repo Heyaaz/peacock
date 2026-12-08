@@ -6,6 +6,7 @@ describe("launchOptionsFault", () => {
     expect(launchOptionsFault("claude", { model: "opus[1m]", effort: "xhigh", permissionMode: "plan" })).toBeNull();
     expect(launchOptionsFault("codex", { model: "gpt-5.2", effort: "ultra" })).toBeNull();
     expect(launchOptionsFault("omp", { model: "openai/gpt-5.2" })).toBeNull();
+    expect(launchOptionsFault("antigravity", { model: "gemini-3-pro", effort: "xhigh", permissionMode: "auto" })).toBeNull();
     expect(launchOptionsFault("shell", undefined)).toBeNull();
   });
 
@@ -33,6 +34,12 @@ describe("launchArgs", () => {
     expect(launchArgs("omp", { model: "opus" })).toEqual(["--model=opus"]);
     expect(launchArgs("omp", { permissionMode: "always-ask" })).toEqual(["--approval-mode=always-ask"]);
     expect(launchOptionsFault("omp", { permissionMode: "bypassPermissions" })).toMatch(/not one omp takes/u);
+    expect(launchArgs("antigravity", { model: "gemini-3-pro", effort: "high", permissionMode: "accept-edits" })).toEqual([
+      "--model", "gemini-3-pro", "--effort", "high", "--mode", "accept-edits",
+    ]);
+    // `default` is the absence of --mode, which has no default value.
+    expect(launchArgs("antigravity", { permissionMode: "default" })).toEqual([]);
+    expect(launchOptionsFault("antigravity", { permissionMode: "bypassPermissions" })).toMatch(/not one antigravity takes/u);
     expect(launchArgs("claude", undefined)).toEqual([]);
   });
 

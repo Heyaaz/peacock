@@ -1,6 +1,7 @@
 import { Bot, SquareTerminal } from "lucide-react";
 import { useId } from "react";
 import type { AgentKindId } from "../../shared/agent-contract";
+import antigravityMark from "../assets/antigravity-mark.png";
 import gjcMark from "../assets/gjc-mark.svg";
 
 /**
@@ -8,8 +9,8 @@ import gjcMark from "../assets/gjc-mark.svg";
  *
  * The marks come from the agents' own projects: omp's favicon (the gradient π on
  * its dark tile), GJC's mascot mark from the Gajae Code App, the Claude starburst,
- * and the OpenAI knot for Codex. A shell keeps the terminal and a session without
- * a known agent the generic bot.
+ * the OpenAI knot for Codex, and Antigravity's arch. A shell keeps the terminal and
+ * a session without a known agent the generic bot.
  */
 export function AgentMark({ agentKind, size = 14 }: { agentKind?: AgentKindId | null; size?: number }) {
   const gradient = `omp-${useId().replace(/[^a-zA-Z0-9_-]/gu, "")}`;
@@ -29,6 +30,8 @@ export function AgentMark({ agentKind, size = 14 }: { agentKind?: AgentKindId | 
     );
   if (agentKind === "gjc")
     return <img {...mark} src={gjcMark} alt="" draggable={false} style={{ objectFit: "contain" }} />;
+  if (agentKind === "antigravity")
+    return <img {...mark} src={antigravityMark} alt="" draggable={false} style={{ objectFit: "contain" }} />;
   if (agentKind === "claude")
     return (
       <svg {...mark} viewBox="0 0 24 24" fill="#d97757">

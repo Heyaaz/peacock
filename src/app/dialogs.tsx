@@ -11,7 +11,7 @@ import type {
 } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { initialAgent } from "./agent-choice";
-import { CLAUDE_PERMISSION_MODES, OMP_APPROVAL_MODES, type AgentLaunchOptions } from "../../shared/agent-launch";
+import { ANTIGRAVITY_MODES, CLAUDE_PERMISSION_MODES, OMP_APPROVAL_MODES, type AgentLaunchOptions } from "../../shared/agent-launch";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
@@ -78,6 +78,7 @@ export interface NewSessionDialogProps {
 function permissionModes(agentKind: AgentKindId): readonly string[] {
   if (agentKind === "claude") return CLAUDE_PERMISSION_MODES;
   if (agentKind === "omp") return OMP_APPROVAL_MODES;
+  if (agentKind === "antigravity") return ANTIGRAVITY_MODES;
   return [];
 }
 

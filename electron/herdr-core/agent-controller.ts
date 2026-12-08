@@ -351,14 +351,20 @@ export class HerdrAgentController implements AgentRuntimeController {
    * Code's folder trust in a new worktree) is the user's to answer: the request waits for it, and a
    * refusal typed nothing, so it is tried again. What is left when the wait runs out is reported.
    */
-  async sendWhenReady(sessionId: string, text: string): Promise<MessageDelivery> {
+  async sendWhenReady(
+    sessionId: string,
+    text: string,
+    options?: { timeoutMs?: number },
+  ): Promise<MessageDelivery> {
     const record = this.options.store.get(sessionId);
     if (!record || !this.hasChat(sessionId)) throw new AgentUnsupportedError("sending messages", sessionId);
     if (!this.addressOf(sessionId)) {
       if (!this.options.startTerminal) throw new Error("The agent's terminal is not running: open its terminal first");
       await this.options.startTerminal(record);
     }
-    const deadline = Date.now() + (this.options.readiness?.timeoutMs ?? READY_TIMEOUT_MS);
+    const deadline =
+      Date.now() +
+      (options?.timeoutMs ?? this.options.readiness?.timeoutMs ?? READY_TIMEOUT_MS);
     const pollMs = this.options.readiness?.pollMs ?? READY_POLL_MS;
     let refused: MessageDelivery | undefined;
     for (;;) {

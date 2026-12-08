@@ -148,6 +148,32 @@ function ompRpcSessionInput(candidate: Record<string, unknown>): CreateSessionIn
   };
 }
 
+/** An Antigravity ACP chat: Antigravity, in a folder as it is or in a new worktree, with its launch options. */
+function antigravityAcpSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
+  if (candidate.agentKind !== undefined && candidate.agentKind !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
+  if (candidate.title !== undefined && typeof candidate.title !== "string") throw new Error("Session title must be a string");
+  if (typeof candidate.workspace !== "string" || !path.isAbsolute(candidate.workspace))
+    throw new Error("Session workspace must be an absolute directory");
+  const isolation = terminalIsolation(candidate);
+  const fault = launchOptionsFault("antigravity", candidate.launch);
+  if (fault) throw new Error(fault);
+  const launch = launchOptions("antigravity", candidate.launch);
+  try {
+    if (!statSync(candidate.workspace).isDirectory()) throw new Error();
+  } catch {
+    throw new Error("Session workspace must be an existing directory");
+  }
+  return {
+    runtime: "antigravity-acp",
+    workspace: path.resolve(candidate.workspace),
+    ...isolation,
+    agentKind: "antigravity",
+    surface: "chat",
+    ...(candidate.title ? { title: candidate.title } : {}),
+    ...(launch ? { launch } : {}),
+  };
+}
+
 export function createSessionInput(value: unknown): CreateSessionInput {
   if (!value || typeof value !== "object")
     throw new Error("Session input is required");
@@ -169,8 +195,9 @@ export function createSessionInput(value: unknown): CreateSessionInput {
   const runtime = normalizeRuntimeKind(candidate.runtime);
   if (runtime === "herdr") return herdrSessionInput(candidate);
   if (runtime === "omp-rpc") return ompRpcSessionInput(candidate);
+  if (runtime === "antigravity-acp") return antigravityAcpSessionInput(candidate);
   if (runtime !== "gjc")
-    throw new Error("Only GJC, terminal (herdr) and omp chat sessions can be created through this bridge");
+    throw new Error("Only GJC, terminal (herdr), omp chat and Antigravity chat sessions can be created through this bridge");
   if (candidate.title !== undefined && typeof candidate.title !== "string") {
     throw new Error("Session title must be a string");
   }

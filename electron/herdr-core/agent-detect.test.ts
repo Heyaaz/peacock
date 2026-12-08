@@ -75,7 +75,7 @@ describe("AgentDetector", () => {
   it("always offers the shell", async () => {
     const detector = new AgentDetector({ searchPath: async () => [], home: "/nowhere", version: async () => null });
     expect(await detector.detect("shell")).toEqual({ id: "shell", name: "Shell", installed: true });
-    expect((await detector.list()).map((agent) => agent.id)).toEqual(["claude", "omp", "codex", "gjc", "shell"]);
+    expect((await detector.list()).map((agent) => agent.id)).toEqual(["claude", "omp", "codex", "antigravity", "gjc", "shell"]);
   });
 
   it("reads versions the way the CLIs print them", () => {

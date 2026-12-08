@@ -74,11 +74,11 @@ export function searchable(session: AgentSession): boolean {
 }
 
 /**
- * Whether a session's rows come from an agent's own transcript file, which can grow while no window
- * follows it: a terminal agent's, and an omp RPC chat's session file (design §10).
+ * Whether a session's rows can change while no window follows it: a terminal agent's transcript
+ * file, an omp RPC chat's session file (design §10), and an Antigravity ACP chat's own rows.
  */
 function followsTranscriptFile(session: AgentSession): boolean {
-  return runsInTerminal(session) || session.runtime === 'omp-rpc'
+  return runsInTerminal(session) || session.runtime === 'omp-rpc' || session.runtime === 'antigravity-acp'
 }
 
 /** How often search looks at the terminal agents' transcripts for unannounced growth. */

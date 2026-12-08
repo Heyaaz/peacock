@@ -3,7 +3,7 @@ import { agentCatalogEntry } from "../../shared/agent-catalog";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 
 /** The agents that come first when nothing was chosen yet, in this order. */
-export const DEFAULT_AGENT_ORDER: readonly AgentKindId[] = ["claude", "omp", "codex", "gjc"];
+export const DEFAULT_AGENT_ORDER: readonly AgentKindId[] = ["claude", "omp", "codex", "antigravity", "gjc"];
 
 /** The agent a new session starts on: the last choice while it is installed, else the first installed. */
 export function initialAgent(agents: readonly AgentAvailability[], choice: NewSessionChoice | undefined): AgentKindId {

@@ -41,8 +41,9 @@ Main
 ## 4. 데이터 모델
 
 - **RuntimeKind**: P0에서 `"herdr"` **추가만**. `"terminal"`/`"hermes"` 제거는 P5(영향: `shell.tsx:445`, `sidebar.tsx:301,913,952`, `gjc-input-validation.ts:78`).
-  - **P5 결과**: `RuntimeKind = "gjc" | "hermes" | "herdr"`. 셸·에이전트 행은 모두 `"herdr"`. `"terminal"`은 타입에서 빠지고 `normalizeRuntimeKind`가 옛 이름을 `"herdr"`로 읽는다(저장된 입력, 구버전 원격 요청). 렌더러의 `runtime === "terminal"` 분기는 `runsInTerminal(session)`(herdr 또는 agentKind가 GJC 아님)과 `capabilitiesOf`(fork 등), `agentKind === "shell"`(아이콘)로 바꿨다. `"hermes"`는 목(mock) 백엔드 전용으로 남긴다(라우터는 GJC 쪽에 둠).
-- **AgentKindId**: `"claude" | "omp" | "codex" | "gjc" | "shell"`.
+  - **P5 결과**: `RuntimeKind = "gjc" | "hermes" | "herdr" | "omp-rpc" | "antigravity-acp"`. 셸·에이전트 행은 모두 `"herdr"`. `"terminal"`은 타입에서 빠지고 `normalizeRuntimeKind`가 옛 이름을 `"herdr"`로 읽는다(저장된 입력, 구버전 원격 요청). 렌더러의 `runtime === "terminal"` 분기는 `runsInTerminal(session)`(herdr 또는 agentKind가 GJC 아님)과 `capabilitiesOf`(fork 등), `agentKind === "shell"`(아이콘)로 바꿨다. `"hermes"`는 목(mock) 백엔드 전용으로 남긴다(라우터는 GJC 쪽에 둠).
+- **AgentKindId**: `"claude" | "omp" | "codex" | "antigravity" | "gjc" | "shell"`.
+- **이후 추가**: omp 채팅은 `"omp-rpc"`, Antigravity 채팅은 `"antigravity-acp"` 런타임을 쓴다(각각 `omp --mode rpc-ui`, `agy acp`).
 - **세션 ID**: Gajae UUID 유지(`terminal-<uuid>` 체계 확장). 세션 ≠ 터미널. 레코드에 `{coreId, terminalAddress, agentKind, agentSessionRef}` 저장.
   - hc 주소는 코어 단위로만 유일 → hello의 `core.id`와 함께 저장.
   - `terminal.run` labels에 `gajae.session=<id>`, 시작 시 `terminal.list`와 대조해 고아 정리.
@@ -88,7 +89,7 @@ Main
   - **P5 결정: node-pty 유지.** 터미널 쪽 쓰임은 둘: ① 채팅 화면의 임시 셸(`SURFACE_KEY`, 뷰가 닫히면 같이 끝나야 하는 터미널), ② hc를 쓸 수 없을 때(macOS 외, 번들 없음, 코어 시작 실패) 셸 세션의 앱 안 폴백. 에이전트 세션은 폴백하지 않고 오류를 보인다(P2). 그 밖에 GJC CLI 세션 삭제(`gjc-cli-session-delete.ts`)도 pty로 대화형 GJC를 띄운다. 빼면 ①을 hc로 옮겨야 하고(뷰마다 남는 터미널, 정리 경로 추가) ②의 실패 시 셸이 아예 열리지 않는다. 네이티브 모듈 재빌드 비용은 이미 패키징에 들어가 있어 유지 비용이 작다.
 
 ### 5.3 에이전트 실행
-- 카탈로그: claude, omp, codex, gjc, shell. 감지는 PATH → 로그인 셸 PATH → install_dirs, `--version` 캐시.
+- 카탈로그: claude, omp, codex, antigravity(`agy`), gjc, shell. 감지는 PATH → 로그인 셸 PATH → install_dirs, `--version` 캐시.
 - `terminal.run`의 program은 **절대 경로 강제**(argv[0]이 hc 템플릿 이름으로 해석될 수 있음, Ovis `adapter.ts:880`).
 - 실행 옵션 검증: Ovis `launch-rules.ts`/`agentLaunchMode.ts` 축소 이식.
 - Claude Code는 `--session-id <uuid>`로 시작해 세션을 Gajae가 정한다(실측: SessionStart의 `session_id`가 그 값). 새 폴더 첫 실행은 작업 공간 신뢰 대화상자(`blocked/permission "trust this folder"`)가 먼저 뜬다.

@@ -19,6 +19,10 @@ export const CLAUDE_PERMISSION_MODES = ["default", "acceptEdits", "plan", "bypas
 export const OMP_APPROVAL_MODES = ["always-ask", "always-ask-cached", "write", "yolo"] as const;
 /** Codex's `model_reasoning_effort` levels (developers.openai.com/codex/config-reference). */
 export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+/** Antigravity CLI's `--effort` levels (/effort). */
+export const ANTIGRAVITY_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+/** Antigravity CLI's execution modes (`--mode`); `default` leaves the flag off. */
+export const ANTIGRAVITY_MODES = ["default", "accept-edits", "auto", "plan"] as const;
 
 /**
  * A model name as the CLIs take it after `--model`: one word that never reads as a flag, with an
@@ -32,6 +36,7 @@ const FIELDS = ["model", "effort", "permissionMode"] as const;
 const SUPPORTED: Partial<Record<AgentKindId, Partial<Record<(typeof FIELDS)[number], readonly string[] | "model">>>> = {
   claude: { model: "model", effort: CLAUDE_EFFORTS, permissionMode: CLAUDE_PERMISSION_MODES },
   codex: { model: "model", effort: CODEX_EFFORTS },
+  antigravity: { model: "model", effort: ANTIGRAVITY_EFFORTS, permissionMode: ANTIGRAVITY_MODES },
   omp: { model: "model", permissionMode: OMP_APPROVAL_MODES },
 };
 
@@ -80,6 +85,11 @@ export function launchArgs(agentKind: AgentKindId, options: AgentLaunchOptions |
   } else if (agentKind === "codex") {
     if (options.model) args.push("--model", options.model);
     if (options.effort) args.push("-c", `model_reasoning_effort="${options.effort}"`);
+  } else if (agentKind === "antigravity") {
+    if (options.model) args.push("--model", options.model);
+    if (options.effort) args.push("--effort", options.effort);
+    // `default` is the absence of the flag; `--mode=default` is not a value `agy` takes.
+    if (options.permissionMode && options.permissionMode !== "default") args.push("--mode", options.permissionMode);
   } else if (agentKind === "omp") {
     if (options.model) args.push(`--model=${options.model}`);
     if (options.permissionMode) args.push(`--approval-mode=${options.permissionMode}`);

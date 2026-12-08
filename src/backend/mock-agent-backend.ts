@@ -1,4 +1,5 @@
 import type { AgentBackend } from "./agent-backend";
+import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import type {
   AgentEvent,
   AgentSession,
@@ -660,6 +661,12 @@ export class MockAgentBackend implements AgentBackend {
     });
     this.emit({ type: "session.created", session: cloneSession(session) });
     return cloneSession(session);
+  }
+
+  handoffSession(_input: HandoffSessionInput): Promise<HandoffResult> {
+    return Promise.reject(
+      new Error("Sample data cannot hand a session to another agent"),
+    );
   }
 
   async forkSession(input: ForkSessionInput): Promise<AgentSession> {

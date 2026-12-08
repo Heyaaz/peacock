@@ -162,20 +162,21 @@ describe("HerdrAgentController sessions", () => {
     expect(await controller.getTranscriptPage(shell.id)).toMatchObject({ items: [] });
   });
 
-  it("offers the folder's git panel as the catalog says: to Claude Code, omp and Codex, not to a shell", async () => {
+  it("offers the folder's git panel as the catalog says: to Claude Code, omp, Codex and Antigravity, not to a shell", async () => {
     const { controller, directory } = setup();
     const rows = await Promise.all(
-      (["claude", "omp", "codex", "shell"] as const).map((agentKind) => controller.createTerminalSession({ title: agentKind, workspace: directory, agentKind })),
+      (["claude", "omp", "codex", "antigravity", "shell"] as const).map((agentKind) => controller.createTerminalSession({ title: agentKind, workspace: directory, agentKind })),
     );
     expect(rows.map((row) => [row.agentKind, row.capabilities?.git])).toEqual([
       ["claude", true],
       ["omp", true],
       ["codex", true],
+      ["antigravity", true],
       ["shell", false],
     ]);
     // the listed rows say the same, and a status change does not take it back
     const listed = new Map((await controller.listSessions()).map((row) => [row.agentKind, row.capabilities?.git]));
-    expect([...listed].sort()).toEqual([["claude", true], ["codex", true], ["omp", true], ["shell", false]]);
+    expect([...listed].sort()).toEqual([["antigravity", true], ["claude", true], ["codex", true], ["omp", true], ["shell", false]]);
   });
 });
 

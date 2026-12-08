@@ -7,7 +7,15 @@ import type {
   SettingsDesktopBridge,
 } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
-import { CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES, CODEX_EFFORTS, OMP_APPROVAL_MODES, type AgentLaunchOptions } from "../../shared/agent-launch";
+import {
+  ANTIGRAVITY_EFFORTS,
+  ANTIGRAVITY_MODES,
+  CLAUDE_EFFORTS,
+  CLAUDE_PERMISSION_MODES,
+  CODEX_EFFORTS,
+  OMP_APPROVAL_MODES,
+  type AgentLaunchOptions,
+} from "../../shared/agent-launch";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
@@ -21,6 +29,7 @@ const LAUNCH_FIELDS: Record<Exclude<SettingsAgent, "gjc">, { efforts: readonly s
   claude: { efforts: CLAUDE_EFFORTS, permissionModes: CLAUDE_PERMISSION_MODES },
   omp: { efforts: [], permissionModes: OMP_APPROVAL_MODES },
   codex: { efforts: CODEX_EFFORTS, permissionModes: [] },
+  antigravity: { efforts: ANTIGRAVITY_EFFORTS, permissionModes: ANTIGRAVITY_MODES },
 };
 
 function errorText(cause: unknown): string {
@@ -32,6 +41,7 @@ function errorText(cause: unknown): string {
 function signInNote(id: SettingsAgent): string {
   if (id === "claude") return t("Claude Code가 직접 관리합니다. 터미널 세션에서 /login을 실행하세요.");
   if (id === "codex") return t("Codex가 직접 관리합니다. 터미널에서 codex login을 실행하세요.");
+  if (id === "antigravity") return t("Antigravity CLI가 직접 관리합니다. 터미널에서 agy를 실행해 로그인하세요.");
   return t("omp를 설치하면 여기서 계정을 관리할 수 있습니다.");
 }
 

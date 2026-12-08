@@ -231,10 +231,10 @@ describe("settings AI sign-in entry", () => {
 
   it("gives every agent the same card, with the agent's own mark", () => {
     const markup = dialog(() => undefined);
-    for (const name of ["Claude Code", "Oh My Pi", "Codex", "GJC"]) expect(markup).toContain(`aria-label="${name}"`);
-    for (const kind of ["claude", "omp", "codex", "gjc"] as const)
+    for (const name of ["Claude Code", "Oh My Pi", "Codex", "Antigravity", "GJC"]) expect(markup).toContain(`aria-label="${name}"`);
+    for (const kind of ["claude", "omp", "codex", "antigravity", "gjc"] as const)
       expect(markup).toContain(`data-agent="${kind}"`);
-    expect(markup.match(/class="agent-card"/gu)).toHaveLength(4);
+    expect(markup.match(/class="agent-card"/gu)).toHaveLength(5);
     expect(markup).toContain('list="gjc-model-profiles"');
     // GJC's catalog, MCP, skills, usage and automations hang off its card
     expect(markup).toContain("세부 설정");

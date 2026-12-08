@@ -31,8 +31,9 @@ export function terminalAgentSession(
     ownership: "gajae",
     attachment: "attached",
     agentKind,
-    // A terminal session is its terminal in the window. omp's chat is a session of its own
-    // (omp-rpc); the transcript still feeds search and the phone, which reaches no terminal.
+    // A terminal session is its terminal in the window. omp's and Antigravity's chats are
+    // sessions of their own; the transcript still feeds search and the phone, which reaches no
+    // terminal.
     surfaces: agent.chatRuntime ? ["terminal"] : [...agent.surfaces],
     ...(live.capabilities ? { capabilities: live.capabilities } : {}),
     ...(record.worktree ? { worktree: { ...record.worktree } } : {}),

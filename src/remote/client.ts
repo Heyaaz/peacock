@@ -190,6 +190,24 @@ export interface RemoteClientOptions {
  */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
+/**
+ * A stream has to stay up this long before the backoff resets.
+ *
+ * Resetting on "the response arrived" turned a host that accepts and immediately
+ * drops the stream into a one-second retry loop, because every attempt counted as
+ * the first one.
+ */
+const STABLE_STREAM_MS = 30_000;
+
+/**
+ * Resume keeps a stream that delivered within this window.
+ *
+ * The host writes a `: ping` comment every 15 seconds, so recent bytes are proof
+ * the connection is alive. A stream that heard nothing for longer may be a socket
+ * the phone's sleep already killed, and replacing it costs less than trusting it.
+ */
+const FRESH_STREAM_MS = 35_000;
+
 class RemoteRequestTimeout extends Error {}
 
 const DEVICE_NAME_KEY = "gajae.remote.deviceName";
@@ -201,6 +219,7 @@ export class RemoteClient {
   private readonly listeners = new Set<(status: RemoteClientStatus) => void>();
   private readonly deviceName: () => string;
   private readonly requestTimeoutMs: number;
+  private readonly now: () => number;
   private token: string | null;
   /**
    * How the host admitted this client. `tailscale` means Serve proved the request
@@ -215,6 +234,8 @@ export class RemoteClient {
   private attempt = 0;
   private stream?: AbortController;
   private streamGeneration = 0;
+  /** When the current stream last delivered any bytes, heartbeat included. */
+  private streamActivityAt?: number;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
   /** Bumped whenever the credential changes, so older snapshots cannot apply. */
@@ -234,6 +255,7 @@ export class RemoteClient {
     this.deviceName = options.deviceName ?? defaultDeviceName;
     this.requestTimeoutMs =
       options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.now = options.now ?? (() => Date.now());
     this.token = this.storage.read();
     this.status = this.token
       ? { state: "connecting", detail: t("호스트에 연결하는 중입니다.") }
@@ -720,6 +742,8 @@ export class RemoteClient {
     const controller = new AbortController();
     const generation = ++this.streamGeneration;
     this.stream = controller;
+    const openedAt = this.now();
+    this.streamActivityAt = undefined;
     const presented = this.token;
     const since = this.lastSeq;
     try {
@@ -739,7 +763,6 @@ export class RemoteClient {
       }
       if (generation !== this.streamGeneration || controller.signal.aborted) return;
       if (!response.ok || !response.body) throw new Error(`stream refused: ${response.status}`);
-      this.attempt = 0;
       if (this.status.state !== "connected" || this.status.permission === undefined) {
         const snapshot = await this.snapshot().catch(() => undefined);
         if (!snapshot) throw new Error("snapshot unavailable");
@@ -760,6 +783,9 @@ export class RemoteClient {
           const { done, value } = await reader.read();
           if (generation !== this.streamGeneration || controller.signal.aborted) return;
           if (done) break;
+          // Any bytes count, heartbeat comments included: they are the only proof
+          // the connection is still there while nothing else is happening.
+          this.streamActivityAt = this.now();
           for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
             // A listener can replace the pairing/stream while dispatching a frame.
             // Remaining frames from this chunk no longer own revocation authority.
@@ -776,6 +802,10 @@ export class RemoteClient {
     } finally {
       if (generation === this.streamGeneration && this.stream === controller) {
         this.stream = undefined;
+        // Only a stream that stayed up resets the backoff. A host that accepts and
+        // immediately drops each connection must not look like the first attempt
+        // every time and retry once a second.
+        if (this.now() - openedAt >= STABLE_STREAM_MS) this.attempt = 0;
         this.scheduleReconnect(generation);
       }
     }
@@ -881,9 +911,24 @@ export class RemoteClient {
   /** Reconnects immediately: used when the app returns to the foreground. */
   async resume(): Promise<void> {
     if (!this.hasAccess() || this.closed) return;
+    // A stream that delivered bytes within the heartbeat window is still
+    // connected; replacing it would only cost a reconnect gap. A stream that
+    // heard nothing for longer may be a socket the phone's sleep killed, so it is
+    // replaced as before.
+    if (this.freshStream()) {
+      await this.snapshot().catch(() => undefined);
+      return;
+    }
     this.closeRealtime();
     await this.snapshot().catch(() => undefined);
     this.startRealtime();
+  }
+
+  /** A stream that has actually delivered something recently. See `FRESH_STREAM_MS`. */
+  private freshStream(): boolean {
+    if (!this.stream || this.stream.signal.aborted) return false;
+    const at = this.streamActivityAt;
+    return at !== undefined && this.now() - at < FRESH_STREAM_MS;
   }
 }
 
