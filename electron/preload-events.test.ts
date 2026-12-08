@@ -5,6 +5,7 @@ import ts from "typescript";
 import type { AgentEvent } from "../shared/agent-contract.js";
 import { GJC_IPC } from "../shared/gjc-ipc.js";
 import { DESKTOP_IPC, type SessionShortcut } from "../shared/settings-ipc.js";
+import { MODEL_USAGE_IPC } from "../shared/model-usage.js";
 
 type IpcInvoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
 
@@ -52,6 +53,7 @@ function createHarness(invoke: IpcInvoke, fetchMock: typeof fetch) {
     "../shared/quick-input.js": { QUICK_INPUT_IPC: {} },
     "../shared/onboarding.js": { ONBOARDING_IPC: {} },
     "../shared/omp-accounts.js": { OMP_ACCOUNTS_IPC: {} },
+    "../shared/model-usage.js": { MODEL_USAGE_IPC },
   };
   const source = readFileSync(new URL("./preload.ts", import.meta.url), "utf8");
   const javascript = ts.transpileModule(source, {
