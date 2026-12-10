@@ -1471,4 +1471,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "{0} 도구 전체": "Every {0} call",
   "끄기": "Turn off",
   "에이전트가 허용을 기억하고 있어 여기서는 끌 수 없습니다.": "The agent keeps this allowance, so it cannot be turned off from here.",
+
+  "패널 폭 조절": "Resize panel",
+  "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
+    "Drag to resize the panel. Double-click to restore the default width.",
 };

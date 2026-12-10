@@ -12055,4 +12055,65 @@ button.diff-line-number:hover {
   .connection-banner {
     grid-column: 1;
   }
+
+/* Resizable side panels: the in-app browser and the inspector (src/app/resizable-split.tsx).
+   The slot is the width the panel is drawn at, and the grip before it takes 4px of its own so it
+   never covers the conversation's scrollbar or the browser's native view. Where the conversation
+   and the panel do not both fit, the slot is laid over the conversation, below the header, and
+   there is no grip. This is judged on the row's width, not the window's, so the panel's own
+   narrow-window rules (@media (max-width: 980px) above) are put back to a plain column here. */
+.side-panel-handle {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 4px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.side-panel-handle::after {
+  position: absolute;
+  inset: 0 1px;
+  content: "";
+  background: transparent;
+  transition: background-color 0.12s ease-out;
+}
+.side-panel-handle:hover::after,
+.side-panel-handle:focus-visible::after,
+.side-panel-handle[data-dragging]::after {
+  background: var(--accent-bright);
+}
+.side-panel-handle:focus-visible {
+  outline: none;
+}
+.side-panel-slot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 0 auto;
+}
+.side-panel-slot > .inspector,
+.side-panel-slot > .side-tool-pane {
+  position: static;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 auto;
+  box-shadow: none;
+}
+.side-panel-slot > .inspector {
+  background: var(--bg-inspector);
+}
+.side-panel-slot--overlay {
+  position: absolute;
+  top: 52px;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  max-width: 100%;
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
+}
+.side-panel-slot--overlay > .inspector {
+  background: var(--bg-code);
 }

@@ -64,6 +64,8 @@ import {
   DeferredRepoView,
   DeferredSettingsDialog,
 } from "./deferred-views";
+import { ResizableSidePanel } from "./resizable-split";
+import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
 import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
@@ -915,6 +917,19 @@ export default function App() {
   // The call an agent keeps repeating with the same result, offered as a chip beside the turn status.
   const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
   const composerWrapRef = useRef<HTMLDivElement>(null);
+
+  // on a narrow window the browser or inspector is laid over the conversation and would hide a
+  // card waiting on the person: it closes once when a card arrives (use-cards-first.ts)
+  const waitingCards = useMemo(
+    () => waitingCardIds(pendingApprovals, pendingQuestionCards),
+    [pendingApprovals, pendingQuestionCards],
+  );
+  const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
+    sessionId: chatId ?? undefined,
+    waiting: waitingCards,
+    closeBrowser: () => setBrowserOpen(false),
+    closeInspector: () => setInspectorOpen(false),
+  });
   const readArtifact = useCallback(
     (artifactId: string) => {
       if (!selectedId)
@@ -1653,10 +1668,12 @@ export default function App() {
           }
           extraPanel={
             browserOpen ? (
-              <DeferredBrowserPane
-                initialUrl={browserUrl}
-                onClose={() => setBrowserOpen(false)}
-              />
+              <ResizableSidePanel kind="browser">
+                <DeferredBrowserPane
+                  initialUrl={browserUrl}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              </ResizableSidePanel>
             ) : filesPane.open ? (
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
@@ -2044,15 +2061,17 @@ export default function App() {
               />
             )}
             {viewSurface === "chat" && !agentChat && !rpcChat && inspectorOpen && (
-              <Inspector
-                session={selectedSession}
-                transcript={selectedTranscript}
-                liveSubagents={liveSubagents}
-                resuming={resumingId === selectedSession.id}
-                onResume={resumeSelectedSession}
-                revealToolId={inspectorToolId}
-                onClose={closeInspector}
-              />
+              <ResizableSidePanel kind="inspector" onOverlayChange={onInspectorCovers}>
+                <Inspector
+                  session={selectedSession}
+                  transcript={selectedTranscript}
+                  liveSubagents={liveSubagents}
+                  resuming={resumingId === selectedSession.id}
+                  onResume={resumeSelectedSession}
+                  revealToolId={inspectorToolId}
+                  onClose={closeInspector}
+                />
+              </ResizableSidePanel>
             )}
             {viewSurface === "chat" && !agentChat && (!rpcChat || selectedCapabilities?.git) && diffOpen && (
               <DiffPanel
@@ -2068,10 +2087,12 @@ export default function App() {
               />
             )}
             {browserOpen && (
-              <DeferredBrowserPane
-                initialUrl={browserUrl}
-                onClose={() => setBrowserOpen(false)}
-              />
+              <ResizableSidePanel kind="browser" onOverlayChange={onBrowserCovers}>
+                <DeferredBrowserPane
+                  initialUrl={browserUrl}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              </ResizableSidePanel>
             )}
             {!browserOpen && filesPane.open && (
               <DeferredFileViewerPane
