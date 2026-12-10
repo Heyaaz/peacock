@@ -18,3 +18,9 @@ This project is licensed as a whole under the GNU Affero General Public License 
 - Upstream: https://github.com/Heyaaz/peacock
 - Copyright (c) 2026 Heyaaz
 - License: MIT License (combined into this AGPL-3.0 work)
+
+## OpenBot (MIT)
+- Upstream: https://github.com/CopilotKit/openbot
+- Copyright (c) 2026 CopilotKit
+- License: MIT License (combined into this AGPL-3.0 work)
+- Patterns and small pieces adapted (each file names its upstream path in its header): approval-card argument summaries, resizable side panel, cards-first overlay rule, repeated-call detection, plan/todo staleness reminder, routine fatigue rule and run-step notice, routine row fact and ordering, needs-you grouping, one-time nudges, connection-lost banner, session search, proactive check (PR watch).

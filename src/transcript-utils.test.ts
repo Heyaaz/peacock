@@ -432,6 +432,34 @@ describe("currentTurnWork", () => {
     expect(approval.progress && elapsedTurnMs(approval.progress.clock, 9_000)).toBe(3_000);
   });
 
+  it("offers 이번만 허용 and 거절 on the progress row, not the first grant or refusal listed", () => {
+    const progress = resolveTurnProgress(
+      [
+        user,
+        {
+          ...call,
+          status: "approval-required" as const,
+          permissionOptions: [
+            { optionId: "folder", kind: "allow_session" as const, name: "Approve Directory" },
+            { optionId: "always", kind: "allow_always" as const, name: "Always" },
+            { optionId: "once", kind: "allow_once" as const, name: "Allow once" },
+            { optionId: "never", kind: "reject_always" as const, name: "Never" },
+            { optionId: "no", kind: "reject_once" as const, name: "Reject" },
+          ],
+        },
+      ],
+      { status: "waiting" },
+      "s",
+      undefined,
+      1_000,
+    );
+    expect(progress.progress?.approval).toEqual({
+      toolId: "work",
+      deny: { optionId: "no", name: "Reject" },
+      allow: { optionId: "once", name: "Allow once" },
+    });
+  });
+
   it("does not turn an approval we never saw running into a zero-length summary", () => {
     const opened = resolveTurnProgress(
       [user, { ...call, status: "approval-required" as const }],

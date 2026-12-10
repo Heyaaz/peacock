@@ -37,6 +37,7 @@ function createHarness(invoke: IpcInvoke, fetchMock: typeof fetch) {
     "../shared/desktop-services-ipc.js": { DESKTOP_SERVICES_IPC: { management: {} } },
     "../shared/productivity-ipc.js": { PRODUCTIVITY_IPC: {} },
     "../shared/automation-ipc.js": { AUTOMATION_IPC: {} },
+    "../shared/watch-ipc.js": { WATCH_IPC: {} },
     "../shared/repo-ipc.js": { REPO_IPC: {} },
     "../shared/parallel-ipc.js": { PARALLEL_IPC: {} },
     "../shared/terminal-ipc.js": {

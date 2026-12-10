@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { agentCatalogEntry } from '../shared/agent-catalog.js'
 import { runsInTerminal, type AgentSession, type TranscriptItem } from '../shared/agent-contract.js'
 import type { GlobalSearchResult, LinkPreview } from '../shared/productivity-ipc.js'
+import { matchSessionDigest, orderSessionHits, searchTerms, sessionDigest, sessionSearchTerms, type SessionDigest, type SessionSearchHit } from '../shared/session-search.js'
 
 /**
  * Opens the search database, rebuilding it if the file on disk is unusable.
@@ -26,7 +27,18 @@ const SEARCH_SCHEMA = `CREATE TABLE IF NOT EXISTS productivity_search (
       displayText TEXT NOT NULL,
       searchText TEXT NOT NULL,
       PRIMARY KEY (sessionId, itemId)
-    ); CREATE INDEX IF NOT EXISTS productivity_search_session ON productivity_search(sessionId)`
+    ); CREATE INDEX IF NOT EXISTS productivity_search_session ON productivity_search(sessionId);
+    -- what searchSessions reads: one row per session, filled from the same transcript pass as the rows above
+    CREATE TABLE IF NOT EXISTS productivity_session_digest (
+      sessionId TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      workspace TEXT NOT NULL,
+      firstItemId TEXT,
+      firstText TEXT,
+      lastItemId TEXT,
+      lastText TEXT,
+      searchText TEXT NOT NULL
+    )`
 
 function openSearchDatabase(dbPath: string): DatabaseSync {
   // `DatabaseSync` opens lazily, so a damaged file is only reported when the first
@@ -276,23 +288,32 @@ export class ProductivityService {
       if (full) this.indexedRevisions.clear()
       this.db.exec('BEGIN'); try {
         const remove = this.db.prepare('DELETE FROM productivity_search WHERE sessionId = ?')
-        if (full) this.db.exec('DELETE FROM productivity_search')
-        else for (const sessionId of dirty) remove.run(sessionId)
+        const removeDigest = this.db.prepare('DELETE FROM productivity_session_digest WHERE sessionId = ?')
+        if (full) { this.db.exec('DELETE FROM productivity_search'); this.db.exec('DELETE FROM productivity_session_digest') }
+        else for (const sessionId of dirty) { remove.run(sessionId); removeDigest.run(sessionId) }
         const insert = this.db.prepare('INSERT INTO productivity_search (itemId,sessionId,sessionTitle,workspace,kind,displayText,searchText) VALUES (?,?,?,?,?,?,?)')
+        const insertDigest = this.db.prepare('INSERT OR REPLACE INTO productivity_session_digest (sessionId,title,workspace,firstItemId,firstText,lastItemId,lastText,searchText) VALUES (?,?,?,?,?,?,?,?)')
         let inserted = 0
         const targets = full ? sessions : sessions.filter((session) => dirty.has(session.id))
-        for (const session of targets) for (const item of await this.indexedTranscript(session)) {
-          const text = displayText(item)
-          insert.run(item.id, session.id, session.title, session.workspace, item.kind, text, `${session.title} ${session.workspace} ${item.kind} ${text}`.toLocaleLowerCase())
-          // A large history used to be inserted in one synchronous pass, blocking the
-          // Electron main thread for the whole rebuild. Yielding between bounded
-          // chunks keeps typing and streaming responsive; the transaction still makes
-          // the index swap atomic.
-          if (++inserted % 200 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
+        for (const session of targets) {
+          const items = await this.indexedTranscript(session)
+          for (const item of items) {
+            const text = displayText(item)
+            insert.run(item.id, session.id, session.title, session.workspace, item.kind, text, `${session.title} ${session.workspace} ${item.kind} ${text}`.toLocaleLowerCase())
+            // A large history used to be inserted in one synchronous pass, blocking the
+            // Electron main thread for the whole rebuild. Yielding between bounded
+            // chunks keeps typing and streaming responsive; the transaction still makes
+            // the index swap atomic.
+            if (++inserted % 200 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
+          }
+          const digest = sessionDigest(session, items)
+          // The workspace is left out on purpose: a session is found by its own words, not because its folder matches.
+          insertDigest.run(session.id, digest.title, digest.workspace, digest.firstMessage?.itemId ?? null, digest.firstMessage?.text ?? null, digest.lastMessage?.itemId ?? null, digest.lastMessage?.text ?? null, [digest.title, digest.firstMessage?.text, digest.lastMessage?.text].filter(Boolean).join('\n').toLocaleLowerCase())
         }
         // A dirty session that disappeared from discovery has no rows left to index.
         if (!full) for (const sessionId of dirty) if (!present.has(sessionId)) {
           remove.run(sessionId)
+          removeDigest.run(sessionId)
           this.indexedRevisions.delete(sessionId)
         }
         this.db.exec('COMMIT')
@@ -333,7 +354,8 @@ export class ProductivityService {
     }
   }
 
-  async searchTranscripts(query: string, limit = 50): Promise<GlobalSearchResult[]> {
+  /** Brings the index up to date before a search reads it. */
+  private async ensureSearchIndex(): Promise<void> {
     // only a source with terminal agents waits on the check; GJC's alone starts its rebuild at once
     if (this.source.getTranscriptRevision && Date.now() - this.lastFollowCheck >= FOLLOW_CHECK_MS)
       await this.checkFollowedTranscripts()
@@ -341,12 +363,45 @@ export class ProductivityService {
     // an empty or old index as a successful search would make a broken source look
     // like "no matches"; the caller must be able to distinguish the two.
     if (this.searchStale) await this.rebuildSearch()
-    const bounded = Math.max(1, Math.min(100, Number.isFinite(limit) ? Math.floor(limit) : 50)); const terms = (String(query).toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) || []).slice(0, 12)
+  }
+
+  /**
+   * The sessions whose title, first user message or last message holds every word of
+   * `query`, each with the place it matched and the text around the match. A query of
+   * one character finds nothing. Reads the per-session digest, not the transcript rows,
+   * so the answer is bounded by the number of sessions.
+   */
+  async searchSessions(query: string, limit = 20): Promise<SessionSearchHit[]> {
+    const terms = sessionSearchTerms(query)
+    if (!terms.length) return []
+    await this.ensureSearchIndex()
+    const bounded = Math.max(1, Math.min(50, Number.isFinite(limit) ? Math.floor(limit) : 20))
+    const where = terms.map(() => 'instr(searchText, ?) > 0').join(' AND ')
+    // The SQL pass only narrows by the words; matchSessionDigest decides per field, since
+    // words found in different fields of one session are not a match.
+    const rows = this.db.prepare(`SELECT sessionId,title,workspace,firstItemId,firstText,lastItemId,lastText FROM productivity_session_digest WHERE ${where} ORDER BY rowid DESC LIMIT ?`).all(...terms, SESSION_SEARCH_CANDIDATES) as Array<Record<string, string | null>>
+    const hits = rows.flatMap((row) => matchSessionDigest(digestOf(row), terms))
+    return orderSessionHits(hits).slice(0, bounded)
+  }
+
+  async searchTranscripts(query: string, limit = 50): Promise<GlobalSearchResult[]> {
+    await this.ensureSearchIndex()
+    const bounded = Math.max(1, Math.min(100, Number.isFinite(limit) ? Math.floor(limit) : 50)); const terms = searchTerms(query)
     if (!terms.length) return []
     const where = terms.map(() => 'instr(searchText, ?) > 0').join(' AND ')
     const rows = this.db.prepare(`SELECT itemId,sessionId,sessionTitle,workspace,kind,displayText FROM productivity_search WHERE ${where} ORDER BY rowid DESC LIMIT ?`).all(...terms, bounded) as Array<Record<string, string>>
     return rows.map(row => ({ sessionId: row.sessionId, itemId: row.itemId, sessionTitle: row.sessionTitle, workspace: row.workspace, kind: row.kind, displayText: row.displayText, snippet: searchSnippet(row.displayText, terms) }))
   }
+}
+
+/** How many sessions the word filter hands to the per-field match; the answer is cut to the caller's limit after it. */
+const SESSION_SEARCH_CANDIDATES = 500
+
+function digestOf(row: Record<string, string | null>): SessionDigest {
+  const digest: SessionDigest = { sessionId: row.sessionId!, title: row.title!, workspace: row.workspace! }
+  if (row.firstItemId != null && row.firstText != null) digest.firstMessage = { itemId: row.firstItemId, text: row.firstText }
+  if (row.lastItemId != null && row.lastText != null) digest.lastMessage = { itemId: row.lastItemId, text: row.lastText }
+  return digest
 }
 
 function searchSnippet(text: string, terms: string[]): string {

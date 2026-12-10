@@ -1,11 +1,26 @@
 import type { ManagementDesktopBridge, ManagementSnapshot, McpServerInput } from "../../shared/agent-contract";
 import type { Automation, AutomationInput, AutomationRun } from "../../shared/automation-ipc";
-import { Play, Trash2 } from "lucide-react";
+import {
+  AUTOMATION_DEFAULT_MAX_STEPS,
+  AUTOMATION_MAX_STEPS_CEILING,
+  GJC_STEP_LIMIT_ENFORCED,
+  isValidMaxSteps,
+  stepLimitOf,
+} from "../../shared/automation-step-limit";
+import { CircleAlert, CirclePause, Clock, LoaderCircle, Play, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import {
+  disabledReasonText,
+  rowFact,
+  sortedAutomations,
+  stepLimitText,
+  type AutomationFactKind,
+} from "./automation-model";
 import { isDeclinedConfirmation } from "./format";
 import { Dropdown } from "./primitives";
 import { locale, t } from "../i18n";
+import { noteNudgeError, noteNudgeWin } from "./nudge-store";
 
 
 export interface ManagementPanelProps {
@@ -342,6 +357,21 @@ export function automationRunTriggerLabel(
   }
 }
 
+/** The row's icon: a spinner while it runs, an alert for a warning, a pause mark when off. */
+function AutomationFactIcon({ kind }: { kind: AutomationFactKind }) {
+  switch (kind) {
+    case "running":
+      return <LoaderCircle size={14} />;
+    case "failed":
+    case "disabled":
+      return <CircleAlert size={14} />;
+    case "off":
+      return <CirclePause size={14} />;
+    default:
+      return <Clock size={14} />;
+  }
+}
+
 export function AutomationPanel({
   defaultWorkspace,
   defaultModel,
@@ -352,6 +382,8 @@ export function AutomationPanel({
   const bridge = window.agentControlDesktop?.automations;
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
+  // Read when the lists load, so a render never depends on the clock itself.
+  const [now, setNow] = useState(() => Date.now());
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [workspace, setWorkspace] = useState(defaultWorkspace);
@@ -360,6 +392,7 @@ export function AutomationPanel({
   const [weekday, setWeekday] = useState("1");
   const [modelProfile, setModelProfile] = useState(defaultModel);
   const [thinking, setThinking] = useState("medium");
+  const [maxSteps, setMaxSteps] = useState(String(AUTOMATION_DEFAULT_MAX_STEPS));
   const [worktree, setWorktree] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -370,6 +403,7 @@ export function AutomationPanel({
       bridge.list(),
       bridge.listRuns(),
     ]);
+    setNow(Date.now());
     setAutomations(items);
     setRuns(
       history
@@ -420,6 +454,7 @@ export function AutomationPanel({
       },
       ...(modelProfile.trim() ? { modelProfile: modelProfile.trim() } : {}),
       ...(thinking ? { thinking } : {}),
+      ...(isValidMaxSteps(Number(maxSteps)) ? { maxSteps: Number(maxSteps) } : {}),
     };
     void mutate("create", () => bridge.create(input)).then(() => {
       setName("");
@@ -504,7 +539,23 @@ export function AutomationPanel({
             ]}
             onChange={setThinking}
           />
+          <input
+            required
+            type="number"
+            min={1}
+            max={AUTOMATION_MAX_STEPS_CEILING}
+            step={1}
+            aria-label={t("스텝 상한")}
+            placeholder={t("스텝 상한")}
+            value={maxSteps}
+            onChange={(event) => setMaxSteps(event.target.value)}
+          />
         </div>
+        {!GJC_STEP_LIMIT_ENFORCED && (
+          <small className="automation-note">
+            {t("GJC가 스텝 상한 옵션을 지원하지 않아 상한은 기록만 하고, 프롬프트 끝에 마지막 스텝 안내를 붙입니다. 실행은 타임아웃으로만 끝납니다.")}
+          </small>
+        )}
         <label className="automation-check">
           <input
             type="checkbox"
@@ -530,19 +581,24 @@ export function AutomationPanel({
         <p className="automation-policy">
           {t("잠자는 동안 놓친 실행은 7일 이내의 가장 최근 1회만 보충하고, 그보다 오래된 실행은 건너뛴 사유와 함께 기록합니다.")} </p>
         {automations.length === 0 && <p>{t("등록된 자동화가 없습니다.")}</p>}
-        {automations.map((automation) => {
+        {sortedAutomations(automations, runs, now).map((automation) => {
           const history = runs
             .filter((run) => run.automationId === automation.id)
             .slice(0, 8);
-          const latest = history[0];
+          const fact = rowFact(automation, runs, now);
           return (
-            <article key={automation.id}>
+            <article
+              key={automation.id}
+              className={`automation-row is-${fact.kind}`}
+            >
               <header>
-                <span>
+                <span className="automation-row-icon" aria-hidden="true">
+                  <AutomationFactIcon kind={fact.kind} />
+                </span>
+                <span className="automation-row-title">
                   <strong>{automation.name}</strong>
-                  <small>
-                    {automation.schedule.kind} · {automation.schedule.time} ·{" "}
-                    {automation.worktree ? "worktree" : "workspace"}
+                  <small className={`automation-fact is-${fact.tone}`}>
+                    {fact.text}
                   </small>
                 </span>
                 <button
@@ -563,14 +619,17 @@ export function AutomationPanel({
                 </button>
               </header>
               <p>{automation.prompt}</p>
-              <small>
-                {automation.nextRunAt
-                  ? t`다음 실행 ${new Date(automation.nextRunAt).toLocaleString(locale())}`
-                  : t("예약 중지됨")}
-                {latest
-                  ? t` · 최근 ${automationRunStatusLabel(latest.status)}`
-                  : ""}
+              <small className="automation-meta">
+                {automation.schedule.kind} · {automation.schedule.time} ·{" "}
+                {automation.worktree ? "worktree" : "workspace"} ·{" "}
+                {stepLimitText(stepLimitOf(automation.maxSteps))}
               </small>
+              {automation.disabledReason && (
+                <p className="automation-hint">
+                  {disabledReasonText(automation.disabledReason)}{" "}
+                  {t("원인을 고친 뒤 다시 켜면 실패 횟수를 처음부터 셉니다.")}
+                </p>
+              )}
               {automation.enabled && history.length === 0 && (
                 <p className="automation-hint">
                   {t("아직 실행 전입니다. ‘지금 실행’으로 권한과 도구 설정을 먼저 확인하세요.")} </p>
@@ -582,9 +641,12 @@ export function AutomationPanel({
                   disabled={Boolean(busy)}
                   onClick={() => {
                     if (bridge)
-                      void mutate(`run-${automation.id}`, () =>
-                        bridge.runNow(automation.id),
-                      );
+                      void mutate(`run-${automation.id}`, async () => {
+                        const run = await bridge.runNow(automation.id);
+                        // A run's result is the moment: a success may bring a one-time nudge, a failure takes it back.
+                        if (run.status === "completed") noteNudgeWin("automation_succeeded");
+                        else if (run.status === "failed") noteNudgeError();
+                      });
                   }}
                 >
                   <Play size={12} /> {t("지금 실행")} </button>

@@ -6,6 +6,7 @@ import type {
 import type { RemoteDesktopBridge } from "../shared/remote-protocol";
 import type { ProductivityDesktopBridge } from "../shared/productivity-ipc";
 import type { AutomationDesktopBridge } from "../shared/automation-ipc";
+import type { WatchDesktopBridge } from "../shared/watch-ipc";
 import type { RepoDesktopBridge } from "../shared/repo-ipc";
 import type { ParallelDesktopBridge } from "../shared/parallel-ipc";
 import type { TerminalDesktopBridge } from "../shared/terminal-ipc";
@@ -29,6 +30,8 @@ declare global {
     readonly remote: RemoteDesktopBridge;
     readonly productivity: ProductivityDesktopBridge;
     readonly automations: AutomationDesktopBridge;
+    /** Pull request watches (#256); absent from an older main. */
+    readonly watch?: WatchDesktopBridge;
     readonly repo: RepoDesktopBridge;
     readonly parallel: ParallelDesktopBridge;
     readonly terminal: TerminalDesktopBridge;

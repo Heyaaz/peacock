@@ -60,6 +60,16 @@ import {
 import { DESKTOP_SERVICES_IPC as SERVICES_IPC } from "../shared/desktop-services-ipc.js";
 import { PRODUCTIVITY_IPC } from "../shared/productivity-ipc.js";
 import { AUTOMATION_IPC } from "../shared/automation-ipc.js";
+import { WATCH_IPC } from "../shared/watch-ipc.js";
+import type {
+  PullWatchInput,
+  WatchDelivery,
+  WatchDesktopBridge,
+  WatchDigestCadence,
+  WatchFeedbackInput,
+  WatchMute,
+  WatchState,
+} from "../shared/watch-ipc.js";
 import { REPO_IPC } from "../shared/repo-ipc.js";
 import {
   QUICK_INPUT_IPC,
@@ -583,6 +593,8 @@ const productivity: ProductivityDesktopBridge = Object.freeze({
     ipcRenderer.invoke(PRODUCTIVITY_IPC.previewLink, url),
   searchTranscripts: (query: string, limit?: number) =>
     ipcRenderer.invoke(PRODUCTIVITY_IPC.searchTranscripts, query, limit),
+  searchSessions: (query: string, limit?: number) =>
+    ipcRenderer.invoke(PRODUCTIVITY_IPC.searchSessions, query, limit),
   rebuildSearch: () => ipcRenderer.invoke(PRODUCTIVITY_IPC.rebuildSearch),
 });
 /**
@@ -619,6 +631,27 @@ const automations: AutomationDesktopBridge = Object.freeze({
   listRuns: (automationId?: string) =>
     ipcRenderer.invoke(AUTOMATION_IPC.listRuns, automationId),
   runNow: (id: string) => ipcRenderer.invoke(AUTOMATION_IPC.runNow, id),
+});
+/** Pull request watches (#256); the main process does every read and keeps the files. */
+const watch: WatchDesktopBridge = Object.freeze({
+  read: () => ipcRenderer.invoke(WATCH_IPC.read),
+  create: (input: PullWatchInput) => ipcRenderer.invoke(WATCH_IPC.create, input),
+  remove: (id: string) => ipcRenderer.invoke(WATCH_IPC.remove, id),
+  resume: (id: string) => ipcRenderer.invoke(WATCH_IPC.resume, id),
+  setOptions: (id: string, options: { ci: boolean; reviews: boolean }) =>
+    ipcRenderer.invoke(WATCH_IPC.setOptions, id, options),
+  unmute: (id: string, mute: WatchMute) => ipcRenderer.invoke(WATCH_IPC.unmute, id, mute),
+  setEnabled: (enabled: boolean) => ipcRenderer.invoke(WATCH_IPC.setEnabled, enabled),
+  setDelivery: (id: string, delivery: WatchDelivery) => ipcRenderer.invoke(WATCH_IPC.setDelivery, id, delivery),
+  setDigestCadence: (cadence: WatchDigestCadence) => ipcRenderer.invoke(WATCH_IPC.setDigestCadence, cadence),
+  markSeen: (findingIds: string[]) => ipcRenderer.invoke(WATCH_IPC.markSeen, findingIds),
+  feedback: (input: WatchFeedbackInput) => ipcRenderer.invoke(WATCH_IPC.feedback, input),
+  dismiss: (findingId: string) => ipcRenderer.invoke(WATCH_IPC.dismiss, findingId),
+  onChanged: (listener: (state: WatchState) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, state: WatchState) => listener(state);
+    ipcRenderer.on(WATCH_IPC.changed, wrapped);
+    return () => ipcRenderer.removeListener(WATCH_IPC.changed, wrapped);
+  },
 });
 const terminal: TerminalDesktopBridge = Object.freeze({
   start: (request: TerminalStartRequest) =>
@@ -839,6 +872,7 @@ contextBridge.exposeInMainWorld(
     management,
     productivity,
     automations,
+    watch,
     repo,
     parallel,
     remote,

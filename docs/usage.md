@@ -192,6 +192,18 @@ turned off). It is asked whether or not the window has focus, so a suggestion is
 waiting when you come back, and one that has not arrived after 30 seconds is
 dropped. Other agents' chats offer none.
 
+## Todo reminder
+
+In an omp chat, when the agent's todo list still has an item to do and five steps in
+a row call tools without writing the todo list, the app steers the running turn once
+to update it, so the list does not sit at "0 of N" until the end. Writing the todo
+list starts the count again, so a stale stretch is reminded once; a new request of
+yours, the end of the run, or a list with nothing left to do also starts it over.
+omp records the steer as a user message, so the transcript draws it as a dim
+"todo 알림" notice instead of your own bubble, and it never appears in the held-work
+chip. Settings > Agents > omp > todo reminder turns it off (on by default) and
+applies as soon as it is saved. GJC, Antigravity and terminal agents send none.
+
 ## Away recap
 
 In an omp chat, a completed turn that then stays quiet for four minutes (omp's
@@ -222,11 +234,13 @@ listing, and `@` stays plain text there.
 | `⌘T`        | New session: opens one on the default agent in the current folder at once (in a new worktree of the project when Settings > Projects says so), or the new-session dialog when the folder is a broad one (home, Documents, Desktop) or unknown |
 | `⌘1`–`⌘9`   | Select a session in sidebar order |
 | `⌘K`        | Search every session and message |
+| `⌘/`        | List every shortcut (from anywhere, terminal included; Settings > General has the same table) |
 | `⌘F`        | Find in this conversation (not in a terminal) |
 | `⌥⌘U`       | Inbox |
 | `⌃⌥Space`   | Quick input from any app (the default; see [Quick input](#quick-input)) |
 | `⌘⇧B`       | Side chat |
-| `⌘↵` / `⌘⌫` | Allow / reject the focused approval card |
+| `⌘↵` / `⌘⌫` | Allow once / reject the focused approval card. `⌘↵` answers the card's starting choice (Allow once), never a folder or session grant listed before it |
+| `1`–`9`, `↑` / `↓`, Enter | Approval card: pick a choice by its number or with the arrows (the pointer passing over a choice picks nothing), Enter answers the picked one. The card starts on Allow once |
 | `1`–`9`, Enter | Answer a question card |
 | `Tab`       | Accept the suggested next message (GJC) |
 | `Shift+Tab` | Cycle thinking effort |
@@ -275,8 +289,11 @@ it and send in the new session.
 The inbox button next to the search box (`⌥⌘U`) lists, across every project, what
 waits for an approval or an answer, what failed, what finished since you last
 looked (Newly finished) and what is still running. Automation runs appear there
-too. It lists every session that reports its state, whichever agent runs it, and
-opening a session from it marks that session read.
+too: an automation that keeps failing is reported once (the first failure after a
+success), the failures after it stay in the automation's run history, and ten in a
+row switch it off with one last entry. Turning it back on starts the count over. It
+lists every session that reports its state, whichever agent runs it, and opening a
+session from it marks that session read.
 
 ## Session delete
 

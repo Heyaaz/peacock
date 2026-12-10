@@ -433,6 +433,14 @@ describe("session shortcuts from the main process", () => {
     expect(shownSession()).toBe("s-1");
   });
 
+  it("opens the inbox for a watch notification, and a second one leaves it open", async () => {
+    await mountApp();
+    await act(async () => shortcut!({ type: "inbox" }));
+    await vi.waitFor(() => expect(host!.querySelector(".inbox-view")).not.toBeNull());
+    await act(async () => shortcut!({ type: "inbox" }));
+    expect(host!.querySelector(".inbox-view")).not.toBeNull();
+  });
+
   it("gives back the screenshots of a quick input request that a newer one replaces", async () => {
     const discardAttachments = vi.fn(async () => undefined);
     (window as unknown as { agentControlDesktop: { settings: unknown } }).agentControlDesktop.settings =

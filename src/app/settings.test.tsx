@@ -10,6 +10,7 @@ import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
 import type { QuickInputShortcutStatus } from "../../shared/quick-input";
 import type { AgentControlPreferences } from "../backend/types";
 import { setLanguageMode } from "../i18n";
+import { forgetNudgeState } from "./nudge-store";
 import {
   canSavePreferences,
   mergeInitialPreferences,
@@ -194,6 +195,38 @@ describe("settings dialog language", () => {
     expect(markup).toContain("Appearance");
     expect(markup).toContain("Notifications");
     expect(markup).not.toContain("모양");
+    // the shortcut list is on the same page, translated like the rest
+    expect(markup).toContain("Keyboard shortcuts");
+    expect(markup).toContain("⌘/ opens this list from anywhere.");
+    expect(markup).toContain("Search all conversations");
+  });
+
+  it("lists the keyboard shortcuts on the general page", () => {
+    vi.stubGlobal("window", { agentControlDesktop: undefined });
+    const markup = renderToStaticMarkup(
+      createElement(SettingsDialog, {
+        connection: {
+          state: "connected",
+          backend: "gjc",
+          label: "GJC",
+          detail: "",
+          workspace: "/tmp",
+        },
+        thoughtsExpanded: false,
+        onToggleThoughtsExpanded: () => undefined,
+        onClose: () => undefined,
+        onSaved: () => undefined,
+        updateStatus: null,
+        updateBusy: null,
+        updateError: "",
+        onCheckUpdate: () => undefined,
+        onInstallUpdate: () => undefined,
+      }),
+    );
+    expect(markup).toContain("키보드 단축키");
+    expect(markup).toContain("⌘/로 어디서든 이 목록을 엽니다.");
+    expect(markup).toContain("<kbd>⌘K</kbd>");
+    expect(markup).toContain("<kbd>⌘1–⌘9</kbd>");
   });
 });
 
@@ -285,6 +318,54 @@ describe("settings reasoning-card toggle", () => {
       act(() => root.unmount());
       host.remove();
       delete bridge.agentControlDesktop;
+    }
+  });
+});
+
+describe("settings one-time tips toggle", () => {
+  it("switches the one-time nudges off and on, and keeps the choice", async () => {
+    window.localStorage.removeItem("peacock.nudges.enabled");
+    forgetNudgeState();
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const checkbox = () =>
+      [...host.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("한 번만 보여 주는 안내"))
+        ?.querySelector<HTMLInputElement>("input[type=checkbox]");
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SettingsDialog, {
+            connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+            thoughtsExpanded: false,
+            onToggleThoughtsExpanded: () => undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+            updateStatus: null,
+            updateBusy: null,
+            updateError: "",
+            onCheckUpdate: () => undefined,
+            onInstallUpdate: () => undefined,
+          }),
+        ),
+      );
+      expect(checkbox()?.checked).toBe(true);
+      await act(async () => checkbox()?.click());
+      expect(checkbox()?.checked).toBe(false);
+      expect(window.localStorage.getItem("peacock.nudges.enabled")).toBe("0");
+      await act(async () => checkbox()?.click());
+      expect(checkbox()?.checked).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+      window.localStorage.removeItem("peacock.nudges.enabled");
+      forgetNudgeState();
     }
   });
 });

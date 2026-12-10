@@ -25,7 +25,7 @@ import { Menu, Plus, X } from "lucide-react";
 import { TerminalView } from "./terminal-view";
 import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalChatComposer } from "./terminal-chat-composer";
-import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
+import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionAllowance, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
 import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
 import { canHandoffFrom } from "../../shared/provider-handoff";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,6 +33,7 @@ import {
   Composer,
   prefillComposerDraft,
   submitComposerInput,
+  type ComposerHandle,
 } from "./composer";
 import {
   GlobalSearchDialog,
@@ -65,10 +66,14 @@ import {
   DeferredRepoView,
   DeferredSettingsDialog,
 } from "./deferred-views";
+import { ResizableSidePanel } from "./resizable-split";
+import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
 import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
 import { ChatHeader } from "./chat-header";
+import { MachineConnectionBanner } from "./machine-connection-banner";
+import { useMachineConnection } from "./use-machine-connection";
 import { HandoffDialog } from "./handoff-dialog";
 import { LoginHintContext } from "./login-hint";
 import { OnboardingView } from "./onboarding-view";
@@ -82,15 +87,21 @@ import { useSessionRemoval } from "./use-session-removal";
 import { useProjectModel } from "./use-project-model";
 import { useSessionGrouping } from "./session-grouping";
 import { useDiff, useGitStatus, useGoal, useTurnEnds } from "./use-selected-session";
+import { NudgeCard } from "./nudge-card";
+import { useTurnNudges } from "./use-turn-nudges";
 import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
 import { SubagentsPanel, TurnStatusLine } from "./turn-status";
+import { focusComposerInput } from "./composer-focus";
+import { RepeatedCallChip } from "./repeated-call-chip";
+import { detectRepeatedCalls } from "./repeated-calls";
 import { ContextBar, ContextDialog } from "./context-usage";
 import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
 import { useInbox } from "./use-inbox";
 import { useShellShortcuts } from "./use-shell-shortcuts";
+import { ShortcutsDialog } from "./shortcuts-panel";
 import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
@@ -99,6 +110,8 @@ import {
 } from "./project-model";
 import type { RepoDesktopBridge } from "../../shared/repo-ipc";
 import { QuestionBanner } from "./question-card";
+import { ActiveApprovalContext } from "./use-approval-choice";
+import { SessionAllowancesLine } from "./session-allowances";
 import {
   ApprovalBanner,
   ConversationFindBar,
@@ -140,6 +153,7 @@ export {
 } from "./shell-model";
 
 const NO_SIDE_EXCHANGES: readonly SideExchange[] = [];
+const NO_ALLOWANCES: readonly SessionAllowance[] = [];
 
 export default function App() {
   const language = useLanguage();
@@ -179,6 +193,7 @@ export default function App() {
     undefined,
   );
   const [findOpen, setFindOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
@@ -646,11 +661,14 @@ export default function App() {
   );
 
   const [turnCompletion, setTurnCompletion] = useState<{ sessionId: string }>();
+  // A long turn that ends well is one of the moments a one-time nudge may follow, on any session.
+  const noteTurnNudge = useTurnNudges(sessions);
   const onTurnCompleted = useCallback((sessionId: string) => {
+    noteTurnNudge(sessionId);
     // Only the session on screen can show a suggestion, so a background session
     // finishing never costs a model call.
     if (sessionId === selectedIdRef.current) setTurnCompletion({ sessionId });
-  }, []);
+  }, [noteTurnNudge]);
   const suggestNextInput = useMemo(
     () => (backend.suggestNextInput ? (sessionId: string) => backend.suggestNextInput!(sessionId) : undefined),
     [backend],
@@ -688,6 +706,13 @@ export default function App() {
 
   const selectedSession =
     sessions.find((session) => session.id === selectedId) ?? null;
+  // A session or the files panel that belongs to a remote machine waits on that machine; the
+  // connection line says so once, and the panel keeps its own errors to itself meanwhile.
+  const machineConnection = useMachineConnection(window.agentControlDesktop?.mesh, [
+    centerView === "conversation" ? selectedSession?.machineId : undefined,
+    filesPane.open ? filesPane.machineId : undefined,
+  ]);
+  const connectionNotice = machineConnection.notice;
   // A terminal session has no conversation, so nothing below that reads one
   // from GJC runs for it; `chatId` is the selection those reads follow. A terminal
   // agent whose transcript is read (Claude Code, omp) has a chat screen beside its
@@ -811,7 +836,7 @@ export default function App() {
   // an omp chat lists its subagents in a panel of its own (P6)
   const ompSubagents = useLiveSubagents(backend, ompChat?.id, subagentsOpen);
 
-  const { toggleInbox, inboxCount } = useInbox(
+  const { toggleInbox, openInbox, inboxCount } = useInbox(
     backend,
     chatId,
     centerView,
@@ -969,10 +994,34 @@ export default function App() {
     () => pendingToolApprovals(selectedTranscript),
     [selectedTranscript],
   );
+  // The waiting approval the number keys reach while focus is on no card: the one the banner
+  // above the composer points at, which is the one ⌘↵ answers.
+  const activeApprovalId =
+    viewSurface === "chat"
+      ? (pendingApprovals.find((tool) => tool.id === focusedApprovalId) ?? pendingApprovals[0])?.id
+      : undefined;
   const pendingQuestionCards = useMemo(
     () => pendingQuestions(selectedTranscript),
     [selectedTranscript],
   );
+  // The call an agent keeps repeating with the same result, offered as a chip beside the turn status.
+  const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
+  const composerWrapRef = useRef<HTMLDivElement>(null);
+  // the composer's own handle: what the chip beside the turn status asks of it
+  const composerHandleRef = useRef<ComposerHandle>(null);
+
+  // on a narrow window the browser or inspector is laid over the conversation and would hide a
+  // card waiting on the person: it closes once when a card arrives (use-cards-first.ts)
+  const waitingCards = useMemo(
+    () => waitingCardIds(pendingApprovals, pendingQuestionCards),
+    [pendingApprovals, pendingQuestionCards],
+  );
+  const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
+    sessionId: chatId ?? undefined,
+    waiting: waitingCards,
+    closeBrowser: () => setBrowserOpen(false),
+    closeInspector: () => setInspectorOpen(false),
+  });
   const readArtifact = useCallback(
     (artifactId: string) => {
       if (!selectedId)
@@ -1141,6 +1190,7 @@ export default function App() {
     resumeOpen,
     settingsOpen,
     findOpen,
+    shortcutsOpen,
     shortcutSessions,
     pendingApprovals,
     focusedApprovalId,
@@ -1153,9 +1203,11 @@ export default function App() {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    openInbox,
     setAppError,
     setSearchOpen,
     setFindOpen,
+    setShortcutsOpen,
   });
 
   const { sendMessage, retryMessageDelivery, retryLastRequest } = useSendMessage({
@@ -1320,6 +1372,7 @@ export default function App() {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
     (workspace?: string) => {
@@ -1522,6 +1575,31 @@ export default function App() {
 
   const remoteViewOnly = remoteStatus?.permission === "view";
 
+  // A repeat is only worth a word while its turn runs. Peacock never ends the turn on its own:
+  // stopping and steering stay the user's, and only where the session offers them.
+  const repeatChip = (() => {
+    if (!repeatedCall || !selectedSession || !composerTurnLive(selectedSession, selectedTranscript)) return null;
+    const offered = agentCapabilities(selectedSession, remoteViewOnly);
+    const sessionId = selectedSession.id;
+    return (
+      <RepeatedCallChip
+        repeat={repeatedCall}
+        {...(offered.cancel ? { onStop: () => void cancelRun(sessionId).catch(() => undefined) } : {})}
+        {...(offered.send
+          ? {
+              onSteer: () => {
+                const root = composerWrapRef.current;
+                // A terminal agent's composer types into its terminal as it is. The chat composers
+                // (GJC, omp, Antigravity) read a `/steer ` prefix, which a held draft needs, and the
+                // composer puts it in itself.
+                if (agentChat || !composerHandleRef.current?.focusForSteer()) focusComposerInput(root);
+              },
+            }
+          : {})}
+      />
+    );
+  })();
+
   if (remoteBridge && remoteGateNeeded(remoteStatus)) {
     return (
       <div className="app-shell app-shell--remote">
@@ -1532,7 +1610,7 @@ export default function App() {
 
   return (
     <LoginHintContext.Provider value={loginHint}>
-    <div className={`app-shell ${navOpen ? "is-nav-open" : ""}`}>
+    <div className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}`}>
       <button
         className="nav-toggle"
         type="button"
@@ -1599,6 +1677,13 @@ export default function App() {
         onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
       />
 
+      {connectionNotice && (
+        <MachineConnectionBanner
+          notice={connectionNotice}
+          onReconnect={() => void machineConnection.reconnect(connectionNotice.machineId)}
+        />
+      )}
+
       {gjcOffline ? (
         <main className="workspace workspace--empty workspace--offline">
           <span className="workspace-empty__mark">
@@ -1633,6 +1718,7 @@ export default function App() {
           projects={projectGroups}
           transcripts={transcripts}
           automations={window.agentControlDesktop?.automations}
+          watch={window.agentControlDesktop?.watch}
           onOpenSession={openInboxSession}
           onClose={openConversation}
         />
@@ -1703,17 +1789,20 @@ export default function App() {
           }
           extraPanel={
             browserOpen ? (
-              <DeferredBrowserPane
-                initialUrl={browserUrl}
-                machineId={terminalSession.machineId}
-                onClose={() => setBrowserOpen(false)}
-              />
+              <ResizableSidePanel kind="browser">
+                <DeferredBrowserPane
+                  initialUrl={browserUrl}
+                  machineId={terminalSession.machineId}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              </ResizableSidePanel>
             ) : filesPane.open ? (
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
                 initialDirectory={filesPaneDirectory(filesPane, terminalSession)}
                 initialFilePath={filesPane.filePath}
+                connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
               />
             ) : undefined
@@ -1810,6 +1899,7 @@ export default function App() {
                 requestSummaries={requestSummariesBySession[selectedSession.id]}
                 onReveal={revealTranscriptItem}
               />
+              <ActiveApprovalContext.Provider value={activeApprovalId}>
               <Transcript
                 sessionId={selectedSession.id}
                 items={selectedTranscript}
@@ -1885,9 +1975,11 @@ export default function App() {
                       }
                 }
               />
-              <div className="composer-wrap">
+              </ActiveApprovalContext.Provider>
+              <div className="composer-wrap" ref={composerWrapRef}>
                 {agentChat && agentEntry ? (
                   <>
+                  {repeatChip}
                   <ApprovalBanner
                     pending={pendingApprovals}
                     focusedId={focusedApprovalId}
@@ -1918,6 +2010,7 @@ export default function App() {
                     hideContext={Boolean(selectedCapabilities?.contextBreakdown && backend.getContextBreakdown)}
                   />
                 )}
+                {repeatChip}
                 <QuestionBanner
                   pending={pendingQuestionCards}
                   onAnswer={answerQuestion}
@@ -1931,6 +2024,7 @@ export default function App() {
                   }}
                   onFocusChange={setFocusedApprovalId}
                 />
+                <SessionAllowancesLine allowances={selectedSession.sessionAllowances ?? NO_ALLOWANCES} />
                 {selectedCapabilities?.goal && (
                 <>
                 <WorkflowStatusCards
@@ -1993,7 +2087,9 @@ export default function App() {
                     onCompact={selectedCapabilities?.compact && !remoteViewOnly ? onComposerCompact : undefined}
                   />
                 )}
+                <NudgeCard />
                 <Composer
+                  ref={composerHandleRef}
                   sessionId={selectedSession.id}
                   running={composerTurnLive(
                     selectedSession,
@@ -2088,15 +2184,17 @@ export default function App() {
               />
             )}
             {viewSurface === "chat" && !agentChat && !rpcChat && inspectorOpen && (
-              <Inspector
-                session={selectedSession}
-                transcript={selectedTranscript}
-                liveSubagents={liveSubagents}
-                resuming={resumingId === selectedSession.id}
-                onResume={resumeSelectedSession}
-                revealToolId={inspectorToolId}
-                onClose={closeInspector}
-              />
+              <ResizableSidePanel kind="inspector" onOverlayChange={onInspectorCovers}>
+                <Inspector
+                  session={selectedSession}
+                  transcript={selectedTranscript}
+                  liveSubagents={liveSubagents}
+                  resuming={resumingId === selectedSession.id}
+                  onResume={resumeSelectedSession}
+                  revealToolId={inspectorToolId}
+                  onClose={closeInspector}
+                />
+              </ResizableSidePanel>
             )}
             {viewSurface === "chat" && !agentChat && (!rpcChat || selectedCapabilities?.git) && diffOpen && (
               <DiffPanel
@@ -2112,11 +2210,13 @@ export default function App() {
               />
             )}
             {browserOpen && (
-              <DeferredBrowserPane
-                initialUrl={browserUrl}
-                machineId={selectedSession.machineId}
-                onClose={() => setBrowserOpen(false)}
-              />
+              <ResizableSidePanel kind="browser" onOverlayChange={onBrowserCovers}>
+                <DeferredBrowserPane
+                  initialUrl={browserUrl}
+                  machineId={selectedSession.machineId}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              </ResizableSidePanel>
             )}
             {!browserOpen && filesPane.open && (
               <DeferredFileViewerPane
@@ -2124,6 +2224,7 @@ export default function App() {
                 machineLabel={filesPane.machineLabel}
                 initialDirectory={filesPaneDirectory(filesPane, selectedSession)}
                 initialFilePath={filesPane.filePath}
+                connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
               />
             )}
@@ -2174,16 +2275,18 @@ export default function App() {
           query={searchQuery}
           onQueryChange={setSearchQuery}
           onClose={() => setSearchOpen(false)}
-          onPick={(result) => {
+          onPick={(target) => {
             // a terminal agent's hit is a row of its chat view: open that, not its terminal
-            const picked = sessions.find((session) => session.id === result.sessionId);
+            const picked = sessions.find((session) => session.id === target.sessionId);
             if (picked && runsInTerminal(picked) && picked.surfaces?.includes("chat"))
               setAgentSurfaces((current) => ({ ...current, [picked.id]: "chat" }));
-            setRevealTarget({
-              sessionId: result.sessionId,
-              itemId: result.itemId,
-            });
-            selectSession(result.sessionId);
+            // a title match names no message: it opens the session where it was left
+            setRevealTarget(
+              target.itemId === undefined
+                ? null
+                : { sessionId: target.sessionId, itemId: target.itemId },
+            );
+            selectSession(target.sessionId);
             setSearchOpen(false);
             setSearchQuery("");
           }}
@@ -2281,6 +2384,8 @@ export default function App() {
           }}
         />
       )}
+      {/* Last, so it sits over every other dialog: ⌘/ works from wherever the user is. */}
+      {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
     </LoginHintContext.Provider>
   );

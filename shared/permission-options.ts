@@ -1,4 +1,4 @@
-import type { PermissionOption } from "./agent-contract.js";
+import type { PermissionOption, SessionAllowance } from "./agent-contract.js";
 
 /**
  * Korean labels for the approval choices, keyed by kind. GJC names the choices
@@ -26,4 +26,25 @@ export function permissionOptionLabel(option: Pick<PermissionOption, "kind" | "n
     return always ? "이 대상 항상 허용" : "이 세션 동안 이 대상 허용";
   }
   return PERMISSION_OPTION_LABELS[option.kind] ?? option.name;
+}
+
+/**
+ * What an answer allows for the rest of the session, when it is one. Only the session-scoped
+ * allows count: "항상 허용" outlives the session and is not a thing to list under it.
+ */
+export function sessionAllowanceOf(
+  option: Pick<PermissionOption, "kind" | "grant">,
+  tool: string,
+): SessionAllowance | undefined {
+  if (option.kind !== "allow_session") return undefined;
+  const grant = option.grant;
+  if (!grant) return { id: `tool:${tool}`, scope: "tool", tool };
+  const target = grant.target ?? "";
+  return {
+    id: `${grant.scope}:${tool}:${target}:${grant.files ? "files" : ""}`,
+    scope: grant.scope,
+    tool,
+    ...(grant.target ? { target: grant.target } : {}),
+    ...(grant.files ? { files: true } : {}),
+  };
 }

@@ -3,13 +3,16 @@ import type { ToolActivity } from "../backend/types";
 import { defaultRulePrefix, normalizeRulePrefix } from "../../shared/command-rules";
 import { compactToolCommand, compactToolText } from "../composer-utils";
 import { Check, ChevronDown, ShieldCheck, Square, TerminalSquare, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { humanRuntimeText, toolDisplayName, toolStatusLabel } from "./format";
 import { DiffView } from "./primitives";
 import { summarizeTool } from "./tool-summary";
 import { t } from "../i18n";
 import { permissionOptionLabel } from "../../shared/permission-options";
 import type { PermissionOption } from "../../shared/agent-contract";
+import { describeApprovalInput } from "./approval-summary";
+import { clickMayAnswer, pickedChoice } from "./approval-choice";
+import { ActiveApprovalContext, useApprovalKeys, useSettledClick } from "./use-approval-choice";
 
 /** A choice's label in the window's language; a grant names the folder it covers. */
 function permissionChoiceLabel(option: PermissionOption): string {
@@ -21,6 +24,15 @@ function permissionChoiceLabel(option: PermissionOption): string {
     return always ? t("이 대상 항상 허용") : t("이 세션 동안 이 대상 허용");
   }
   return t(permissionOptionLabel(option));
+}
+
+/** Marks an approval value that was cut short, where the eye is already: the whole is behind 상세 내용 보기. */
+function CutBadge() {
+  return (
+    <span className="tool-approval-cut" title={t("전체는 상세 내용 보기에서 확인하세요")}>
+      {t("잘림")}
+    </span>
+  );
 }
 
 export interface ToolCardProps {
@@ -81,6 +93,7 @@ export function ToolCard({
   const [expanded, setExpanded] = useState(false);
   const [rejectComment, setRejectComment] = useState("");
   const [editedRulePrefix, setEditedRulePrefix] = useState<string>();
+  const [pickedOption, setPickedOption] = useState<string>();
   const [inputBody, setInputBody] = useState<ToolBodyState>();
   const [outputBody, setOutputBody] = useState<ToolBodyState>();
   const [inputRetry, setInputRetry] = useState(0);
@@ -110,16 +123,38 @@ export function ToolCard({
   const manualExpandedRef = useRef(expanded);
   manualExpandedRef.current = expanded;
   const retryVersionRef = useRef({ input: 0, output: 0 });
+  const cardRef = useRef<HTMLElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const activeApprovalId = useContext(ActiveApprovalContext);
   const command = tool.command ? compactToolCommand(tool.command) : undefined;
   const rulableCommand = tool.name === "bash" ? command?.fullText : undefined;
   const rulePrefix = editedRulePrefix ?? (rulableCommand ? defaultRulePrefix(rulableCommand) : "");
   const validRulePrefix = normalizeRulePrefix(rulePrefix);
+  const options = tool.permissionOptions ?? [];
+  const pickedIndex = pickedChoice(options, pickedOption);
+  const settledClick = useSettledClick(cardRef, approvalRequired);
+  useApprovalKeys({
+    card: cardRef,
+    waiting: approvalRequired,
+    active: activeApprovalId === tool.id,
+    count: options.length,
+    current: () => pickedIndex,
+    pick: (index) => {
+      const option = options[index];
+      if (!option) return;
+      setPickedOption(option.optionId);
+      optionRefs.current[index]?.focus();
+    },
+  });
   const allowOnce = tool.permissionOptions?.find((option) => option.kind === "allow_once");
   const rejectOnce = tool.permissionOptions?.find((option) => option.kind === "reject_once");
   const output = tool.output
     ? compactToolText(humanRuntimeText(tool.output))
     : undefined;
   const summary = summarizeTool(tool);
+  // What a waiting call would do, in words; the card shows these instead of the raw input.
+  const described = approvalRequired ? describeApprovalInput(tool, { diffShown: Boolean(tool.diff) }) : undefined;
+  const approvalFields = described && (described.fields.length > 0 || described.rest.length > 0) ? described : undefined;
   const currentInputBody = inputBody?.key === inputKey ? inputBody : undefined;
   const currentOutputBody = outputBody?.key === outputKey ? outputBody : undefined;
   const currentManualArtifact =
@@ -262,6 +297,7 @@ export function ToolCard({
         <span>{tool.description}</span>
       </div>
       <article
+        ref={cardRef}
         className={`tool-card ${approvalRequired ? "tool-card--approval" : ""}`}
       >
         <header>
@@ -316,8 +352,36 @@ export function ToolCard({
             </section>
           </div>
         )}
-        {summary.command && <code>{summary.command}</code>}
-        {summary.target && !tool.diff && (summary.target.path || summary.target.detail) && (
+        {approvalFields && (
+          <>
+            <dl className="tool-approval-fields">
+              {approvalFields.fields.map((field) => (
+                <div key={field.key}>
+                  <dt>{field.label}</dt>
+                  <dd className={field.code ? "is-code" : undefined}>
+                    {field.value}
+                    {field.truncated && <CutBadge />}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            {approvalFields.rest.length > 0 && (
+              <details className="tool-approval-rest">
+                <summary>{t`기타 항목 ${approvalFields.rest.length}개`}</summary>
+                <ul>
+                  {approvalFields.rest.map((entry) => (
+                    <li key={entry.key}>
+                      {entry.key}: {entry.value}
+                      {entry.truncated && <CutBadge />}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </>
+        )}
+        {!approvalFields && summary.command && <code>{summary.command}</code>}
+        {!approvalFields && summary.target && !tool.diff && (summary.target.path || summary.target.detail) && (
           <p className="tool-target">
             {summary.target.path && <span className="tool-target-path">{summary.target.path}</span>}
             {summary.target.detail && <span className="tool-target-detail">{summary.target.detail}</span>}
@@ -502,20 +566,38 @@ export function ToolCard({
           </footer>
         )}
         {approvalRequired && (
-          <footer>
+          <footer className="tool-card-approval">
             <span>
-              <ShieldCheck size={14} /> {t("승인이 필요합니다")} </span>
-            <div className="permission-options">
-              {(tool.permissionOptions ?? []).map((option) => {
+              <ShieldCheck size={14} /> {t("승인이 필요합니다")}{" "}
+              {options.length > 1 && (
+                <small className="permission-keys" aria-hidden="true">
+                  {t`1–${String(Math.min(options.length, 9))} 선택 · ↑↓ 이동 · Enter 확인`}
+                </small>
+              )}
+            </span>
+            {/* Only a key or a click picks: nothing here listens for the pointer passing over. */}
+            <div className="permission-options" role="group" aria-label={t("승인 선택지")}>
+              {options.map((option, index) => {
                 const reject = option.kind.startsWith("reject");
+                const picked = index === pickedIndex;
                 return (
                   <button
                     key={option.optionId}
+                    ref={(node) => {
+                      optionRefs.current[index] = node;
+                    }}
                     type="button"
+                    data-approval-option=""
+                    data-key={index < 9 ? String(index + 1) : undefined}
+                    data-picked={picked ? "true" : undefined}
+                    aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+                    tabIndex={picked ? 0 : -1}
                     className={option.kind === "allow_once" || (!reject && !allowOnce) ? "button-primary" : "button-secondary"}
-                    onClick={() =>
-                      onResolve(tool.id, option.optionId, reject ? rejectComment.trim() || undefined : undefined)
-                    }
+                    onFocus={() => setPickedOption(option.optionId)}
+                    onClick={(event) => {
+                      if (!clickMayAnswer(event.detail, settledClick())) return;
+                      onResolve(tool.id, option.optionId, reject ? rejectComment.trim() || undefined : undefined);
+                    }}
                   >
                     {permissionChoiceLabel(option)}
                   </button>
@@ -549,7 +631,11 @@ export function ToolCard({
                 type="button"
                 className="button-primary"
                 disabled={!validRulePrefix}
-                onClick={() => validRulePrefix && onResolve(tool.id, allowOnce.optionId, undefined, { prefix: validRulePrefix })}
+                onClick={(event) =>
+                  validRulePrefix &&
+                  clickMayAnswer(event.detail, settledClick()) &&
+                  onResolve(tool.id, allowOnce.optionId, undefined, { prefix: validRulePrefix })
+                }
               >
                 {t("앞부분 항상 허용")}
               </button>
@@ -559,8 +645,9 @@ export function ToolCard({
                 type="button"
                 className="button-secondary"
                 disabled={!validRulePrefix}
-                onClick={() =>
+                onClick={(event) =>
                   validRulePrefix &&
+                  clickMayAnswer(event.detail, settledClick()) &&
                   onResolve(tool.id, rejectOnce.optionId, rejectComment.trim() || undefined, { prefix: validRulePrefix })
                 }
               >

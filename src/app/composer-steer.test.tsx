@@ -1,16 +1,17 @@
 /** @vitest-environment happy-dom */
-import { act, createElement } from "react";
+import { act, createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   Composer,
+  type ComposerHandle,
   composerQueue,
   prefillComposerDraft,
   publishComposerDraftRecovery,
   saveComposerQueue,
   type ComposerProps,
 } from "./composer";
-import { submitComposerInput, acknowledgeDeliveredSteer } from "./composer-session";
+import { submitComposerInput, acknowledgeDeliveredSteer, composerSnapshots, withoutIdleSteerPrefix } from "./composer-session";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -447,5 +448,131 @@ describe("composer draft prefill", () => {
       expect(test.node.querySelector("textarea")!.value).toBe("lost request");
       expect(test.node.querySelector(".composer-error")?.textContent).toContain(notice);
     } finally { await test.close(); }
+  });
+});
+
+describe("telling the running turn which way to go", () => {
+  /** The composer with nothing held, and the handle the shell asks it through. */
+  async function steering(overrides: Partial<ComposerProps> = {}) {
+    const handle = createRef<ComposerHandle>();
+    const test = await mount({ ref: handle, ...overrides });
+    await act(async () => saveComposerQueue(test.sessionId, []));
+    const input = test.node.querySelector("textarea")!;
+    return { ...test, handle, input, focusForSteer: () => { let result = false; act(() => { result = handle.current!.focusForSteer(); }); return result; } };
+  }
+
+  it("prefills /steer through the composer's own state where a plain submission would wait for the turn's end", async () => {
+    const test = await steering({ runningSubmission: "queue" });
+    try {
+      expect(test.focusForSteer()).toBe(true);
+      expect(test.input.value).toBe("/steer ");
+      expect(document.activeElement).toBe(test.input);
+      expect(test.input.selectionStart).toBe(7);
+      // the composer's state holds it, not only the textarea: it is what is kept when the session is left
+      await test.close();
+      expect(composerSnapshots.get(test.sessionId)?.value).toBe("/steer ");
+    } finally { composerSnapshots.delete(test.sessionId); }
+  });
+
+  it("puts the prefix in front of what is already typed, once, with the caret at the end", async () => {
+    const test = await steering({ runningSubmission: "queue" });
+    try {
+      await type(test.input, "try the other API");
+      expect(test.focusForSteer()).toBe(true);
+      expect(test.input.value).toBe("/steer try the other API");
+      expect(test.input.selectionStart).toBe("/steer try the other API".length);
+      expect(test.focusForSteer()).toBe(true);
+      expect(test.input.value).toBe("/steer try the other API");
+      await type(test.input, "/queue later");
+      test.focusForSteer();
+      expect(test.input.value).toBe("/steer later");
+    } finally { await test.close(); }
+  });
+
+  it("only focuses when a plain submission already steers", async () => {
+    const test = await steering({ runningSubmission: "steer" });
+    try {
+      await type(test.input, "draft");
+      expect(test.focusForSteer()).toBe(true);
+      expect(test.input.value).toBe("draft");
+      expect(document.activeElement).toBe(test.input);
+      expect(test.input.selectionStart).toBe(5);
+    } finally { await test.close(); }
+  });
+
+  it("prefills in steer mode too while something is held ahead, which a plain submission would join", async () => {
+    const test = await steering({ runningSubmission: "steer" });
+    try {
+      await act(async () => saveComposerQueue(test.sessionId, [
+        { id: "held", text: "later", mode: "followUp", label: "Queued", images: [], files: [] },
+      ]));
+      expect(test.focusForSteer()).toBe(true);
+      expect(test.input.value).toBe("/steer ");
+    } finally { await test.close(); }
+  });
+
+  it("has no handle once it is unmounted", async () => {
+    const test = await steering();
+    await test.close();
+    expect(test.handle.current).toBeNull();
+  });
+});
+
+describe("a /steer prefix left on the draft after the turn ended", () => {
+  async function idle(running: boolean) {
+    const test = await mount({ running });
+    await act(async () => saveComposerQueue(test.sessionId, []));
+    return { ...test, input: test.node.querySelector("textarea")! };
+  }
+
+  it("is dropped, and the rest is sent as an ordinary message", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await idle(false);
+    try {
+      await type(test.input, "/steer try the other API");
+      await pressEnter(test.input);
+      expect(test.send).toHaveBeenCalledExactlyOnceWith({ text: "try the other API", images: [], files: [] });
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+
+  it("sends nothing for a bare /steer", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await idle(false);
+    try {
+      await type(test.input, "/steer ");
+      await pressEnter(test.input);
+      expect(test.send).not.toHaveBeenCalled();
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+
+  it("is kept while the turn still runs, where it steers", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await idle(true);
+    try {
+      await type(test.input, "/steer try the other API");
+      await pressEnter(test.input);
+      expect(test.send).toHaveBeenCalledExactlyOnceWith({ text: "/steer try the other API", images: [], files: [] });
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+
+  it("leaves a word that only starts like it alone", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await idle(false);
+    try {
+      await type(test.input, "/steering committee notes");
+      await pressEnter(test.input);
+      expect(test.send).toHaveBeenCalledExactlyOnceWith({ text: "/steering committee notes", images: [], files: [] });
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+});
+
+describe("withoutIdleSteerPrefix", () => {
+  it("drops the prefix only when no turn is running", () => {
+    expect(withoutIdleSteerPrefix("/steer go left", false)).toBe("go left");
+    expect(withoutIdleSteerPrefix("/steer   go left", false)).toBe("go left");
+    expect(withoutIdleSteerPrefix("/steer", false)).toBe("");
+    expect(withoutIdleSteerPrefix("/steer go left", true)).toBe("/steer go left");
+    expect(withoutIdleSteerPrefix("go /steer left", false)).toBe("go /steer left");
+    expect(withoutIdleSteerPrefix("/steering", false)).toBe("/steering");
   });
 });

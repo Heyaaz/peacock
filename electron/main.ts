@@ -8,6 +8,7 @@ import {
   nativeImage,
   net,
   Notification,
+  powerMonitor,
   powerSaveBlocker,
   shell,
   systemPreferences,
@@ -38,6 +39,7 @@ import { registerGjcIpcHandlers } from "./gjc-ipc-handlers.js";
 import { SessionWorktreeRemoval } from "./session-worktree-removal.js";
 import { DesktopEventStream } from "./desktop-event-stream.js";
 import { DESKTOP_IPC, type SessionShortcut } from "../shared/settings-ipc.js";
+import { shortcutAccelerators } from "../shared/shortcuts.js";
 import { registerSettingsIpcHandlers } from "./settings-ipc-handlers.js";
 import { SettingsStore, validDirectory } from "./settings-store.js";
 import { SessionMetadataStore } from "./session-metadata-store.js";
@@ -67,6 +69,11 @@ import { PullRequestService } from "./pull-request-service.js";
 import { TurnBaselines } from "./turn-baselines.js";
 import { RepoService } from "./repo-service.js";
 import { registerRepoIpcHandlers } from "./repo-ipc-handlers.js";
+import { WatchService } from "./watch-service.js";
+import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
+import { noticeText } from "./watch-delivery.js";
+import { NotificationHolder } from "./notification-holder.js";
+import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
 import { registerParallelIpcHandlers } from "./parallel-ipc-handlers.js";
 import { PARALLEL_IPC } from "../shared/parallel-ipc.js";
@@ -539,14 +546,14 @@ async function handOffQuickInput(handoff: QuickInputHandoff): Promise<void> {
 }
 
 function installApplicationMenu(): void {
-  const sessionItems: MenuItemConstructorOptions[] = Array.from(
-    { length: 9 },
-    (_, index) => ({
-      label: `세션 ${index + 1}`,
-      accelerator: `CommandOrControl+${index + 1}`,
-      click: () => sendSessionShortcut({ type: "select", index }),
-    }),
-  );
+  // The accelerators come from the shortcut registry, so the menu and the shortcut list agree.
+  const sessionItems: MenuItemConstructorOptions[] = shortcutAccelerators(
+    "selectSession",
+  ).map((accelerator, index) => ({
+    label: `세션 ${index + 1}`,
+    accelerator,
+    click: () => sendSessionShortcut({ type: "select", index }),
+  }));
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       { role: "appMenu" },
@@ -555,7 +562,7 @@ function installApplicationMenu(): void {
         submenu: [
           {
             label: "새 세션",
-            accelerator: "CommandOrControl+T",
+            accelerator: shortcutAccelerators("newSession")[0],
             click: () => sendSessionShortcut({ type: "new" }),
           },
           { type: "separator" },
@@ -776,6 +783,41 @@ const unregisterProductivityIpc =
   registerProductivityIpcHandlers(productivityService, ipcSecurity);
 const unregisterAutomationIpc =
   registerAutomationIpcHandlers(automationService, ipcSecurity);
+// The notifications of watches that are on screen. macOS reports a click to the object that showed
+// the notification, so each one is kept until it is answered (notification-holder.ts).
+const watchNotifications = new NotificationHolder<Notification>();
+// Pull request watches (#256) look at GitHub only while the app runs; the timer starts once
+// the app is ready, below. Every window hears each change, the inbox and the diff panel alike.
+const watchService = new WatchService({
+  directory: path.join(userDataDirectory, "watches"),
+  ghExecutable: process.env.GAJA_GH_BIN || undefined,
+  notify: (state) => {
+    for (const window of BrowserWindow.getAllWindows())
+      if (!window.isDestroyed()) window.webContents.send(WATCH_IPC.changed, state);
+  },
+  // An immediate watch's finding, or a digest (#257). Pressing it brings the app forward with the
+  // inbox open, through the deep-link queue, which waits for a window that has to be created.
+  announce: (notice) => {
+    if (!Notification.isSupported()) return;
+    const text = noticeText(notice);
+    const notification = new Notification({
+      title: text.title,
+      ...(text.subtitle ? { subtitle: text.subtitle } : {}),
+      body: text.body,
+    });
+    notification.on("click", () => {
+      pendingDeepLinks.push({ type: "inbox" });
+      deliverDeepLinks();
+    });
+    notification.on("failed", (_event, error) => {
+      console.error("Watch notification failed:", error);
+    });
+    watchNotifications.hold(notification);
+    notification.show();
+  },
+  log: (message) => console.log(`watch: ${message}`),
+});
+const unregisterWatchIpc = registerWatchIpcHandlers(watchService, ipcSecurity);
 remoteAccess = new RemoteAccessService({
   userDataDirectory,
   webRoot: path.join(app.getAppPath(), "dist/web"),
@@ -964,6 +1006,7 @@ const ompRpc = new OmpRpcController({
   emit: (event) => broadcastAgentEvent(event),
   claim: (sessionId) => agentRouter.claimSession(sessionId, "omp-rpc"),
   promptSuggestionsEnabled: () => settingsStore.get().agents.omp?.promptSuggestions !== false,
+  todoReminderEnabled: () => settingsStore.get().agents.omp?.todoReminder !== false,
   // the agent smoke runs omp apart from the user's own extras (prewalk): GAJAE_SMOKE_OMP_ARGS, read only there
   extraArgs: hcAgentSmokePhase ? (process.env.GAJAE_SMOKE_OMP_ARGS?.split(" ").filter(Boolean) ?? []) : [],
 });
@@ -1963,6 +2006,11 @@ app.whenReady().then(() => {
     .catch((error) =>
       console.error("Automation scheduler initialization failed", error),
     );
+  // A smoke run must not reach GitHub on its own.
+  if (!smokeMode && !terminalSmokeMode) {
+    watchService.start();
+    powerMonitor.on("resume", () => watchService.wake());
+  }
   installApplicationMenu();
   // Sessions the runtime reported before the first event still count as working.
   void agentRouter
@@ -2014,6 +2062,8 @@ app.on("before-quit", () => {
   unregisterDesktopServicesIpc();
   unregisterProductivityIpc();
   unregisterAutomationIpc();
+  unregisterWatchIpc();
+  watchService.stop();
   unregisterRemoteIpc();
   unregisterRepoIpc();
   unregisterParallelIpc();

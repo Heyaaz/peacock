@@ -29,6 +29,7 @@ import { AutomationPanel, ManagementPanel } from "./panels";
 import { Dropdown } from "./primitives";
 import { AppUpdateRow } from "./app-update-row";
 import { QuickInputShortcutRow } from "./quick-input-shortcut-row";
+import { useNudgesEnabled } from "./nudge-store";
 import { GjcSettingsPanel } from "./gjc-settings-panel";
 import { AgentsSettingsPanel } from "./agents-settings-panel";
 import { ApprovalSettingsPanel } from "./approval-settings-panel";
@@ -36,6 +37,10 @@ import { ProjectSettingsPanel, type ProjectChoice } from "./project-settings-pan
 import { gjcApprovalLabel } from "./settings-model";
 import { AdvancedSettingsPanel } from "./advanced-settings-panel";
 import { SettingsSection } from "./settings-layout";
+import { ShortcutTable } from "./shortcuts-panel";
+import { formatShortcut, shortcut } from "../../shared/shortcuts";
+
+import { WatchSettingsSection } from "./watch-section";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
 const RemoteAccessPanel = lazy(() =>
   import("./remote-access-panel").then((mod) => ({ default: mod.RemoteAccessPanel })),
@@ -245,6 +250,7 @@ export function SettingsDialog({
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
   const languageMode = useLanguageMode();
+  const [nudgesEnabled, setNudgesEnabled] = useNudgesEnabled();
   const [management, setManagement] = useState<ManagementSnapshot | null>(null);
   const [managementError, setManagementError] = useState("");
   const [managementLoading, setManagementLoading] = useState(false);
@@ -976,7 +982,23 @@ export function SettingsDialog({
                     </div>
                   );
                 })}
+                <label className="settings-toggle-row">
+                  <span>
+                    <strong>{t("한 번만 보여 주는 안내")}</strong>
+                    <small>
+                      {t("답을 복사하거나 자동화·긴 작업이 잘 끝난 직후에만, GitHub 별 요청 같은 안내를 한 번씩 보여 줍니다.")}
+                    </small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    aria-label={t("한 번만 보여 주는 안내")}
+                    checked={nudgesEnabled}
+                    onChange={(event) => setNudgesEnabled(event.target.checked)}
+                  />
+                </label>
               </SettingsSection>
+
+              <WatchSettingsSection bridge={window.agentControlDesktop?.watch} />
 
               <SettingsSection title={t("데스크톱")}>
                 {(
@@ -1049,6 +1071,14 @@ export function SettingsDialog({
                     }
                   />
                 </div>
+              </SettingsSection>
+
+              <SettingsSection
+                title={t("키보드 단축키")}
+                description={t`${formatShortcut(shortcut("showShortcuts"))}로 어디서든 이 목록을 엽니다.`}
+                plain
+              >
+                <ShortcutTable card />
               </SettingsSection>
             </div>
           )}

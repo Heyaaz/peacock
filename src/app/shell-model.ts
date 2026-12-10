@@ -12,6 +12,7 @@ import type { MessageDeliverySessionState } from "../message-delivery";
 import { t } from "../i18n";
 import type { InvalidLinkReason } from "../../shared/settings-ipc";
 import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
+import { matchesShortcut } from "../../shared/shortcuts";
 
 export type CenterView =
   | "conversation"
@@ -115,9 +116,8 @@ export function escapeCancelsRun(input: {
   textEntry: boolean;
   surfaceOpen: boolean;
 }): boolean {
-  if (input.key !== "Escape" && input.key !== "Esc") return false;
-  if (input.metaKey || input.ctrlKey || input.altKey || input.shiftKey)
-    return false;
+  // Bare Escape, as the shortcut registry declares it: any modifier makes it another chord.
+  if (!matchesShortcut("abortRun", input)) return false;
   // A nearer handler already took the key -- the rename field consumes Escape.
   if (input.defaultPrevented) return false;
   // Typing owns Escape. The composer cancels the run from its own handler, so

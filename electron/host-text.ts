@@ -119,6 +119,15 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "Peacock 열기": "Open Peacock",
   "새 버전이 나왔습니다. 눌러서 릴리스 페이지를 엽니다.":
     "A new version is out. Click to open the release page.",
+  "CI 실패: {0}": "CI failed: {0}",
+  "CI 실패 {0}건: {1}": "{0} CI failures: {1}",
+  "새 리뷰 {0}건: {1}": "{0} new reviews: {1}",
+  "{0} 외 {1}건": "{0} and {1} more",
+  "{0}님이 승인했습니다": "{0} approved",
+  "{0}님이 변경을 요청했습니다": "{0} requested changes",
+  "{0}님이 리뷰를 남겼습니다": "{0} left a review",
+  "PR 감시 묶음": "PR watch digest",
+  "찾아온 것 {0}개를 모았습니다. 눌러서 Inbox를 엽니다.": "{0} findings gathered. Click to open the Inbox.",
   "채택하지 않은 시도를 정리할까요?": "Clean up the attempts that were not adopted?",
   "병렬 실행 시도를 모두 정리할까요?": "Clean up every attempt of this parallel run?",
   [END_WORKFLOW_DETAIL]:

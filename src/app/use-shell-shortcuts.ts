@@ -3,9 +3,11 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AgentSession, BackendConnection, TranscriptItem } from "../backend/types";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
 import type { NewSessionInput } from "./dialogs";
+import { approveChoice, rejectChoice } from "./approval-choice";
 import { escapeCancelsRun, invalidLinkMessage, isTextEntryTarget, modalDialogOpen } from "./shell-model";
 import type { CenterView } from "./shell-model";
 import { parallelGroupIdOf } from "./sidebar-model";
+import { matchesShortcut } from "../../shared/shortcuts";
 
 export interface ShellShortcutsContext {
   surfaceRef: MutableRefObject<"chat" | "terminal">;
@@ -20,6 +22,7 @@ export interface ShellShortcutsContext {
   resumeOpen: boolean;
   settingsOpen: boolean;
   findOpen: boolean;
+  shortcutsOpen: boolean;
   shortcutSessions: readonly AgentSession[];
   pendingApprovals: Extract<TranscriptItem, { kind: "tool" }>[];
   focusedApprovalId: string | undefined;
@@ -36,9 +39,12 @@ export interface ShellShortcutsContext {
   selectSession: (sessionId: string) => void;
   resolveToolCall: (toolId: string, optionId: string, comment?: string) => void;
   toggleInbox: () => void;
+  /** Opens the inbox without toggling it; absent where nothing can ask for it. */
+  openInbox?: () => void;
   setAppError: (message: string) => void;
   setSearchOpen: Dispatch<SetStateAction<boolean>>;
   setFindOpen: Dispatch<SetStateAction<boolean>>;
+  setShortcutsOpen: Dispatch<SetStateAction<boolean>>;
 }
 
 export function useShellShortcuts(context: ShellShortcutsContext): void {
@@ -55,6 +61,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     resumeOpen,
     settingsOpen,
     findOpen,
+    shortcutsOpen,
     shortcutSessions,
     pendingApprovals,
     focusedApprovalId,
@@ -67,9 +74,11 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    openInbox,
     setAppError,
     setSearchOpen,
     setFindOpen,
+    setShortcutsOpen,
   } = context;
   // Dismissible surfaces own Escape while they are up: the key's job there is to
   // close the surface, and cancelling a run behind the dialog the user is reading is
@@ -84,7 +93,8 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     newSessionRequest !== null ||
     resumeOpen ||
     settingsOpen ||
-    findOpen;
+    findOpen ||
+    shortcutsOpen;
 
   useEffect(() => {
     const unsubscribe = window.agentControlDesktop?.onSessionShortcut(
@@ -130,6 +140,10 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
         }
         if (shortcut.type === "invalidLink") {
           setAppError(invalidLinkMessage(shortcut.reason));
+          return;
+        }
+        if (shortcut.type === "inbox") {
+          openInbox?.();
           return;
         }
         const session = shortcutSessions[shortcut.index];
@@ -182,6 +196,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     openLinkedSession,
     openNewSessionDialog,
     openParallelGroup,
+    openInbox,
     selectSession,
     selectedSession?.workspace,
     shortcutSessions,
@@ -194,17 +209,18 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
   useEffect(() => {
     function onApprovalShortcut(event: globalThis.KeyboardEvent): void {
       if (surfaceRef.current === "terminal") return;
-      if (!event.metaKey || dismissibleSurfaceOpen) return;
-      if (event.key !== "Enter" && event.key !== "Backspace") return;
+      if (dismissibleSurfaceOpen) return;
+      const approve = matchesShortcut("approveTool", event);
+      if (!approve && !matchesShortcut("rejectTool", event)) return;
       const pending = pendingApprovals;
       if (pending.length === 0) return;
       const focused =
         pending.find((tool) => tool.id === focusedApprovalId) ?? pending[0]!;
-      const option = focused.permissionOptions?.find((candidate) =>
-        event.key === "Enter"
-          ? candidate.kind.startsWith("allow")
-          : candidate.kind.startsWith("reject"),
-      );
+      // The card's own default (이번만 허용), not the first allow listed: that one can be a
+      // folder or session grant, and a shortcut must never widen what is allowed.
+      const options = focused.permissionOptions ?? [];
+      const index = approve ? approveChoice(options) : rejectChoice(options);
+      const option = index === undefined ? undefined : options[index];
       if (!option) return;
       event.preventDefault();
       resolveToolCall(focused.id, option.optionId);
@@ -221,7 +237,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
   useEffect(() => {
     function onFindShortcut(event: globalThis.KeyboardEvent): void {
       if (surfaceRef.current === "terminal") return;
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+      if (!matchesShortcut("findInConversation", event)) return;
       if (!selectedSessionRef.current) return;
       event.preventDefault();
       setFindOpen(true);
@@ -232,14 +248,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
 
   useEffect(() => {
     function openGlobalSearch(event: globalThis.KeyboardEvent): void {
-      if (
-        !event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        surfaceRef.current === "terminal" ||
-        event.key.toLowerCase() !== "k"
-      )
+      if (!matchesShortcut("openSearch", event) || surfaceRef.current === "terminal")
         return;
       event.preventDefault();
       setSearchOpen(true);
@@ -252,14 +261,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
   // Option turns the key into a dead key on macOS, so `key` is not "u".
   useEffect(() => {
     function onInboxShortcut(event: globalThis.KeyboardEvent): void {
-      if (
-        !event.metaKey ||
-        !event.altKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.code !== "KeyU" ||
-        surfaceRef.current === "terminal"
-      )
+      if (!matchesShortcut("toggleInbox", event) || surfaceRef.current === "terminal")
         return;
       event.preventDefault();
       toggleInbox();
@@ -267,4 +269,17 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     window.addEventListener("keydown", onInboxShortcut);
     return () => window.removeEventListener("keydown", onInboxShortcut);
   }, [surfaceRef, toggleInbox]);
+
+  // ⌘/: the shortcut list. Unlike the rest it also works over the terminal, which has no
+  // use for the chord, and over any other dialog, because a list you cannot reach from
+  // where you are stuck is not much of a help.
+  useEffect(() => {
+    function onShortcutListShortcut(event: globalThis.KeyboardEvent): void {
+      if (!matchesShortcut("showShortcuts", event)) return;
+      event.preventDefault();
+      setShortcutsOpen((open) => !open);
+    }
+    window.addEventListener("keydown", onShortcutListShortcut);
+    return () => window.removeEventListener("keydown", onShortcutListShortcut);
+  }, [setShortcutsOpen]);
 }

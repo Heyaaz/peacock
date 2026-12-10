@@ -1,4 +1,5 @@
 import type { FileAttachment, MessageDelivery } from "../../shared/agent-contract";
+import { matchesShortcut } from "../../shared/shortcuts";
 import type { AgentCommand, AgentConfigOption, ImageAttachment, MessageInput } from "../backend/types";
 import {
   appendPendingRequest,
@@ -11,11 +12,13 @@ import {
   parkDraft,
   moveRequest,
   pullQueuedRequest,
+  liveTurnSubmissionMode,
   releaseRequests,
   resolveModelPreset,
   restoreDraft,
   restorePulledDraft,
   withoutReleasedRequest,
+  withSteerPrefix,
 } from "../composer-utils";
 import {
   activeMention,
@@ -34,8 +37,9 @@ import {
   FolderOpen,
   Paperclip,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent, Ref } from "react";
+import { flushSync } from "react-dom";
 import { httpUrls, humanErrorMessage } from "./format";
 import { LinkPreviewCard } from "./primitives";
 import { t } from "../i18n";
@@ -54,6 +58,7 @@ import {
   publishComposerDraftRecovery,
   heldComposerRequest,
   immediateSteerText,
+  withoutIdleSteerPrefix,
   releasingQueues,
   requestQueueReleaseRetry,
   restoreRejectedDraft,
@@ -127,7 +132,20 @@ export type { QueueChipProps } from "./composer-queue-chip";
 
 const MENTION_RESULT_LIMIT = 30;
 
+/** What the rest of the window may ask of the composer; see `ComposerProps.ref`. */
+export interface ComposerHandle {
+  /**
+   * Focuses the input to tell the running turn which way to go: the caret goes to the end of the
+   * draft, and where a plain submission would be held for the turn's end (queue mode, or something
+   * already held ahead of it) the draft gets `/steer ` in front first. The draft is changed through
+   * the composer's own state, the way typing changes it. False when there is no usable input.
+   */
+  focusForSteer(): boolean;
+}
+
 export interface ComposerProps {
+  /** Filled with this composer's handle while it is mounted. */
+  ref?: Ref<ComposerHandle>;
   sessionId: string;
   running: boolean;
   sessionTitle: string;
@@ -167,6 +185,7 @@ export interface ComposerProps {
 }
 
 export const Composer = memo(function Composer({
+  ref,
   sessionId,
   running,
   sessionTitle,
@@ -266,6 +285,26 @@ export const Composer = memo(function Composer({
   // rather than the render-time closure.
   const pendingQueueRef = useRef<PendingRequest[]>([]);
   pendingQueueRef.current = pendingQueue;
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusForSteer() {
+        const input = textareaRef.current;
+        if (!input || input.disabled) return false;
+        const held = pendingQueueRef.current.some((entry) => !entry.delivered);
+        // Through setValue, the path every edit takes, rather than writing the textarea behind React's
+        // back: the draft is then the composer's own (parked with its session, seen by the suggestion
+        // and the palette). It is flushed so the caret below lands after the prefix.
+        if (liveTurnSubmissionMode(input.value, runningSubmission, held) !== "steer")
+          flushSync(() => setValue(withSteerPrefix(input.value)));
+        input.focus();
+        const end = input.value.length;
+        input.setSelectionRange(end, end);
+        return true;
+      },
+    }),
+    [runningSubmission],
+  );
   // The session-switch effect parks whatever is in the composer, and it must read
   // the draft as it stands at the switch rather than the value its own closure was
   // created with.
@@ -673,14 +712,7 @@ export const Composer = memo(function Composer({
       onCycleThinking();
     }
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
-      if (
-        !event.shiftKey ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.key !== "Tab"
-      )
-        return;
+      if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -907,7 +939,8 @@ export const Composer = memo(function Composer({
       return;
     }
     suggestion.dismiss();
-    const content = (textareaRef.current?.value ?? value).trim();
+    // `/steer ` speaks into a running turn; a draft that kept it after the turn ended is a plain message
+    const content = withoutIdleSteerPrefix((textareaRef.current?.value ?? value).trim(), running);
     if (
       content &&
       isDuplicateSubmission(

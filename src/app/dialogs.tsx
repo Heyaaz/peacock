@@ -1,4 +1,11 @@
 import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import {
+  sessionSearchTerms,
+  withoutSessionHits,
+  type MatchPreview,
+  type SessionSearchField,
+  type SessionSearchHit,
+} from "../../shared/session-search";
 import type {
   AgentKindId,
   AgentPreferencesMap,
@@ -624,6 +631,28 @@ export function ResumeSessionDialog({
   );
 }
 
+/** What a search row opens: the session, and the message in it when the row names one. */
+export interface SearchTarget {
+  sessionId: string;
+  itemId?: string;
+}
+
+/** Where in a session a search matched, as the row says it. */
+function searchFieldLabel(field: SessionSearchField): string {
+  if (field === "title") return t("제목");
+  return field === "firstMessage" ? t("첫 메시지") : t("마지막 메시지");
+}
+
+function MatchedText({ preview }: { preview: MatchPreview }) {
+  return (
+    <>
+      {preview.before}
+      <mark>{preview.match}</mark>
+      {preview.after}
+    </>
+  );
+}
+
 export function GlobalSearchDialog({
   query,
   onQueryChange,
@@ -633,9 +662,10 @@ export function GlobalSearchDialog({
   query: string;
   onQueryChange: (value: string) => void;
   onClose: () => void;
-  onPick: (result: GlobalSearchResult) => void;
+  onPick: (target: SearchTarget) => void;
 }) {
   const [results, setResults] = useState<GlobalSearchResult[]>([]);
+  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [resolvedQuery, setResolvedQuery] = useState("");
@@ -647,6 +677,7 @@ export function GlobalSearchDialog({
       queueMicrotask(() => {
         setLoading(false);
         setResults([]);
+        setSessionHits([]);
         setResolvedQuery("");
       });
       return;
@@ -655,11 +686,15 @@ export function GlobalSearchDialog({
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError("");
-      void bridge
-        .searchTranscripts(value, 40)
-        .then((hits) => {
+      // Sessions are asked for only from two characters on; a shorter query would match nearly all.
+      void Promise.all([
+        bridge.searchTranscripts(value, 40),
+        sessionSearchTerms(value).length > 0 ? bridge.searchSessions(value, 20) : Promise.resolve([]),
+      ])
+        .then(([hits, sessions]) => {
           if (active) {
             setResults(hits);
+            setSessionHits(sessions);
             setResolvedQuery(value);
           }
         })
@@ -676,6 +711,11 @@ export function GlobalSearchDialog({
       window.clearTimeout(timer);
     };
   }, [query]);
+
+  const settled = !loading && resolvedQuery === query.trim();
+  // The first or last message that matched is already a session row; it is not listed twice.
+  const messageRows = withoutSessionHits(results, sessionHits);
+  const showHeadings = sessionHits.length > 0 && messageRows.length > 0;
 
   return (
     <div
@@ -719,18 +759,41 @@ export function GlobalSearchDialog({
             </div>
           )}
           {error && <p className="diff-error">{error}</p>}
-          {!loading &&
-            resolvedQuery === query.trim() &&
+          {settled &&
             query.trim() &&
             !error &&
-            results.length === 0 && (
+            results.length === 0 &&
+            sessionHits.length === 0 && (
               <div className="global-search-empty">
                 <strong>{t("검색 결과가 없습니다")}</strong>
               </div>
             )}
-          {!loading &&
-            resolvedQuery === query.trim() &&
-            results.map((result) => (
+          {settled && showHeadings && <h3 className="global-search-heading">{t("세션 결과")}</h3>}
+          {settled &&
+            sessionHits.map((hit) => (
+              <button
+                type="button"
+                key={`session-${hit.sessionId}-${hit.field}`}
+                onClick={() =>
+                  onPick({
+                    sessionId: hit.sessionId,
+                    ...(hit.itemId === undefined ? {} : { itemId: hit.itemId }),
+                  })
+                }
+              >
+                <span>
+                  <strong>{hit.sessionTitle}</strong>
+                  <small>{hit.workspace}</small>
+                </span>
+                <p>
+                  <MatchedText preview={hit.preview} />
+                </p>
+                <code>{searchFieldLabel(hit.field)}</code>
+              </button>
+            ))}
+          {settled && showHeadings && <h3 className="global-search-heading">{t("대화 내용")}</h3>}
+          {settled &&
+            messageRows.map((result) => (
               <button
                 type="button"
                 key={`${result.sessionId}-${result.itemId}`}

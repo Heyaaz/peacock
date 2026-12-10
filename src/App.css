@@ -8687,6 +8687,42 @@ button.diff-line-number:hover {
   padding: 0;
   list-style: none;
 }
+/* A section is split by project: a header with the project and how many rows it holds
+   (folded ones included), then its rows, then the fold's "N개 더 보기". */
+.inbox-group + .inbox-group,
+.inbox-group + .inbox-more {
+  margin-top: 10px;
+}
+.inbox-group > header {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.inbox-group > header span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-group > header small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.inbox-more {
+  margin-top: 4px;
+  padding: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+.inbox-more:hover {
+  color: var(--text-primary);
+}
 .inbox-row {
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -8739,18 +8775,12 @@ button.diff-line-number:hover {
   color: var(--text-tertiary);
   font-size: 10.5px;
 }
-.inbox-row__project,
 .inbox-row__preview {
   overflow: hidden;
+  color: var(--text-secondary);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.inbox-row__project {
-  color: var(--text-tertiary);
-}
-.inbox-row__preview {
-  color: var(--text-secondary);
 }
 .inbox-row__output {
   max-height: 260px;
@@ -11934,4 +11964,711 @@ button.diff-line-number:hover {
   color: var(--muted);
   user-select: none;
   opacity: 0.6;
+}
+
+/* Repeated-call chip: beside the turn's status line while an agent repeats one call with one result */
+.repeat-call-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 4px 6px;
+  padding: 3px 4px 3px 8px;
+  color: var(--warning);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent);
+  border-radius: 8px;
+}
+.repeat-call-chip > svg {
+  flex: 0 0 auto;
+}
+.repeat-call-chip-text {
+  flex: 0 0 auto;
+}
+.repeat-call-chip-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.repeat-call-chip-action {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.repeat-call-chip-action:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.repeat-call-chip-action--stop {
+  color: var(--danger);
+}
+
+/* One-time nudge: the ask to star Peacock, above the message box until it is answered. */
+.nudge-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  margin-bottom: 6px;
+  padding: 5px 6px 5px 10px;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.nudge-card > svg {
+  flex: none;
+  color: var(--accent-bright);
+}
+.nudge-card > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.nudge-card__action {
+  flex: none;
+  padding: 4px 9px;
+  color: var(--text-primary);
+  font-size: 11px;
+  text-decoration: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.nudge-card__action:hover {
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+}
+.nudge-card__close {
+  flex: none;
+}
+
+/* Automations: step limit note (#245) */
+.automation-form .automation-note {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+
+/* Automations: one fact per row and five bands (#254) */
+.automation-list article > header {
+  align-items: center;
+}
+.automation-list article > header > .automation-row-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+.automation-list article > header > .automation-row-title {
+  flex: 1;
+  min-width: 0;
+}
+.automation-list article > header > .automation-row-title > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.automation-row.is-running .automation-row-icon {
+  color: var(--accent-bright);
+}
+.automation-row.is-running .automation-row-icon svg {
+  animation: spin 0.9s linear infinite;
+}
+.automation-row.is-failed .automation-row-icon,
+.automation-row.is-disabled .automation-row-icon {
+  color: var(--warning, #e6b450);
+}
+.automation-list article .automation-fact.is-running {
+  color: var(--text-primary);
+}
+.automation-list article .automation-fact.is-warning {
+  color: var(--warning, #e6b450);
+}
+.automation-row.is-off > header > .automation-row-icon,
+.automation-row.is-off > header > .automation-row-title {
+  opacity: 0.55;
+}
+@media (prefers-reduced-motion: reduce) {
+  .automation-row.is-running .automation-row-icon svg {
+    animation: none;
+  }
+}
+
+/* Keyboard shortcut list: the ⌘/ dialog and Settings › 일반 (shortcuts-panel.tsx) */
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.shortcut-table th[scope="rowgroup"] {
+  padding: 14px 0 6px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+}
+.shortcut-table tbody:first-child th[scope="rowgroup"] {
+  padding-top: 2px;
+}
+.shortcut-table th[scope="row"] {
+  padding: 7px 0;
+  color: var(--text-secondary);
+  font-weight: 450;
+  text-align: left;
+  border-top: 1px solid var(--border);
+}
+.shortcut-table td {
+  padding: 7px 0 7px 18px;
+  text-align: right;
+  white-space: nowrap;
+  border-top: 1px solid var(--border);
+}
+.shortcut-table kbd {
+  padding: 1px 6px;
+  color: var(--text-primary);
+  font:
+    11px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: color-mix(in srgb, var(--overlay) 4%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.shortcut-table--card {
+  padding: 4px 14px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.shortcuts-dialog {
+  display: grid;
+  width: min(480px, 92vw);
+  max-height: 82vh;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  color: var(--text-primary);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+}
+.shortcuts-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 12px 12px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts-dialog > header strong {
+  font-size: 13px;
+}
+.shortcuts-dialog > header .icon-button {
+  width: 26px;
+  height: 26px;
+}
+.shortcuts-dialog__body {
+  min-height: 0;
+  padding: 8px 18px 16px;
+  overflow: auto;
+}
+
+/* Session rows in the ⌘K search: where the words matched, and the matched words (dialogs.tsx) */
+.global-search-heading {
+  margin: 8px 10px 2px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.global-search-heading:first-child {
+  margin-top: 2px;
+}
+.global-search-results mark {
+  color: var(--accent-bright);
+  font-weight: 600;
+  background: transparent;
+}
+
+/* ---- Approval card: arguments in words, numbered choices ---- */
+.tool-approval-fields {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  margin: 0 11px 10px 50px;
+}
+.tool-approval-fields > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(64px, 84px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+.tool-approval-fields dt {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.tool-approval-fields dd {
+  max-height: 9.5em;
+  margin: 0;
+  overflow: auto;
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool-approval-fields dd.is-code {
+  font:
+    11px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.tool-approval-rest {
+  margin: 0 11px 10px 50px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+.tool-approval-rest > summary {
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.tool-approval-rest > ul {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tool-approval-rest li {
+  overflow-wrap: anywhere;
+}
+.tool-card > footer.tool-card-approval {
+  flex-wrap: wrap;
+}
+.tool-card-approval .permission-keys {
+  color: var(--text-tertiary);
+}
+/* The number is drawn, not typed, so a button's text stays the answer alone. */
+.permission-options button[data-key]::before {
+  content: attr(data-key);
+  display: inline-grid;
+  min-width: 14px;
+  height: 14px;
+  place-items: center;
+  font:
+    600 9.5px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 4px;
+}
+/* Only the picked choice carries a ring. The pointer passing over a button keeps its own hover
+   tint, which a ring does not share, so a hovered button never reads as the picked one. */
+.permission-options button[data-picked="true"] {
+  box-shadow: 0 0 0 2px rgba(240, 100, 22, 0.6);
+}
+.permission-options button:focus-visible {
+  outline: 2px solid rgba(240, 100, 22, 0.9);
+  outline-offset: 2px;
+}
+
+/* ---- What was allowed for this session, above the composer ---- */
+.session-allowances {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 3%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.session-allowances > svg {
+  flex: none;
+  color: var(--success);
+}
+.session-allowances > span {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-allowances-off {
+  flex: none;
+  padding: 2px 8px;
+  color: var(--text-primary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.session-allowances-off:hover {
+  background: color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+/* --- Remote machine connection line ---
+   One line above the workspace when the remote machine the open session or files panel belongs to
+   is not connected. It takes the update button's shape (.sidebar-update: 32px tinted row, 16px
+   icon, 12px text) in the warning color. The grid gets a row for it only while it shows, so the
+   workspace keeps its own layout the rest of the time. */
+.app-shell.has-connection-banner {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.app-shell.has-connection-banner > .sidebar {
+  grid-row: 1 / span 2;
+}
+.connection-banner {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 12px 0;
+  padding: 0 9px;
+  color: var(--warning);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-radius: var(--radius-sm);
+  -webkit-app-region: drag;
+}
+.connection-banner > svg {
+  flex-shrink: 0;
+}
+.connection-banner__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-banner__retry {
+  height: 22px;
+  margin-left: auto;
+  padding: 0 8px;
+  color: var(--warning);
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  border-radius: var(--radius-sm);
+  -webkit-app-region: no-drag;
+}
+.connection-banner__retry:hover {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+@media (max-width: 560px) {
+  /* One column here and the session list is a drawer, so the line spans the screen. */
+  .connection-banner {
+    grid-column: 1;
+  }
+}
+
+/* Resizable side panels: the in-app browser and the inspector (src/app/resizable-split.tsx).
+   The slot is the width the panel is drawn at, and the grip before it takes 4px of its own so it
+   never covers the conversation's scrollbar or the browser's native view. Where the conversation
+   and the panel do not both fit, the slot is laid over the conversation, below the header, and
+   there is no grip. This is judged on the row's width, not the window's, so the panel's own
+   narrow-window rules (@media (max-width: 980px) above) are put back to a plain column here. */
+.side-panel-handle {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 4px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.side-panel-handle::after {
+  position: absolute;
+  inset: 0 1px;
+  content: "";
+  background: transparent;
+  transition: background-color 0.12s ease-out;
+}
+.side-panel-handle:hover::after,
+.side-panel-handle:focus-visible::after,
+.side-panel-handle[data-dragging]::after {
+  background: var(--accent-bright);
+}
+.side-panel-handle:focus-visible {
+  outline: none;
+}
+.side-panel-slot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 0 auto;
+}
+.side-panel-slot > .inspector,
+.side-panel-slot > .side-tool-pane {
+  position: static;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 auto;
+  box-shadow: none;
+}
+.side-panel-slot > .inspector {
+  background: var(--bg-inspector);
+}
+.side-panel-slot--overlay {
+  position: absolute;
+  top: 52px;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  max-width: 100%;
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
+}
+.side-panel-slot--overlay > .inspector {
+  background: var(--bg-code);
+}
+
+/* Pull request watches (#256): the diff panel's button, the inbox's "찾아온 것" with its thumbs,
+   and the watch list under it. "찾아온 것" sits below the session sections and scrolls by itself,
+   so a long list of findings never pushes approvals out of sight. */
+.pull-watch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pull-watch .button-secondary svg {
+  vertical-align: -2px;
+}
+.watch-found {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 50%;
+  padding: 12px 16px 24px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.watch-found__notice {
+  margin: 0 0 6px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+.watch-finding__main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.watch-finding__main .session-state-dot {
+  flex: none;
+}
+.watch-finding .inbox-row__topline a {
+  color: inherit;
+  text-decoration: none;
+}
+.watch-finding .inbox-row__topline a:hover {
+  text-decoration: underline;
+}
+.watch-finding[data-resolved="true"] .inbox-row__topline strong {
+  color: var(--text-secondary);
+}
+.watch-finding__actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.watch-finding__actions .icon-button[aria-pressed="true"] {
+  color: var(--accent-bright);
+}
+.watch-finding__problem {
+  margin: 0 10px 8px;
+  font-size: 11px;
+}
+.watch-feedback {
+  display: grid;
+  gap: 6px;
+  margin: 0 10px 10px;
+  padding: 8px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.watch-feedback strong {
+  font-size: 12px;
+}
+.watch-feedback small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.watch-feedback__reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.watch-feedback input {
+  min-width: 0;
+  padding: 6px 8px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  outline: 0;
+}
+.watch-feedback > div:last-child {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.watch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.watch-chip[aria-pressed="true"] {
+  color: var(--bg-app);
+  background: var(--accent-bright);
+  border-color: var(--accent-bright);
+}
+.watch-list {
+  margin-top: 12px;
+}
+.watch-list > header {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.watch-list > header span {
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.watch-list > header small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.watch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.watch-row__copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+  font-size: 12px;
+}
+.watch-row__copy > a,
+.watch-row__copy > strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.watch-row__status {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.watch-row[data-status="paused"] .watch-row__status {
+  color: var(--warning);
+}
+.watch-row__detail {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.watch-row__mutes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.watch-row ul.watch-row__notes {
+  display: block;
+  margin: 0;
+  padding-left: 14px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  list-style: disc;
+}
+.watch-row__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 11px;
+}
+.watch-row__actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+}
+
+/* Watch digests (#257): one folded card per digest that went out, and one for the findings
+   waiting for the next digest. */
+.watch-digest__toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.watch-digest__toggle > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.watch-digest[data-kind="watch-waiting"] {
+  border-style: dashed;
+}
+.inbox-section ul.watch-digest__items {
+  margin: 0 10px 10px;
+}
+
+/* Approval card: a value that was cut short says so (#250). The command is never cut. */
+.tool-approval-cut {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  color: var(--warning, #e6b450);
+  font:
+    600 10px/1.6 system-ui,
+    sans-serif;
+  white-space: nowrap;
+  vertical-align: baseline;
+  background: color-mix(in srgb, var(--warning, #e6b450) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning, #e6b450) 45%, transparent);
+  border-radius: 4px;
 }

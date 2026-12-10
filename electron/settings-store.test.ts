@@ -163,6 +163,19 @@ describe('SettingsStore', () => {
     expect(() => store.setAgentPreferences('omp', { promptSuggestions: 'no' })).toThrow(/omp setting/)
   })
 
+  it('keeps omp\'s todo reminder switch, on unless saved off, and refuses it elsewhere', () => {
+    const userData = temporaryDirectory()
+    const root = temporaryDirectory()
+    const store = new SettingsStore(userData, root)
+    expect(store.get().agents.omp?.todoReminder).toBeUndefined()
+    expect(store.setAgentPreferences('omp', { todoReminder: false })).toEqual({ omp: { todoReminder: false } })
+    expect(new SettingsStore(userData, root).get().agents.omp).toEqual({ todoReminder: false })
+    expect(store.setAgentPreferences('omp', { promptSuggestions: false }).omp).toEqual({ todoReminder: false, promptSuggestions: false })
+    expect(store.setAgentPreferences('omp', { todoReminder: true }).omp).toEqual({ todoReminder: true, promptSuggestions: false })
+    expect(() => store.setAgentPreferences('claude', { todoReminder: false })).toThrow(/omp setting/)
+    expect(() => store.setAgentPreferences('omp', { todoReminder: 'no' })).toThrow(/omp setting/)
+  })
+
   it('accepts a configured custom GJC model profile', () => {
     const workspace = temporaryDirectory()
     expect(parsePreferences({ modelPreset: 'GOAT', workspace }, workspace).modelPreset).toBe('GOAT')

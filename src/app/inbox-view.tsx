@@ -5,16 +5,23 @@ import type {
   AutomationDesktopBridge,
   AutomationRun,
 } from "../../shared/automation-ipc";
+import type { WatchDesktopBridge } from "../../shared/watch-ipc";
 import type { AgentSession, TranscriptItem } from "../backend/types";
 import { t, useLanguage } from "../i18n";
 import { sessionTitleText } from "./format";
 import {
   buildInbox,
   elapsedLabel,
+  foldList,
+  INBOX_GROUP_ROWS_SHOWN,
+  INBOX_SECTION_GROUPS_SHOWN,
+  type InboxGroup,
   type InboxItem,
+  type InboxSection,
   type InboxSectionId,
 } from "./inbox-model";
 import type { ProjectGroup } from "./project-model";
+import { WatchInboxSection } from "./watch-section";
 
 export interface InboxViewProps {
   sessions: readonly AgentSession[];
@@ -22,6 +29,8 @@ export interface InboxViewProps {
   transcripts: Readonly<Record<string, readonly TranscriptItem[] | undefined>>;
   /** The desktop's automation service; absent in the remote client. */
   automations?: AutomationDesktopBridge;
+  /** The desktop's pull request watches, for "찾아온 것"; absent in the remote client. */
+  watch?: WatchDesktopBridge;
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
 }
@@ -48,7 +57,8 @@ function stateClass(item: InboxItem): string {
 
 /**
  * Everything across every project that is waiting on the user, failed, finished
- * unseen, or still running, in one list.
+ * unseen, or still running, in one list: each section by project, the first few rows of
+ * the first few projects shown and the rest opened in place.
  *
  * Opening a session goes through the shell's own selection, which is what marks it
  * read; an automation run has no conversation to open, so its row unfolds the
@@ -59,6 +69,7 @@ export function InboxView({
   projects,
   transcripts,
   automations,
+  watch,
   onOpenSession,
   onClose,
 }: InboxViewProps) {
@@ -70,6 +81,13 @@ export function InboxView({
   }>({ automations: [], runs: [] });
   const [automationError, setAutomationError] = useState(false);
   const [openRun, setOpenRun] = useState<string | null>(null);
+  // Which folds the user opened: a section's project list, or one project's rows.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  function expand(key: string): void {
+    setExpanded((current) => new Set(current).add(key));
+  }
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -155,7 +173,6 @@ export function InboxView({
               )}
               <time>{elapsed}</time>
             </span>
-            <span className="inbox-row__project">{item.project}</span>
             {item.preview && (
               <span className="inbox-row__preview">{item.preview}</span>
             )}
@@ -171,6 +188,71 @@ export function InboxView({
           </pre>
         )}
       </li>
+    );
+  }
+
+  function renderGroup(section: InboxSection, group: InboxGroup) {
+    const rowsKey = `rows:${section.id}:${group.path}`;
+    const rows = foldList(
+      group.items,
+      INBOX_GROUP_ROWS_SHOWN,
+      expanded.has(rowsKey),
+    );
+    return (
+      <div
+        key={group.path}
+        className="inbox-group"
+        role="group"
+        aria-label={group.project}
+        data-project={group.project}
+      >
+        <header>
+          <span title={group.path}>{group.project}</span>
+          <small>{group.items.length}</small>
+        </header>
+        <ul>{rows.shown.map(renderItem)}</ul>
+        {rows.hidden > 0 && (
+          <button
+            type="button"
+            className="inbox-more"
+            onClick={() => expand(rowsKey)}
+          >
+            {t`${rows.hidden}개 더 보기`}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  function renderSection(section: InboxSection) {
+    const groupsKey = `groups:${section.id}`;
+    const groups = foldList(
+      section.groups,
+      INBOX_SECTION_GROUPS_SHOWN,
+      expanded.has(groupsKey),
+    );
+    return (
+      <section
+        key={section.id}
+        className="inbox-section"
+        data-section={section.id}
+        aria-label={sectionLabel(section.id)}
+      >
+        <header>
+          <span>{sectionLabel(section.id)}</span>
+          <small>{section.items.length}</small>
+        </header>
+        {groups.shown.map((group) => renderGroup(section, group))}
+        {groups.hidden > 0 && (
+          <button
+            type="button"
+            className="inbox-more"
+            onClick={() => expand(groupsKey)}
+          >
+            {t`프로젝트 ${groups.hidden}개 더 보기`}
+          </button>
+        )}
+      </section>
     );
   }
 
@@ -201,22 +283,10 @@ export function InboxView({
         </p>
       ) : (
         <div className="inbox-view__sections">
-          {sections.map((section) => (
-            <section
-              key={section.id}
-              className="inbox-section"
-              data-section={section.id}
-              aria-label={sectionLabel(section.id)}
-            >
-              <header>
-                <span>{sectionLabel(section.id)}</span>
-                <small>{section.items.length}</small>
-              </header>
-              <ul>{section.items.map(renderItem)}</ul>
-            </section>
-          ))}
+          {sections.map(renderSection)}
         </div>
       )}
+      <WatchInboxSection bridge={watch} now={now} />
     </main>
   );
 }

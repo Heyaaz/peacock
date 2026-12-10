@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
@@ -28,6 +28,11 @@ export interface FileViewerPaneProps {
   initialDirectory?: string;
   /** When set (e.g., Cmd+clicking a path in a terminal), opens this file immediately in the viewer. */
   initialFilePath?: string;
+  /**
+   * The machine is not connected and the shell's connection line says so. The pane keeps its
+   * own read errors to itself while it is set, and reads again once the machine is back.
+   */
+  connectionLost?: boolean;
   onClose: () => void;
 }
 
@@ -38,6 +43,7 @@ export function FileViewerPane({
   machineLabel,
   initialDirectory,
   initialFilePath,
+  connectionLost = false,
   onClose,
 }: FileViewerPaneProps) {
   const bridge = window.agentControlDesktop?.mesh;
@@ -102,6 +108,19 @@ export function FileViewerPane({
       void loadFile(initialFilePath);
     }
   }, [initialFilePath, loadFile]);
+
+  // What failed while the machine was away is read again when it answers, so the pane fills in
+  // by itself instead of keeping an error the connection line already explained.
+  const waitedRef = useRef(false);
+  useEffect(() => {
+    if (connectionLost) {
+      waitedRef.current = true;
+      return;
+    }
+    if (!waitedRef.current) return;
+    waitedRef.current = false;
+    if (error || !listing) void loadDirectory(listing?.directory ?? initialDirectory);
+  }, [connectionLost, error, listing, loadDirectory, initialDirectory]);
 
   const openEntry = async (entry: RemoteFileEntry): Promise<void> => {
     if (entry.kind === "directory") {
@@ -181,7 +200,7 @@ export function FileViewerPane({
         </div>
       </header>
 
-      {error && <div className="browser-pane__error">{error}</div>}
+      {error && !connectionLost && <div className="browser-pane__error">{error}</div>}
 
       <div className="file-pane__body">
         <div className="file-pane__tree" role="tree" aria-label="파일 목록">
