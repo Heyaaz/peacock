@@ -8656,6 +8656,42 @@ button.diff-line-number:hover {
   padding: 0;
   list-style: none;
 }
+/* A section is split by project: a header with the project and how many rows it holds
+   (folded ones included), then its rows, then the fold's "N개 더 보기". */
+.inbox-group + .inbox-group,
+.inbox-group + .inbox-more {
+  margin-top: 10px;
+}
+.inbox-group > header {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.inbox-group > header span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-group > header small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.inbox-more {
+  margin-top: 4px;
+  padding: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+.inbox-more:hover {
+  color: var(--text-primary);
+}
 .inbox-row {
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -8708,18 +8744,12 @@ button.diff-line-number:hover {
   color: var(--text-tertiary);
   font-size: 10.5px;
 }
-.inbox-row__project,
 .inbox-row__preview {
   overflow: hidden;
+  color: var(--text-secondary);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.inbox-row__project {
-  color: var(--text-tertiary);
-}
-.inbox-row__preview {
-  color: var(--text-secondary);
 }
 .inbox-row__output {
   max-height: 260px;
@@ -11667,4 +11697,42 @@ button.diff-line-number:hover {
 }
 .repeat-call-chip-action--stop {
   color: var(--danger);
+
+/* One-time nudge: the ask to star Peacock, above the message box until it is answered. */
+.nudge-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  margin-bottom: 6px;
+  padding: 5px 6px 5px 10px;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.nudge-card > svg {
+  flex: none;
+  color: var(--accent-bright);
+}
+.nudge-card > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.nudge-card__action {
+  flex: none;
+  padding: 4px 9px;
+  color: var(--text-primary);
+  font-size: 11px;
+  text-decoration: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.nudge-card__action:hover {
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+}
+.nudge-card__close {
+  flex: none;
 }

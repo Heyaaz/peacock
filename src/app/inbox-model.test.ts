@@ -6,7 +6,10 @@ import {
   AUTOMATION_RUN_WINDOW_MS,
   buildInbox,
   elapsedLabel,
+  foldList,
+  groupByProject,
   lastReplyLine,
+  type InboxItem,
   type InboxSection,
 } from "./inbox-model";
 import { buildProjectGroups } from "./project-model";
@@ -258,5 +261,68 @@ describe("elapsedLabel", () => {
     expect(elapsedLabel(NOW - 8 * 60_000, NOW)).toBe("8m");
     expect(elapsedLabel(NOW - 2 * 3_600_000, NOW)).toBe("2h");
     expect(elapsedLabel(NOW - 3 * 86_400_000, NOW)).toBe("3d");
+  });
+});
+
+describe("groupByProject", () => {
+  it("splits a section by project, newest project first, keeping each group's order", () => {
+    const sections = inbox([
+      session({ id: "a1", status: "waiting", workspace: "/work/alpha", updatedAtMs: NOW - 5_000 }),
+      session({ id: "b1", status: "waiting", workspace: "/work/beta", updatedAtMs: NOW - 1_000 }),
+      session({ id: "a2", status: "waiting", workspace: "/work/alpha", updatedAtMs: NOW - 2_000 }),
+      session({ id: "b2", status: "waiting", workspace: "/work/beta", updatedAtMs: NOW - 9_000 }),
+    ]);
+    const waiting = sections.find((section) => section.id === "waiting")!;
+
+    expect(
+      waiting.groups.map((group) => [group.project, group.items.map((item) => item.key)]),
+    ).toEqual([
+      ["beta", ["session:b1", "session:b2"]],
+      ["alpha", ["session:a2", "session:a1"]],
+    ]);
+  });
+
+  it("covers every row of the section exactly once, so counts include folded rows", () => {
+    const sessions = Array.from({ length: 11 }, (_, index) =>
+      session({
+        id: `s${index}`,
+        status: index % 2 ? "failed" : "waiting",
+        workspace: `/work/p${index % 4}`,
+        updatedAtMs: NOW - index,
+      }),
+    );
+    for (const section of inbox(sessions)) {
+      const grouped = section.groups.flatMap((group) => group.items.map((item) => item.key));
+      expect(grouped.sort()).toEqual(section.items.map((item) => item.key).sort());
+    }
+  });
+
+  it("groups automation runs under their workspace name beside sessions", () => {
+    const sections = inbox([session({ id: "s", status: "failed", workspace: "/work/beta" })], {
+      automations: [automation()],
+      runs: [run({ id: "r", status: "failed", finishedAt: "2026-10-29T11:00:00Z" })],
+    });
+    const failed = sections.find((section) => section.id === "failed")!;
+    expect(failed.groups.map((group) => group.project)).toEqual(["beta"]);
+    expect(failed.groups[0]!.items).toHaveLength(2);
+  });
+
+  it("returns no groups for no rows", () => {
+    expect(groupByProject([] as InboxItem[])).toEqual([]);
+  });
+});
+
+describe("foldList", () => {
+  it("shows the first rows and counts the rest", () => {
+    expect(foldList([1, 2, 3, 4, 5], 3, false)).toEqual({ shown: [1, 2, 3], hidden: 2 });
+  });
+
+  it("shows everything once expanded", () => {
+    expect(foldList([1, 2, 3, 4, 5], 3, true)).toEqual({ shown: [1, 2, 3, 4, 5], hidden: 0 });
+  });
+
+  it("does not fold a list at or under the limit", () => {
+    expect(foldList([1, 2, 3], 3, false)).toEqual({ shown: [1, 2, 3], hidden: 0 });
+    expect(foldList([], 3, false)).toEqual({ shown: [], hidden: 0 });
   });
 });

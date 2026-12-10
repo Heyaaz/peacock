@@ -48,10 +48,29 @@ export type InboxItem =
       at: number;
     });
 
-export interface InboxSection {
-  id: InboxSectionId;
+/** One project's rows inside a section, in the section's own order. */
+export interface InboxGroup {
+  project: string;
   items: InboxItem[];
 }
+
+export interface InboxSection {
+  id: InboxSectionId;
+  /** Every row of the section, folded or not: the header and the badge count these. */
+  items: InboxItem[];
+  /** The same rows split by project, the project with the newest row first. */
+  groups: InboxGroup[];
+}
+
+/**
+ * How many rows one project's group shows before the rest open in place under "N개 더 보기",
+ * and how many project groups a section shows before the rest open the same way.
+ *
+ * A long inbox stays short: the first screen is the same few rows whatever the count. Nothing is
+ * dropped; every row is a click away, and the counts are of everything, folded or not.
+ */
+export const INBOX_GROUP_ROWS_SHOWN = 3;
+export const INBOX_SECTION_GROUPS_SHOWN = 3;
 
 export interface InboxInput {
   /** Every session the backend reports, across all projects. */
@@ -123,6 +142,36 @@ function byRecency(left: InboxItem, right: InboxItem): number {
   return right.at - left.at;
 }
 
+/**
+ * Splits a section's rows by project. Rows arrive newest first, so the groups come out ordered by
+ * their newest row, and each group keeps that order.
+ */
+export function groupByProject(items: readonly InboxItem[]): InboxGroup[] {
+  const groups = new Map<string, InboxGroup>();
+  for (const item of items) {
+    const group = groups.get(item.project);
+    if (group) group.items.push(item);
+    else groups.set(item.project, { project: item.project, items: [item] });
+  }
+  return [...groups.values()];
+}
+
+export interface FoldedList<T> {
+  shown: T[];
+  /** How many rows the fold keeps out of sight; 0 once expanded or when nothing exceeds the limit. */
+  hidden: number;
+}
+
+/** The first `limit` entries, or all of them once `expanded`. */
+export function foldList<T>(
+  list: readonly T[],
+  limit: number,
+  expanded: boolean,
+): FoldedList<T> {
+  if (expanded || list.length <= limit) return { shown: [...list], hidden: 0 };
+  return { shown: list.slice(0, limit), hidden: list.length - limit };
+}
+
 export function buildInbox(input: InboxInput): InboxSection[] {
   const projectOf = new Map<string, string>();
   for (const project of input.projects)
@@ -170,10 +219,12 @@ export function buildInbox(input: InboxInput): InboxSection[] {
     });
   }
 
-  return INBOX_SECTION_ORDER.map((id) => ({
-    id,
-    items: items.filter((item) => item.section === id).sort(byRecency),
-  })).filter((section) => section.items.length > 0);
+  return INBOX_SECTION_ORDER.map((id) => {
+    const sectionItems = items
+      .filter((item) => item.section === id)
+      .sort(byRecency);
+    return { id, items: sectionItems, groups: groupByProject(sectionItems) };
+  }).filter((section) => section.items.length > 0);
 }
 
 /** "now", "8m", "2h", "3d": the rail's label, measured at render time. */

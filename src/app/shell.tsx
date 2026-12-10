@@ -81,6 +81,8 @@ import { useSessionRemoval } from "./use-session-removal";
 import { useProjectModel } from "./use-project-model";
 import { useSessionGrouping } from "./session-grouping";
 import { useDiff, useGitStatus, useGoal, useTurnEnds } from "./use-selected-session";
+import { NudgeCard } from "./nudge-card";
+import { useTurnNudges } from "./use-turn-nudges";
 import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
@@ -560,11 +562,14 @@ export default function App() {
   }, []);
 
   const [turnCompletion, setTurnCompletion] = useState<{ sessionId: string }>();
+  // A long turn that ends well is one of the moments a one-time nudge may follow, on any session.
+  const noteTurnNudge = useTurnNudges(sessions);
   const onTurnCompleted = useCallback((sessionId: string) => {
+    noteTurnNudge(sessionId);
     // Only the session on screen can show a suggestion, so a background session
     // finishing never costs a model call.
     if (sessionId === selectedIdRef.current) setTurnCompletion({ sessionId });
-  }, []);
+  }, [noteTurnNudge]);
   const suggestNextInput = useMemo(
     () => (backend.suggestNextInput ? (sessionId: string) => backend.suggestNextInput!(sessionId) : undefined),
     [backend],
@@ -1909,6 +1914,7 @@ export default function App() {
                     onCompact={selectedCapabilities?.compact && !remoteViewOnly ? onComposerCompact : undefined}
                   />
                 )}
+                <NudgeCard />
                 <Composer
                   sessionId={selectedSession.id}
                   running={composerTurnLive(
