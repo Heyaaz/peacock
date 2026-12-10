@@ -4,8 +4,8 @@ import type { AgentCommand, AgentConfigOption, ImageAttachment, MessageInput } f
 import {
   appendPendingRequest,
   consumeQueuePullKey,
-  droppedImageAttachments,
   IME_FOLLOWUP_WINDOW_MS,
+  inlineImageAttachment,
   imeCommitSubmits,
   isImmediateSdkCommandSubmission,
   isDuplicateSubmission,
@@ -20,6 +20,16 @@ import {
   withoutReleasedRequest,
   withSteerPrefix,
 } from "../composer-utils";
+import {
+  attachmentRoom,
+  limitReason,
+  MAX_MESSAGE_FILES,
+  MAX_MESSAGE_IMAGES,
+  mergeWithinLimit,
+  prepareIntake,
+  rejection,
+} from "../composer-attach";
+import type { AttachKind, RejectedFile } from "../composer-attach";
 import { clipboardFiles, decidePaste, textWithRestoredPaste, withPastedTexts } from "../composer-paste";
 import type { PastedText } from "../composer-paste";
 import {
@@ -79,6 +89,7 @@ import {
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { ComposerAttachments } from "./composer-attachments";
+import { RejectedFiles } from "./composer-rejected-files";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
 import { CommandList } from "./composer-command-list";
 import { MentionList } from "./composer-mention-list";
@@ -221,6 +232,10 @@ export const Composer = memo(function Composer({
   const [images, setImages] = useState(() => composerSnapshots.get(sessionId)?.images ?? []);
   const [files, setFiles] = useState(() => composerSnapshots.get(sessionId)?.files ?? []);
   const [attachmentError, setAttachmentError] = useState("");
+  // Files that did not attach, one line each with its reason (see composer-rejected-files.tsx).
+  const [rejected, setRejected] = useState<RejectedFile[]>([]);
+  // How many of each kind an intake still in flight is about to add, per session, for the cap.
+  const inFlightRef = useRef(new Map<string, { images: number; files: number }>());
   // Long pastes held beside the typed text (see composer-pastes.ts); they leave with the message.
   const pastes = usePastedTexts(sessionId);
   const [pasteNotice, setPasteNotice] = useState("");
@@ -469,20 +484,34 @@ export const Composer = memo(function Composer({
     [settingsBridge],
   );
 
+  const reportRejected = useCallback((entries: readonly RejectedFile[]): void => {
+    if (entries.length > 0) setRejected((current) => [...current, ...entries]);
+  }, []);
+
   const commitPrepared = useCallback(
     (owner: string, kind: "images" | "files", prepared: ImageAttachment[] | FileAttachment[]): void => {
       if (owner === renderedSessionRef.current && owner === draftSessionRef.current) {
+        // What the cap leaves out will never be sent: give its lease back and say so, by name.
         if (kind === "images") {
-          const next = mergePreparedAttachments(imagesRef.current, prepared as ImageAttachment[], 6);
-          discardPrepared((prepared as ImageAttachment[]).filter((image) => !next.includes(image)));
-          imagesRef.current = next;
-          setImages(next);
+          const { merged, dropped } = mergeWithinLimit(
+            imagesRef.current,
+            prepared as ImageAttachment[],
+            MAX_MESSAGE_IMAGES,
+          );
+          discardPrepared(dropped);
+          reportRejected(dropped.map((image) => rejection(image.name, limitReason("image"))));
+          imagesRef.current = merged;
+          setImages(merged);
         } else {
-          const next = mergePreparedAttachments(filesRef.current, prepared as FileAttachment[], 5);
-          // Whatever the limit cut off will never be sent, so give it back.
-          discardPrepared((prepared as FileAttachment[]).filter((file) => !next.includes(file)));
-          filesRef.current = next;
-          setFiles(next);
+          const { merged, dropped } = mergeWithinLimit(
+            filesRef.current,
+            prepared as FileAttachment[],
+            MAX_MESSAGE_FILES,
+          );
+          discardPrepared(dropped);
+          reportRejected(dropped.map((file) => rejection(file.name, limitReason("file"))));
+          filesRef.current = merged;
+          setFiles(merged);
         }
         return;
       }
@@ -495,71 +524,67 @@ export const Composer = memo(function Composer({
       }
       storePreparedAttachments(draftsRef.current, owner, kind, prepared);
     },
-    [discardPrepared],
+    [discardPrepared, reportRejected],
   );
 
-  const addDroppedImages = useCallback(
-    async (files: FileList | readonly File[]): Promise<void> => {
+  // Every way a file reaches the draft -- a drop, a paste, the pickers -- comes through here. Each
+  // file is prepared on its own, so one that is refused is listed with its reason and the others
+  // still attach; and a file past the cap is listed too, instead of being cut without a word.
+  const takeFiles = useCallback(
+    async (picked: readonly File[], kind?: AttachKind): Promise<void> => {
+      if (picked.length === 0) return;
       const owner = sessionId;
       setAttachmentError("");
+      setRejected([]);
+      const room = attachmentRoom(
+        { images: imagesRef.current.length, files: filesRef.current.length },
+        inFlightRef.current.get(owner) ?? { images: 0, files: 0 },
+      );
+      const wanted = picked.filter((file) =>
+        (kind ?? (file.type.startsWith("image/") ? "image" : "file")) === "image",
+      ).length;
+      // Files already on their way in count against the cap, so two drops at once cannot both fill it.
+      const reserved = {
+        images: Math.min(room.images, wanted),
+        files: Math.min(room.files, picked.length - wanted),
+      };
+      const before = inFlightRef.current.get(owner) ?? { images: 0, files: 0 };
+      inFlightRef.current.set(owner, {
+        images: before.images + reserved.images,
+        files: before.files + reserved.files,
+      });
       try {
-        if (imagesRef.current.length + files.length > 6)
-          throw new Error(t("이미지는 메시지당 최대 6장까지 첨부할 수 있습니다"));
-        const all = Array.from(files);
-        // Only a file selected or dragged from the OS has a main-authorizable
-        // native identity. Browser-originated images stay inline; an actual native
-        // validation failure must surface rather than silently bypassing the main
-        // process capability boundary.
-        if (!settingsBridge) {
-          const inline = await droppedImageAttachments(all, imagesRef.current.length);
-          commitPrepared(owner, "images", inline);
-          return;
-        }
-        const native = all.filter((file) => settingsBridge.isNativeFile(file));
-        const pathless = all.filter((file) => !settingsBridge.isNativeFile(file));
-        const attachments = native.length
-          ? await settingsBridge.prepareImages(native)
-          : [];
-        const inline = pathless.length
-          ? await droppedImageAttachments(
-              pathless,
-              imagesRef.current.length + attachments.length,
-            )
-          : [];
-        commitPrepared(owner, "images", [...attachments, ...inline]);
+        const intake = await prepareIntake({
+          files: picked,
+          room,
+          bridge: settingsBridge,
+          inlineImage: inlineImageAttachment,
+          kind,
+        });
+        if (intake.images.length > 0) commitPrepared(owner, "images", intake.images);
+        if (intake.files.length > 0) commitPrepared(owner, "files", intake.files);
+        // Reasons belong to the draft they were about; one the person has left stays unsaid.
+        if (renderedSessionRef.current === owner) reportRejected(intake.rejected);
       } catch (error) {
-        setAttachmentError(
-          error instanceof Error ? error.message : String(error),
-        );
+        setAttachmentError(humanErrorMessage(error));
+      } finally {
+        const after = inFlightRef.current.get(owner);
+        if (after) {
+          const left = {
+            images: Math.max(0, after.images - reserved.images),
+            files: Math.max(0, after.files - reserved.files),
+          };
+          if (left.images === 0 && left.files === 0) inFlightRef.current.delete(owner);
+          else inFlightRef.current.set(owner, left);
+        }
       }
     },
-    [commitPrepared, sessionId, settingsBridge],
+    [commitPrepared, reportRejected, sessionId, settingsBridge],
   );
 
   const addDroppedAttachments = useCallback(
-    async (dropped: FileList | readonly File[]): Promise<void> => {
-      const owner = sessionId;
-      const all = Array.from(dropped);
-      const imageFiles = all.filter((file) => file.type.startsWith("image/"));
-      const textFiles = all.filter((file) => !file.type.startsWith("image/"));
-      setAttachmentError("");
-      try {
-        if (imageFiles.length > 0) await addDroppedImages(imageFiles);
-        if (textFiles.length > 0) {
-          if (!settingsBridge)
-            throw new Error(
-              t("원격 연결에서는 파일 첨부를 지원하지 않습니다. 이미지를 사용해 주세요."),
-            );
-          const selected = await settingsBridge.prepareFiles(textFiles);
-          commitPrepared(owner, "files", selected);
-        }
-      } catch (error) {
-        setAttachmentError(
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-    },
-    [addDroppedImages, commitPrepared, sessionId, settingsBridge],
+    (dropped: FileList | readonly File[]): Promise<void> => takeFiles(Array.from(dropped)),
+    [takeFiles],
   );
 
   // ⌘V: a screenshot or a copied file is attached the way a drop is, and a long text is held as a
@@ -646,6 +671,7 @@ export const Composer = memo(function Composer({
     setFiles(restored.files);
     setPendingQueue(nextQueue);
     setAttachmentError("");
+    setRejected([]);
     setPasteNotice("");
     queueMicrotask(() => {
       setHistoryCursor(-1);
@@ -1118,6 +1144,7 @@ export const Composer = memo(function Composer({
     setFiles([]);
     clearPastedTexts(sessionId);
     setPasteNotice("");
+    setRejected([]);
     // Clicking the send arrow removes that focused button when the draft clears and
     // leaves focus on <body>. The advertised second Enter can only reach handleKeyDown
     // when the textarea owns focus, so restore it after every submission.
@@ -1126,20 +1153,11 @@ export const Composer = memo(function Composer({
 
   async function acceptImages(selectedFiles: FileList | null): Promise<void> {
     if (!selectedFiles?.length || choosingImages) return;
-    const owner = sessionId;
-    setAttachmentError("");
     setChoosingImages(true);
     try {
       // Without the desktop bridge this is the remote client: a picked file is
       // read straight into the message instead of through a native path lease.
-      const selected = settingsBridge
-        ? await settingsBridge.prepareImages(Array.from(selectedFiles))
-        : await droppedImageAttachments(Array.from(selectedFiles), imagesRef.current.length);
-      if (selected.length > 0) commitPrepared(owner, "images", selected);
-    } catch (error) {
-      setAttachmentError(
-        error instanceof Error ? error.message : String(error),
-      );
+      await takeFiles(Array.from(selectedFiles), "image");
     } finally {
       setChoosingImages(false);
       if (imageInputRef.current) imageInputRef.current.value = "";
@@ -1148,22 +1166,8 @@ export const Composer = memo(function Composer({
 
   async function acceptFiles(selectedFiles: FileList | null): Promise<void> {
     if (!selectedFiles?.length) return;
-    const owner = sessionId;
-    if (!settingsBridge) {
-      setAttachmentError(
-        t("원격 연결에서는 파일 첨부를 지원하지 않습니다. 이미지를 사용해 주세요."),
-      );
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
-    setAttachmentError("");
     try {
-      const selected = await settingsBridge.prepareFiles(Array.from(selectedFiles));
-      commitPrepared(owner, "files", selected);
-    } catch (error) {
-      setAttachmentError(
-        error instanceof Error ? error.message : String(error),
-      );
+      await takeFiles(Array.from(selectedFiles), "file");
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
@@ -1278,8 +1282,8 @@ export const Composer = memo(function Composer({
       filesRef.current.some((file) => file.label === relativePath)
     )
       return;
-    if (filesRef.current.length + pending.size >= 5) {
-      setAttachmentError(t("파일은 메시지당 최대 5개까지 첨부할 수 있습니다"));
+    if (filesRef.current.length + pending.size >= MAX_MESSAGE_FILES) {
+      reportRejected([rejection(relativePath, limitReason("file"))]);
       return;
     }
     setAttachmentError("");
@@ -1289,7 +1293,8 @@ export const Composer = memo(function Composer({
       const prepared = await workspaceBridge.attachWorkspaceFiles(owner, [relativePath]);
       commitPrepared(owner, "files", prepared);
     } catch (error) {
-      setAttachmentError(humanErrorMessage(error));
+      if (renderedSessionRef.current === owner)
+        reportRejected([rejection(relativePath, humanErrorMessage(error))]);
     } finally {
       pending.delete(relativePath);
       if (pending.size === 0) pendingMentionsRef.current.delete(owner);
@@ -1556,6 +1561,7 @@ export const Composer = memo(function Composer({
           );
         }}
       />
+      <RejectedFiles rejected={rejected} onDismiss={() => setRejected([])} />
       {readOnly && (
         <small className="composer-readonly">
           {t("보기 전용 기기입니다. 이 기기에서는 대화 조회만 가능합니다.")} </small>
@@ -1673,7 +1679,7 @@ export const Composer = memo(function Composer({
             className="icon-button"
             type="button"
             title={t("이미지 첨부")}
-            disabled={readOnly || images.length >= 6}
+            disabled={readOnly || images.length >= MAX_MESSAGE_IMAGES}
             aria-busy={choosingImages}
             onClick={() => imageInputRef.current?.click()}
           >
@@ -1683,7 +1689,7 @@ export const Composer = memo(function Composer({
             className="icon-button"
             type="button"
             title={t("파일 첨부")}
-            disabled={files.length >= 5}
+            disabled={files.length >= MAX_MESSAGE_FILES}
             onClick={() => fileInputRef.current?.click()}
           >
             <FolderOpen size={16} />
