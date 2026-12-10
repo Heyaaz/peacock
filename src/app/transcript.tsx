@@ -43,6 +43,7 @@ import { MessageDeliveryRow } from "./transcript-cards";
 import {
   GESTURE_WINDOW_MS,
   LATEST_SETTLE_MAX_FRAMES,
+  NO_SELECTION_HOLD,
   RESTORE_MAX_FRAMES,
   RESTORE_STABLE_FRAMES,
   layoutTopWithin,
@@ -52,8 +53,12 @@ import {
   transcriptReadingWidth,
   transcriptRestoreSettled,
   transcriptRestoreWidthDecision,
+  transcriptScrollMovedUp,
+  transcriptSelectionActive,
+  transcriptSelectionHoldStep,
   transcriptViewportAnchor,
   type TranscriptAnchorRow,
+  type TranscriptSelectionHold,
   type TranscriptViewportAnchor,
 } from "./transcript-scroll";
 import { SKILL_ARGS_VIEW } from "./skill-activity";
@@ -245,6 +250,11 @@ export function Transcript({
   const gestureLandingRef = useRef<{ scrollTop: number; remaining: number } | null>(null);
   const gestureReleaseTimerRef = useRef(0);
   const touchYRef = useRef<number | undefined>(undefined);
+  // Text the reader is holding a selection on. While it is held nothing follows the newest
+  // content: every follow write moves the scroll position, and a drag over a streaming reply
+  // loses its selection when the text under it moves. See transcriptSelectionHoldStep.
+  const selectionHoldRef = useRef<TranscriptSelectionHold>(NO_SELECTION_HOLD);
+  const lastScrollTopRef = useRef(0);
   const sessionRef = useRef(sessionId);
   // Frames of the in-flight resize restoration, so a gesture, a session switch, or the
   // next resize can take it over instead of a stale correction landing on top of it.
@@ -385,7 +395,7 @@ export function Transcript({
   useLayoutEffect(() => {
     const previous = foldedTurnsRef.current;
     foldedTurnsRef.current = folds;
-    if (followingRef.current) return;
+    if (followingRef.current && !selectionHoldRef.current.held) return;
     const newest = folds[folds.length - 1];
     if (!newest || previous.some((fold) => fold.id === newest.id)) return;
     const anchor = readAnchorRef.current;
@@ -396,7 +406,7 @@ export function Transcript({
   // commit's fold. Only a reader who is not following needs it.
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
-    if (!scroller || followingRef.current) {
+    if (!scroller || (followingRef.current && !selectionHoldRef.current.held)) {
       readAnchorRef.current = null;
       return;
     }
@@ -534,6 +544,7 @@ export function Transcript({
     foldedTurnsRef.current = [];
     followingRef.current = true;
     scrolledAwayRef.current = false;
+    selectionHoldRef.current = NO_SELECTION_HOLD;
     gestureAtRef.current = 0;
     gestureLandingRef.current = null;
     window.clearTimeout(gestureReleaseTimerRef.current);
@@ -740,6 +751,7 @@ export function Transcript({
     };
     followingRef.current = false;
     scrolledAwayRef.current = true;
+    releaseSelectionClaim();
     setFollowing(false);
     void Promise.resolve(onLoadEarlier(anchor)).catch(() => undefined).finally(() => {
       if (earlierRequestSessionRef.current === request)
@@ -814,7 +826,9 @@ export function Transcript({
     // the reset causes are not the user scrolling away, so they must not change which
     // position is being restored.
     const saved = stableViewportRef.current;
-    const follow = saved?.follow ?? followingRef.current;
+    // A reader holding a selection stays where they are: following the bottom through a
+    // re-wrap would move the text under it.
+    const follow = (saved?.follow ?? followingRef.current) && !selectionHoldRef.current.held;
     const anchor = follow ? null : saved?.anchor ?? currentViewportAnchor(scroller, windowTop);
     followingRef.current = follow;
     setFollowing(follow);
@@ -1000,6 +1014,7 @@ export function Transcript({
     gestureLandingRef.current = null;
     followingRef.current = false;
     scrolledAwayRef.current = true;
+    releaseSelectionClaim();
     gestureAtRef.current = performance.now();
     setFollowing(false);
     selfScrollingRef.current = true;
@@ -1050,6 +1065,7 @@ export function Transcript({
     // is the one the reader is leaving.
     cancelHandBack();
     scrolledAwayRef.current = true;
+    releaseSelectionClaim();
     // Only the upward claim needs the window; see gestureAtRef.
     if (deltaY < 0) {
       gestureAtRef.current = performance.now();
@@ -1092,7 +1108,9 @@ export function Transcript({
             ? GESTURE_WINDOW_MS
             : performance.now() - gestureAtRef.current,
         });
-    scrolledAwayRef.current = decision.reading;
+    // Arriving at the bottom ends the reading intent, but not a selection the reader is
+    // still holding: the corrections stay stood down until it ends.
+    scrolledAwayRef.current = decision.reading || selectionHoldRef.current.held;
     followingRef.current = decision.following;
     setFollowing(decision.following);
     rememberViewport();
@@ -1129,8 +1147,52 @@ export function Transcript({
     scrollToLatest();
   }, [sentRequestToken]);
 
+  /** The view belongs to the reader from here on, not to the selection that paused it. */
+  function releaseSelectionClaim(): void {
+    const hold = selectionHoldRef.current;
+    if (hold.claimedView) selectionHoldRef.current = { ...hold, claimedView: false };
+  }
+
+  // Selecting text in the transcript pauses following until the selection ends, then gives
+  // the view back. The listener is attached once, so it calls the latest scrollToLatest
+  // (it reads the current rows) through a ref.
+  const scrollToLatestRef = useRef(scrollToLatest);
+  useLayoutEffect(() => {
+    scrollToLatestRef.current = scrollToLatest;
+  });
+  useEffect(() => {
+    const selectionChanged = (): void => {
+      const active = transcriptSelectionActive(document.getSelection(), transcriptRef.current);
+      const was = selectionHoldRef.current;
+      const step = transcriptSelectionHoldStep(was, {
+        active,
+        following: followingRef.current && !scrolledAwayRef.current,
+      });
+      selectionHoldRef.current = step.hold;
+      if (step.hold.held) scrolledAwayRef.current = true;
+      // Where the view stood when the hold began, for the scroll that takes it from there.
+      if (step.hold.held && !was.held && transcriptRef.current)
+        lastScrollTopRef.current = transcriptRef.current.scrollTop;
+      if (step.resume) scrollToLatestRef.current();
+    };
+    document.addEventListener("selectionchange", selectionChanged);
+    return () => document.removeEventListener("selectionchange", selectionChanged);
+  }, []);
+  // Rows arrive under a held view without any scroll event: read the position again so the
+  // button that goes back to the newest content shows up.
+  useEffect(() => {
+    if (!selectionHoldRef.current.held) return;
+    const frame = requestAnimationFrame(() => updateScrollFollowing());
+    return () => cancelAnimationFrame(frame);
+  }, [rows, totalSize]);
+
   function scrollToLatest(): void {
     cancelReveal();
+    // Asking for the newest content outranks a held selection. The selection goes with it:
+    // left in place, the next change to it would hold the view again under the reply.
+    selectionHoldRef.current = NO_SELECTION_HOLD;
+    const selection = document.getSelection();
+    if (transcriptSelectionActive(selection, transcriptRef.current)) selection?.removeAllRanges();
     earlierRequestSessionRef.current = null;
     pendingPrependRef.current = null;
     cancelResizeRestore();
@@ -1341,6 +1403,18 @@ export function Transcript({
         aria-live="polite"
         ref={transcriptRef}
         onScroll={() => {
+          const scrolled = transcriptRef.current;
+          if (scrolled) {
+            // A scroll this view did not write, going up, while a selection is held: the
+            // browser's drag-to-select scroll took the reader into older content.
+            if (
+              !selfScrollingRef.current &&
+              !handingBackRef.current &&
+              transcriptScrollMovedUp(lastScrollTopRef.current, scrolled.scrollTop)
+            )
+              releaseSelectionClaim();
+            lastScrollTopRef.current = scrolled.scrollTop;
+          }
           updateScrollFollowing();
           const scroller = transcriptRef.current;
           setAtHistoryStart(Boolean(scroller && scroller.scrollTop <= 24));

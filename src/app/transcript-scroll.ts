@@ -208,3 +208,77 @@ export function layoutTopWithin(
   if (!scale) return null;
   return (element.getBoundingClientRect().top - box.top) / scale + container.scrollTop;
 }
+
+/**
+ * Whether a selection is text the reader picked out of this transcript.
+ *
+ * A collapsed selection is a caret, not a selection. Either end inside the scroller counts:
+ * a drag that starts in the transcript and runs out of it (or the reverse) is still the
+ * reader holding transcript text. A selection in the composer reports its anchor outside
+ * the transcript, so typing a reply is not reading.
+ */
+export function transcriptSelectionActive(
+  selection: Pick<Selection, "isCollapsed" | "anchorNode" | "focusNode"> | null,
+  scroller: Node | null,
+): boolean {
+  if (!selection || !scroller || selection.isCollapsed) return false;
+  return (
+    (selection.anchorNode !== null && scroller.contains(selection.anchorNode)) ||
+    (selection.focusNode !== null && scroller.contains(selection.focusNode))
+  );
+}
+
+/**
+ * Whether the follow corrections stand down because the reader is holding a selection.
+ *
+ * Every write that follows the newest content moves the scroll position, and a selection
+ * made by dragging over a streaming reply is lost the moment the text under it moves.
+ * `held` is the pause itself; `claimedView` records that the pause is what took the view
+ * from following, so ending the selection is what gives it back. A reader who was already
+ * off the newest content, or who scrolls away while holding the selection, owns the view
+ * on their own account: ending the selection must not pull them to the bottom.
+ */
+export interface TranscriptSelectionHold {
+  held: boolean;
+  claimedView: boolean;
+}
+
+export const NO_SELECTION_HOLD: TranscriptSelectionHold = {
+  held: false,
+  claimedView: false,
+};
+
+/**
+ * The hold after a selection change, and whether the end of one gives the view back.
+ *
+ * Only the edges act: a selection that keeps changing while held (a drag extending it)
+ * changes nothing, so the view is claimed once and handed back once.
+ */
+export function transcriptSelectionHoldStep(
+  hold: TranscriptSelectionHold,
+  frame: {
+    active: boolean;
+    /** Following the newest content right now, with no reading intent against it. */
+    following: boolean;
+  },
+): { hold: TranscriptSelectionHold; resume: boolean } {
+  if (frame.active) {
+    if (hold.held) return { hold, resume: false };
+    return {
+      hold: { held: true, claimedView: frame.following },
+      resume: false,
+    };
+  }
+  if (!hold.held) return { hold, resume: false };
+  return { hold: NO_SELECTION_HOLD, resume: hold.claimedView };
+}
+
+/**
+ * Whether a scroll the transcript did not write itself is the reader moving up.
+ *
+ * Holding a selection, a drag past the top edge scrolls the page up under the pointer. The
+ * reader is then in older content, and ending the selection must not snap them back down.
+ */
+export function transcriptScrollMovedUp(previousTop: number, top: number): boolean {
+  return top < previousTop - 1;
+}
