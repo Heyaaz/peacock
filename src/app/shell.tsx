@@ -85,6 +85,9 @@ import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
 import { SubagentsPanel, TurnStatusLine } from "./turn-status";
+import { focusComposerInput } from "./composer-focus";
+import { RepeatedCallChip } from "./repeated-call-chip";
+import { detectRepeatedCalls } from "./repeated-calls";
 import { ContextBar, ContextDialog } from "./context-usage";
 import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
@@ -883,6 +886,9 @@ export default function App() {
     () => pendingQuestions(selectedTranscript),
     [selectedTranscript],
   );
+  // The call an agent keeps repeating with the same result, offered as a chip beside the turn status.
+  const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
+  const composerWrapRef = useRef<HTMLDivElement>(null);
   const readArtifact = useCallback(
     (artifactId: string) => {
       if (!selectedId)
@@ -1419,6 +1425,21 @@ export default function App() {
 
   const remoteViewOnly = remoteStatus?.permission === "view";
 
+  // A repeat is only worth a word while its turn runs. Peacock never ends the turn on its own:
+  // stopping and steering stay the user's, and only where the session offers them.
+  const repeatChip = (() => {
+    if (!repeatedCall || !selectedSession || !composerTurnLive(selectedSession, selectedTranscript)) return null;
+    const offered = agentCapabilities(selectedSession, remoteViewOnly);
+    const sessionId = selectedSession.id;
+    return (
+      <RepeatedCallChip
+        repeat={repeatedCall}
+        {...(offered.cancel ? { onStop: () => void cancelRun(sessionId).catch(() => undefined) } : {})}
+        {...(offered.send ? { onSteer: () => void focusComposerInput(composerWrapRef.current) } : {})}
+      />
+    );
+  })();
+
   if (remoteBridge && remoteGateNeeded(remoteStatus)) {
     return (
       <div className="app-shell app-shell--remote">
@@ -1763,9 +1784,10 @@ export default function App() {
                       }
                 }
               />
-              <div className="composer-wrap">
+              <div className="composer-wrap" ref={composerWrapRef}>
                 {agentChat && agentEntry ? (
                   <>
+                  {repeatChip}
                   <ApprovalBanner
                     pending={pendingApprovals}
                     focusedId={focusedApprovalId}
@@ -1796,6 +1818,7 @@ export default function App() {
                     hideContext={Boolean(selectedCapabilities?.contextBreakdown && backend.getContextBreakdown)}
                   />
                 )}
+                {repeatChip}
                 <QuestionBanner
                   pending={pendingQuestionCards}
                   onAnswer={answerQuestion}

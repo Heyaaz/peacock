@@ -11622,3 +11622,49 @@ button.diff-line-number:hover {
   user-select: none;
   opacity: 0.6;
 }
+
+/* Repeated-call chip: beside the turn's status line while an agent repeats one call with one result */
+.repeat-call-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 4px 6px;
+  padding: 3px 4px 3px 8px;
+  color: var(--warning);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent);
+  border-radius: 8px;
+}
+.repeat-call-chip > svg {
+  flex: 0 0 auto;
+}
+.repeat-call-chip-text {
+  flex: 0 0 auto;
+}
+.repeat-call-chip-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.repeat-call-chip-action {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.repeat-call-chip-action:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.repeat-call-chip-action--stop {
+  color: var(--danger);
+}
