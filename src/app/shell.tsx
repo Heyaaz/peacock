@@ -24,7 +24,7 @@ import { Menu, Plus, X } from "lucide-react";
 import { TerminalView } from "./terminal-view";
 import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalChatComposer } from "./terminal-chat-composer";
-import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
+import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionAllowance, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
 import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
 import { canHandoffFrom } from "../../shared/provider-handoff";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -105,6 +105,8 @@ import {
 } from "./project-model";
 import type { RepoDesktopBridge } from "../../shared/repo-ipc";
 import { QuestionBanner } from "./question-card";
+import { ActiveApprovalContext } from "./use-approval-choice";
+import { SessionAllowancesLine } from "./session-allowances";
 import {
   ApprovalBanner,
   ConversationFindBar,
@@ -146,6 +148,7 @@ export {
 } from "./shell-model";
 
 const NO_SIDE_EXCHANGES: readonly SideExchange[] = [];
+const NO_ALLOWANCES: readonly SessionAllowance[] = [];
 
 export default function App() {
   const language = useLanguage();
@@ -890,6 +893,12 @@ export default function App() {
     () => pendingToolApprovals(selectedTranscript),
     [selectedTranscript],
   );
+  // The waiting approval the number keys reach while focus is on no card: the one the banner
+  // above the composer points at, which is the one ⌘↵ answers.
+  const activeApprovalId =
+    viewSurface === "chat"
+      ? (pendingApprovals.find((tool) => tool.id === focusedApprovalId) ?? pendingApprovals[0])?.id
+      : undefined;
   const pendingQuestionCards = useMemo(
     () => pendingQuestions(selectedTranscript),
     [selectedTranscript],
@@ -1734,6 +1743,7 @@ export default function App() {
                 requestSummaries={requestSummariesBySession[selectedSession.id]}
                 onReveal={revealTranscriptItem}
               />
+              <ActiveApprovalContext.Provider value={activeApprovalId}>
               <Transcript
                 sessionId={selectedSession.id}
                 items={selectedTranscript}
@@ -1809,6 +1819,7 @@ export default function App() {
                       }
                 }
               />
+              </ActiveApprovalContext.Provider>
               <div className="composer-wrap" ref={composerWrapRef}>
                 {agentChat && agentEntry ? (
                   <>
@@ -1857,6 +1868,7 @@ export default function App() {
                   }}
                   onFocusChange={setFocusedApprovalId}
                 />
+                <SessionAllowancesLine allowances={selectedSession.sessionAllowances ?? NO_ALLOWANCES} />
                 {selectedCapabilities?.goal && (
                 <>
                 <WorkflowStatusCards

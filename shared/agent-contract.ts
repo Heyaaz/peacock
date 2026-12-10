@@ -570,6 +570,13 @@ export interface AgentSession {
   retry?: SessionRetry;
   /** Tool approvals wait for a decision here instead of being refused (GJC's approval channel). */
   approvalChannel?: boolean;
+  /**
+   * What the person allowed "for this session" on an approval card, as Peacock recorded the
+   * answer (omp). The runtime keeps the grant itself and has no call to take it back, so
+   * this lists the answers given, not what the runtime holds, and it empties when the
+   * runtime's process ends.
+   */
+  sessionAllowances?: SessionAllowance[];
   mode?: string;
   model?: string;
   modelDisplay?: string;
@@ -901,6 +908,19 @@ export interface PermissionOption {
    * grant of the whole tool ("이 세션 동안 허용").
    */
   grant?: { scope: "folder" | "target"; target?: string; files?: boolean };
+}
+
+/** One "이 세션 동안 허용" answer: what it covers, so the window can say what is allowed. */
+export interface SessionAllowance {
+  /** Same covered thing, same id: answering it twice lists it once. */
+  id: string;
+  /** The whole tool, a folder (`target` is its path) or the call's own targets. */
+  scope: "tool" | "folder" | "target";
+  /** The tool the card was asking about. */
+  tool: string;
+  target?: string;
+  /** A target grant that covers files. */
+  files?: boolean;
 }
 
 export const TRANSCRIPT_BODY_ARTIFACT_PREFIX = "gajae-transcript-body-";
