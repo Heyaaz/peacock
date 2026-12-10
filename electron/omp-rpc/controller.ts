@@ -63,6 +63,7 @@ import { parsePromptSuggestion, PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-pro
 import {
   INITIAL_TODO_REMINDER_STATE,
   isTodoToolName,
+  reminderNotSent,
   stepTodoReminder,
   TODO_REMINDER_MESSAGE,
   TODO_REMINDER_TITLE,
@@ -1011,9 +1012,16 @@ export class OmpRpcController implements AgentRuntimeController {
       wroteTodo: calls.some((block) => isTodoToolName(block.name)),
       unfinished: todoUnfinished(todoPhases(chat.state?.todoPhases)),
     });
-    chat.todoReminder = state;
-    if (!remind || !chat.working) return;
-    client.call({ type: "steer", message: TODO_REMINDER_MESSAGE }).catch((error: unknown) => this.log(`could not send the todo reminder to ${sessionId}`, error));
+    // A reminder that cannot be sent is not one that was given: the stretch stays unreminded, so the
+    // next stale step tries again instead of the stretch going without one for good.
+    const sendable = remind && chat.working;
+    chat.todoReminder = remind && !sendable ? reminderNotSent(state) : state;
+    if (!sendable) return;
+    client.call({ type: "steer", message: TODO_REMINDER_MESSAGE }).catch((error: unknown) => {
+      this.log(`could not send the todo reminder to ${sessionId}`, error);
+      // omp refused it: the next stale step tries again (a list update meanwhile already restarted the count)
+      chat.todoReminder = reminderNotSent(chat.todoReminder);
+    });
   }
 
   /** A UI request omp sends: an approval, a question, a notice, or the close of one of them. */

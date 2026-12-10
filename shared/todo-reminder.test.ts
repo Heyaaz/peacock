@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   INITIAL_TODO_REMINDER_STATE,
   isTodoToolName,
+  reminderNotSent,
   stepTodoReminder,
   TODO_REMINDER_BODY,
   TODO_REMINDER_MESSAGE,
@@ -103,14 +104,34 @@ describe("todoReminderBody", () => {
   it("recognizes the message the app sends and returns its body", () => {
     expect(TODO_REMINDER_MESSAGE.startsWith(TODO_REMINDER_TAG)).toBe(true);
     expect(todoReminderBody(TODO_REMINDER_MESSAGE)).toBe(TODO_REMINDER_BODY);
-    expect(todoReminderBody(`  ${TODO_REMINDER_TAG}   다른 문구 \n`)).toBe("다른 문구");
-    expect(todoReminderBody(TODO_REMINDER_TAG)).toBe(TODO_REMINDER_BODY);
+    // omp may hand the text back with whitespace around it
+    expect(todoReminderBody(`  ${TODO_REMINDER_MESSAGE} \n`)).toBe(TODO_REMINDER_BODY);
   });
 
-  it("leaves what the person wrote alone", () => {
+  it("leaves what the person wrote alone, even when it starts with the same tag", () => {
     expect(todoReminderBody("todo를 갱신해 줘")).toBeUndefined();
     expect(todoReminderBody(`먼저 ${TODO_REMINDER_TAG}`)).toBeUndefined();
     expect(todoReminderBody("")).toBeUndefined();
+    // the tag alone, or the tag with words the app never sent, is the person's message
+    expect(todoReminderBody(TODO_REMINDER_TAG)).toBeUndefined();
+    expect(todoReminderBody(`${TODO_REMINDER_TAG} 다른 문구`)).toBeUndefined();
+    expect(todoReminderBody(`${TODO_REMINDER_MESSAGE} 그리고 하나 더`)).toBeUndefined();
+  });
+});
+
+describe("reminderNotSent", () => {
+  it("takes the reminder back, so the stretch can be reminded again, and keeps the count", () => {
+    const given = run(repeat(STALE, 5));
+    expect(given.state).toEqual({ stale: 5, reminded: true });
+    const retried = reminderNotSent(given.state);
+    expect(retried).toEqual({ stale: 5, reminded: false });
+    // the next stale step is the one that reminds
+    expect(stepTodoReminder(retried, STALE)).toEqual({ state: { stale: 6, reminded: true }, remind: true });
+  });
+
+  it("leaves a state that was not reminded as it is", () => {
+    const state: TodoReminderState = { stale: 2, reminded: false };
+    expect(reminderNotSent(state)).toBe(state);
   });
 });
 

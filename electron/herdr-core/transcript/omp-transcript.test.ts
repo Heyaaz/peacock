@@ -235,6 +235,12 @@ describe("omp's tree", () => {
     expect(items.filter((item) => item.kind === "message" && item.role === "user")).toHaveLength(1);
   });
 
+  it("keeps a user message that starts with the reminder's tag as the person's words, whatever follows it", () => {
+    const written = `${TODO_REMINDER_TAG} 이건 내가 직접 쓴 글`;
+    const items = parse(HEAD + entry("e1", "c0", { role: "user", content: [{ type: "text", text: written }] }));
+    expect(items).toMatchObject([{ kind: "message", role: "user", content: written }]);
+  });
+
   it("keeps a user message that only mentions the reminder's tag as the person's words", () => {
     const items = parse(HEAD + entry("e1", "c0", { role: "user", content: [{ type: "text", text: `why does ${TODO_REMINDER_TAG} show up` }] }));
     expect(items).toMatchObject([{ kind: "message", role: "user" }]);

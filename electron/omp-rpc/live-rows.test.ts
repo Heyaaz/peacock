@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, TranscriptItem } from "../../shared/agent-contract.js";
-import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TITLE } from "../../shared/todo-reminder.js";
+import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TAG, TODO_REMINDER_TITLE } from "../../shared/todo-reminder.js";
 import { isLiveRowId, OmpLiveRows } from "./live-rows.js";
 import type { RpcFrame } from "./rpc-client.js";
 import { transcriptSyncEvents } from "./transcript-sync.js";
@@ -133,5 +133,16 @@ describe("transcriptSyncEvents", () => {
     // the person's own words stay a user message
     live.apply({ ...frame("message_start", "please continue"), messageId: "msg-8" });
     expect(live.items().map((item) => item.kind)).toEqual(["notice", "message"]);
+  });
+
+  it("keeps a message the person wrote starting with the reminder's tag as their words", () => {
+    const live = new OmpLiveRows(SESSION, () => Date.parse("2026-11-25T01:00:00Z"));
+    const text = `${TODO_REMINDER_TAG} 내가 쓴 메모`;
+    const events = live.apply({
+      type: "message_start",
+      messageId: "msg-9",
+      message: { role: "user", content: [{ type: "text", text }], attribution: "user", timestamp: Date.parse("2026-11-25T01:00:00Z") },
+    });
+    expect(events).toEqual([{ type: "transcript.appended", item: expect.objectContaining({ kind: "message", role: "user", content: text }) }]);
   });
 });

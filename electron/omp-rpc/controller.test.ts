@@ -38,7 +38,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[] } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -211,6 +211,8 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
         else if (frame.op === "drop") goal = null;
         answer({ goal, state: goal ? { enabled: goal.status === "active", mode: "active", goal } : null });
       } else if (frame.type === "btw") answer({ record: { id: "btw-1", leafId: null, question: frame.question, answer: "", status: "running", createdAt: 1, updatedAt: 1 } });
+      else if (frame.type === "steer" && options.refuseSteer?.())
+        queueMicrotask(() => child.emitFrames({ id: frame.id, type: "response", command: "steer", success: false, error: "nothing to steer" }));
       else answer();
     });
     queueMicrotask(() => child.ready());
@@ -1554,6 +1556,38 @@ describe("OmpRpcController todo reminder", () => {
     child.emitFrames(step(6), step(7), step(8), step(9), step(10), step(11), step(12));
     await settle();
     expect(child.sent("steer")).toHaveLength(1);
+  });
+
+  it("does not count a reminder it could not send as given, so the stretch is not left without one", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { session, child } = await startRun(context);
+    const state = () => (context.controller as unknown as { chat(id: string): { todoReminder: unknown } }).chat(session.id).todoReminder;
+    // no prompt of ours is in flight when the fifth stale step ends (omp ran on by itself)
+    child.emitFrames({ type: "prompt_result", status: "completed", agentInvoked: true });
+    await settle();
+    child.emitFrames(step(1), step(2), step(3), step(4), step(5));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+    // the stale count stands and the reminder is still owed
+    expect(state()).toEqual({ stale: 5, reminded: false });
+  });
+
+  it("owes the reminder again when omp refuses the steer, and sends it with the next stale step", async () => {
+    let refuse = true;
+    const context = setup({ todoPhases: OPEN_TODO, refuseSteer: () => refuse });
+    const { child } = await startRun(context);
+    child.emitFrames(step(1), step(2), step(3), step(4), step(5));
+    await settle(10);
+    expect(reminders(child)).toHaveLength(1);
+    // refused: the next stale step asks again, and this time it is taken
+    refuse = false;
+    child.emitFrames(step(6));
+    await settle(10);
+    expect(reminders(child)).toHaveLength(2);
+    // taken: the stretch is reminded, and stays so
+    child.emitFrames(step(7), step(8), step(9));
+    await settle(10);
+    expect(reminders(child)).toHaveLength(2);
   });
 
   it("starts counting again when the todo tool is called, and reminds again in the next stale stretch", async () => {

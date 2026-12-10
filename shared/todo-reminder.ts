@@ -20,7 +20,8 @@ export const TODO_STALE_STEPS = 5;
 
 /**
  * 에이전트가 받는 메시지의 머리말. steer는 대화에 사용자 메시지로 남으므로, 트랜스크립트가
- * 이 머리말로 리마인더를 알아보고 사용자 말풍선 대신 시스템 알림으로 그린다.
+ * 리마인더를 알아보고 사용자 말풍선 대신 시스템 알림으로 그린다(`todoReminderBody`). 머리말만으로는
+ * 알아보지 않는다: 사용자가 같은 머리말로 시작하는 글을 쓸 수도 있다.
  */
 export const TODO_REMINDER_TAG = "[Peacock todo 알림]";
 
@@ -35,13 +36,22 @@ export const TODO_REMINDER_TITLE = "todo 알림";
 export const TODO_REMINDER_MESSAGE = `${TODO_REMINDER_TAG} ${TODO_REMINDER_BODY}`;
 
 /**
- * 텍스트가 이 앱이 보낸 리마인더면 그 본문을, 아니면 undefined를 돌려준다. 본문은 머리말 뒤의
- * 글이라, 문구를 바꾼 뒤에도 이전 버전이 남긴 세션의 리마인더를 알아본다.
+ * 이 앱이 에이전트에게 실제로 보낸 적이 있는 리마인더의 전체 문구와, 알림 행이 보여 줄 본문.
+ * 문구를 바꿀 때는 이전 문구를 지우지 말고 여기에 남긴다. 그래야 이전 버전이 보낸 세션의 리마인더를
+ * 계속 알아본다.
+ */
+const SENT_TODO_REMINDERS: ReadonlyMap<string, string> = new Map([[TODO_REMINDER_MESSAGE, TODO_REMINDER_BODY]]);
+
+/**
+ * 텍스트가 이 앱이 보낸 리마인더면 그 본문을, 아니면 undefined를 돌려준다. 보낸 적 있는 문구와 글자
+ * 그대로 같을 때만 알아본다. 머리말로 시작하는 글을 모두 알림으로 그리면 사용자가 직접 쓴 글이
+ * 사라지고 시스템 알림처럼 보이게 된다.
+ *
+ * 한계: omp는 steer를 보낸 쪽 표시 없이 사용자 메시지로 적으므로, 세션 파일에서는 사용자가 이 문구를
+ * 그대로 베껴 보낸 글과 앱이 보낸 리마인더를 가를 수 없다.
  */
 export function todoReminderBody(text: string): string | undefined {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith(TODO_REMINDER_TAG)) return undefined;
-  return trimmed.slice(TODO_REMINDER_TAG.length).trim() || TODO_REMINDER_BODY;
+  return SENT_TODO_REMINDERS.get(text.trim());
 }
 
 /** 에이전트의 todo 도구 이름. omp는 `todo`, GJC는 `todo_write`다. */
@@ -98,4 +108,12 @@ export function stepTodoReminder(
   const stale = state.stale + 1;
   if (stale >= threshold && !state.reminded) return { state: { stale, reminded: true }, remind: true };
   return { state: { stale, reminded: state.reminded }, remind: false };
+}
+
+/**
+ * 리마인더를 내야 했지만 보내지 못했을 때(실행 중이 아니거나 steer가 거절됐을 때)의 상태. 낸 것으로
+ * 치지 않아, 정체가 이어지면 다음 스텝이 다시 시도한다. 세던 스텝 수는 그대로 둔다.
+ */
+export function reminderNotSent(state: TodoReminderState): TodoReminderState {
+  return state.reminded ? { ...state, reminded: false } : state;
 }
