@@ -204,10 +204,6 @@ export default function App() {
   const browserBridge = window.agentControlDesktop?.browserPane;
   const browserHandoff = useBrowserHandoff(browserBridge);
   const [browserMounted, setBrowserMounted] = useState(false);
-  const browserHeldRef = useRef(false);
-  useEffect(() => {
-    browserHeldRef.current = handoffHoldsBrowser(browserHandoff);
-  }, [browserHandoff]);
   const [filesPane, setFilesPane] = useState<{
     open: boolean;
     machineId?: string;
@@ -1037,11 +1033,10 @@ export default function App() {
   const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
     sessionId: chatId ?? undefined,
     waiting: waitingCards,
-    // the agent waits on the person in the browser, or the person drives it: a card does not close it
-    closeBrowser: () => {
-      if (!browserHeldRef.current) setBrowserOpen(false);
-    },
+    closeBrowser: () => setBrowserOpen(false),
     closeInspector: () => setInspectorOpen(false),
+    // the agent waits on the person in the browser, or the person drives it: a card does not close it
+    browserHeld: handoffHoldsBrowser(browserHandoff),
   });
   const readArtifact = useCallback(
     (artifactId: string) => {
@@ -2255,34 +2250,47 @@ export default function App() {
           </div>
         </main>
       ) : (
-        <main className="workspace workspace--empty">
-          <span className="workspace-empty__mark">
-            <PeacockMark />
-          </span>
-          <PeacockWordmark className="workspace-empty__wordmark" />
-          <h1>{t("무엇부터 할까요?")}</h1>
-          <p className="workspace-empty__lede">{t("에이전트를 고르면 새 세션 창이 열립니다.")}</p>
-          {backend.terminalSessions === true && (
-            <EmptyWorkspaceAgents
-              onPick={(agentKind) => {
-                const remembered = preferences.newSession;
-                const entry = agentCatalogEntry(agentKind);
-                openNewSessionDialog(undefined, {
-                  agentKind,
-                  surface:
-                    remembered?.agentKind === agentKind && entry.surfaces.includes(remembered.surface)
-                      ? remembered.surface
-                      : entry.defaultSurface,
-                });
-              }}
+        // With no session, the browser opened for an agent's request for help (the banner, the
+        // notification) sits beside the empty screen, which keeps its way to a new session.
+        <main
+          className={`workspace workspace--empty${browserOpen && browserBridge ? " workspace--with-browser" : ""}`}
+        >
+          <div className="workspace-empty__room">
+            <span className="workspace-empty__mark">
+              <PeacockMark />
+            </span>
+            <PeacockWordmark className="workspace-empty__wordmark" />
+            <h1>{t("무엇부터 할까요?")}</h1>
+            <p className="workspace-empty__lede">{t("에이전트를 고르면 새 세션 창이 열립니다.")}</p>
+            {backend.terminalSessions === true && (
+              <EmptyWorkspaceAgents
+                onPick={(agentKind) => {
+                  const remembered = preferences.newSession;
+                  const entry = agentCatalogEntry(agentKind);
+                  openNewSessionDialog(undefined, {
+                    agentKind,
+                    surface:
+                      remembered?.agentKind === agentKind && entry.surfaces.includes(remembered.surface)
+                        ? remembered.surface
+                        : entry.defaultSurface,
+                  });
+                }}
+              />
+            )}
+            <button
+              className="button-primary"
+              type="button"
+              onClick={() => openNewSession()}
+            >
+              <Plus size={16} /> {t("새 세션")} </button>
+          </div>
+          {browserOpen && browserBridge && (
+            <DeferredBrowserPane
+              initialUrl={browserUrl}
+              onClose={() => setBrowserOpen(false)}
+              onMountedChange={setBrowserMounted}
             />
           )}
-          <button
-            className="button-primary"
-            type="button"
-            onClick={() => openNewSession()}
-          >
-            <Plus size={16} /> {t("새 세션")} </button>
         </main>
       )}
 

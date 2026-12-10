@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type {
   BrowserHelpRequestView,
+  BrowserPaneAgentControlEntry,
   BrowserPaneControl,
   BrowserPaneDesktopBridge,
   BrowserPaneState,
@@ -13,15 +14,13 @@ import type {
  * for help whether or not the person is looking at it. So the shell follows the grant's handoff
  * itself, and says so outside the pane (`handoffBanner`) when the pane is not on screen; and a pane
  * the agent waits on, or the person drives, is never closed for them (`handoffHoldsBrowser`).
+ * A window that loads (or reloads) after the states went out asks main where each grant stands.
  */
 export interface BrowserHandoff {
   readonly paneId: string;
   readonly control: BrowserPaneControl;
   readonly request?: BrowserHelpRequestView;
 }
-
-/** How long the pane's bar keeps the line saying how a request ended. */
-export const HANDOFF_RESULT_MS = 10_000;
 
 function sameHandoff(a: BrowserHandoff, b: BrowserHandoff): boolean {
   return (
@@ -48,6 +47,20 @@ export function nextHandoff(current: BrowserHandoff | undefined, state: BrowserP
   return current && sameHandoff(current, next) ? current : next;
 }
 
+/**
+ * The handoff main reports when the window asks. Main answers after every state it sent before, so
+ * the answer is the newest word. A pane the person is wanted in comes first.
+ */
+export function handoffFromControls(entries: readonly BrowserPaneAgentControlEntry[]): BrowserHandoff | undefined {
+  const entry = entries.find(({ agentControl }) => agentControl.control !== "agent") ?? entries[0];
+  if (!entry) return undefined;
+  return {
+    paneId: entry.id,
+    control: entry.agentControl.control,
+    ...(entry.agentControl.request ? { request: entry.agentControl.request } : {}),
+  };
+}
+
 /** What the app-wide banner says, when the pane is not on screen and the person is wanted there. */
 export function handoffBanner(
   handoff: BrowserHandoff | undefined,
@@ -64,19 +77,34 @@ export function handoffHoldsBrowser(handoff: BrowserHandoff | undefined): boolea
   return handoff?.control === "help_requested" || handoff?.control === "human_control";
 }
 
-/** How long the line about an ended request stays, from `now`; 0 when it is gone or nothing ended. */
-export function resultLeftMs(request: BrowserHelpRequestView | undefined, now: number): number {
-  if (request?.outcome === undefined || request.endedAt === undefined) return 0;
-  const ended = Date.parse(request.endedAt);
-  if (!Number.isFinite(ended)) return 0;
-  return Math.max(0, ended + HANDOFF_RESULT_MS - now);
+/**
+ * Whether the bar still says how the last request ended: until the next request, until the person
+ * takes the page again (`superseded`), or until they close the line.
+ */
+export function showsResult(
+  control: BrowserPaneControl,
+  request: BrowserHelpRequestView | undefined,
+  dismissed: string | undefined,
+): boolean {
+  return control === "agent" && request?.state === "ended" && request.superseded !== true && request.id !== dismissed;
 }
 
 export function useBrowserHandoff(bridge: BrowserPaneDesktopBridge | undefined): BrowserHandoff | undefined {
   const [handoff, setHandoff] = useState<BrowserHandoff | undefined>(undefined);
   useEffect(() => {
     if (!bridge) return;
-    return bridge.onState((state) => setHandoff((current) => nextHandoff(current, state)));
+    let active = true;
+    const stop = bridge.onState((state) => setHandoff((current) => nextHandoff(current, state)));
+    void bridge
+      .agentControls()
+      .then((entries) => {
+        if (active) setHandoff(handoffFromControls(entries));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      stop();
+    };
   }, [bridge]);
   return handoff;
 }

@@ -16,7 +16,7 @@ import {
 import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
 import { t, useLanguage } from "../i18n";
 import { BrowserHandoffCard } from "./browser-handoff";
-import { resultLeftMs } from "./use-browser-handoff";
+import { showsResult } from "./use-browser-handoff";
 
 export interface BrowserPaneProps {
   paneId?: string;
@@ -277,30 +277,35 @@ export function BrowserPane({
   const helpRequest = activeControl?.request;
 
   // Handing the page to the person and back (#242). Taking it puts the keyboard on the page.
+  const handoffStep = useCallback(
+    async (step: (id: string) => Promise<void>): Promise<boolean> => {
+      if (!bridge) return false;
+      setGrantError(null);
+      try {
+        await step(paneId);
+        return true;
+      } catch (error) {
+        setGrantError(error instanceof Error ? error.message : t("브라우저 제어를 바꾸지 못했습니다."));
+        return false;
+      }
+    },
+    [bridge, paneId],
+  );
   const handleTakeControl = useCallback(async (): Promise<void> => {
     if (!bridge) return;
-    setGrantError(null);
-    await bridge.takeControl(paneId);
-    void bridge.command(paneId, { kind: "focus", on: "page" });
-  }, [bridge, paneId]);
+    if (await handoffStep((id) => bridge.takeControl(id))) void bridge.command(paneId, { kind: "focus", on: "page" });
+  }, [bridge, handoffStep, paneId]);
   const handleDeclineHelp = useCallback(() => {
-    if (bridge) void bridge.declineHelp(paneId);
-  }, [bridge, paneId]);
+    if (bridge) void handoffStep((id) => bridge.declineHelp(id));
+  }, [bridge, handoffStep]);
   const handleHandBack = useCallback(() => {
-    if (bridge) void bridge.handBack(paneId);
-  }, [bridge, paneId]);
+    if (bridge) void handoffStep((id) => bridge.handBack(id));
+  }, [bridge, handoffStep]);
 
-  // How a request ended stays in the bar for a moment, counted from when it ended, not from when the
-  // pane was opened: a pane opened later does not bring an old ending back. `clock` is read when the
-  // pane opens and again when the line is due to go.
-  const [clock, setClock] = useState(() => Date.now());
-  useEffect(() => {
-    const left = resultLeftMs(helpRequest, Date.now());
-    if (left <= 0) return;
-    const timer = window.setTimeout(() => setClock(Date.now()), left);
-    return () => window.clearTimeout(timer);
-  }, [helpRequest]);
-  const showResult = resultLeftMs(helpRequest, clock) > 0;
+  // How the last request ended stays in the bar until the next request, until the person takes the
+  // page again, or until they close the line.
+  const [dismissedResult, setDismissedResult] = useState<string | undefined>(undefined);
+  const showResult = showsResult(control, helpRequest, dismissedResult);
 
   return (
     <aside
@@ -468,6 +473,7 @@ export function BrowserPane({
           onTake={() => void handleTakeControl()}
           onDecline={handleDeclineHelp}
           onHandBack={handleHandBack}
+          onDismissResult={() => setDismissedResult(helpRequest?.id)}
         />
       )}
 

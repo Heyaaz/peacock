@@ -14,6 +14,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *
  * Beside the conversation the cards are already in view, and nothing here does anything.
  *
+ * The browser is not closed while it is held (#242): the agent waits on the person there, or the
+ * person drives it. A card that arrives meanwhile is seen without closing it; when the hold lets go
+ * with a card still waiting, the covering browser is closed then, once.
+ *
  * Adapted from OpenBot's useCardsFirst (MIT, CopilotKit/openbot,
  * app/src/components/computer/use-cards-first.ts).
  */
@@ -85,11 +89,14 @@ export function useCoveringPanels({
   waiting,
   closeBrowser,
   closeInspector,
+  browserHeld = false,
 }: {
   sessionId: string | undefined;
   waiting: readonly string[];
   closeBrowser: () => void;
   closeInspector: () => void;
+  /** The browser may not be closed for a card now: the agent waits on the person in it, or they drive it. */
+  browserHeld?: boolean;
 }): {
   onBrowserCovers: (covers: boolean) => void;
   onInspectorCovers: (covers: boolean) => void;
@@ -111,9 +118,21 @@ export function useCoveringPanels({
     waiting,
     covers: covering.browser || covering.inspector,
     close: () => {
-      if (covering.browser) closeBrowser();
+      if (covering.browser && !browserHeld) closeBrowser();
       if (covering.inspector) closeInspector();
     },
   });
+  // the close a hold put off: a card still waiting when it lets go closes the covering browser, once
+  const latest = useRef({ waiting: waiting.length > 0, covers: covering.browser, closeBrowser });
+  // declared before the effect that reads it, so it runs first
+  useEffect(() => {
+    latest.current = { waiting: waiting.length > 0, covers: covering.browser, closeBrowser };
+  });
+  const wasHeld = useRef(browserHeld);
+  useEffect(() => {
+    const was = wasHeld.current;
+    wasHeld.current = browserHeld;
+    if (was && !browserHeld && latest.current.waiting && latest.current.covers) latest.current.closeBrowser();
+  }, [browserHeld]);
   return { onBrowserCovers, onInspectorCovers, cardWaiting };
 }

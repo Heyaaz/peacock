@@ -12826,3 +12826,47 @@ button.diff-line-number:hover {
   border-radius: 6px;
   cursor: pointer;
 }
+
+/* #242 review: the request's words and the page's title are isolated from the text around them, the
+   line about how a request ended has a close button, and with no session the browser opened for a
+   request sits beside the empty screen. */
+.browser-handoff__reason,
+.browser-handoff__page,
+.browser-handoff__asked,
+.browser-handoff__result-text {
+  unicode-bidi: isolate;
+}
+.browser-handoff--result {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.browser-handoff__result-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-handoff__dismiss {
+  flex: none;
+}
+.workspace-empty__room {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+.workspace--empty.workspace--with-browser {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+}
+.workspace--with-browser > .workspace-empty__room {
+  flex: 1 1 auto;
+  min-width: 0;
+  place-content: center;
+}

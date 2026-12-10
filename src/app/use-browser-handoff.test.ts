@@ -1,12 +1,26 @@
-import { describe, expect, it } from "vitest";
-import type { BrowserPaneAgentControl, BrowserPaneState } from "../../shared/mesh-ipc";
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  BrowserPaneAgentControl,
+  BrowserPaneAgentControlEntry,
+  BrowserPaneDesktopBridge,
+  BrowserPaneState,
+} from "../../shared/mesh-ipc";
 import {
-  HANDOFF_RESULT_MS,
   handoffBanner,
+  handoffFromControls,
   handoffHoldsBrowser,
   nextHandoff,
-  resultLeftMs,
+  showsResult,
+  useBrowserHandoff,
+  type BrowserHandoff,
 } from "./use-browser-handoff";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const control = (extra: Partial<BrowserPaneAgentControl> = {}): BrowserPaneAgentControl => ({
   active: true,
@@ -55,6 +69,17 @@ describe("following the browser's handoff in the shell", () => {
     expect(nextHandoff(held, state(undefined))).toBeUndefined();
   });
 
+  it("reads where the grants stand from main, the pane the person is wanted in first", () => {
+    expect(handoffFromControls([])).toBeUndefined();
+    expect(
+      handoffFromControls([
+        { id: "a", agentControl: control() },
+        { id: "b", agentControl: control({ control: "help_requested", request }) },
+      ]),
+    ).toEqual({ paneId: "b", control: "help_requested", request });
+    expect(handoffFromControls([{ id: "a", agentControl: control() }])).toEqual({ paneId: "a", control: "agent" });
+  });
+
   it("puts up the banner only while the person is wanted and the pane is not on screen", () => {
     const asked = nextHandoff(undefined, state(control({ control: "help_requested", request })));
     const held = nextHandoff(undefined, state(control({ control: "human_control" })));
@@ -69,11 +94,66 @@ describe("following the browser's handoff in the shell", () => {
     expect(handoffHoldsBrowser(idle)).toBe(false);
   });
 
-  it("keeps the line about an ended request for a while after it ended", () => {
+  it("keeps the line about an ended request until the next request, the next take, or its close", () => {
     const ended = { ...request, state: "ended" as const, outcome: "declined" as const, endedAt: "2026-12-10T00:00:00.000Z" };
-    const at = Date.parse(ended.endedAt);
-    expect(resultLeftMs(ended, at + 1_000)).toBe(HANDOFF_RESULT_MS - 1_000);
-    expect(resultLeftMs(ended, at + HANDOFF_RESULT_MS + 1)).toBe(0);
-    expect(resultLeftMs(request, at)).toBe(0);
+    expect(showsResult("agent", ended, undefined)).toBe(true);
+    expect(showsResult("agent", ended, "r1")).toBe(false);
+    expect(showsResult("agent", { ...ended, superseded: true }, undefined)).toBe(false);
+    expect(showsResult("human_control", ended, undefined)).toBe(false);
+    expect(showsResult("help_requested", request, undefined)).toBe(false);
+    expect(showsResult("agent", undefined, undefined)).toBe(false);
+  });
+});
+
+describe("useBrowserHandoff", () => {
+  let root: Root | undefined;
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = undefined;
+  });
+
+  function fakeBridge(entries: BrowserPaneAgentControlEntry[]) {
+    const listeners = new Set<(state: BrowserPaneState) => void>();
+    let answer: (value: BrowserPaneAgentControlEntry[]) => void = () => undefined;
+    const bridge = {
+      onState: (listener: (state: BrowserPaneState) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      agentControls: () =>
+        new Promise<BrowserPaneAgentControlEntry[]>((resolve) => {
+          answer = resolve;
+        }),
+    } as unknown as BrowserPaneDesktopBridge;
+    return {
+      bridge,
+      send: (next: BrowserPaneState) => listeners.forEach((listener) => listener(next)),
+      answer: () => answer(entries),
+      listening: () => listeners.size,
+    };
+  }
+
+  function mount(bridge: BrowserPaneDesktopBridge) {
+    const seen: Array<BrowserHandoff | undefined> = [];
+    function Probe() {
+      seen.push(useBrowserHandoff(bridge));
+      return null;
+    }
+    root = createRoot(document.createElement("div"));
+    act(() => root!.render(createElement(Probe)));
+    return seen;
+  }
+
+  it("picks up a request made before the window loaded, then follows the states after it", async () => {
+    const fake = fakeBridge([{ id: "pane", agentControl: control({ control: "help_requested", request }) }]);
+    const seen = mount(fake.bridge);
+    expect(seen.at(-1)).toBeUndefined();
+    await act(async () => fake.answer());
+    expect(seen.at(-1)).toMatchObject({ paneId: "pane", control: "help_requested", request: { id: "r1" } });
+    act(() => fake.send(state(control({ control: "human_control", request: { ...request, state: "human_control" } }))));
+    expect(seen.at(-1)?.control).toBe("human_control");
+    act(() => root?.unmount());
+    root = undefined;
+    expect(fake.listening()).toBe(0);
   });
 });

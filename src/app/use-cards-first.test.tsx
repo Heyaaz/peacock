@@ -163,7 +163,7 @@ describe("the side panels that cover the conversation, with a card arriving", ()
   });
 
   // the shell's wiring: each panel tells whether it covers, and a card arriving closes the ones that do
-  function Shell({ waiting }: { waiting: string[] }) {
+  function Shell({ waiting, held = false }: { waiting: string[]; held?: boolean }) {
     const [browser, setBrowser] = useState(true);
     const [inspector, setInspector] = useState(true);
     const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
@@ -171,6 +171,7 @@ describe("the side panels that cover the conversation, with a card arriving", ()
       waiting,
       closeBrowser: () => setBrowser(false),
       closeInspector: () => setInspector(false),
+      browserHeld: held,
     });
     useEffect(() => {
       controls = { openBrowser: () => setBrowser(true), openInspector: () => setInspector(true) };
@@ -197,9 +198,9 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     const container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    const render = (waiting: string[]) =>
+    const render = (waiting: string[], held = false) =>
       act(async () => {
-        root!.render(createElement(Shell, { waiting }));
+        root!.render(createElement(Shell, { waiting, held }));
       });
     await render([]);
     return {
@@ -221,6 +222,28 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     // until another card starts waiting
     await render(["approval:a", "question:q"]);
     expect(open()).toEqual([]);
+  });
+
+  it("keeps a held browser open for a card, and closes it once when the hold lets go with the card waiting", async () => {
+    const { render, open } = await mount(700);
+    await render([], true);
+    await render(["approval:a"], true);
+    expect(open()).toEqual(["browser"]);
+    await render(["approval:a"], true);
+    expect(open()).toEqual(["browser"]);
+    await render(["approval:a"], false);
+    expect(open()).toEqual([]);
+    // opened again: the card is not new, and nothing closes it
+    await act(async () => controls.openBrowser());
+    await render(["approval:a"], false);
+    expect(open()).toEqual(["browser"]);
+  });
+
+  it("leaves the browser open when a hold lets go with no card waiting", async () => {
+    const { render, open } = await mount(700);
+    await render([], true);
+    await render([], false);
+    expect(open()).toEqual(["browser", "inspector"]);
   });
 
   it("leaves the panels alone when there is room for the conversation beside them", async () => {

@@ -1,4 +1,4 @@
-import { Hand, HandHelping } from "lucide-react";
+import { Hand, HandHelping, X } from "lucide-react";
 import type { BrowserHelpKind, BrowserHelpRequestView, BrowserPaneControl } from "../../shared/mesh-ipc";
 import { t } from "../i18n";
 
@@ -7,13 +7,13 @@ import { t } from "../i18n";
  *
  * The request is drawn in the browser pane's agent bar, where the page it is about is: what the
  * agent asked, on which page, and **제어하기** / **거절**. Taken, the bar says the person drives
- * until **돌려주기**. Ended, it folds into one line for a moment. Outside the pane, the shell's
- * banner says the same and opens it.
+ * until **돌려주기**. Ended, it folds into one line that stays until the next request or take, or
+ * until it is closed. Outside the pane, the shell's banner says the same and opens it.
  *
- * Both say plainly what taking over does and does not do: it cuts the agent's sessions off the page
- * and refuses its commands, so a cooperating agent does not happen to watch what the person types.
- * It is not isolation from a hostile one: a script it planted before, and the sign-in left behind
- * after the hand-back, are still there.
+ * Both say plainly what the hold does and does not do: from the moment the agent asks, its sessions
+ * are cut off the page and its commands refused, so a cooperating agent does not happen to watch
+ * what the person types, even before they press 제어하기. It is not isolation from a hostile one: a
+ * script it planted before, and the sign-in left behind after the hand-back, are still there.
  *
  * Adapted from OpenBot (MIT, CopilotKit/openbot, app/src/components/computer/help-request-card.tsx).
  */
@@ -52,14 +52,16 @@ export function BrowserHandoffCard({
   onTake,
   onDecline,
   onHandBack,
+  onDismissResult,
 }: {
   control: BrowserPaneControl;
   request: BrowserHelpRequestView | undefined;
-  /** The line about a request that just ended is still due. */
+  /** The line about the request that ended last is still due. */
   showResult: boolean;
   onTake: () => void;
   onDecline: () => void;
   onHandBack: () => void;
+  onDismissResult: () => void;
 }) {
   if (control === "help_requested" && request?.state === "pending") {
     const kind = kindLabel(request.kind);
@@ -77,7 +79,7 @@ export function BrowserHandoffCard({
         </p>
         <p className="browser-handoff__note">
           {t(
-            "제어하는 동안 에이전트의 페이지 연결을 끊고 명령을 막아, 입력하는 내용을 우연히 보지 않게 합니다. 악의적인 에이전트를 막는 격리는 아니어서 미리 심은 스크립트와 돌려준 뒤의 로그인 상태는 막지 못합니다.",
+            "요청한 순간부터 에이전트의 페이지 연결을 끊고 명령을 막아, 제어하기 전에 입력해도 에이전트는 이 페이지를 보지 못합니다. 악의적인 에이전트를 막는 격리는 아니어서 미리 심은 스크립트와 돌려준 뒤의 로그인 상태는 막지 못합니다.",
           )}
         </p>
         <div className="browser-handoff__actions">
@@ -116,9 +118,20 @@ export function BrowserHandoffCard({
   }
   if (showResult && request?.state === "ended") {
     return (
-      <p className="browser-handoff browser-handoff--result" role="status" title={request.url}>
-        {resultLine(request)}
-      </p>
+      <div className="browser-handoff browser-handoff--result" role="status">
+        <span className="browser-handoff__result-text" title={request.url}>
+          {resultLine(request)}
+        </span>
+        <button
+          type="button"
+          className="icon-button browser-handoff__dismiss"
+          title={t("결과 닫기")}
+          aria-label={t("결과 닫기")}
+          onClick={onDismissResult}
+        >
+          <X size={12} />
+        </button>
+      </div>
     );
   }
   return null;

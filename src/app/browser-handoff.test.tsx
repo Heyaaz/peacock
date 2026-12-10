@@ -34,7 +34,7 @@ describe("the browser handoff card", () => {
     return host;
   }
 
-  const handlers = () => ({ onTake: vi.fn(), onDecline: vi.fn(), onHandBack: vi.fn() });
+  const handlers = () => ({ onTake: vi.fn(), onDecline: vi.fn(), onHandBack: vi.fn(), onDismissResult: vi.fn() });
   const button = (name: string): HTMLButtonElement =>
     [...host.querySelectorAll("button")].find((each) => each.textContent?.includes(name))!;
 
@@ -44,6 +44,7 @@ describe("the browser handoff card", () => {
     expect(host.textContent).toContain("“Sign in to GitHub”");
     expect(host.textContent).toContain("github.com");
     expect(host.textContent).toContain("로그인");
+    expect(host.textContent).toContain("제어하기 전에 입력해도 에이전트는 이 페이지를 보지 못합니다");
     expect(host.textContent).toContain("미리 심은 스크립트");
     act(() => button("제어하기").click());
     act(() => button("거절").click());
@@ -67,10 +68,13 @@ describe("the browser handoff card", () => {
     expect(on.onHandBack).toHaveBeenCalledOnce();
   });
 
-  it("folds an ended request into one line while it is due, and then shows nothing", () => {
+  it("folds an ended request into one line that can be closed, and then shows nothing", () => {
     const ended = { ...request, state: "ended" as const, outcome: "handed-back" as const };
-    render(createElement(BrowserHandoffCard, { control: "agent", request: ended, showResult: true, ...handlers() }));
+    const on = handlers();
+    render(createElement(BrowserHandoffCard, { control: "agent", request: ended, showResult: true, ...on }));
     expect(host.textContent).toBe("요청: Sign in to GitHub · 제어 후 돌려줌");
+    act(() => host.querySelector<HTMLButtonElement>(".browser-handoff__dismiss")!.click());
+    expect(on.onDismissResult).toHaveBeenCalledOnce();
     act(() =>
       root!.render(createElement(BrowserHandoffCard, { control: "agent", request: ended, showResult: false, ...handlers() })),
     );
