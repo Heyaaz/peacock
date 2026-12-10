@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { runtimePath } from "../runtime-path.js";
+import { withUtf8Locale } from "../shell-locale.js";
 
 type SourceEnv = Readonly<Record<string, string | undefined>>;
 
@@ -29,21 +30,27 @@ const CONTAMINATED =
 /** The environment Gajae runs hc in: the allow-listed variables, the user's PATH, and the session. */
 export function coreEnvironment(
   source: SourceEnv,
-  options: { session: string; path: string },
+  options: { session: string; path: string; locale?: string },
 ): Record<string, string> {
-  return { ...agentEnvironment(source, options.path), HC_SESSION: options.session };
+  return { ...agentEnvironment(source, options.path, options.locale), HC_SESSION: options.session };
 }
 
 /**
  * The environment of an agent Gajae starts itself, outside herdr-core (an omp RPC chat, design
- * §10): the same allow-list a core gets, and the login shell's PATH.
+ * §10): the same allow-list a core gets, and the login shell's PATH. A launch from the Dock has
+ * no LANG, and a shell without one runs in the C locale, so a UTF-8 LANG for `locale` (the app's
+ * locale, `ko`, `en-US`) is added when the source names none of LANG, LC_ALL, LC_CTYPE.
  */
-export function agentEnvironment(source: SourceEnv, path: string): Record<string, string> {
+export function agentEnvironment(
+  source: SourceEnv,
+  path: string,
+  locale?: string,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(source))
     if (value !== undefined && CORE_ENV.test(name)) env[name] = value;
   env.PATH = path;
-  return env;
+  return withUtf8Locale(env, locale);
 }
 
 /** The names in a core's environment that Gajae's own launch would never have put there. */

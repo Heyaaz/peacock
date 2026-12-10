@@ -99,6 +99,7 @@ import { AgentHooks } from "./herdr-core/agent-hooks.js";
 import { AgentDetector } from "./herdr-core/agent-detect.js";
 import { installHerdrCore, readHcVersion } from "./herdr-core/install.js";
 import { agentEnvironment, coreEnvironment, corePath } from "./herdr-core/env.js";
+import { setShellAppLocale } from "./shell-locale.js";
 import { OmpRpcController } from "./omp-rpc/controller.js";
 import { OmpAccounts } from "./omp-rpc/accounts.js";
 import { registerOmpAccountsIpc } from "./omp-accounts-ipc.js";
@@ -2014,6 +2015,8 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  // shells and agents started from here on get a UTF-8 LANG in this language when a Dock launch left none
+  setShellAppLocale(app.getLocale());
   void remoteAccess?.start();
   void agentHooks
     ?.start()

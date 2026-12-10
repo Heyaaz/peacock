@@ -17,6 +17,7 @@
  */
 
 import { spawn as spawnNative, type IPty } from "node-pty";
+import { withUtf8Locale } from "./shell-locale.js";
 import {
   TERMINAL_MAX_INPUT_CHARS,
   clampTerminalDimension,
@@ -62,6 +63,8 @@ export interface PtyProcess {
 }
 
 export interface LoginShellOptions {
+  /** The app's locale (`ko`, `en-US`), for the UTF-8 LANG a launch without one gets. */
+  locale?: string;
   cwd?: string;
   cols?: number;
   rows?: number;
@@ -101,7 +104,7 @@ export class LoginShellSession {
       cols: this.cols,
       rows: this.rows,
       cwd,
-      env: ptyEnvironment(options.env ?? process.env, cwd),
+      env: ptyEnvironment(options.env ?? process.env, cwd, options.locale),
     });
     this.pty.onData((data) => {
       if (this.exited) return;
@@ -208,9 +211,14 @@ function defaultSpawn(
   return spawnNative(file, args, options);
 }
 
-function ptyEnvironment(
+/**
+ * The environment of an in-app shell: this process's, as a terminal. A launch from the Dock has
+ * no LANG (see {@link withUtf8Locale}); without one the shell would run in the C locale.
+ */
+export function ptyEnvironment(
   source: NodeJS.ProcessEnv,
   cwd: string,
+  locale?: string,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
@@ -219,5 +227,5 @@ function ptyEnvironment(
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";
   env.PWD = cwd;
-  return env;
+  return withUtf8Locale(env, locale);
 }
