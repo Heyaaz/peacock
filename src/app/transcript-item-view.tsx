@@ -8,6 +8,7 @@ import {
 import { Brain, Check, ListChecks, Paperclip } from "lucide-react";
 import { memo, useContext } from "react";
 import { httpUrls } from "./format";
+import { LightboxImage } from "./image-lightbox";
 import { noteNudgeWin } from "./nudge-store";
 import { LinkPreviewCard, MessageCopyButton } from "./primitives";
 import { SkillInvocation, SkillPromptCard, type SkillArgsView } from "./skill-activity";
@@ -157,7 +158,7 @@ function TranscriptItemBody({
         {item.images && item.images.length > 0 && (
           <div className="message-images">
             {item.images.map((image) => (
-              <img
+              <LightboxImage
                 key={image.id}
                 src={`data:${image.mimeType};base64,${image.data}`}
                 alt={image.name}

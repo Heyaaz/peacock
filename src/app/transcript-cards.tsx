@@ -10,6 +10,7 @@ import {
 import { useState } from "react";
 import { locale, t } from "../i18n";
 import { confirmChoice } from "./confirm";
+import { LightboxImage } from "./image-lightbox";
 import { MarkdownBody } from "./transcript-markdown";
 
 export function CompactionCard({
@@ -173,7 +174,7 @@ export function MessageDeliveryRow({
       {attempt.input.images.length > 0 && (
         <div className="message-images">
           {attempt.input.images.map((image) => (
-            <img
+            <LightboxImage
               key={image.id}
               src={`data:${image.mimeType};base64,${image.data}`}
               alt={image.name}
