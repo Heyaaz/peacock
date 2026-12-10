@@ -257,7 +257,7 @@ export function MeshSettingsPanel({
 
             {pairMode === "link" ? (
               <label className="mesh-field mesh-field--wide">
-                <span>Doriterm 페어링 링크 (doriface://pair#… 또는 https://…/pair#…)</span>
+                <span>페어링 링크 (doriface://pair#… 또는 https://…/pair#…)</span>
                 <input
                   type="text"
                   placeholder="원격 머신에서 doriface-host pair로 출력된 링크를 붙여넣으세요"
@@ -536,7 +536,7 @@ export function MeshSettingsPanel({
 
       <SettingsSection
         title="이 Mac을 E2EE 호스트로 공유 (Tailscale 없이 외부 접속)"
-        description="이 Mac의 herdr-core를 Doriterm 호환 E2EE 릴레이에 연결해, 다른 Mac·Windows·폰(app.doriterm.com)에서 QR 한 번으로 붙을 수 있게 합니다."
+        description="이 Mac의 herdr-core를 E2EE 릴레이에 올려, 같은 릴레이를 쓰는 다른 Mac·Windows에서 QR·링크·코드로 붙을 수 있게 합니다. 휴대폰은 설정 → 원격·폰에서 Peacock 자체 PWA로 연결합니다."
       >
         <div className="settings-toggle-row">
           <span>
@@ -665,9 +665,12 @@ export function MeshSettingsPanel({
                     className="button-secondary"
                     onClick={() => void copyText("web", uplink.pairing!.qrLink)}
                   >
-                    {copied === "web" ? "복사됨!" : "웹/폰 QR 링크 복사"}
+                    {copied === "web" ? "복사됨!" : "웹 페어링 링크 복사"}
                   </button>
                 </div>
+                <p className="mesh-hint">
+                  휴대폰 연결은 설정 → 원격·폰에서 Peacock 자체 PWA로 합니다. 이 QR·웹 링크는 브라우저·데스크톱 페어링용입니다.
+                </p>
               </div>
             </div>
           )}
