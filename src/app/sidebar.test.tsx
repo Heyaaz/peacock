@@ -233,6 +233,35 @@ describe("Sidebar project sections", () => {
     );
     expect(markup).not.toContain("session-grouping");
   });
+
+  it("offers a new session in a local project's own header", () => {
+    const alpha = [session(2, { workspace: "/work/alpha" })];
+    const markup = renderToStaticMarkup(
+      createElement(
+        Sidebar,
+        props(alpha, {
+          projects: [project("alpha", "/work/alpha", alpha)],
+          grouping: "project",
+          projectOf: (row: AgentSession) => ({ id: row.workspace, name: "alpha" }),
+        }),
+      ),
+    );
+    expect(markup).toContain('class="session-project-add"');
+    expect(markup).toContain('aria-label="alpha에 새 세션"');
+  });
+
+  it("does not add a new session from the local machine bucket", () => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        Sidebar,
+        props([session(0)], {
+          grouping: "machine",
+          projectOf: () => ({ id: "local:this-mac", name: "이 Mac", kind: "local-machine" }),
+        }),
+      ),
+    );
+    expect(markup).not.toContain("session-project-add");
+  });
 });
 
 describe("Sidebar families", () => {

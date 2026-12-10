@@ -1,7 +1,6 @@
-import { FolderGit2, Layers, X } from "lucide-react";
+import { FolderGit2, FolderOpen, Layers, Server, X } from "lucide-react";
 import type { ProjectGroup } from "./project-model";
 import { t } from "../i18n";
-
 
 export interface ProjectListProps {
   projects: readonly ProjectGroup[];
@@ -10,22 +9,20 @@ export interface ProjectListProps {
   onSelect: (projectId: string) => void;
   /** Opens one project's repository screen; the list is how a project gets chosen. */
   onOpenRepository: (projectId: string) => void;
+  /** Opens the remote file viewer for a paired machine group. */
+  onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
   onClose: () => void;
 }
 
 /**
  * The project list 전체 프로젝트 offers instead of a single 레포 보기.
- *
- * A rail spanning several repositories has no one repository to open, so the entry
- * point leads here and the user names the project first. Every project is listed
- * whether or not it is a Git repository: a plain directory still holds sessions,
- * and hiding it would drop them out of the project view entirely.
  */
 export function ProjectList({
   projects,
   activeId,
   onSelect,
   onOpenRepository,
+  onOpenRemoteFiles,
   onClose,
 }: ProjectListProps) {
   return (
@@ -33,7 +30,10 @@ export function ProjectList({
       <header className="project-list__header">
         <Layers size={16} />
         <strong>{t("프로젝트 목록")}</strong>
-        <small>{projects.length}{t("개 프로젝트")}</small>
+        <small>
+          {projects.length}
+          {t("개 프로젝트")}
+        </small>
         <button
           type="button"
           className="icon-button"
@@ -45,7 +45,8 @@ export function ProjectList({
       </header>
       {projects.length === 0 ? (
         <p className="project-list__empty">
-          {t("프로젝트가 없습니다. 세션을 만들면 그 작업 폴더가 프로젝트가 됩니다.")} </p>
+          {t("프로젝트가 없습니다. 세션을 만들면 그 작업 폴더가 프로젝트가 됩니다.")}{" "}
+        </p>
       ) : (
         <div className="project-list__rows">
           {projects.map((project) => (
@@ -59,22 +60,47 @@ export function ProjectList({
                 aria-pressed={project.id === activeId}
                 onClick={() => onSelect(project.id)}
               >
-                <strong>{project.name}</strong>
-                <code>{project.root}</code>
+                <strong>
+                  {project.machineId && (
+                    <Server size={13} aria-hidden="true" style={{ marginRight: 5, verticalAlign: "-2px" }} />
+                  )}
+                  {project.name}
+                </strong>
+                <code>{project.machineId ? t`원격 · ${project.root}` : project.root}</code>
                 <small>
-                  {project.repository ? t("Git 레포") : t("Git 레포 아님")} {t("· 세션")}{" "}
-                  {project.sessions.length}{t("개")} </small>
+                  {project.machineId
+                    ? t("원격 머신")
+                    : project.repository
+                      ? t("Git 레포")
+                      : t("Git 레포 아님")}{" "}
+                  {t("· 세션")} {project.sessions.length}
+                  {t("개")}{" "}
+                </small>
               </button>
-              {project.repository ? (
+              {project.machineId ? (
+                onOpenRemoteFiles ? (
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={() => onOpenRemoteFiles(project.machineId!, project.name)}
+                  >
+                    <FolderOpen size={14} /> {t("원격 파일 보기")}{" "}
+                  </button>
+                ) : (
+                  <span className="project-row__hint">{t("원격 머신 세션")}</span>
+                )
+              ) : project.repository ? (
                 <button
                   type="button"
                   className="button-secondary"
                   onClick={() => onOpenRepository(project.id)}
                 >
-                  <FolderGit2 size={14} /> {t("레포 보기")} </button>
+                  <FolderGit2 size={14} /> {t("레포 보기")}{" "}
+                </button>
               ) : (
                 <span className="project-row__hint">
-                  {t("Git 레포가 아니라 레포 화면이 없습니다")} </span>
+                  {t("Git 레포가 아니라 레포 화면이 없습니다")}{" "}
+                </span>
               )}
             </article>
           ))}

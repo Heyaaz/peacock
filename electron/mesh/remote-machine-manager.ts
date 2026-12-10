@@ -287,7 +287,10 @@ export class RemoteMachineManager {
       return listLocalFiles(directory);
     }
     const hc = await this.connect(machineId);
-    const targetDir = directory?.trim() || "";
+    const requested = directory?.trim() ?? "";
+    // A remote session created without a cwd keeps "~", which p.resolve would
+    // turn into a literal directory named "~"; an empty target means home there.
+    const targetDir = requested === "~" ? "" : requested;
     const script = [
       "const fs=require('fs'),p=require('path'),os=require('os'),cp=require('child_process');",
       "const dir=process.argv[1]||os.homedir();",

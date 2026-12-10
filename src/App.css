@@ -598,6 +598,37 @@
   font-size: 10px;
   font-weight: 500;
 }
+/* The project section's new-session button: quiet until the header is hovered,
+   and always visible where a pointer cannot hover. */
+.session-project-add {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.session-section > header:hover .session-project-add,
+.session-project-add:focus-visible {
+  opacity: 1;
+}
+.session-project-add:hover {
+  color: var(--text-primary);
+  background: var(--bg-selected);
+}
+@media (hover: none) {
+  .session-project-add {
+    opacity: 1;
+  }
+}
 
 .session-more {
   width: 100%;
@@ -11292,6 +11323,193 @@ button.diff-line-number:hover {
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* Sidebar remote machine & session styling */
+.session-row--remote.is-remote-offline {
+  opacity: 0.68;
+}
+
+.session-row__subtitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.session-row__subtitle-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row__machine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  background: rgba(99, 102, 241, 0.14);
+  color: #a5b4fc;
+  flex-shrink: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row__machine-chip.is-connected {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+}
+
+.session-row__machine-chip.is-error {
+  background: rgba(248, 113, 113, 0.14);
+  color: #f87171;
+}
+
+.session-remote-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.session-remote-dot--connected {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+}
+
+.session-remote-dot--connecting {
+  background: #f59e0b;
+}
+
+.session-remote-dot--error {
+  background: #ef4444;
+}
+
+.session-remote-dot--disconnected {
+  background: rgba(148, 163, 184, 0.55);
+}
+
+.sidebar-machine-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.sidebar-machine-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.sidebar-machine-btn:hover,
+.sidebar-machine-btn.is-active {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.09));
+  color: var(--text);
+}
+
+.sidebar-machine-row-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-machine-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.sidebar-machine-row:hover {
+  background: var(--surface, rgba(255, 255, 255, 0.04));
+}
+
+.sidebar-machine-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-remote-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 6px 6px 14px;
+  padding: 4px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface, rgba(255, 255, 255, 0.03));
+}
+
+.sidebar-remote-picker__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  border-radius: 5px;
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-remote-picker__row:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+}
+
+.sidebar-remote-picker__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-remote-picker__row small {
+  color: var(--muted);
+  font-size: 10px;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-remote-picker__empty,
+.sidebar-remote-picker__error {
+  margin: 0;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sidebar-remote-picker__error {
+  color: #f87171;
 }
 
 .file-pane__title {

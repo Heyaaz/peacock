@@ -1,26 +1,35 @@
 import { capabilitiesOf, runsInTerminal } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
+import type {
+  MachineConnectionStatus,
+  RemoteMachineSummary,
+  RemoteTerminalSummary,
+} from "../../shared/mesh-ipc";
 import type { AgentSession } from "../backend/types";
 import {
   ChevronRight,
   Download,
   ExternalLink,
   EyeOff,
+  FileDown,
   FolderGit2,
   FolderOpen,
   GitCompare,
   GitFork,
   Inbox,
+  Laptop,
   Layers,
   MoreHorizontal,
   Pencil,
+  Plug,
+  PlugZap,
   Plus,
   RotateCcw,
   Search,
+  Server,
   Settings,
   SquareTerminal,
   Trash2,
-  FileDown,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -43,6 +52,12 @@ import type {
 } from "./sidebar-model";
 import { t, useLanguage } from "../i18n";
 
+function machineStatusLabel(status: MachineConnectionStatus): string {
+  if (status === "connected") return t("연결됨");
+  if (status === "connecting") return t("연결 중…");
+  if (status === "error") return t("연결 오류");
+  return t("오프라인");
+}
 
 /** What a closed family reports instead of the rows it is holding back. */
 function familySummaryLabel(
@@ -127,25 +142,29 @@ export function ParallelGroupRow({
 }
 
 /**
- * The selector's rows: 전체 프로젝트 first, then one row per project.
+ * The selector's rows: 전체 프로젝트 first, then local projects, then remote machines.
  *
- * Two repositories can share a directory name, and a dropdown that showed two
- * identical labels could not be told apart, so a duplicated name carries the
- * parent directory that distinguishes it.
+ * Two repositories can share a directory name, so duplicated local names carry their
+ * parent directory; remote machine entries are clearly prefixed so they never masquerade
+ * as local folders.
  */
 export function projectSelectorOptions(projects: readonly ProjectGroup[]): {
   value: string;
   label: string;
 }[] {
   const seen = new Map<string, number>();
-  for (const project of projects)
-    seen.set(project.name, (seen.get(project.name) ?? 0) + 1);
+  for (const project of projects) {
+    if (!project.machineId) {
+      seen.set(project.name, (seen.get(project.name) ?? 0) + 1);
+    }
+  }
   return [
     { value: ALL_PROJECTS_ID, label: t("전체 프로젝트") },
     ...projects.map((project) => ({
       value: project.id,
-      label:
-        (seen.get(project.name) ?? 0) > 1
+      label: project.machineId
+        ? t`원격: ${project.name}`
+        : (seen.get(project.name) ?? 0) > 1
           ? `${project.name} (${parentDirectoryName(project.root)})`
           : project.name,
     })),
@@ -176,6 +195,8 @@ export function consumeEscapeKey(event: {
 
 export interface SessionRowProps {
   session: AgentSession;
+  /** Live connection status of the session's remote machine, when known. */
+  machineStatus?: MachineConnectionStatus;
   shortcutNumber?: number;
   selected: boolean;
   renaming: boolean;
@@ -197,6 +218,7 @@ export interface SessionRowProps {
 
 export function SessionRow({
   session,
+  machineStatus,
   shortcutNumber,
   selected,
   renaming,
@@ -213,26 +235,28 @@ export function SessionRow({
   onRenameCancel,
 }: SessionRowProps) {
   const stateLabel = statusLabel(session.status, session.phase);
+  const isRemote = Boolean(session.machineId);
+  const remoteOffline =
+    isRemote && (machineStatus === "disconnected" || machineStatus === "error");
+  const remoteLabel = session.machineName?.trim() || session.machineId;
   return (
     <div
       className={`session-row ${selected ? "is-selected" : ""} ${
         depth > 0 ? "session-row--nested" : ""
+      } ${isRemote ? "session-row--remote" : ""} ${
+        remoteOffline ? "is-remote-offline" : ""
       }`}
       role="button"
       tabIndex={0}
       data-depth={depth}
+      data-remote={isRemote ? "true" : undefined}
       onClick={() => {
         if (!renaming) onSelect();
       }}
       onContextMenu={onContextMenu}
       onKeyDown={(event) => {
-        // A key that lands on a nested control belongs to that control: the family
-        // disclosure has to toggle without also selecting the head it sits on, and
-        // the rename input owns Enter and Escape while it is open.
         if (event.target !== event.currentTarget) return;
         if (event.key !== "Enter" && event.key !== " ") return;
-        // The row is a div, so Space would scroll the list out from under the row
-        // the user just picked.
         event.preventDefault();
         if (!renaming) onSelect();
       }}
@@ -274,12 +298,26 @@ export function SessionRow({
           )}
           <time>{session.updatedAt}</time>
         </span>
-        <span className="session-row__subtitle">{session.subtitle}</span>
+        <span className="session-row__subtitle">
+          {isRemote && remoteLabel && (
+            <span
+              className={`session-row__machine-chip${
+                machineStatus ? ` is-${machineStatus}` : ""
+              }`}
+              title={
+                machineStatus
+                  ? `${remoteLabel} · ${machineStatusLabel(machineStatus)}`
+                  : remoteLabel
+              }
+            >
+              <Server size={10} aria-hidden="true" />
+              <span>{remoteLabel}</span>
+            </span>
+          )}
+          {session.subtitle && <span className="session-row__subtitle-text">{session.subtitle}</span>}
+        </span>
       </span>
       <span className="session-row__meta">
-        {/* A fork is nested under the session it came from, and closing it has to
-            leave the count of what it is holding back: the rows behind it can be
-            working or unread without being on screen. */}
         {onToggleFamily && (
           <button
             type="button"
@@ -296,9 +334,20 @@ export function SessionRow({
             {hidden > 0 && <em>{hidden}</em>}
           </button>
         )}
-        {/* The state used to sit between the title and the clock as a word, which
-            pushed the title aside for something the group header already says. */}
-        {session.agentKind === "shell" ? (
+        {isRemote ? (
+          <span
+            className={`session-remote-dot session-remote-dot--${machineStatus ?? "disconnected"}`}
+            role="img"
+            aria-label={
+              machineStatus ? machineStatusLabel(machineStatus) : t("원격 터미널")
+            }
+            title={
+              machineStatus
+                ? `${remoteLabel ?? t("원격 머신")} · ${machineStatusLabel(machineStatus)}`
+                : t("원격 터미널")
+            }
+          />
+        ) : session.agentKind === "shell" ? (
           <SquareTerminal
             className="session-row__terminal"
             size={13}
@@ -314,9 +363,6 @@ export function SessionRow({
           />
         )}
         {shortcutNumber !== undefined && <kbd>⌘{shortcutNumber}</kbd>}
-        {/* The row being read is not news, and the main process clears the flag on
-            selection anyway: without this the dot stayed up until that round trip
-            landed and then vanished under the cursor. */}
         {session.unread && !selected && (
           <span className="unread-dot" aria-label={t("새 활동")} />
         )}
@@ -328,12 +374,12 @@ export function SessionRow({
 export interface SidebarProps {
   sessions: AgentSession[];
   selectedId: string | null;
-  /** Every project the rail can filter by, in selector order. */
+  /** Every project (and remote machine) the rail can filter by, in selector order. */
   projects: ProjectGroup[];
-  /** The active selector value: `ALL_PROJECTS_ID` or a project root. */
+  /** The active selector value: `ALL_PROJECTS_ID`, a project root, or `remote:<machineId>`. */
   projectId: string;
   onProjectChange: (projectId: string) => void;
-  /** Opens the repository screen; only offered for one selected project. */
+  /** Opens the repository screen; only offered for one selected local project. */
   onOpenRepository: () => void;
   /** Opens the project list, which is what 전체 프로젝트 can offer instead. */
   onOpenProjects: () => void;
@@ -348,7 +394,8 @@ export interface SidebarProps {
   onSearchChange: (query: string) => void;
   onSearchOpen: () => void;
   onSelect: (sessionId: string) => void;
-  onCreate: () => void;
+  /** Opens the new-session dialog, in the given project root when one is named. */
+  onCreate: (workspace?: string) => void;
   onFork: (session: AgentSession) => void;
   onResume: (session: AgentSession) => void;
   onRename: (sessionId: string, title: string) => void;
@@ -368,19 +415,29 @@ export interface SidebarProps {
   onOpenParallelGroup?: (groupId: string) => void;
   grouping: SessionGrouping;
   onGroupingChange: (grouping: SessionGrouping) => void;
-  /** Set when the rail sections by project; the shell numbers ⌘ digits from it too. */
+  /** Set when the rail sections by project or machine; the shell numbers ⌘ digits from it too. */
   projectOf?: (session: AgentSession) => SessionProjectRef | undefined;
   collapsedProjects: ReadonlySet<string>;
   onToggleProject: (projectId: string) => void;
+  /** Paired remote mesh machines for live status dots and quick remote actions. */
+  remoteMachines?: readonly RemoteMachineSummary[];
+  /** Opens a new remote terminal or attaches an existing one on a paired machine. */
+  onOpenRemoteTerminal?: (machineId: string, terminalAddress?: string) => void;
+  /** Lists live terminals currently running on a paired machine for quick attach. */
+  onListRemoteTerminals?: (machineId: string) => Promise<RemoteTerminalSummary[]>;
+  /** Connects or reconnects a paired remote machine. */
+  onConnectMachine?: (machineId: string) => void;
+  /** Disconnects a paired remote machine. */
+  onDisconnectMachine?: (machineId: string) => void;
+  /** Opens the remote file viewer scoped to a paired machine. */
+  onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
 }
 
 /**
  * The session list.
  *
  * Memoized because a streamed transcript chunk changes state the shell owns, which
- * re-runs every child. Measured at 1.1-1.7ms per pass across 10 to 80 sessions, so
- * a forty-chunk reply was spending 43-66ms redrawing a list that had not changed.
- * The shell keeps every callback prop stable for this to hold.
+ * re-runs every child. The shell keeps every callback prop stable for this to hold.
  */
 function SidebarView({
   sessions,
@@ -418,6 +475,12 @@ function SidebarView({
   projectOf,
   collapsedProjects,
   onToggleProject,
+  remoteMachines = [],
+  onOpenRemoteTerminal,
+  onListRemoteTerminals,
+  onConnectMachine,
+  onDisconnectMachine,
+  onOpenRemoteFiles,
 }: SidebarProps) {
   useLanguage();
   const [contextMenu, setContextMenu] = useState<
@@ -430,11 +493,32 @@ function SidebarView({
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-
-  // Forks are nested until the user closes them, so this holds the closed ones.
   const [collapsedFamilies, setCollapsedFamilies] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [remoteTerminalPicker, setRemoteTerminalPicker] = useState<{
+    machineId: string;
+    loading: boolean;
+    terminals: RemoteTerminalSummary[];
+    error?: string;
+  } | null>(null);
+
+  const machinesById = useMemo(
+    () => new Map(remoteMachines.map((machine) => [machine.id, machine])),
+    [remoteMachines],
+  );
+
+  const selectedProject = useMemo(
+    () => projects.find((project) => project.id === projectId) ?? null,
+    [projects, projectId],
+  );
+  const selectedRemoteMachineId = selectedProject?.machineId;
+
+  const hasRemoteContext =
+    remoteMachines.length > 0 ||
+    sessions.some((session) => Boolean(session.machineId)) ||
+    grouping === "machine";
+
   const model = useMemo(
     () =>
       sessionListModel(sessions.filter((session) => session.status !== "unknown"), {
@@ -447,11 +531,27 @@ function SidebarView({
       }),
     [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects],
   );
-  // The digits the main process sends for ⌘1-⌘9 index the same list, so the numbers on
-  // the rows have to come from the model rather than from a second reading of the
-  // sessions array that could disagree with the rail.
+
   const shortcutNumbers = new Map(
     model.shortcuts.map((session, index) => [session.id, index + 1]),
+  );
+
+  // Paired machines that don't already have their own remote-machine section header in `model.groups`.
+  const sectionMachineIds = useMemo(
+    () =>
+      new Set(
+        model.groups
+          .map((group) => group.project?.machineId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [model.groups],
+  );
+  const idleRemoteMachines = useMemo(
+    () =>
+      projectId === ALL_PROJECTS_ID
+        ? remoteMachines.filter((machine) => !sectionMachineIds.has(machine.id))
+        : [],
+    [projectId, remoteMachines, sectionMachineIds],
   );
 
   function toggleGroup(id: string): void {
@@ -470,6 +570,36 @@ function SidebarView({
       else next.add(headId);
       return next;
     });
+  }
+
+  function toggleRemoteTerminalPicker(machineId: string): void {
+    if (!onListRemoteTerminals) return;
+    if (remoteTerminalPicker?.machineId === machineId) {
+      setRemoteTerminalPicker(null);
+      return;
+    }
+    setRemoteTerminalPicker({ machineId, loading: true, terminals: [] });
+    void onListRemoteTerminals(machineId).then(
+      (terminals) => {
+        setRemoteTerminalPicker((current) =>
+          current?.machineId === machineId
+            ? { machineId, loading: false, terminals }
+            : current,
+        );
+      },
+      (error: unknown) => {
+        setRemoteTerminalPicker((current) =>
+          current?.machineId === machineId
+            ? {
+                machineId,
+                loading: false,
+                terminals: [],
+                error: error instanceof Error ? error.message : t("원격 터미널 목록을 불러오지 못했습니다"),
+              }
+            : current,
+        );
+      },
+    );
   }
 
   useEffect(() => {
@@ -514,10 +644,14 @@ function SidebarView({
           onOpen={() => onOpenParallelGroup?.(parallelGroup.id)}
         />
       );
+    const machineStatus = session.machineId
+      ? machinesById.get(session.machineId)?.status
+      : undefined;
     return (
       <SessionRow
         key={session.id}
         session={session}
+        machineStatus={machineStatus}
         shortcutNumber={shortcutNumbers.get(session.id)}
         selected={session.id === selectedId}
         renaming={session.id === renamingId}
@@ -546,6 +680,119 @@ function SidebarView({
       />
     );
   }
+
+  function renderRemotePicker(machineId: string) {
+    if (remoteTerminalPicker?.machineId !== machineId) return null;
+    return (
+      <div className="sidebar-remote-picker" role="region" aria-label={t("원격 터미널 목록")}>
+        {remoteTerminalPicker.loading ? (
+          <p className="sidebar-remote-picker__empty">{t("불러오는 중…")}</p>
+        ) : remoteTerminalPicker.error ? (
+          <p className="sidebar-remote-picker__error">{remoteTerminalPicker.error}</p>
+        ) : remoteTerminalPicker.terminals.length === 0 ? (
+          <p className="sidebar-remote-picker__empty">{t("실행 중인 원격 터미널이 없습니다")}</p>
+        ) : (
+          remoteTerminalPicker.terminals.map((term) => (
+            <button
+              key={term.address}
+              type="button"
+              className="sidebar-remote-picker__row"
+              onClick={() => {
+                setRemoteTerminalPicker(null);
+                onOpenRemoteTerminal?.(machineId, term.address);
+              }}
+            >
+              <SquareTerminal size={12} aria-hidden="true" />
+              <span className="sidebar-remote-picker__title">
+                {term.title || term.address}
+              </span>
+              <small>{term.cwd || "~"}</small>
+            </button>
+          ))
+        )}
+      </div>
+    );
+  }
+
+  function renderMachineHeaderActions(
+    machineId: string,
+    machineName: string,
+    status: MachineConnectionStatus,
+  ) {
+    return (
+      <span className="sidebar-machine-actions">
+        {onListRemoteTerminals && (
+          <button
+            type="button"
+            className={`sidebar-machine-btn${
+              remoteTerminalPicker?.machineId === machineId ? " is-active" : ""
+            }`}
+            title={t("실행 중인 원격 터미널 연결")}
+            aria-label={t("실행 중인 원격 터미널 연결")}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleRemoteTerminalPicker(machineId);
+            }}
+          >
+            <SquareTerminal size={12} />
+          </button>
+        )}
+        {onOpenRemoteFiles && (
+          <button
+            type="button"
+            className="sidebar-machine-btn"
+            title={t("원격 파일 보기")}
+            aria-label={t("원격 파일 보기")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenRemoteFiles(machineId, machineName);
+            }}
+          >
+            <FolderOpen size={12} />
+          </button>
+        )}
+        {status !== "connected" && onConnectMachine && (
+          <button
+            type="button"
+            className="sidebar-machine-btn"
+            title={t("머신 연결")}
+            aria-label={t("머신 연결")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onConnectMachine(machineId);
+            }}
+          >
+            <PlugZap size={12} />
+          </button>
+        )}
+        {onOpenRemoteTerminal && (
+          <button
+            type="button"
+            className="sidebar-machine-btn"
+            title={t("새 원격 터미널")}
+            aria-label={t("새 원격 터미널")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenRemoteTerminal(machineId);
+            }}
+          >
+            <Plus size={12} />
+          </button>
+        )}
+      </span>
+    );
+  }
+
+  const groupingOptions = hasRemoteContext
+    ? ([
+        ["project", t("프로젝트")],
+        ["status", t("상태")],
+        ["machine", t("머신")],
+      ] as const)
+    : ([
+        ["project", t("프로젝트")],
+        ["status", t("상태")],
+      ] as const);
 
   return (
     <aside className="sidebar">
@@ -582,7 +829,7 @@ function SidebarView({
           className="icon-button"
           type="button"
           title={t("새 세션")}
-          onClick={onCreate}
+          onClick={() => onCreate()}
         >
           <Plus size={18} />
         </button>
@@ -595,56 +842,61 @@ function SidebarView({
           onChange={onProjectChange}
           ariaLabel={t("프로젝트 선택")}
         />
-        {/* The repository entry point is offered for a chosen project and the
-            project list for the whole rail. A single 레포 보기 in 전체 프로젝트
-            would have to guess which repository to open. */}
-        <button
-          type="button"
-          className="project-entry"
-          title={
-            projectId === ALL_PROJECTS_ID
-              ? t("프로젝트 목록")
-              : t("선택한 프로젝트의 레포 보기")
-          }
-          onClick={
-            projectId === ALL_PROJECTS_ID ? onOpenProjects : onOpenRepository
-          }
-          // Right-click only carries the auxiliary actions; the repository
-          // screen itself stays on the button above. In 전체 프로젝트 there is no
-          // single project to point these at, so the menu is not offered.
-          onContextMenu={
-            projectId === ALL_PROJECTS_ID
-              ? undefined
-              : (event) => {
-                  event.preventDefault();
-                  setContextMenu({
-                    kind: "project",
-                    x: event.clientX,
-                    y: event.clientY,
-                  });
-                }
-          }
-        >
-          {projectId === ALL_PROJECTS_ID ? (
-            <Layers size={15} />
-          ) : (
-            <FolderGit2 size={15} />
-          )}
-          <span>
-            {projectId === ALL_PROJECTS_ID ? t("프로젝트 목록") : t("레포 보기")}
-          </span>
-        </button>
+        {selectedRemoteMachineId ? (
+          <button
+            type="button"
+            className="project-entry"
+            title={t("원격 파일 보기")}
+            onClick={() => {
+              if (selectedProject && onOpenRemoteFiles) {
+                onOpenRemoteFiles(selectedRemoteMachineId, selectedProject.name);
+              }
+            }}
+          >
+            <FolderOpen size={15} />
+            <span>{t("원격 파일")}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="project-entry"
+            title={
+              projectId === ALL_PROJECTS_ID
+                ? t("프로젝트 목록")
+                : t("선택한 프로젝트의 레포 보기")
+            }
+            onClick={
+              projectId === ALL_PROJECTS_ID ? onOpenProjects : onOpenRepository
+            }
+            onContextMenu={
+              projectId === ALL_PROJECTS_ID
+                ? undefined
+                : (event) => {
+                    event.preventDefault();
+                    setContextMenu({
+                      kind: "project",
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }
+            }
+          >
+            {projectId === ALL_PROJECTS_ID ? (
+              <Layers size={15} />
+            ) : (
+              <FolderGit2 size={15} />
+            )}
+            <span>
+              {projectId === ALL_PROJECTS_ID ? t("프로젝트 목록") : t("레포 보기")}
+            </span>
+          </button>
+        )}
       </div>
 
       <div className="sidebar-scroll">
-        {projectId === ALL_PROJECTS_ID && sessions.length > 0 && (
+        {projectId === ALL_PROJECTS_ID && (sessions.length > 0 || remoteMachines.length > 0) && (
           <div className="session-grouping" role="radiogroup" aria-label={t("세션 묶기")}>
-            {(
-              [
-                ["project", t("프로젝트")],
-                ["status", t("상태")],
-              ] as const
-            ).map(([value, label]) => (
+            {groupingOptions.map(([value, label]) => (
               <button
                 key={value}
                 type="button"
@@ -669,48 +921,112 @@ function SidebarView({
           </section>
         )}
 
-        {model.groups.map((group) => (
-          <section
-            className={`session-section${group.project ? " session-section--project" : ""}`}
-            key={group.id}
-          >
-            {group.project ? (
-              <header>
+        {model.groups.map((group) => {
+          const machineId = group.project?.machineId;
+          const machine = machineId ? machinesById.get(machineId) : undefined;
+          const isRemoteSection = group.project?.kind === "remote-machine" && Boolean(machineId);
+          const isLocalMachineSection = group.project?.kind === "local-machine";
+          return (
+            <section
+              className={`session-section${group.project ? " session-section--project" : ""}${
+                isRemoteSection ? " session-section--remote-machine" : ""
+              }`}
+              key={group.id}
+            >
+              {group.project ? (
+                <header>
+                  <button
+                    type="button"
+                    className="session-project-toggle"
+                    aria-expanded={!group.project.collapsed}
+                    title={
+                      isRemoteSection && machine
+                        ? `${group.label} · ${machineStatusLabel(machine.status)}`
+                        : group.id.slice("project:".length)
+                    }
+                    onClick={() => onToggleProject(group.id.slice("project:".length))}
+                  >
+                    <ChevronRight size={12} aria-hidden />
+                    {isRemoteSection ? (
+                      <span
+                        className={`session-remote-dot session-remote-dot--${machine?.status ?? "disconnected"}`}
+                        aria-hidden="true"
+                      />
+                    ) : isLocalMachineSection ? (
+                      <Laptop size={12} aria-hidden="true" />
+                    ) : null}
+                    <span>{group.label}</span>
+                  </button>
+                  {group.project.collapsed && group.project.working > 0 && (
+                    <small className="session-project-working">
+                      {t`작업 중 ${group.project.working}`}
+                    </small>
+                  )}
+                  {!machineId && group.project.kind !== "local-machine" && (
+                    <button
+                      type="button"
+                      className="session-project-add"
+                      title={t`${group.label}에 새 세션`}
+                      aria-label={t`${group.label}에 새 세션`}
+                      onClick={() => onCreate(group.id.slice("project:".length))}
+                    >
+                      <Plus size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                  {isRemoteSection &&
+                    machineId &&
+                    renderMachineHeaderActions(
+                      machineId,
+                      group.label,
+                      machine?.status ?? "disconnected",
+                    )}
+                </header>
+              ) : (
+                <header>
+                  <span>{t(group.label)}</span>
+                </header>
+              )}
+              {isRemoteSection && machineId && renderRemotePicker(machineId)}
+              {group.rows.map(renderNode)}
+              {group.overflow > 0 && (
                 <button
                   type="button"
-                  className="session-project-toggle"
-                  aria-expanded={!group.project.collapsed}
-                  title={group.id.slice("project:".length)}
-                  onClick={() => onToggleProject(group.id.slice("project:".length))}
+                  className="session-more"
+                  onClick={() => toggleGroup(group.id)}
                 >
-                  <ChevronRight size={12} aria-hidden />
-                  <span>{group.label}</span>
+                  {expandedGroups.has(group.id)
+                    ? t("접기")
+                    : t`더 보기 (${group.overflow})`}
                 </button>
-                {group.project.collapsed && group.project.working > 0 && (
-                  <small className="session-project-working">
-                    {t`작업 중 ${group.project.working}`}
-                  </small>
-                )}
-              </header>
-            ) : (
-              <header>
-                <span>{t(group.label)}</span>
-              </header>
-            )}
-            {group.rows.map(renderNode)}
-            {group.overflow > 0 && (
-              <button
-                type="button"
-                className="session-more"
-                onClick={() => toggleGroup(group.id)}
-              >
-                {expandedGroups.has(group.id)
-                  ? t("접기")
-                  : t`더 보기 (${group.overflow})`}
-              </button>
-            )}
+              )}
+            </section>
+          );
+        })}
+
+        {idleRemoteMachines.length > 0 && (
+          <section className="session-section session-section--remote-machines">
+            <header>
+              <span>{t("원격 머신")}</span>
+            </header>
+            {idleRemoteMachines.map((machine) => (
+              <div key={machine.id} className="sidebar-machine-row-wrap">
+                <div className="sidebar-machine-row">
+                  <span
+                    className={`session-remote-dot session-remote-dot--${machine.status}`}
+                    role="img"
+                    aria-label={machineStatusLabel(machine.status)}
+                    title={machineStatusLabel(machine.status)}
+                  />
+                  <span className="sidebar-machine-row__name" title={machine.name}>
+                    {machine.name}
+                  </span>
+                  {renderMachineHeaderActions(machine.id, machine.name, machine.status)}
+                </div>
+                {renderRemotePicker(machine.id)}
+              </div>
+            ))}
           </section>
-        ))}
+        )}
 
         {sessions.some((session) => session.status === "unknown") && (
           <section className="session-section">
@@ -731,18 +1047,16 @@ function SidebarView({
           </section>
         )}
 
-        {sessions.length === 0 && (
+        {sessions.length === 0 && remoteMachines.length === 0 && (
           <div className="sidebar-empty">
             <Search size={18} />
-            {/* Which way to get out depends on why the list is empty: a project
-                with no sessions is a filter to widen, not a missing session. */}
             <span>
               {projectId === ALL_PROJECTS_ID
                 ? t("세션이 없습니다")
                 : t("이 프로젝트에 세션이 없습니다")}
             </span>
             {projectId === ALL_PROJECTS_ID ? (
-              <button type="button" className="sidebar-empty__new" onClick={onCreate}>
+              <button type="button" className="sidebar-empty__new" onClick={() => onCreate()}>
                 <Plus size={14} aria-hidden="true" /> {t("새 세션")}
               </button>
             ) : (
@@ -750,7 +1064,8 @@ function SidebarView({
                 type="button"
                 onClick={() => onProjectChange(ALL_PROJECTS_ID)}
               >
-                {t("전체 프로젝트 보기")} </button>
+                {t("전체 프로젝트 보기")}{" "}
+              </button>
             )}
           </div>
         )}
@@ -770,8 +1085,6 @@ function SidebarView({
             <span>{installingAppUpdate ? t("업데이트 중…") : t("업데이트")}</span>
           </button>
         )}
-        {/* The title is what the narrow rail leans on: it hides footer labels, so
-            without it this button becomes an unlabelled icon. */}
         <button type="button" title={t("설정")} onClick={onSettings}>
           <Settings size={16} />
           <span>{t("설정")}</span>
@@ -792,7 +1105,8 @@ function SidebarView({
                   onOpenProjectGithub();
                 }}
               >
-                <ExternalLink size={14} /> {t("GitHub에서 열기")} </button>
+                <ExternalLink size={14} /> {t("GitHub에서 열기")}{" "}
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -800,19 +1114,77 @@ function SidebarView({
                   onOpenProjectFolder();
                 }}
               >
-                <FolderOpen size={14} /> {t("로컬 폴더 열기")} </button>
+                <FolderOpen size={14} /> {t("로컬 폴더 열기")}{" "}
+              </button>
             </>
           ) : (
             <>
+              {contextMenu.session.machineId && (
+                <>
+                  {onOpenRemoteTerminal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const machineId = contextMenu.session.machineId!;
+                        setContextMenu(null);
+                        onOpenRemoteTerminal(machineId);
+                      }}
+                    >
+                      <Plus size={14} /> {t("새 원격 터미널")}{" "}
+                    </button>
+                  )}
+                  {onOpenRemoteFiles && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const machineId = contextMenu.session.machineId!;
+                        const machineName =
+                          contextMenu.session.machineName || machineId;
+                        setContextMenu(null);
+                        onOpenRemoteFiles(machineId, machineName);
+                      }}
+                    >
+                      <FolderOpen size={14} /> {t("원격 파일 보기")}{" "}
+                    </button>
+                  )}
+                  {machinesById.get(contextMenu.session.machineId)?.status ===
+                  "connected"
+                    ? onDisconnectMachine && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const machineId = contextMenu.session.machineId!;
+                            setContextMenu(null);
+                            onDisconnectMachine(machineId);
+                          }}
+                        >
+                          <Plug size={14} /> {t("머신 연결 끊기")}{" "}
+                        </button>
+                      )
+                    : onConnectMachine && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const machineId = contextMenu.session.machineId!;
+                            setContextMenu(null);
+                            onConnectMachine(machineId);
+                          }}
+                        >
+                          <PlugZap size={14} /> {t("머신 다시 연결")}{" "}
+                        </button>
+                      )}
+                </>
+              )}
               {capabilitiesOf(contextMenu.session).fork && (
-              <button
-                type="button"
-                onClick={() => {
-                  setContextMenu(null);
-                  onFork(contextMenu.session);
-                }}
-              >
-                <GitFork size={14} /> {t("현재 상태에서 포크")} </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onFork(contextMenu.session);
+                  }}
+                >
+                  <GitFork size={14} /> {t("현재 상태에서 포크")}{" "}
+                </button>
               )}
               {contextMenu.session.attachment !== "attached" && (
                 <button
@@ -823,13 +1195,15 @@ function SidebarView({
                     onResume(session);
                   }}
                 >
-                  <RotateCcw size={14} /> {t("세션 이어서 진행")} </button>
+                  <RotateCcw size={14} /> {t("세션 이어서 진행")}{" "}
+                </button>
               )}
               <button
                 type="button"
                 onClick={() => beginRename(contextMenu.session)}
               >
-                <Pencil size={14} /> {t("이름 변경")} </button>
+                <Pencil size={14} /> {t("이름 변경")}{" "}
+              </button>
               {onExportHtml && capabilitiesOf(contextMenu.session).exportHtml && (
                 <button
                   type="button"
@@ -839,7 +1213,8 @@ function SidebarView({
                     onExportHtml(session);
                   }}
                 >
-                  <FileDown size={14} /> {t("HTML로 내보내기")} </button>
+                  <FileDown size={14} /> {t("HTML로 내보내기")}{" "}
+                </button>
               )}
               <button
                 type="button"
@@ -849,23 +1224,21 @@ function SidebarView({
                   onDelete(contextMenu.session);
                 }}
               >
-                <Trash2 size={14} /> {t("삭제")} </button>
-              {/* gjc/0.18.12 cannot delete saved history through the public SDK, so
-                  the only removal that actually completes is hiding the row here.
-                  It is a separate item, not a silent substitute: the label says the
-                  history stays. */}
+                <Trash2 size={14} /> {t("삭제")}{" "}
+              </button>
               {!runsInTerminal(contextMenu.session) &&
                 contextMenu.session.runtime !== "omp-rpc" &&
                 contextMenu.session.runtime !== "antigravity-acp" && (
-              <button
-                type="button"
-                onClick={() => {
-                  setContextMenu(null);
-                  onHide(contextMenu.session);
-                }}
-              >
-                <EyeOff size={14} /> {t("목록에서 숨기기")} </button>
-              )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onHide(contextMenu.session);
+                    }}
+                  >
+                    <EyeOff size={14} /> {t("목록에서 숨기기")}{" "}
+                  </button>
+                )}
             </>
           )}
         </div>

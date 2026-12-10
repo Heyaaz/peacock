@@ -10,14 +10,29 @@ import type { AgentSession } from "../backend/types";
  */
 export const ALL_PROJECTS_ID = "all";
 
+/** Prefix for project group ids that represent a paired remote mesh machine. */
+export const REMOTE_PROJECT_PREFIX = "remote:";
+
+export function remoteProjectId(machineId: string): string {
+  return `${REMOTE_PROJECT_PREFIX}${machineId}`;
+}
+
+export function remoteMachineIdOfProject(projectId: string): string | undefined {
+  return projectId.startsWith(REMOTE_PROJECT_PREFIX)
+    ? projectId.slice(REMOTE_PROJECT_PREFIX.length)
+    : undefined;
+}
+
 export interface ProjectGroup {
-  /** Canonical project root, which is also the group key. */
+  /** Canonical project root, or `remote:<machineId>` for a remote machine group. */
   id: string;
-  /** Directory name shown in the selector. */
+  /** Directory name or remote machine name shown in the selector. */
   name: string;
   root: string;
-  /** False when the root is not inside a Git repository. */
+  /** False when the root is not inside a Git repository (always false for remote groups). */
   repository: boolean;
+  /** Set when this group belongs to a paired remote machine rather than a local folder. */
+  machineId?: string;
   /** Sessions in this project, in the order they were handed in. */
   sessions: AgentSession[];
 }
@@ -35,6 +50,9 @@ export function projectRootOf(
   session: AgentSession,
   resolutions: ReadonlyMap<string, ProjectPathResolution>,
 ): { root: string; repository: boolean } {
+  if (session.machineId) {
+    return { root: remoteProjectId(session.machineId), repository: false };
+  }
   const path = projectPathOf(session);
   const resolution = resolutions.get(path);
   return resolution
@@ -56,12 +74,10 @@ export function projectNameOf(root: string): string {
 }
 
 /**
- * Groups sessions into the projects they belong to.
+ * Groups sessions into the projects (or remote machines) they belong to.
  *
- * Sessions keep the order they were handed in, because the rail has already ranked
- * them; only the groups are reordered, and only by label, so the selector reads
- * alphabetically. Labels collide (two checkouts can both be called "project"), so
- * the root breaks the tie and the order stays the same between two builds.
+ * Local projects sort alphabetically first, followed by remote machine groups so
+ * remote `~` or `/workspace` paths never collide with or clutter local repositories.
  */
 export function buildProjectGroups(
   sessions: readonly AgentSession[],
@@ -72,6 +88,23 @@ export function buildProjectGroups(
   );
   const groups = new Map<string, ProjectGroup>();
   for (const session of sessions) {
+    if (session.machineId) {
+      const id = remoteProjectId(session.machineId);
+      const existing = groups.get(id);
+      if (existing) {
+        existing.sessions.push(session);
+        continue;
+      }
+      groups.set(id, {
+        id,
+        name: session.machineName?.trim() || session.machineId,
+        root: session.workspace || "~",
+        repository: false,
+        machineId: session.machineId,
+        sessions: [session],
+      });
+      continue;
+    }
     const { root, repository } = projectRootOf(session, byPath);
     const existing = groups.get(root);
     if (existing) {
@@ -88,7 +121,9 @@ export function buildProjectGroups(
   }
   return [...groups.values()].sort(
     (left, right) =>
-      left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+      Number(Boolean(left.machineId)) - Number(Boolean(right.machineId)) ||
+      left.name.localeCompare(right.name) ||
+      left.id.localeCompare(right.id),
   );
 }
 
@@ -111,14 +146,6 @@ export function resolveProjectSelection(
 
 /**
  * The sessions one selection shows.
- *
- * The rail's own order is preserved rather than rebuilt from the group order: the
- * list is ranked by pin, state group and recency before it gets here, and reading
- * it back group by group would re-sort the whole rail by project name. A session is
- * matched by id, because one session appears in exactly one group either way.
- *
- * An id that names no project reads as every project, the same way the selection
- * resolves: the rail has to keep its rows when the project they belonged to is gone.
  */
 export function sessionsOfProject(
   sessions: readonly AgentSession[],
@@ -134,15 +161,10 @@ export function sessionsOfProject(
 
 /**
  * The sessions running in one worktree path.
- *
- * Exact comparison on purpose: the path names one checkout, and a prefix match would
- * let "/tmp/repo" claim the sessions of "/tmp/repo-old" -- and, because a managed
- * worktree lives inside its source repository, would show a worktree's sessions in
- * the main worktree's row as well.
  */
 export function sessionsInPath(
   sessions: readonly AgentSession[],
   path: string,
 ): AgentSession[] {
-  return sessions.filter((session) => session.workspace === path);
+  return sessions.filter((session) => !session.machineId && session.workspace === path);
 }

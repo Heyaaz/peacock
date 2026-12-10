@@ -1,3 +1,4 @@
+import type { RemoteMachineSummary } from "../../shared/mesh-ipc";
 import { PeacockMark, PeacockWordmark } from "./peacock-mark";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import type {
@@ -517,13 +518,21 @@ export default function App() {
     });
   }, []);
 
-  const toggleFilesPane = useCallback((workspace?: string): void => {
-    setFilesPane((current) => {
-      if (current.open && !current.machineId) return { open: false };
-      setBrowserOpen(false);
-      return { open: true, directory: workspace };
-    });
-  }, []);
+  const toggleFilesPane = useCallback(
+    (workspace?: string, machineId?: string, machineLabel?: string): void => {
+      setFilesPane((current) => {
+        if (current.open && current.machineId === machineId) return { open: false };
+        setBrowserOpen(false);
+        return {
+          open: true,
+          directory: workspace,
+          ...(machineId ? { machineId } : {}),
+          ...(machineLabel ? { machineLabel } : {}),
+        };
+      });
+    },
+    [],
+  );
 
   const openRemoteSession = useCallback(
     (sessionId: string): void => {
@@ -545,15 +554,96 @@ export default function App() {
     setFilesPane({ open: true, machineId, machineLabel: machineName });
   }, []);
 
-  const openFilePathInViewer = useCallback((filePath: string, directory?: string): void => {
-    setBrowserOpen(false);
-    setFilesPane((current) => ({
-      ...current,
-      open: true,
-      ...(directory ? { directory } : {}),
-      filePath,
-    }));
-  }, []);
+  const openFilePathInViewer = useCallback(
+    (filePath: string, directory?: string, machineId?: string, machineLabel?: string): void => {
+      setBrowserOpen(false);
+      setFilesPane((current) => ({
+        ...current,
+        open: true,
+        ...(directory ? { directory } : {}),
+        ...(machineId ? { machineId } : { machineId: undefined }),
+        ...(machineLabel ? { machineLabel } : { machineLabel: undefined }),
+        filePath,
+      }));
+    },
+    [],
+  );
+
+  const meshBridge = window.agentControlDesktop?.mesh ?? null;
+  const [meshMachines, setMeshMachines] = useState<RemoteMachineSummary[]>([]);
+  const refreshMeshMachines = useCallback((): void => {
+    if (!meshBridge) return;
+    void meshBridge
+      .getState()
+      .then((state) => setMeshMachines(state.machines))
+      .catch(() => undefined);
+  }, [meshBridge]);
+  useEffect(() => {
+    if (!meshBridge) return;
+    refreshMeshMachines();
+    const onFocus = (): void => refreshMeshMachines();
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      refreshMeshMachines();
+    }, 15_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [meshBridge, refreshMeshMachines]);
+  useEffect(() => {
+    if (!settingsOpen) refreshMeshMachines();
+  }, [settingsOpen, refreshMeshMachines]);
+
+  const handleOpenRemoteTerminal = useCallback(
+    (machineId: string, terminalAddress?: string): void => {
+      if (!meshBridge) return;
+      void meshBridge
+        .openRemoteTerminal({
+          machineId,
+          ...(terminalAddress ? { terminalAddress } : {}),
+        })
+        .then(({ sessionId }) => {
+          refreshMeshMachines();
+          openRemoteSession(sessionId);
+        })
+        .catch((error: unknown) => setAppError(humanErrorMessage(error)));
+    },
+    [meshBridge, openRemoteSession, refreshMeshMachines],
+  );
+
+  const handleListRemoteTerminals = useCallback(
+    async (machineId: string) => {
+      if (!meshBridge) return [];
+      const list = await meshBridge.listTerminals(machineId);
+      refreshMeshMachines();
+      return list;
+    },
+    [meshBridge, refreshMeshMachines],
+  );
+
+  const handleConnectMachine = useCallback(
+    (machineId: string): void => {
+      if (!meshBridge) return;
+      void meshBridge
+        .connectMachine(machineId)
+        .then((state) => setMeshMachines(state.machines))
+        .catch((error: unknown) => setAppError(humanErrorMessage(error)));
+    },
+    [meshBridge],
+  );
+
+  const handleDisconnectMachine = useCallback(
+    (machineId: string): void => {
+      if (!meshBridge) return;
+      void meshBridge
+        .disconnectMachine(machineId)
+        .then((state) => setMeshMachines(state.machines))
+        .catch((error: unknown) => setAppError(humanErrorMessage(error)));
+    },
+    [meshBridge],
+  );
 
   const [turnCompletion, setTurnCompletion] = useState<{ sessionId: string }>();
   const onTurnCompleted = useCallback((sessionId: string) => {
@@ -1232,8 +1322,21 @@ export default function App() {
 
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
-    () => openNewSessionDialog(),
-    [openNewSessionDialog],
+    (workspace?: string) => {
+      // The header's + starts where the user already is, not in the backend's
+      // working directory: the open session's workspace, else the selected
+      // project's root. A remote path is not a local directory, so a remote
+      // session falls back to the project instead of being used as the workspace.
+      const target =
+        workspace ??
+        (selectedSession && !selectedSession.machineId
+          ? selectedSession.workspace
+          : activeProject && !activeProject.machineId
+            ? activeProject.root
+            : undefined);
+      openNewSessionDialog(target ? { workspace: target } : undefined);
+    },
+    [openNewSessionDialog, selectedSession, activeProject],
   );
   const openSettings = useCallback(() => {
     // Remote clients do not edit host preferences; the panel that does lives in
@@ -1488,6 +1591,12 @@ export default function App() {
         parallelGroups={parallelGroups}
         openParallelGroupId={centerView === "parallel" ? parallelGroupId : null}
         onOpenParallelGroup={openParallelGroup}
+        remoteMachines={meshMachines}
+        onOpenRemoteTerminal={meshBridge ? handleOpenRemoteTerminal : undefined}
+        onListRemoteTerminals={meshBridge ? handleListRemoteTerminals : undefined}
+        onConnectMachine={meshBridge ? handleConnectMachine : undefined}
+        onDisconnectMachine={meshBridge ? handleDisconnectMachine : undefined}
+        onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
       />
 
       {gjcOffline ? (
@@ -1510,7 +1619,7 @@ export default function App() {
               {reconnecting ? <span className="mini-spinner" /> : null}
               {reconnecting ? t("다시 연결하는 중") : t("다시 연결")}
             </button>
-            <button className="button-secondary" type="button" onClick={openNewSession}>
+            <button className="button-secondary" type="button" onClick={() => openNewSession()}>
               <Plus size={15} aria-hidden="true" /> {t("새 세션")}
             </button>
             <button className="button-secondary" type="button" onClick={openSettings}>
@@ -1544,6 +1653,7 @@ export default function App() {
           activeId={activeProjectId}
           onSelect={changeProject}
           onOpenRepository={openRepositoryFor}
+          onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
           onClose={openConversation}
         />
       ) : centerView === "repository" && activeProject ? (
@@ -1571,26 +1681,38 @@ export default function App() {
           filesOpen={filesPane.open}
           onToggleFiles={
             window.agentControlDesktop?.mesh
-              ? () => toggleFilesPane(terminalSession.workspace)
+              ? () =>
+                  toggleFilesPane(
+                    terminalSession.workspace,
+                    terminalSession.machineId,
+                    terminalSession.machineName,
+                  )
               : undefined
           }
           onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
           onOpenFilePath={
             window.agentControlDesktop?.mesh
-              ? (filePath) => openFilePathInViewer(filePath, terminalSession.workspace)
+              ? (filePath) =>
+                  openFilePathInViewer(
+                    filePath,
+                    terminalSession.workspace,
+                    terminalSession.machineId,
+                    terminalSession.machineName,
+                  )
               : undefined
           }
           extraPanel={
             browserOpen ? (
               <DeferredBrowserPane
                 initialUrl={browserUrl}
+                machineId={terminalSession.machineId}
                 onClose={() => setBrowserOpen(false)}
               />
             ) : filesPane.open ? (
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
-                initialDirectory={filesPane.directory ?? terminalSession.workspace}
+                initialDirectory={filesPaneDirectory(filesPane, terminalSession)}
                 initialFilePath={filesPane.filePath}
                 onClose={() => setFilesPane({ open: false })}
               />
@@ -1992,6 +2114,7 @@ export default function App() {
             {browserOpen && (
               <DeferredBrowserPane
                 initialUrl={browserUrl}
+                machineId={selectedSession.machineId}
                 onClose={() => setBrowserOpen(false)}
               />
             )}
@@ -1999,7 +2122,7 @@ export default function App() {
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
-                initialDirectory={filesPane.directory ?? selectedSession.workspace}
+                initialDirectory={filesPaneDirectory(filesPane, selectedSession)}
                 initialFilePath={filesPane.filePath}
                 onClose={() => setFilesPane({ open: false })}
               />
@@ -2032,7 +2155,7 @@ export default function App() {
           <button
             className="button-primary"
             type="button"
-            onClick={openNewSession}
+            onClick={() => openNewSession()}
           >
             <Plus size={16} /> {t("새 세션")} </button>
         </main>
@@ -2167,4 +2290,19 @@ export default function App() {
 function agentCapabilities(session: AgentSession, viewOnly: boolean): SessionCapabilities {
   const capabilities = capabilitiesOf(session);
   return viewOnly ? { ...capabilities, send: false, cancel: false } : capabilities;
+}
+
+/**
+ * The directory a file pane opens in. A remote pane lists the other machine, so a
+ * local session's workspace is not a path there: open the remote session's own
+ * workspace when that session runs on the same machine, and the machine's home
+ * otherwise. A local pane keeps the session workspace it always had.
+ */
+export function filesPaneDirectory(
+  pane: { directory?: string; machineId?: string },
+  session: { workspace: string; machineId?: string },
+): string | undefined {
+  if (pane.directory) return pane.directory;
+  if (!pane.machineId) return session.workspace;
+  return session.machineId === pane.machineId ? session.workspace : undefined;
 }

@@ -7,9 +7,9 @@ const GROUPING_STORAGE_KEY = "gajae.sidebar.grouping";
 // unavailable (a private profile, a sandboxed preview) falls back to projects.
 function storedGrouping(): SessionGrouping {
   try {
-    return window.localStorage.getItem(GROUPING_STORAGE_KEY) === "status"
-      ? "status"
-      : "project";
+    const saved = window.localStorage.getItem(GROUPING_STORAGE_KEY);
+    if (saved === "status" || saved === "machine") return saved;
+    return "project";
   } catch {
     return "project";
   }

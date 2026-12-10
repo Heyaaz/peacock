@@ -5,14 +5,16 @@ import type {
   ProjectPathResolution,
   RepoDesktopBridge,
 } from "../../shared/repo-ipc";
+import { t, useLanguage } from "../i18n";
 import {
   ALL_PROJECTS_ID,
   buildProjectGroups,
   projectPathOf,
+  remoteProjectId,
   resolveProjectSelection,
   sessionsOfProject,
 } from "./project-model";
-import { sessionListModel } from "./sidebar-model";
+import { LOCAL_MACHINE_SECTION_ID, sessionListModel } from "./sidebar-model";
 import type { SessionGrouping, SessionProjectRef } from "./sidebar-model";
 
 export function useProjectModel(
@@ -23,6 +25,7 @@ export function useProjectModel(
   grouping: SessionGrouping,
   collapsedProjects: ReadonlySet<string>,
 ) {
+  const language = useLanguage();
   // Git project roots, as the main process resolved them. Empty until that answer
   // arrives, and empty forever in a renderer with no desktop bridge; the grouping
   // falls back to workspace paths in that case rather than dropping sessions.
@@ -30,15 +33,15 @@ export function useProjectModel(
     ProjectPathResolution[]
   >([]);
 
-  // Only the paths actually in use are resolved, and only when the set changes: a
-  // session's status changes far more often than its workspace does.
+  // Only local workspaces are resolved against the local filesystem and git.
   const workspaceKey = useMemo(
-    () => [...new Set(sessions.map(projectPathOf))].sort().join("\n"),
+    () =>
+      [...new Set(sessions.filter((session) => !session.machineId).map(projectPathOf))]
+        .sort()
+        .join("\n"),
     [sessions],
   );
   useEffect(() => {
-    // No bridge (a browser or a remote client) and no workspaces both leave the
-    // grouping to the workspace paths themselves; there is nothing to resolve.
     if (!repoBridge || !workspaceKey) return;
     let active = true;
     void repoBridge
@@ -46,9 +49,6 @@ export function useProjectModel(
       .then((resolved) => {
         if (active) setProjectResolutions(resolved);
       })
-      // A failed lookup leaves the previous answer in place. Grouping by workspace
-      // path is still correct, only coarser, and clearing it would redraw the whole
-      // rail as ungrouped for a transient IPC failure.
       .catch(() => undefined);
     return () => {
       active = false;
@@ -73,15 +73,37 @@ export function useProjectModel(
     () => sessionsOfProject(sessions, projectGroups, activeProjectId),
     [sessions, projectGroups, activeProjectId],
   );
-  // One chosen project has nothing to section by project, so the rail reads by state.
+  // One chosen project has nothing to section by project/machine, so the rail reads by state.
   const projectOf = useMemo(() => {
-    if (grouping !== "project" || activeProjectId !== ALL_PROJECTS_ID) return undefined;
+    if (activeProjectId !== ALL_PROJECTS_ID || grouping === "status") return undefined;
+    if (grouping === "machine") {
+      const localLabel = t("이 Mac");
+      return (session: AgentSession): SessionProjectRef =>
+        session.machineId
+          ? {
+              id: remoteProjectId(session.machineId),
+              name: session.machineName?.trim() || session.machineId,
+              kind: "remote-machine",
+              machineId: session.machineId,
+            }
+          : {
+              id: LOCAL_MACHINE_SECTION_ID,
+              name: localLabel,
+              kind: "local-machine",
+            };
+    }
     const refs = new Map<string, SessionProjectRef>();
     for (const project of projectGroups)
       for (const session of project.sessions)
-        refs.set(session.id, { id: project.id, name: project.name });
+        refs.set(session.id, {
+          id: project.id,
+          name: project.name,
+          kind: project.machineId ? "remote-machine" : "project",
+          ...(project.machineId ? { machineId: project.machineId } : {}),
+        });
     return (session: AgentSession) => refs.get(session.id);
-  }, [grouping, activeProjectId, projectGroups]);
+    // `language` ensures `t("이 Mac")` recomputes immediately on language switch.
+  }, [grouping, activeProjectId, projectGroups, language]);
   // The digits the main process sends for ⌘1-⌘9 index this list, so it has to be the
   // rail's own order: the same rows the rail lists, sectioned the same way.
   const shortcutSessions = useMemo(
