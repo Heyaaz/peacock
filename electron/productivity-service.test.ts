@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
 import { ProductivityService, type ProductivitySource } from './productivity-service.js'
 import type { AgentSession, TranscriptItem } from '../shared/agent-contract.js'
@@ -200,6 +201,117 @@ describe('ProductivityService', () => {
       "session list failed",
     );
   });
+
+  describe('searchSessions', () => {
+    const chat = (id: string, role: 'user' | 'assistant', text: string): TranscriptItem => ({ id, kind: 'message', sessionId: 's1', role, content: text, createdAt: '' }) as TranscriptItem
+    const tool = { id: 't1', kind: 'tool', sessionId: 's1', name: 'bash', description: 'run the unique-tool-word', status: 'completed' } as unknown as TranscriptItem
+    const conversation = [
+      chat('u1', 'user', 'Fix the login bug before Friday'),
+      tool,
+      chat('a1', 'assistant', 'The login bug is fixed'),
+      chat('u2', 'user', 'Now publish the staging build'),
+      chat('a2', 'assistant', 'Done. The staging build is live'),
+    ]
+    const service = (items: TranscriptItem[] = conversation, title = 'Release plan') => new ProductivityService({ listSessions: async () => [session('s1', title)], getTranscript: async () => items }, ':memory:')
+
+    it('finds a session by its title, its first user message and its last message', async () => {
+      const search = service()
+      expect(await search.searchSessions('release')).toEqual([expect.objectContaining({ sessionId: 's1', field: 'title', preview: { before: '', match: 'Release', after: ' plan' } })])
+      const first = await search.searchSessions('friday')
+      expect(first).toEqual([expect.objectContaining({ field: 'firstMessage', itemId: 'u1', sessionTitle: 'Release plan', workspace: '/workspace' })])
+      expect(first[0]!.preview.match).toBe('Friday')
+      expect(await search.searchSessions('live')).toEqual([expect.objectContaining({ field: 'lastMessage', itemId: 'a2' })])
+    })
+
+    it('does not look at the middle of the conversation, at tool rows or at the folder', async () => {
+      const search = service()
+      // the second user message, the first reply and a tool row are all in the transcript index, not in this one
+      expect(await search.searchSessions('publish')).toEqual([])
+      expect(await search.searchSessions('unique-tool-word')).toEqual([])
+      expect(await search.searchSessions('workspace')).toEqual([])
+      expect((await search.searchTranscripts('unique-tool-word', 5)).map(result => result.itemId)).toEqual(['t1'])
+    })
+
+    it('finds nothing for a query of one character', async () => {
+      const search = service()
+      expect(await search.searchSessions('l')).toEqual([])
+      expect(await search.searchSessions(' f ')).toEqual([])
+      expect(await search.searchSessions('log')).toHaveLength(1)
+    })
+
+    it('wants every word in one place and lists a title before a message', async () => {
+      const search = service()
+      expect(await search.searchSessions('login friday')).toEqual([expect.objectContaining({ field: 'firstMessage' })])
+      // release is in the title, friday in the first message: no single place has both
+      expect(await search.searchSessions('release friday')).toEqual([])
+
+      const two = new ProductivityService({
+        listSessions: async () => [session('s1', 'Notes'), session('s2', 'Staging checklist')],
+        getTranscript: async (id) => id === 's1'
+          ? [{ ...chat('m1', 'user', 'check the staging server'), sessionId: 's1' } as TranscriptItem]
+          : [{ ...chat('m2', 'user', 'hello'), sessionId: 's2' } as TranscriptItem],
+      }, ':memory:')
+      expect((await two.searchSessions('staging')).map(hit => [hit.sessionId, hit.field])).toEqual([['s2', 'title'], ['s1', 'firstMessage']])
+    })
+
+    it('follows the transcript when a session is invalidated, and drops a session that went away', async () => {
+      let items = conversation
+      let sessions = [session('s1', 'Release plan'), session('s2', 'Other')]
+      const search = new ProductivityService({ listSessions: async () => sessions, getTranscript: async (id) => id === 's1' ? items : [] }, ':memory:')
+      expect(await search.searchSessions('live')).toHaveLength(1)
+
+      items = [...conversation, chat('u3', 'user', 'Thanks, that is all')]
+      expect(await search.searchSessions('thanks')).toEqual([])
+      search.invalidateSearch('s1')
+      expect(await search.searchSessions('thanks')).toEqual([expect.objectContaining({ field: 'lastMessage', itemId: 'u3' })])
+      expect(await search.searchSessions('live')).toEqual([])
+
+      sessions = [session('s2', 'Other')]
+      search.invalidateSearch('s1')
+      expect(await search.searchSessions('thanks')).toEqual([])
+      expect(await search.searchSessions('friday')).toEqual([])
+    })
+
+    it('keeps the long text it reads bounded and honours the limit', async () => {
+      const huge = 'x'.repeat(50_000)
+      const rows = Array.from({ length: 30 }, (_, index) => session(`s${index}`, `Plan ${index}`))
+      const search = new ProductivityService({
+        listSessions: async () => rows,
+        getTranscript: async (id) => [{ ...chat(`m-${id}`, 'user', `${huge} needle`), sessionId: id } as TranscriptItem],
+      }, ':memory:')
+      // the word sits past the part of the message the digest keeps
+      expect(await search.searchSessions('needle')).toEqual([])
+      expect(await search.searchSessions('plan', 5)).toHaveLength(5)
+      expect(await search.searchSessions('plan', 500)).toHaveLength(30)
+    })
+
+    it('adds the digest to an index file an older version wrote', async () => {
+      const directory = mkdtempSync(path.join(tmpdir(), 'gjc-search-digest-'))
+      try {
+        const dbPath = path.join(directory, 'search.sqlite')
+        const old = new DatabaseSync(dbPath)
+        old.exec('CREATE TABLE productivity_search (itemId TEXT NOT NULL, sessionId TEXT NOT NULL, sessionTitle TEXT NOT NULL, workspace TEXT NOT NULL, kind TEXT NOT NULL, displayText TEXT NOT NULL, searchText TEXT NOT NULL, PRIMARY KEY (sessionId, itemId))')
+        old.exec("INSERT INTO productivity_search VALUES ('m0','s1','Release plan','/workspace','message','message stale','stale')")
+        old.close()
+        const search = new ProductivityService({ listSessions: async () => [session('s1', 'Release plan')], getTranscript: async () => conversation }, dbPath)
+        // a fresh run rebuilds from the transcripts, which is when the digest table gets its rows
+        expect(await search.searchSessions('friday')).toEqual([expect.objectContaining({ field: 'firstMessage', itemId: 'u1' })])
+        expect(await search.searchTranscripts('stale', 5)).toEqual([])
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+
+    it('does not rebuild the transcript rows to answer, beyond the shared index', async () => {
+      let reads = 0
+      const search = new ProductivityService({ listSessions: async () => [session('s1', 'Release plan')], getTranscript: async () => { reads++; return conversation } }, ':memory:')
+      await search.searchSessions('release')
+      await search.searchSessions('friday')
+      await search.searchTranscripts('login')
+      // one pass over the transcript fills both the rows and the digests
+      expect(reads).toBe(1)
+    })
+  })
 
   it('rebuilds an unreadable index instead of taking the app down with it', async () => {
     // The search index is derived data -- every row is reconstructed from the

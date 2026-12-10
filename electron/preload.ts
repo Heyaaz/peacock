@@ -583,6 +583,8 @@ const productivity: ProductivityDesktopBridge = Object.freeze({
     ipcRenderer.invoke(PRODUCTIVITY_IPC.previewLink, url),
   searchTranscripts: (query: string, limit?: number) =>
     ipcRenderer.invoke(PRODUCTIVITY_IPC.searchTranscripts, query, limit),
+  searchSessions: (query: string, limit?: number) =>
+    ipcRenderer.invoke(PRODUCTIVITY_IPC.searchSessions, query, limit),
   rebuildSearch: () => ipcRenderer.invoke(PRODUCTIVITY_IPC.rebuildSearch),
 });
 /**

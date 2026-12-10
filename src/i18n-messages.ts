@@ -1415,4 +1415,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "실행 중인 작업 중단": "Stop the running work",
   "승인 대기 중인 도구 허용": "Allow the tool waiting for approval",
   "승인 대기 중인 도구 거절": "Reject the tool waiting for approval",
+  제목: "Title",
+  "첫 메시지": "First message",
+  "마지막 메시지": "Last message",
+  "세션 결과": "Sessions",
+  "대화 내용": "Conversation content",
 };

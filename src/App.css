@@ -11701,3 +11701,19 @@ button.diff-line-number:hover {
   padding: 8px 18px 16px;
   overflow: auto;
 }
+
+/* Session rows in the ⌘K search: where the words matched, and the matched words (dialogs.tsx) */
+.global-search-heading {
+  margin: 8px 10px 2px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.global-search-heading:first-child {
+  margin-top: 2px;
+}
+.global-search-results mark {
+  color: var(--accent-bright);
+  font-weight: 600;
+  background: transparent;
+}

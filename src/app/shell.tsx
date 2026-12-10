@@ -2056,16 +2056,18 @@ export default function App() {
           query={searchQuery}
           onQueryChange={setSearchQuery}
           onClose={() => setSearchOpen(false)}
-          onPick={(result) => {
+          onPick={(target) => {
             // a terminal agent's hit is a row of its chat view: open that, not its terminal
-            const picked = sessions.find((session) => session.id === result.sessionId);
+            const picked = sessions.find((session) => session.id === target.sessionId);
             if (picked && runsInTerminal(picked) && picked.surfaces?.includes("chat"))
               setAgentSurfaces((current) => ({ ...current, [picked.id]: "chat" }));
-            setRevealTarget({
-              sessionId: result.sessionId,
-              itemId: result.itemId,
-            });
-            selectSession(result.sessionId);
+            // a title match names no message: it opens the session where it was left
+            setRevealTarget(
+              target.itemId === undefined
+                ? null
+                : { sessionId: target.sessionId, itemId: target.itemId },
+            );
+            selectSession(target.sessionId);
             setSearchOpen(false);
             setSearchQuery("");
           }}
