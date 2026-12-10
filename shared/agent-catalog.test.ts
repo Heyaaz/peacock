@@ -100,7 +100,7 @@ describe("agent catalog", () => {
     expect(chat).toMatchObject({ send: true, streaming: true, approvals: true, questions: true, goal: true, fork: true, suggestion: true, git: true });
     const antigravity = agentCatalogEntry("antigravity").chatCapabilities!;
     expect(Object.keys(antigravity).sort()).toEqual([...SESSION_CAPABILITY_KEYS].sort());
-    expect(antigravity).toMatchObject({ send: true, streaming: true, approvals: true, modelConfig: true, thinking: true, git: true, attachments: true });
+    expect(antigravity).toMatchObject({ send: true, streaming: true, approvals: true, questions: true, compact: true, modelConfig: true, thinking: true, git: true, attachments: true });
   });
 
   it("answers which screens an agent supports", () => {
