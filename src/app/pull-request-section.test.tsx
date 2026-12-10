@@ -232,6 +232,30 @@ describe("the pull request step of the diff panel", () => {
       expect(host.querySelector(".pull-request__form")).toBeNull();
     });
 
+    it("offers to watch the open pull request where the desktop can watch", async () => {
+      const create = vi.fn(async () => undefined);
+      const desktop = window as unknown as { agentControlDesktop?: unknown };
+      desktop.agentControlDesktop = {
+        watch: {
+          read: async () => ({ enabled: true, watches: [], findings: [] }),
+          onChanged: () => () => undefined,
+          create,
+        },
+      };
+      try {
+        getGitStatus.mockResolvedValue(git({ upstream: "origin/work/a" }));
+        findPullRequest.mockResolvedValue(found({ pull: pull() }));
+        await mount(session("a"));
+        await settle();
+        await act(async () => {
+          button("지켜보기").click();
+        });
+        expect(create).toHaveBeenCalledWith({ repo: "acme/widgets", number: 12, title: "Add widget", workspace: "/tmp/src" });
+      } finally {
+        delete desktop.agentControlDesktop;
+      }
+    });
+
     it("reads the pull request's CI again on request", async () => {
       getGitStatus.mockResolvedValue(git({ upstream: "origin/work/a" }));
       findPullRequest.mockResolvedValueOnce(found({ pull: pull() }));
