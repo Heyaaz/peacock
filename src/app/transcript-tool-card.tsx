@@ -26,6 +26,15 @@ function permissionChoiceLabel(option: PermissionOption): string {
   return t(permissionOptionLabel(option));
 }
 
+/** Marks an approval value that was cut short, where the eye is already: the whole is behind 상세 내용 보기. */
+function CutBadge() {
+  return (
+    <span className="tool-approval-cut" title={t("전체는 상세 내용 보기에서 확인하세요")}>
+      {t("잘림")}
+    </span>
+  );
+}
+
 export interface ToolCardProps {
   tool: ToolActivity;
   /**
@@ -349,7 +358,10 @@ export function ToolCard({
               {approvalFields.fields.map((field) => (
                 <div key={field.key}>
                   <dt>{field.label}</dt>
-                  <dd className={field.code ? "is-code" : undefined}>{field.value}</dd>
+                  <dd className={field.code ? "is-code" : undefined}>
+                    {field.value}
+                    {field.truncated && <CutBadge />}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -360,6 +372,7 @@ export function ToolCard({
                   {approvalFields.rest.map((entry) => (
                     <li key={entry.key}>
                       {entry.key}: {entry.value}
+                      {entry.truncated && <CutBadge />}
                     </li>
                   ))}
                 </ul>

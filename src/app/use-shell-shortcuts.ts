@@ -3,6 +3,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AgentSession, BackendConnection, TranscriptItem } from "../backend/types";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
 import type { NewSessionInput } from "./dialogs";
+import { approveChoice, rejectChoice } from "./approval-choice";
 import { escapeCancelsRun, invalidLinkMessage, isTextEntryTarget, modalDialogOpen } from "./shell-model";
 import type { CenterView } from "./shell-model";
 import { parallelGroupIdOf } from "./sidebar-model";
@@ -215,11 +216,11 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
       if (pending.length === 0) return;
       const focused =
         pending.find((tool) => tool.id === focusedApprovalId) ?? pending[0]!;
-      const option = focused.permissionOptions?.find((candidate) =>
-        approve
-          ? candidate.kind.startsWith("allow")
-          : candidate.kind.startsWith("reject"),
-      );
+      // The card's own default (이번만 허용), not the first allow listed: that one can be a
+      // folder or session grant, and a shortcut must never widen what is allowed.
+      const options = focused.permissionOptions ?? [];
+      const index = approve ? approveChoice(options) : rejectChoice(options);
+      const option = index === undefined ? undefined : options[index];
       if (!option) return;
       event.preventDefault();
       resolveToolCall(focused.id, option.optionId);

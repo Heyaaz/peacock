@@ -1,4 +1,5 @@
 import type { SessionStatus, TranscriptItem } from "./backend/types";
+import { approveChoice, rejectChoice } from "./app/approval-choice";
 import { t } from "./i18n";
 import { isDefaultSessionTitle } from "../shared/session-title";
 import {
@@ -196,8 +197,11 @@ function currentTurnApproval(
     if (item.kind === "message" && item.role === "user") break;
     if (item.kind !== "tool" || item.status !== "approval-required") continue;
     const options = item.permissionOptions ?? [];
-    const deny = options.find((option) => option.kind.startsWith("reject"));
-    const allow = options.find((option) => option.kind.startsWith("allow"));
+    // The same answers the keyboard gives: "이번만 허용" and "거절", not the first of each kind listed.
+    const denyIndex = rejectChoice(options);
+    const allowIndex = approveChoice(options);
+    const deny = denyIndex === undefined ? undefined : options[denyIndex];
+    const allow = allowIndex === undefined ? undefined : options[allowIndex];
     return {
       toolId: item.id,
       ...(deny ? { deny: { optionId: deny.optionId, name: deny.name } } : {}),

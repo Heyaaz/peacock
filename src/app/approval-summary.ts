@@ -25,12 +25,14 @@ export interface ApprovalField {
   value: string;
   /** A command, a path or an address: shown in the monospace face. */
   code: boolean;
+  /** The value was cut short; the card says so, and the rest is behind 상세 내용 보기. */
+  truncated?: true;
 }
 
 export interface ApprovalDescription {
   fields: ApprovalField[];
   /** Arguments the table has no words for, as "key: value", folded on the card. */
-  rest: { key: string; value: string }[];
+  rest: { key: string; value: string; truncated?: true }[];
 }
 
 type ApprovalSubject = Pick<ToolActivity, "name" | "command" | "targetPath">;
@@ -40,6 +42,11 @@ interface FieldRule {
   names: readonly string[];
   label: (tool: string) => string;
   code: boolean;
+  /**
+   * Never cut: what is approved must be all there is to read. The card scrolls a long value
+   * instead, so a command is not approved on the strength of its first screenful.
+   */
+  whole?: boolean;
   /** The value is a message: a body that carries HTML reads as its words. */
   prose?: boolean;
   /** A diff on the card already says it, so the line is left out then. */
@@ -62,7 +69,7 @@ function pathLabel(tool: string): string {
 
 /** In the order the card lists them: what runs, where, who gets it, what it says. */
 const RULES: readonly FieldRule[] = [
-  { names: ["command", "cmd", "commandline", "script"], label: () => t("실행할 명령"), code: true },
+  { names: ["command", "cmd", "commandline", "script"], label: () => t("실행할 명령"), code: true, whole: true },
   { names: ["cwd", "workdir", "workingdirectory"], label: () => t("실행 위치"), code: true },
   {
     names: ["path", "filepath", "file", "filename", "notebookpath", "targetfile", "targetpath", "directory", "dir"],
@@ -93,8 +100,9 @@ const VALUE_LIMIT = 1_200;
 const REST_VALUE_LIMIT = 200;
 const MAX_DEPTH = 3;
 
-function cut(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit).trimEnd()}…` : text;
+/** The text within `limit`, and whether anything was left off, for the card to say so. */
+function fit(text: string, limit: number): { value: string; truncated?: true } {
+  return text.length > limit ? { value: `${text.slice(0, limit).trimEnd()}…`, truncated: true } : { value: text };
 }
 
 /** An HTML body as its words, so the card shows the letter rather than its markup. */
@@ -155,13 +163,13 @@ export function describeApprovalInput(tool: ApprovalSubject, options: { diffShow
       let value = readable(raw);
       if (!value || (rule?.byDiff && options.diffShown)) continue;
       if (!rule) {
-        rest.push({ key, value: cut(value.replace(/\s*\n\s*/gu, " · ").replace(/\s+/gu, " "), REST_VALUE_LIMIT) });
+        rest.push({ key, ...fit(value.replace(/\s*\n\s*/gu, " · ").replace(/\s+/gu, " "), REST_VALUE_LIMIT) });
         continue;
       }
       if (rule.prose) value = plainText(value);
       found.push({
         rank: RULES.indexOf(rule),
-        field: { key, label: rule.label(tool.name), value: cut(value, VALUE_LIMIT), code: rule.code },
+        field: { key, label: rule.label(tool.name), ...(rule.whole ? { value } : fit(value, VALUE_LIMIT)), code: rule.code },
       });
     }
   } else if (input.text) {
@@ -171,7 +179,8 @@ export function describeApprovalInput(tool: ApprovalSubject, options: { diffShow
       field: {
         key: shell ? "command" : "request",
         label: shell ? t("실행할 명령") : t("요청 내용"),
-        value: cut(input.text, VALUE_LIMIT),
+        // a shell tool's whole input is its command, which is never cut
+        ...(shell ? { value: input.text } : fit(input.text, VALUE_LIMIT)),
         code: true,
       },
     });

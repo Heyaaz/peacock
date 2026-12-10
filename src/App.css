@@ -12343,3 +12343,19 @@ button.diff-line-number:hover {
 .inbox-section ul.watch-digest__items {
   margin: 0 10px 10px;
 }
+
+/* Approval card: a value that was cut short says so (#250). The command is never cut. */
+.tool-approval-cut {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  color: var(--warning, #e6b450);
+  font:
+    600 10px/1.6 system-ui,
+    sans-serif;
+  white-space: nowrap;
+  vertical-align: baseline;
+  background: color-mix(in srgb, var(--warning, #e6b450) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning, #e6b450) 45%, transparent);
+  border-radius: 4px;
+}

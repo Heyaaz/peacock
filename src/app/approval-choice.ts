@@ -31,6 +31,24 @@ export function defaultChoice(options: readonly { kind: string }[]): number {
 }
 
 /**
+ * The choice ⌘↵ answers: the one the card starts on, when that is an allow. So the shortcut grants
+ * exactly what the card's own Enter would ("이번만 허용"), never the first allow the runtime happened to
+ * list, which can be a folder or a session grant. A card that starts on a refusal has nothing for ⌘↵.
+ */
+export function approveChoice(options: readonly { kind: string }[]): number | undefined {
+  const index = defaultChoice(options);
+  return options[index]?.kind.startsWith("allow") ? index : undefined;
+}
+
+/** The choice ⌘⌫ answers: "거절" for this call, before a standing refusal ("항상 거절"). */
+export function rejectChoice(options: readonly { kind: string }[]): number | undefined {
+  const once = options.findIndex((option) => option.kind === "reject_once");
+  if (once >= 0) return once;
+  const any = options.findIndex((option) => option.kind.startsWith("reject"));
+  return any >= 0 ? any : undefined;
+}
+
+/**
  * The choice that is picked: the one the person picked while it is still offered, the default
  * otherwise. Nothing here reads the pointer, so passing over a choice never moves it.
  */

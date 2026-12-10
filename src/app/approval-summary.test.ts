@@ -116,9 +116,43 @@ describe("describeApprovalInput", () => {
     });
   });
 
-  it("cuts a very long value", () => {
+  it("cuts a very long value and says it did", () => {
     const [field] = describeApprovalInput(call("write", { content: "x".repeat(5_000) })).fields;
     expect(field?.value.length).toBeLessThan(1_300);
     expect(field?.value.endsWith("…")).toBe(true);
+    expect(field?.truncated).toBe(true);
+  });
+
+  it("never cuts a command, however long: it is what gets approved", () => {
+    const command = `echo ${"x".repeat(5_000)} && rm -rf /tmp/never-seen`;
+    const [field] = describeApprovalInput(call("bash", { command })).fields;
+    expect(field?.value).toBe(command);
+    expect(field?.truncated).toBeUndefined();
+    for (const key of ["cmd", "commandLine", "script"]) {
+      const [other] = describeApprovalInput(call("run", { [key]: command })).fields;
+      expect(other?.value, key).toBe(command);
+    }
+    // a shell tool's plain-text input is its command too
+    expect(describeApprovalInput(call("bash", command)).fields[0]).toMatchObject({ key: "command", value: command });
+  });
+
+  it("marks only the values it cut, in the fields and in the folded list", () => {
+    const description = describeApprovalInput(
+      call("deploy", { command: "make ship", content: "y".repeat(2_000), note: "z".repeat(500), tag: "short" }),
+    );
+    expect(description.fields.map((field) => [field.key, field.truncated])).toEqual([
+      ["command", undefined],
+      ["content", true],
+    ]);
+    expect(description.rest.map((entry) => [entry.key, entry.truncated])).toEqual([
+      ["note", true],
+      ["tag", undefined],
+    ]);
+    expect(description.rest[0]?.value.length).toBeLessThanOrEqual(201);
+  });
+
+  it("marks a plain-text request that is not a shell command when it is cut", () => {
+    const [field] = describeApprovalInput(call("custom", "q".repeat(3_000))).fields;
+    expect(field).toMatchObject({ key: "request", truncated: true });
   });
 });

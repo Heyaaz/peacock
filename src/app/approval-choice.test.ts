@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   appearedAt,
+  approveChoice,
+  rejectChoice,
   choiceForDigit,
   clickMayAnswer,
   hasSettled,
@@ -127,5 +129,45 @@ describe("clickMayAnswer", () => {
 
   it("never holds back a key press on the focused button", () => {
     expect(clickMayAnswer(0, false)).toBe(true);
+  });
+});
+
+describe("approveChoice (⌘↵)", () => {
+  it("answers 이번만 허용 even when a folder or session grant is listed before it", () => {
+    expect(
+      approveChoice([
+        choice("folder", "allow_session"),
+        choice("folder-always", "allow_always"),
+        choice("once", "allow_once"),
+        choice("deny", "reject_once"),
+      ]),
+    ).toBe(2);
+    expect(approveChoice([choice("once", "allow_once"), choice("session", "allow_session")])).toBe(0);
+  });
+
+  it("is the card's own starting choice, so the shortcut and the card's Enter agree", () => {
+    const lists = [
+      [choice("a", "allow_session"), choice("b", "allow_once")],
+      [choice("a", "reject_once"), choice("b", "allow_once")],
+      [choice("a", "allow_always"), choice("b", "reject_once")],
+    ];
+    for (const options of lists) expect(approveChoice(options)).toBe(defaultChoice(options));
+  });
+
+  it("answers nothing when the card does not start on an allow", () => {
+    expect(approveChoice([choice("a", "reject_once"), choice("b", "allow_session")])).toBeUndefined();
+    expect(approveChoice([choice("a", "reject_once")])).toBeUndefined();
+    expect(approveChoice([])).toBeUndefined();
+  });
+});
+
+describe("rejectChoice (⌘⌫)", () => {
+  it("answers 거절 for this call before a standing refusal", () => {
+    expect(rejectChoice([choice("never", "reject_always"), choice("no", "reject_once"), choice("ok", "allow_once")])).toBe(1);
+  });
+
+  it("falls back to the first refusal, and to nothing when there is none", () => {
+    expect(rejectChoice([choice("ok", "allow_once"), choice("never", "reject_always")])).toBe(1);
+    expect(rejectChoice([choice("ok", "allow_once")])).toBeUndefined();
   });
 });

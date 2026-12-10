@@ -1546,4 +1546,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "하루 2번 (12시간마다)": "Twice a day (every 12 hours)",
   "하루 1번": "Once a day",
   "4시간마다": "Every 4 hours",
+  // Approval card cut-off marks (#250)
+  "잘림": "Cut off",
+  "전체는 상세 내용 보기에서 확인하세요": "See the whole in View details",
 };

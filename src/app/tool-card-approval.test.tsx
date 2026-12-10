@@ -94,6 +94,20 @@ describe("approval card arguments", () => {
     expect(container.querySelector(".tool-approval-fields dd")?.textContent).toBe("git status --short");
   });
 
+  it("shows a long command whole and puts a visible 잘림 mark on a value it cut", () => {
+    const command = `echo ${"x".repeat(2_500)}`;
+    const { container } = render(
+      mail({ name: "bash", command: JSON.stringify({ command, note: "n".repeat(400), content: "c".repeat(1_500) }) }),
+    );
+    const rows = [...container.querySelectorAll(".tool-approval-fields > div")];
+    const commandRow = rows.find((row) => row.querySelector("dt")?.textContent === "실행할 명령");
+    expect(commandRow?.querySelector("dd")?.textContent).toBe(command);
+    expect(commandRow?.querySelector(".tool-approval-cut")).toBeNull();
+    const contentRow = rows.find((row) => row.querySelector("dt")?.textContent === "내용");
+    expect(contentRow?.querySelector(".tool-approval-cut")?.textContent).toBe("잘림");
+    expect(container.querySelector("details.tool-approval-rest li .tool-approval-cut")?.textContent).toBe("잘림");
+  });
+
   it("shows no argument lines once the call is decided", () => {
     const { container } = render(mail({ status: "approved", permissionOptions: undefined }));
     expect(container.querySelector(".tool-approval-fields")).toBeNull();
