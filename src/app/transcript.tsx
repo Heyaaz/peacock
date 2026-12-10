@@ -62,6 +62,13 @@ import {
   type TranscriptViewportAnchor,
 } from "./transcript-scroll";
 import { SKILL_ARGS_VIEW } from "./skill-activity";
+import { TranscriptRail } from "./transcript-rail";
+import {
+  TRANSCRIPT_RAIL_MIN_TURNS,
+  activeTurnId,
+  transcriptTurns,
+  type TranscriptTurn,
+} from "./transcript-turns";
 import { TranscriptItemView } from "./transcript-item-view";
 import { AssistantAgentKindContext, AssistantNameContext } from "./assistant-name";
 import { ToolRunBlockView } from "./transcript-tool-run";
@@ -385,6 +392,21 @@ export function Transcript({
   useLayoutEffect(() => {
     blocksRef.current = rows;
   }, [rows]);
+
+  // The turn rail beside the conversation. Which turn is being read comes from the
+  // virtualizer's own row positions, not the DOM: the rows around a long turn's start are
+  // usually unmounted. A mark chosen on the rail goes through the same reveal path as a
+  // search hit.
+  const turns = useMemo(() => transcriptTurns(rows), [rows]);
+  const turnsRef = useRef<readonly TranscriptTurn[]>(turns);
+  useLayoutEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
+  const [readTurnId, setReadTurnId] = useState<string | null>(null);
+  const turnReadFrameRef = useRef(0);
+  const [railRevealId, setRailRevealId] = useState<string | null>(null);
+  const jumpToTurn = useCallback((turn: TranscriptTurn) => setRailRevealId(turn.id), []);
+  const revealId = revealItemId ?? railRevealId ?? undefined;
 
   // A turn that settles while the reader is looking at its work keeps that work on
   // screen: the fold appears open, so nothing they were reading is pulled away. A
@@ -997,11 +1019,11 @@ export function Transcript({
   );
 
   useEffect(() => {
-    if (!revealItemId) return;
-    const index = transcriptBlockIndexForItem(grouped, revealItemId);
+    if (!revealId) return;
+    const index = transcriptBlockIndexForItem(grouped, revealId);
     if (index < 0) {
       // A hit inside a closed fold has no row yet. Opening it runs this again.
-      const fold = turnFoldContaining(visibleItems, folds, revealItemId);
+      const fold = turnFoldContaining(visibleItems, folds, revealId);
       if (fold) setFoldOpen(fold.id, true);
       return;
     }
@@ -1024,7 +1046,7 @@ export function Transcript({
       revealFrameRef.current = 0;
       if (revealGenerationRef.current !== generation) return;
       virtualizer.scrollToIndex(index, { align: "center" });
-      const target = document.getElementById(`transcript-${encodeURIComponent(revealItemId)}`);
+      const target = document.getElementById(`transcript-${encodeURIComponent(revealId)}`);
       const scroller = transcriptRef.current;
       if (target && scroller) {
         const targetBox = target.getBoundingClientRect();
@@ -1043,14 +1065,42 @@ export function Transcript({
           target.classList.add("is-search-reveal");
           window.setTimeout(() => target.classList.remove("is-search-reveal"), 2200);
         }
-        onRevealComplete?.(revealItemId);
+        if (revealItemId !== undefined) onRevealComplete?.(revealItemId);
+        setRailRevealId(null);
       }
     };
     revealFrameRef.current = requestAnimationFrame(reveal);
     return () => {
       if (revealGenerationRef.current === generation) cancelReveal();
     };
-  }, [folds, grouped, onRevealComplete, revealItemId, setFoldOpen, virtualizer, visibleItems]);
+  }, [folds, grouped, onRevealComplete, revealId, revealItemId, setFoldOpen, virtualizer, visibleItems]);
+
+  // Which turn is being read, when the view moves or the rows do. One read per frame.
+  function scheduleTurnRead(): void {
+    if (turnReadFrameRef.current !== 0) return;
+    turnReadFrameRef.current = requestAnimationFrame(() => {
+      turnReadFrameRef.current = 0;
+      const scroller = transcriptRef.current;
+      const content = scroller?.querySelector<HTMLElement>(".transcript-window");
+      const current = turnsRef.current;
+      if (!scroller || !content || current.length < TRANSCRIPT_RAIL_MIN_TURNS) return;
+      const windowTop = layoutTopWithin(content, scroller);
+      if (windowTop === null) return;
+      const starts = current.map((turn) => ({
+        id: turn.id,
+        start: virtualizer.measurementsCache[turn.blockIndex]?.start ?? 0,
+      }));
+      const atEnd =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_EPSILON_PX;
+      setReadTurnId(
+        activeTurnId(starts, scroller.scrollTop - windowTop + scroller.clientHeight / 3, atEnd),
+      );
+    });
+  }
+  useEffect(() => {
+    scheduleTurnRead();
+  }, [turns, totalSize]);
+  useEffect(() => () => cancelAnimationFrame(turnReadFrameRef.current), []);
 
   // A wheel, a trackpad swipe, or a touch drag over the transcript. Direction decides who
   // owns the view, never the distance to the bottom -- see transcriptGestureClaimsView.
@@ -1369,7 +1419,7 @@ export function Transcript({
   return (
     <AssistantNameContext.Provider value={assistantName ?? ""}>
     <AssistantAgentKindContext.Provider value={assistantKind ?? null}>
-    <div style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+    <div style={{ position: "relative", display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
       {loadingPage && items.length > 0 && (
         <div role="status" style={{ flex: "none", padding: "4px 12px", textAlign: "center" }}>
           {t("대화 페이지 불러오는 중…")}
@@ -1416,6 +1466,7 @@ export function Transcript({
             lastScrollTopRef.current = scrolled.scrollTop;
           }
           updateScrollFollowing();
+          scheduleTurnRead();
           const scroller = transcriptRef.current;
           setAtHistoryStart(Boolean(scroller && scroller.scrollTop <= 24));
           if (scroller && gestureLandingRef.current && !followingRef.current && scroller.scrollTop <= 24 && hasMoreBefore && !loadingEarlier && !loadEarlierError)
@@ -1511,6 +1562,7 @@ export function Transcript({
           {t("최신 내용으로")} </button>
       )}
       </div>
+      <TranscriptRail turns={turns} activeId={readTurnId} onJump={jumpToTurn} />
     </div>
     </AssistantAgentKindContext.Provider>
     </AssistantNameContext.Provider>

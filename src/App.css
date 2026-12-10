@@ -2374,6 +2374,106 @@
   background: var(--bg-hover);
 }
 
+/* Turn rail: a tick per turn in the margin beside the conversation (transcript-rail.tsx). It is
+   hidden until the component has measured a pane wide enough to hold it (data-room). */
+.transcript-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 12px;
+  z-index: 6;
+  display: flex;
+  width: 30px;
+  align-items: center;
+  pointer-events: none;
+}
+.transcript-rail[data-room="false"] {
+  display: none;
+}
+.transcript-rail__list {
+  position: relative;
+  display: flex;
+  max-height: min(60vh, 32rem);
+  margin: 0;
+  padding: 8px 0;
+  flex-direction: column;
+  overflow-y: auto;
+  list-style: none;
+  pointer-events: auto;
+  scrollbar-width: none;
+}
+.transcript-rail__mark {
+  display: flex;
+  width: 30px;
+  height: 12px;
+  align-items: center;
+  padding: 0 7px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.transcript-rail__mark:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -1px;
+}
+.transcript-rail__tick {
+  width: 16px;
+  height: 2px;
+  background: color-mix(in srgb, var(--text-tertiary) 60%, transparent);
+  border-radius: 999px;
+  transform: scaleX(0.625);
+  transform-origin: left;
+  transition:
+    transform 150ms ease,
+    background-color 150ms ease;
+}
+.transcript-rail__mark:hover .transcript-rail__tick,
+.transcript-rail__mark:focus-visible .transcript-rail__tick {
+  background: var(--text-secondary);
+  transform: scaleX(1);
+}
+.transcript-rail__mark[aria-current="true"] .transcript-rail__tick {
+  background: var(--text-primary);
+  transform: scaleX(1);
+}
+.transcript-rail__preview {
+  position: absolute;
+  left: 38px;
+  width: min(300px, 30vw);
+  padding: 10px 12px;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.transcript-rail__prompt {
+  margin: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transcript-rail__reply {
+  display: -webkit-box;
+  margin: 4px 0 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+@media (prefers-reduced-motion: reduce) {
+  .transcript-rail__tick {
+    transition: none;
+  }
+}
+
 .message {
   position: relative;
   margin: 0;
