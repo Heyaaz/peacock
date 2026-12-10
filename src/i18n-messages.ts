@@ -812,6 +812,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "새로 완료": "Newly finished",
   자동화: "Automation",
   "{0}개 항목": "{0} items",
+  "{0}개 더 보기": "Show {0} more",
+  "프로젝트 {0}개 더 보기": "Show {0} more projects",
   "출력이 없습니다.": "No output.",
   "자동화 실행 결과를 읽지 못했습니다.":
     "Could not read automation run results.",
