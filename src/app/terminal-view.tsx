@@ -13,6 +13,15 @@ import {
   createOutputGate,
 } from "./terminal-flow";
 import { TERMINAL_FONTS, TERMINAL_OPTIONS, terminalKeyAction } from "./terminal-ghostty";
+import { createCompositionAwareSender } from "./terminal-composition";
+import { attachTerminalFileInput } from "./terminal-paste";
+import { activateTerminalUrl } from "./terminal-links";
+import {
+  cellRange,
+  cellTextOfRow,
+  findFileLinks,
+  resolveTerminalFilePath,
+} from "../doriterm/terminal/file-links";
 
 /**
  * xterm.js host for the desktop login shell.
@@ -40,20 +49,6 @@ interface TerminalViewProps {
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
 
 let nextTerminalToken = 1;
-
-const FILE_PATH_LINK_RE =
-  /(?:[A-Za-z]:\\[^\s"'`<>|]+|(?:\.{0,2}\/|~\/)[^\s"'`<>|:]+)(?::\d+(?::\d+)?)?/gu;
-
-function resolveClickedPath(raw: string, cwd: string): string {
-  const withoutLocation = raw.replace(/:\d+(?::\d+)?$/u, "");
-  if (/^[A-Za-z]:\\/u.test(withoutLocation) || withoutLocation.startsWith("/") || withoutLocation.startsWith("~/")) {
-    return withoutLocation;
-  }
-  const base = cwd.replace(/[\\/]+$/u, "");
-  const sep = base.includes("\\") ? "\\" : "/";
-  const rel = withoutLocation.replace(/^\.[\\/]/u, "");
-  return `${base}${sep}${rel}`;
-}
 
 export function TerminalView(props: TerminalViewProps) {
   const [renderer] = useTerminalRenderer();
@@ -115,6 +110,10 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
     let removeOutput = (): void => undefined;
     let removeExit = (): void => undefined;
     let removeAttention = (): void => undefined;
+    let removeFileInput = (): void => undefined;
+    let removeKeySender = (): void => undefined;
+    /** The shell runs on a remote machine, where a path from this computer means nothing. */
+    let remote = false;
     let resizeObserver: ResizeObserver | undefined;
     const gate = createOutputGate({
       highWater: TERMINAL_OUTPUT_HIGH_WATER,
@@ -157,20 +156,20 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
       // The emulator sizes its cells from the font it can measure when it opens.
       await fontsLoaded;
       if (disposed) return;
-      const term = new Terminal({ ...TERMINAL_OPTIONS, theme: readTerminalTheme() });
+      const term = new Terminal({
+        ...TERMINAL_OPTIONS,
+        theme: readTerminalTheme(),
+        // OSC 8 hyperlinks: xterm's own handler asks with a confirm() dialog on every plain click.
+        linkHandler: {
+          activate: (event, uri) => activateTerminalUrl(event, uri, onOpenUrlRef.current),
+          allowNonHttpProtocols: false,
+        },
+      });
       const addon = new FitAddon();
       fitAddon = addon;
       term.loadAddon(addon);
       term.loadAddon(
-        new WebLinksAddon((event, uri) => {
-          if (!(event.metaKey || event.ctrlKey)) return;
-          if (!/^https?:\/\//u.test(uri)) return;
-          if (!event.shiftKey && onOpenUrlRef.current) {
-            onOpenUrlRef.current(uri);
-            return;
-          }
-          window.open(uri, "_blank", "noopener,noreferrer");
-        }),
+        new WebLinksAddon((event, uri) => activateTerminalUrl(event, uri, onOpenUrlRef.current)),
       );
       term.registerLinkProvider({
         provideLinks(lineNumber, callback) {
@@ -179,29 +178,22 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
             callback(undefined);
             return;
           }
-          const text = line.translateToString(true);
-          const links: Array<{
-            range: { start: { x: number; y: number }; end: { x: number; y: number } };
-            text: string;
-            activate: (event: MouseEvent, linkText: string) => void;
-          }> = [];
-          FILE_PATH_LINK_RE.lastIndex = 0;
-          let match: RegExpExecArray | null;
-          while ((match = FILE_PATH_LINK_RE.exec(text)) !== null) {
-            const matched = match[0];
-            if (/^https?:\/\//u.test(matched)) continue;
-            links.push({
+          // a wide character (Hangul, CJK) is one character of text and two cells of the row
+          const cells = cellTextOfRow(line);
+          const links = findFileLinks(cells.text).map((match) => {
+            const range = cellRange(cells, match.start, match.end);
+            return {
               range: {
-                start: { x: match.index + 1, y: lineNumber },
-                end: { x: match.index + matched.length, y: lineNumber },
+                start: { x: range.start + 1, y: lineNumber },
+                end: { x: range.end, y: lineNumber },
               },
-              text: matched,
-              activate: (event, linkText) => {
+              text: match.text,
+              activate: (event: MouseEvent, linkText: string) => {
                 if (!(event.metaKey || event.ctrlKey)) return;
-                onOpenFilePathRef.current?.(resolveClickedPath(linkText, cwd));
+                onOpenFilePathRef.current?.(resolveTerminalFilePath(linkText, cwd));
               },
-            });
-          }
+            };
+          });
           callback(links.length > 0 ? links : undefined);
         },
       });
@@ -209,16 +201,27 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
       term.onData((data) => {
         if (liveId) bridge.write(liveId, data);
       });
+      const keySender = createCompositionAwareSender(host, (data) => {
+        if (!disposed) term.input(data);
+      });
+      removeKeySender = () => keySender.dispose();
       term.attachCustomKeyEventHandler((event) => {
         const action = terminalKeyAction(event);
         if (!action) return true;
         if (event.type === "keydown") {
           event.preventDefault();
-          if (action.kind === "send") term.input(action.data);
+          if (action.kind === "send") keySender.send(action.data);
           else if (action.kind === "clear") term.clear();
           else term.selectAll();
         }
         return false;
+      });
+      removeFileInput = attachTerminalFileInput(host, {
+        pathForFile: (file) => bridge.pathForFile(file),
+        savePastedImage: (mimeType, data) => bridge.savePastedImage(mimeType, data),
+        canPaste: () => liveId !== undefined && !remote,
+        paste: (text) => term.paste(text),
+        focus: () => term.focus(),
       });
       termRef.current = term;
       resizeObserver = new ResizeObserver(() => applySize());
@@ -236,6 +239,7 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
         });
         if (disposed) return;
         liveId = started.id;
+        remote = started.remote === true;
         setShellId(started.id);
         setNotice(started.notice ?? "");
         if (started.replay) term.write(started.replay);
@@ -293,6 +297,8 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
       removeOutput();
       removeExit();
       removeAttention();
+      removeFileInput();
+      removeKeySender();
       gate.reset();
       termRef.current?.dispose();
       termRef.current = null;

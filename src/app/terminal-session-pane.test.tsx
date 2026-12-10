@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
@@ -9,9 +9,19 @@ import type { AgentSession } from "../backend/types";
 import { setLanguageMode } from "../i18n";
 import { TerminalSessionPane } from "./terminal-session-pane";
 
+const lifecycle = vi.hoisted(() => ({ mounted: [] as string[], unmounted: [] as string[] }));
+
 vi.mock("./terminal-view", () => ({
-  TerminalView: ({ session, cwd }: { session: string; cwd: string }) =>
-    createElement("div", { className: "terminal-pane", "data-session": session, "data-cwd": cwd }),
+  TerminalView: ({ session, cwd }: { session?: string; cwd: string }) => {
+    useEffect(() => {
+      const name = session ?? "secondary";
+      lifecycle.mounted.push(name);
+      return () => {
+        lifecycle.unmounted.push(name);
+      };
+    }, [session]);
+    return createElement("div", { className: "terminal-pane", "data-session": session, "data-cwd": cwd });
+  },
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,6 +30,8 @@ let root: Root | undefined;
 
 afterEach(() => {
   act(() => root?.unmount());
+  lifecycle.mounted.length = 0;
+  lifecycle.unmounted.length = 0;
   root = undefined;
   document.body.innerHTML = "";
   setLanguageMode("ko");
@@ -85,7 +97,11 @@ describe("TerminalSessionPane", () => {
     const open = await render({ changedFiles: true, diffOpen: true, onToggleDiff: () => undefined, panel });
     expect(toggle(open)!.getAttribute("aria-pressed")).toBe("true");
     const body = open.querySelector(".workspace-body")!;
-    expect([...body.children].map((child) => child.className)).toEqual(["terminal-pane", "diff-panel"]);
+    expect([...body.children].map((child) => child.className)).toEqual([
+      "terminal-split-container terminal-split-container--none",
+      "diff-panel",
+    ]);
+    expect(body.querySelector(".terminal-split-pane > .terminal-pane")).not.toBeNull();
   });
 
   it("shows no panel for a session that offers none, even when one is open for the window", async () => {
@@ -115,5 +131,43 @@ describe("TerminalSessionPane", () => {
     const container = await render({ changedFiles: true, onToggleDiff: () => undefined, git: git("main") });
     expect(container.querySelector('button[title="View changed files"]')).not.toBeNull();
     expect(container.querySelector(".chat-branch[title*='Git branch in']")).not.toBeNull();
+  });
+
+  describe("splitting the terminal", () => {
+    const splitButton = (container: HTMLElement, label: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+
+    it("keeps the first terminal mounted, in the same place, while a second one opens and closes", async () => {
+      const container = await render({ splitEnabled: true });
+      const first = container.querySelector(".terminal-pane")!;
+      expect(lifecycle.mounted).toEqual(["terminal-1"]);
+
+      await act(async () => splitButton(container, "좌우 터미널 분할").click());
+      expect(container.querySelector(".terminal-split-container--horizontal")).not.toBeNull();
+      expect(container.querySelectorAll(".terminal-pane")).toHaveLength(2);
+      expect(container.querySelector(".terminal-pane")).toBe(first);
+      expect(lifecycle.mounted).toEqual(["terminal-1", "secondary"]);
+
+      await act(async () => splitButton(container, "상하 터미널 분할").click());
+      expect(container.querySelector(".terminal-split-container--vertical")).not.toBeNull();
+      expect(container.querySelector(".terminal-pane")).toBe(first);
+
+      await act(async () => splitButton(container, "분할 닫기").click());
+      expect(container.querySelector(".terminal-split-container--none")).not.toBeNull();
+      expect(container.querySelectorAll(".terminal-pane")).toHaveLength(1);
+      expect(container.querySelector(".terminal-pane")).toBe(first);
+      expect(container.querySelector(".terminal-split-pane--secondary")).toBeNull();
+
+      // only the second terminal was ever unmounted, and the first was never mounted again
+      expect(lifecycle.mounted).toEqual(["terminal-1", "secondary"]);
+      expect(lifecycle.unmounted).toEqual(["secondary"]);
+    });
+
+    it("shows the second terminal's header only while it is open", async () => {
+      const container = await render({ splitEnabled: true });
+      expect(container.querySelector(".terminal-split-pane__bar")).toBeNull();
+      await act(async () => splitButton(container, "상하 터미널 분할").click());
+      expect(container.querySelector(".terminal-split-pane--secondary .terminal-split-pane__bar")).not.toBeNull();
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -384,6 +384,36 @@ describe("terminal sessions in herdr-core", () => {
     expect(opened).toHaveLength(1);
   });
 
+  it("resumes a stream a closed view had paused when the next view attaches", async () => {
+    const { directory, opened, sender, call } = setup();
+    const session = await create(call, directory);
+    const first = (await call(TERMINAL_IPC.start, { token: 1, session: session.id })) as TerminalSessionInfo;
+    listened.get(TERMINAL_IPC.pause)!({ sender } as unknown as IpcMainEvent, first.id, true);
+    const frames = opened[0]!.handle.handle as unknown as ReturnType<typeof vi.fn>;
+    expect(frames).toHaveBeenLastCalledWith({ t: "p", paused: true });
+    // a reload: the old view is gone and never says to resume
+    await call(TERMINAL_IPC.dispose, 1);
+    await call(TERMINAL_IPC.start, { token: 2, session: session.id, cols: 100, rows: 30 });
+    const sent = frames.mock.calls.map(([frame]) => frame as { t: string; paused?: boolean });
+    const resumeAt = sent.map((frame) => frame.t === "p" && frame.paused === false).lastIndexOf(true);
+    expect(resumeAt).toBeGreaterThan(sent.findIndex((frame) => frame.t === "p" && frame.paused === true));
+    expect(sent[sent.length - 1]).toEqual({ t: "r", c: 100, r: 30 });
+  });
+
+  it("tells a view that its shell runs on a remote machine, where a local path means nothing", async () => {
+    const { directory, store, opened, call } = setup();
+    const local = await create(call, directory);
+    const remote = store.create({ title: "remote", workspace: "~", machineId: "mac-mini" });
+    expect(await call(TERMINAL_IPC.start, { token: 1, session: local.id })).not.toHaveProperty("remote");
+    const started = (await call(TERMINAL_IPC.start, { token: 2, session: remote.id })) as TerminalSessionInfo;
+    expect(started).toMatchObject({ backend: "hc", remote: true });
+    expect(opened[1]!.request.record).toMatchObject({ machineId: "mac-mini" });
+    // a view that joins the same shell later hears it too
+    await call(TERMINAL_IPC.dispose, 2);
+    expect(await call(TERMINAL_IPC.start, { token: 3, session: remote.id })).toMatchObject({ id: started.id, remote: true });
+    expect(await call(TERMINAL_IPC.start, { token: 4, session: local.id })).not.toHaveProperty("remote");
+  });
+
   it("shares one herdr-core attach between two views that start at once", async () => {
     const { directory, opened, call } = setup();
     const session = await create(call, directory);
@@ -478,6 +508,44 @@ describe("terminal sessions in herdr-core", () => {
     expect(await call(TERMINAL_IPC.killBackground)).toBe(2);
     expect(ipcSecurity.authorizeDestructive).toHaveBeenCalled();
     expect(provider.killAll).toHaveBeenCalled();
+  });
+});
+
+describe("pasted images", () => {
+  function setup(allowed = true) {
+    const directory = path.join(mkdtempSync(path.join(tmpdir(), "terminal-paste-ipc-")), "paste");
+    registerTerminalIpcHandlers(security(allowed), { pasteImageDirectory: directory });
+    const event = { sender: { id: 51, isDestroyed: () => false, send: vi.fn() } } as unknown as IpcMainInvokeEvent;
+    const call = (...args: unknown[]) => handled.get(TERMINAL_IPC.savePastedImage)!(event, ...args);
+    return { directory, call };
+  }
+
+  it("saves an image the renderer sends and answers with its path", async () => {
+    const { directory, call } = setup();
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5]);
+    const saved = (await call("image/png", bytes.buffer)) as string;
+    expect(path.dirname(saved)).toBe(directory);
+    expect(path.extname(saved)).toBe(".png");
+    expect(new Uint8Array(readFileSync(saved))).toEqual(bytes);
+  });
+
+  it("refuses a type, data or size it does not take", async () => {
+    const { call } = setup();
+    await expect(call("image/svg+xml", new ArrayBuffer(4))).rejects.toThrow(/type/u);
+    await expect(call("image/png", "not bytes")).rejects.toThrow(/invalid/u);
+    await expect(call("image/png", new ArrayBuffer(25 * 1024 * 1024 + 1))).rejects.toThrow(/too large/u);
+  });
+
+  it("answers an unauthorized sender with nothing written", () => {
+    const { call } = setup(false);
+    expect(() => call("image/png", new ArrayBuffer(4))).toThrow("Unauthorized IPC sender");
+  });
+
+  it("takes its handler away with the others", () => {
+    const registration = registerTerminalIpcHandlers(security(true));
+    expect(handled.has(TERMINAL_IPC.savePastedImage)).toBe(true);
+    registration.unregister();
+    expect(handled.has(TERMINAL_IPC.savePastedImage)).toBe(false);
   });
 });
 

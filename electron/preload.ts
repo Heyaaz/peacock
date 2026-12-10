@@ -678,6 +678,15 @@ const terminal: TerminalDesktopBridge = Object.freeze({
     ipcRenderer.invoke(TERMINAL_IPC.deleteSession, sessionId),
   killBackground: () => ipcRenderer.invoke(TERMINAL_IPC.killBackground),
   listAgents: () => ipcRenderer.invoke(TERMINAL_IPC.listAgents),
+  pathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+  savePastedImage: (mimeType: string, data: ArrayBuffer) =>
+    ipcRenderer.invoke(TERMINAL_IPC.savePastedImage, mimeType, data),
   onOutput: (listener: (event: TerminalOutputEvent) => void) => {
     const wrapped = (
       _event: Electron.IpcRendererEvent,

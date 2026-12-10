@@ -495,8 +495,11 @@ export class OutputPacer {
   }
 
   #schedule(): void {
-    if (this.#cancel !== null || this.#queue.length === 0 || !this.#visible) return;
-    if (this.#hidden) {
+    if (this.#cancel !== null || this.#queue.length === 0) return;
+    // A pane that is not shown, like a hidden window, has no frames to wait for. It still has to
+    // consume its output: the credit goes back only as output is written, and a stream that is
+    // never credited stalls its shell once the unacknowledged bytes reach the gate's high water.
+    if (this.#hidden || !this.#visible) {
       this.#cancel = this.#timer(() => {
         this.#cancel = null;
         this.#flush(Infinity);

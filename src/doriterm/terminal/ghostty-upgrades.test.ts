@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { GhosttyCore } from "@wterm/ghostty";
 import { EnginePool, TERMINALS_PER_ENGINE } from "../ghostty-wasm/engine-pool";
 import { KittyPngTranscoder, pngSize } from "./kitty-png";
-import { FRAME_BYTES, OutputPacer } from "./output-pacer";
+import { FRAME_BYTES, HIDDEN_DRAIN_MS, OutputPacer } from "./output-pacer";
 import { SynchronizedUpdate } from "./synchronized-update";
 import { ctrlChordFromHangulKey, twoSetKey } from "./hangul-keys";
 import { cwdFromOsc7, FileChecks, findTerminalLinkAt, fromFolder, resolveTerminalFilePath } from "./file-links";
@@ -177,6 +177,83 @@ describe("OutputPacer & SynchronizedUpdate", () => {
     pacer.setVisible(true);
     expect(writes.length).toBe(countBeforeReveal + 1);
     expect(decode(writes.at(-1)!)).toBe("while-hidden");
+  });
+});
+
+describe("OutputPacer in a pane that is not shown", () => {
+  function pacerWithTimers() {
+    const writes: Uint8Array[] = [];
+    const frames: Array<() => void> = [];
+    const timers: Array<{ run: () => void; ms: number }> = [];
+    const pacer = new OutputPacer(
+      (bytes) => writes.push(bytes),
+      (run) => {
+        frames.push(run);
+        return () => {
+          const at = frames.indexOf(run);
+          if (at >= 0) frames.splice(at, 1);
+        };
+      },
+      () => 0,
+      (run, ms) => {
+        const timer = { run, ms };
+        timers.push(timer);
+        return () => {
+          const at = timers.indexOf(timer);
+          if (at >= 0) timers.splice(at, 1);
+        };
+      },
+    );
+    return { pacer, writes, frames, timers };
+  }
+
+  it("drains on a timer, and credits what it wrote, so the shell behind it is not held at the gate", () => {
+    const { pacer, writes, frames, timers } = pacerWithTimers();
+    pacer.setVisible(false);
+    let credited = 0;
+    const credit = (bytes: number): void => {
+      credited += bytes;
+    };
+    pacer.push(new Uint8Array(FRAME_BYTES * 3).fill(0x41), credit);
+    pacer.push(encode("more"), credit);
+    // no frames run for a pane nobody sees, and nothing is credited yet
+    expect(frames).toHaveLength(0);
+    expect(credited).toBe(0);
+    expect(timers.map((timer) => timer.ms)).toEqual([HIDDEN_DRAIN_MS]);
+    timers.shift()!.run();
+    expect(credited).toBe(FRAME_BYTES * 3 + 4);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.byteLength).toBe(FRAME_BYTES * 3 + 4);
+    // and it goes quiet again when the queue is empty
+    expect(timers).toHaveLength(0);
+    expect(frames).toHaveLength(0);
+  });
+
+  it("keeps draining as long as output keeps coming, and goes back to frames when shown", () => {
+    const { pacer, writes, frames, timers } = pacerWithTimers();
+    pacer.setVisible(false);
+    pacer.push(encode("one"));
+    timers.shift()!.run();
+    pacer.push(encode("two"));
+    expect(timers).toHaveLength(1);
+    timers.shift()!.run();
+    expect(writes.map(decode)).toEqual(["one", "two"]);
+    pacer.setVisible(true);
+    pacer.push(encode("three"));
+    expect(timers).toHaveLength(0);
+    expect(frames).toHaveLength(1);
+    frames.shift()!();
+    expect(writes.map(decode)).toEqual(["one", "two", "three"]);
+  });
+
+  it("writes what a pane missed in one piece when it is shown before the timer ran", () => {
+    const { pacer, writes, timers } = pacerWithTimers();
+    pacer.setVisible(false);
+    pacer.push(encode("a"));
+    pacer.push(encode("b"));
+    pacer.setVisible(true);
+    expect(writes.map(decode)).toEqual(["ab"]);
+    expect(timers).toHaveLength(0);
   });
 });
 

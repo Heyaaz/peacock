@@ -141,29 +141,24 @@ export function TerminalSessionPane({
         )}
       </header>
       <div className="workspace-body">
-        {split === "none" ? (
-          <TerminalView
-            key={session.id}
-            session={session.id}
-            cwd={session.workspace}
-            active
-            hidden={false}
-            onOpenUrl={onOpenUrl}
-            onOpenFilePath={onOpenFilePath}
-          />
-        ) : (
-          <div className={`terminal-split-container terminal-split-container--${split}`}>
-            <div className="terminal-split-pane">
-              <TerminalView
-                key={session.id}
-                session={session.id}
-                cwd={session.workspace}
-                active
-                hidden={false}
-                onOpenUrl={onOpenUrl}
-                onOpenFilePath={onOpenFilePath}
-              />
-            </div>
+        {/*
+          One structure for every split, so choosing or closing a split never moves the first terminal
+          to a different place in the tree (React would unmount it, and its shell view with it). Only
+          the second pane comes and goes.
+        */}
+        <div className={`terminal-split-container terminal-split-container--${split}`}>
+          <div className="terminal-split-pane">
+            <TerminalView
+              key={session.id}
+              session={session.id}
+              cwd={session.workspace}
+              active
+              hidden={false}
+              onOpenUrl={onOpenUrl}
+              onOpenFilePath={onOpenFilePath}
+            />
+          </div>
+          {split !== "none" && (
             <div className="terminal-split-pane terminal-split-pane--secondary">
               <div className="terminal-split-pane__bar">
                 <span>보조 터미널 · {session.workspace}</span>
@@ -186,8 +181,8 @@ export function TerminalSessionPane({
                 onOpenFilePath={onOpenFilePath}
               />
             </div>
-          </div>
-        )}
+          )}
+        </div>
         {showPanel && panel}
         {extraPanel}
       </div>

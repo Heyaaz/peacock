@@ -24,7 +24,22 @@ export const TERMINAL_IPC = {
   deleteSession: "agent-control:terminal:delete-session",
   killBackground: "agent-control:terminal:kill-background",
   listAgents: "agent-control:terminal:list-agents",
+  savePastedImage: "agent-control:terminal:save-pasted-image",
 } as const;
+
+/**
+ * Clipboard images a terminal accepts, by MIME type, with the extension their file gets.
+ * The agent in the terminal (Claude Code) attaches a pasted image file path as an image.
+ */
+export const TERMINAL_PASTE_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = Object.freeze({
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+});
+
+/** The largest clipboard image main writes to disk for a terminal paste. */
+export const TERMINAL_PASTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Terminal session ids carry this prefix, so a session row says which runtime owns it. */
 export const TERMINAL_SESSION_PREFIX = "terminal-";
@@ -126,6 +141,8 @@ export interface TerminalSessionInfo {
   exitCode?: number;
   /** Where the shell runs: in herdr-core (kept when the app quits), or in the app (`pty`). */
   backend?: "hc" | "pty";
+  /** The shell runs on a paired remote machine, where this computer's file paths mean nothing. */
+  remote?: boolean;
   /** Why the shell runs in the app although it should have run in herdr-core. */
   notice?: string;
 }
@@ -172,6 +189,13 @@ export interface TerminalDesktopBridge {
   killBackground(): Promise<number>;
   /** The terminal agents and whether each can be started here. */
   listAgents(): Promise<AgentAvailability[]>;
+  /** The local path of a file the user dropped on the view, or "" when it has none (a pasted blob, say). */
+  pathForFile(file: File): string;
+  /**
+   * Saves a clipboard image to a temporary file and resolves its absolute path. Main accepts
+   * only the types in {@link TERMINAL_PASTE_IMAGE_EXTENSIONS} and up to {@link TERMINAL_PASTE_IMAGE_MAX_BYTES}.
+   */
+  savePastedImage(mimeType: string, data: ArrayBuffer): Promise<string>;
   onOutput(listener: (event: TerminalOutputEvent) => void): () => void;
   onExit(listener: (event: TerminalExitEvent) => void): () => void;
   onAttention?(listener: (event: TerminalAttentionEvent) => void): () => void;

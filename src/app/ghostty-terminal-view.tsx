@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+// wterm's stylesheet (its package exports it as `@wterm/dom/css` too, which TypeScript cannot resolve)
+import "@wterm/dom/src/terminal.css";
 import type { WTerm } from "@wterm/dom";
 import type { TerminalThemeColors } from "@wterm/core";
 import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
@@ -7,13 +9,21 @@ import { acquireGhosttyCore } from "../doriterm/ghostty-wasm/engine-pool";
 import { KittyPngTranscoder } from "../doriterm/terminal/kitty-png";
 import { OutputPacer } from "../doriterm/terminal/output-pacer";
 import { ctrlChordFromHangulKey } from "../doriterm/terminal/hangul-keys";
-import { cwdFromOsc7, findTerminalLinkAt, resolveTerminalFilePath } from "../doriterm/terminal/file-links";
+import {
+  cellText,
+  cwdFromOsc7,
+  findTerminalLinkAtCell,
+  resolveTerminalFilePath,
+  type CellText,
+} from "../doriterm/terminal/file-links";
 import {
   TERMINAL_OUTPUT_HIGH_WATER,
   TERMINAL_OUTPUT_LOW_WATER,
   createOutputGate,
 } from "./terminal-flow";
-import { TERMINAL_FONTS, terminalKeyAction } from "./terminal-ghostty";
+import { TERMINAL_FONTS, optionMetaSequence, terminalKeyAction } from "./terminal-ghostty";
+import { createCompositionAwareSender } from "./terminal-composition";
+import { attachTerminalFileInput, bracketedPasteData } from "./terminal-paste";
 
 const ghosttyWasmUrl = new URL("../doriterm/ghostty-wasm/wasm/ghostty-vt.wasm", import.meta.url).href;
 const textEncoder = new TextEncoder();
@@ -44,17 +54,21 @@ type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error
 
 let nextGhosttyToken = 100_000;
 
-function readRowText(term: WTerm, row: number): string {
+/** A row's text and the cell column each character sits in: a wide character is one character and two cells. */
+function readRowCells(term: WTerm, row: number): CellText {
   const bridge = term.bridge;
-  if (!bridge || row < 0 || row >= bridge.getRows()) return "";
+  if (!bridge || row < 0 || row >= bridge.getRows()) return cellText([]);
   const cols = bridge.getCols();
-  let line = "";
-  for (let col = 0; col < cols; col += 1) {
-    const cell = bridge.getCell(row, col);
-    if (cell.width === 0) continue;
-    line += cell.chars ?? (cell.char === 0 ? " " : String.fromCodePoint(cell.char));
+  function* cells(): Generator<{ chars: string; width: number }> {
+    for (let col = 0; col < cols; col += 1) {
+      const cell = bridge!.getCell(row, col);
+      yield {
+        chars: cell.chars ?? (cell.char === 0 ? " " : String.fromCodePoint(cell.char)),
+        width: cell.width ?? 1,
+      };
+    }
   }
-  return line;
+  return cellText(cells());
 }
 
 function cellCoordsFromMouseEvent(host: HTMLElement, term: WTerm, event: MouseEvent): { row: number; col: number } | null {
@@ -150,6 +164,8 @@ export function GhosttyTerminalView({
     let removeAttention = (): void => undefined;
     let destroyWterm = (): void => undefined;
     let removeDomListeners = (): void => undefined;
+    /** The shell runs on a remote machine, where a path from this computer means nothing. */
+    let remote = false;
 
     const gate = createOutputGate({
       highWater: TERMINAL_OUTPUT_HIGH_WATER,
@@ -241,11 +257,20 @@ export function GhosttyTerminalView({
           return;
         }
         const action = terminalKeyAction(event);
-        if (!action) return;
+        if (!action) {
+          // On a Mac, Option+B types "∫" and wterm would send ESC then that. Meta is ESC then the key's own character.
+          const kittyKeys = (term.bridge?.kittyKeyboardFlags?.() ?? 0) !== 0;
+          const meta = kittyKeys ? null : optionMetaSequence(event);
+          if (meta === null) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (liveId) bridge.write(liveId, meta);
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         if (action.kind === "send") {
-          if (liveId) bridge.write(liveId, action.data);
+          keySender.send(action.data);
         } else if (action.kind === "clear") {
           // RIS / clear screen & scrollback
           term.write("\u001b[2J\u001b[3J\u001b[H");
@@ -260,8 +285,7 @@ export function GhosttyTerminalView({
         if (!(event.metaKey || event.ctrlKey)) return;
         const coords = cellCoordsFromMouseEvent(host, term, event);
         if (!coords) return;
-        const lineText = readRowText(term, coords.row);
-        const match = findTerminalLinkAt(lineText, coords.col);
+        const match = findTerminalLinkAtCell(readRowCells(term, coords.row), coords.col);
         if (!match) return;
         event.preventDefault();
         event.stopPropagation();
@@ -276,9 +300,25 @@ export function GhosttyTerminalView({
         onOpenFilePathRef.current?.(resolveTerminalFilePath(match.text, liveCwdRef.current));
       };
 
+      // Files dropped on the terminal and images pasted into it go in as paths, not to the chat composer.
+      const removeFileInput = attachTerminalFileInput(host, {
+        pathForFile: (file) => bridge.pathForFile(file),
+        savePastedImage: (mimeType, data) => bridge.savePastedImage(mimeType, data),
+        canPaste: () => liveId !== undefined && !remote,
+        paste: (text) => {
+          if (liveId) bridge.write(liveId, bracketedPasteData(text, term.bridge?.bracketedPaste() ?? false));
+        },
+        focus: () => term.focus(),
+      });
+
+      const keySender = createCompositionAwareSender(host, (data) => {
+        if (!disposed && liveId) bridge.write(liveId, data);
+      });
       host.addEventListener("keydown", onKeyDown, true);
       host.addEventListener("click", onClick);
       removeDomListeners = () => {
+        keySender.dispose();
+        removeFileInput();
         document.removeEventListener("visibilitychange", onVisibilityChange);
         host.removeEventListener("keydown", onKeyDown, true);
         host.removeEventListener("click", onClick);
@@ -304,6 +344,7 @@ export function GhosttyTerminalView({
         });
         if (disposed) return;
         liveId = started.id;
+        remote = started.remote === true;
         setShellId(started.id);
         setNotice(started.notice ?? "");
         if (started.replay) {

@@ -20,6 +20,7 @@ import type { TerminalSessionStore } from "./terminal-session-store.js";
 import { isAgentKindId } from "../shared/agent-contract.js";
 import { launchOptions } from "../shared/agent-launch.js";
 import { terminalIsolation } from "./gjc-input-validation.js";
+import { savePastedTerminalImage } from "./terminal-paste-image.js";
 import {
   TERMINAL_IPC,
   isTerminalSessionId,
@@ -57,6 +58,8 @@ interface LiveTerminal {
   backend: "pty" | "hc";
   /** Why a session's shell runs in the app instead of herdr-core. */
   notice?: string;
+  /** The shell runs on a paired remote machine, not on this computer. */
+  remote?: boolean;
   replay: ReplayBuffer;
   outgoing: OutputBatcher;
   /** The views showing this shell, by start token. With none, output only goes to the replay. */
@@ -234,6 +237,7 @@ export class TerminalHost {
       cwd: terminal.cwd,
       backend: terminal.backend,
       ...(terminal.notice ? { notice: terminal.notice } : {}),
+      ...(terminal.remote ? { remote: true } : {}),
     }));
   }
 
@@ -258,6 +262,7 @@ export class TerminalHost {
         onExit,
       });
       terminal.backend = "hc";
+      if (stored.machineId) terminal.remote = true;
     } catch (error) {
       // Remote machine or agent session must never silently fall back to local Mac pty.
       if (stored.machineId || (stored.agentKind ?? "shell") !== "shell") throw error;
@@ -358,6 +363,9 @@ export class TerminalHost {
   }
 
   private rejoin(current: LiveTerminal, request: TerminalStartRequest): TerminalSessionInfo {
+    // The view that paused the stream (output it had not applied yet) is gone, a reload or a new
+    // window; the new one starts empty and never says to resume.
+    current.handle.handle({ t: "p", paused: false });
     current.handle.handle({ t: "r", c: request.cols, r: request.rows });
     // The replay covers anything still waiting, and this view is not listening yet.
     current.outgoing.flush();
@@ -369,6 +377,7 @@ export class TerminalHost {
       ...(current.exitCode === undefined ? {} : { exitCode: current.exitCode }),
       ...(this.provider ? { backend: current.backend } : {}),
       ...(current.notice ? { notice: current.notice } : {}),
+      ...(current.remote ? { remote: true } : {}),
     };
   }
 
@@ -507,6 +516,8 @@ export function registerTerminalIpcHandlers(
     agents?: TerminalAgents;
     /** Asks about a session's worktree when the session is deleted; without it a delete leaves worktrees alone. */
     worktrees?: SessionWorktreeRemoval;
+    /** Where pasted clipboard images are saved; `peacock-paste` in the temporary folder when unset. */
+    pasteImageDirectory?: string;
   },
 ): {
   unregister(): void;
@@ -595,6 +606,12 @@ export function registerTerminalIpcHandlers(
     }),
   );
   ipcMain.handle(
+    TERMINAL_IPC.savePastedImage,
+    security.guarded((_event: IpcMainInvokeEvent, mimeType: unknown, data: unknown) =>
+      savePastedTerminalImage(mimeType, data, { directory: options?.pasteImageDirectory }),
+    ),
+  );
+  ipcMain.handle(
     TERMINAL_IPC.killBackground,
     security.guarded(async (event: IpcMainInvokeEvent) => {
       await security.authorizeDestructive(event, KILL_BACKGROUND_CONFIRMATION);
@@ -631,6 +648,7 @@ export function registerTerminalIpcHandlers(
         TERMINAL_IPC.deleteSession,
         TERMINAL_IPC.killBackground,
         TERMINAL_IPC.listAgents,
+        TERMINAL_IPC.savePastedImage,
       ])
         ipcMain.removeHandler(channel);
       ipcMain.removeListener(TERMINAL_IPC.input, onInput);

@@ -37,7 +37,11 @@
   overflow: hidden;
   color: var(--text-primary);
   background: var(--bg-app);
-  zoom: 1.1;
+  /* The one place the shell's zoom is set: the terminal host divides it back out (see
+     `.terminal-pane__host`), because xterm and wterm map the mouse to cells with unzoomed
+     cell sizes against zoomed pointer coordinates. */
+  --shell-zoom: 1.1;
+  zoom: var(--shell-zoom);
 }
 
 .sidebar {
@@ -1550,12 +1554,29 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding: 2px;
+  /* No padding here: the fit addon measures this box and subtracts only the padding of
+     `.xterm`, so padding on the host gave it a row too many and cut the last one off. */
+  padding: 0;
   background: #282c34;
+  /* Undoes `.app-shell`'s zoom, so the terminal's layout pixels are screen pixels and a
+     pointer position lands on the cell it is over. */
+  zoom: calc(1 / var(--shell-zoom, 1));
 }
 .terminal-pane__host .xterm {
   height: 100%;
+  padding: 2px;
   background: #282c34;
+}
+/* The libghostty renderer: wterm's root is the host. wterm brings its own card look (12px
+   padding, rounded corners, a shadow) and its own fonts, which a terminal pane does not want.
+   It subtracts its own padding when it fits, so a little can stay. */
+.terminal-pane--ghostty .wterm {
+  --term-font-family: "Gajae Terminal Mono", Menlo, "Gajae Terminal Symbols", monospace;
+  --term-font-size: 14px;
+  --term-line-height: 1;
+  padding: 2px;
+  border-radius: 0;
+  box-shadow: none;
 }
 .terminal-pane__host .xterm-viewport {
   background-color: #282c34 !important;
@@ -7637,7 +7658,7 @@ button.diff-line-number:hover {
    */
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
-    zoom: 1;
+    --shell-zoom: 1;
     padding-top: env(safe-area-inset-top, 0px);
     padding-right: env(safe-area-inset-right, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
