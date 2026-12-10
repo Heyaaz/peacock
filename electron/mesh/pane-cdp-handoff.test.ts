@@ -66,10 +66,11 @@ describe("pane-cdp-handoff", () => {
   });
 
   it("makes the page the person's when they start typing or clicking on it while the agent waits", () => {
-    for (const type of ["keyDown", "rawKeyDown", "char", "mouseDown", "mouseWheel", "touchStart"]) {
+    for (const type of ["keyDown", "rawKeyDown", "char", "mouseDown", "touchStart"]) {
       expect(isPersonInput(type)).toBe(true);
     }
-    for (const type of ["mouseMove", "mouseEnter", "mouseLeave", "keyUp", "mouseUp", "undefined"]) {
+    // scrolling to read the page leaves 거절 on the card
+    for (const type of ["mouseMove", "mouseEnter", "mouseLeave", "keyUp", "mouseUp", "mouseWheel", "gestureScrollBegin", "undefined"]) {
       expect(isPersonInput(type)).toBe(false);
     }
     const asked = requestHelp(INITIAL_HANDOFF, ask("r1"), start, 0, timing);

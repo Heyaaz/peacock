@@ -238,8 +238,9 @@ export function takeControl(handoff: Handoff, page: PageInfo, now: number): Hand
 }
 
 /**
- * What a person does on the page that counts as starting to drive it: a key, a click, a wheel or a
- * touch, not a pointer passing over it. (Electron's `before-input-event` and `input-event` types.)
+ * What a person does on the page that counts as starting to drive it: a key, a click or a tap. Not a
+ * pointer passing over it, and not scrolling: reading the page to decide leaks nothing typed into it,
+ * and must leave 거절 on the card. (Electron's `before-input-event` and `input-event` types.)
  */
 const PERSON_INPUT: ReadonlySet<string> = new Set([
   "rawKeyDown",
@@ -247,11 +248,9 @@ const PERSON_INPUT: ReadonlySet<string> = new Set([
   "char",
   "mouseDown",
   "contextMenu",
-  "mouseWheel",
   "pointerDown",
   "touchStart",
   "gestureTap",
-  "gestureScrollBegin",
 ]);
 
 export function isPersonInput(type: string): boolean {
