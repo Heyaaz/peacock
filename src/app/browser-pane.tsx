@@ -48,6 +48,20 @@ function buildAgentConnectionSnippet(grant: BrowserPaneIssuedGrant, url: string)
     `# Protocol (NUL-delimited JSON frames over TCP 127.0.0.1:${grant.port}):`,
     `# 1. Send hello frame: {"secret":"${grant.secret}"}\\0`,
     `# 2. Call Target.getTargets -> Target.attachToTarget(flatten:true) -> Page.*/DOM.*/Input.*/Runtime.*`,
+    `#`,
+    `# If Peacock closes the connection, the grant was revoked (Take back, pane closed, app quit): stop.`,
+    `#`,
+    `# Asking the person for help (sign-in, captcha, passkey) - no page session needed:`,
+    `# 3. {"id":10,"method":"Peacock.requestHelp","params":{"reason":"Sign in to GitHub","kind":"sign-in"}}`,
+    `#    -> {"requestId":"...","state":"pending"}   kind: sign-in | captcha | verification | other`,
+    `#    Asking again while a request is open returns the same requestId.`,
+    `# 4. {"id":11,"method":"Peacock.helpStatus","params":{"requestId":"...","waitMs":60000}}`,
+    `#    Replies when the request moves on, or after waitMs (at most 60000). Ask again, on this or a new`,
+    `#    connection, until "state" is "ended": "outcome" is "handed-back" (url, title, reattach:true),`,
+    `#    "declined" (retryAfterMs), or "expired" (nobody answered within 10 minutes).`,
+    `# While the person has control your sessions are detached (Target.detachedFromTarget), and attach and`,
+    `# page commands fail with error -32010. Event Peacock.controlChanged tells each change of control;`,
+    `# attach again once it says "control":"agent".`,
   ].join("\n");
 }
 

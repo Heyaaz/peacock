@@ -871,6 +871,69 @@ before anything is created.
   attempts are being created, the unfinished ones are marked failed on the next
   start.
 
+## In-app browser: agent control and handing over
+
+The in-app browser (the globe button in a session's header) can be handed to a coding agent and
+back. The robot button in the browser's toolbar grants scoped CDP control of that one pane: the agent
+sees one page, opens only http and https pages, and cannot read cookies or upload files. "CDP 정보
+복사" copies the port, a one-time secret and the protocol notes. "권한 회수" (Take back), opening
+DevTools on the page, or closing the pane ends the grant and closes every agent connection at once:
+**to an agent, the connection closing means the grant was revoked.**
+
+### Asking the person for help
+
+When the agent reaches a step only a person should do (a sign-in, a captcha, a passkey), it asks with
+Peacock's own CDP commands. They need no page session and work while a person has control:
+
+- `Peacock.requestHelp {reason, kind?, waitMs?}` answers `{requestId, state: "pending", control,
+  expiresAt}`. `kind` is `sign-in`, `captcha`, `verification` or `other`. The reason is shown as
+  one plain line of at most 280 characters. A grant has one open request; asking again, from any
+  connection, returns the same `requestId`.
+- `Peacock.helpStatus {requestId, waitMs?}` answers the same shape. With `waitMs` (at most 60000)
+  the reply waits until the request moves on (taken, ended) or the time is up. The request belongs to
+  the grant, not to the connection, so a short-lived client can disconnect and ask again later. Ask
+  until `state` is `ended`:
+  - `outcome: "handed-back"`: the person took the page and gave it back. The reply carries the page's
+    `url` and `title` at that moment and `reattach: true`.
+  - `outcome: "declined"`: asking again within a minute is answered with the same decline
+    (`retryAfterMs`).
+  - `outcome: "expired"`: nobody answered within 10 minutes. A request the person has taken never
+    times out.
+- Every change of control is sent to connected clients as the event `Peacock.controlChanged`
+  (`control`: `agent`, `help_requested` or `human_control`, with the request's fields).
+
+The request appears in the browser's agent bar with the reason, the kind and the page, and two
+buttons: 제어하기 (take control) and 거절 (decline). When the browser is closed or another view is up, a
+banner at the top of the window says the agent asked and opens the browser. When the window is in the
+background or the browser is not on screen, a macOS notification says it too; pressing it brings
+Peacock forward with the browser open. 제어하기 is also in the agent bar without any request. Once a
+request ends, the bar keeps one line saying what was asked and how it ended for a few seconds.
+
+### While you have control
+
+- The agent's page sessions, and the iframe and worker sessions under them, are detached and the
+  agent is told with `Target.detachedFromTarget`. Attaching again and every page command fail with
+  error `-32010` (not `-32001`, "session not found"). A command that was already running when you
+  took the page has its result dropped and answered with `-32010`. No page events reach the agent,
+  and `Target.getTargets` keeps showing the page as it was when you took it.
+- It never goes back to the agent by itself. "돌려주기" (hand back) in the bar, or in the banner when
+  the browser is closed, gives it back; the agent attaches again.
+- On a narrow window the browser is laid over the conversation. While the agent waits on you, or
+  you have control, a card arriving in the conversation does not close it.
+
+This keeps a cooperating agent from incidentally watching what you type (page events, console logs,
+screencasts). It is not isolation from a hostile agent: a script it planted earlier (for example with
+`Page.addScriptToEvaluateOnNewDocument`, or code it ran on the page) can still run while you type,
+and after the hand-back the agent drives the page you signed in to.
+
+### Limits
+
+- The browser keeps its cookies and storage in memory only: sign-ins are gone when Peacock quits.
+- Pop-ups are not opened. A sign-in that opens a pop-up (some OAuth flows) loads in the same tab
+  instead, replacing the current page, and may not come back to it.
+- Passkeys, WebAuthn and other permission prompts are refused in the in-app browser. Sign in another
+  way, or open the page in an external browser.
+
 ## App updates
 
 Settings > General > Update shows the installed version and whether a newer release
