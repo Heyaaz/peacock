@@ -5,6 +5,7 @@ import { compactToolCommand, compactToolText } from "../composer-utils";
 import { Check, ChevronDown, ShieldCheck, Square, TerminalSquare, X } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { humanRuntimeText, toolDisplayName, toolStatusLabel } from "./format";
+import { LightboxImage } from "./image-lightbox";
 import { DiffView } from "./primitives";
 import { summarizeTool } from "./tool-summary";
 import { t } from "../i18n";
@@ -389,7 +390,7 @@ export function ToolCard({
         )}
         {tool.diff && <DiffView diff={tool.diff} path={tool.targetPath ?? summary.diffPath} />}
         {tool.images?.map((image, index) => (
-          <img
+          <LightboxImage
             key={`${tool.id}-image-${index}`}
             className="tool-image"
             src={image.dataUrl}
