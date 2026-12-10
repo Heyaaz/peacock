@@ -43,10 +43,15 @@ export function useInbox(
     setNavOpen(false);
     setCenterView((view) => (view === "inbox" ? "conversation" : "inbox"));
   }, [setCenterView, setNavOpen]);
+  // A watch notification opens the inbox; pressing a second one must not close it again.
+  const openInbox = useCallback(() => {
+    setNavOpen(false);
+    setCenterView("inbox");
+  }, [setCenterView, setNavOpen]);
   const inboxCount = useMemo(() => {
     const attention = summarizeSessionAttention(sessions);
     return attention.needsInput + attention.unreadCompleted;
   }, [sessions]);
 
-  return { toggleInbox, inboxCount };
+  return { toggleInbox, openInbox, inboxCount };
 }

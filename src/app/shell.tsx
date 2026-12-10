@@ -721,7 +721,7 @@ export default function App() {
   // an omp chat lists its subagents in a panel of its own (P6)
   const ompSubagents = useLiveSubagents(backend, ompChat?.id, subagentsOpen);
 
-  const { toggleInbox, inboxCount } = useInbox(
+  const { toggleInbox, openInbox, inboxCount } = useInbox(
     backend,
     chatId,
     centerView,
@@ -1063,6 +1063,7 @@ export default function App() {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    openInbox,
     setAppError,
     setSearchOpen,
     setFindOpen,

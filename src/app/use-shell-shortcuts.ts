@@ -36,6 +36,8 @@ export interface ShellShortcutsContext {
   selectSession: (sessionId: string) => void;
   resolveToolCall: (toolId: string, optionId: string, comment?: string) => void;
   toggleInbox: () => void;
+  /** Opens the inbox without toggling it; absent where nothing can ask for it. */
+  openInbox?: () => void;
   setAppError: (message: string) => void;
   setSearchOpen: Dispatch<SetStateAction<boolean>>;
   setFindOpen: Dispatch<SetStateAction<boolean>>;
@@ -67,6 +69,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    openInbox,
     setAppError,
     setSearchOpen,
     setFindOpen,
@@ -132,6 +135,10 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
           setAppError(invalidLinkMessage(shortcut.reason));
           return;
         }
+        if (shortcut.type === "inbox") {
+          openInbox?.();
+          return;
+        }
         const session = shortcutSessions[shortcut.index];
         if (!session) return;
         const groupId = parallelGroupIdOf(session.id);
@@ -182,6 +189,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     openLinkedSession,
     openNewSessionDialog,
     openParallelGroup,
+    openInbox,
     selectSession,
     selectedSession?.workspace,
     shortcutSessions,

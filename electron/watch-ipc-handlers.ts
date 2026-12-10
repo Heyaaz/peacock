@@ -5,6 +5,8 @@ import {
   validateFindingIds,
   validatePullWatchInput,
   validateWatchFeedback,
+  validateDigestCadence,
+  validateWatchDelivery,
   validateWatchId,
   validateWatchMute,
   validateWatchOptions,
@@ -48,6 +50,16 @@ export function registerWatchIpcHandlers(service: WatchService, security: IpcSec
       if (typeof enabled !== "boolean") throw new Error("invalid watch switch");
       return service.setEnabled(enabled);
     }),
+  );
+  ipcMain.handle(
+    WATCH_IPC.setDelivery,
+    security.guarded((_event, id: unknown, delivery: unknown) =>
+      service.setDelivery(validateWatchId(id), validateWatchDelivery(delivery)),
+    ),
+  );
+  ipcMain.handle(
+    WATCH_IPC.setDigestCadence,
+    security.guarded((_event, cadence: unknown) => service.setDigestCadence(validateDigestCadence(cadence))),
   );
   ipcMain.handle(
     WATCH_IPC.markSeen,

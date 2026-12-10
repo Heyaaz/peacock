@@ -3,10 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WatchState } from "../shared/watch-ipc.js";
+import type { WatchNotice } from "./watch-delivery.js";
 import type { CommandRunner } from "./repo-service.js";
 import {
   validateFindingIds,
+  validateDigestCadence,
   validatePullWatchInput,
+  validateWatchDelivery,
   validateWatchFeedback,
   validateWatchMute,
   validateWatchOptions,
@@ -21,6 +24,7 @@ let now: number;
 let answers: Array<unknown | Error>;
 let calls: Array<{ file: string; args: readonly string[]; env?: Readonly<Record<string, string>> }>;
 let notified: WatchState[];
+let notices: WatchNotice[];
 
 const run: CommandRunner = async (file, args, options) => {
   calls.push({ file, args, env: options?.env });
@@ -55,6 +59,7 @@ function service(extra: Partial<ConstructorParameters<typeof WatchService>[0]> =
     now: () => now,
     newId: () => `00000000-0000-4000-8000-${String((id += 1)).padStart(12, "0")}`,
     notify: (state) => notified.push(state),
+    announce: (notice) => notices.push(notice),
     ...extra,
   });
 }
@@ -65,6 +70,7 @@ beforeEach(async () => {
   answers = [];
   calls = [];
   notified = [];
+  notices = [];
 });
 
 afterEach(async () => {
@@ -121,7 +127,7 @@ describe("WatchService", () => {
     now = T0 + HOUR;
     answers.push(pull({ statusCheckRollup: [check("build", "FAILURE")] }));
     await first.tick();
-    const names = (await readdir(directory)).sort();
+    const names = (await readdir(directory)).filter((name) => name !== "config.json").sort();
     expect(names).toEqual([`${created.id}.json`]);
     const stored = JSON.parse(await readFile(path.join(directory, names[0]), "utf8"));
     expect(stored).toMatchObject({ version: 1, watch: { id: created.id }, snapshot: { headSha: "aaa" } });
@@ -201,7 +207,7 @@ describe("WatchService", () => {
     release({ stdout: JSON.stringify(pull()), stderr: "" });
     await looking;
     expect((await watches.read()).watches).toEqual([]);
-    expect(await readdir(directory)).toEqual([]);
+    expect(await readdir(directory)).toEqual(["config.json"]);
   });
 
   it("turns feedback into mutes and stops reporting the muted check", async () => {
@@ -267,6 +273,146 @@ describe("WatchService", () => {
     await vi.advanceTimersByTimeAsync(1);
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     watches.stop();
+  });
+});
+
+describe("delivery", () => {
+  async function watchWithFindings(watches: WatchService, delivery?: "immediate" | "digest" | "silent") {
+    const created = await watches.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    if (delivery) await watches.setDelivery(created.id, delivery);
+    answers.push(pull());
+    await watches.tick();
+    return created;
+  }
+
+  it("tells the person once for each finding of an immediate watch", async () => {
+    const watches = service();
+    await watchWithFindings(watches);
+    expect(notices).toEqual([]);
+    now = T0 + HOUR;
+    answers.push(
+      pull({
+        statusCheckRollup: [check("build", "FAILURE")],
+        reviews: [{ id: "r1", author: { login: "alice" }, state: "APPROVED" }],
+      }),
+    );
+    await watches.tick();
+    expect(notices.map((notice) => notice.kind === "finding" && (notice.finding.check ?? notice.finding.reviewer))).toEqual([
+      "build",
+      "alice",
+    ]);
+    expect(notices[0]).toMatchObject({ kind: "finding", watch: { repo: "acme/widgets", number: 12 } });
+    // the same state again tells nothing
+    now = T0 + 2 * HOUR;
+    answers.push(
+      pull({
+        statusCheckRollup: [check("build", "FAILURE")],
+        reviews: [{ id: "r1", author: { login: "alice" }, state: "APPROVED" }],
+      }),
+    );
+    await watches.tick();
+    expect(notices).toHaveLength(2);
+  });
+
+  it("keeps a silent watch's findings to the inbox", async () => {
+    const watches = service();
+    await watchWithFindings(watches, "silent");
+    now = T0 + HOUR;
+    answers.push(pull({ statusCheckRollup: [check("build", "FAILURE")] }));
+    await watches.tick();
+    expect(notices).toEqual([]);
+    expect((await watches.read()).findings[0].delivery).toBe("silent");
+  });
+
+  it("gathers digest findings on the cadence into one digest and one notice", async () => {
+    const watches = service();
+    await watchWithFindings(watches, "digest");
+    let state = await watches.read();
+    expect(state).toMatchObject({
+      digestCadence: "every-4h",
+      lastDigestAt: new Date(T0).toISOString(),
+      nextDigestAt: new Date(T0 + 4 * HOUR).toISOString(),
+    });
+    now = T0 + HOUR;
+    answers.push(
+      pull({
+        statusCheckRollup: [check("build", "FAILURE")],
+        reviews: [{ id: "r1", author: { login: "alice" }, state: "COMMENTED" }],
+      }),
+    );
+    await watches.tick();
+    expect(notices).toEqual([]);
+    state = await watches.read();
+    expect(state.findings.map((finding) => [finding.delivery, finding.digestId])).toEqual([
+      ["digest", undefined],
+      ["digest", undefined],
+    ]);
+
+    now = T0 + 4 * HOUR;
+    answers.push(
+      pull({
+        statusCheckRollup: [check("build", "FAILURE")],
+        reviews: [{ id: "r1", author: { login: "alice" }, state: "COMMENTED" }],
+      }),
+    );
+    await watches.tick();
+    expect(notices).toEqual([{ kind: "digest", count: 2 }]);
+    state = await watches.read();
+    const [digestId] = new Set(state.findings.map((finding) => finding.digestId));
+    expect(digestId).toBeDefined();
+    expect(state.findings.every((finding) => finding.digestId === digestId && finding.digestedAt === new Date(now).toISOString())).toBe(
+      true,
+    );
+    expect(state.nextDigestAt).toBe(new Date(T0 + 8 * HOUR).toISOString());
+
+    // nothing waiting: the clock moves and nobody is told
+    now = T0 + 8 * HOUR;
+    answers.push(
+      pull({
+        statusCheckRollup: [check("build", "FAILURE")],
+        reviews: [{ id: "r1", author: { login: "alice" }, state: "COMMENTED" }],
+      }),
+    );
+    await watches.tick();
+    expect(notices).toHaveLength(1);
+    expect((await watches.read()).lastDigestAt).toBe(new Date(T0 + 8 * HOUR).toISOString());
+  });
+
+  it("does not tell about a digest the person has already read", async () => {
+    const watches = service();
+    await watchWithFindings(watches, "digest");
+    now = T0 + HOUR;
+    answers.push(pull({ statusCheckRollup: [check("build", "FAILURE")] }));
+    await watches.tick();
+    await watches.markSeen((await watches.read()).findings.map((finding) => finding.id));
+    now = T0 + 4 * HOUR;
+    answers.push(pull({ statusCheckRollup: [check("build", "FAILURE")] }));
+    await watches.tick();
+    expect(notices).toEqual([]);
+    expect((await watches.read()).findings[0].digestId).toBeDefined();
+  });
+
+  it("keeps the cadence and the digest clock across restarts, and sends nothing while switched off", async () => {
+    const first = service();
+    await first.read();
+    expect(await first.setDigestCadence("daily")).toBe("daily");
+    const second = service();
+    expect(await second.read()).toMatchObject({
+      digestCadence: "daily",
+      lastDigestAt: new Date(T0).toISOString(),
+      nextDigestAt: new Date(T0 + 24 * HOUR).toISOString(),
+    });
+    await second.setEnabled(false);
+    now = T0 + 25 * HOUR;
+    await second.tick();
+    expect((await second.read()).lastDigestAt).toBe(new Date(T0).toISOString());
+  });
+
+  it("checks deliveries and cadences", () => {
+    expect(validateWatchDelivery("digest")).toBe("digest");
+    expect(() => validateWatchDelivery("loud")).toThrow();
+    expect(validateDigestCadence("twice-daily")).toBe("twice-daily");
+    expect(() => validateDigestCadence("weekly")).toThrow();
   });
 });
 

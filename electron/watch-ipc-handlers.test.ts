@@ -26,6 +26,8 @@ function setup() {
     setOptions: vi.fn(async () => ({})),
     unmute: vi.fn(async () => ({})),
     setEnabled: vi.fn(async (enabled: boolean) => enabled),
+    setDelivery: vi.fn(async () => ({})),
+    setDigestCadence: vi.fn(async (cadence: string) => cadence),
     markSeen: vi.fn(async () => undefined),
     feedback: vi.fn(async () => undefined),
     dismiss: vi.fn(async () => undefined),
@@ -56,6 +58,12 @@ describe("watch IPC", () => {
     expect(() => call(WATCH_IPC.setEnabled, "yes")).toThrow();
     expect(() => call(WATCH_IPC.markSeen, "f1")).toThrow();
     expect(() => call(WATCH_IPC.feedback, { findingId: "f1", verdict: "love" })).toThrow();
+    expect(() => call(WATCH_IPC.setDelivery, "w1", "loud")).toThrow();
+    expect(() => call(WATCH_IPC.setDigestCadence, "weekly")).toThrow();
+    await call(WATCH_IPC.setDelivery, "w1", "digest");
+    expect(service.setDelivery).toHaveBeenCalledWith("w1", "digest");
+    await call(WATCH_IPC.setDigestCadence, "daily");
+    expect(service.setDigestCadence).toHaveBeenCalledWith("daily");
     await call(WATCH_IPC.setEnabled, false);
     expect(service.setEnabled).toHaveBeenCalledWith(false);
     await call(WATCH_IPC.feedback, { findingId: "f1", verdict: "not-useful", reasons: ["mute-check"] });

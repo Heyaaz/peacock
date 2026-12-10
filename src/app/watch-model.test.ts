@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { PullWatch, WatchFinding, WatchState } from "../../shared/watch-ipc";
 import {
+  cadenceLabel,
+  deliveryLabel,
   findingDot,
   findingTitle,
   foundItems,
+  groupFound,
   muteLabel,
   pullLabel,
   RESOLVED_FINDING_WINDOW_MS,
@@ -23,6 +26,7 @@ function watch(extra: Partial<PullWatch> = {}): PullWatch {
     url: "https://github.com/acme/widgets/pull/12",
     ci: true,
     reviews: true,
+    delivery: "immediate",
     status: "active",
     mutes: [],
     notes: [],
@@ -50,6 +54,7 @@ describe("foundItems", () => {
   it("keeps what is still worth a row, newest first", () => {
     const state: WatchState = {
       enabled: true,
+      digestCadence: "every-4h",
       watches: [watch()],
       findings: [
         finding("old", { createdAt: at(1000) }),
@@ -66,7 +71,43 @@ describe("foundItems", () => {
   });
 });
 
+describe("groupFound", () => {
+  it("puts digest findings in their digest's card, and the waiting ones in the next card", () => {
+    const state: WatchState = {
+      enabled: true,
+      digestCadence: "every-4h",
+      watches: [watch()],
+      findings: [
+        finding("now", { createdAt: at(9000) }),
+        finding("quiet", { createdAt: at(8000), delivery: "silent" }),
+        finding("waiting", { createdAt: at(7000), delivery: "digest" }),
+        finding("d2-a", { createdAt: at(6000), delivery: "digest", digestId: "d2", digestedAt: at(6500) }),
+        finding("d1-a", { createdAt: at(1000), delivery: "digest", digestId: "d1", digestedAt: at(2000) }),
+        finding("d1-b", { createdAt: at(1500), delivery: "digest", digestId: "d1", digestedAt: at(2000) }),
+        finding("d3-gone", { delivery: "digest", digestId: "d3", digestedAt: at(3000), dismissedAt: at(3001) }),
+      ],
+    };
+    const groups = groupFound(foundItems(state, T0 + 10_000));
+    expect(groups.rows.map((item) => item.finding.id)).toEqual(["now", "quiet"]);
+    expect(groups.waiting.map((item) => item.finding.id)).toEqual(["waiting"]);
+    expect(groups.digests.map((digest) => [digest.id, digest.at, digest.items.map((item) => item.finding.id)])).toEqual([
+      ["d2", T0 + 6500, ["d2-a"]],
+      ["d1", T0 + 2000, ["d1-b", "d1-a"]],
+    ]);
+  });
+});
+
 describe("labels", () => {
+  it("names deliveries and cadences", () => {
+    expect(deliveryLabel("immediate")).toBe("바로 알림");
+    expect(deliveryLabel("digest")).toBe("묶음으로 알림");
+    expect(deliveryLabel("silent")).toBe("Inbox에만");
+    expect(cadenceLabel("hourly")).toBe("1시간마다");
+    expect(cadenceLabel("every-4h")).toBe("4시간마다");
+    expect(cadenceLabel("twice-daily")).toBe("하루 2번 (12시간마다)");
+    expect(cadenceLabel("daily")).toBe("하루 1번");
+  });
+
   it("names findings the way the inbox shows them", () => {
     expect(findingTitle(finding("a", { check: "CI / build" }))).toBe("CI 실패: CI / build");
     expect(findingTitle(finding("b", { kind: "review", reviewer: "alice", reviewState: "changes-requested" }))).toBe(
@@ -92,7 +133,7 @@ describe("labels", () => {
   });
 
   it("finds a pull request's watch and labels it", () => {
-    const state: WatchState = { enabled: true, watches: [watch()], findings: [] };
+    const state: WatchState = { enabled: true, digestCadence: "every-4h", watches: [watch()], findings: [] };
     expect(watchedPull(state, "ACME/Widgets", 12)?.id).toBe("w1");
     expect(watchedPull(state, "acme/widgets", 13)).toBeUndefined();
     expect(watchedPull(null, "acme/widgets", 12)).toBeUndefined();
