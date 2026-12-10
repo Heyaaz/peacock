@@ -1402,4 +1402,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "libghostty WASM 터미널 여는 중…": "Opening libghostty WASM terminal…",
   "터미널 연결이 끊어졌습니다": "Terminal connection lost",
   "터미널 종료": "Terminal exited",
+  "패널 폭 조절": "Resize panel",
+  "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
+    "Drag to resize the panel. Double-click to restore the default width.",
 };

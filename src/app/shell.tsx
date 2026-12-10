@@ -64,6 +64,7 @@ import {
   DeferredRepoView,
   DeferredSettingsDialog,
 } from "./deferred-views";
+import { ResizableSidePanel } from "./resizable-split";
 import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
@@ -1582,10 +1583,12 @@ export default function App() {
           }
           extraPanel={
             browserOpen ? (
-              <DeferredBrowserPane
-                initialUrl={browserUrl}
-                onClose={() => setBrowserOpen(false)}
-              />
+              <ResizableSidePanel kind="browser">
+                <DeferredBrowserPane
+                  initialUrl={browserUrl}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              </ResizableSidePanel>
             ) : filesPane.open ? (
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
@@ -1966,15 +1969,17 @@ export default function App() {
               />
             )}
             {viewSurface === "chat" && !agentChat && !rpcChat && inspectorOpen && (
-              <Inspector
-                session={selectedSession}
-                transcript={selectedTranscript}
-                liveSubagents={liveSubagents}
-                resuming={resumingId === selectedSession.id}
-                onResume={resumeSelectedSession}
-                revealToolId={inspectorToolId}
-                onClose={closeInspector}
-              />
+              <ResizableSidePanel kind="inspector">
+                <Inspector
+                  session={selectedSession}
+                  transcript={selectedTranscript}
+                  liveSubagents={liveSubagents}
+                  resuming={resumingId === selectedSession.id}
+                  onResume={resumeSelectedSession}
+                  revealToolId={inspectorToolId}
+                  onClose={closeInspector}
+                />
+              </ResizableSidePanel>
             )}
             {viewSurface === "chat" && !agentChat && (!rpcChat || selectedCapabilities?.git) && diffOpen && (
               <DiffPanel
@@ -1990,10 +1995,12 @@ export default function App() {
               />
             )}
             {browserOpen && (
-              <DeferredBrowserPane
-                initialUrl={browserUrl}
-                onClose={() => setBrowserOpen(false)}
-              />
+              <ResizableSidePanel kind="browser">
+                <DeferredBrowserPane
+                  initialUrl={browserUrl}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              </ResizableSidePanel>
             )}
             {!browserOpen && filesPane.open && (
               <DeferredFileViewerPane
