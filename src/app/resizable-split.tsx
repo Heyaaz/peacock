@@ -32,7 +32,7 @@ const HANDLE_CLASS = "side-panel-handle";
  * neighbour; an element laid over the row, hidden, or with no width takes none of it. A grip
  * belongs to its panel and is counted with it (see `siblingsWidth`).
  */
-export function measureSiblings(row: HTMLElement, slot: HTMLElement): SiblingBox[] {
+function measureSiblings(row: HTMLElement, slot: HTMLElement): SiblingBox[] {
   const boxes: SiblingBox[] = [];
   let before = true;
   for (const child of Array.from(row.children)) {
