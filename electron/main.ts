@@ -1465,7 +1465,7 @@ function createWindow(): BrowserWindow {
             assert(document.querySelector('.markdown-body h3'), 'Markdown heading did not render');
             assert(document.querySelector('.markdown-body table'), 'GitHub-flavored Markdown table did not render');
             assert(document.querySelector('.message-author strong')?.textContent?.trim() === 'GJC', 'The assistant is not labelled with the session agent');
-            assert(document.querySelector('.assistant-mark svg'), 'The assistant avatar did not render');
+            assert(document.querySelector('.assistant-mark svg, .assistant-mark img'), 'The assistant avatar did not render');
             assert(!document.querySelector('.runtime-badge, .model-badge'), 'Removed header labels still render');
             const inspectorControl = document.querySelector('button[title="세션 정보"]');
             assert(inspectorControl, 'Session inspector control did not render');
@@ -1668,7 +1668,7 @@ function createWindow(): BrowserWindow {
             await wait(100);
             assert(document.querySelector('.diff-panel'), 'Changed-files review panel did not render');
             assert(document.querySelector('.diff-panel')?.textContent?.includes('README.md'), 'Changed file did not render');
-            assert(document.querySelector('.diff-panel pre')?.textContent?.includes('+# Gajae'), 'Full diff patch did not render');
+            assert(document.querySelector('.diff-panel pre')?.textContent?.includes('+# Peacock'), 'Full diff patch did not render');
             document.querySelector('.diff-panel > header .icon-button')?.click();
 
             const forkTarget = document.querySelector('.session-row');
@@ -1698,7 +1698,7 @@ function createWindow(): BrowserWindow {
             const settingsNav = (label) => Array.from(document.querySelectorAll('.settings-dialog > nav button')).find((button) => button.textContent?.trim() === label);
             settingsNav('에이전트')?.click();
             await wait(100);
-            assert(document.querySelector('.agent-card[aria-label="Claude Code"]') && document.querySelectorAll('.agent-card').length === 4, 'Agent cards did not render');
+            assert(document.querySelector('.agent-card[aria-label="Claude Code"]') && document.querySelectorAll('.agent-card').length === 5, 'Agent cards did not render: ' + document.querySelectorAll('.agent-card').length);
             const gjcCard = document.querySelector('#agent-card-gjc');
             assert(gjcCard?.querySelector('input[list="gjc-model-profiles"]'), 'GJC model profile field did not render on its card');
             const approvalDropdown = gjcCard.querySelector('.dropdown-trigger[aria-label="GJC 기본 승인 방식"]');
@@ -1717,7 +1717,7 @@ function createWindow(): BrowserWindow {
             assert(document.querySelector('.settings-back'), 'A GJC page has no way back to the agents');
             settingsNav('승인 규칙')?.click();
             await wait(100);
-            assert(document.querySelectorAll('.approval-mode-row').length === 4, 'Approval modes by agent did not render');
+            assert(document.querySelectorAll('.approval-mode-row').length === 5, 'Approval modes by agent did not render: ' + document.querySelectorAll('.approval-mode-row').length);
             settingsNav('고급')?.click();
             await wait(100);
             assert(document.querySelector('.environment-check'), 'Diagnostics did not render under 고급');
