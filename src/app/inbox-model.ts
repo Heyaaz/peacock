@@ -34,7 +34,10 @@ interface InboxItemBase {
   key: string;
   section: InboxSectionId;
   title: string;
+  /** The project's name, for display. Two projects can share one: the group is told apart by `projectPath`. */
   project: string;
+  /** The project's root path, which is what rows are grouped by. */
+  projectPath: string;
   /** One line of what the work last said, when it is known without a read. */
   preview?: string;
   /** When the item last changed, for ordering and the elapsed label. */
@@ -52,6 +55,9 @@ export type InboxItem =
 
 /** One project's rows inside a section, in the section's own order. */
 export interface InboxGroup {
+  /** The project's root path: the group's key. */
+  path: string;
+  /** The project's name, for display. */
   project: string;
   items: InboxItem[];
 }
@@ -147,16 +153,23 @@ function byRecency(left: InboxItem, right: InboxItem): number {
   return right.at - left.at;
 }
 
+/** A path as a group key: two ways of writing one directory ("/work/app", "/work/app/") are one project. */
+function projectKeyOf(path: string): string {
+  return path.replace(/\/+$/u, "") || path;
+}
+
 /**
  * Splits a section's rows by project. Rows arrive newest first, so the groups come out ordered by
- * their newest row, and each group keeps that order.
+ * their newest row, and each group keeps that order. The project is its root path, not its name:
+ * two checkouts both called "app" are two groups (each shows its name, and the path as a tooltip).
  */
 export function groupByProject(items: readonly InboxItem[]): InboxGroup[] {
   const groups = new Map<string, InboxGroup>();
   for (const item of items) {
-    const group = groups.get(item.project);
+    const path = projectKeyOf(item.projectPath);
+    const group = groups.get(path);
     if (group) group.items.push(item);
-    else groups.set(item.project, { project: item.project, items: [item] });
+    else groups.set(path, { path, project: item.project, items: [item] });
   }
   return [...groups.values()];
 }
@@ -178,24 +191,26 @@ export function foldList<T>(
 }
 
 export function buildInbox(input: InboxInput): InboxSection[] {
-  const projectOf = new Map<string, string>();
+  const projectOf = new Map<string, { name: string; root: string }>();
   for (const project of input.projects)
     for (const session of project.sessions)
-      projectOf.set(session.id, project.name);
+      projectOf.set(session.id, { name: project.name, root: project.root });
 
   const items: InboxItem[] = [];
   for (const session of input.sessions) {
     const section = inboxSectionOf(session);
     if (!section) continue;
     const at = session.updatedAtMs;
+    const known = projectOf.get(session.id);
+    const projectPath = known?.root ?? projectPathOf(session);
     items.push({
       kind: "session",
       key: `session:${session.id}`,
       section,
       session,
       title: session.title,
-      project:
-        projectOf.get(session.id) ?? projectNameOf(projectPathOf(session)),
+      project: known?.name ?? projectNameOf(projectPath),
+      projectPath,
       preview: lastReplyLine(input.transcripts?.[session.id]),
       at: typeof at === "number" && Number.isFinite(at) ? at : undefined,
     });
@@ -221,6 +236,7 @@ export function buildInbox(input: InboxInput): InboxSection[] {
       run,
       title: automation.name,
       project: directoryName(automation.workspace),
+      projectPath: automation.workspace,
       preview: runPreview(run),
       at: finished,
     });

@@ -192,7 +192,7 @@ export function InboxView({
   }
 
   function renderGroup(section: InboxSection, group: InboxGroup) {
-    const rowsKey = `rows:${section.id}:${group.project}`;
+    const rowsKey = `rows:${section.id}:${group.path}`;
     const rows = foldList(
       group.items,
       INBOX_GROUP_ROWS_SHOWN,
@@ -200,14 +200,14 @@ export function InboxView({
     );
     return (
       <div
-        key={group.project}
+        key={group.path}
         className="inbox-group"
         role="group"
         aria-label={group.project}
         data-project={group.project}
       >
         <header>
-          <span>{group.project}</span>
+          <span title={group.path}>{group.project}</span>
           <small>{group.items.length}</small>
         </header>
         <ul>{rows.shown.map(renderItem)}</ul>

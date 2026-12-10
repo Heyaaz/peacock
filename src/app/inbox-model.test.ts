@@ -330,6 +330,42 @@ describe("groupByProject", () => {
     expect(failed.groups[0]!.items).toHaveLength(2);
   });
 
+  it("keeps two projects that share a name apart, by their root path", () => {
+    const sections = inbox([
+      session({ id: "one", status: "waiting", workspace: "/work/client-a/app", updatedAtMs: NOW - 1_000 }),
+      session({ id: "two", status: "waiting", workspace: "/work/client-b/app", updatedAtMs: NOW - 2_000 }),
+      session({ id: "three", status: "waiting", workspace: "/work/client-a/app", updatedAtMs: NOW - 3_000 }),
+    ]);
+    const waiting = sections.find((section) => section.id === "waiting")!;
+    // both are called "app", and are still two groups
+    expect(waiting.groups.map((group) => [group.project, group.path, group.items.map((item) => item.key)])).toEqual([
+      ["app", "/work/client-a/app", ["session:one", "session:three"]],
+      ["app", "/work/client-b/app", ["session:two"]],
+    ]);
+    // the badge and the section header still count every row
+    expect(waiting.items).toHaveLength(3);
+  });
+
+  it("groups a session and an automation run of the same folder together, whichever way the path is written", () => {
+    const sections = inbox([session({ id: "s", status: "failed", workspace: "/work/beta" })], {
+      automations: [automation({ workspace: "/work/beta/" })],
+      runs: [run({ id: "r", status: "failed", finishedAt: "2026-10-29T11:00:00Z" })],
+    });
+    const failed = sections.find((section) => section.id === "failed")!;
+    expect(failed.groups).toHaveLength(1);
+    expect(failed.groups[0]).toMatchObject({ project: "beta", path: "/work/beta" });
+  });
+
+  it("uses the project's root, not the session's own folder, when the project is known", () => {
+    const sessions = [session({ id: "deep", status: "waiting", workspace: "/work/mono/packages/ui" })];
+    const sections = buildInbox({
+      sessions,
+      projects: buildProjectGroups(sessions, [{ path: "/work/mono/packages/ui", root: "/work/mono", repository: true }]),
+      now: NOW,
+    });
+    expect(sections[0]!.groups[0]).toMatchObject({ project: "mono", path: "/work/mono" });
+  });
+
   it("returns no groups for no rows", () => {
     expect(groupByProject([] as InboxItem[])).toEqual([]);
   });

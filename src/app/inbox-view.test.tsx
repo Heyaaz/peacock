@@ -448,6 +448,24 @@ describe("InboxView project groups", () => {
     expect(names()).toEqual(["a", "b", "c", "d", "e"]);
   });
 
+  it("keeps two projects with one name apart, and opens one's fold without the other's", async () => {
+    const a = waiting("app", 5).map((item) => ({ ...item, id: `a-${item.id}`, workspace: "/work/client-a/app" }));
+    const b = waiting("app", 5, 100).map((item) => ({ ...item, id: `b-${item.id}`, workspace: "/work/client-b/app" }));
+    await mountView([...a, ...b]);
+
+    const boxes = () => [...inbox()!.querySelectorAll<HTMLElement>('[data-section="waiting"] .inbox-group')];
+    expect(boxes().map((box) => box.querySelector("header span")?.textContent)).toEqual(["app", "app"]);
+    // told apart by their paths, which the name's tooltip carries
+    expect(boxes().map((box) => box.querySelector("header span")?.getAttribute("title"))).toEqual([
+      "/work/client-a/app",
+      "/work/client-b/app",
+    ]);
+    expect(boxes().map((box) => box.querySelectorAll(".inbox-row").length)).toEqual([3, 3]);
+
+    await act(async () => moreButton(boxes()[0]!, "2개 더 보기").click());
+    expect(boxes().map((box) => box.querySelectorAll(".inbox-row").length)).toEqual([5, 3]);
+  });
+
   it("keeps a row's click opening its session after the fold opens", async () => {
     const onOpenSession = vi.fn();
     await mountView(waiting("alpha", 4), onOpenSession);
