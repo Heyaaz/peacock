@@ -683,6 +683,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "호스트에 다시 연결하는 중입니다.": "Reconnecting to host…",
   "호스트에 연결하는 중입니다.": "Connecting to host…",
   "호스트에 연결할 수 없습니다.": "Cannot connect to host.",
+  "{0}에 연결할 수 없습니다": "Can't connect to {0}",
+  "{0}에 연결할 수 없습니다 · 다시 연결 중": "Can't connect to {0} · reconnecting",
   "호스트의 loopback 포트입니다. Tailscale Serve가 이 포트로 연결합니다.":
     "This is the host's loopback port. Tailscale Serve connects to it.",
   "호스트의 응답을 읽을 수 없습니다.": "Could not read the host response.",

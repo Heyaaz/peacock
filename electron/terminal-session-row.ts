@@ -37,5 +37,8 @@ export function terminalAgentSession(
     surfaces: agent.chatRuntime ? ["terminal"] : [...agent.surfaces],
     ...(live.capabilities ? { capabilities: live.capabilities } : {}),
     ...(record.worktree ? { worktree: { ...record.worktree } } : {}),
+    ...(record.machineId ? { machineId: record.machineId } : {}),
+    ...(record.machineName ? { machineName: record.machineName } : {}),
+    ...(record.terminalAddress ? { terminalAddress: record.terminalAddress } : {}),
   };
 }

@@ -11986,6 +11986,39 @@ button.diff-line-number:hover {
 .session-allowances > span {
   min-width: 0;
   flex: 1 1 auto;
+
+/* --- Remote machine connection line ---
+   One line above the workspace when the remote machine the open session or files panel belongs to
+   is not connected. It takes the update button's shape (.sidebar-update: 32px tinted row, 16px
+   icon, 12px text) in the warning color. The grid gets a row for it only while it shows, so the
+   workspace keeps its own layout the rest of the time. */
+.app-shell.has-connection-banner {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.app-shell.has-connection-banner > .sidebar {
+  grid-row: 1 / span 2;
+}
+.connection-banner {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 12px 0;
+  padding: 0 9px;
+  color: var(--warning);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-radius: var(--radius-sm);
+  -webkit-app-region: drag;
+}
+.connection-banner > svg {
+  flex-shrink: 0;
+}
+.connection-banner__text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -12002,4 +12035,24 @@ button.diff-line-number:hover {
 }
 .session-allowances-off:hover {
   background: color-mix(in srgb, var(--overlay) 12%, transparent);
+
+.connection-banner__retry {
+  height: 22px;
+  margin-left: auto;
+  padding: 0 8px;
+  color: var(--warning);
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  border-radius: var(--radius-sm);
+  -webkit-app-region: no-drag;
+}
+.connection-banner__retry:hover {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+@media (max-width: 560px) {
+  /* One column here and the session list is a drawer, so the line spans the screen. */
+  .connection-banner {
+    grid-column: 1;
+  }
 }
