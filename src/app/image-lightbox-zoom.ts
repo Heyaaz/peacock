@@ -38,6 +38,25 @@ export function wheelZoom(zoom: number, deltaY: number): number {
   return clampZoom(zoom * Math.exp(-delta * 0.01));
 }
 
+/**
+ * The zoom a key asks for while the lightbox is up, or null for a key it does not use:
+ * + and = zoom in, - and _ zoom out, 0 returns to the fit.
+ */
+export function keyZoom(key: string, zoom: number): number | null {
+  switch (key) {
+    case "+":
+    case "=":
+      return stepZoom(zoom, 1);
+    case "-":
+    case "_":
+      return stepZoom(zoom, -1);
+    case "0":
+      return LIGHTBOX_MIN_ZOOM;
+    default:
+      return null;
+  }
+}
+
 /** Double click: a fitted picture zooms in, a zoomed one returns to the fit. */
 export function toggleZoom(zoom: number): number {
   return zoom > LIGHTBOX_MIN_ZOOM ? LIGHTBOX_MIN_ZOOM : LIGHTBOX_DOUBLE_CLICK_ZOOM;

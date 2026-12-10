@@ -3,6 +3,7 @@ import {
   LIGHTBOX_MAX_ZOOM,
   LIGHTBOX_MIN_ZOOM,
   clampZoom,
+  keyZoom,
   stepZoom,
   toggleZoom,
   wheelZoom,
@@ -57,6 +58,21 @@ describe("wheelZoom", () => {
   it("caps one notch so it cannot cross the whole range", () => {
     expect(wheelZoom(1, -10_000)).toBe(wheelZoom(1, -50));
     expect(wheelZoom(1, -10_000)).toBeLessThan(LIGHTBOX_MAX_ZOOM);
+  });
+});
+
+describe("keyZoom", () => {
+  it("zooms in on + and =, out on - and _, and returns to the fit on 0", () => {
+    expect(keyZoom("+", 1)).toBe(1.25);
+    expect(keyZoom("=", 1)).toBe(1.25);
+    expect(keyZoom("-", 2)).toBe(1.6);
+    expect(keyZoom("_", 2)).toBe(1.6);
+    expect(keyZoom("0", 4)).toBe(1);
+  });
+
+  it("is null for a key it does not use", () => {
+    expect(keyZoom("a", 1)).toBeNull();
+    expect(keyZoom("Enter", 1)).toBeNull();
   });
 });
 

@@ -13,6 +13,7 @@ import { t } from "../i18n";
 import {
   LIGHTBOX_MAX_ZOOM,
   LIGHTBOX_MIN_ZOOM,
+  keyZoom,
   stepZoom,
   toggleZoom,
   wheelZoom,
@@ -146,10 +147,9 @@ export function ImageLightbox({
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "+" || event.key === "=") setZoom((current) => stepZoom(current, 1));
-      else if (event.key === "-" || event.key === "_") setZoom((current) => stepZoom(current, -1));
-      else if (event.key === "0") setZoom(LIGHTBOX_MIN_ZOOM);
-      else return;
+      // Whether the key zooms does not depend on the zoom it starts from, so ask with the fit.
+      if (keyZoom(event.key, LIGHTBOX_MIN_ZOOM) === null) return;
+      setZoom((current) => keyZoom(event.key, current) ?? current);
       event.preventDefault();
     }
     window.addEventListener("keydown", keydown, true);
