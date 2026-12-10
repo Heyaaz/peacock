@@ -889,8 +889,9 @@ own CDP commands. They need no page session and work while the agent is off the 
   expiresAt}`. `kind` is `sign-in`, `captcha`, `verification` or `other`. The reason is shown as
   one plain line of at most 280 characters, with control and invisible formatting characters
   removed. A grant has one open request; asking again, from any connection, returns the same
-  `requestId`. **From this moment the agent is off the page** (see below), so whatever you type
-  before pressing 제어하기 does not reach it.
+  `requestId`. **From this moment the agent is off the page** (see below). Typing, clicking, scrolling
+  or touching the page then takes it for you, as 제어하기 does, so a timeout never hands a half-filled
+  form (a password, a code) back to the agent.
 - `Peacock.helpStatus {requestId, waitMs?}` answers the same shape. With `waitMs` (at most 60000)
   the reply waits until the request moves on (taken, ended) or the time is up. The request belongs to
   the grant, not to the connection, so a short-lived client can disconnect and ask again later. Ask
@@ -922,10 +923,11 @@ how it ended, until the next request or the next time you take the page, or unti
   `-32001`, "session not found"). A command that was still running ends at once with `-32010`;
   whatever it returns later is dropped. No page events reach the agent, and `Target.getTargets`
   keeps showing the page as it was when the hold began.
-- A decline or a timeout gives the page back to the agent at once (`Peacock.controlChanged` with
-  `reattach: true` and the page's `url` and `title`). 제어하기 turns the request into your control,
-  which never times out and never goes back to the agent by itself: "돌려주기" (hand back) in the bar,
-  or in the banner when the browser is closed, gives it back, and the agent attaches again.
+- A decline, or a timeout before you touch the page, gives it back to the agent at once
+  (`Peacock.controlChanged` with `reattach: true` and the page's `url` and `title`). 제어하기, or
+  starting to type, click, scroll or touch the page while the agent waits, turns the request into your
+  control, which never times out and never goes back to the agent by itself: "돌려주기" (hand back) in
+  the bar, or in the banner when the browser is closed, gives it back, and the agent attaches again.
 - On a narrow window the browser is laid over the conversation. While the agent waits on you, or
   you have control, a card arriving in the conversation does not close it.
 

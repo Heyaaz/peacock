@@ -61,6 +61,8 @@ function buildAgentConnectionSnippet(grant: BrowserPaneIssuedGrant, url: string)
     `#    Replies when the request moves on, or after waitMs (at most 60000). Ask again, on this or a new`,
     `#    connection, until "state" is "ended": "outcome" is "handed-back", "declined" (retryAfterMs) or`,
     `#    "expired" (nobody answered within 10 minutes), each with url, title and reattach:true.`,
+    `#    The person typing or clicking on the page takes it: the request turns "human_control" and`,
+    `#    no longer times out.`,
     `# Event Peacock.controlChanged tells each change of control; attach again once it says "control":"agent".`,
     `# Passkeys and WebAuthn do not work in this browser, so do not ask for them.`,
   ].join("\n");

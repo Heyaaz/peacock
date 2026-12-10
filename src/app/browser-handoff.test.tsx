@@ -44,7 +44,7 @@ describe("the browser handoff card", () => {
     expect(host.textContent).toContain("“Sign in to GitHub”");
     expect(host.textContent).toContain("github.com");
     expect(host.textContent).toContain("로그인");
-    expect(host.textContent).toContain("제어하기 전에 입력해도 에이전트는 이 페이지를 보지 못합니다");
+    expect(host.textContent).toContain("페이지에 입력을 시작하면 자동으로 내가 제어하는 상태로 바뀌어");
     expect(host.textContent).toContain("미리 심은 스크립트");
     act(() => button("제어하기").click());
     act(() => button("거절").click());

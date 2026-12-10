@@ -237,6 +237,38 @@ export function takeControl(handoff: Handoff, page: PageInfo, now: number): Hand
   };
 }
 
+/**
+ * What a person does on the page that counts as starting to drive it: a key, a click, a wheel or a
+ * touch, not a pointer passing over it. (Electron's `before-input-event` and `input-event` types.)
+ */
+const PERSON_INPUT: ReadonlySet<string> = new Set([
+  "rawKeyDown",
+  "keyDown",
+  "char",
+  "mouseDown",
+  "contextMenu",
+  "mouseWheel",
+  "pointerDown",
+  "touchStart",
+  "gestureTap",
+  "gestureScrollBegin",
+]);
+
+export function isPersonInput(type: string): boolean {
+  return PERSON_INPUT.has(type);
+}
+
+/**
+ * A person's input reached the page while the agent waits on them. The agent cannot send input then
+ * (its sessions are gone), so it is the person's: they are doing what was asked without pressing
+ * 제어하기, and the page becomes theirs as if they had. Left as a request, it would time out and hand
+ * the page back to the agent with a half-typed password or a code being entered on it. At any other
+ * time input changes nothing.
+ */
+export function personInput(handoff: Handoff, page: PageInfo, now: number): Handoff {
+  return handoff.control === "help_requested" ? takeControl(handoff, page, now) : handoff;
+}
+
 /** The person declines the open request, on page `page`; asking again waits out the cooldown. */
 export function decline(handoff: Handoff, page: PageInfo, now: number, timing: HandoffTiming): Handoff {
   const request = handoff.request;

@@ -1071,6 +1071,8 @@ const browserPaneViews = new BrowserPaneViews(
   {
     onClosed: (id) => browserCdpGateway?.revoke(id),
     getAgentControl: (id) => browserCdpGateway?.grantInfo(id),
+    // typing or clicking on a page the agent asked for help with is taking it (#242)
+    onPersonInput: (id) => browserCdpGateway?.personInput(id),
   },
 );
 browserCdpGateway = new PaneCdpGateway(

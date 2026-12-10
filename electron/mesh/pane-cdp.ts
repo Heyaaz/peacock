@@ -19,6 +19,7 @@ import {
   helpReply,
   holds,
   movedOn,
+  personInput,
   phaseOf,
   requestHelp,
   requestView,
@@ -220,6 +221,15 @@ export class PaneCdpGateway {
   /** The person takes pane `id`, asked for or not; false when it has no grant or they already hold it. */
   takeControl(id: string): boolean {
     return this.#transition(id, (handoff, page, now) => takeControl(handoff, page, now));
+  }
+
+  /**
+   * A person's key, click, wheel or touch reached pane `id` (browser-pane-views.ts). While the agent
+   * waits on them it makes the page theirs, as 제어하기 would; otherwise nothing happens.
+   */
+  personInput(id: string): boolean {
+    if (this.#grants.get(id)?.handoff.control !== "help_requested") return false;
+    return this.#transition(id, (handoff, page, now) => personInput(handoff, page, now));
   }
 
   /** The person declines the agent's open request on pane `id`. */

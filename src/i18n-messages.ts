@@ -1486,8 +1486,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "거절함": "Declined",
   "응답이 없어 만료됨": "Nobody answered in time",
   "에이전트가 도움을 요청했습니다": "The agent asked for your help",
-  "요청한 순간부터 에이전트의 페이지 연결을 끊고 명령을 막아, 제어하기 전에 입력해도 에이전트는 이 페이지를 보지 못합니다. 악의적인 에이전트를 막는 격리는 아니어서 미리 심은 스크립트와 돌려준 뒤의 로그인 상태는 막지 못합니다.":
-    "From the moment the agent asks, its page connections are cut and its commands refused, so it cannot see this page even if you type before taking control. This is not isolation from a hostile agent: a script it planted earlier, and the sign-in you leave behind, are not blocked.",
+  "요청한 순간부터 에이전트의 페이지 연결을 끊고 명령을 막습니다. 페이지에 입력을 시작하면 자동으로 내가 제어하는 상태로 바뀌어, 돌려주기 전까지 에이전트가 다시 붙지 못합니다. 악의적인 에이전트를 막는 격리는 아니어서 미리 심은 스크립트와 돌려준 뒤의 로그인 상태는 막지 못합니다.":
+    "From the moment the agent asks, its page connections are cut and its commands refused. Once you start typing or clicking on the page, you take control automatically, and the agent cannot attach again until you hand back. This is not isolation from a hostile agent: a script it planted earlier, and the sign-in you leave behind, are not blocked.",
   "브라우저 제어를 바꾸지 못했습니다.": "Could not change who controls the browser.",
   "결과 닫기": "Dismiss result",
   "제어하기": "Take control",

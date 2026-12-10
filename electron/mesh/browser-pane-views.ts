@@ -7,6 +7,7 @@ import type {
   BrowserPaneState,
 } from "../../shared/mesh-ipc.js";
 import type { PaneContents } from "./pane-cdp.js";
+import { isPersonInput } from "./pane-cdp-handoff.js";
 
 /**
  * Isolated in-memory session for Peacock's embedded browser panes.
@@ -36,6 +37,8 @@ export interface BrowserPaneViewsOptions {
   onClosed?: (id: string) => void;
   /** Returns active agent CDP grant metadata for pane `id`, if any. */
   getAgentControl?: (id: string) => BrowserPaneAgentControl | undefined;
+  /** A person's key, click, wheel or touch reached pane `id` (#242): the gateway decides what it means. */
+  onPersonInput?: (id: string) => void;
 }
 
 /**
@@ -203,6 +206,14 @@ export class BrowserPaneViews {
     this.views.set(id, view);
     const contents = view.webContents;
     this.harden(contents);
+
+    // What the person does on the page: keys before the page sees them, and the mouse, wheel and touch
+    // as they are sent to it.
+    const input = (type: string): void => {
+      if (isPersonInput(type)) this.options.onPersonInput?.(id);
+    };
+    contents.on("before-input-event", (_event, key) => input(key.type));
+    contents.on("input-event", (_event, event) => input(event.type));
 
     const emit = (error?: string): void => this.report(id, error);
     const applyZoom = (): void => contents.setZoomFactor(this.zoom.get(id) ?? 1);

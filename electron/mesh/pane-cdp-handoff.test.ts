@@ -14,7 +14,9 @@ import {
   helpKindOf,
   helpReply,
   holds,
+  isPersonInput,
   movedOn,
+  personInput,
   requestHelp,
   requestView,
   takeControl,
@@ -61,6 +63,25 @@ describe("pane-cdp-handoff", () => {
     expect(taken).toMatchObject({ control: "human_control", epoch: 1, frozen: start });
     expect(helpReply(taken, "r1", 10, timing)).toEqual({ requestId: "r1", state: "human_control", control: "human_control" });
     expect(takeControl(taken, login, 11)).toBe(taken);
+  });
+
+  it("makes the page the person's when they start typing or clicking on it while the agent waits", () => {
+    for (const type of ["keyDown", "rawKeyDown", "char", "mouseDown", "mouseWheel", "touchStart"]) {
+      expect(isPersonInput(type)).toBe(true);
+    }
+    for (const type of ["mouseMove", "mouseEnter", "mouseLeave", "keyUp", "mouseUp", "undefined"]) {
+      expect(isPersonInput(type)).toBe(false);
+    }
+    const asked = requestHelp(INITIAL_HANDOFF, ask("r1"), start, 0, timing);
+    const typed = personInput(asked, login, 5);
+    expect(typed).toMatchObject({ control: "human_control", epoch: 1, frozen: start, request: { acceptedAt: 5 } });
+    expect(expiryDelay(typed, 5, timing)).toBeUndefined();
+    expect(expire(typed, login, 1_000_000, timing)).toBe(typed);
+    // the agent driving, or the person already holding the page: input changes nothing
+    expect(personInput(INITIAL_HANDOFF, start, 0)).toBe(INITIAL_HANDOFF);
+    expect(personInput(typed, start, 6)).toBe(typed);
+    const declined = decline(requestHelp(INITIAL_HANDOFF, ask("r2"), start, 0, timing), start, 1, timing);
+    expect(personInput(declined, start, 2)).toBe(declined);
   });
 
   it("times out only an unanswered request, and lets the agent back on", () => {

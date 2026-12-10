@@ -12,8 +12,10 @@ import { t } from "../i18n";
  *
  * Both say plainly what the hold does and does not do: from the moment the agent asks, its sessions
  * are cut off the page and its commands refused, so a cooperating agent does not happen to watch
- * what the person types, even before they press 제어하기. It is not isolation from a hostile one: a
- * script it planted before, and the sign-in left behind after the hand-back, are still there.
+ * what the person types. A person who starts typing or clicking without pressing 제어하기 takes the
+ * page all the same, so a timeout cannot hand a half-filled form back. It is not isolation from a
+ * hostile agent: a script it planted before, and the sign-in left behind after the hand-back, are
+ * still there.
  *
  * Adapted from OpenBot (MIT, CopilotKit/openbot, app/src/components/computer/help-request-card.tsx).
  */
@@ -79,7 +81,7 @@ export function BrowserHandoffCard({
         </p>
         <p className="browser-handoff__note">
           {t(
-            "요청한 순간부터 에이전트의 페이지 연결을 끊고 명령을 막아, 제어하기 전에 입력해도 에이전트는 이 페이지를 보지 못합니다. 악의적인 에이전트를 막는 격리는 아니어서 미리 심은 스크립트와 돌려준 뒤의 로그인 상태는 막지 못합니다.",
+            "요청한 순간부터 에이전트의 페이지 연결을 끊고 명령을 막습니다. 페이지에 입력을 시작하면 자동으로 내가 제어하는 상태로 바뀌어, 돌려주기 전까지 에이전트가 다시 붙지 못합니다. 악의적인 에이전트를 막는 격리는 아니어서 미리 심은 스크립트와 돌려준 뒤의 로그인 상태는 막지 못합니다.",
           )}
         </p>
         <div className="browser-handoff__actions">

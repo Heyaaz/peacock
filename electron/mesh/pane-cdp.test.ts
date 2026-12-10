@@ -697,6 +697,37 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(resultOf(status.msg)).toMatchObject({ state: "human_control", control: "human_control" });
   });
 
+  it("makes the page the person's when their input reaches it while the agent waits, so it never times out", async () => {
+    useFakeClock();
+    const { gateway } = setup({ timing: { responseMs: 30_000 }, now: () => Date.now() });
+    expect(gateway.personInput("pane-h")).toBe(false);
+    const issued = await gateway.issueGrant("pane-h");
+    const client = connect(issued.port, issued.secret);
+    // the agent drives: a person clicking on the page takes nothing
+    expect(gateway.personInput("pane-h")).toBe(false);
+    expect(gateway.grantInfo("pane-h")?.control).toBe("agent");
+
+    const asked = await client.call(1, "Peacock.requestHelp", { reason: "Sign in" });
+    const requestId = resultOf(asked.msg).requestId as string;
+    client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 60_000 } });
+    await handled(client, 3);
+    vi.advanceTimersByTime(29_000);
+    expect(gateway.personInput("pane-h")).toBe(true);
+    expect(gateway.personInput("pane-h")).toBe(false);
+    const held = await client.until((msg) => msg.id === 2);
+    expect(resultOf(held.msg)).toMatchObject({ requestId, state: "human_control", control: "human_control" });
+    expect(held.before.filter(isControlChanged).map((msg) => msg.params)).toEqual([
+      expect.objectContaining({ control: "human_control", requestId, state: "human_control" }),
+    ]);
+    // a password half typed is never handed back by a timeout
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(gateway.grantInfo("pane-h")).toMatchObject({
+      control: "human_control",
+      request: { id: requestId, state: "human_control" },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("sets the timeout again when its timer fires before the clock says the request is due", async () => {
     useFakeClock();
     // the clock the request is dated by runs behind the timers, as Date.now can behind a busy loop's time
