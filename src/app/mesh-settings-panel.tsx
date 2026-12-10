@@ -179,7 +179,7 @@ export function MeshSettingsPanel({
 
       <SettingsSection
         title="연결된 원격 머신 (Windows · Mac · Linux)"
-        description="집 Windows PC(doriface-host)나 다른 Mac(Peacock/doriface-host)을 SSH·VPN 없이 E2EE 릴레이로 연결합니다."
+        description="집 Windows PC나 다른 Mac을 SSH·VPN 없이 E2EE 릴레이로 연결합니다."
         actions={
           <div className="mesh-inline-row">
             <div className="mesh-mode-tabs" role="group" aria-label="기기 보기 전환">
@@ -260,7 +260,7 @@ export function MeshSettingsPanel({
                 <span>페어링 링크 (doriface://pair#… 또는 https://…/pair#…)</span>
                 <input
                   type="text"
-                  placeholder="원격 머신에서 doriface-host pair로 출력된 링크를 붙여넣으세요"
+                  placeholder="원격 머신에서 발급한 페어링 링크를 붙여넣으세요"
                   value={linkInput}
                   onChange={(e) => setLinkInput(e.target.value)}
                 />
@@ -320,7 +320,7 @@ export function MeshSettingsPanel({
               <span>릴레이 URL (비우면 링크/기본값 사용)</span>
               <input
                 type="text"
-                placeholder={state?.defaultRelayUrl ?? "https://relay-doriface.omo.dev"}
+                placeholder={state?.defaultRelayUrl ?? "기본 릴레이"}
                 value={pairRelayInput}
                 onChange={(e) => setPairRelayInput(e.target.value)}
               />
@@ -390,8 +390,8 @@ export function MeshSettingsPanel({
 
         {machines.length === 0 ? (
           <p className="settings-empty">
-            연결된 원격 머신이 없습니다. Windows PC나 집 Mac에서{" "}
-            <code>doriface-host pair</code>를 실행한 뒤 링크나 8자리 코드를 입력하세요.
+            연결된 원격 머신이 없습니다. 다른 Mac의 이 화면에서 페어링 QR/코드를 발급하거나, Windows PC에서{" "}
+            <code>doriface-host pair</code>로 링크를 발급한 뒤 입력하세요.
           </p>
         ) : (
           <div className="mesh-machine-list">
@@ -575,7 +575,7 @@ export function MeshSettingsPanel({
               <input
                 type="text"
                 value={relayDraft}
-                placeholder={state?.defaultRelayUrl ?? "https://relay-doriface.omo.dev"}
+                placeholder={state?.defaultRelayUrl ?? "기본 릴레이"}
                 onChange={(e) => setRelayDraft(e.target.value)}
               />
               <button
@@ -839,7 +839,7 @@ export function MeshSettingsPanel({
 
       <SettingsSection
         title="터미널 렌더러 엔진 (libghostty WASM · xterm.js)"
-        description="Doriterm에서 사용하는 Ghostty v1.4.0 WebAssembly (libghostty + WebGL2 + Kitty 그래픽) 렌더러 또는 기존 xterm.js 중 선택합니다."
+        description="Ghostty v1.4.0 WebAssembly (libghostty + WebGL2 + Kitty 그래픽) 렌더러 또는 기존 xterm.js 중 선택합니다."
       >
         <div className="settings-toggle-row">
           <span>

@@ -214,7 +214,7 @@ export function parsePairingLink(url: string): ParsedPairingLink {
     return base64urlDecode(encoded);
   };
   if (!fragment.has("p") && fragment.has("c")) {
-    throw new Error("this pairing link comes from an older doriface-host; run doriface-host pair again");
+    throw new Error("this pairing link comes from an older host; issue a new pairing link there");
   }
   const noiseStaticPub = key("k");
   const signPub = key("s");

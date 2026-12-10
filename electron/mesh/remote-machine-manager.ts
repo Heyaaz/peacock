@@ -103,7 +103,7 @@ export class RemoteMachineManager {
   }): Promise<StoredRemoteMachine> {
     const parsed = parsePairingLink(input.link.trim());
     if (!parsed) {
-      throw new Error("Invalid Doriterm pairing link (expected doriface://pair#... or https://.../pair#...).");
+      throw new Error("Invalid pairing link (expected doriface://pair#... or https://.../pair#...).");
     }
     const relayUrl = input.relayUrl?.trim() || parsed.relayUrl;
     const pairing: PairingSecret = {

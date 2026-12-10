@@ -317,7 +317,7 @@ export function SettingsDialog({
     agents: t("이 Mac의 에이전트와, 새 세션이 시작할 때 쓰는 설정"),
     approvals: t("묻지 않고 넘어가는 것과 승인할 수 있는 곳"),
     projects: t("프로젝트별 worktree 기본값, setup 스크립트, 복사할 파일"),
-    mesh: "Windows·Mac 여러 기기를 SSH·VPN 없이 E2EE 릴레이로 연결합니다 (Doriterm 호환)",
+    mesh: "Windows·Mac 여러 기기를 SSH·VPN 없이 E2EE 릴레이로 연결합니다",
     remote: t("휴대폰에서 이 Mac의 세션을 보고 조작합니다"),
     advanced: t("herdr-core, 데이터 폴더, 진단"),
     gjcSettings: t("터미널의 GJC와 함께 쓰는 설정입니다"),
