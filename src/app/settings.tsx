@@ -26,6 +26,7 @@ import { readStoredTheme, setThemeMode, type ThemeMode } from "../theme";
 import { getLanguage, setLanguageMode, t, useLanguageMode } from "../i18n";
 import { LazyViewBoundary } from "./lazy-boundary";
 import { AutomationPanel, ManagementPanel } from "./panels";
+import { UsageReportPanel } from "./usage-report";
 import { Dropdown } from "./primitives";
 import { AppUpdateRow } from "./app-update-row";
 import { QuickInputShortcutRow } from "./quick-input-shortcut-row";
@@ -329,7 +330,7 @@ export function SettingsDialog({
     gjcSettings: t("터미널의 GJC와 함께 쓰는 설정입니다"),
     mcp: t("GJC가 불러오는 MCP 서버"),
     skills: t("GJC가 찾은 스킬과 설치한 플러그인"),
-    usage: t("GJC 세션의 모델별 토큰, 캐시, 비용"),
+    usage: t("GJC 기록의 기간별 토큰, 캐시, 비용"),
     automations: t("앱이 닫혀 있어도 정한 시간에 GJC 작업을 실행합니다"),
   };
   const navItems: { id: Exclude<SettingsTab, GjcPage>; label: string; icon: ReactNode }[] = [
@@ -523,7 +524,7 @@ export function SettingsDialog({
     if (
       !managementBridge ||
       management ||
-      !["mcp", "skills", "usage"].includes(tab)
+      !["mcp", "skills"].includes(tab)
     )
       return;
     let active = true;
@@ -1127,7 +1128,16 @@ export function SettingsDialog({
           {tab === "advanced" && <AdvancedSettingsPanel bridge={settingsBridge} onLogin={onLogin} />}
 
           {tab === "gjcSettings" && <GjcSettingsPanel bridge={settingsBridge} />}
-          {(tab === "mcp" || tab === "skills" || tab === "usage") && (
+          {tab === "usage" && (
+            <div className="settings-stack">
+              {managementBridge ? (
+                <UsageReportPanel bridge={managementBridge} workspace={preferences.workspace} />
+              ) : (
+                <p className="settings-empty">{t("데스크톱 앱에서 볼 수 있습니다.")}</p>
+              )}
+            </div>
+          )}
+          {(tab === "mcp" || tab === "skills") && (
             <div className="settings-stack">
               {managementLoading && (
                 <p className="settings-empty">{t("불러오는 중…")}</p>

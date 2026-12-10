@@ -6,6 +6,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { runtimeEnvironment } from './runtime-path.js'
+import { UsageReportService } from './usage-report.js'
 import type {
   ManagementSnapshot,
   McpServerInput,
@@ -14,6 +15,7 @@ import type {
   SkillSummary,
   UsageStats,
 } from '../shared/agent-contract.js'
+import type { UsageReport, UsageReportQuery } from '../shared/usage-report.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_OUTPUT = 4 * 1024 * 1024
@@ -80,7 +82,22 @@ function validatePinnedPluginTarget(target: string): string {
 type CommandRunner = typeof execFileAsync
 
 export class ManagementService {
-  constructor(private executable = 'gjc', private readonly runner: CommandRunner = execFileAsync) {}
+  private readonly usageReport: UsageReportService
+
+  constructor(
+    private executable = 'gjc',
+    private readonly runner: CommandRunner = execFileAsync,
+    usageDatabasePath?: () => string,
+  ) {
+    // `gjc stats` reads the session files into GJC's call log before it prints, which is the
+    // synchronization the usage report waits for.
+    this.usageReport = new UsageReportService({
+      sync: async (workspace) => {
+        await this.runStatsJson(workspace)
+      },
+      ...(usageDatabasePath ? { databasePath: usageDatabasePath } : {}),
+    })
+  }
 
   setExecutable(executable: string): void {
     this.executable = executable || 'gjc'
@@ -170,7 +187,10 @@ export class ManagementService {
       this.runJson(['mcp', 'list', '--project', '--json'], workspace),
       this.runJson(['skills', 'discover', '--json'], workspace),
       this.runJson(['plugin', 'list', '--json'], workspace),
-      this.runStatsJson(workspace),
+      this.runStatsJson(workspace).then((stats) => {
+        this.usageReport.noteSynced()
+        return stats
+      }),
     ])
     const mcpServers: McpServerSummary[] = ([['user', userMcpRaw], ['project', projectMcpRaw]] as const).flatMap(([scope, raw]) => {
       const mcpRecord = record(raw)
@@ -244,6 +264,11 @@ export class ManagementService {
       }),
     }
     return { mcpServers, skills, plugins, usage, refreshedAt: new Date().toISOString() }
+  }
+
+  /** The usage report: GJC's call log over a range of local days. See `UsageReportService`. */
+  async getUsageReport(workspace: string, query: UsageReportQuery): Promise<UsageReport> {
+    return this.usageReport.getReport(validateWorkspace(workspace), query)
   }
 
   private async mutate(workspace: string, args: string[]): Promise<ManagementSnapshot> {
