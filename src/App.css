@@ -11735,4 +11735,54 @@ button.diff-line-number:hover {
 }
 .nudge-card__close {
   flex: none;
+
+/* Automations: step limit note (#245) */
+.automation-form .automation-note {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+
+/* Automations: one fact per row and five bands (#254) */
+.automation-list article > header {
+  align-items: center;
+}
+.automation-list article > header > .automation-row-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+.automation-list article > header > .automation-row-title {
+  flex: 1;
+  min-width: 0;
+}
+.automation-list article > header > .automation-row-title > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.automation-row.is-running .automation-row-icon {
+  color: var(--accent-bright);
+}
+.automation-row.is-running .automation-row-icon svg {
+  animation: spin 0.9s linear infinite;
+}
+.automation-row.is-failed .automation-row-icon,
+.automation-row.is-disabled .automation-row-icon {
+  color: var(--warning, #e6b450);
+}
+.automation-list article .automation-fact.is-running {
+  color: var(--text-primary);
+}
+.automation-list article .automation-fact.is-warning {
+  color: var(--warning, #e6b450);
+}
+.automation-row.is-off > header > .automation-row-icon,
+.automation-row.is-off > header > .automation-row-title {
+  opacity: 0.55;
+}
+@media (prefers-reduced-motion: reduce) {
+  .automation-row.is-running .automation-row-icon svg {
+    animation: none;
+  }
 }

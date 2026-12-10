@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { AUTOMATION_LAST_STEP_NOTICE, withLastStepNotice } from '../shared/automation-step-limit.js'
 import {
   AutomationService,
   automationPlist,
@@ -44,7 +45,7 @@ describe('automation service contracts', () => {
     const concurrent = await Promise.all([service.runNow(created.id), service.runNow(created.id)])
     expect(concurrent.map((run) => run.status).sort()).toEqual(['completed', 'skipped'])
     expect(concurrent.find((run) => run.status === 'completed')).toMatchObject({ exitCode: 0 })
-    expect(spawnCalls[0]).toMatchObject({ executable: '/usr/local/bin/gjc', args: ['--print', '--mpreset', 'codex-medium', '--thinking', 'high', '--worktree', 'Review changes'], options: { cwd: '/tmp', shell: false } })
+    expect(spawnCalls[0]).toMatchObject({ executable: '/usr/local/bin/gjc', args: ['--print', '--mpreset', 'codex-medium', '--thinking', 'high', '--worktree', withLastStepNotice('Review changes')], options: { cwd: '/tmp', shell: false } })
     await service.updateEnabled(created.id, false)
     expect((await service.list())[0]?.enabled).toBe(false)
     await service.delete(created.id)
@@ -424,5 +425,136 @@ describe('automation service contracts', () => {
     } finally {
       errors.mockRestore()
     }
+  })
+})
+
+describe('automation fatigue rule', () => {
+  /** A spawn whose children exit with the next code in the list (the last one repeats). */
+  const exitingWith = (codes: number[]) => {
+    let index = 0
+    return (() => {
+      const code = codes[Math.min(index, codes.length - 1)]!
+      index += 1
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; pid?: number; kill(): boolean }
+      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.pid = 1234; child.kill = () => true
+      setTimeout(() => child.emit('close', code), 1)
+      return child
+    }) as never
+  }
+  const draft = { name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily' as const, time: '09:30' as const }, enabled: true, worktree: false }
+
+  it('reports the first failure, keeps the rest in history, and switches off on the tenth', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-fatigue-'))
+    const launchCalls: string[][] = []
+    const service = new AutomationService({ directory, launchAgentsDirectory: path.join(directory, 'agents'), electronPath: '/Applications/Gajae', workerPath: '/app/automation-worker.js', gjcExecutable: '/usr/local/bin/gjc', platform: 'darwin', launchctl: (args) => { launchCalls.push(args) }, spawnProcess: exitingWith([1]) })
+    const created = await service.create(draft)
+    expect(created.consecutiveFailures).toBe(0)
+
+    const reports: Array<string | undefined> = []
+    for (let attempt = 0; attempt < 10; attempt += 1) reports.push((await service.runNow(created.id)).failureReport)
+    expect(reports).toEqual(['first', ...Array(8).fill('repeat'), 'disabled'])
+
+    const [stored] = await service.list()
+    expect(stored).toMatchObject({ enabled: false, disabledReason: 'consecutive-failures', consecutiveFailures: 10, nextRunAt: null })
+    // The app process unloads the schedule at once; a worker could not.
+    expect(launchCalls.filter((call) => call[0] === 'unload').length).toBeGreaterThan(1)
+    expect(await readdir(path.join(directory, 'agents'))).toEqual([])
+
+    // launchd may still wake the worker once; it skips and says why.
+    expect(await service.runScheduled(created.id)).toMatchObject({ status: 'skipped', reason: '연속 실패로 꺼진 자동화입니다.' })
+    expect((await service.list())[0]?.consecutiveFailures).toBe(10)
+  })
+
+  it('starts the count over after a success and after switching on again', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-fatigue-reset-'))
+    // fail, fail, succeed, then failures until the limit
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: exitingWith([1, 1, 0, 1]) })
+    const created = await service.create(draft)
+
+    const first = await service.runNow(created.id)
+    const second = await service.runNow(created.id)
+    const success = await service.runNow(created.id)
+    const afterSuccess = await service.runNow(created.id)
+    expect([first.failureReport, second.failureReport, success.failureReport, afterSuccess.failureReport]).toEqual(['first', 'repeat', undefined, 'first'])
+    expect((await service.list())[0]?.consecutiveFailures).toBe(1)
+
+    for (let attempt = 0; attempt < 9; attempt += 1) await service.runNow(created.id)
+    expect((await service.list())[0]).toMatchObject({ enabled: false, disabledReason: 'consecutive-failures', consecutiveFailures: 10 })
+
+    const reenabled = await service.updateEnabled(created.id, true)
+    expect(reenabled).toMatchObject({ enabled: true, consecutiveFailures: 0 })
+    expect(reenabled.disabledReason).toBeUndefined()
+    // Only failures since it was switched on count, so the next one is a first failure.
+    expect((await service.runNow(created.id)).failureReport).toBe('first')
+  })
+
+  it('does not rewrite the definitions for a success that has nothing to reset', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-fatigue-quiet-'))
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: exitingWith([0]) })
+    const created = await service.create(draft)
+    const before = await readFile(path.join(directory, 'automations.json'), 'utf8')
+    expect((await service.runNow(created.id)).failureReport).toBeUndefined()
+    expect(await readFile(path.join(directory, 'automations.json'), 'utf8')).toBe(before)
+  })
+
+  it('keeps a definition saved by the app while a worker records an outcome', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-fatigue-race-'))
+    const options = { directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none' as const }
+    const app = new AutomationService(options)
+    // A second service on the same directory stands in for the scheduled worker.
+    const worker = new AutomationService({ ...options, spawnProcess: exitingWith([1]) })
+    const watched = await app.create(draft)
+
+    const runs = Array.from({ length: 6 }, () => worker.runNow(watched.id))
+    const saves = Array.from({ length: 6 }, (_value, index) => app.create({ ...draft, name: `Saved ${index}` }))
+    await Promise.all([...runs, ...saves])
+
+    const stored = await app.list()
+    expect(stored).toHaveLength(7)
+    // The runs overlap, so some are skipped; each real failure was counted once.
+    const counted = (await worker.listRuns(watched.id)).filter((run) => run.status === 'failed').length
+    expect(stored.find((item) => item.id === watched.id)?.consecutiveFailures).toBe(counted)
+    expect(counted).toBeGreaterThan(0)
+  })
+})
+
+describe('automation step limit', () => {
+  const draft = { name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily' as const, time: '09:30' as const }, enabled: true, worktree: false }
+  const finishingSpawn = (calls: string[][]) => ((_executable: string, args: string[]) => {
+    calls.push(args)
+    const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; pid?: number; kill(): boolean }
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.pid = 1234; child.kill = () => true
+    setTimeout(() => child.emit('close', 0), 1)
+    return child
+  }) as never
+
+  it('validates the ceiling and stores the default when none is given', () => {
+    const base = { name: 'x', prompt: 'p', workspace: '/tmp/project', schedule: { kind: 'daily', time: '09:00' }, enabled: true, worktree: false }
+    expect(validateAutomationInput(base).maxSteps).toBe(100)
+    expect(validateAutomationInput({ ...base, maxSteps: 25 }).maxSteps).toBe(25)
+    for (const maxSteps of [0, 1.5, 1001, '10', null]) expect(() => validateAutomationInput({ ...base, maxSteps })).toThrow('invalid max steps')
+  })
+
+  it('ends the prompt with the last-step notice and records the ceiling on the run', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-steps-'))
+    const calls: string[][] = []
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: finishingSpawn(calls) })
+    const created = await service.create({ ...draft, maxSteps: 7 })
+    expect(created.maxSteps).toBe(7)
+
+    const run = await service.runNow(created.id)
+    expect(calls[0]!.at(-1)).toBe(`Review changes\n\n${AUTOMATION_LAST_STEP_NOTICE}`)
+    // The GJC CLI has no step limit option, so nothing but the timeout enforces it.
+    expect(calls[0]).not.toContain('--max-turns')
+    expect(run.stepLimit).toEqual({ max: 7, enforced: false })
+    expect((await service.listRuns(created.id))[0]?.stepLimit).toEqual({ max: 7, enforced: false })
+  })
+
+  it('runs a record saved before the ceiling existed with the default', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-steps-legacy-'))
+    const calls: string[][] = []
+    await writeFile(path.join(directory, 'automations.json'), JSON.stringify([{ id: 'old', name: 'Old', prompt: 'Review', workspace: '/tmp', enabled: true, worktree: false, schedule: { kind: 'daily', time: '09:00' }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', nextRunAt: null }]))
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: finishingSpawn(calls) })
+    expect((await service.runNow('old')).stepLimit).toEqual({ max: 100, enforced: false })
   })
 })
