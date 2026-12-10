@@ -86,6 +86,11 @@ export function ResizableSidePanel({
 }) {
   const slotRef = useRef<HTMLDivElement>(null);
   const [rowWidth, setRowWidth] = useState<number | undefined>(undefined);
+  // Until the row is measured the panel takes no room. Mounting it beside the conversation at a
+  // guessed width squeezed the transcript for the rest of that commit, and the rows it measured
+  // then (tall, at a sliver of the width) threw its reading position off, even where the panel
+  // then turned out to go over the conversation and never take a pixel from it.
+  const [measured, setMeasured] = useState(false);
   // what the other panels in the row take of it
   const [taken, setTaken] = useState(0);
   const [stored, setStored] = useState<number | undefined>(() => readStoredPanelWidth(kind));
@@ -110,6 +115,7 @@ export function ResizableSidePanel({
       // a row that is not laid out (hidden, or no layout engine) is no room to judge by
       setRowWidth(row.clientWidth > 0 ? row.clientWidth : undefined);
       setTaken(siblingsWidth(measureSiblings(row, slot)));
+      setMeasured(true);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -135,7 +141,7 @@ export function ResizableSidePanel({
 
   const room = rowWidth === undefined ? undefined : rowWidth - taken;
   const layout = panelLayout(stored, kind, room, rowWidth);
-  const { overlay } = layout;
+  const overlay = layout.overlay || !measured;
   const width = dragWidth ?? layout.width;
   const widest = maxPanelWidth(room);
 
@@ -144,9 +150,10 @@ export function ResizableSidePanel({
   useEffect(() => {
     reportOverlay.current = onOverlayChange;
   });
+  // a guess made before the row was measured is not news
   useEffect(() => {
-    reportOverlay.current?.(overlay);
-  }, [overlay]);
+    if (measured) reportOverlay.current?.(overlay);
+  }, [overlay, measured]);
   useEffect(() => () => reportOverlay.current?.(false), []);
 
   // a drag that is let go of without keeping its width: the pointer was cancelled, or the grip went away
