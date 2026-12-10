@@ -1,0 +1,46 @@
+{
+  "ghosttyTag": "v1.4.0",
+  "ghosttyCommit": "83fb95624b0439ee660c2679b43b38c8b63769cd",
+  "ghosttyArchiveSha256": "7759929eadaddf602d6fd5ad6b3403d854b91b7083975cd984bb525bc8275187",
+  "wtermTag": "v0.6.1",
+  "wtermCommit": "3a6dd93580e5038de4ea32db6c0802d058bf9f89",
+  "wtermArchiveSha256": "145c9fd65abcdc4c4d65fc5a7caaff76b66638d17650475f40c5b3e014de2b44",
+  "zig": "0.17.0",
+  "optimize": "ReleaseSmall",
+  "patches": [
+    {
+      "path": "patches/ghostty/0001-enable-kitty-graphics-on-wasm.patch",
+      "sha256": "ae4f307982d6685a78785220b6541b20ff6c4d0fa075e015e7500f1acdcc43b5"
+    },
+    {
+      "path": "patches/ghostty/0002-count-evicted-kitty-images.patch",
+      "sha256": "61984c31de03f78dff17bf1ccc8d537299993cb00270b710da0ff469fac69c3c"
+    },
+    {
+      "path": "patches/ghostty/0003-track-discarded-scrollback-rows.patch",
+      "sha256": "b4ef1486c87ef4e7b8b5fd6d94e34de1b597a67f3ba3f2079affa28a128acf5e"
+    },
+    {
+      "path": "patches/ghostty/0004-expose-stream-fast-paths.patch",
+      "sha256": "e747db9e6eda882ee635d701439010d8757f2c01af4ef95adf9c97488f071d7f"
+    },
+    {
+      "path": "patches/ghostty/0005-bound-kitty-metadata-on-wasm.patch",
+      "sha256": "d46ec9671487f451785e8c36d0ade02f2e51c7bd0350f792c7bb7cfc7c227e3b"
+    },
+    {
+      "path": "patches/wterm/0001-port-to-zig-0.17-and-ghostty-1.4.patch",
+      "sha256": "5eec00033d6caebf09fafa6a222a9f6abcc9ae08ae40273cecf9af7a1310e30b"
+    },
+    {
+      "path": "patches/wterm/0002-answer-osc-7501-program-status.patch",
+      "sha256": "a1259f7bf925f9efb9b9ba3d3803345cc77c7f87cbb88fb460d117b95b86de31"
+    },
+    {
+      "path": "patches/wterm/0003-export-kitty-placeholder-runs.patch",
+      "sha256": "7e166de42ee5d11bd9d9995c96a794849400f58b91e9aa396a906f222aaaf2e9"
+    }
+  ],
+  "sha256": "e8f87a22cbf832d578df340c417c83d78e7b70d518cef552e9665c51d341257d",
+  "bytes": 668474
+}

@@ -14,6 +14,7 @@ import type { QuickInputDesktopBridge } from "../shared/quick-input";
 import type { OnboardingDesktopBridge } from "../shared/onboarding";
 import type { OmpAccountsDesktopBridge } from "../shared/omp-accounts";
 import type { ModelUsageDesktopBridge } from "../shared/model-usage";
+import type { BrowserPaneDesktopBridge, MeshDesktopBridge } from "../shared/mesh-ipc";
 
 declare global {
   interface AgentControlDesktopBridge {
@@ -38,6 +39,10 @@ declare global {
     readonly ompAccounts?: OmpAccountsDesktopBridge;
     /** What each subscription has left, read from local traces. */
     readonly usage?: ModelUsageDesktopBridge;
+    /** Doriterm-compatible E2EE multi-machine mesh & host uplink bridge. */
+    readonly mesh?: MeshDesktopBridge;
+    /** Embedded Chromium WebContentsView browser pane bridge. */
+    readonly browserPane?: BrowserPaneDesktopBridge;
     onCycleEffort(listener: () => void): () => void;
     onAbortRun(listener: () => void): () => void;
     onSessionShortcut(

@@ -1,15 +1,16 @@
-import { FolderGit2, GitBranch, SquareTerminal } from "lucide-react";
-import type { ReactNode } from "react";
+import { Columns2, FolderGit2, FolderOpen, GitBranch, Globe, Rows2, SquareTerminal, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
 import { TerminalView } from "./terminal-view";
 
+type SplitDirection = "none" | "horizontal" | "vertical";
+
 /**
- * A terminal session in place of a conversation: its title, folder, and terminal. A session that
- * offers the folder's git panel has its branch in the header and a button that opens the changed
- * files beside the terminal (`panel`, shown while `diffOpen`): the terminal keeps its place and only
- * gets narrower, and it is refitted by the same observer that follows the window.
+ * A terminal session in place of a conversation: its title, folder, and terminal.
+ * Supports side-by-side / top-bottom split panes, embedded browser pane,
+ * read-only file viewer, and git diff panel.
  */
 export function TerminalSessionPane({
   session,
@@ -18,6 +19,14 @@ export function TerminalSessionPane({
   diffOpen = false,
   onToggleDiff,
   panel,
+  browserOpen = false,
+  onToggleBrowser,
+  filesOpen = false,
+  onToggleFiles,
+  onOpenUrl,
+  onOpenFilePath,
+  extraPanel,
+  splitEnabled = false,
 }: {
   session: AgentSession;
   /** The folder's git status, when the session offers it. */
@@ -27,9 +36,22 @@ export function TerminalSessionPane({
   diffOpen?: boolean;
   onToggleDiff?: () => void;
   panel?: ReactNode;
+  browserOpen?: boolean;
+  onToggleBrowser?: () => void;
+  filesOpen?: boolean;
+  onToggleFiles?: () => void;
+  onOpenUrl?: (url: string) => void;
+  onOpenFilePath?: (filePath: string) => void;
+  extraPanel?: ReactNode;
+  splitEnabled?: boolean;
 }) {
+  const [split, setSplit] = useState<SplitDirection>("none");
   const branch = git?.branch || session.worktree?.branch;
   const showPanel = changedFiles && diffOpen;
+  const hasActions = Boolean(
+    splitEnabled || (changedFiles && onToggleDiff) || onToggleBrowser || onToggleFiles,
+  );
+
   return (
     <main className="workspace" data-surface="terminal">
       <header className="chat-header">
@@ -53,30 +75,121 @@ export function TerminalSessionPane({
             </small>
           </span>
         </div>
-        {changedFiles && onToggleDiff && (
+        {hasActions && (
           <div className="chat-header__actions">
+            {splitEnabled && (
+              <>
+                <button
+                  className={`icon-button ${split === "horizontal" ? "is-active" : ""}`}
+                  type="button"
+                  title="좌우 터미널 분할"
+                  aria-label="좌우 터미널 분할"
+                  aria-pressed={split === "horizontal"}
+                  onClick={() => setSplit((cur) => (cur === "horizontal" ? "none" : "horizontal"))}
+                >
+                  <Columns2 size={16} />
+                </button>
+                <button
+                  className={`icon-button ${split === "vertical" ? "is-active" : ""}`}
+                  type="button"
+                  title="상하 터미널 분할"
+                  aria-label="상하 터미널 분할"
+                  aria-pressed={split === "vertical"}
+                  onClick={() => setSplit((cur) => (cur === "vertical" ? "none" : "vertical"))}
+                >
+                  <Rows2 size={16} />
+                </button>
+              </>
+            )}
+          {onToggleBrowser && (
             <button
-              className={`icon-button ${diffOpen ? "is-active" : ""}`}
+              className={`icon-button ${browserOpen ? "is-active" : ""}`}
               type="button"
-              title={t("변경 파일 보기")}
-              aria-label={t("변경 파일 보기")}
-              aria-pressed={diffOpen}
-              onClick={onToggleDiff}
+              title="내장 브라우저 패널"
+              aria-label="내장 브라우저 패널"
+              aria-pressed={browserOpen}
+              onClick={onToggleBrowser}
             >
-              <FolderGit2 size={18} />
+              <Globe size={17} />
             </button>
+          )}
+          {onToggleFiles && (
+            <button
+              className={`icon-button ${filesOpen ? "is-active" : ""}`}
+              type="button"
+              title="파일 탐색기"
+              aria-label="파일 탐색기"
+              aria-pressed={filesOpen}
+              onClick={onToggleFiles}
+            >
+              <FolderOpen size={17} />
+            </button>
+          )}
+            {changedFiles && onToggleDiff && (
+              <button
+                className={`icon-button ${diffOpen ? "is-active" : ""}`}
+                type="button"
+                title={t("변경 파일 보기")}
+                aria-label={t("변경 파일 보기")}
+                aria-pressed={diffOpen}
+                onClick={onToggleDiff}
+              >
+                <FolderGit2 size={18} />
+              </button>
+            )}
           </div>
         )}
       </header>
       <div className="workspace-body">
-        <TerminalView
-          key={session.id}
-          session={session.id}
-          cwd={session.workspace}
-          active
-          hidden={false}
-        />
+        {split === "none" ? (
+          <TerminalView
+            key={session.id}
+            session={session.id}
+            cwd={session.workspace}
+            active
+            hidden={false}
+            onOpenUrl={onOpenUrl}
+            onOpenFilePath={onOpenFilePath}
+          />
+        ) : (
+          <div className={`terminal-split-container terminal-split-container--${split}`}>
+            <div className="terminal-split-pane">
+              <TerminalView
+                key={session.id}
+                session={session.id}
+                cwd={session.workspace}
+                active
+                hidden={false}
+                onOpenUrl={onOpenUrl}
+                onOpenFilePath={onOpenFilePath}
+              />
+            </div>
+            <div className="terminal-split-pane terminal-split-pane--secondary">
+              <div className="terminal-split-pane__bar">
+                <span>보조 터미널 · {session.workspace}</span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title="분할 닫기"
+                  aria-label="분할 닫기"
+                  onClick={() => setSplit("none")}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <TerminalView
+                key={`${session.id}:split`}
+                cwd={session.workspace}
+                active
+                hidden={false}
+                onOpenUrl={onOpenUrl}
+                onOpenFilePath={onOpenFilePath}
+              />
+            </div>
+          </div>
+        )}
         {showPanel && panel}
+        {extraPanel}
       </div>
     </main>
   );

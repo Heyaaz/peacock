@@ -56,6 +56,8 @@ import { useParallelGroups } from "./use-parallel-groups";
 import { WorkflowStatusCards } from "./workflow-status";
 import { RemoteGate, RemoteStrip, remoteGateNeeded } from "./remote";
 import {
+  DeferredBrowserPane,
+  DeferredFileViewerPane,
   DeferredInboxView,
   DeferredParallelView,
   DeferredProjectList,
@@ -177,6 +179,15 @@ export default function App() {
   );
   const [findOpen, setFindOpen] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserUrl, setBrowserUrl] = useState("https://terminal.dori.bot/");
+  const [filesPane, setFilesPane] = useState<{
+    open: boolean;
+    machineId?: string;
+    machineLabel?: string;
+    directory?: string;
+    filePath?: string;
+  }>({ open: false });
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   // the session whose "컨텍스트" dialog is open (omp's chat)
   const [contextDialogFor, setContextDialogFor] = useState<string | null>(null);
@@ -492,6 +503,57 @@ export default function App() {
     },
     [selectSession],
   );
+
+  const openBrowserUrl = useCallback((url: string): void => {
+    setFilesPane((current) => ({ ...current, open: false }));
+    setBrowserUrl(url);
+    setBrowserOpen(true);
+  }, []);
+
+  const toggleBrowserPane = useCallback((): void => {
+    setBrowserOpen((open) => {
+      if (!open) setFilesPane((current) => ({ ...current, open: false }));
+      return !open;
+    });
+  }, []);
+
+  const toggleFilesPane = useCallback((workspace?: string): void => {
+    setFilesPane((current) => {
+      if (current.open && !current.machineId) return { open: false };
+      setBrowserOpen(false);
+      return { open: true, directory: workspace };
+    });
+  }, []);
+
+  const openRemoteSession = useCallback(
+    (sessionId: string): void => {
+      setSettingsOpen(false);
+      void backend
+        .listSessions()
+        .then((list) => {
+          setSessions(list);
+          selectSession(sessionId);
+        })
+        .catch(() => selectSession(sessionId));
+    },
+    [backend, selectSession],
+  );
+
+  const openRemoteFiles = useCallback((machineId: string, machineName: string): void => {
+    setSettingsOpen(false);
+    setBrowserOpen(false);
+    setFilesPane({ open: true, machineId, machineLabel: machineName });
+  }, []);
+
+  const openFilePathInViewer = useCallback((filePath: string, directory?: string): void => {
+    setBrowserOpen(false);
+    setFilesPane((current) => ({
+      ...current,
+      open: true,
+      ...(directory ? { directory } : {}),
+      filePath,
+    }));
+  }, []);
 
   const [turnCompletion, setTurnCompletion] = useState<{ sessionId: string }>();
   const onTurnCompleted = useCallback((sessionId: string) => {
@@ -1503,6 +1565,37 @@ export default function App() {
           changedFiles={Boolean(selectedCapabilities?.git)}
           diffOpen={diffOpen}
           onToggleDiff={() => setDiffOpen((open) => !open)}
+          splitEnabled={Boolean(window.agentControlDesktop?.terminal)}
+          browserOpen={browserOpen}
+          onToggleBrowser={window.agentControlDesktop?.browserPane ? toggleBrowserPane : undefined}
+          filesOpen={filesPane.open}
+          onToggleFiles={
+            window.agentControlDesktop?.mesh
+              ? () => toggleFilesPane(terminalSession.workspace)
+              : undefined
+          }
+          onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
+          onOpenFilePath={
+            window.agentControlDesktop?.mesh
+              ? (filePath) => openFilePathInViewer(filePath, terminalSession.workspace)
+              : undefined
+          }
+          extraPanel={
+            browserOpen ? (
+              <DeferredBrowserPane
+                initialUrl={browserUrl}
+                onClose={() => setBrowserOpen(false)}
+              />
+            ) : filesPane.open ? (
+              <DeferredFileViewerPane
+                machineId={filesPane.machineId}
+                machineLabel={filesPane.machineLabel}
+                initialDirectory={filesPane.directory ?? terminalSession.workspace}
+                initialFilePath={filesPane.filePath}
+                onClose={() => setFilesPane({ open: false })}
+              />
+            ) : undefined
+          }
           panel={
             <DiffPanel
               session={terminalSession}
@@ -1544,6 +1637,14 @@ export default function App() {
               : {})}
             surfaceToggle={!rpcChat && (!agentChat || agentTerminalReachable)}
             {...(rpcChat ? { changedFiles: Boolean(selectedCapabilities?.git) } : {})}
+            browserOpen={browserOpen}
+            onToggleBrowser={window.agentControlDesktop?.browserPane ? toggleBrowserPane : undefined}
+            filesOpen={filesPane.open}
+            onToggleFiles={
+              window.agentControlDesktop?.mesh
+                ? () => toggleFilesPane(selectedSession.workspace)
+                : undefined
+            }
           />
           {treeDialogFor === selectedSession.id && (
             <SessionTreeDialog
@@ -1825,6 +1926,12 @@ export default function App() {
                   cwd={selectedSession.workspace}
                   active={surface === "terminal"}
                   hidden={surface !== "terminal"}
+                  onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
+                  onOpenFilePath={
+                    window.agentControlDesktop?.mesh
+                      ? (filePath) => openFilePathInViewer(filePath, selectedSession.workspace)
+                      : undefined
+                  }
                 />
               )
             )}
@@ -1880,6 +1987,21 @@ export default function App() {
                 scope={diffScope}
                 onScopeChange={setDiffScope}
                 onSubmitReview={remoteViewOnly ? undefined : submitReview}
+              />
+            )}
+            {browserOpen && (
+              <DeferredBrowserPane
+                initialUrl={browserUrl}
+                onClose={() => setBrowserOpen(false)}
+              />
+            )}
+            {!browserOpen && filesPane.open && (
+              <DeferredFileViewerPane
+                machineId={filesPane.machineId}
+                machineLabel={filesPane.machineLabel}
+                initialDirectory={filesPane.directory ?? selectedSession.workspace}
+                initialFilePath={filesPane.filePath}
+                onClose={() => setFilesPane({ open: false })}
               />
             )}
           </div>
@@ -2008,6 +2130,8 @@ export default function App() {
           initialTab={settingsTab}
           onLogin={onboardingBridge ? openLogin : undefined}
           projects={projectGroups.filter((group) => group.repository)}
+          onOpenRemoteSession={openRemoteSession}
+          onOpenRemoteFiles={openRemoteFiles}
         />
       )}
       {(onboardingStep || loginOpen) && onboardingBridge && (

@@ -16,6 +16,7 @@ export const TERMINAL_IPC = {
   dispose: "agent-control:terminal:dispose",
   output: "agent-control:terminal:output",
   exit: "agent-control:terminal:exit",
+  attention: "agent-control:terminal:attention",
   listSessions: "agent-control:terminal:list-sessions",
   createSession: "agent-control:terminal:create-session",
   renameSession: "agent-control:terminal:rename-session",
@@ -56,6 +57,12 @@ export interface TerminalSessionRecord {
   transcriptPath?: string;
   /** The worktree this app made for the session; `workspace` is its folder. */
   worktree?: ManagedWorktree;
+  /** When set, this terminal session lives on a paired Doriterm remote machine rather than local herdr-core. */
+  machineId?: string;
+  /** Display name of the remote machine at creation time. */
+  machineName?: string;
+  /** Optional command argv to launch on a remote machine (when creating a fresh remote shell/agent). */
+  remoteArgv?: string[];
 }
 
 /** Whether an agent can be started here, and where it was found. */
@@ -82,6 +89,10 @@ export interface TerminalSessionCreateInput {
   isolation?: "workspace" | "worktree";
   /** The new worktree's branch; a new `peacock/<id>` branch when unset. */
   worktreeBranch?: string;
+  /** When set, opens the session on this paired remote machine instead of local Mac. */
+  machineId?: string;
+  /** Display name of the target remote machine. */
+  machineName?: string;
 }
 
 export interface TerminalStartRequest {
@@ -135,6 +146,15 @@ export interface TerminalExitEvent {
   disconnected?: boolean;
 }
 
+export interface TerminalAttentionEvent {
+  id: string;
+  sessionId?: string;
+  state: "needs_you" | "working" | "done" | "idle";
+  msg?: string;
+  title?: string;
+  app?: string;
+}
+
 export interface TerminalDesktopBridge {
   start(request: TerminalStartRequest): Promise<TerminalSessionInfo>;
   write(id: string, data: string): void;
@@ -154,4 +174,5 @@ export interface TerminalDesktopBridge {
   listAgents(): Promise<AgentAvailability[]>;
   onOutput(listener: (event: TerminalOutputEvent) => void): () => void;
   onExit(listener: (event: TerminalExitEvent) => void): () => void;
+  onAttention?(listener: (event: TerminalAttentionEvent) => void): () => void;
 }

@@ -1,4 +1,4 @@
-import { ArrowLeftRight, FolderGit2, GitBranch, Layers, ListTree, MessageCircleQuestion, PanelRight, Users } from "lucide-react";
+import { ArrowLeftRight, FolderGit2, FolderOpen, GitBranch, Globe, Layers, ListTree, MessageCircleQuestion, PanelRight, Users } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession, ToolViewMode } from "../backend/types";
 import { t } from "../i18n";
@@ -37,6 +37,10 @@ interface ChatHeaderProps {
   onHandoff?: () => void;
   /** The changed-files panel, for a chat whose folder Gajae reads (GJC's, omp's); defaults to a non-terminal chat. */
   changedFiles?: boolean;
+  browserOpen?: boolean;
+  onToggleBrowser?: () => void;
+  filesOpen?: boolean;
+  onToggleFiles?: () => void;
 }
 
 export function ChatHeader({
@@ -60,6 +64,10 @@ export function ChatHeader({
   onOpenTree,
   onHandoff,
   changedFiles,
+  browserOpen = false,
+  onToggleBrowser,
+  filesOpen = false,
+  onToggleFiles,
 }: ChatHeaderProps) {
   return (
   <header className="chat-header">
@@ -171,6 +179,28 @@ export function ChatHeader({
           onClick={() => setSideOpen((open) => !open)}
         >
           <MessageCircleQuestion size={18} />
+        </button>
+      )}
+      {onToggleBrowser && (
+        <button
+          className={`icon-button ${browserOpen ? "is-active" : ""}`}
+          type="button"
+          title="내장 브라우저 패널"
+          aria-pressed={browserOpen}
+          onClick={onToggleBrowser}
+        >
+          <Globe size={17} />
+        </button>
+      )}
+      {onToggleFiles && (
+        <button
+          className={`icon-button ${filesOpen ? "is-active" : ""}`}
+          type="button"
+          title="파일 탐색기"
+          aria-pressed={filesOpen}
+          onClick={onToggleFiles}
+        >
+          <FolderOpen size={17} />
         </button>
       )}
       {(changedFiles ?? !terminalAgent) && (

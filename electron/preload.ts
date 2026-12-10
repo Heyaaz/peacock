@@ -36,6 +36,16 @@ import type {
   RemoteDesktopBridge,
   RemotePermission,
 } from "../shared/remote-protocol.js";
+import {
+  BROWSER_PANE_IPC,
+  MESH_IPC,
+  type BrowserPaneBounds,
+  type BrowserPaneCommand,
+  type BrowserPaneDesktopBridge,
+  type BrowserPaneState,
+  type MeshDesktopBridge,
+  type OpenRemoteTerminalInput,
+} from "../shared/mesh-ipc.js";
 import { REMOTE_IPC } from "../shared/remote-ipc.js";
 import type {
   AutomationDesktopBridge,
@@ -70,6 +80,7 @@ import type {
 import type { ParallelGroup } from "../shared/parallel-run.js";
 import {
   TERMINAL_IPC,
+  type TerminalAttentionEvent,
   type TerminalDesktopBridge,
   type TerminalExitEvent,
   type TerminalOutputEvent,
@@ -658,6 +669,17 @@ const terminal: TerminalDesktopBridge = Object.freeze({
     ipcRenderer.on(TERMINAL_IPC.exit, wrapped);
     return () => ipcRenderer.removeListener(TERMINAL_IPC.exit, wrapped);
   },
+  onAttention: (listener: (event: TerminalAttentionEvent) => void) => {
+    const wrapped = (
+      _event: Electron.IpcRendererEvent,
+      payload: TerminalAttentionEvent,
+    ) => {
+      if (!payload || typeof payload.id !== "string" || typeof payload.state !== "string") return;
+      listener(payload);
+    };
+    ipcRenderer.on(TERMINAL_IPC.attention, wrapped);
+    return () => ipcRenderer.removeListener(TERMINAL_IPC.attention, wrapped);
+  },
 });
 const quickInput: QuickInputDesktopBridge = Object.freeze({
   state: () => ipcRenderer.invoke(QUICK_INPUT_IPC.state),
@@ -751,6 +773,53 @@ const usage: ModelUsageDesktopBridge = Object.freeze({
   read: () => ipcRenderer.invoke(MODEL_USAGE_IPC.read),
 });
 
+const mesh: MeshDesktopBridge = Object.freeze({
+  getState: () => ipcRenderer.invoke(MESH_IPC.getState),
+  pairByLink: (input: { link: string; name?: string; relayUrl?: string; replace?: boolean }) =>
+    ipcRenderer.invoke(MESH_IPC.pairByLink, input),
+  lookupCode: (input: { code: string; relayUrl?: string }) =>
+    ipcRenderer.invoke(MESH_IPC.lookupCode, input),
+  pairByCode: (input: { code: string; fingerprint: string; name?: string; relayUrl?: string; replace?: boolean }) =>
+    ipcRenderer.invoke(MESH_IPC.pairByCode, input),
+  connectMachine: (machineId: string) => ipcRenderer.invoke(MESH_IPC.connectMachine, machineId),
+  disconnectMachine: (machineId: string) => ipcRenderer.invoke(MESH_IPC.disconnectMachine, machineId),
+  renameMachine: (machineId: string, name: string) => ipcRenderer.invoke(MESH_IPC.renameMachine, { machineId, name }),
+  removeMachine: (machineId: string) => ipcRenderer.invoke(MESH_IPC.removeMachine, machineId),
+  listTerminals: (machineId: string) => ipcRenderer.invoke(MESH_IPC.listTerminals, machineId),
+  openRemoteTerminal: (input: OpenRemoteTerminalInput) => ipcRenderer.invoke(MESH_IPC.openRemoteTerminal, input),
+  listFiles: (input: { machineId?: string; directory?: string }) => ipcRenderer.invoke(MESH_IPC.listFiles, input),
+  readFile: (input: { machineId?: string; filePath: string }) => ipcRenderer.invoke(MESH_IPC.readFile, input),
+  setHostUplink: (input: { enabled: boolean; relayUrl?: string }) =>
+    ipcRenderer.invoke(MESH_IPC.setHostUplink, input),
+  issueHostPairing: () => ipcRenderer.invoke(MESH_IPC.issueHostPairing),
+  clearHostPairing: () => ipcRenderer.invoke(MESH_IPC.clearHostPairing),
+  revokePairedDevice: (deviceId: string) => ipcRenderer.invoke(MESH_IPC.revokePairedDevice, deviceId),
+  foundMesh: (name?: string) => ipcRenderer.invoke(MESH_IPC.foundMesh, name),
+  revokeMeshMember: (input: { signPub: string; reason: "revoke" | "compromised" | "leave" }) =>
+    ipcRenderer.invoke(MESH_IPC.revokeMeshMember, input),
+  renameMeshMember: (input: { signPub: string; name: string }) =>
+    ipcRenderer.invoke(MESH_IPC.renameMeshMember, input),
+  leaveMesh: () => ipcRenderer.invoke(MESH_IPC.leaveMesh),
+  exportMeshRecords: () => ipcRenderer.invoke(MESH_IPC.exportMeshRecords),
+  mergeMeshRecords: (recordsJson: string) => ipcRenderer.invoke(MESH_IPC.mergeMeshRecords, recordsJson),
+  resolveBrowserUrl: (input: { url: string; machineId?: string }) =>
+    ipcRenderer.invoke(MESH_IPC.resolveBrowserUrl, input),
+});
+
+const browserPane: BrowserPaneDesktopBridge = Object.freeze({
+  show: (id: string, url: string, bounds: BrowserPaneBounds) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.show, { id, url, bounds }),
+  hide: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.hide, id),
+  close: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.close, id),
+  command: (id: string, command: BrowserPaneCommand) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.command, { id, command }),
+  onState: (listener: (state: BrowserPaneState) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, state: BrowserPaneState) => listener(state);
+    ipcRenderer.on(BROWSER_PANE_IPC.state, wrapped);
+    return () => ipcRenderer.removeListener(BROWSER_PANE_IPC.state, wrapped);
+  },
+});
+
 contextBridge.exposeInMainWorld(
   "agentControlDesktop",
   Object.freeze({
@@ -772,6 +841,8 @@ contextBridge.exposeInMainWorld(
     onboarding,
     ompAccounts,
     usage,
+    mesh,
+    browserPane,
     onCycleEffort: (listener: () => void) => {
       const wrapped = () => listener();
       ipcRenderer.on(DESKTOP_IPC.cycleEffort, wrapped);

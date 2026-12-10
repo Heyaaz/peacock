@@ -74,7 +74,16 @@ import { registerTerminalIpcHandlers } from "./terminal-ipc-handlers.js";
 import { attachTerminalSmoke } from "./terminal-smoke.js";
 import { attachHcTerminalSmoke } from "./hc-terminal-smoke.js";
 import { attachHcAgentSmoke, type ShownNotification } from "./hc-agent-smoke.js";
-import { HcCore, hcSessionName } from "./herdr-core/core.js";
+import { HcCore, hcSessionName, spawnHcConnect } from "./herdr-core/core.js";
+import { MeshStore } from "./mesh/mesh-store.js";
+import { MeshLedgerService } from "./mesh/mesh-ledger.js";
+import { RemoteMachineManager } from "./mesh/remote-machine-manager.js";
+import { RemotePortForwarder } from "./mesh/remote-port-forward.js";
+import { PeacockHostUplink } from "./mesh/host-uplink.js";
+import { RoutedTerminalProvider } from "./mesh/routed-terminal-provider.js";
+import { BrowserPaneViews } from "./mesh/browser-pane-views.js";
+import { registerMeshIpcHandlers } from "./mesh-ipc-handlers.js";
+import { BROWSER_PANE_IPC } from "../shared/mesh-ipc.js";
 import { HcSessionTerminals } from "./herdr-core/terminals.js";
 import { HerdrAgentController } from "./herdr-core/agent-controller.js";
 import { AgentHooks } from "./herdr-core/agent-hooks.js";
@@ -863,20 +872,21 @@ function userLoginPath(): Promise<string> {
 }
 // Terminal sessions' shells run in herdr-core, which outlives the app. Without it (another
 // platform, no bundle, a core that fails) a session falls back to an in-app shell.
+const locateHcBinary = async (): Promise<{ binary: string; version: number[] | null }> => {
+  const override = process.env.GAJAE_HC_BIN?.trim();
+  if (override) return { binary: override, version: await readHcVersion(override) };
+  const source = app.isPackaged
+    ? path.join(process.resourcesPath, HC_BUNDLE)
+    : path.join(app.getAppPath(), "build", "herdr-core", HC_VERSION, HC_BUNDLE);
+  return installHerdrCore({ source, root: path.join(userDataDirectory, "bin", "herdr-core") });
+};
 const hcCore =
   process.platform === "darwin"
     ? new HcCore({
         session: hcSession,
         // a smoke core this run named is its own to stop; one the caller named is the caller's
         disposable: hcSmokeRun && !process.env.GAJAE_HC_SESSION?.trim(),
-        locate: async () => {
-          const override = process.env.GAJAE_HC_BIN?.trim();
-          if (override) return { binary: override, version: await readHcVersion(override) };
-          const source = app.isPackaged
-            ? path.join(process.resourcesPath, HC_BUNDLE)
-            : path.join(app.getAppPath(), "build", "herdr-core", HC_VERSION, HC_BUNDLE);
-          return installHerdrCore({ source, root: path.join(userDataDirectory, "bin", "herdr-core") });
-        },
+        locate: locateHcBinary,
         environment: () => hcCoreEnvironment(),
       })
     : undefined;
@@ -990,9 +1000,42 @@ const ompAccounts = new OmpAccounts({
   openUrl: (url) => void shell.openExternal(url),
 });
 const unregisterOmpAccountsIpc = registerOmpAccountsIpc(ompAccounts, ipcSecurity);
+const meshStore = new MeshStore(userDataDirectory);
+const meshLedger = new MeshLedgerService(userDataDirectory, meshStore);
+const remoteMachines = new RemoteMachineManager(meshStore);
+const remotePortForwarder = new RemotePortForwarder(remoteMachines);
+const meshHostUplink = new PeacockHostUplink({
+  store: meshStore,
+  openLocalHc: async () => {
+    const { binary } = await locateHcBinary();
+    const env = await hcCoreEnvironment();
+    return spawnHcConnect(binary, env);
+  },
+});
+if (!smokeMode && !mockBackend) {
+  meshHostUplink.startIfEnabled();
+}
+const browserPaneViews = new BrowserPaneViews(
+  () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()),
+  (state) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(BROWSER_PANE_IPC.state, state);
+    }
+  },
+);
+const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);
+const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
+  store: meshStore,
+  machines: remoteMachines,
+  uplink: meshHostUplink,
+  ledger: meshLedger,
+  portForwarder: remotePortForwarder,
+  terminalSessions,
+  browserViews: browserPaneViews,
+});
 const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,
-  provider: hcTerminals,
+  provider: routedTerminals,
   worktrees: sessionWorktrees,
   ...(herdrAgents
     ? {
@@ -1008,6 +1051,10 @@ const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
 /** Quits from a smoke: views let go of their shells first, and a smoke's own core stops. */
 function exitWithTerminals(code: number): void {
   terminalIpc.disposeAll();
+  meshHostUplink.dispose();
+  remotePortForwarder.dispose();
+  remoteMachines.dispose();
+  browserPaneViews.dispose();
   herdrAgents?.dispose();
   ompRpc.dispose();
   ompAccounts.dispose();
@@ -1959,6 +2006,11 @@ app.on("before-quit", () => {
   unregisterRepoIpc();
   unregisterParallelIpc();
   unregisterOnboardingIpc();
+  unregisterMeshIpc();
+  meshHostUplink.dispose();
+  remotePortForwarder.dispose();
+  remoteMachines.dispose();
+  browserPaneViews.dispose();
   terminalIpc.disposeAll();
   terminalIpc.unregister();
   // the core and its shells keep running; only a smoke run's own core stops

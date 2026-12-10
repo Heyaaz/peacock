@@ -15,6 +15,7 @@ import { terminalAgentSession } from "./terminal-session-row.js";
 export { terminalAgentSession } from "./terminal-session-row.js";
 import { hostText } from "./host-text.js";
 import { ReplayBuffer, createOutputBatcher, type OutputBatcher } from "./terminal-output.js";
+import { Osc7501Scanner } from "./mesh/osc-7501.js";
 import type { TerminalSessionStore } from "./terminal-session-store.js";
 import { isAgentKindId } from "../shared/agent-contract.js";
 import { launchOptions } from "../shared/agent-launch.js";
@@ -23,6 +24,7 @@ import {
   TERMINAL_IPC,
   isTerminalSessionId,
   type AgentAvailability,
+  type TerminalAttentionEvent,
   type TerminalSessionCreateInput,
   type TerminalExitEvent,
   type TerminalOutputEvent,
@@ -243,7 +245,7 @@ export class TerminalHost {
   ): Promise<LiveTerminal> {
     const key = stored.id;
     const token = request.token;
-    const cwd = resolveShellCwd(stored.workspace);
+    const cwd = stored.machineId ? stored.workspace : resolveShellCwd(stored.workspace);
     const { terminal, onData, onExit } = this.createLive(sender, key, token, cwd);
     let handle: TerminalHandle;
     try {
@@ -257,8 +259,8 @@ export class TerminalHost {
       });
       terminal.backend = "hc";
     } catch (error) {
-      // an agent session asked for that agent: an in-app shell instead would be a different thing
-      if ((stored.agentKind ?? "shell") !== "shell") throw error;
+      // Remote machine or agent session must never silently fall back to local Mac pty.
+      if (stored.machineId || (stored.agentKind ?? "shell") !== "shell") throw error;
       this.log(`herdr-core could not open terminal session ${key}; using an in-app shell`, error);
       terminal.notice = fallbackNotice(error);
       handle = ptyHandle(
@@ -308,10 +310,24 @@ export class TerminalHost {
         markExited = resolve;
       }),
     };
+    const oscScanner = new Osc7501Scanner();
     const onData = (data: string): void => {
       if (!isCurrent()) return;
       if (key !== SURFACE_KEY) terminal.replay.push(data);
       if (terminal.views.size > 0) terminal.outgoing.push(data);
+      if (!sender.isDestroyed()) {
+        for (const report of oscScanner.feed(data)) {
+          const payload: TerminalAttentionEvent = {
+            id,
+            ...(key !== SURFACE_KEY ? { sessionId: key } : {}),
+            state: report.state,
+            ...(report.msg ? { msg: report.msg } : {}),
+            ...(report.title ? { title: report.title } : {}),
+            ...(report.app ? { app: report.app } : {}),
+          };
+          sender.send(TERMINAL_IPC.attention, payload);
+        }
+      }
     };
     const onExit = (end: TerminalEnd): void => {
       markExited();

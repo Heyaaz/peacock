@@ -1,0 +1,260 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createPairingOffer,
+  generateHostIdentity,
+  generateX25519,
+  rawStaticKey,
+  secureLink,
+  SessionKind,
+  type ByteLink,
+  type Unsubscribe,
+} from "../doriterm/crypto/index.js";
+import { normalizeBrowsableUrl } from "./browser-pane-views.js";
+import { byteLinkToHcTransport } from "./byte-link-transport.js";
+import { MeshLedgerService } from "./mesh-ledger.js";
+import { MeshStore } from "./mesh-store.js";
+import { Osc7501Scanner } from "./osc-7501.js";
+import { RemoteMachineManager } from "./remote-machine-manager.js";
+
+function createMemoryLinkPair(): [ByteLink, ByteLink] {
+  const makeEnd = () => {
+    const dataListeners = new Set<(bytes: Uint8Array) => void>();
+    const closeListeners = new Set<(error: Error | undefined) => void>();
+    let closed = false;
+    let peer: ReturnType<typeof makeEnd> | undefined;
+
+    const end: ByteLink & {
+      connectPeer: (other: ReturnType<typeof makeEnd>) => void;
+      deliver: (bytes: Uint8Array) => void;
+      deliverClose: (error: Error | undefined) => void;
+    } = {
+      connectPeer(other) {
+        peer = other;
+      },
+      deliver(bytes) {
+        if (closed) return;
+        for (const fn of [...dataListeners]) fn(bytes);
+      },
+      deliverClose(error) {
+        if (closed) return;
+        closed = true;
+        for (const fn of [...closeListeners]) fn(error);
+      },
+      send(bytes) {
+        if (closed || !peer) throw new Error("closed");
+        const copy = bytes.slice();
+        queueMicrotask(() => peer?.deliver(copy));
+      },
+      onData(listener): Unsubscribe {
+        dataListeners.add(listener);
+        return () => dataListeners.delete(listener);
+      },
+      onClose(listener): Unsubscribe {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        queueMicrotask(() => {
+          for (const fn of [...closeListeners]) fn(undefined);
+          peer?.deliverClose(undefined);
+        });
+      },
+    };
+    return end;
+  };
+  const a = makeEnd();
+  const b = makeEnd();
+  a.connectPeer(b);
+  b.connectPeer(a);
+  return [a, b];
+}
+
+const tempDirs: string[] = [];
+function makeTempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "peacock-mesh-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("MeshStore", () => {
+  it("persists identities, remote machines, and guards against silent key rotation", () => {
+    const dir = makeTempDir();
+    const store1 = new MeshStore(dir);
+    const hostId1 = store1.hostIdentity.hostId;
+    const remoteHost = generateHostIdentity();
+
+    const saved = store1.upsertMachine({
+      hostId: remoteHost.hostId,
+      name: "Home Windows PC",
+      noiseStaticPub: remoteHost.noise.publicKey,
+      signPub: remoteHost.sign.publicKey,
+      relayUrl: "https://relay-doriface.omo.dev",
+    });
+
+    // Reload from disk
+    const store2 = new MeshStore(dir);
+    expect(store2.hostIdentity.hostId).toBe(hostId1);
+    expect(store2.getMachine(saved.id)?.name).toBe("Home Windows PC");
+
+    // Different key without replace must throw
+    const otherKey = generateX25519().publicKey;
+    expect(() =>
+      store2.upsertMachine({
+        hostId: remoteHost.hostId,
+        name: "Home Windows PC",
+        noiseStaticPub: otherKey,
+        relayUrl: "https://relay-doriface.omo.dev",
+      }),
+    ).toThrow(/different key/u);
+
+    // With replace: true it succeeds
+    store2.upsertMachine({
+      hostId: remoteHost.hostId,
+      name: "Home Windows PC (repaired)",
+      noiseStaticPub: otherKey,
+      relayUrl: "https://relay-doriface.omo.dev",
+      replace: true,
+    });
+    expect(store2.getMachine(saved.id)?.name).toBe("Home Windows PC (repaired)");
+  });
+});
+
+describe("Doriterm E2EE Noise handshake + HcTransport bridge", () => {
+  it("completes link pairing (IKpsk2) and transfers encrypted bytes via byteLinkToHcTransport", async () => {
+    const host = generateHostIdentity();
+    const device = generateX25519();
+    const offer = createPairingOffer();
+    const [clientRaw, hostRaw] = createMemoryLinkPair();
+
+    const hostPromise = secureLink(hostRaw, {
+      role: "responder",
+      hostId: host.hostId,
+      staticKey: rawStaticKey(host.noise),
+      authorize: (hello) => {
+        if (hello.kind === SessionKind.PairLink) {
+          return { accept: true, secret: { mode: "link", linkSecret: offer.linkSecret } };
+        }
+        return { accept: false };
+      },
+    });
+
+    const clientPromise = secureLink(clientRaw, {
+      role: "initiator",
+      hostId: host.hostId,
+      staticKey: rawStaticKey(device),
+      remoteStatic: host.noise.publicKey,
+      pairing: { mode: "link", linkSecret: offer.linkSecret, name: "Peacock Test Mac" },
+    });
+
+    const [clientSecured, hostSecured] = await Promise.all([clientPromise, hostPromise]);
+    const transport = byteLinkToHcTransport(clientSecured);
+
+    const expected = new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n');
+    hostSecured.send(expected);
+
+    const iterator = transport.readable[Symbol.asyncIterator]();
+    const received = await iterator.next();
+    expect(received.done).toBe(false);
+    expect(new TextDecoder().decode(received.value)).toBe(
+      '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n',
+    );
+
+    transport.kill();
+    hostSecured.close();
+  });
+});
+
+describe("BrowserPane URL guard", () => {
+  it("normalizes http/https/localhost URLs and rejects unsafe schemes", () => {
+    expect(normalizeBrowsableUrl("https://terminal.dori.bot/#top")).toBe("https://terminal.dori.bot/#top");
+    expect(normalizeBrowsableUrl("localhost:5173")).toBe("http://localhost:5173/");
+    expect(normalizeBrowsableUrl("example.com")).toBe("https://example.com/");
+    expect(normalizeBrowsableUrl("file:///etc/passwd")).toBeNull();
+    expect(normalizeBrowsableUrl("javascript:alert(1)")).toBeNull();
+    expect(normalizeBrowsableUrl("data:text/html,hi")).toBeNull();
+  });
+});
+
+describe("RemoteMachineManager local file viewer", () => {
+  it("lists directory entries and reads text/markdown files", async () => {
+    const dir = makeTempDir();
+    writeFileSync(path.join(dir, "hello.ts"), "export const x = 42;\n");
+    writeFileSync(path.join(dir, "README.md"), "# Title\n");
+
+    const store = new MeshStore(dir);
+    const manager = new RemoteMachineManager(store);
+
+    const listed = await manager.listFiles(undefined, dir);
+    expect(listed.entries.some((e) => e.name === "hello.ts")).toBe(true);
+    expect(listed.entries.some((e) => e.name === "README.md")).toBe(true);
+
+    const tsFile = await manager.readFile(undefined, path.join(dir, "hello.ts"));
+    expect(tsFile.kind).toBe("text");
+    expect(tsFile.text).toContain("export const x = 42;");
+
+    const mdFile = await manager.readFile(undefined, path.join(dir, "README.md"));
+    expect(mdFile.kind).toBe("markdown");
+  });
+});
+
+describe("MeshLedgerService (Doriterm packages/mesh R3 engine)", () => {
+  it("founds a mesh, admits a signed peer card, and revokes with --compromised", () => {
+    const founderDir = makeTempDir();
+    const peerDir = makeTempDir();
+    const founderStore = new MeshStore(founderDir);
+    const peerStore = new MeshStore(peerDir);
+
+    const founderLedger = new MeshLedgerService(founderDir, founderStore);
+    const peerLedger = new MeshLedgerService(peerDir, peerStore);
+
+    const founded = founderLedger.foundMesh("MacBook-Air");
+    expect(founded.founded).toBe(true);
+    expect(founded.meshId).toHaveLength(26);
+    expect(founded.members).toHaveLength(1);
+
+    const founderSignPub = founded.members[0]!.signPub;
+    const peerCard = peerLedger.createJoinCard(founded.meshId!, founderSignPub, "Home-Windows");
+    const afterAdmit = founderLedger.admitCard(peerCard);
+    expect(afterAdmit.members).toHaveLength(2);
+    expect(afterAdmit.members.some((m) => m.name === "home-windows")).toBe(true);
+
+    // Peer merges founder's gossip records and sees identical 2-member view
+    const merged = peerLedger.mergeRecords(founderLedger.allRecords);
+    expect(merged.added).toBe(2);
+    expect(merged.summary.members).toHaveLength(2);
+
+    // Founder revokes peer with --compromised
+    const peerMember = afterAdmit.members.find((m) => !m.isSelf)!;
+    const afterRevoke = founderLedger.revokeMember(peerMember.signPub, "compromised");
+    expect(afterRevoke.members).toHaveLength(1);
+    expect(afterRevoke.revoked).toContain(peerMember.signPub);
+  });
+});
+
+describe("Osc7501Scanner", () => {
+  it("parses JSON, key=value, and split-chunk OSC 7501 sequences", () => {
+    const scanner = new Osc7501Scanner();
+    const r1 = scanner.feed('hello \x1b]7501;{"state":"needs_you","msg":"Approve deploy?","app":"OmO"}\x07 world');
+    expect(r1).toEqual([{ state: "needs_you", msg: "Approve deploy?", app: "OmO" }]);
+
+    // Split across two chunks with ST terminator
+    expect(scanner.feed("prefix \x1b]7501;state=wor")).toEqual([]);
+    const r2 = scanner.feed("king;title=Tests\x1b\\ suffix");
+    expect(r2).toEqual([{ state: "working", title: "Tests" }]);
+
+    const r3 = scanner.feed("\x1b]7501;done\x07");
+    expect(r3).toEqual([{ state: "done" }]);
+  });
+});

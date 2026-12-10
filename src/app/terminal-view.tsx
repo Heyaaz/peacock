@@ -1,7 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../i18n";
-import type { TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
+import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
+import { useTerminalRenderer } from "./terminal-renderer-pref";
+
+const GhosttyTerminalViewLazy = lazy(() =>
+  import("./ghostty-terminal-view").then((mod) => ({ default: mod.GhosttyTerminalView })),
+);
 import {
   TERMINAL_OUTPUT_HIGH_WATER,
   TERMINAL_OUTPUT_LOW_WATER,
@@ -26,23 +31,65 @@ interface TerminalViewProps {
    * away, and a view that comes back replays what it printed meanwhile.
    */
   session?: string;
+  /** Opens a clicked terminal URL in Peacock's embedded browser pane (Shift opens system browser). */
+  onOpenUrl?: (url: string) => void;
+  /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
+  onOpenFilePath?: (filePath: string) => void;
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
 
 let nextTerminalToken = 1;
 
-export function TerminalView({ cwd, active, hidden, session }: TerminalViewProps) {
+const FILE_PATH_LINK_RE =
+  /(?:[A-Za-z]:\\[^\s"'`<>|]+|(?:\.{0,2}\/|~\/)[^\s"'`<>|:]+)(?::\d+(?::\d+)?)?/gu;
+
+function resolveClickedPath(raw: string, cwd: string): string {
+  const withoutLocation = raw.replace(/:\d+(?::\d+)?$/u, "");
+  if (/^[A-Za-z]:\\/u.test(withoutLocation) || withoutLocation.startsWith("/") || withoutLocation.startsWith("~/")) {
+    return withoutLocation;
+  }
+  const base = cwd.replace(/[\\/]+$/u, "");
+  const sep = base.includes("\\") ? "\\" : "/";
+  const rel = withoutLocation.replace(/^\.[\\/]/u, "");
+  return `${base}${sep}${rel}`;
+}
+
+export function TerminalView(props: TerminalViewProps) {
+  const [renderer] = useTerminalRenderer();
+  if (renderer === "ghostty-wasm") {
+    return (
+      <Suspense fallback={null}>
+        <GhosttyTerminalViewLazy
+          cwd={props.cwd}
+          active={props.active}
+          hidden={props.hidden}
+          session={props.session}
+        />
+      </Suspense>
+    );
+  }
+  return <XtermTerminalView {...props} />;
+}
+
+function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFilePath }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
   const activeRef = useRef(active);
+  const onOpenUrlRef = useRef(onOpenUrl);
+  const onOpenFilePathRef = useRef(onOpenFilePath);
+  useEffect(() => {
+    onOpenUrlRef.current = onOpenUrl;
+    onOpenFilePathRef.current = onOpenFilePath;
+  });
   const [phase, setPhase] = useState<TerminalPhase>("starting");
   const [detail, setDetail] = useState("");
   const [epoch, setEpoch] = useState(0);
   const restartRef = useRef(false);
   const [shellId, setShellId] = useState("");
   const [notice, setNotice] = useState("");
+  const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -65,6 +112,7 @@ export function TerminalView({ cwd, active, hidden, session }: TerminalViewProps
     let startRequested = false;
     let removeOutput = (): void => undefined;
     let removeExit = (): void => undefined;
+    let removeAttention = (): void => undefined;
     let resizeObserver: ResizeObserver | undefined;
     const gate = createOutputGate({
       highWater: TERMINAL_OUTPUT_HIGH_WATER,
@@ -113,9 +161,48 @@ export function TerminalView({ cwd, active, hidden, session }: TerminalViewProps
       term.loadAddon(addon);
       term.loadAddon(
         new WebLinksAddon((event, uri) => {
-          if (event.metaKey && uri.startsWith("https://")) window.open(uri, "_blank", "noopener,noreferrer");
+          if (!(event.metaKey || event.ctrlKey)) return;
+          if (!/^https?:\/\//u.test(uri)) return;
+          if (!event.shiftKey && onOpenUrlRef.current) {
+            onOpenUrlRef.current(uri);
+            return;
+          }
+          window.open(uri, "_blank", "noopener,noreferrer");
         }),
       );
+      term.registerLinkProvider({
+        provideLinks(lineNumber, callback) {
+          const line = term.buffer.active.getLine(lineNumber - 1);
+          if (!line) {
+            callback(undefined);
+            return;
+          }
+          const text = line.translateToString(true);
+          const links: Array<{
+            range: { start: { x: number; y: number }; end: { x: number; y: number } };
+            text: string;
+            activate: (event: MouseEvent, linkText: string) => void;
+          }> = [];
+          FILE_PATH_LINK_RE.lastIndex = 0;
+          let match: RegExpExecArray | null;
+          while ((match = FILE_PATH_LINK_RE.exec(text)) !== null) {
+            const matched = match[0];
+            if (/^https?:\/\//u.test(matched)) continue;
+            links.push({
+              range: {
+                start: { x: match.index + 1, y: lineNumber },
+                end: { x: match.index + matched.length, y: lineNumber },
+              },
+              text: matched,
+              activate: (event, linkText) => {
+                if (!(event.metaKey || event.ctrlKey)) return;
+                onOpenFilePathRef.current?.(resolveClickedPath(linkText, cwd));
+              },
+            });
+          }
+          callback(links.length > 0 ? links : undefined);
+        },
+      });
       term.open(host);
       term.onData((data) => {
         if (liveId) bridge.write(liveId, data);
@@ -167,6 +254,12 @@ export function TerminalView({ cwd, active, hidden, session }: TerminalViewProps
           setPhase("exited");
           setDetail(String(event.exitCode));
         });
+        removeAttention = bridge.onAttention
+          ? bridge.onAttention((event: TerminalAttentionEvent) => {
+              if (!accept(event)) return;
+              setAttention(event.state === "idle" ? null : event);
+            })
+          : () => undefined;
         if (started.exitCode === undefined) {
           setPhase("running");
           setDetail("");
@@ -197,6 +290,7 @@ export function TerminalView({ cwd, active, hidden, session }: TerminalViewProps
       resizeObserver?.disconnect();
       removeOutput();
       removeExit();
+      removeAttention();
       gate.reset();
       termRef.current?.dispose();
       termRef.current = null;
@@ -234,6 +328,19 @@ export function TerminalView({ cwd, active, hidden, session }: TerminalViewProps
       data-terminal-id={shellId || undefined}
       aria-label={t("터미널")}
     >
+      {attention ? (
+        <div className={`terminal-pane__attention terminal-pane__attention--${attention.state}`} role="status">
+          <strong>
+            {attention.state === "needs_you"
+              ? "Needs you"
+              : attention.state === "done"
+                ? "Done"
+                : "Working"}
+          </strong>
+          {attention.app && <span>{attention.app}</span>}
+          {(attention.msg || attention.title) && <span>{attention.msg ?? attention.title}</span>}
+        </div>
+      ) : null}
       {notice ? (
         <p className="terminal-pane__notice" role="status">
           {notice}

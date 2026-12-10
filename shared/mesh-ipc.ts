@@ -1,0 +1,221 @@
+/**
+ * Doriterm-compatible E2EE Mesh, Remote Machines, Remote Files, and Embedded Browser Pane IPC.
+ *
+ * All cryptographic handshakes (Noise IK / IKpsk2 / CPace) and relay WebSockets run strictly
+ * inside the Electron main process so the renderer keeps its hardened CSP.
+ */
+
+export const MESH_IPC = {
+  getState: "agent-control:mesh:get-state",
+  pairByLink: "agent-control:mesh:pair-by-link",
+  lookupCode: "agent-control:mesh:lookup-code",
+  pairByCode: "agent-control:mesh:pair-by-code",
+  connectMachine: "agent-control:mesh:connect-machine",
+  disconnectMachine: "agent-control:mesh:disconnect-machine",
+  renameMachine: "agent-control:mesh:rename-machine",
+  removeMachine: "agent-control:mesh:remove-machine",
+  listTerminals: "agent-control:mesh:list-terminals",
+  openRemoteTerminal: "agent-control:mesh:open-remote-terminal",
+  listFiles: "agent-control:mesh:list-files",
+  readFile: "agent-control:mesh:read-file",
+  setHostUplink: "agent-control:mesh:set-host-uplink",
+  issueHostPairing: "agent-control:mesh:issue-host-pairing",
+  clearHostPairing: "agent-control:mesh:clear-host-pairing",
+  revokePairedDevice: "agent-control:mesh:revoke-paired-device",
+  foundMesh: "agent-control:mesh:found-mesh",
+  revokeMeshMember: "agent-control:mesh:revoke-mesh-member",
+  renameMeshMember: "agent-control:mesh:rename-mesh-member",
+  leaveMesh: "agent-control:mesh:leave-mesh",
+  exportMeshRecords: "agent-control:mesh:export-mesh-records",
+  mergeMeshRecords: "agent-control:mesh:merge-mesh-records",
+  resolveBrowserUrl: "agent-control:mesh:resolve-browser-url",
+} as const;
+
+export const BROWSER_PANE_IPC = {
+  show: "agent-control:browser-pane:show",
+  hide: "agent-control:browser-pane:hide",
+  close: "agent-control:browser-pane:close",
+  command: "agent-control:browser-pane:command",
+  state: "agent-control:browser-pane:state",
+} as const;
+
+export type MachineConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
+
+export interface RemoteMachineSummary {
+  id: string;
+  hostId: string;
+  name: string;
+  fingerprint: string;
+  relayUrl: string;
+  status: MachineConnectionStatus;
+  coreVersion?: string;
+  coreName?: string;
+  terminalCount?: number;
+  lastConnectedAt?: string;
+  lastError?: string;
+  addedAt: string;
+}
+
+export interface RemoteTerminalSummary {
+  address: string;
+  title: string;
+  cwd: string;
+  state: string;
+  argv: string[];
+  exitCode?: number | null;
+  labels: Record<string, string>;
+}
+
+export interface MeshPairingOfferView {
+  hostId: string;
+  fingerprint: string;
+  code: string;
+  deepLink: string;
+  qrLink: string;
+  qrDataUrl?: string;
+  relayUrl: string;
+  expiresAt: string;
+}
+
+export interface MeshPairedDeviceView {
+  id: string;
+  name: string;
+  fingerprint: string;
+  pairedAt: string;
+  lastSeenAt?: string;
+}
+
+export interface HostUplinkState {
+  enabled: boolean;
+  status: "stopped" | "connecting" | "connected" | "error";
+  hostId: string;
+  fingerprint: string;
+  relayUrl: string;
+  activeSessions: number;
+  pairing?: MeshPairingOfferView;
+  pairedDevices: MeshPairedDeviceView[];
+  lastError?: string;
+}
+
+export interface MeshLedgerMember {
+  signPub: string;
+  hostId: string;
+  name: string;
+  fingerprint: string;
+  admitter?: string;
+  isSelf: boolean;
+}
+
+export interface MeshLedgerSummary {
+  founded: boolean;
+  meshId?: string;
+  recordCount: number;
+  members: MeshLedgerMember[];
+  revoked: string[];
+}
+
+export interface MeshState {
+  deviceName: string;
+  defaultRelayUrl: string;
+  machines: RemoteMachineSummary[];
+  hostUplink: HostUplinkState;
+  ledger?: MeshLedgerSummary;
+}
+
+export interface PairCodeLookupResult {
+  hostId: string;
+  fingerprint: string;
+  relayUrl: string;
+}
+
+export interface OpenRemoteTerminalInput {
+  machineId: string;
+  terminalAddress?: string;
+  title?: string;
+  cwd?: string;
+  argv?: string[];
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  kind: "file" | "directory";
+  size?: number;
+  gitStatus?: string;
+}
+
+export interface RemoteFileListResult {
+  directory: string;
+  entries: RemoteFileEntry[];
+  platform?: "win32" | "posix";
+}
+
+export interface RemoteFileContentResult {
+  path: string;
+  name: string;
+  kind: "text" | "markdown" | "image" | "pdf" | "binary";
+  mimeType?: string;
+  size: number;
+  text?: string;
+  dataUrl?: string;
+  truncated?: boolean;
+}
+
+export interface BrowserPaneBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserPaneCommand =
+  | { kind: "navigate"; url: string }
+  | { kind: "back" }
+  | { kind: "forward" }
+  | { kind: "reload" }
+  | { kind: "stop" }
+  | { kind: "zoom"; factor: number };
+
+export interface BrowserPaneState {
+  id: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  error?: string;
+}
+
+export interface MeshDesktopBridge {
+  getState(): Promise<MeshState>;
+  pairByLink(input: { link: string; name?: string; relayUrl?: string; replace?: boolean }): Promise<MeshState>;
+  lookupCode(input: { code: string; relayUrl?: string }): Promise<PairCodeLookupResult>;
+  pairByCode(input: { code: string; fingerprint: string; name?: string; relayUrl?: string; replace?: boolean }): Promise<MeshState>;
+  connectMachine(machineId: string): Promise<MeshState>;
+  disconnectMachine(machineId: string): Promise<MeshState>;
+  renameMachine(machineId: string, name: string): Promise<MeshState>;
+  removeMachine(machineId: string): Promise<MeshState>;
+  listTerminals(machineId: string): Promise<RemoteTerminalSummary[]>;
+  openRemoteTerminal(input: OpenRemoteTerminalInput): Promise<{ sessionId: string; machineId: string }>;
+  listFiles(input: { machineId?: string; directory?: string }): Promise<RemoteFileListResult>;
+  readFile(input: { machineId?: string; filePath: string }): Promise<RemoteFileContentResult>;
+  setHostUplink(input: { enabled: boolean; relayUrl?: string }): Promise<MeshState>;
+  issueHostPairing(): Promise<MeshState>;
+  clearHostPairing(): Promise<MeshState>;
+  revokePairedDevice(deviceId: string): Promise<MeshState>;
+  foundMesh(name?: string): Promise<MeshState>;
+  revokeMeshMember(input: { signPub: string; reason: "revoke" | "compromised" | "leave" }): Promise<MeshState>;
+  renameMeshMember(input: { signPub: string; name: string }): Promise<MeshState>;
+  leaveMesh(): Promise<MeshState>;
+  exportMeshRecords(): Promise<string>;
+  mergeMeshRecords(recordsJson: string): Promise<{ added: number; state: MeshState }>;
+  resolveBrowserUrl(input: { url: string; machineId?: string }): Promise<{ url: string; remoteLabel?: string }>;
+}
+
+export interface BrowserPaneDesktopBridge {
+  show(id: string, url: string, bounds: BrowserPaneBounds): Promise<void>;
+  hide(id: string): Promise<void>;
+  close(id: string): Promise<void>;
+  command(id: string, command: BrowserPaneCommand): Promise<void>;
+  onState(listener: (state: BrowserPaneState) => void): () => void;
+}

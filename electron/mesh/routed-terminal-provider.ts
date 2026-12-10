@@ -1,0 +1,163 @@
+import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
+import { CoreAttachSession } from "../herdr-core/attach-session.js";
+import type { HcConnection } from "../herdr-core/connection.js";
+import { AGENT_LABEL, SESSION_LABEL, type TerminalBindingStore } from "../herdr-core/terminals.js";
+import type { SessionTerminalProvider, SessionTerminalRequest, TerminalHandle } from "../terminal-backend.js";
+import type { TerminalControlFrame } from "../terminal-session.js";
+import { clampTerminalDimension, TERMINAL_MAX_INPUT_CHARS } from "../terminal-shell.js";
+import type { RemoteMachineManager } from "./remote-machine-manager.js";
+
+function remoteEndOf(code: number | null, reason: Record<string, unknown> | null | undefined) {
+  const why = typeof reason?.reason === "string" ? reason.reason : undefined;
+  const signal = typeof reason?.signal === "number" ? reason.signal : undefined;
+  const finished = typeof reason?.finished_ms === "number";
+  if (typeof code === "number") return { exitCode: code, ...(signal === undefined ? {} : { signal }) };
+  if (finished || why === "killed" || why === "exited" || why === "server_stop") {
+    return { exitCode: signal === undefined ? 0 : 128 + signal, ...(signal === undefined ? {} : { signal }) };
+  }
+  return { exitCode: 0, disconnected: true };
+}
+
+/**
+ * Routes terminal session operations to either the local Mac's `HcSessionTerminals`
+ * or a paired Doriterm remote machine (Windows PC / Home Mac) over E2EE Relay.
+ */
+export class RoutedTerminalProvider implements SessionTerminalProvider {
+  constructor(
+    private readonly local: SessionTerminalProvider | undefined,
+    private readonly remote: RemoteMachineManager,
+    private readonly store: TerminalBindingStore,
+  ) {}
+
+  async open(request: SessionTerminalRequest): Promise<TerminalHandle> {
+    const record = this.store.get(request.record.id) ?? request.record;
+    if (!record.machineId) {
+      if (!this.local) throw new Error("Local herdr-core provider is unavailable");
+      return this.local.open(request);
+    }
+    return this.openRemote(record, request);
+  }
+
+  async kill(record: TerminalSessionRecord): Promise<void> {
+    const stored = this.store.get(record.id) ?? record;
+    if (!stored.machineId) {
+      await this.local?.kill(stored);
+      return;
+    }
+    if (!stored.terminalAddress) return;
+    try {
+      const hc = await this.remote.connect(stored.machineId);
+      await hc.call("terminal.kill", { terminal: stored.terminalAddress });
+    } catch {
+      // remote machine may already be offline or terminal already gone
+    } finally {
+      this.store.bindTerminal(stored.id, undefined);
+    }
+  }
+
+  async killAll(): Promise<number> {
+    return (await this.local?.killAll()) ?? 0;
+  }
+
+  private async openRemote(
+    record: TerminalSessionRecord,
+    request: SessionTerminalRequest,
+  ): Promise<TerminalHandle> {
+    const machineId = record.machineId!;
+    const hc = await this.remote.connect(machineId);
+    const coreId = this.remote.coreInfo(machineId)?.core.id ?? machineId;
+
+    let address = record.terminalAddress;
+    let existing = address ? await this.findTerminal(hc, address) : undefined;
+    if (existing && request.restart) {
+      await hc.call("terminal.kill", { terminal: existing.address }).catch(() => undefined);
+      existing = undefined;
+    }
+
+    if (!existing) {
+      const cols = clampTerminalDimension(request.cols ?? 80);
+      const rows = clampTerminalDimension(request.rows ?? 24);
+      const cwd = record.workspace && record.workspace !== "~" ? record.workspace : undefined;
+      const argv = record.remoteArgv && record.remoteArgv.length > 0 ? record.remoteArgv : undefined;
+      const started = await hc.call("terminal.run", {
+        ...(argv ? { argv } : {}),
+        ...(cwd ? { cwd } : {}),
+        labels: { [SESSION_LABEL]: record.id, [AGENT_LABEL]: record.agentKind ?? "shell" },
+        no_parent: true,
+        no_notify: true,
+        size: { cols, rows },
+      });
+      address = started.address;
+      this.store.bindTerminal(record.id, { coreId, terminalAddress: address });
+    } else if (record.coreId !== coreId || record.terminalAddress !== existing.address) {
+      address = existing.address;
+      this.store.bindTerminal(record.id, { coreId, terminalAddress: address });
+    }
+
+    return this.attachRemote(hc, address!, request);
+  }
+
+  private async findTerminal(hc: HcConnection, address: string) {
+    const listed = await hc.call("terminal.list", {});
+    return listed.terminals.find((t) => t.address === address && t.finished_ms == null);
+  }
+
+  private attachRemote(
+    hc: HcConnection,
+    address: string,
+    request: SessionTerminalRequest,
+  ): TerminalHandle {
+    let detached = false;
+    let cols = clampTerminalDimension(request.cols ?? 80);
+    let rows = clampTerminalDimension(request.rows ?? 24);
+    let paused = false;
+
+    const session = new CoreAttachSession({
+      hc,
+      terminal: address,
+      cols,
+      rows,
+      onData: (data) => {
+        if (!detached) request.onData(data);
+      },
+      onExit: (code, reason) => {
+        if (detached) return;
+        detached = true;
+        request.onExit(remoteEndOf(code, reason));
+      },
+    });
+
+    return {
+      handle: (frame: TerminalControlFrame) => {
+        if (detached) return;
+        if (frame.t === "i") {
+          if (typeof frame.d !== "string" || !frame.d || frame.d.length > TERMINAL_MAX_INPUT_CHARS) return;
+          session.write(frame.d);
+        } else if (frame.t === "r") {
+          const nextCols = clampTerminalDimension(frame.c);
+          const nextRows = clampTerminalDimension(frame.r);
+          if (nextCols === cols && nextRows === rows) return;
+          cols = nextCols;
+          rows = nextRows;
+          session.resize(cols, rows);
+        } else if (frame.t === "p" && frame.paused !== paused) {
+          paused = frame.paused;
+          if (paused) session.pause();
+          else session.resume();
+        }
+      },
+      detach: () => {
+        if (detached) return;
+        detached = true;
+        session.kill();
+      },
+      kill: () => {
+        if (!detached) {
+          detached = true;
+          session.kill();
+        }
+        void hc.call("terminal.kill", { terminal: address }).catch(() => undefined);
+      },
+    };
+  }
+}

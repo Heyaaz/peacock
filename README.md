@@ -280,6 +280,7 @@ the project layout.
 
 ## License
 
-Peacock source code is available under the [MIT License](LICENSE). A public binary
+Peacock source code is available under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+Original Peacock components are copyright (c) 2026 Heyaaz (MIT); E2EE transport, relay client, and mesh modules are adapted from [Doriterm](https://github.com/sisyphuslabs/doriterm) (AGPL-3.0, Sisyphus Labs) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). A public binary
 release is produced only after the maintainer separately confirms redistribution
 rights for the bundled artwork.

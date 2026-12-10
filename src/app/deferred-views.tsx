@@ -23,6 +23,12 @@ const ParallelViewLazy = lazy(() =>
 const SettingsDialogLazy = lazy(() =>
   import("./settings").then((mod) => ({ default: mod.SettingsDialog })),
 );
+const BrowserPaneLazy = lazy(() =>
+  import("./browser-pane").then((mod) => ({ default: mod.BrowserPane })),
+);
+const FileViewerPaneLazy = lazy(() =>
+  import("./file-viewer-pane").then((mod) => ({ default: mod.FileViewerPane })),
+);
 
 function whenMounted(children: ReactNode) {
   return (
@@ -60,4 +66,16 @@ export function DeferredSettingsDialog(
   props: ComponentProps<typeof import("./settings").SettingsDialog>,
 ) {
   return whenMounted(<SettingsDialogLazy {...props} />);
+}
+
+export function DeferredBrowserPane(
+  props: ComponentProps<typeof import("./browser-pane").BrowserPane>,
+) {
+  return whenMounted(<BrowserPaneLazy {...props} />);
+}
+
+export function DeferredFileViewerPane(
+  props: ComponentProps<typeof import("./file-viewer-pane").FileViewerPane>,
+) {
+  return whenMounted(<FileViewerPaneLazy {...props} />);
 }
