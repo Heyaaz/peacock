@@ -11697,6 +11697,7 @@ button.diff-line-number:hover {
 }
 .repeat-call-chip-action--stop {
   color: var(--danger);
+}
 
 /* One-time nudge: the ask to star Peacock, above the message box until it is answered. */
 .nudge-card {
@@ -11735,6 +11736,7 @@ button.diff-line-number:hover {
 }
 .nudge-card__close {
   flex: none;
+}
 
 /* Automations: step limit note (#245) */
 .automation-form .automation-note {
@@ -11785,6 +11787,7 @@ button.diff-line-number:hover {
   .automation-row.is-running .automation-row-icon svg {
     animation: none;
   }
+}
 
 /* Keyboard shortcut list: the ⌘/ dialog and Settings › 일반 (shortcuts-panel.tsx) */
 .shortcut-table {
@@ -11879,6 +11882,7 @@ button.diff-line-number:hover {
   color: var(--accent-bright);
   font-weight: 600;
   background: transparent;
+}
 
 /* ---- Approval card: arguments in words, numbered choices ---- */
 .tool-approval-fields {
@@ -11986,6 +11990,23 @@ button.diff-line-number:hover {
 .session-allowances > span {
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-allowances-off {
+  flex: none;
+  padding: 2px 8px;
+  color: var(--text-primary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.session-allowances-off:hover {
+  background: color-mix(in srgb, var(--overlay) 12%, transparent);
+}
 
 /* --- Remote machine connection line ---
    One line above the workspace when the remote machine the open session or files panel belongs to
@@ -12023,19 +12044,6 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.session-allowances-off {
-  flex: none;
-  padding: 2px 8px;
-  color: var(--text-primary);
-  font-size: 11px;
-  background: color-mix(in srgb, var(--overlay) 6%, transparent);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  cursor: pointer;
-}
-.session-allowances-off:hover {
-  background: color-mix(in srgb, var(--overlay) 12%, transparent);
-
 .connection-banner__retry {
   height: 22px;
   margin-left: auto;
@@ -12055,6 +12063,7 @@ button.diff-line-number:hover {
   .connection-banner {
     grid-column: 1;
   }
+}
 
 /* Resizable side panels: the in-app browser and the inspector (src/app/resizable-split.tsx).
    The slot is the width the panel is drawn at, and the grip before it takes 4px of its own so it
@@ -12116,6 +12125,7 @@ button.diff-line-number:hover {
 }
 .side-panel-slot--overlay > .inspector {
   background: var(--bg-code);
+}
 
 /* Pull request watches (#256): the diff panel's button, the inbox's "찾아온 것" with its thumbs,
    and the watch list under it. "찾아온 것" sits below the session sections and scrolls by itself,
