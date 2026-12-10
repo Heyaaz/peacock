@@ -7,10 +7,16 @@ import {
   isValidMaxSteps,
   stepLimitOf,
 } from "../../shared/automation-step-limit";
-import { Play, Trash2 } from "lucide-react";
+import { CircleAlert, CirclePause, Clock, LoaderCircle, Play, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { disabledReasonText, stepLimitText } from "./automation-model";
+import {
+  disabledReasonText,
+  rowFact,
+  sortedAutomations,
+  stepLimitText,
+  type AutomationFactKind,
+} from "./automation-model";
 import { isDeclinedConfirmation } from "./format";
 import { Dropdown } from "./primitives";
 import { locale, t } from "../i18n";
@@ -350,6 +356,21 @@ export function automationRunTriggerLabel(
   }
 }
 
+/** The row's icon: a spinner while it runs, an alert for a warning, a pause mark when off. */
+function AutomationFactIcon({ kind }: { kind: AutomationFactKind }) {
+  switch (kind) {
+    case "running":
+      return <LoaderCircle size={14} />;
+    case "failed":
+    case "disabled":
+      return <CircleAlert size={14} />;
+    case "off":
+      return <CirclePause size={14} />;
+    default:
+      return <Clock size={14} />;
+  }
+}
+
 export function AutomationPanel({
   defaultWorkspace,
   defaultModel,
@@ -360,6 +381,8 @@ export function AutomationPanel({
   const bridge = window.agentControlDesktop?.automations;
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
+  // Read when the lists load, so a render never depends on the clock itself.
+  const [now, setNow] = useState(() => Date.now());
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [workspace, setWorkspace] = useState(defaultWorkspace);
@@ -379,6 +402,7 @@ export function AutomationPanel({
       bridge.list(),
       bridge.listRuns(),
     ]);
+    setNow(Date.now());
     setAutomations(items);
     setRuns(
       history
@@ -556,19 +580,24 @@ export function AutomationPanel({
         <p className="automation-policy">
           {t("잠자는 동안 놓친 실행은 7일 이내의 가장 최근 1회만 보충하고, 그보다 오래된 실행은 건너뛴 사유와 함께 기록합니다.")} </p>
         {automations.length === 0 && <p>{t("등록된 자동화가 없습니다.")}</p>}
-        {automations.map((automation) => {
+        {sortedAutomations(automations, runs, now).map((automation) => {
           const history = runs
             .filter((run) => run.automationId === automation.id)
             .slice(0, 8);
-          const latest = history[0];
+          const fact = rowFact(automation, runs, now);
           return (
-            <article key={automation.id}>
+            <article
+              key={automation.id}
+              className={`automation-row is-${fact.kind}`}
+            >
               <header>
-                <span>
+                <span className="automation-row-icon" aria-hidden="true">
+                  <AutomationFactIcon kind={fact.kind} />
+                </span>
+                <span className="automation-row-title">
                   <strong>{automation.name}</strong>
-                  <small>
-                    {automation.schedule.kind} · {automation.schedule.time} ·{" "}
-                    {automation.worktree ? "worktree" : "workspace"}
+                  <small className={`automation-fact is-${fact.tone}`}>
+                    {fact.text}
                   </small>
                 </span>
                 <button
@@ -589,16 +618,10 @@ export function AutomationPanel({
                 </button>
               </header>
               <p>{automation.prompt}</p>
-              <small>
+              <small className="automation-meta">
+                {automation.schedule.kind} · {automation.schedule.time} ·{" "}
+                {automation.worktree ? "worktree" : "workspace"} ·{" "}
                 {stepLimitText(stepLimitOf(automation.maxSteps))}
-              </small>
-              <small>
-                {automation.nextRunAt
-                  ? t`다음 실행 ${new Date(automation.nextRunAt).toLocaleString(locale())}`
-                  : t("예약 중지됨")}
-                {latest
-                  ? t` · 최근 ${automationRunStatusLabel(latest.status)}`
-                  : ""}
               </small>
               {automation.disabledReason && (
                 <p className="automation-hint">

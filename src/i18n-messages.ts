@@ -139,6 +139,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "등록된 자동화": "Automations",
   "등록된 자동화가 없습니다.": "No automations registered.",
   "{0}번 연속 실패해 껐습니다": "Switched off after {0} failures in a row",
+  "지난번 실행 실패": "Last run failed",
+  "예약 없음": "Not scheduled",
   "스텝 상한": "Step limit",
   "스텝 상한 {0}": "Step limit {0}",
   "스텝 상한 {0} · 상한 미지원": "Step limit {0} · limit not supported",

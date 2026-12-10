@@ -120,3 +120,51 @@ describe("AutomationPanel step limit", () => {
     }
   });
 });
+
+describe("AutomationPanel rows", () => {
+  const rows = (host: HTMLElement) =>
+    [...host.querySelectorAll(".automation-list article")].map((row) => ({
+      name: row.querySelector("strong")?.textContent,
+      fact: row.querySelector(".automation-fact")?.textContent,
+      kind: [...row.classList].find((name) => name.startsWith("is-")),
+    }));
+
+  it("lists one fact per automation in running, warning, soonest, no start, off order", async () => {
+    const list = [
+      automation({ id: "off", name: "Off", enabled: false, nextRunAt: null }),
+      automation({ id: "later", name: "Later", nextRunAt: "2030-01-02T09:00:00Z" }),
+      automation({ id: "bad", name: "Bad" }),
+      automation({ id: "soon", name: "Soon", nextRunAt: "2030-01-01T09:00:00Z" }),
+      automation({ id: "live", name: "Live" }),
+      automation({ id: "none", name: "None", nextRunAt: null }),
+    ];
+    const runs: AutomationRun[] = [
+      { id: "r1", automationId: "live", status: "running", startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, output: "", error: "" },
+      { id: "r2", automationId: "bad", status: "failed", startedAt: "2026-10-29T10:00:00Z", finishedAt: "2026-10-29T10:01:00Z", exitCode: 1, output: "", error: "boom" },
+    ];
+    const { host, unmount } = await mount(bridgeOf(list, runs));
+    try {
+      const shown = rows(host);
+      expect(shown.map((row) => row.name)).toEqual(["Live", "Bad", "Soon", "Later", "None", "Off"]);
+      expect(shown.map((row) => row.kind)).toEqual(["is-running", "is-failed", "is-next", "is-next", "is-no-start", "is-off"]);
+      expect(shown[0]!.fact).toBe("실행 중");
+      expect(shown[1]!.fact).toBe("지난번 실행 실패");
+      expect(shown[2]!.fact).toMatch(/^다음 실행 /u);
+      expect(shown[4]!.fact).toBe("예약 없음");
+      expect(shown[5]!.fact).toBe("꺼짐");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("says why the app switched an automation off, and how to resume it", async () => {
+    const tired = automation({ enabled: false, nextRunAt: null, disabledReason: "consecutive-failures", consecutiveFailures: 10 });
+    const { host, unmount } = await mount(bridgeOf([tired]));
+    try {
+      expect(rows(host)[0]).toMatchObject({ fact: "10번 연속 실패해 껐습니다", kind: "is-disabled" });
+      expect(host.querySelector(".automation-hint")?.textContent).toContain("다시 켜면 실패 횟수를 처음부터 셉니다");
+    } finally {
+      await unmount();
+    }
+  });
+});
