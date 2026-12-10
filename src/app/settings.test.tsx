@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "../../shared/agent-contract";
 import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
 import type { QuickInputShortcutStatus } from "../../shared/quick-input";
+import { buildUsageReport } from "../../shared/usage-report-model";
 import type { AgentControlPreferences } from "../backend/types";
 import { setLanguageMode } from "../i18n";
 import { forgetNudgeState } from "./nudge-store";
@@ -598,6 +599,55 @@ describe("settings desktop preferences (일반)", () => {
       expect(host.querySelector('.quick-input-shortcut-row [role="alert"]')?.textContent).toContain(
         "Command+Space을(를) 등록하지 못했습니다",
       );
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+    }
+  });
+});
+
+describe("settings usage page", () => {
+  it("opens the usage report for the settings folder without loading the management snapshot", async () => {
+    const getUsageReport = vi.fn(async () => ({
+      ...buildUsageReport([], { range: "30d", interval: "day", groupBy: "model" }, new Date(2026, 11, 11)),
+      stale: false,
+    }));
+    const getSnapshot = vi.fn(async () => {
+      throw new Error("the usage page must not wait for the snapshot");
+    });
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+      management: { getUsageReport, getSnapshot },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SettingsDialog, {
+            initialTab: "usage",
+            connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+            thoughtsExpanded: false,
+            onToggleThoughtsExpanded: () => undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+            updateStatus: null,
+            updateBusy: null,
+            updateError: "",
+            onCheckUpdate: () => undefined,
+            onInstallUpdate: () => undefined,
+          }),
+        ),
+      );
+      await act(async () => undefined);
+      expect(host.textContent).toContain("GJC 기록의 기간별 토큰, 캐시, 비용");
+      expect(host.textContent).toContain("이 기간에 GJC 사용 기록이 없습니다");
+      expect(host.querySelector('button[aria-label="기간"]')).not.toBeNull();
+      expect(getUsageReport).toHaveBeenLastCalledWith("/loaded", { range: "30d", interval: "day", groupBy: "model" });
+      expect(getSnapshot).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       host.remove();

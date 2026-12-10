@@ -26,6 +26,7 @@ import type {
   RuntimeModeId,
 } from "../shared/agent-contract.js";
 import type { HandoffSessionInput } from "../shared/provider-handoff.js";
+import type { UsageReportQuery } from "../shared/usage-report.js";
 import type { ProductivityDesktopBridge } from "../shared/productivity-ipc.js";
 import { OMP_ACCOUNTS_IPC, type OmpAccountsDesktopBridge, type OmpLoginAnswer, type OmpLoginEvent } from "../shared/omp-accounts.js";
 import { MODEL_USAGE_IPC, type ModelUsageDesktopBridge } from "../shared/model-usage.js";
@@ -587,6 +588,8 @@ const management: ManagementDesktopBridge = Object.freeze({
     ipcRenderer.invoke(SERVICES_IPC.management.installPlugin, w, target, scope),
   uninstallPlugin: (w: string, n: string) =>
     ipcRenderer.invoke(SERVICES_IPC.management.uninstallPlugin, w, n),
+  getUsageReport: (w: string, q: UsageReportQuery) =>
+    ipcRenderer.invoke(SERVICES_IPC.management.getUsageReport, w, q),
 });
 const productivity: ProductivityDesktopBridge = Object.freeze({
   previewLink: (url: string) =>

@@ -24,7 +24,7 @@ import { noteNudgeError, noteNudgeWin } from "./nudge-store";
 
 
 export interface ManagementPanelProps {
-  tab: "mcp" | "skills" | "usage";
+  tab: "mcp" | "skills";
   snapshot: ManagementSnapshot;
   workspace: string;
   bridge: ManagementDesktopBridge;
@@ -176,154 +176,111 @@ export function ManagementPanel({
     );
   }
 
-  if (tab === "skills") {
-    return (
-      <div className="management-panel">
-        <form
-          className="management-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const target = pluginTarget.trim();
-            if (!target) return;
-            void mutate(`plugin-install-${target}`, () =>
-              bridge.installPlugin(workspace, target, pluginScope),
-            ).then(() => setPluginTarget(""));
-          }}
-        >
-          <h3>{t("Plugin 설치")}</h3>
-          <div>
-            <input
-              required
-              placeholder={t("정확한 npm 버전: package@1.2.3")}
-              value={pluginTarget}
-              onChange={(event) => setPluginTarget(event.target.value)}
-            />
-            <Dropdown
-              value={pluginScope}
-              ariaLabel="Plugin scope"
-              options={[
-                { value: "project", label: "Project" },
-                { value: "user", label: "User" },
-              ]}
-              onChange={setPluginScope}
-            />
-            <button
-              className="button-primary"
-              type="submit"
-              disabled={Boolean(busy)}
-            >
-              {t("검토 후 설치")} </button>
-          </div>
-          <small>
-            {t("태그, latest, Git URL, 로컬 경로는 허용하지 않습니다. 설치된 플러그인은 GJC 프로세스에서 코드를 실행할 수 있습니다.")} </small>
-        </form>
-        <div className="management-list">
-          <h3>Skills</h3>
-          {snapshot.skills.length === 0 ? (
-            <p>{t("발견된 스킬이 없습니다.")}</p>
-          ) : (
-            snapshot.skills.map((skill) => (
-              <article key={`${skill.source}-${skill.name}`}>
-                <span>
-                  <strong>{skill.name}</strong>
-                  <small>
-                    {skill.source} · {skill.description || t("설명 없음")}
-                  </small>
-                </span>
-              </article>
-            ))
-          )}
+  return (
+    <div className="management-panel">
+      <form
+        className="management-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const target = pluginTarget.trim();
+          if (!target) return;
+          void mutate(`plugin-install-${target}`, () =>
+            bridge.installPlugin(workspace, target, pluginScope),
+          ).then(() => setPluginTarget(""));
+        }}
+      >
+        <h3>{t("Plugin 설치")}</h3>
+        <div>
+          <input
+            required
+            placeholder={t("정확한 npm 버전: package@1.2.3")}
+            value={pluginTarget}
+            onChange={(event) => setPluginTarget(event.target.value)}
+          />
+          <Dropdown
+            value={pluginScope}
+            ariaLabel="Plugin scope"
+            options={[
+              { value: "project", label: "Project" },
+              { value: "user", label: "User" },
+            ]}
+            onChange={setPluginScope}
+          />
+          <button
+            className="button-primary"
+            type="submit"
+            disabled={Boolean(busy)}
+          >
+            {t("검토 후 설치")} </button>
         </div>
-        <div className="management-list">
-          <h3>Plugins</h3>
-          {snapshot.plugins.length === 0 ? (
-            <p>{t("설치된 플러그인이 없습니다.")}</p>
-          ) : (
-            snapshot.plugins.map((plugin) => (
-              <article key={`${plugin.source}-${plugin.name}`}>
-                <span>
-                  <strong>{plugin.name}</strong>
-                  <small>
-                    {plugin.source} · {plugin.version ?? "unknown"} ·{" "}
-                    {plugin.enabled ? "enabled" : "disabled"}
-                  </small>
-                </span>
-                <div>
-                  {plugin.source !== "npm" && (
-                    <button
-                      className="button-secondary"
-                      type="button"
-                      disabled={Boolean(busy)}
-                      onClick={() =>
-                        void mutate(`plugin-toggle-${plugin.name}`, () =>
-                          bridge.setPluginEnabled(
-                            workspace,
-                            plugin.name,
-                            !plugin.enabled,
-                          ),
-                        )
-                      }
-                    >
-                      {plugin.enabled ? t("비활성화") : t("활성화")}
-                    </button>
-                  )}
+        <small>
+          {t("태그, latest, Git URL, 로컬 경로는 허용하지 않습니다. 설치된 플러그인은 GJC 프로세스에서 코드를 실행할 수 있습니다.")} </small>
+      </form>
+      <div className="management-list">
+        <h3>Skills</h3>
+        {snapshot.skills.length === 0 ? (
+          <p>{t("발견된 스킬이 없습니다.")}</p>
+        ) : (
+          snapshot.skills.map((skill) => (
+            <article key={`${skill.source}-${skill.name}`}>
+              <span>
+                <strong>{skill.name}</strong>
+                <small>
+                  {skill.source} · {skill.description || t("설명 없음")}
+                </small>
+              </span>
+            </article>
+          ))
+        )}
+      </div>
+      <div className="management-list">
+        <h3>Plugins</h3>
+        {snapshot.plugins.length === 0 ? (
+          <p>{t("설치된 플러그인이 없습니다.")}</p>
+        ) : (
+          snapshot.plugins.map((plugin) => (
+            <article key={`${plugin.source}-${plugin.name}`}>
+              <span>
+                <strong>{plugin.name}</strong>
+                <small>
+                  {plugin.source} · {plugin.version ?? "unknown"} ·{" "}
+                  {plugin.enabled ? "enabled" : "disabled"}
+                </small>
+              </span>
+              <div>
+                {plugin.source !== "npm" && (
                   <button
-                    className="button-danger"
+                    className="button-secondary"
                     type="button"
                     disabled={Boolean(busy)}
                     onClick={() =>
-                      void mutate(`plugin-remove-${plugin.name}`, () =>
-                        bridge.uninstallPlugin(workspace, plugin.name),
+                      void mutate(`plugin-toggle-${plugin.name}`, () =>
+                        bridge.setPluginEnabled(
+                          workspace,
+                          plugin.name,
+                          !plugin.enabled,
+                        ),
                       )
                     }
                   >
-                    {t("제거")} </button>
-                </div>
-              </article>
-            ))
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="management-panel">
-      <section className="usage-summary">
-        <span>
-          <strong>{snapshot.usage.requests.toLocaleString(locale())}</strong>
-          <small>{t("요청")}</small>
-        </span>
-        <span>
-          <strong>{snapshot.usage.inputTokens.toLocaleString(locale())}</strong>
-          <small>{t("입력 토큰")}</small>
-        </span>
-        <span>
-          <strong>{snapshot.usage.outputTokens.toLocaleString(locale())}</strong>
-          <small>{t("출력 토큰")}</small>
-        </span>
-        <span>
-          <strong>{(snapshot.usage.cacheRate * 100).toFixed(1)}%</strong>
-          <small>{t("캐시율")}</small>
-        </span>
-        <span>
-          <strong>${snapshot.usage.cost.toFixed(2)}</strong>
-          <small>{t("비용")}</small>
-        </span>
-      </section>
-      <div className="management-list">
-        <h3>{t("모델별 사용량")}</h3>
-        {snapshot.usage.models.map((model) => (
-          <article key={`${model.provider}-${model.model}`}>
-            <span>
-              <strong>{model.model}</strong>
-              <small>
-                {model.provider} · {model.requests.toLocaleString(locale())}{t("회 · $")} {(model.cacheRate * 100).toFixed(1)}% cache
-              </small>
-            </span>
-            <strong>${model.cost.toFixed(2)}</strong>
-          </article>
-        ))}
+                    {plugin.enabled ? t("비활성화") : t("활성화")}
+                  </button>
+                )}
+                <button
+                  className="button-danger"
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() =>
+                    void mutate(`plugin-remove-${plugin.name}`, () =>
+                      bridge.uninstallPlugin(workspace, plugin.name),
+                    )
+                  }
+                >
+                  {t("제거")} </button>
+              </div>
+            </article>
+          ))
+        )}
       </div>
     </div>
   );

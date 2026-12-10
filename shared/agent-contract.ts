@@ -8,6 +8,7 @@ import type { GjcSetting, GjcSettingChange } from "./gjc-settings.js";
 import type { QuickInputShortcutStatus } from "./quick-input.js";
 import type { AgentLaunchOptions } from "./agent-launch.js";
 import type { PullRequestInput, PullRequestQuery, PullRequestStatus } from "./pull-request.js";
+import type { UsageReport, UsageReportQuery } from "./usage-report.js";
 import type { DiffScope, TurnDiffState } from "./turn-diff.js";
 import type { GithubPullSummary } from "./repo-ipc.js";
 import type { HandoffResult, HandoffSessionInput } from "./provider-handoff.js";
@@ -1820,6 +1821,13 @@ export interface ManagementDesktopBridge {
     scope: "user" | "project",
   ): Promise<ManagementSnapshot>;
   uninstallPlugin(workspace: string, name: string): Promise<ManagementSnapshot>;
+  /**
+   * GJC's usage over a range of local days, cut by day, week or month and by model, project or
+   * agent role. It reads GJC's call log read-only, bringing it up to date first when the last
+   * synchronization is more than a minute old. A log that cannot be read comes back as
+   * `{ available: false }` rather than an error.
+   */
+  getUsageReport(workspace: string, query: UsageReportQuery): Promise<UsageReport>;
 }
 
 /**
