@@ -120,6 +120,9 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "새 버전이 나왔습니다. 눌러서 릴리스 페이지를 엽니다.":
     "A new version is out. Click to open the release page.",
   "CI 실패: {0}": "CI failed: {0}",
+  "CI 실패 {0}건: {1}": "{0} CI failures: {1}",
+  "새 리뷰 {0}건: {1}": "{0} new reviews: {1}",
+  "{0} 외 {1}건": "{0} and {1} more",
   "{0}님이 승인했습니다": "{0} approved",
   "{0}님이 변경을 요청했습니다": "{0} requested changes",
   "{0}님이 리뷰를 남겼습니다": "{0} left a review",

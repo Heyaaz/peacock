@@ -285,7 +285,7 @@ describe("delivery", () => {
     return created;
   }
 
-  it("tells the person once for each finding of an immediate watch", async () => {
+  it("tells the person once for a look of an immediate watch, with everything it found", async () => {
     const watches = service();
     await watchWithFindings(watches);
     expect(notices).toEqual([]);
@@ -297,11 +297,11 @@ describe("delivery", () => {
       }),
     );
     await watches.tick();
-    expect(notices.map((notice) => notice.kind === "finding" && (notice.finding.check ?? notice.finding.reviewer))).toEqual([
-      "build",
-      "alice",
-    ]);
-    expect(notices[0]).toMatchObject({ kind: "finding", watch: { repo: "acme/widgets", number: 12 } });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ kind: "findings", watch: { repo: "acme/widgets", number: 12 } });
+    expect(
+      notices[0].kind === "findings" && notices[0].findings.map((finding) => finding.check ?? finding.reviewer),
+    ).toEqual(["build", "alice"]);
     // the same state again tells nothing
     now = T0 + 2 * HOUR;
     answers.push(
@@ -311,7 +311,39 @@ describe("delivery", () => {
       }),
     );
     await watches.tick();
+    expect(notices).toHaveLength(1);
+  });
+
+  it("sends one notice, not one for each job, when a matrix of CI jobs fails in one look", async () => {
+    const watches = service();
+    await watchWithFindings(watches);
+    now = T0 + HOUR;
+    answers.push(
+      pull({ statusCheckRollup: [check("build", "FAILURE"), check("lint", "FAILURE"), check("test", "FAILURE")] }),
+    );
+    await watches.tick();
+    expect((await watches.read()).findings).toHaveLength(3);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].kind === "findings" && notices[0].findings.map((finding) => finding.check)).toEqual([
+      "build",
+      "lint",
+      "test",
+    ]);
+    // the next look that finds one more failure is one more notice, of that one
+    now = T0 + 2 * HOUR;
+    answers.push(
+      pull({
+        statusCheckRollup: [
+          check("build", "FAILURE"),
+          check("lint", "FAILURE"),
+          check("test", "FAILURE"),
+          check("e2e", "FAILURE"),
+        ],
+      }),
+    );
+    await watches.tick();
     expect(notices).toHaveLength(2);
+    expect(notices[1].kind === "findings" && notices[1].findings.map((finding) => finding.check)).toEqual(["e2e"]);
   });
 
   it("keeps a silent watch's findings to the inbox", async () => {

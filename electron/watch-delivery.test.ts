@@ -4,6 +4,7 @@ import { setHostLanguage } from "./host-text.js";
 import type { WatchRecord } from "./watch-diff.js";
 import {
   collectDigest,
+  findingsLine,
   freshFindings,
   immediateNotices,
   isDigestDue,
@@ -56,7 +57,7 @@ function record(findings: WatchFinding[], extra: Partial<PullWatch> = {}): Watch
 }
 
 describe("immediate notices", () => {
-  it("names each finding a change added that is to reach the person at once", () => {
+  it("is one notice for a look, carrying each finding it added that is to reach the person at once", () => {
     const before = record([finding("old")]);
     const after = record([
       finding("old"),
@@ -66,7 +67,20 @@ describe("immediate notices", () => {
       finding("away", { dismissedAt: at(1) }),
     ]);
     expect(freshFindings(before, after).map((item) => item.id)).toEqual(["now", "quiet", "later", "away"]);
-    expect(immediateNotices(before, after)).toEqual([{ kind: "finding", watch: after.watch, finding: after.findings[1] }]);
+    expect(immediateNotices(before, after)).toEqual([{ kind: "findings", watch: after.watch, findings: [after.findings[1]] }]);
+  });
+
+  it("bundles a matrix of failing jobs into one notice instead of one banner for each", () => {
+    const before = record([]);
+    const after = record([finding("a", { check: "build" }), finding("b", { check: "lint" }), finding("c", { check: "test" })]);
+    const notices = immediateNotices(before, after);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ kind: "findings", findings: [{ id: "a" }, { id: "b" }, { id: "c" }] });
+  });
+
+  it("says nothing when the look added nothing that is to reach the person at once", () => {
+    expect(immediateNotices(record([finding("old")]), record([finding("old")]))).toEqual([]);
+    expect(immediateNotices(record([]), record([finding("quiet", { delivery: "silent" })]))).toEqual([]);
   });
 });
 
@@ -116,13 +130,13 @@ describe("collectDigest", () => {
 
 describe("noticeText", () => {
   it("says what was found, in the host's language", () => {
-    const notice = { kind: "finding" as const, watch: watch(), finding: finding("a", { check: "CI / build" }) };
+    const notice = { kind: "findings" as const, watch: watch(), findings: [finding("a", { check: "CI / build" })] };
     expect(noticeText(notice)).toEqual({ title: "acme/widgets #12", subtitle: "Add widget", body: "CI 실패: CI / build" });
     expect(
       noticeText({
-        kind: "finding",
+        kind: "findings",
         watch: watch({ title: "" }),
-        finding: finding("b", { kind: "review", check: undefined, reviewer: "alice", reviewState: "changes-requested" }),
+        findings: [finding("b", { kind: "review", check: undefined, reviewer: "alice", reviewState: "changes-requested" })],
       }),
     ).toEqual({ title: "acme/widgets #12", body: "alice님이 변경을 요청했습니다" });
     expect(noticeText({ kind: "digest", count: 3 })).toEqual({
@@ -132,5 +146,43 @@ describe("noticeText", () => {
     setHostLanguage("en");
     expect(noticeText({ kind: "digest", count: 3 }).body).toBe("3 findings gathered. Click to open the Inbox.");
     expect(noticeText(notice).body).toBe("CI failed: CI / build");
+  });
+});
+
+describe("findingsLine", () => {
+  const ci = (...names: string[]) => names.map((name) => finding(name, { check: name }));
+  const review = (reviewer: string) =>
+    finding(`review-${reviewer}`, { kind: "review", check: undefined, reviewer, reviewState: "commented" });
+
+  it("lists the failing jobs of one look in one line", () => {
+    expect(findingsLine(ci("build", "lint", "test"))).toBe("CI 실패 3건: build, lint, test");
+    expect(findingsLine(ci("build", "lint"))).toBe("CI 실패 2건: build, lint");
+  });
+
+  it("words a single finding the way the inbox does", () => {
+    expect(findingsLine(ci("build"))).toBe("CI 실패: build");
+    expect(findingsLine([review("alice")])).toBe("alice님이 리뷰를 남겼습니다");
+  });
+
+  it("puts CI failures and reviews side by side, each in its own words", () => {
+    expect(findingsLine([...ci("build", "lint"), review("alice")])).toBe("CI 실패 2건: build, lint · alice님이 리뷰를 남겼습니다");
+    expect(findingsLine([...ci("build"), review("alice"), review("bob")])).toBe("CI 실패: build · 새 리뷰 2건: alice, bob");
+  });
+
+  it("names a few and counts the rest, so a big matrix stays one line", () => {
+    const names = Array.from({ length: 9 }, (_, index) => `job-${index + 1}`);
+    expect(findingsLine(ci(...names))).toBe("CI 실패 9건: job-1, job-2, job-3, job-4 외 5건");
+  });
+
+  it("is in the host's language", () => {
+    setHostLanguage("en");
+    expect(findingsLine([...ci("build", "lint", "test"), review("alice"), review("bob")])).toBe(
+      "3 CI failures: build, lint, test · 2 new reviews: alice, bob",
+    );
+    expect(findingsLine(ci(...Array.from({ length: 6 }, (_, index) => `j${index}`)))).toBe("6 CI failures: j0, j1, j2, j3 and 2 more");
+  });
+
+  it("does not take a name's braces for a placeholder", () => {
+    expect(findingsLine(ci("a {1}", "b {0}"))).toBe("CI 실패 2건: a {1}, b {0}");
   });
 });

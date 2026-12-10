@@ -7,8 +7,9 @@ import type { WatchRecord } from "./watch-diff.js";
  * How what the watches found reaches the person (#257), apart from the timer and the notification
  * itself.
  *
- * Each watch has a delivery, and each finding keeps the one its watch had when it was found. An
- * `immediate` finding is one notification of its own. A `digest` finding waits: on the digest's
+ * Each watch has a delivery, and each finding keeps the one its watch had when it was found. The
+ * `immediate` findings one look of a watch adds are one notification together (a matrix of CI jobs
+ * failing is one line, not one banner per job). A `digest` finding waits: on the digest's
  * cadence, every digest finding still waiting goes out together, as one card in the inbox and one
  * notification when any of them is unseen. A `silent` finding is only ever in the inbox. Nothing
  * here judges a finding or rewrites it; the digest only gathers.
@@ -16,7 +17,7 @@ import type { WatchRecord } from "./watch-diff.js";
 
 /** What the person is told outside the app. */
 export type WatchNotice =
-  | { kind: "finding"; watch: Pick<PullWatch, "repo" | "number" | "title">; finding: WatchFinding }
+  | { kind: "findings"; watch: Pick<PullWatch, "repo" | "number" | "title">; findings: WatchFinding[] }
   | { kind: "digest"; count: number };
 
 /** The findings a change added. */
@@ -25,11 +26,15 @@ export function freshFindings(before: WatchRecord, after: WatchRecord): WatchFin
   return after.findings.filter((finding) => !known.has(finding.id));
 }
 
-/** One notification for each finding a look added that is to reach the person at once. */
+/**
+ * What one look of one watch tells the person at once: a single notice carrying every finding it
+ * added that is to reach them now, or none when it added none. Findings do not each get a banner.
+ */
 export function immediateNotices(before: WatchRecord, after: WatchRecord): WatchNotice[] {
-  return freshFindings(before, after)
-    .filter((finding) => finding.delivery === "immediate" && !finding.dismissedAt)
-    .map((finding) => ({ kind: "finding", watch: after.watch, finding }));
+  const findings = freshFindings(before, after).filter(
+    (finding) => finding.delivery === "immediate" && !finding.dismissedAt,
+  );
+  return findings.length === 0 ? [] : [{ kind: "findings", watch: after.watch, findings }];
 }
 
 export interface DigestClock {
@@ -103,6 +108,33 @@ export function findingLine(finding: WatchFinding): string {
   }
 }
 
+/** How many names a notice lists before it says how many more there are. */
+const NOTICE_NAMES_SHOWN = 4;
+
+function listed(names: readonly string[]): string {
+  const distinct = [...new Set(names)];
+  const shown = distinct.slice(0, NOTICE_NAMES_SHOWN).join(", ");
+  const rest = distinct.length - NOTICE_NAMES_SHOWN;
+  return rest > 0 ? hostFormat("{0} 외 {1}건", [shown, rest]) : shown;
+}
+
+/**
+ * The findings of one look in one line: each kind on its own, one finding as the inbox words it
+ * and several as a count with their names ("CI 실패 3건: build, lint, test").
+ */
+export function findingsLine(findings: readonly WatchFinding[]): string {
+  const checks = findings.filter((finding) => finding.kind === "ci-failed");
+  const reviews = findings.filter((finding) => finding.kind === "review");
+  const parts: string[] = [];
+  if (checks.length === 1) parts.push(findingLine(checks[0]!));
+  else if (checks.length > 1)
+    parts.push(hostFormat("CI 실패 {0}건: {1}", [checks.length, listed(checks.map((finding) => finding.check ?? ""))]));
+  if (reviews.length === 1) parts.push(findingLine(reviews[0]!));
+  else if (reviews.length > 1)
+    parts.push(hostFormat("새 리뷰 {0}건: {1}", [reviews.length, listed(reviews.map((finding) => finding.reviewer || "?"))]));
+  return parts.join(" · ");
+}
+
 /** What a notice says. Pressing any of them opens the inbox. */
 export function noticeText(notice: WatchNotice): { title: string; subtitle?: string; body: string } {
   if (notice.kind === "digest")
@@ -113,6 +145,6 @@ export function noticeText(notice: WatchNotice): { title: string; subtitle?: str
   return {
     title: `${notice.watch.repo} #${notice.watch.number}`,
     ...(notice.watch.title ? { subtitle: notice.watch.title } : {}),
-    body: findingLine(notice.finding),
+    body: findingsLine(notice.findings),
   };
 }

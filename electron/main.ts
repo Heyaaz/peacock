@@ -72,6 +72,7 @@ import { registerRepoIpcHandlers } from "./repo-ipc-handlers.js";
 import { WatchService } from "./watch-service.js";
 import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
 import { noticeText } from "./watch-delivery.js";
+import { NotificationHolder } from "./notification-holder.js";
 import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
 import { registerParallelIpcHandlers } from "./parallel-ipc-handlers.js";
@@ -781,6 +782,9 @@ const unregisterProductivityIpc =
   registerProductivityIpcHandlers(productivityService, ipcSecurity);
 const unregisterAutomationIpc =
   registerAutomationIpcHandlers(automationService, ipcSecurity);
+// The notifications of watches that are on screen. macOS reports a click to the object that showed
+// the notification, so each one is kept until it is answered (notification-holder.ts).
+const watchNotifications = new NotificationHolder<Notification>();
 // Pull request watches (#256) look at GitHub only while the app runs; the timer starts once
 // the app is ready, below. Every window hears each change, the inbox and the diff panel alike.
 const watchService = new WatchService({
@@ -807,6 +811,7 @@ const watchService = new WatchService({
     notification.on("failed", (_event, error) => {
       console.error("Watch notification failed:", error);
     });
+    watchNotifications.hold(notification);
     notification.show();
   },
   log: (message) => console.log(`watch: ${message}`),
