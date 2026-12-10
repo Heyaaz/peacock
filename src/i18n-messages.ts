@@ -846,6 +846,12 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "Peacock이 도움이 되고 있다면 GitHub에서 별을 눌러 주세요. 계속 다듬는 데 큰 힘이 됩니다.":
     "If Peacock is helping, a star on GitHub means a lot and keeps us improving it.",
   "GitHub에서 별 주기": "Star on GitHub",
+  "작업이 끝나거나 승인이 필요할 때 알림으로 알려 드릴까요?": "Want a notification when a task finishes or needs your approval?",
+  "macOS가 알림 허용을 물으면 허용을 눌러 주세요.": "If macOS asks to allow notifications, choose Allow.",
+  "알림 켜기": "Turn on notifications",
+  "나중에": "Not now",
+  "알림을 켜지 못했습니다: {0}": "Couldn't turn on notifications: {0}",
+  "알림이 켜졌습니다. 작업이 끝나면 이렇게 알려 드립니다.": "Notifications are on. This is how you'll hear when a task is done.",
   "한 번만 보여 주는 안내": "One-time tips",
   "답을 복사하거나 자동화·긴 작업이 잘 끝난 직후에만, GitHub 별 요청 같은 안내를 한 번씩 보여 줍니다.":
     "Only right after you copy an answer or an automation or long task finishes well, shows a tip such as a GitHub star request, once each.",

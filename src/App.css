@@ -12570,6 +12570,60 @@ button.diff-line-number:hover {
   flex: none;
 }
 
+/* The offer to turn notifications on, above the message box (notify-prompt-card.tsx). Theme variables only. */
+.notify-prompt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 7px 8px 7px 10px;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.notify-prompt > svg {
+  flex: none;
+  color: var(--accent-bright);
+}
+.notify-prompt__text {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.notify-prompt__text small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.notify-prompt__text .notify-prompt__error {
+  color: var(--danger);
+}
+.notify-prompt button {
+  flex: none;
+}
+.notify-prompt button:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+.notify-prompt button:disabled {
+  opacity: 0.55;
+}
+@media (max-width: 520px) {
+  .notify-prompt {
+    flex-wrap: wrap;
+  }
+  .notify-prompt__text {
+    flex-basis: calc(100% - 28px);
+  }
+  .notify-prompt button {
+    margin-left: auto;
+  }
+}
+
 /* Automations: step limit note (#245) */
 .automation-form .automation-note {
   color: var(--text-tertiary);

@@ -90,6 +90,7 @@ import { useProjectModel } from "./use-project-model";
 import { useSessionGrouping } from "./session-grouping";
 import { useDiff, useGitStatus, useGoal, useTurnEnds } from "./use-selected-session";
 import { NudgeCard } from "./nudge-card";
+import { NotifyPromptCard } from "./notify-prompt-card";
 import { useTurnNudges } from "./use-turn-nudges";
 import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
@@ -2111,6 +2112,10 @@ export default function App() {
                     onCompact={selectedCapabilities?.compact && !remoteViewOnly ? onComposerCompact : undefined}
                   />
                 )}
+                <NotifyPromptCard
+                  preferences={preferences.notificationPreferences}
+                  onSaved={(saved) => setPreferences((current) => ({ ...current, notificationPreferences: saved }))}
+                />
                 <NudgeCard />
                 <Composer
                   ref={composerHandleRef}

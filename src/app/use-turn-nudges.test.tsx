@@ -11,6 +11,7 @@ import {
   getNudgeSnapshot,
   noteNudgeActiveDay,
 } from "./nudge-store";
+import { forgetNotifyPromptState, getNotifyPromptSnapshot } from "./notify-prompt-store";
 import { useTurnNudges } from "./use-turn-nudges";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,6 +26,7 @@ beforeEach(() => {
   vi.setSystemTime(START + 3 * DAY);
   window.localStorage.clear();
   forgetNudgeState();
+  forgetNotifyPromptState();
   // Three days of use already: only the turn decides.
   for (let day = 0; day < 3; day += 1) noteNudgeActiveDay(START + day * DAY);
 });
@@ -36,6 +38,8 @@ afterEach(() => {
   vi.useRealTimers();
   window.localStorage.clear();
   forgetNudgeState();
+  forgetNotifyPromptState();
+  (window as { agentControlDesktop?: unknown }).agentControlDesktop = undefined;
 });
 
 function row(status: AgentSession["status"]): AgentSession {
@@ -105,6 +109,25 @@ describe("useTurnNudges", () => {
     await render([row("failed")]);
 
     expect(getNudgeSnapshot().armed).toBeNull();
+  });
+
+  it("brings up the offer to turn notifications on when a turn starts in a desktop window", async () => {
+    (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
+      settings: { setNotificationPreferences: vi.fn() },
+    };
+    const { render } = await mountHook();
+    await render([row("idle")]);
+    expect(getNotifyPromptSnapshot().armed).toBe(false);
+
+    await render([row("running")]);
+
+    expect(getNotifyPromptSnapshot().armed).toBe(true);
+  });
+
+  it("does not make the offer in a window with no desktop host", async () => {
+    const { render } = await mountHook();
+    await render([row("running")]);
+    expect(getNotifyPromptSnapshot().armed).toBe(false);
   });
 
   it("counts a turn that ran as a day of use", async () => {
