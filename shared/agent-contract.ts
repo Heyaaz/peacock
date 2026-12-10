@@ -325,6 +325,11 @@ export interface AgentPreferences {
    * finished turn). Unset means on; GJC keeps its own `promptSuggestions` setting.
    */
   promptSuggestions?: boolean;
+  /**
+   * omp's reminder for a todo list that stopped moving: after five steps that call tools
+   * without writing the todo list, the app steers the running turn once. Unset means on.
+   */
+  todoReminder?: boolean;
 }
 
 export type AgentPreferencesMap = Partial<Record<AgentKindId, AgentPreferences>>;

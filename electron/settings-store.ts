@@ -80,9 +80,15 @@ export function parseNewSessionChoice(value: unknown): NewSessionChoice | undefi
 /** One agent's settings, keeping only what is valid: a stored file may be older or hand-edited. */
 function parseAgentPreferences(agentKind: AgentKindId, value: unknown): AgentPreferences | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const { executable, launch, promptSuggestions } = value as { executable?: unknown; launch?: unknown; promptSuggestions?: unknown }
+  const { executable, launch, promptSuggestions, todoReminder } = value as {
+    executable?: unknown
+    launch?: unknown
+    promptSuggestions?: unknown
+    todoReminder?: unknown
+  }
   const parsed: AgentPreferences = {}
   if (agentKind === 'omp' && typeof promptSuggestions === 'boolean') parsed.promptSuggestions = promptSuggestions
+  if (agentKind === 'omp' && typeof todoReminder === 'boolean') parsed.todoReminder = todoReminder
   if (typeof executable === 'string' && executable !== '' && validExecutable(executable)) parsed.executable = executable
   if (launch !== undefined && launchOptionsFault(agentKind, launch) === null) {
     const options = launchOptions(agentKind, launch)
@@ -306,7 +312,12 @@ export class SettingsStore {
   setAgentPreferences(agentKind: unknown, value: unknown): AgentPreferencesMap {
     if (!isAgentKindId(agentKind)) throw new Error('Unknown agent')
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Agent settings must be an object')
-    const { executable, launch, promptSuggestions } = value as { executable?: unknown; launch?: unknown; promptSuggestions?: unknown }
+    const { executable, launch, promptSuggestions, todoReminder } = value as {
+      executable?: unknown
+      launch?: unknown
+      promptSuggestions?: unknown
+      todoReminder?: unknown
+    }
     if (executable !== undefined && executable !== '' && !validExecutable(executable))
       throw new Error('Executable must be blank or an executable absolute path')
     if (agentKind === 'gjc' && executable !== undefined) throw new Error('GJC executable is saved with the GJC settings')
@@ -314,6 +325,8 @@ export class SettingsStore {
     if (fault) throw new Error(fault)
     if (promptSuggestions !== undefined && (agentKind !== 'omp' || typeof promptSuggestions !== 'boolean'))
       throw new Error('Prompt suggestions are an omp setting and must be true or false')
+    if (todoReminder !== undefined && (agentKind !== 'omp' || typeof todoReminder !== 'boolean'))
+      throw new Error('The todo reminder is an omp setting and must be true or false')
     const next: AgentPreferences = { ...this.preferences.agents[agentKind] }
     if (executable !== undefined) {
       if (executable === '') delete next.executable
@@ -325,6 +338,7 @@ export class SettingsStore {
       else delete next.launch
     }
     if (typeof promptSuggestions === 'boolean') next.promptSuggestions = promptSuggestions
+    if (typeof todoReminder === 'boolean') next.todoReminder = todoReminder
     const agents = { ...this.preferences.agents }
     if (Object.keys(next).length > 0) agents[agentKind] = next
     else delete agents[agentKind]
