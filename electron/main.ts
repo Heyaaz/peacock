@@ -82,6 +82,7 @@ import { RemotePortForwarder } from "./mesh/remote-port-forward.js";
 import { PeacockHostUplink } from "./mesh/host-uplink.js";
 import { RoutedTerminalProvider } from "./mesh/routed-terminal-provider.js";
 import { BrowserPaneViews } from "./mesh/browser-pane-views.js";
+import { PaneCdpGateway } from "./mesh/pane-cdp.js";
 import { registerMeshIpcHandlers } from "./mesh-ipc-handlers.js";
 import { BROWSER_PANE_IPC } from "../shared/mesh-ipc.js";
 import { HcSessionTerminals } from "./herdr-core/terminals.js";
@@ -1015,6 +1016,7 @@ const meshHostUplink = new PeacockHostUplink({
 if (!smokeMode && !mockBackend) {
   meshHostUplink.startIfEnabled();
 }
+let browserCdpGateway: PaneCdpGateway | undefined;
 const browserPaneViews = new BrowserPaneViews(
   () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()),
   (state) => {
@@ -1022,6 +1024,14 @@ const browserPaneViews = new BrowserPaneViews(
       if (!win.isDestroyed()) win.webContents.send(BROWSER_PANE_IPC.state, state);
     }
   },
+  {
+    onClosed: (id) => browserCdpGateway?.revoke(id),
+    getAgentControl: (id) => browserCdpGateway?.grantInfo(id),
+  },
+);
+browserCdpGateway = new PaneCdpGateway(
+  (id) => browserPaneViews.contents(id),
+  (id) => browserPaneViews.notifyState(id),
 );
 const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);
 const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
@@ -1032,6 +1042,7 @@ const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   portForwarder: remotePortForwarder,
   terminalSessions,
   browserViews: browserPaneViews,
+  browserCdp: browserCdpGateway,
 });
 const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,
@@ -1054,6 +1065,7 @@ function exitWithTerminals(code: number): void {
   meshHostUplink.dispose();
   remotePortForwarder.dispose();
   remoteMachines.dispose();
+  void browserCdpGateway?.stop();
   browserPaneViews.dispose();
   herdrAgents?.dispose();
   ompRpc.dispose();
@@ -2010,6 +2022,7 @@ app.on("before-quit", () => {
   meshHostUplink.dispose();
   remotePortForwarder.dispose();
   remoteMachines.dispose();
+  void browserCdpGateway?.stop();
   browserPaneViews.dispose();
   terminalIpc.disposeAll();
   terminalIpc.unregister();

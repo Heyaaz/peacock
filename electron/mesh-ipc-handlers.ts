@@ -10,6 +10,7 @@ import {
 import { DEFAULT_RELAY_URL } from "./doriterm/crypto/index.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import type { BrowserPaneViews } from "./mesh/browser-pane-views.js";
+import type { PaneCdpGateway } from "./mesh/pane-cdp.js";
 import type { PeacockHostUplink } from "./mesh/host-uplink.js";
 import type { MeshLedgerService } from "./mesh/mesh-ledger.js";
 import type { MeshStore } from "./mesh/mesh-store.js";
@@ -25,6 +26,7 @@ export interface MeshIpcDeps {
   portForwarder: RemotePortForwarder;
   terminalSessions: TerminalSessionStore;
   browserViews: BrowserPaneViews;
+  browserCdp: PaneCdpGateway;
   onSessionsChanged?: () => void;
 }
 
@@ -251,6 +253,28 @@ export function registerMeshIpcHandlers(
   handle(BROWSER_PANE_IPC.command, (raw: unknown) => {
     const input = asRecord(raw);
     deps.browserViews.command(asString(input.id, "id"), input.command as BrowserPaneCommand);
+  });
+
+  handle(BROWSER_PANE_IPC.grant, async (raw: unknown) => {
+    const input = asRecord(raw);
+    return deps.browserCdp.grant(
+      asString(input.id, "id"),
+      asString(input.keyHash, "keyHash"),
+      optionalString(input.driver),
+    );
+  });
+
+  handle(BROWSER_PANE_IPC.issueGrant, async (raw: unknown) => {
+    const input = asRecord(raw);
+    return deps.browserCdp.issueGrant(asString(input.id, "id"), optionalString(input.driver));
+  });
+
+  handle(BROWSER_PANE_IPC.revoke, (raw: unknown) => {
+    deps.browserCdp.revoke(asString(raw, "id"));
+  });
+
+  handle(BROWSER_PANE_IPC.snapshot, async (raw: unknown) => {
+    return deps.browserViews.snapshot(asString(raw, "id"));
   });
 
   return () => {

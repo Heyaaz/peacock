@@ -36,6 +36,10 @@ export const BROWSER_PANE_IPC = {
   hide: "agent-control:browser-pane:hide",
   close: "agent-control:browser-pane:close",
   command: "agent-control:browser-pane:command",
+  grant: "agent-control:browser-pane:grant",
+  issueGrant: "agent-control:browser-pane:issue-grant",
+  revoke: "agent-control:browser-pane:revoke",
+  snapshot: "agent-control:browser-pane:snapshot",
   state: "agent-control:browser-pane:state",
 } as const;
 
@@ -173,8 +177,30 @@ export type BrowserPaneCommand =
   | { kind: "back" }
   | { kind: "forward" }
   | { kind: "reload" }
+  | { kind: "hard-reload" }
   | { kind: "stop" }
-  | { kind: "zoom"; factor: number };
+  | { kind: "zoom"; factor: number }
+  | { kind: "find"; text: string; forward?: boolean; next?: boolean }
+  | { kind: "find-stop" }
+  | { kind: "focus"; on: "page" | "app" };
+
+export interface BrowserPaneAgentControl {
+  active: true;
+  driver: string;
+  port: number;
+  grantedAt: string;
+  connectedClients: number;
+}
+
+export interface BrowserPaneIssuedGrant extends BrowserPaneAgentControl {
+  secret: string;
+  keyHash: string;
+}
+
+export interface BrowserPaneFoundState {
+  active: number;
+  total: number;
+}
 
 export interface BrowserPaneState {
   id: string;
@@ -184,6 +210,8 @@ export interface BrowserPaneState {
   canGoBack: boolean;
   canGoForward: boolean;
   error?: string;
+  agentControl?: BrowserPaneAgentControl;
+  found?: BrowserPaneFoundState;
 }
 
 export interface MeshDesktopBridge {
@@ -217,5 +245,9 @@ export interface BrowserPaneDesktopBridge {
   hide(id: string): Promise<void>;
   close(id: string): Promise<void>;
   command(id: string, command: BrowserPaneCommand): Promise<void>;
+  grant(id: string, keyHash: string, driver?: string): Promise<{ port: number }>;
+  issueGrant(id: string, driver?: string): Promise<BrowserPaneIssuedGrant>;
+  revoke(id: string): Promise<void>;
+  snapshot(id: string): Promise<string | null>;
   onState(listener: (state: BrowserPaneState) => void): () => void;
 }

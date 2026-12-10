@@ -1,9 +1,12 @@
 import { session, WebContentsView, type BrowserWindow, type WebContents } from "electron";
 import type {
+  BrowserPaneAgentControl,
   BrowserPaneBounds,
   BrowserPaneCommand,
+  BrowserPaneFoundState,
   BrowserPaneState,
 } from "../../shared/mesh-ipc.js";
+import type { PaneContents } from "./pane-cdp.js";
 
 /**
  * Isolated in-memory session for Peacock's embedded browser panes.
@@ -28,18 +31,36 @@ export function normalizeBrowsableUrl(raw: string): string | null {
   }
 }
 
+export interface BrowserPaneViewsOptions {
+  /** Called whenever a pane view is destroyed so active agent grants end with it. */
+  onClosed?: (id: string) => void;
+  /** Returns active agent CDP grant metadata for pane `id`, if any. */
+  getAgentControl?: (id: string) => BrowserPaneAgentControl | undefined;
+}
+
 /**
  * Manages embedded Chromium WebContentsViews positioned over renderer placeholder boxes.
- * Adapted from Doriterm's browser-views design (AGPL-3.0) so renderer CSP stays strict.
+ * Adapted from Doriterm's browser-views design (AGPL-3.0) so renderer CSP stays strict,
+ * supporting scoped agent CDP grants, page snapshots, persistent per-pane zoom, and in-page find.
  */
 export class BrowserPaneViews {
   private readonly views = new Map<string, WebContentsView>();
+  private readonly zoom = new Map<string, number>();
+  private readonly found = new Map<string, BrowserPaneFoundState>();
   private locked = false;
 
   constructor(
     private readonly getWindow: () => BrowserWindow | undefined,
     private readonly onState: (state: BrowserPaneState) => void,
+    private readonly options: BrowserPaneViewsOptions = {},
   ) {}
+
+  /** Returns pane `id`'s isolated `WebContents` for the scoped CDP gateway; never the app window. */
+  contents(id: string): PaneContents | undefined {
+    const contents = this.views.get(id)?.webContents;
+    if (!contents || contents.isDestroyed()) return undefined;
+    return contents as unknown as PaneContents;
+  }
 
   show(id: string, url: string, bounds: BrowserPaneBounds): void {
     const window = this.getWindow();
@@ -69,6 +90,16 @@ export class BrowserPaneViews {
     });
   }
 
+  /** Captures pane `id`'s currently visible page as a PNG data URL, or null if not mounted. */
+  async snapshot(id: string): Promise<string | null> {
+    const view = this.views.get(id);
+    const window = this.getWindow();
+    if (!view || !window || window.isDestroyed()) return null;
+    if (!window.contentView.children.includes(view) || view.webContents.isDestroyed()) return null;
+    const image = await view.webContents.capturePage();
+    return image.isEmpty() ? null : image.toDataURL();
+  }
+
   hide(id: string): void {
     const view = this.views.get(id);
     const window = this.getWindow();
@@ -81,13 +112,19 @@ export class BrowserPaneViews {
     const view = this.views.get(id);
     if (!view) return;
     this.hide(id);
+    this.options.onClosed?.(id);
     this.views.delete(id);
+    this.zoom.delete(id);
+    this.found.delete(id);
     if (!view.webContents.isDestroyed()) {
       view.webContents.close();
     }
   }
 
   command(id: string, cmd: BrowserPaneCommand): void {
+    if (cmd.kind === "zoom") {
+      this.zoom.set(id, Math.min(3, Math.max(0.25, cmd.factor)));
+    }
     const view = this.views.get(id);
     if (!view || view.webContents.isDestroyed()) return;
     const contents = view.webContents;
@@ -101,11 +138,30 @@ export class BrowserPaneViews {
       history.goForward();
     } else if (cmd.kind === "reload") {
       contents.reload();
+    } else if (cmd.kind === "hard-reload") {
+      contents.reloadIgnoringCache();
     } else if (cmd.kind === "stop") {
       contents.stop();
     } else if (cmd.kind === "zoom") {
-      contents.setZoomFactor(Math.min(3, Math.max(0.25, cmd.factor)));
+      contents.setZoomFactor(this.zoom.get(id) ?? 1);
+    } else if (cmd.kind === "find" && cmd.text !== "") {
+      contents.findInPage(cmd.text, { forward: cmd.forward ?? true, findNext: cmd.next === true });
+      return;
+    } else if (cmd.kind === "find" || cmd.kind === "find-stop") {
+      this.found.delete(id);
+      contents.stopFindInPage("keepSelection");
+    } else if (cmd.kind === "focus" && cmd.on === "page") {
+      contents.focus();
+      return;
+    } else if (cmd.kind === "focus") {
+      this.getWindow()?.webContents.focus();
+      return;
     }
+    this.report(id);
+  }
+
+  /** Re-emits pane `id`'s state (e.g. when its agent CDP grant or connected client count changes). */
+  notifyState(id: string): void {
     this.report(id);
   }
 
@@ -129,6 +185,8 @@ export class BrowserPaneViews {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        webviewTag: false,
+        safeDialogs: true,
       },
     });
     this.views.set(id, view);
@@ -136,11 +194,18 @@ export class BrowserPaneViews {
     this.harden(contents);
 
     const emit = (error?: string): void => this.report(id, error);
+    const applyZoom = (): void => contents.setZoomFactor(this.zoom.get(id) ?? 1);
+    contents.on("did-navigate", applyZoom);
+    applyZoom();
     contents.on("did-start-loading", () => emit());
     contents.on("did-stop-loading", () => emit());
     contents.on("did-navigate", () => emit());
     contents.on("did-navigate-in-page", () => emit());
     contents.on("page-title-updated", () => emit());
+    contents.on("found-in-page", (_event, result) => {
+      this.found.set(id, { active: result.activeMatchOrdinal, total: result.matches });
+      this.report(id);
+    });
     contents.on("did-fail-load", (_event, code, desc, _url, isMainFrame) => {
       if (isMainFrame && code !== -3) emit(desc || `Load failed (${code})`);
     });
@@ -166,6 +231,8 @@ export class BrowserPaneViews {
     if (!view || view.webContents.isDestroyed()) return;
     const contents = view.webContents;
     const history = contents.navigationHistory;
+    const agentControl = this.options.getAgentControl?.(id);
+    const found = this.found.get(id);
     this.onState({
       id,
       url: contents.getURL(),
@@ -174,6 +241,8 @@ export class BrowserPaneViews {
       canGoBack: history.canGoBack(),
       canGoForward: history.canGoForward(),
       ...(error ? { error } : {}),
+      ...(agentControl ? { agentControl } : {}),
+      ...(found ? { found } : {}),
     });
   }
 }

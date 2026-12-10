@@ -813,6 +813,12 @@ const browserPane: BrowserPaneDesktopBridge = Object.freeze({
   close: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.close, id),
   command: (id: string, command: BrowserPaneCommand) =>
     ipcRenderer.invoke(BROWSER_PANE_IPC.command, { id, command }),
+  grant: (id: string, keyHash: string, driver?: string) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.grant, { id, keyHash, driver }),
+  issueGrant: (id: string, driver?: string) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.issueGrant, { id, driver }),
+  revoke: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.revoke, id),
+  snapshot: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.snapshot, id),
   onState: (listener: (state: BrowserPaneState) => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, state: BrowserPaneState) => listener(state);
     ipcRenderer.on(BROWSER_PANE_IPC.state, wrapped);

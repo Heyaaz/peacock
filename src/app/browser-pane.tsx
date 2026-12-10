@@ -1,6 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from "lucide-react";
-import type { BrowserPaneState } from "../../shared/mesh-ipc";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bot,
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  RotateCw,
+  Search,
+  ShieldOff,
+  X,
+} from "lucide-react";
+import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
+import { t, useLanguage } from "../i18n";
 
 export interface BrowserPaneProps {
   paneId?: string;
@@ -11,10 +24,34 @@ export interface BrowserPaneProps {
 }
 
 /**
+ * A dialog, menu or popover open over the page: native WebContentsViews draw above DOM overlays,
+ * so the view steps aside while any modal overlay is mounted (adapted from Doriterm).
+ */
+function hasBlockingOverlay(): boolean {
+  return (
+    document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-slot="popover"]') !== null
+  );
+}
+
+function buildAgentConnectionSnippet(grant: BrowserPaneIssuedGrant, url: string): string {
+  return [
+    `# Peacock Scoped Browser Pane CDP (${url || "about:blank"})`,
+    `PEACOCK_BROWSER_CDP_HOST=127.0.0.1`,
+    `PEACOCK_BROWSER_CDP_PORT=${grant.port}`,
+    `PEACOCK_BROWSER_CDP_SECRET=${grant.secret}`,
+    ``,
+    `# Protocol (NUL-delimited JSON frames over TCP 127.0.0.1:${grant.port}):`,
+    `# 1. Send hello frame: {"secret":"${grant.secret}"}\\0`,
+    `# 2. Call Target.getTargets -> Target.attachToTarget(flatten:true) -> Page.*/DOM.*/Input.*/Runtime.*`,
+  ].join("\n");
+}
+
+/**
  * Embedded Chromium WebContentsView browser pane positioned over its host box.
  * Uses Electron main-process WebContentsView (adapted from Doriterm) so Peacock's
- * strict renderer CSP stays completely untouched, and transparently tunnels remote
- * `localhost` URLs over the E2EE mesh when `machineId` is set.
+ * strict renderer CSP stays completely untouched, transparently tunnels remote
+ * `localhost` URLs over the E2EE mesh when `machineId` is set, hides cleanly behind
+ * DOM modals, and supports scoped agent CDP control with one-click "Take back".
  */
 export function BrowserPane({
   paneId = "peacock-side-browser",
@@ -22,12 +59,19 @@ export function BrowserPane({
   machineId,
   onClose,
 }: BrowserPaneProps) {
+  useLanguage();
   const bridge = window.agentControlDesktop?.browserPane;
   const meshBridge = window.agentControlDesktop?.mesh;
   const hostRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const [urlDraft, setUrlDraft] = useState(initialUrl);
   const [resolvedUrl, setResolvedUrl] = useState(initialUrl);
   const [remoteBadge, setRemoteBadge] = useState<string | undefined>(undefined);
+  const [issuedGrant, setIssuedGrant] = useState<BrowserPaneIssuedGrant | null>(null);
+  const [copiedGrant, setCopiedGrant] = useState(false);
+  const [grantError, setGrantError] = useState<string | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
   const [state, setState] = useState<BrowserPaneState>({
     id: paneId,
     url: initialUrl,
@@ -63,13 +107,16 @@ export function BrowserPane({
     };
   }, [initialUrl, machineId, meshBridge]);
 
-  // Subscribe to main-process navigation state updates
+  // Subscribe to main-process navigation & agent-grant state updates
   useEffect(() => {
     if (!bridge) return;
     return bridge.onState((next) => {
       if (next.id !== paneId) return;
       setState(next);
       if (next.url && !remoteBadge) setUrlDraft(next.url);
+      if (!next.agentControl) {
+        setIssuedGrant(null);
+      }
     });
   }, [bridge, paneId, remoteBadge]);
 
@@ -81,12 +128,16 @@ export function BrowserPane({
     void bridge.command(paneId, { kind: "navigate", url: resolvedUrl });
   }, [bridge, paneId, resolvedUrl]);
 
-  // Sync WebContentsView bounds with the placeholder container
+  // Sync WebContentsView bounds with the placeholder container & hide while DOM overlays are open
   useEffect(() => {
     const el = hostRef.current;
     if (!el || !bridge) return;
 
     const syncBounds = (): void => {
+      if (hasBlockingOverlay()) {
+        void bridge.hide(paneId);
+        return;
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width < 10 || rect.height < 10) {
         void bridge.hide(paneId);
@@ -101,11 +152,19 @@ export function BrowserPane({
     };
 
     syncBounds();
-    const observer = new ResizeObserver(syncBounds);
-    observer.observe(el);
+    const resizeObserver = new ResizeObserver(syncBounds);
+    resizeObserver.observe(el);
+    const overlayObserver = new MutationObserver(syncBounds);
+    overlayObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["role", "hidden", "data-slot"],
+    });
     window.addEventListener("resize", syncBounds);
     return () => {
-      observer.disconnect();
+      resizeObserver.disconnect();
+      overlayObserver.disconnect();
       window.removeEventListener("resize", syncBounds);
       void bridge.hide(paneId);
     };
@@ -114,6 +173,59 @@ export function BrowserPane({
   const handleClose = (): void => {
     if (bridge) void bridge.close(paneId);
     onClose();
+  };
+
+  const handleToggleAgentControl = useCallback(async (): Promise<void> => {
+    if (!bridge) return;
+    setGrantError(null);
+    if (state.agentControl || issuedGrant) {
+      await bridge.revoke(paneId);
+      setIssuedGrant(null);
+      setCopiedGrant(false);
+      return;
+    }
+    try {
+      const granted = await bridge.issueGrant(paneId, "Coding agent");
+      setIssuedGrant(granted);
+      setCopiedGrant(false);
+    } catch (error) {
+      setGrantError(error instanceof Error ? error.message : t("에이전트 제어 권한을 열지 못했습니다."));
+    }
+  }, [bridge, issuedGrant, paneId, state.agentControl]);
+
+  const handleCopyGrant = useCallback(async (): Promise<void> => {
+    if (!issuedGrant) return;
+    try {
+      await navigator.clipboard.writeText(buildAgentConnectionSnippet(issuedGrant, state.url));
+      setCopiedGrant(true);
+      window.setTimeout(() => setCopiedGrant(false), 2000);
+    } catch {
+      setGrantError(t("클립보드에 복사하지 못했습니다."));
+    }
+  }, [issuedGrant, state.url]);
+
+  const handleToggleFind = useCallback((): void => {
+    setFindOpen((prev) => {
+      const next = !prev;
+      if (!next && bridge) {
+        void bridge.command(paneId, { kind: "find-stop" });
+      }
+      return next;
+    });
+  }, [bridge, paneId]);
+
+  useEffect(() => {
+    if (findOpen) findInputRef.current?.focus();
+  }, [findOpen]);
+
+  const handleFindSubmit = (event: React.FormEvent, forward = true): void => {
+    event.preventDefault();
+    if (!bridge) return;
+    if (!findQuery) {
+      void bridge.command(paneId, { kind: "find-stop" });
+      return;
+    }
+    void bridge.command(paneId, { kind: "find", text: findQuery, forward, next: true });
   };
 
   const handleNavigate = async (event: React.FormEvent): Promise<void> => {
@@ -135,15 +247,20 @@ export function BrowserPane({
     await bridge.command(paneId, { kind: "navigate", url: raw });
   };
 
+  const activeControl = state.agentControl ?? issuedGrant ?? undefined;
+
   return (
-    <aside className="side-tool-pane side-tool-pane--browser" aria-label="내장 브라우저">
+    <aside
+      className={`side-tool-pane side-tool-pane--browser${activeControl ? " is-agent-driven" : ""}`}
+      aria-label={t("내장 브라우저")}
+    >
       <header className="side-tool-pane__head">
         <div className="browser-pane__nav">
           <button
             type="button"
             className="icon-button"
-            title="뒤로"
-            aria-label="뒤로"
+            title={t("뒤로")}
+            aria-label={t("뒤로")}
             disabled={!state.canGoBack}
             onClick={() => void bridge?.command(paneId, { kind: "back" })}
           >
@@ -152,8 +269,8 @@ export function BrowserPane({
           <button
             type="button"
             className="icon-button"
-            title="앞으로"
-            aria-label="앞으로"
+            title={t("앞으로")}
+            aria-label={t("앞으로")}
             disabled={!state.canGoForward}
             onClick={() => void bridge?.command(paneId, { kind: "forward" })}
           >
@@ -162,9 +279,13 @@ export function BrowserPane({
           <button
             type="button"
             className="icon-button"
-            title="새로고침"
-            aria-label="새로고침"
-            onClick={() => void bridge?.command(paneId, { kind: state.loading ? "stop" : "reload" })}
+            title={t("새로고침")}
+            aria-label={t("새로고침")}
+            onClick={(e) =>
+              void bridge?.command(paneId, {
+                kind: state.loading ? "stop" : e.shiftKey ? "hard-reload" : "reload",
+              })
+            }
           >
             <RotateCw size={14} className={state.loading ? "is-spinning" : ""} />
           </button>
@@ -177,18 +298,50 @@ export function BrowserPane({
             type="text"
             value={urlDraft}
             onChange={(e) => setUrlDraft(e.target.value)}
-            placeholder="https:// 또는 localhost:5173"
-            aria-label="브라우저 주소"
+            placeholder={t("https:// 또는 localhost:5173")}
+            aria-label={t("브라우저 주소")}
           />
         </form>
 
         <div className="browser-pane__actions">
+          {bridge && (
+            <button
+              type="button"
+              className={`icon-button${activeControl ? " is-active" : ""}`}
+              title={
+                activeControl
+                  ? t("에이전트 제어 권한 회수 (Take back)")
+                  : t("에이전트 브라우저 제어 허용 (Scoped CDP)")
+              }
+              aria-label={
+                activeControl
+                  ? t("에이전트 제어 권한 회수")
+                  : t("에이전트 브라우저 제어 허용")
+              }
+              aria-pressed={Boolean(activeControl)}
+              onClick={() => void handleToggleAgentControl()}
+            >
+              <Bot size={14} />
+            </button>
+          )}
+          {bridge && (
+            <button
+              type="button"
+              className={`icon-button${findOpen ? " is-active" : ""}`}
+              title={t("페이지 내 찾기")}
+              aria-label={t("페이지 내 찾기")}
+              aria-pressed={findOpen}
+              onClick={handleToggleFind}
+            >
+              <Search size={14} />
+            </button>
+          )}
           {state.url && /^https?:\/\//u.test(state.url) && (
             <button
               type="button"
               className="icon-button"
-              title="외부 브라우저로 열기"
-              aria-label="외부 브라우저로 열기"
+              title={t("외부 브라우저로 열기")}
+              aria-label={t("외부 브라우저로 열기")}
               onClick={() => window.open(state.url, "_blank", "noopener,noreferrer")}
             >
               <ExternalLink size={14} />
@@ -197,8 +350,8 @@ export function BrowserPane({
           <button
             type="button"
             className="icon-button"
-            title="브라우저 닫기"
-            aria-label="브라우저 닫기"
+            title={t("브라우저 닫기")}
+            aria-label={t("브라우저 닫기")}
             onClick={handleClose}
           >
             <X size={16} />
@@ -206,11 +359,93 @@ export function BrowserPane({
         </div>
       </header>
 
-      {state.error && <div className="browser-pane__error">{state.error}</div>}
+      {activeControl && (
+        <div className="browser-pane__agent-bar" role="status">
+          <div className="browser-pane__agent-info">
+            <Bot size={13} aria-hidden="true" />
+            <span>
+              <strong>{t("에이전트 제어 허용됨")}</strong> · <code>127.0.0.1:{activeControl.port}</code>
+              {activeControl.connectedClients > 0
+                ? ` (${t`${activeControl.connectedClients} 연결됨`})`
+                : ""}
+            </span>
+          </div>
+          <div className="browser-pane__agent-actions">
+            {issuedGrant && (
+              <button
+                type="button"
+                className="browser-pane__agent-btn"
+                onClick={() => void handleCopyGrant()}
+                title={t("에이전트용 CDP 포트 및 시크릿 복사")}
+              >
+                {copiedGrant ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedGrant ? t("복사됨") : t("CDP 정보 복사")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="browser-pane__agent-btn browser-pane__agent-btn--revoke"
+              onClick={() => void handleToggleAgentControl()}
+              title={t("모든 에이전트 연결을 즉시 끊고 디버거를 분리합니다")}
+            >
+              <ShieldOff size={12} />
+              <span>{t("권한 회수")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {findOpen && (
+        <form className="browser-pane__find-bar" onSubmit={(e) => handleFindSubmit(e, true)}>
+          <input
+            ref={findInputRef}
+            type="text"
+            value={findQuery}
+            onChange={(e) => {
+              const next = e.target.value;
+              setFindQuery(next);
+              if (bridge) {
+                void bridge.command(
+                  paneId,
+                  next ? { kind: "find", text: next, forward: true, next: false } : { kind: "find-stop" },
+                );
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                handleToggleFind();
+              } else if (e.key === "Enter" && e.shiftKey) {
+                handleFindSubmit(e, false);
+              }
+            }}
+            placeholder={t("페이지에서 찾기…")}
+            aria-label={t("페이지에서 찾기")}
+          />
+          {state.found && findQuery && (
+            <span className="browser-pane__find-count">
+              {state.found.active}/{state.found.total}
+            </span>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            title={t("닫기")}
+            aria-label={t("찾기 닫기")}
+            onClick={handleToggleFind}
+          >
+            <X size={13} />
+          </button>
+        </form>
+      )}
+
+      {(state.error || grantError) && (
+        <div className="browser-pane__error">{grantError ?? state.error}</div>
+      )}
 
       <div className="browser-pane__viewport" ref={hostRef}>
         {!bridge && (
-          <p className="settings-empty">내장 브라우저는 데스크톱 앱에서만 사용할 수 있습니다.</p>
+          <p className="settings-empty">{t("내장 브라우저는 데스크톱 앱에서만 사용할 수 있습니다.")}</p>
         )}
       </div>
     </aside>
