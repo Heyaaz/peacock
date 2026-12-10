@@ -65,6 +65,7 @@ import {
   DeferredSettingsDialog,
 } from "./deferred-views";
 import { ResizableSidePanel } from "./resizable-split";
+import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
 import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
@@ -884,6 +885,18 @@ export default function App() {
     () => pendingQuestions(selectedTranscript),
     [selectedTranscript],
   );
+  // on a narrow window the browser or inspector is laid over the conversation and would hide a
+  // card waiting on the person: it closes once when a card arrives (use-cards-first.ts)
+  const waitingCards = useMemo(
+    () => waitingCardIds(pendingApprovals, pendingQuestionCards),
+    [pendingApprovals, pendingQuestionCards],
+  );
+  const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
+    sessionId: chatId ?? undefined,
+    waiting: waitingCards,
+    closeBrowser: () => setBrowserOpen(false),
+    closeInspector: () => setInspectorOpen(false),
+  });
   const readArtifact = useCallback(
     (artifactId: string) => {
       if (!selectedId)
@@ -1969,7 +1982,7 @@ export default function App() {
               />
             )}
             {viewSurface === "chat" && !agentChat && !rpcChat && inspectorOpen && (
-              <ResizableSidePanel kind="inspector">
+              <ResizableSidePanel kind="inspector" onOverlayChange={onInspectorCovers}>
                 <Inspector
                   session={selectedSession}
                   transcript={selectedTranscript}
@@ -1995,7 +2008,7 @@ export default function App() {
               />
             )}
             {browserOpen && (
-              <ResizableSidePanel kind="browser">
+              <ResizableSidePanel kind="browser" onOverlayChange={onBrowserCovers}>
                 <DeferredBrowserPane
                   initialUrl={browserUrl}
                   onClose={() => setBrowserOpen(false)}
