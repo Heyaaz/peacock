@@ -76,7 +76,7 @@ describe("approval card arguments", () => {
   it("says what the call would do in words, never as JSON", () => {
     const { container } = render(mail());
     const lines = [...container.querySelectorAll(".tool-approval-fields > div")].map((row) => row.textContent);
-    expect(lines).toEqual(["받는 사람sam@example.test", "제목Lunch", "내용Noon?"]);
+    expect(lines).toEqual(["받는 사람sam@example.test", "메일 제목Lunch", "내용Noon?"]);
     expect(container.textContent).not.toMatch(/[{}]|"to"|"subject"/u);
   });
 

@@ -75,7 +75,8 @@ const RULES: readonly FieldRule[] = [
   { names: ["to", "recipient", "recipients"], label: () => t("받는 사람"), code: false },
   { names: ["cc"], label: () => t("참조"), code: false },
   { names: ["bcc"], label: () => t("숨은 참조"), code: false },
-  { names: ["subject", "title"], label: () => t("제목"), code: false },
+  { names: ["subject"], label: () => t("메일 제목"), code: false },
+  { names: ["title"], label: () => t("제목"), code: false },
   { names: ["body", "message", "text", "content", "markdown", "html"], label: () => t("내용"), code: false, prose: true },
   // omp's edit tool takes its patch as `input`
   { names: ["input", "patch", "diff"], label: () => t("변경 내용"), code: true, byDiff: true },

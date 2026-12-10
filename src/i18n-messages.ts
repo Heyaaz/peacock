@@ -1455,7 +1455,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "받는 사람": "To",
   "참조": "Cc",
   "숨은 참조": "Bcc",
-  "제목": "Subject",
+  "메일 제목": "Subject",
   "내용": "Content",
   "변경 내용": "Changes",
   "요청 내용": "Request",

@@ -44,7 +44,7 @@ describe("describeApprovalInput", () => {
     expect(description.fields).toEqual([
       { key: "url", label: "열 주소", value: "https://example.test/menu", code: true },
       { key: "to", label: "받는 사람", value: "sam@example.test, kim@example.test", code: false },
-      { key: "subject", label: "제목", value: "Lunch", code: false },
+      { key: "subject", label: "메일 제목", value: "Lunch", code: false },
       { key: "body", label: "내용", value: "Hello\nSee you", code: false },
     ]);
     expect(description.rest).toEqual([]);
