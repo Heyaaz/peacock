@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, TranscriptItem } from "../../shared/agent-contract.js";
+import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TITLE } from "../../shared/todo-reminder.js";
 import { isLiveRowId, OmpLiveRows } from "./live-rows.js";
 import type { RpcFrame } from "./rpc-client.js";
 import { transcriptSyncEvents } from "./transcript-sync.js";
@@ -115,5 +116,22 @@ describe("transcriptSyncEvents", () => {
       { type: "transcript.synced", sessionId: "s", items: [row("a"), row("f1"), row("f2")] },
     ]);
     expect(transcriptSyncEvents("s", [row("live-1")], [row("f1")])).toEqual([{ type: "transcript.synced", sessionId: "s", items: [row("f1")] }]);
+  });
+
+  it("draws the app's todo reminder, which omp announces as a user message, as one notice", () => {
+    const live = new OmpLiveRows(SESSION, () => Date.parse("2026-11-25T01:00:00Z"));
+    const frame = (type: string, text: string): RpcFrame => ({
+      type,
+      messageId: "msg-7",
+      message: { role: "user", content: [{ type: "text", text }], attribution: "user", timestamp: Date.parse("2026-11-25T01:00:00Z") },
+    });
+    const started = live.apply(frame("message_start", TODO_REMINDER_MESSAGE));
+    expect(started).toEqual([{ type: "transcript.appended", item: expect.objectContaining({ kind: "notice", title: TODO_REMINDER_TITLE, content: TODO_REMINDER_BODY, tone: "neutral" }) }]);
+    // message_end repeats the message omp already announced
+    expect(live.apply(frame("message_end", TODO_REMINDER_MESSAGE))).toEqual([]);
+    expect(live.items()).toHaveLength(1);
+    // the person's own words stay a user message
+    live.apply({ ...frame("message_start", "please continue"), messageId: "msg-8" });
+    expect(live.items().map((item) => item.kind)).toEqual(["notice", "message"]);
   });
 });

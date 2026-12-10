@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TranscriptItem } from "../../../shared/agent-contract.js";
+import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TAG, TODO_REMINDER_TITLE } from "../../../shared/todo-reminder.js";
 import { createOmpTranscriptParser, ompLineMayHoldRow } from "./omp-transcript.js";
 
 // Synthetic records in the shape omp 19.x writes (pi's session format; no real transcript is copied here).
@@ -213,5 +214,29 @@ describe("omp's tree", () => {
     expect(parser.items().length).toBeGreaterThan(0);
     parser.setLeaf?.(undefined);
     expect(parser.items().length).toBeGreaterThan(0);
+  });
+
+  it("reads the app's todo reminder, which omp recorded as a user message, as a notice that starts no new prompt", () => {
+    const items = parse(
+      HEAD +
+        entry("e1", "c0", { role: "user", content: [{ type: "text", text: "Read the readme" }], attribution: "user" }) +
+        entry("e2", "e1", {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call_1|fc_1", name: "read", arguments: { path: "README.md" } }],
+          stopReason: "toolUse",
+        }) +
+        entry("e3", "e2", { role: "user", content: [{ type: "text", text: TODO_REMINDER_MESSAGE }], attribution: "user" }) +
+        entry("e4", "e3", { role: "toolResult", toolCallId: "call_1|fc_1", toolName: "read", content: [{ type: "text", text: "# Demo" }], isError: false }),
+    );
+    expect(items.map((item) => item.kind)).toEqual(["message", "tool", "notice"]);
+    expect(items[2]).toMatchObject({ id: `${SID}:e3`, kind: "notice", title: TODO_REMINDER_TITLE, content: TODO_REMINDER_BODY, tone: "neutral" });
+    // the reminder was not a new prompt, so the call it came in the middle of still gets its result
+    expect(items[1]).toMatchObject({ kind: "tool", status: "completed", output: "# Demo" });
+    expect(items.filter((item) => item.kind === "message" && item.role === "user")).toHaveLength(1);
+  });
+
+  it("keeps a user message that only mentions the reminder's tag as the person's words", () => {
+    const items = parse(HEAD + entry("e1", "c0", { role: "user", content: [{ type: "text", text: `why does ${TODO_REMINDER_TAG} show up` }] }));
+    expect(items).toMatchObject([{ kind: "message", role: "user" }]);
   });
 });

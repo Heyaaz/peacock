@@ -192,6 +192,18 @@ turned off). It is asked whether or not the window has focus, so a suggestion is
 waiting when you come back, and one that has not arrived after 30 seconds is
 dropped. Other agents' chats offer none.
 
+## Todo reminder
+
+In an omp chat, when the agent's todo list still has an item to do and five steps in
+a row call tools without writing the todo list, the app steers the running turn once
+to update it, so the list does not sit at "0 of N" until the end. Writing the todo
+list starts the count again, so a stale stretch is reminded once; a new request of
+yours, the end of the run, or a list with nothing left to do also starts it over.
+omp records the steer as a user message, so the transcript draws it as a dim
+"todo 알림" notice instead of your own bubble, and it never appears in the held-work
+chip. Settings > Agents > omp > todo reminder turns it off (on by default) and
+applies as soon as it is saved. GJC, Antigravity and terminal agents send none.
+
 ## Away recap
 
 In an omp chat, a completed turn that then stays quiet for four minutes (omp's

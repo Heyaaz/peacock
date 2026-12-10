@@ -301,6 +301,7 @@ P0~P6 완료. Gajae는 GJC 전용에서 Claude Code·omp·codex·GJC·셸을 고
 **한계 (omp RPC 채팅)**
 - 열린 채팅마다 omp 프로세스가 앱이 끝날 때까지 산다(유휴 종료 없음).
 - 거절 사유는 omp의 select가 라벨만 받아 steer 메시지("[도구 거절 사유] …")로 간다: 대화에 사용자 메시지로 남는다.
+- todo 리마인더(`shared/todo-reminder.ts`)도 steer라 omp 세션 파일에는 사용자 메시지로 남는다. 머리말 `[Peacock todo 알림]`으로 알아보고 실시간 행(`live-rows.ts`)과 파일 판독(`omp-transcript.ts`) 양쪽에서 notice 행으로 바꿔 그린다. `turn_end` 프레임을 스텝으로 세므로 main(controller)에서만 보낼 수 있고, 창에는 스텝이 보이지 않는다.
 - 폼 판독은 흔한 부분집합만: 이미지·SVG·표 안 입력은 질문 텍스트로만 쓰고, 같은 이름 필드가 둘이면 각각 카드가 된다. 18.20식 `ask` 대화상자는 단위 테스트로만 확인(19.1.1 ask 도구는 `form`을 씀).
 - 터미널↔RPC 전환은 없다(v1). 채팅 세션에는 터미널이 없고, 기존 omp 터미널 세션은 기록 채팅으로만 본다.
 - fork·추천 입력·git·세션 정보·변경 파일 패널은 없다. 대화의 assistant 머리말은 다른 에이전트 채팅과 같이 "Gajae"로 나온다.

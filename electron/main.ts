@@ -964,6 +964,7 @@ const ompRpc = new OmpRpcController({
   emit: (event) => broadcastAgentEvent(event),
   claim: (sessionId) => agentRouter.claimSession(sessionId, "omp-rpc"),
   promptSuggestionsEnabled: () => settingsStore.get().agents.omp?.promptSuggestions !== false,
+  todoReminderEnabled: () => settingsStore.get().agents.omp?.todoReminder !== false,
   // the agent smoke runs omp apart from the user's own extras (prewalk): GAJAE_SMOKE_OMP_ARGS, read only there
   extraArgs: hcAgentSmokePhase ? (process.env.GAJAE_SMOKE_OMP_ARGS?.split(" ").filter(Boolean) ?? []) : [],
 });

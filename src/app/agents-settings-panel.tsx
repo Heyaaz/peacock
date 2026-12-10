@@ -165,7 +165,7 @@ export function AgentsSettingsPanel({
       const next = await bridge.setAgentPreferences(id, {
         executable: draft.executable?.trim() ?? "",
         launch: draft.launch ?? {},
-        ...(id === "omp" ? { promptSuggestions: draft.promptSuggestions !== false } : {}),
+        ...(id === "omp" ? { promptSuggestions: draft.promptSuggestions !== false, todoReminder: draft.todoReminder !== false } : {}),
       });
       onAgents(next);
       setDrafts((current) => ({ ...current, [id]: next[id] ?? {} }));
@@ -246,6 +246,18 @@ export function AgentsSettingsPanel({
                   aria-label={t`${label} 다음 입력 제안`}
                   checked={draft.promptSuggestions !== false}
                   onChange={(event) => editDraft(id, (current) => ({ ...current, promptSuggestions: event.target.checked }))}
+                />
+              </label>
+            )}
+            {id === "omp" && (
+              <label className="agent-card__signin">
+                <span className="agent-card__label">{t("todo 리마인더")}</span>
+                <small>{t("미완료 todo가 있는데 todo는 갱신하지 않고 도구만 연속 5스텝 부르면, 진행 중인 턴에 갱신 안내를 한 번 보냅니다. 대화에는 흐린 알림으로 남습니다. 저장하면 바로 적용됩니다.")}</small>
+                <input
+                  type="checkbox"
+                  aria-label={t`${label} todo 리마인더`}
+                  checked={draft.todoReminder !== false}
+                  onChange={(event) => editDraft(id, (current) => ({ ...current, todoReminder: event.target.checked }))}
                 />
               </label>
             )}

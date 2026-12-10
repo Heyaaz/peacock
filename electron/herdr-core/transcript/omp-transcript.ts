@@ -9,6 +9,7 @@
  * See THIRD_PARTY_NOTICES.md.
  */
 import type { MessageUsage, ToolActivity } from "../../../shared/agent-contract.js";
+import { TODO_REMINDER_TITLE, todoReminderBody } from "../../../shared/todo-reminder.js";
 import {
   bounded,
   callIdPart,
@@ -227,6 +228,13 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
         .filter((text) => text.length > 0)
         .join("\n");
       const pictures = blocks.filter((block) => block.type === "image").length;
+      // the app's todo reminder (a steer omp records as a user message) is a note to the agent, not the person's
+      // request, so it is drawn as a notice and does not start a new prompt
+      const reminder = pictures === 0 ? todoReminderBody(prompt) : undefined;
+      if (reminder !== undefined) {
+        putRow(noticeRow(rows, rows.id(entryId), TODO_REMINDER_TITLE, reminder, "neutral", ts));
+        return;
+      }
       // a new prompt means the calls of the turn before it will never answer
       for (const id of pending.values()) rows.update<ToolActivity>(id, (tool) => ({ ...tool, status: "cancelled" }));
       pending.clear();

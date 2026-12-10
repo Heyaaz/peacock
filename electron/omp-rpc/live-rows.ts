@@ -19,6 +19,7 @@ import {
   type Row,
 } from "../herdr-core/transcript/transcript-records.js";
 import { transcriptItemEqual } from "../../shared/transcript-item-equal.js";
+import { TODO_REMINDER_TITLE, todoReminderBody } from "../../shared/todo-reminder.js";
 import type { RpcFrame } from "./rpc-client.js";
 
 /** A tool call omp is running or has asked about, as the approvals pair a select with it. */
@@ -180,6 +181,9 @@ export class OmpLiveRows {
     if (!content) return [];
     const id = this.liveId(messageId);
     if (this.index.has(id)) return [];
+    // the app's todo reminder reaches omp as a steer, which omp records as a user message; it is not the person's words
+    const reminder = pictures === 0 ? todoReminderBody(text) : undefined;
+    if (reminder !== undefined) return this.notice(id, TODO_REMINDER_TITLE, reminder, "neutral", message.timestamp);
     const row: ChatMessage = {
       id,
       kind: "message",
