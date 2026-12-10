@@ -48,6 +48,7 @@
     "rebuild:native": "electron-rebuild --force --only node-pty",
     "herdr-core:fetch": "node scripts/fetch-herdr-core.mjs",
     "herdr-core:types": "node scripts/hc-types.mjs",
+    "relay:build": "node scripts/tailnet-relay/build.mjs",
     "package:mac": "node package-mac.mjs",
     "gjc:e2e": "npm run build && node scripts/gjc-sdk-e2e.mjs",
     "lint": "oxlint",
