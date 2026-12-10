@@ -6,6 +6,7 @@ import type { FormEvent } from "react";
 import { isDeclinedConfirmation } from "./format";
 import { Dropdown } from "./primitives";
 import { locale, t } from "../i18n";
+import { noteNudgeError, noteNudgeWin } from "./nudge-store";
 
 
 export interface ManagementPanelProps {
@@ -582,9 +583,12 @@ export function AutomationPanel({
                   disabled={Boolean(busy)}
                   onClick={() => {
                     if (bridge)
-                      void mutate(`run-${automation.id}`, () =>
-                        bridge.runNow(automation.id),
-                      );
+                      void mutate(`run-${automation.id}`, async () => {
+                        const run = await bridge.runNow(automation.id);
+                        // A run's result is the moment: a success may bring a one-time nudge, a failure takes it back.
+                        if (run.status === "completed") noteNudgeWin("automation_succeeded");
+                        else if (run.status === "failed") noteNudgeError();
+                      });
                   }}
                 >
                   <Play size={12} /> {t("지금 실행")} </button>

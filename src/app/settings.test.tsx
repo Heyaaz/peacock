@@ -10,6 +10,7 @@ import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
 import type { QuickInputShortcutStatus } from "../../shared/quick-input";
 import type { AgentControlPreferences } from "../backend/types";
 import { setLanguageMode } from "../i18n";
+import { forgetNudgeState } from "./nudge-store";
 import {
   canSavePreferences,
   mergeInitialPreferences,
@@ -285,6 +286,54 @@ describe("settings reasoning-card toggle", () => {
       act(() => root.unmount());
       host.remove();
       delete bridge.agentControlDesktop;
+    }
+  });
+});
+
+describe("settings one-time tips toggle", () => {
+  it("switches the one-time nudges off and on, and keeps the choice", async () => {
+    window.localStorage.removeItem("peacock.nudges.enabled");
+    forgetNudgeState();
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const checkbox = () =>
+      [...host.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("한 번만 보여 주는 안내"))
+        ?.querySelector<HTMLInputElement>("input[type=checkbox]");
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SettingsDialog, {
+            connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+            thoughtsExpanded: false,
+            onToggleThoughtsExpanded: () => undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+            updateStatus: null,
+            updateBusy: null,
+            updateError: "",
+            onCheckUpdate: () => undefined,
+            onInstallUpdate: () => undefined,
+          }),
+        ),
+      );
+      expect(checkbox()?.checked).toBe(true);
+      await act(async () => checkbox()?.click());
+      expect(checkbox()?.checked).toBe(false);
+      expect(window.localStorage.getItem("peacock.nudges.enabled")).toBe("0");
+      await act(async () => checkbox()?.click());
+      expect(checkbox()?.checked).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+      window.localStorage.removeItem("peacock.nudges.enabled");
+      forgetNudgeState();
     }
   });
 });

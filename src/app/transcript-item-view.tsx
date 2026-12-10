@@ -8,6 +8,7 @@ import {
 import { Brain, Check, ListChecks, Paperclip } from "lucide-react";
 import { memo, useContext } from "react";
 import { httpUrls } from "./format";
+import { noteNudgeWin } from "./nudge-store";
 import { LinkPreviewCard, MessageCopyButton } from "./primitives";
 import { SkillInvocation, SkillPromptCard, type SkillArgsView } from "./skill-activity";
 import { t, useLanguage } from "../i18n";
@@ -167,7 +168,11 @@ export const TranscriptItemView = memo(function TranscriptItemView({
         )}
         {item.role === "assistant" && !item.streaming && copyText ? (
           <div className="message-meta message-meta--assistant">
-            <MessageCopyButton text={copyText} />
+            {/* Copying an answer is a moment the person got something: a one-time nudge may follow. */}
+            <MessageCopyButton
+              text={copyText}
+              onCopied={() => noteNudgeWin("result_copied")}
+            />
           </div>
         ) : null}
       </article>

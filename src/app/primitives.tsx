@@ -140,12 +140,20 @@ export function LinkPreviewCard({
   );
 }
 
-export function MessageCopyButton({ text }: { text: string }) {
+export function MessageCopyButton({
+  text,
+  onCopied,
+}: {
+  text: string;
+  /** Called once the text is on the clipboard, never when the copy was refused. */
+  onCopied?: () => void;
+}) {
   const [copied, setCopied] = useState(false);
   async function copy(): Promise<void> {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
+      onCopied?.();
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
       setCopied(false);

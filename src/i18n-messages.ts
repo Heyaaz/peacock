@@ -814,6 +814,12 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "{0}개 항목": "{0} items",
   "{0}개 더 보기": "Show {0} more",
   "프로젝트 {0}개 더 보기": "Show {0} more projects",
+  "Peacock이 도움이 되고 있다면 GitHub에서 별을 눌러 주세요. 계속 다듬는 데 큰 힘이 됩니다.":
+    "If Peacock is helping, a star on GitHub means a lot and keeps us improving it.",
+  "GitHub에서 별 주기": "Star on GitHub",
+  "한 번만 보여 주는 안내": "One-time tips",
+  "답을 복사하거나 자동화·긴 작업이 잘 끝난 직후에만, GitHub 별 요청 같은 안내를 한 번씩 보여 줍니다.":
+    "Only right after you copy an answer or an automation or long task finishes well, shows a tip such as a GitHub star request, once each.",
   "출력이 없습니다.": "No output.",
   "자동화 실행 결과를 읽지 못했습니다.":
     "Could not read automation run results.",
