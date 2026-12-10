@@ -13370,3 +13370,19 @@ button.diff-line-number:hover {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
+
+/* Composer: the attachment row opens and closes by height instead of in one frame (#272) */
+.composer-collapse {
+  overflow: hidden;
+  transition: height 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+/* A block formatting context of its own, so the margins of what is inside count in the height
+   that is measured instead of collapsing out of it. */
+.composer-collapse-content {
+  display: flow-root;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-collapse {
+    transition: none;
+  }
+}

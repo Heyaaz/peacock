@@ -216,6 +216,21 @@ describe("composer refusals", () => {
     }
   });
 
+  it("opens the attachment box for a refusal and closes it when the list is dismissed", async () => {
+    installBridge();
+    const test = await mount();
+    try {
+      const box = () => test.shell.querySelector(".composer-collapse")!;
+      expect(box().hasAttribute("inert")).toBe(true);
+      await drop(test.shell, [file("a.svg", "image/svg+xml")]);
+      expect(box().hasAttribute("inert")).toBe(false);
+      await act(async () => test.shell.querySelector<HTMLButtonElement>(".composer-rejected-dismiss")!.click());
+      expect(box().hasAttribute("inert")).toBe(true);
+    } finally {
+      await test.close();
+    }
+  });
+
   it("closes the list with its button", async () => {
     installBridge();
     const test = await mount();

@@ -88,6 +88,7 @@ import {
 } from "./composer-fast-tier";
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
+import { Collapse } from "./collapse";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
@@ -1542,26 +1543,28 @@ export const Composer = memo(function Composer({
       className={`composer ${dragActive ? "is-dragging" : ""}`}
       onSubmit={handleSubmit}
     >
-      <ComposerAttachments
-        images={images}
-        files={files}
-        pastes={pastes}
-        onEditPaste={editPastedText}
-        onRemovePaste={removePastedText}
-        onRemoveImage={(image) => {
-          discardPrepared([image]);
-          setImages((current) =>
-            current.filter((item) => item.id !== image.id),
-          );
-        }}
-        onRemoveFile={(file) => {
-          discardPrepared([file]);
-          setFiles((current) =>
-            current.filter((item) => item.id !== file.id),
-          );
-        }}
-      />
-      <RejectedFiles rejected={rejected} onDismiss={() => setRejected([])} />
+      <Collapse open={images.length > 0 || files.length > 0 || pastes.length > 0 || rejected.length > 0}>
+        <ComposerAttachments
+          images={images}
+          files={files}
+          pastes={pastes}
+          onEditPaste={editPastedText}
+          onRemovePaste={removePastedText}
+          onRemoveImage={(image) => {
+            discardPrepared([image]);
+            setImages((current) =>
+              current.filter((item) => item.id !== image.id),
+            );
+          }}
+          onRemoveFile={(file) => {
+            discardPrepared([file]);
+            setFiles((current) =>
+              current.filter((item) => item.id !== file.id),
+            );
+          }}
+        />
+        <RejectedFiles rejected={rejected} onDismiss={() => setRejected([])} />
+      </Collapse>
       {readOnly && (
         <small className="composer-readonly">
           {t("보기 전용 기기입니다. 이 기기에서는 대화 조회만 가능합니다.")} </small>
