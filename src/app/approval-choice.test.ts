@@ -4,6 +4,7 @@ import {
   choiceForDigit,
   clickMayAnswer,
   hasSettled,
+  defaultChoice,
   observeTop,
   OWN_SCROLL_MS,
   pickedChoice,
@@ -40,14 +41,44 @@ describe("stepChoice", () => {
   });
 });
 
-describe("pickedChoice", () => {
-  it("starts on the first choice", () => {
-    expect(pickedChoice(["a", "b"], undefined)).toBe(0);
+const choice = (optionId: string, kind: string) => ({ optionId, kind });
+
+describe("defaultChoice", () => {
+  it("starts on the narrowest allow, wherever the runtime lists it", () => {
+    expect(defaultChoice([choice("a", "allow_once"), choice("b", "allow_session"), choice("c", "reject_once")])).toBe(0);
+    expect(
+      defaultChoice([
+        choice("folder", "allow_session"),
+        choice("folder-always", "allow_always"),
+        choice("once", "allow_once"),
+        choice("deny", "reject_once"),
+      ]),
+    ).toBe(2);
   });
 
-  it("keeps the person's pick while it is offered and falls back to the first when it is gone", () => {
-    expect(pickedChoice(["a", "b"], "b")).toBe(1);
-    expect(pickedChoice(["a", "c"], "b")).toBe(0);
+  it("starts on the first choice when there is no this-time-only allow", () => {
+    expect(defaultChoice([choice("a", "allow_always"), choice("b", "reject_once")])).toBe(0);
+    expect(defaultChoice([choice("a", "reject_once"), choice("b", "allow_session")])).toBe(0);
+    expect(defaultChoice([])).toBe(0);
+  });
+
+  it("never starts on a rejection that is listed before the allow", () => {
+    expect(defaultChoice([choice("no", "reject_once"), choice("yes", "allow_once")])).toBe(1);
+  });
+});
+
+describe("pickedChoice", () => {
+  const offered = [choice("a", "allow_session"), choice("b", "allow_once")];
+
+  it("starts on the default", () => {
+    expect(pickedChoice(offered, undefined)).toBe(1);
+    expect(pickedChoice([choice("a", "allow_always")], undefined)).toBe(0);
+  });
+
+  it("keeps the person's pick while it is offered, even the broad one, and falls back to the default when it is gone", () => {
+    expect(pickedChoice(offered, "a")).toBe(0);
+    expect(pickedChoice(offered, "b")).toBe(1);
+    expect(pickedChoice(offered, "gone")).toBe(1);
   });
 });
 

@@ -109,6 +109,36 @@ describe("approval card choices", () => {
     expect(choices(container).map((button) => button.tabIndex)).toEqual([0, -1, -1]);
   });
 
+  it("starts on the narrowest allow when the runtime lists broader ones first, and keeps the numbers in listed order", () => {
+    const { container } = render(
+      mail({
+        permissionOptions: [
+          { optionId: "grant-folder", kind: "allow_session", name: "Approve Directory: src", grant: { scope: "folder", target: "src" } },
+          { optionId: "allow_session", kind: "allow_session", name: "Allow for this session" },
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
+        ],
+      }),
+    );
+    expect(choices(container).map((button) => button.dataset.key)).toEqual(["1", "2", "3", "4"]);
+    expect(pickedLabel(container)).toBe("이번만 허용");
+    expect(choices(container).map((button) => button.tabIndex)).toEqual([-1, -1, 0, -1]);
+    // Tab lands on it, so Enter answers it
+    expect(choices(container).find((button) => button.tabIndex === 0)?.textContent).toBe("이번만 허용");
+  });
+
+  it("starts on the first choice when no choice is this-time-only", () => {
+    const { container } = render(
+      mail({
+        permissionOptions: [
+          { optionId: "allow_always", kind: "allow_always", name: "Always allow" },
+          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
+        ],
+      }),
+    );
+    expect(pickedLabel(container)).toBe("항상 허용");
+  });
+
   it("does not move the pick when the pointer passes over a choice", () => {
     const { container, onResolve } = render(mail());
     const [, second] = choices(container);

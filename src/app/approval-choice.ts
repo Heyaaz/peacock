@@ -21,12 +21,22 @@ export function stepChoice(index: number, count: number, key: string): number {
 }
 
 /**
- * The choice that is picked: the one the person picked while it is still offered, the first
+ * The choice a card starts on: the narrowest allow it offers, "이번만 허용", so the first key or
+ * Enter never grants more than this one call. A card with no such choice starts on its first.
+ * The numbers stay in the order the runtime listed the choices; only the start moves.
+ */
+export function defaultChoice(options: readonly { kind: string }[]): number {
+  const once = options.findIndex((option) => option.kind === "allow_once");
+  return once >= 0 ? once : 0;
+}
+
+/**
+ * The choice that is picked: the one the person picked while it is still offered, the default
  * otherwise. Nothing here reads the pointer, so passing over a choice never moves it.
  */
-export function pickedChoice(optionIds: readonly string[], picked: string | undefined): number {
-  const index = picked === undefined ? -1 : optionIds.indexOf(picked);
-  return index >= 0 ? index : 0;
+export function pickedChoice(options: readonly { optionId: string; kind: string }[], picked: string | undefined): number {
+  const index = picked === undefined ? -1 : options.findIndex((option) => option.optionId === picked);
+  return index >= 0 ? index : defaultChoice(options);
 }
 
 /**

@@ -122,7 +122,7 @@ export function ToolCard({
   const rulePrefix = editedRulePrefix ?? (rulableCommand ? defaultRulePrefix(rulableCommand) : "");
   const validRulePrefix = normalizeRulePrefix(rulePrefix);
   const options = tool.permissionOptions ?? [];
-  const pickedIndex = pickedChoice(options.map((option) => option.optionId), pickedOption);
+  const pickedIndex = pickedChoice(options, pickedOption);
   const settledClick = useSettledClick(cardRef, approvalRequired);
   useApprovalKeys({
     card: cardRef,
