@@ -21,6 +21,7 @@ import type {
   QuestionActivity,
   RuntimeModeId,
   RuntimeModeState,
+  SessionAllowance,
   SessionLiveStatus,
   SessionTreeEntry,
   SessionUsageStats,
@@ -38,7 +39,7 @@ import type {
   TranscriptPageRequest,
 } from "../../shared/agent-contract.js";
 import { normalizeRulePrefix, type CommandRuleDecision, type CommandRuleMatch } from "../../shared/command-rules.js";
-import { permissionOptionLabel } from "../../shared/permission-options.js";
+import { permissionOptionLabel, sessionAllowanceOf } from "../../shared/permission-options.js";
 import { agentCatalogEntry } from "../../shared/agent-catalog.js";
 import { launchOptions } from "../../shared/agent-launch.js";
 import { selectTranscriptPage, transcriptSyncWindow } from "../../shared/transcript-page.js";
@@ -268,6 +269,12 @@ export class OmpRpcController implements AgentRuntimeController {
   private readonly pendingUi = new Map<string, PendingUi>();
   /** Calls an approval was paired with, per chat, so a second prompt pairs with another. */
   private readonly pairedCalls = new Map<string, Set<string>>();
+  /**
+   * What the person answered "for this session" to, per chat. omp holds the grant and has no
+   * call to take it back, so this is a record of the answers given (the row lists it) and
+   * goes when the chat's omp process does.
+   */
+  private readonly allowances = new Map<string, SessionAllowance[]>();
   /** Side questions by omp's record id. */
   private readonly sideQuestions = new Map<string, PendingSideQuestion>();
   /** Renames that wait for the chat's omp to start. */
@@ -370,6 +377,7 @@ export class OmpRpcController implements AgentRuntimeController {
     this.chats.delete(sessionId);
     for (const [requestId, pending] of this.pendingUi) if (pending.sessionId === sessionId) this.pendingUi.delete(requestId);
     this.pairedCalls.delete(sessionId);
+    this.allowances.delete(sessionId);
     this.statuses.delete(sessionId);
     this.unread.delete(sessionId);
     this.revisions.delete(sessionId);
@@ -1126,12 +1134,22 @@ export class OmpRpcController implements AgentRuntimeController {
     pending.client.send({ type: "extension_ui_response", id: pending.requestId, value: choice.label });
     const chat = this.chat(pending.sessionId);
     this.emitLive(pending.sessionId, chat.live.updateTool(pending.rowId, (tool) => ({ ...dropOptions(tool), status: allows ? "approved" : "denied" })));
+    this.recordAllowance(pending.sessionId, sessionAllowanceOf(choice.option, pending.toolName));
     this.settleWaiting(pending.sessionId);
     if (!allows && decision.comment)
       await pending.client
         .call({ type: "steer", message: `[${pending.toolName} 거절 사유] ${decision.comment}` })
         .catch((error: unknown) => this.log(`could not pass the rejection reason to ${pending.sessionId}`, error));
     if (ruleFailure) throw ruleFailure;
+  }
+
+  /** Notes a "for this session" answer on the chat's row, once however often it is given. */
+  private recordAllowance(sessionId: string, allowance: SessionAllowance | undefined): void {
+    if (!allowance) return;
+    const known = this.allowances.get(sessionId) ?? [];
+    if (known.some((entry) => entry.id === allowance.id)) return;
+    this.allowances.set(sessionId, [...known, allowance]);
+    this.emitUpdated(sessionId);
   }
 
   private pendingApprovalTool(toolId: string): string {
@@ -1626,9 +1644,11 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   /** The open cards of a chat whose turn ended or whose omp went away: nothing will read their answers. */
-  protected closeCards(sessionId: string, _reason: "ended" | "exited"): void {
+  protected closeCards(sessionId: string, reason: "ended" | "exited"): void {
     for (const [requestId, pending] of [...this.pendingUi]) if (pending.sessionId === sessionId) this.closeDialog(requestId, "closed");
     this.pairedCalls.delete(sessionId);
+    // omp's grants are in its process: a new one starts with none
+    if (reason === "exited" && this.allowances.delete(sessionId)) this.emitUpdated(sessionId);
   }
 
   /** Whether the chat waits on the user (an approval or a question). */
@@ -2065,6 +2085,7 @@ export class OmpRpcController implements AgentRuntimeController {
       attachment: "attached",
       // the chat's own cards answer omp's approvals; no GJC permission mode refuses them
       ...(capabilities.approvals ? { approvalChannel: true } : {}),
+      ...(this.allowances.has(record.id) ? { sessionAllowances: [...this.allowances.get(record.id)!] } : {}),
       agentKind: "omp",
       surfaces: ["chat"],
       capabilities,

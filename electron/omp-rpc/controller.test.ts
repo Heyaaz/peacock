@@ -625,6 +625,80 @@ describe("OmpRpcController approvals and questions (P3)", () => {
     expect(child.sent("steer")).toEqual([]);
   });
 
+  it("records what the person allowed for the session on the chat's row, until omp's process ends", async () => {
+    const context = setup();
+    const { session, child } = await working(context);
+    const allowances = async () => (await context.controller.listSessions())[0]!.sessionAllowances;
+    expect(await allowances()).toBeUndefined();
+    child.emitFrames(
+      { type: "tool_execution_start", toolCallId: "call_1", toolName: "bash", args: { command: "echo 1" } },
+      { type: "extension_ui_request", id: "req-1", method: "select", title: "Allow tool: bash\nCommand: echo 1", options: ["Approve", "Approve bash for this session", "Deny"] },
+      { type: "tool_execution_start", toolCallId: "call_2", toolName: "edit", args: { path: "src/a.ts" } },
+      {
+        type: "extension_ui_request",
+        id: "req-2",
+        method: "select",
+        title: "Allow tool: edit\nPath: src/a.ts",
+        options: ["Approve Directory: src", "Always Approve Directory: src", "Approve Once", "Deny"],
+      },
+    );
+    await settle();
+    // this call only: nothing to list
+    await context.controller.resolveToolCall(`${session.id}:call_1`, { optionId: "allow_once" });
+    expect(await allowances()).toBeUndefined();
+    await context.controller.resolveToolCall(`${session.id}:call_2`, { optionId: "allow_once" });
+    expect(await allowances()).toBeUndefined();
+
+    child.emitFrames(
+      { type: "tool_execution_start", toolCallId: "call_3", toolName: "bash", args: { command: "echo 3" } },
+      { type: "extension_ui_request", id: "req-3", method: "select", title: "Allow tool: bash\nCommand: echo 3", options: ["Approve", "Approve bash for this session", "Deny"] },
+      { type: "tool_execution_start", toolCallId: "call_4", toolName: "edit", args: { path: "src/b.ts" } },
+      {
+        type: "extension_ui_request",
+        id: "req-4",
+        method: "select",
+        title: "Allow tool: edit\nPath: src/b.ts",
+        options: ["Approve Directory: src", "Always Approve Directory: src", "Approve Once", "Deny"],
+      },
+    );
+    await settle();
+    context.events.length = 0;
+    await context.controller.resolveToolCall(`${session.id}:call_3`, { optionId: "allow_session" });
+    await context.controller.resolveToolCall(`${session.id}:call_4`, { optionId: "grant-folder" });
+    expect(await allowances()).toEqual([
+      { id: "tool:bash", scope: "tool", tool: "bash" },
+      { id: "folder:edit:src:", scope: "folder", tool: "edit", target: "src" },
+    ]);
+    expect(context.events.filter((event) => event.type === "session.updated").at(-1)).toMatchObject({
+      session: { sessionAllowances: [{ id: "tool:bash" }, { id: "folder:edit:src:" }] },
+    });
+
+    // the same answer again is listed once; "항상 허용" is not a session allow
+    child.emitFrames(
+      { type: "tool_execution_start", toolCallId: "call_5", toolName: "bash", args: { command: "echo 5" } },
+      { type: "extension_ui_request", id: "req-5", method: "select", title: "Allow tool: bash\nCommand: echo 5", options: ["Approve", "Approve bash for this session", "Deny"] },
+      { type: "tool_execution_start", toolCallId: "call_6", toolName: "edit", args: { path: "src/c.ts" } },
+      {
+        type: "extension_ui_request",
+        id: "req-6",
+        method: "select",
+        title: "Allow tool: edit\nPath: src/c.ts",
+        options: ["Approve Directory: src", "Always Approve Directory: lib", "Approve Once", "Deny"],
+      },
+    );
+    await settle();
+    await context.controller.resolveToolCall(`${session.id}:call_5`, { optionId: "allow_session" });
+    await context.controller.resolveToolCall(`${session.id}:call_6`, { optionId: "grant-folder-always" });
+    expect(await allowances()).toHaveLength(2);
+
+    // omp's grants went with its process
+    child.exit(0);
+    await settle();
+    expect(await allowances()).toBeUndefined();
+    expect(context.events.filter((event) => event.type === "session.updated").at(-1)).toMatchObject({ session: { id: session.id } });
+    expect((context.events.filter((event) => event.type === "session.updated").at(-1) as { session: { sessionAllowances?: unknown } }).session.sessionAllowances).toBeUndefined();
+  });
+
   it("answers from a project command rule without a card, and saves a rule a card asks for", async () => {
     const context = setup({ rules: { "echo ": "allow" } });
     const { session, child } = await working(context);

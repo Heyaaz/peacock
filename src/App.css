@@ -11707,3 +11707,42 @@ button.diff-line-number:hover {
   outline: 2px solid rgba(240, 100, 22, 0.9);
   outline-offset: 2px;
 }
+
+/* ---- What was allowed for this session, above the composer ---- */
+.session-allowances {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 3%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.session-allowances > svg {
+  flex: none;
+  color: var(--success);
+}
+.session-allowances > span {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-allowances-off {
+  flex: none;
+  padding: 2px 8px;
+  color: var(--text-primary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.session-allowances-off:hover {
+  background: color-mix(in srgb, var(--overlay) 12%, transparent);
+}

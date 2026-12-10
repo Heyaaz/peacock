@@ -1421,4 +1421,11 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "기타 항목 {0}개": "{0} other items",
   "승인 선택지": "Approval choices",
   "1–{0} 선택 · ↑↓ 이동 · Enter 확인": "1–{0} to choose · ↑↓ to move · Enter to confirm",
+  "이 세션에서 허용됨": "Allowed in this session",
+  "폴더 {0}": "Folder {0}",
+  "파일 ({0})": "File ({0})",
+  "같은 대상 ({0})": "Same target ({0})",
+  "{0} 도구 전체": "Every {0} call",
+  "끄기": "Turn off",
+  "에이전트가 허용을 기억하고 있어 여기서는 끌 수 없습니다.": "The agent keeps this allowance, so it cannot be turned off from here.",
 };
