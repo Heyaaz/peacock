@@ -30,6 +30,7 @@
     "desktop:offline-smoke": "electron scripts/offline-shell-smoke.mjs",
     "desktop:attachment-smoke": "electron scripts/attachment-render-smoke.mjs",
     "desktop:inspector-smoke": "electron scripts/inspector-open-smoke.mjs",
+    "desktop:browser-handoff-smoke": "electron scripts/browser-handoff-smoke.mjs",
     "desktop:session-read-smoke": "electron scripts/session-read-smoke.mjs",
     "desktop:message-delivery-smoke": "electron scripts/message-delivery-smoke.mjs",
     "desktop:transcript-page-smoke": "electron scripts/transcript-page-smoke.mjs",
