@@ -24,6 +24,7 @@ import type {
   RemoteTerminalSummary,
 } from "../../shared/mesh-ipc";
 import { DevicesMap } from "./devices-map";
+import { DEFAULT_RELAY_LABEL, relayLabel } from "./relay-label";
 import { SettingsSection } from "./settings-layout";
 import { useTerminalRenderer } from "./terminal-renderer-pref";
 import { writeClipboard } from "./remote-access-panel";
@@ -70,7 +71,14 @@ export function MeshSettingsPanel({
     try {
       const next = await bridge.getState();
       setState(next);
-      setRelayDraft((prev) => prev || next.hostUplink.relayUrl);
+      setRelayDraft(
+        (prev) =>
+          prev ||
+          (relayLabel(next.hostUplink.relayUrl, next.defaultRelayUrl) ===
+          DEFAULT_RELAY_LABEL
+            ? ""
+            : next.hostUplink.relayUrl),
+      );
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -214,6 +222,7 @@ export function MeshSettingsPanel({
             deviceName={state?.deviceName ?? "Peacock"}
             machines={machines}
             uplink={uplink}
+            defaultRelayUrl={state?.defaultRelayUrl}
             busy={busy}
             onOpenTerminal={(id) => void handleOpenRemoteTerminal(id)}
             onOpenFiles={onOpenFiles}
@@ -320,7 +329,7 @@ export function MeshSettingsPanel({
               <span>릴레이 URL (비우면 링크/기본값 사용)</span>
               <input
                 type="text"
-                placeholder={state?.defaultRelayUrl ?? "기본 릴레이"}
+                placeholder="기본 릴레이"
                 value={pairRelayInput}
                 onChange={(e) => setPairRelayInput(e.target.value)}
               />
@@ -488,7 +497,9 @@ export function MeshSettingsPanel({
                     <span>
                       Fingerprint: <code>{machine.fingerprint.slice(0, 19)}…</code>
                     </span>
-                    <span>Relay: {machine.relayUrl}</span>
+                    <span>
+                      Relay: {relayLabel(machine.relayUrl, state?.defaultRelayUrl)}
+                    </span>
                   </div>
                   {machine.lastError && (
                     <p className="mesh-error-line">{machine.lastError}</p>
@@ -575,7 +586,7 @@ export function MeshSettingsPanel({
               <input
                 type="text"
                 value={relayDraft}
-                placeholder={state?.defaultRelayUrl ?? "기본 릴레이"}
+                placeholder="기본 릴레이"
                 onChange={(e) => setRelayDraft(e.target.value)}
               />
               <button

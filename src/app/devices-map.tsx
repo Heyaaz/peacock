@@ -5,11 +5,14 @@ import type {
   MeshPairedDeviceView,
   RemoteMachineSummary,
 } from "../../shared/mesh-ipc";
+import { relayLabel } from "./relay-label";
 
 export interface DevicesMapProps {
   deviceName: string;
   machines: readonly RemoteMachineSummary[];
   uplink?: HostUplinkState;
+  /** The shared default relay, shown to the user as a name rather than its address. */
+  defaultRelayUrl?: string;
   busy: string | null;
   onOpenTerminal: (machineId: string) => void;
   onOpenFiles?: (machineId: string, machineName: string) => void;
@@ -31,6 +34,7 @@ export function DevicesMap({
   deviceName,
   machines,
   uplink,
+  defaultRelayUrl,
   busy,
   onOpenTerminal,
   onOpenFiles,
@@ -150,7 +154,7 @@ export function DevicesMap({
             <div>
               <strong>{deviceName} (현재 기기)</strong>
               <small>
-                Host ID: <code>{uplink?.hostId ?? "-"}</code> · Relay: {uplink?.relayUrl ?? "-"}
+                Host ID: <code>{uplink?.hostId ?? "-"}</code> · Relay: {relayLabel(uplink?.relayUrl, defaultRelayUrl)}
               </small>
             </div>
           </div>
