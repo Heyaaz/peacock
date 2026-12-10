@@ -12308,3 +12308,28 @@ button.diff-line-number:hover {
   gap: 3px;
   color: var(--text-secondary);
 }
+
+/* Watch digests (#257): one folded card per digest that went out, and one for the findings
+   waiting for the next digest. */
+.watch-digest__toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.watch-digest__toggle > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.watch-digest[data-kind="watch-waiting"] {
+  border-style: dashed;
+}
+.inbox-section ul.watch-digest__items {
+  margin: 0 10px 10px;
+}

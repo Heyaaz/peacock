@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { WATCH_INTERVAL_MS, WATCH_NOT_USEFUL_REASONS, WATCH_NOTE_LIMIT } from "../shared/watch-ipc.js";
+import {
+  DEFAULT_WATCH_DIGEST_CADENCE,
+  WATCH_DELIVERIES,
+  WATCH_DIGEST_CADENCES,
+  WATCH_INTERVAL_MS,
+  WATCH_NOT_USEFUL_REASONS,
+  WATCH_NOTE_LIMIT,
+} from "../shared/watch-ipc.js";
 import type {
   PullWatch,
   PullWatchInput,
+  WatchDelivery,
+  WatchDigestCadence,
   WatchFeedbackInput,
   WatchFinding,
   WatchMute,
@@ -26,6 +35,8 @@ import {
   removeMute,
 } from "./watch-diff.js";
 import type { PullSnapshot, WatchRecord } from "./watch-diff.js";
+import { collectDigest, immediateNotices, isDigestDue, nextDigestAt } from "./watch-delivery.js";
+import type { WatchNotice } from "./watch-delivery.js";
 
 /**
  * Pull request watches (#256): their files, their timer, and the `gh` reads behind them.
@@ -37,7 +48,8 @@ import type { PullSnapshot, WatchRecord } from "./watch-diff.js";
  *
  * The timer runs only while the app does: every few minutes it looks at the watches that are due,
  * one after another, and once more shortly after the Mac wakes. A closed app does not watch, and
- * the screens say so. `gh` is reused from the repository screen, with its failure classes and
+ * the screens say so. The same timer runs the digest (#257) once its cadence has passed, so a
+ * digest missed while the app was closed goes out at the next tick after launch. `gh` is reused from the repository screen, with its failure classes and
  * redaction, and is never allowed to stop and ask.
  */
 
@@ -124,6 +136,16 @@ export function validateWatchMute(input: unknown): WatchMute {
   throw new Error("invalid mute");
 }
 
+export function validateWatchDelivery(input: unknown): WatchDelivery {
+  if (!(WATCH_DELIVERIES as readonly unknown[]).includes(input)) throw new Error("invalid watch delivery");
+  return input as WatchDelivery;
+}
+
+export function validateDigestCadence(input: unknown): WatchDigestCadence {
+  if (!(WATCH_DIGEST_CADENCES as readonly unknown[]).includes(input)) throw new Error("invalid digest cadence");
+  return input as WatchDigestCadence;
+}
+
 export function validateFindingIds(input: unknown): string[] {
   if (!Array.isArray(input) || input.length > SEEN_LIMIT) throw new Error("invalid finding ids");
   return input.map(validateWatchId);
@@ -166,6 +188,8 @@ function readRecord(raw: string, id: string): WatchRecord | undefined {
   if (!record || record.version !== 1 || !watch || watch.id !== id) return undefined;
   if (!isRepository(watch.repo) || !isPullNumber(watch.number) || !Array.isArray(record.findings)) return undefined;
   if (!Array.isArray(watch.mutes) || !Array.isArray(watch.notes)) return undefined;
+  // a watch written before deliveries existed reached the person at once
+  if (!(WATCH_DELIVERIES as readonly unknown[]).includes(watch.delivery)) watch.delivery = "immediate";
   return record as WatchRecord;
 }
 
@@ -193,6 +217,8 @@ export interface WatchServiceOptions {
   newId?: () => string;
   /** Hears the whole state after every change, for the windows. */
   notify?: (state: WatchState) => void;
+  /** Tells the person outside the app: a finding of an immediate watch, or a digest. */
+  announce?: (notice: WatchNotice) => void;
   log?: (message: string) => void;
   intervalMs?: number;
   retryMs?: number;
@@ -208,6 +234,7 @@ export class WatchService {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly notify?: (state: WatchState) => void;
+  private readonly announce?: (notice: WatchNotice) => void;
   private readonly log: (message: string) => void;
   private readonly intervalMs: number;
   private readonly retryMs: number;
@@ -216,6 +243,8 @@ export class WatchService {
   private readonly startDelayMs: number;
   private readonly records = new Map<string, WatchRecord>();
   private enabled = true;
+  private digestCadence: WatchDigestCadence = DEFAULT_WATCH_DIGEST_CADENCE;
+  private lastDigestAt?: string;
   private loading?: Promise<void>;
   private chain: Promise<unknown> = Promise.resolve();
   private ticking?: Promise<void>;
@@ -232,6 +261,7 @@ export class WatchService {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
     this.notify = options.notify;
+    this.announce = options.announce;
     this.log = options.log ?? (() => undefined);
     this.intervalMs = options.intervalMs ?? WATCH_INTERVAL_MS;
     this.retryMs = options.retryMs ?? WATCH_RETRY_MS;
@@ -279,6 +309,7 @@ export class WatchService {
             ...(input.workspace ? { workspace: input.workspace } : {}),
             ci: true,
             reviews: true,
+            delivery: "immediate",
             status: "active",
             mutes: [],
             notes: [],
@@ -315,14 +346,30 @@ export class WatchService {
     return this.change(id, (record) => removeMute(record, mute));
   }
 
-  /** The one switch. Off stops every look; the watches and what they found stay. */
+  /** What the watch finds from now on reaches the person this way; what it found keeps its own. */
+  setDelivery(id: string, delivery: WatchDelivery): Promise<PullWatch> {
+    return this.change(id, (record) => ({ ...record, watch: { ...record.watch, delivery } }));
+  }
+
+  /** The one switch. Off stops every look and every digest; the watches and what they found stay. */
   setEnabled(enabled: boolean): Promise<boolean> {
     return this.exclusive(async () => {
-      await atomicJson(this.configFile(), { enabled });
+      await this.writeConfig({ enabled });
       this.enabled = enabled;
       this.changed();
       if (enabled) this.soon();
       return enabled;
+    });
+  }
+
+  /** The digest's cadence, for every digest watch. The next digest is one new cadence after the last. */
+  setDigestCadence(cadence: WatchDigestCadence): Promise<WatchDigestCadence> {
+    return this.exclusive(async () => {
+      await this.writeConfig({ digestCadence: cadence });
+      this.digestCadence = cadence;
+      this.changed();
+      this.soon();
+      return cadence;
     });
   }
 
@@ -418,6 +465,39 @@ export class WatchService {
         }
       }
     } while (this.again && !this.stopped);
+    if (this.stopped || !this.enabled) return;
+    try {
+      await this.digestIfDue();
+    } catch (error) {
+      this.log(`watch digest could not be written: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * The digest, once its cadence has passed since the last: every digest finding still waiting
+   * goes out together. One notification says how many, and only when some of them are unseen and
+   * still stand; a digest with nothing in it only moves the clock.
+   */
+  private digestIfDue(): Promise<void> {
+    return this.exclusive(async () => {
+      const now = this.now();
+      if (!this.enabled || !isDigestDue({ cadence: this.digestCadence, lastDigestAt: this.lastDigestAt }, now)) return;
+      const { changed, gathered, unseen } = collectDigest([...this.records.values()], this.newId(), now);
+      for (const record of changed) await this.save(record);
+      const at = new Date(now).toISOString();
+      await this.writeConfig({ lastDigestAt: at });
+      this.lastDigestAt = at;
+      if (gathered > 0) this.changed();
+      if (unseen > 0) this.tell({ kind: "digest", count: unseen });
+    });
+  }
+
+  private tell(notice: WatchNotice): void {
+    try {
+      this.announce?.(notice);
+    } catch (error) {
+      this.log(`watch notice could not be shown: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private async look(id: string): Promise<void> {
@@ -445,6 +525,7 @@ export class WatchService {
         "snapshot" in look ? applyLook(current, look.snapshot, context) : applyFailure(current, look.failure, context);
       await this.save(next);
       this.changed();
+      for (const notice of immediateNotices(current, next)) this.tell(notice);
     });
   }
 
@@ -495,10 +576,25 @@ export class WatchService {
   private async loadNow(): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     try {
-      const config = JSON.parse(await readFile(this.configFile(), "utf8")) as { enabled?: unknown };
+      const config = JSON.parse(await readFile(this.configFile(), "utf8")) as {
+        enabled?: unknown;
+        digestCadence?: unknown;
+        lastDigestAt?: unknown;
+      };
       this.enabled = config?.enabled !== false;
+      if ((WATCH_DIGEST_CADENCES as readonly unknown[]).includes(config?.digestCadence))
+        this.digestCadence = config.digestCadence as WatchDigestCadence;
+      if (typeof config?.lastDigestAt === "string" && Number.isFinite(Date.parse(config.lastDigestAt)))
+        this.lastDigestAt = config.lastDigestAt;
     } catch {
       // No switch written yet: watching is on.
+    }
+    // The digest clock starts the first time the service runs, and is kept, so an app that is
+    // restarted more often than the cadence still sends its digests.
+    if (!this.lastDigestAt) {
+      const at = new Date(this.now()).toISOString();
+      await this.writeConfig({ lastDigestAt: at });
+      this.lastDigestAt = at;
     }
     for (const name of await readdir(this.directory)) {
       if (!RECORD_FILE.test(name)) continue;
@@ -513,6 +609,17 @@ export class WatchService {
     }
   }
 
+  private writeConfig(
+    change: Partial<{ enabled: boolean; digestCadence: WatchDigestCadence; lastDigestAt: string }>,
+  ): Promise<void> {
+    return atomicJson(this.configFile(), {
+      enabled: this.enabled,
+      digestCadence: this.digestCadence,
+      ...(this.lastDigestAt ? { lastDigestAt: this.lastDigestAt } : {}),
+      ...change,
+    });
+  }
+
   private async save(record: WatchRecord): Promise<void> {
     await atomicJson(this.recordFile(record.watch.id), record);
     this.records.set(record.watch.id, record);
@@ -521,8 +628,12 @@ export class WatchService {
   private state(): WatchState {
     const records = [...this.records.values()];
     const findings: WatchFinding[] = records.flatMap((record) => record.findings);
+    const next = nextDigestAt({ cadence: this.digestCadence, lastDigestAt: this.lastDigestAt });
     return {
       enabled: this.enabled,
+      digestCadence: this.digestCadence,
+      ...(this.lastDigestAt ? { lastDigestAt: this.lastDigestAt } : {}),
+      ...(next ? { nextDigestAt: next } : {}),
       watches: records
         .map((record) => record.watch)
         .sort((left, right) => left.createdAt.localeCompare(right.createdAt)),

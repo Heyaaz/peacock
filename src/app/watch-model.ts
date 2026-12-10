@@ -1,6 +1,13 @@
 import { WATCH_UNSEEN_PAUSE_LIMIT } from "../../shared/watch-ipc";
-import type { PullWatch, WatchFinding, WatchMute, WatchState } from "../../shared/watch-ipc";
-import { t } from "../i18n";
+import type {
+  PullWatch,
+  WatchDelivery,
+  WatchDigestCadence,
+  WatchFinding,
+  WatchMute,
+  WatchState,
+} from "../../shared/watch-ipc";
+import { getLanguage, t } from "../i18n";
 
 /**
  * What the inbox's "찾아온 것" section and the watch controls show of the watch state.
@@ -35,6 +42,74 @@ export function foundItems(state: WatchState, now: number): FoundItem[] {
     items.push({ finding, watch, at: Number.isFinite(at) ? at : 0 });
   }
   return items.sort((left, right) => right.at - left.at);
+}
+
+/** One digest that went out: its findings that still have a row, newest first. */
+export interface FoundDigest {
+  id: string;
+  /** When it went out. */
+  at: number;
+  items: FoundItem[];
+}
+
+export interface FoundGroups {
+  /** Immediate and silent findings, each a row of its own. */
+  rows: FoundItem[];
+  /** Digests that went out, newest first; each is one folded card. */
+  digests: FoundDigest[];
+  /** Digest findings waiting for the next digest, shown folded so the inbox never hides them. */
+  waiting: FoundItem[];
+}
+
+/**
+ * The rows of "찾아온 것" split the way they reach the person (#257): a finding of an immediate or
+ * silent watch is a row, and a digest finding sits in its digest's card, or in the card of the
+ * digest still to come. A digest whose findings have all been put away has no card.
+ */
+export function groupFound(items: readonly FoundItem[]): FoundGroups {
+  const rows: FoundItem[] = [];
+  const waiting: FoundItem[] = [];
+  const digests = new Map<string, FoundDigest>();
+  for (const item of items) {
+    const { finding } = item;
+    if (finding.delivery !== "digest") rows.push(item);
+    else if (!finding.digestId) waiting.push(item);
+    else {
+      const sent = Date.parse(finding.digestedAt ?? "");
+      const digest = digests.get(finding.digestId) ?? {
+        id: finding.digestId,
+        at: Number.isFinite(sent) ? sent : item.at,
+        items: [],
+      };
+      digest.items.push(item);
+      digests.set(finding.digestId, digest);
+    }
+  }
+  return { rows, digests: [...digests.values()].sort((left, right) => right.at - left.at), waiting };
+}
+
+export function deliveryLabel(delivery: WatchDelivery): string {
+  switch (delivery) {
+    case "digest":
+      return t("묶음으로 알림");
+    case "silent":
+      return t("Inbox에만");
+    default:
+      return t("바로 알림");
+  }
+}
+
+export function cadenceLabel(cadence: WatchDigestCadence): string {
+  switch (cadence) {
+    case "hourly":
+      return t("1시간마다");
+    case "twice-daily":
+      return t("하루 2번 (12시간마다)");
+    case "daily":
+      return t("하루 1번");
+    default:
+      return t("4시간마다");
+  }
 }
 
 /** The watch of one pull request, matched the way the main process matches it. */
@@ -88,6 +163,18 @@ export function watchStatusText(watch: PullWatch): string {
     }
   }
   return watch.baselined ? t("지켜보는 중") : t("지켜보는 중 · 첫 확인 전");
+}
+
+/** A date and time to the minute, in the window's language: when the next digest goes out. */
+export function clockLabel(iso: string): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  return new Date(at).toLocaleString(getLanguage() === "en" ? "en-US" : "ko-KR", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export function muteLabel(mute: WatchMute): string {

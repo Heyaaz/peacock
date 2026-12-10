@@ -287,7 +287,8 @@ function open(finding: WatchFinding): boolean {
 /**
  * Findings in a row, newest first, that nobody saw, thumbed or put away. Findings from before
  * `since` (the last time the person turned the watch back on) do not count, and neither does a
- * check's finding a newer one replaced, which the inbox never shows.
+ * check's finding a newer one replaced, which the inbox never shows, or a digest finding still
+ * waiting for its digest, which has not been delivered yet.
  */
 export function unseenStreak(findings: readonly WatchFinding[], since?: string): number {
   let count = 0;
@@ -295,6 +296,8 @@ export function unseenStreak(findings: readonly WatchFinding[], since?: string):
   for (const finding of newestFirst) {
     if (since !== undefined && finding.createdAt < since) break;
     if (finding.resolution === "superseded") continue;
+    // a digest finding has not reached the person until its digest goes out
+    if (finding.delivery === "digest" && !finding.digestId && !finding.seenAt) continue;
     if (finding.seenAt || finding.dismissedAt || finding.feedback) break;
     count += 1;
   }
@@ -347,7 +350,7 @@ export function applyLook(record: WatchRecord, next: PullSnapshot, context: Look
           id: context.newId(),
           watchId: watch.id,
           createdAt: at,
-          delivery: "immediate",
+          delivery: record.watch.delivery ?? "immediate",
         }),
       ),
     ],

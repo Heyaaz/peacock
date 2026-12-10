@@ -29,6 +29,7 @@ function watch(extra: Partial<PullWatch> = {}): PullWatch {
     url: "https://github.com/acme/widgets/pull/12",
     ci: true,
     reviews: true,
+    delivery: "immediate",
     status: "active",
     mutes: [],
     notes: [],
@@ -273,6 +274,28 @@ describe("applyLook", () => {
     expect(resumed.watch.pauseReason).toBeUndefined();
     expect(isDue(resumed.watch, T0 + 6 * HOUR)).toBe(true);
     expect(unseenStreak(resumed.findings, resumed.watch.unseenSince)).toBe(0);
+  });
+
+  it("gives each finding its watch's delivery", () => {
+    const quiet = applyLook(record({ watch: watch({ delivery: "digest" }) }), snapshot({ checks: [failing("build")] }), context(T0));
+    expect(quiet.findings[0].delivery).toBe("digest");
+  });
+
+  it("does not count digest findings that have not gone out toward a pause", () => {
+    const base = (id: string, extra: Partial<WatchFinding> = {}): WatchFinding => ({
+      id,
+      watchId: "w1",
+      fingerprint: id,
+      kind: "review",
+      url: "u",
+      createdAt: new Date(T0).toISOString(),
+      delivery: "digest",
+      ...extra,
+    });
+    const waiting = Array.from({ length: 6 }, (_, index) => base(`w${index}`));
+    expect(unseenStreak(waiting)).toBe(0);
+    const sent = waiting.map((finding) => ({ ...finding, digestId: "d1" }));
+    expect(unseenStreak(sent)).toBe(6);
   });
 
   it("keeps the newest findings within the limit", () => {

@@ -17,6 +17,10 @@ export const WATCH_IPC = {
   unmute: "agent-control:watch:unmute",
   /** The one switch for every watch (설정 › 일반). */
   setEnabled: "agent-control:watch:set-enabled",
+  /** How one watch reaches the person: at once, in the next digest, or only in the inbox. */
+  setDelivery: "agent-control:watch:set-delivery",
+  /** How often the digest gathers what the digest watches found. */
+  setDigestCadence: "agent-control:watch:set-digest-cadence",
   markSeen: "agent-control:watch:mark-seen",
   feedback: "agent-control:watch:feedback",
   dismiss: "agent-control:watch:dismiss",
@@ -32,6 +36,29 @@ export const WATCH_INTERVAL_MS = 60 * 60_000;
  * watch the person reads stays on without a thumb on every row.
  */
 export const WATCH_UNSEEN_PAUSE_LIMIT = 5;
+
+/**
+ * How a finding reaches the person. `immediate` is one notification per finding, `digest` waits
+ * for the next digest (one notification for all of them, and one card in the inbox), and `silent`
+ * is the inbox alone. A watch has one; each finding keeps the one its watch had when it was found.
+ */
+export type WatchDelivery = "immediate" | "digest" | "silent";
+
+export const WATCH_DELIVERIES: readonly WatchDelivery[] = ["immediate", "digest", "silent"];
+
+/** How often the digest runs, for every digest watch at once. */
+export type WatchDigestCadence = "hourly" | "every-4h" | "twice-daily" | "daily";
+
+export const WATCH_DIGEST_CADENCES: readonly WatchDigestCadence[] = ["hourly", "every-4h", "twice-daily", "daily"];
+
+export const DEFAULT_WATCH_DIGEST_CADENCE: WatchDigestCadence = "every-4h";
+
+export const WATCH_DIGEST_INTERVAL_MS: Readonly<Record<WatchDigestCadence, number>> = {
+  hourly: 60 * 60_000,
+  "every-4h": 4 * 60 * 60_000,
+  "twice-daily": 12 * 60 * 60_000,
+  daily: 24 * 60 * 60_000,
+};
 
 /** The longest line the person can leave with a thumbs-down. */
 export const WATCH_NOTE_LIMIT = 280;
@@ -67,6 +94,8 @@ export interface PullWatch {
   ci: boolean;
   /** Report new reviews from other people. */
   reviews: boolean;
+  /** How what this watch finds reaches the person. */
+  delivery: WatchDelivery;
   status: WatchStatus;
   pauseReason?: WatchPauseReason;
   /** `gh`'s own words for a pause on `gh`, redacted. */
@@ -85,12 +114,6 @@ export interface PullWatch {
   /** Unseen findings from before this time do not count toward a pause; set by turning it back on. */
   unseenSince?: string;
 }
-
-/**
- * How a finding reaches the person. Only `immediate` (the inbox, at once) exists yet; the field is
- * here so findings stored now need no migration when digests arrive (#257).
- */
-export type WatchDelivery = "immediate" | "digest" | "silent";
 
 export type WatchFindingKind = "ci-failed" | "review";
 
@@ -139,12 +162,20 @@ export interface WatchFinding {
   resolvedAt?: string;
   resolution?: "passed" | "superseded";
   feedback?: WatchFeedback;
+  /** Its watch's delivery when it was found. */
   delivery: WatchDelivery;
+  /** The digest a `digest` finding went out in; absent while it waits for the next one. */
+  digestId?: string;
+  digestedAt?: string;
 }
 
 export interface WatchState {
   /** The global switch; off means no watch looks, whatever its own status. */
   enabled: boolean;
+  digestCadence: WatchDigestCadence;
+  /** When the last digest ran, and when the next one is due. */
+  lastDigestAt?: string;
+  nextDigestAt?: string;
   watches: PullWatch[];
   findings: WatchFinding[];
 }
@@ -172,6 +203,8 @@ export interface WatchDesktopBridge {
   setOptions(id: string, options: { ci: boolean; reviews: boolean }): Promise<PullWatch>;
   unmute(id: string, mute: WatchMute): Promise<PullWatch>;
   setEnabled(enabled: boolean): Promise<boolean>;
+  setDelivery(id: string, delivery: WatchDelivery): Promise<PullWatch>;
+  setDigestCadence(cadence: WatchDigestCadence): Promise<WatchDigestCadence>;
   markSeen(findingIds: string[]): Promise<void>;
   feedback(input: WatchFeedbackInput): Promise<void>;
   dismiss(findingId: string): Promise<void>;

@@ -63,7 +63,9 @@ import { AUTOMATION_IPC } from "../shared/automation-ipc.js";
 import { WATCH_IPC } from "../shared/watch-ipc.js";
 import type {
   PullWatchInput,
+  WatchDelivery,
   WatchDesktopBridge,
+  WatchDigestCadence,
   WatchFeedbackInput,
   WatchMute,
   WatchState,
@@ -640,6 +642,8 @@ const watch: WatchDesktopBridge = Object.freeze({
     ipcRenderer.invoke(WATCH_IPC.setOptions, id, options),
   unmute: (id: string, mute: WatchMute) => ipcRenderer.invoke(WATCH_IPC.unmute, id, mute),
   setEnabled: (enabled: boolean) => ipcRenderer.invoke(WATCH_IPC.setEnabled, enabled),
+  setDelivery: (id: string, delivery: WatchDelivery) => ipcRenderer.invoke(WATCH_IPC.setDelivery, id, delivery),
+  setDigestCadence: (cadence: WatchDigestCadence) => ipcRenderer.invoke(WATCH_IPC.setDigestCadence, cadence),
   markSeen: (findingIds: string[]) => ipcRenderer.invoke(WATCH_IPC.markSeen, findingIds),
   feedback: (input: WatchFeedbackInput) => ipcRenderer.invoke(WATCH_IPC.feedback, input),
   dismiss: (findingId: string) => ipcRenderer.invoke(WATCH_IPC.dismiss, findingId),

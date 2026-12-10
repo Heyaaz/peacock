@@ -1,6 +1,11 @@
-import { Eye, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { WATCH_NOTE_LIMIT } from "../../shared/watch-ipc";
+import {
+  DEFAULT_WATCH_DIGEST_CADENCE,
+  WATCH_DELIVERIES,
+  WATCH_DIGEST_CADENCES,
+  WATCH_NOTE_LIMIT,
+} from "../../shared/watch-ipc";
 import type {
   PullWatch,
   WatchDesktopBridge,
@@ -11,11 +16,16 @@ import type {
 import { t, useLanguage } from "../i18n";
 import { humanErrorMessage } from "./format";
 import { elapsedLabel } from "./inbox-model";
+import { Dropdown } from "./primitives";
 import { SettingsSection } from "./settings-layout";
 import {
+  cadenceLabel,
+  clockLabel,
+  deliveryLabel,
   findingDot,
   findingTitle,
   foundItems,
+  groupFound,
   muteLabel,
   pullLabel,
   watchedPull,
@@ -104,7 +114,7 @@ export function PullWatchButton({
           disabled={busy || !state.enabled}
           title={
             state.enabled
-              ? t("이 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 Inbox의 ‘찾아온 것’에 올립니다. Peacock이 꺼져 있으면 감시하지 않습니다.")
+              ? t("이 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. 알림 방식은 감시 목록에서 바꿉니다. Peacock이 꺼져 있으면 감시하지 않습니다.")
               : t("설정 › 일반에서 PR 지켜보기를 켜야 합니다.")
           }
           onClick={() => void act(() => bridge.create({ repo, number, title, ...(workspace ? { workspace } : {}) }))}
@@ -411,6 +421,14 @@ function WatchRow({ watch, bridge, now }: { watch: PullWatch; bridge: WatchDeskt
             </label>
           </>
         )}
+        {watch.status !== "ended" && (
+          <Dropdown
+            ariaLabel={t("알림 방식")}
+            value={watch.delivery ?? "immediate"}
+            options={WATCH_DELIVERIES.map((delivery) => ({ value: delivery, label: deliveryLabel(delivery) }))}
+            onChange={(delivery) => void act(() => bridge.setDelivery(watch.id, delivery))}
+          />
+        )}
         {watch.status === "paused" && (
           <button className="button-secondary" type="button" disabled={busy} onClick={() => void act(() => bridge.resume(watch.id))}>
             {t("다시 켜기")}
@@ -425,16 +443,82 @@ function WatchRow({ watch, bridge, now }: { watch: PullWatch; bridge: WatchDeskt
 }
 
 /**
+ * A folded card of digest findings: one digest that went out, or the findings waiting for the next.
+ * Its rows are drawn, and so counted as seen, only once it is unfolded.
+ */
+function FoundCard({
+  title,
+  detail,
+  items,
+  at,
+  open,
+  onToggle,
+  bridge,
+  now,
+  kind,
+}: {
+  title: string;
+  detail: string;
+  items: readonly FoundItem[];
+  at?: number;
+  open: boolean;
+  onToggle: () => void;
+  bridge: WatchDesktopBridge;
+  now: number;
+  kind: "digest" | "waiting";
+}) {
+  const unseen = items.filter((item) => !item.finding.seenAt).length;
+  return (
+    <li className="inbox-row watch-digest" data-kind={`watch-${kind}`}>
+      <button type="button" className="watch-digest__toggle" aria-expanded={open} onClick={onToggle}>
+        {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        <span className="inbox-row__copy">
+          <span className="inbox-row__topline">
+            <strong>{title}</strong>
+            {unseen > 0 && <span className="inbox-row__tag">{t`새 항목 ${unseen}개`}</span>}
+            {at !== undefined && <time>{elapsedLabel(at, now)}</time>}
+          </span>
+          <span className="inbox-row__project">{detail}</span>
+        </span>
+      </button>
+      {open && (
+        <ul className="watch-digest__items">
+          {items.map((item) => (
+            <FindingRow key={item.finding.id} item={item} bridge={bridge} now={now} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function pullsOf(items: readonly FoundItem[]): string {
+  return [...new Set(items.map((item) => pullLabel(item.watch)))].join(", ");
+}
+
+const WAITING_CARD = "waiting";
+
+/**
  * The inbox's "찾아온 것": what the watches found, and the watches themselves with where each stands.
  * It is never part of the badge. A finding drawn while the window is in front counts as seen, which
- * is the answer that keeps its watch from pausing.
+ * is the answer that keeps its watch from pausing. Digest findings sit in folded cards, one per
+ * digest that went out and one for the next (#257).
  */
 export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge | undefined; now: number }) {
   useLanguage();
   const { state, failed } = useWatchState(bridge);
+  const [openCards, setOpenCards] = useState<ReadonlySet<string>>(() => new Set());
   const items = useMemo(() => (state ? foundItems(state, now) : []), [state, now]);
-  const unseen = items.filter((item) => !item.finding.seenAt).map((item) => item.finding.id);
-  const unseenKey = unseen.join(",");
+  const groups = useMemo(() => groupFound(items), [items]);
+  const drawn = [
+    ...groups.rows,
+    ...(openCards.has(WAITING_CARD) ? groups.waiting : []),
+    ...groups.digests.flatMap((digest) => (openCards.has(digest.id) ? digest.items : [])),
+  ];
+  const unseenKey = drawn
+    .filter((item) => !item.finding.seenAt)
+    .map((item) => item.finding.id)
+    .join(",");
 
   useEffect(() => {
     if (!bridge || !unseenKey) return;
@@ -454,6 +538,13 @@ export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge 
   if (!bridge) return null;
   if (failed && !state) return <p className="inbox-view__notice">{t("지켜보는 PR을 읽지 못했습니다.")}</p>;
   if (!state || (state.watches.length === 0 && items.length === 0)) return null;
+  const toggle = (id: string) =>
+    setOpenCards((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   return (
     <div className="watch-found">
       <section className="inbox-section" data-section="found" aria-label={t("찾아온 것")}>
@@ -464,8 +555,38 @@ export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge 
         {!state.enabled && <p className="watch-found__notice">{t("PR 지켜보기가 꺼져 있습니다. 설정 › 일반에서 켭니다.")}</p>}
         {items.length > 0 && (
           <ul>
-            {items.map((item) => (
+            {groups.rows.map((item) => (
               <FindingRow key={item.finding.id} item={item} bridge={bridge} now={now} />
+            ))}
+            {groups.waiting.length > 0 && (
+              <FoundCard
+                kind="waiting"
+                title={t`다음 묶음에 모으는 중 · ${groups.waiting.length}개`}
+                detail={
+                  state.nextDigestAt
+                    ? `${t("{time}에 묶어 알립니다", { time: clockLabel(state.nextDigestAt) })} · ${pullsOf(groups.waiting)}`
+                    : pullsOf(groups.waiting)
+                }
+                items={groups.waiting}
+                open={openCards.has(WAITING_CARD)}
+                onToggle={() => toggle(WAITING_CARD)}
+                bridge={bridge}
+                now={now}
+              />
+            )}
+            {groups.digests.map((digest) => (
+              <FoundCard
+                key={digest.id}
+                kind="digest"
+                title={t`묶음 · ${digest.items.length}개`}
+                detail={pullsOf(digest.items)}
+                items={digest.items}
+                at={digest.at}
+                open={openCards.has(digest.id)}
+                onToggle={() => toggle(digest.id)}
+                bridge={bridge}
+                now={now}
+              />
             ))}
           </ul>
         )}
@@ -487,7 +608,7 @@ export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge 
   );
 }
 
-/** Settings › 일반: the one switch for every watch. */
+/** Settings › 일반: the one switch for every watch, and how often the digest gathers. */
 export function WatchSettingsSection({ bridge }: { bridge: WatchDesktopBridge | undefined }) {
   useLanguage();
   const { state } = useWatchState(bridge);
@@ -504,7 +625,7 @@ export function WatchSettingsSection({ bridge }: { bridge: WatchDesktopBridge | 
         <span>
           <strong>{t("PR 지켜보기 켜기")}</strong>
           <small>
-            {t("diff 패널에서 지켜보기로 고른 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 Inbox의 ‘찾아온 것’에 올립니다. Dock 배지에는 세지 않습니다.")}
+            {t("diff 패널에서 지켜보기로 고른 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. Dock 배지에는 세지 않습니다.")}
           </small>
           {problem && (
             <small className="composer-error" role="alert">
@@ -525,6 +646,24 @@ export function WatchSettingsSection({ bridge }: { bridge: WatchDesktopBridge | 
               .setEnabled(enabled)
               .catch((error: unknown) => setProblem(humanErrorMessage(error)))
               .finally(() => setSaving(false));
+          }}
+        />
+      </div>
+      <div className="settings-toggle-row">
+        <span>
+          <strong>{t("묶음 주기")}</strong>
+          <small>{t("‘묶음으로 알림’인 감시가 찾은 것을 이 주기마다 모아, 확인하지 않은 것이 있으면 알림 한 번과 Inbox 카드 하나로 보냅니다.")}</small>
+          {state?.nextDigestAt && (
+            <small>{t("다음 묶음 {time}", { time: clockLabel(state.nextDigestAt) })}</small>
+          )}
+        </span>
+        <Dropdown
+          ariaLabel={t("묶음 주기")}
+          value={state?.digestCadence ?? DEFAULT_WATCH_DIGEST_CADENCE}
+          options={WATCH_DIGEST_CADENCES.map((cadence) => ({ value: cadence, label: cadenceLabel(cadence) }))}
+          onChange={(cadence) => {
+            setProblem("");
+            void bridge.setDigestCadence(cadence).catch((error: unknown) => setProblem(humanErrorMessage(error)));
           }}
         />
       </div>

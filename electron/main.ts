@@ -71,6 +71,7 @@ import { RepoService } from "./repo-service.js";
 import { registerRepoIpcHandlers } from "./repo-ipc-handlers.js";
 import { WatchService } from "./watch-service.js";
 import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
+import { noticeText } from "./watch-delivery.js";
 import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
 import { registerParallelIpcHandlers } from "./parallel-ipc-handlers.js";
@@ -788,6 +789,25 @@ const watchService = new WatchService({
   notify: (state) => {
     for (const window of BrowserWindow.getAllWindows())
       if (!window.isDestroyed()) window.webContents.send(WATCH_IPC.changed, state);
+  },
+  // An immediate watch's finding, or a digest (#257). Pressing it brings the app forward with the
+  // inbox open, through the deep-link queue, which waits for a window that has to be created.
+  announce: (notice) => {
+    if (!Notification.isSupported()) return;
+    const text = noticeText(notice);
+    const notification = new Notification({
+      title: text.title,
+      ...(text.subtitle ? { subtitle: text.subtitle } : {}),
+      body: text.body,
+    });
+    notification.on("click", () => {
+      pendingDeepLinks.push({ type: "inbox" });
+      deliverDeepLinks();
+    });
+    notification.on("failed", (_event, error) => {
+      console.error("Watch notification failed:", error);
+    });
+    notification.show();
   },
   log: (message) => console.log(`watch: ${message}`),
 });
