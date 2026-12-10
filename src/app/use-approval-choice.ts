@@ -47,7 +47,10 @@ export interface ApprovalKeys {
  */
 export function useApprovalKeys(keys: ApprovalKeys): void {
   const latest = useRef(keys);
-  latest.current = keys;
+  // read by the key handler, which runs after the commit that set it
+  useEffect(() => {
+    latest.current = keys;
+  });
   const waiting = keys.waiting;
   useEffect(() => {
     if (!waiting) return;
@@ -85,7 +88,8 @@ export function useApprovalKeys(keys: ApprovalKeys): void {
  * longer the one it was aimed at. The caller reads this when a click arrives.
  */
 export function useSettledClick(card: RefObject<HTMLElement | null>, watching: boolean): () => boolean {
-  const state = useRef<SettleState>(appearedAt(performance.now()));
+  // Not settled until the effect below has started watching the card.
+  const state = useRef<SettleState>({ top: undefined, holdUntil: Number.POSITIVE_INFINITY });
   const lastOwnInput = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
     const root = card.current;
