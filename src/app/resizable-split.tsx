@@ -15,11 +15,44 @@ import {
   maxPanelWidth,
   panelLayout,
   readStoredPanelWidth,
+  siblingsWidth,
   widthForKey,
   widthFromPointer,
   writeStoredPanelWidth,
+  type SiblingBox,
   type SidePanelKind,
 } from "./panel-width";
+
+const SLOT_CLASS = "side-panel-slot";
+const HANDLE_CLASS = "side-panel-handle";
+
+/**
+ * What else is in the row besides the conversation: the other panels, measured as they are drawn.
+ * The conversation (and any other element that grows to fill the row) is the room, not a
+ * neighbour; an element laid over the row, hidden, or with no width takes none of it. A grip
+ * belongs to its panel and is counted with it (see `siblingsWidth`).
+ */
+export function measureSiblings(row: HTMLElement, slot: HTMLElement): SiblingBox[] {
+  const boxes: SiblingBox[] = [];
+  let before = true;
+  for (const child of Array.from(row.children)) {
+    if (child === slot) {
+      before = false;
+      continue;
+    }
+    if (!(child instanceof HTMLElement) || child.classList.contains(HANDLE_CLASS)) continue;
+    const width = child.offsetWidth;
+    if (child.hidden || width <= 0) continue;
+    const resizable = child.classList.contains(SLOT_CLASS);
+    if (!resizable) {
+      const style = getComputedStyle(child);
+      if (Number.parseFloat(style.flexGrow) > 0) continue;
+      if (style.position === "absolute" || style.position === "fixed" || style.display === "none") continue;
+    }
+    boxes.push({ width, resizable, before });
+  }
+  return boxes;
+}
 
 /**
  * A panel beside the conversation (the in-app browser, the inspector) with a grip on its left
@@ -30,9 +63,11 @@ import {
  * over the conversation instead and has no grip; `onOverlayChange` tells the caller, which is
  * how a card waiting on the person can take the panel's place (use-cards-first.ts).
  *
- * The room is the width of this element's parent, the row the conversation and the panel share.
- * The panel's children are never remounted when it moves between beside and over, so a page in
- * the browser keeps its place.
+ * The room is the width of this element's parent, the row the conversation and the panel share,
+ * less the other panels in that row (the diff, the inspector beside the browser): the conversation
+ * keeps its floor with all of them open, not only with this one (`measureSiblings`). The panel's
+ * children are never remounted when it moves between beside and over, so a page in the browser
+ * keeps its place.
  *
  * Adapted from OpenBot's DetailPanel (MIT, CopilotKit/openbot,
  * app/src/components/layout/detail-panel.tsx), on plain pointer events instead of
@@ -50,7 +85,9 @@ export function ResizableSidePanel({
   children: ReactNode;
 }) {
   const slotRef = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState<number | undefined>(undefined);
+  const [rowWidth, setRowWidth] = useState<number | undefined>(undefined);
+  // what the other panels in the row take of it
+  const [taken, setTaken] = useState(0);
   const [stored, setStored] = useState<number | undefined>(() => readStoredPanelWidth(kind));
   // the width while the grip is held; the stored width takes over when it is let go
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined);
@@ -63,23 +100,41 @@ export function ResizableSidePanel({
     frame: number | undefined;
   } | null>(null);
 
-  // The room is what the row has, whether or not the panel is in it.
+  // The room is what the row has less what the other panels in it take, whether or not this panel
+  // is in it. Read again when the row, a neighbour or the set of neighbours changes.
   useLayoutEffect(() => {
-    const row = slotRef.current?.parentElement;
-    if (!row) return;
-    // a row that is not laid out (hidden, or no layout engine) is no room to judge by
-    const measure = (width: number): void => setRoom(width > 0 ? width : undefined);
-    measure(row.clientWidth);
+    const slot = slotRef.current;
+    const row = slot?.parentElement;
+    if (!slot || !row) return;
+    const measure = (): void => {
+      // a row that is not laid out (hidden, or no layout engine) is no room to judge by
+      setRowWidth(row.clientWidth > 0 ? row.clientWidth : undefined);
+      setTaken(siblingsWidth(measureSiblings(row, slot)));
+    };
+    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      if (entry) measure(entry.contentRect.width);
+    const resizes = new ResizeObserver(measure);
+    const watch = (): void => {
+      resizes.disconnect();
+      resizes.observe(row);
+      for (const child of Array.from(row.children))
+        if (child !== slot && !child.classList.contains(HANDLE_CLASS)) resizes.observe(child);
+    };
+    watch();
+    // a panel opened or closed beside this one changes nothing about the row's own size
+    const changes = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(() => {
+      watch();
+      measure();
     });
-    observer.observe(row);
-    return () => observer.disconnect();
+    changes?.observe(row, { childList: true });
+    return () => {
+      resizes.disconnect();
+      changes?.disconnect();
+    };
   }, []);
 
-  const layout = panelLayout(stored, kind, room);
+  const room = rowWidth === undefined ? undefined : rowWidth - taken;
+  const layout = panelLayout(stored, kind, room, rowWidth);
   const { overlay } = layout;
   const width = dragWidth ?? layout.width;
   const widest = maxPanelWidth(room);
@@ -190,7 +245,7 @@ export function ResizableSidePanel({
     <>
       {!overlay && (
         <div
-          className="side-panel-handle"
+          className={HANDLE_CLASS}
           role="separator"
           aria-orientation="vertical"
           aria-label={t("패널 폭 조절")}
@@ -211,7 +266,7 @@ export function ResizableSidePanel({
       )}
       <div
         ref={slotRef}
-        className={`side-panel-slot${overlay ? " side-panel-slot--overlay" : ""}`}
+        className={`${SLOT_CLASS}${overlay ? ` ${SLOT_CLASS}--overlay` : ""}`}
         data-panel={kind}
         style={{ width }}
       >

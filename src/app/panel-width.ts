@@ -63,15 +63,49 @@ export function resolvePanelWidth(
 /**
  * How a panel is laid out in this much room. Beside the conversation it is the width the person
  * chose, held to what the room leaves it. Short of room it is over the conversation, as wide as
- * it would be beside but never wider than the room itself.
+ * it would be beside but never wider than the row itself (`rowWidth`, which is `room` when no
+ * other panel shares the row).
  */
 export function panelLayout(
   stored: number | undefined,
   kind: SidePanelKind,
   room: number | undefined,
+  rowWidth: number | undefined = room,
 ): { overlay: boolean; width: number } {
   if (panelFitsBeside(room)) return { overlay: false, width: resolvePanelWidth(stored, kind, room) };
-  return { overlay: true, width: Math.max(0, Math.min(stored ?? DEFAULT_PANEL_WIDTH[kind], room ?? 0)) };
+  return { overlay: true, width: Math.max(0, Math.min(stored ?? DEFAULT_PANEL_WIDTH[kind], rowWidth ?? 0)) };
+}
+
+/** Another element in the row a panel shares with the conversation, as measured. */
+export interface SiblingBox {
+  /** What it takes of the row, in CSS pixels. For a panel with a grip, the panel itself. */
+  width: number;
+  /** A side panel with a grip of its own (ResizableSidePanel), as opposed to a fixed one. */
+  resizable: boolean;
+  /** Earlier in the row than the panel being judged. */
+  before: boolean;
+}
+
+/**
+ * What the other panels in the row take, which the conversation and this panel cannot have.
+ *
+ * A fixed panel (the diff, the side chat) takes the width it is drawn at. A panel with a grip is
+ * counted with its grip, and by who comes first: one earlier in the row keeps its room whether it is
+ * beside the conversation or over it, one later is not counted and gives way instead (it is laid
+ * over the conversation when it is the one that does not fit). That order is what keeps two
+ * panels from each laying themselves over the conversation because the other is beside it, then
+ * both coming back, and so on.
+ */
+export function siblingsWidth(siblings: readonly SiblingBox[]): number {
+  return siblings.reduce((total, sibling) => {
+    if (!sibling.resizable) return total + sibling.width;
+    return sibling.before ? total + sibling.width + HANDLE_WIDTH : total;
+  }, 0);
+}
+
+/** The room the conversation and one panel share: the row less the other panels in it. */
+export function roomBesideSiblings(rowWidth: number | undefined, siblings: readonly SiblingBox[]): number | undefined {
+  return rowWidth === undefined ? undefined : rowWidth - siblingsWidth(siblings);
 }
 
 /**

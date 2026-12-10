@@ -16,6 +16,8 @@ import {
   parseStoredWidth,
   readStoredPanelWidth,
   resolvePanelWidth,
+  roomBesideSiblings,
+  siblingsWidth,
   widthForKey,
   widthFromPointer,
   writeStoredPanelWidth,
@@ -175,5 +177,46 @@ describe("the width kept across restarts", () => {
     } finally {
       if (original) Object.defineProperty(window, "localStorage", original);
     }
+  });
+});
+
+describe("the other panels in the row", () => {
+  it("take their drawn width out of what the conversation and this panel share", () => {
+    expect(siblingsWidth([])).toBe(0);
+    expect(siblingsWidth([{ width: 420, resizable: false, before: false }])).toBe(420);
+    expect(roomBesideSiblings(1180, [{ width: 420, resizable: false, before: false }])).toBe(760);
+    expect(roomBesideSiblings(undefined, [{ width: 420, resizable: false, before: false }])).toBeUndefined();
+  });
+
+  it("leave the conversation its floor with every panel open, not only with this one", () => {
+    // a 1100 row, the diff at 420 and the inspector at 320: the browser would squeeze the conversation to 336
+    const room = roomBesideSiblings(1100, [
+      { width: 420, resizable: false, before: true },
+      { width: 320, resizable: true, before: true },
+    ]);
+    expect(room).toBe(1100 - 420 - 320 - HANDLE_WIDTH);
+    expect(panelFitsBeside(room)).toBe(false);
+    expect(panelLayout(undefined, "browser", room, 1100)).toEqual({ overlay: true, width: 440 });
+  });
+
+  it("count a panel with a grip with its grip, and only when it comes first", () => {
+    expect(siblingsWidth([{ width: 320, resizable: true, before: true }])).toBe(320 + HANDLE_WIDTH);
+    // a later panel gives way to this one instead of being counted against it
+    expect(siblingsWidth([{ width: 440, resizable: true, before: false }])).toBe(0);
+  });
+
+  it("give two panels with grips an answer that does not depend on the other's answer", () => {
+    // each is judged from the same measurements, whichever way the other happens to be laid out now
+    const first = roomBesideSiblings(1100, [{ width: 500, resizable: true, before: false }]);
+    const second = roomBesideSiblings(1100, [{ width: 500, resizable: true, before: true }]);
+    expect(panelFitsBeside(first)).toBe(true);
+    expect(panelFitsBeside(second)).toBe(false);
+  });
+
+  it("lay an overlaid panel out at its own width, up to the row and not just the room it was left", () => {
+    expect(panelLayout(600, "browser", 300, 1000)).toEqual({ overlay: true, width: 600 });
+    expect(panelLayout(1200, "browser", 300, 1000)).toEqual({ overlay: true, width: 1000 });
+    // with no other panel the room is the row, as it was
+    expect(panelLayout(undefined, "browser", 500)).toEqual({ overlay: true, width: 440 });
   });
 });
