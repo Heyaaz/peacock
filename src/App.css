@@ -3103,6 +3103,160 @@
   margin-left: auto;
 }
 
+/* Render failures: a card that could not be drawn, and the window's error screen
+   (render-boundary.tsx, transcript-failure.tsx, app-error-boundary.tsx). Theme variables only. */
+.render-failed {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 0 14px;
+  padding: 7px 10px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 22%, transparent);
+  border-radius: var(--radius-md);
+}
+.render-failed--tool {
+  margin-left: 31px;
+}
+.render-failed > svg {
+  flex: none;
+  color: var(--danger);
+}
+.render-failed__line {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.render-failed__line strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.render-failed__result {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-primary);
+  font:
+    10.5px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.render-failed small {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+.render-failed__options {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.render-failed-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.render-failed--item .render-failed-text {
+  flex-basis: 100%;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.app-error {
+  display: flex;
+  min-height: 100dvh;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+  overflow: auto;
+  color: var(--text-primary);
+  background: var(--bg-app);
+}
+.app-error__panel {
+  display: flex;
+  width: min(560px, 100%);
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.app-error__icon {
+  color: var(--danger);
+}
+.app-error h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+.app-error p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.app-error .app-error__problem {
+  color: var(--danger);
+}
+.app-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.app-error__actions button:focus-visible,
+.render-failed__options button:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+.app-error section {
+  width: 100%;
+  margin-top: 8px;
+  text-align: left;
+}
+.app-error h2 {
+  margin: 0 0 6px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.app-error__details {
+  max-height: 220px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  color: var(--code-text);
+  font:
+    10.5px/1.55 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.app-error__details:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
 .button-primary,
 .button-secondary,
 .button-danger {
