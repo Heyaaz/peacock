@@ -7,6 +7,7 @@
  * What an agent may send to a browser pane. `Target.*` and `Browser.getVersion` are answered by the session
  * itself, never forwarded, because Electron's debugger can list and attach the app's own window and every other view.
  * Page commands allow DOM/Input/Page/Runtime/Network inspection minus cookie reads and file uploads.
+ * `Peacock.*` is Peacock's own: asking the person for help (#242).
  */
 
 /** Commands answered here: the one page is the whole browser the agent sees. */
@@ -22,6 +23,9 @@ const EMULATED = new Set([
   "Target.closeTarget",
   "Target.createTarget",
 ]);
+
+/** Peacock's own commands, answered by the gateway with or without a page session (pane-cdp-handoff.ts). */
+export const PEACOCK_METHODS: ReadonlySet<string> = new Set(["Peacock.requestHelp", "Peacock.helpStatus"]);
 
 /** Commands forwarded to the agent's own child session on the page. */
 export const PAGE_METHODS: ReadonlySet<string> = new Set([
@@ -82,6 +86,19 @@ export class CdpError extends Error {
 
 export const notFound = (method: string): CdpError => new CdpError(-32601, `'${method}' wasn't found`);
 
+/**
+ * A command refused, or a result dropped, because a person holds the page. Not -32001 ("Session not
+ * found"), so an agent can tell "wait for the person" from "your session is gone".
+ */
+export const HUMAN_CONTROL_CODE = -32010;
+
+export const personHolds = (): CdpError =>
+  new CdpError(
+    HUMAN_CONTROL_CODE,
+    "A person is controlling this browser pane. Wait for Peacock.controlChanged with control \"agent\" " +
+      "(or poll Peacock.helpStatus), then attach again.",
+  );
+
 const webPage = (url: unknown): boolean => {
   if (typeof url !== "string") return false;
   try {
@@ -98,6 +115,7 @@ export function routeOf(
   params: Record<string, unknown>,
   onPage: boolean,
 ): "emulate" | "forward" | CdpError {
+  if (method.startsWith("Peacock.")) return PEACOCK_METHODS.has(method) ? "emulate" : notFound(method);
   if (!onPage) return EMULATED.has(method) ? "emulate" : notFound(method);
   if (method === "Page.close") return "emulate";
   if (!PAGE_METHODS.has(method)) return notFound(method);

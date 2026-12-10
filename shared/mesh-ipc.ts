@@ -41,6 +41,10 @@ export const BROWSER_PANE_IPC = {
   revoke: "agent-control:browser-pane:revoke",
   snapshot: "agent-control:browser-pane:snapshot",
   state: "agent-control:browser-pane:state",
+  takeControl: "agent-control:browser-pane:take-control",
+  declineHelp: "agent-control:browser-pane:decline-help",
+  handBack: "agent-control:browser-pane:hand-back",
+  agentControls: "agent-control:browser-pane:agent-controls",
 } as const;
 
 export type MachineConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -184,12 +188,52 @@ export type BrowserPaneCommand =
   | { kind: "find-stop" }
   | { kind: "focus"; on: "page" | "app" };
 
+/**
+ * Who drives a granted pane (#242): the agent; nobody yet, the agent having asked for help; or the
+ * person, who took the page. From the moment the agent asks, its page sessions are let go and its
+ * commands are refused. An unanswered request times out; a page the person took goes back to the
+ * agent only when they hand it back.
+ */
+export type BrowserPaneControl = "agent" | "help_requested" | "human_control";
+
+/** What the agent says it needs a person for; anything else it sends is "other". */
+export type BrowserHelpKind = "sign-in" | "captcha" | "verification" | "other";
+
+/** How a request for help ended: handed back after the person drove, declined, or left unanswered. */
+export type BrowserHelpOutcome = "handed-back" | "declined" | "expired";
+
+/** The agent's open request for help, or the one that ended last, as the window shows it. */
+export interface BrowserHelpRequestView {
+  id: string;
+  /** The agent's own words, one plain line, cut to a few hundred characters. */
+  reason: string;
+  kind: BrowserHelpKind;
+  /** The page when the agent asked. */
+  url: string;
+  title: string;
+  requestedAt: string;
+  /** `human_control` once the person has taken the page for it. */
+  state: "pending" | "human_control" | "ended";
+  outcome?: BrowserHelpOutcome;
+  endedAt?: string;
+  /** Ended, and the person took the page again since: no longer worth a line in the bar. */
+  superseded?: boolean;
+}
+
 export interface BrowserPaneAgentControl {
   active: true;
   driver: string;
   port: number;
   grantedAt: string;
   connectedClients: number;
+  control: BrowserPaneControl;
+  request?: BrowserHelpRequestView;
+}
+
+/** A granted pane's agent control, as a window that just loaded asks for it. */
+export interface BrowserPaneAgentControlEntry {
+  id: string;
+  agentControl: BrowserPaneAgentControl;
 }
 
 export interface BrowserPaneIssuedGrant extends BrowserPaneAgentControl {
@@ -249,5 +293,13 @@ export interface BrowserPaneDesktopBridge {
   issueGrant(id: string, driver?: string): Promise<BrowserPaneIssuedGrant>;
   revoke(id: string): Promise<void>;
   snapshot(id: string): Promise<string | null>;
+  /** The person takes the page, asked for or not: the agent is cut off until it is handed back. */
+  takeControl(id: string): Promise<void>;
+  /** Declines the agent's open request for help. */
+  declineHelp(id: string): Promise<void>;
+  /** Gives the page back to the agent, which may attach again. */
+  handBack(id: string): Promise<void>;
+  /** Every granted pane's agent control now, for a window that missed the states sent before it loaded. */
+  agentControls(): Promise<BrowserPaneAgentControlEntry[]>;
   onState(listener: (state: BrowserPaneState) => void): () => void;
 }

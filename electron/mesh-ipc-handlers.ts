@@ -277,6 +277,23 @@ export function registerMeshIpcHandlers(
     return deps.browserViews.snapshot(asString(raw, "id"));
   });
 
+  // Handing the page to the person and back (#242). A pane without a grant, or a step that does not
+  // apply any more (the agent's request already timed out), changes nothing.
+  handle(BROWSER_PANE_IPC.takeControl, (raw: unknown) => {
+    deps.browserCdp.takeControl(asString(raw, "id"));
+  });
+
+  handle(BROWSER_PANE_IPC.declineHelp, (raw: unknown) => {
+    deps.browserCdp.declineHelp(asString(raw, "id"));
+  });
+
+  handle(BROWSER_PANE_IPC.handBack, (raw: unknown) => {
+    deps.browserCdp.handBack(asString(raw, "id"));
+  });
+
+  // A window that loaded (or reloaded) after the states went out asks where each grant stands.
+  handle(BROWSER_PANE_IPC.agentControls, () => deps.browserCdp.agentControls());
+
   return () => {
     for (const channel of channels) {
       ipcMain.removeHandler(channel);

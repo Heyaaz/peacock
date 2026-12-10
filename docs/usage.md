@@ -871,6 +871,79 @@ before anything is created.
   attempts are being created, the unfinished ones are marked failed on the next
   start.
 
+## In-app browser: agent control and handing over
+
+The in-app browser (the globe button in a session's header) can be handed to a coding agent and
+back. The robot button in the browser's toolbar grants scoped CDP control of that one pane: the agent
+sees one page, opens only http and https pages, and cannot read cookies or upload files. "CDP 정보
+복사" copies the port, a one-time secret and the protocol notes. "권한 회수" (Take back), opening
+DevTools on the page, or closing the pane ends the grant and closes every agent connection at once:
+**to an agent, the connection closing means the grant was revoked.**
+
+### Asking the person for help
+
+When the agent reaches a step only a person should do (a sign-in, a captcha), it asks with Peacock's
+own CDP commands. They need no page session and work while the agent is off the page:
+
+- `Peacock.requestHelp {reason, kind?, waitMs?}` answers `{requestId, state: "pending", control,
+  expiresAt}`. `kind` is `sign-in`, `captcha`, `verification` or `other`. The reason is shown as
+  one plain line of at most 280 characters, with control and invisible formatting characters
+  removed. A grant has one open request; asking again, from any connection, returns the same
+  `requestId`. **From this moment the agent is off the page** (see below). Typing, clicking, scrolling
+  or touching the page then takes it for you, as 제어하기 does, so a timeout never hands a half-filled
+  form (a password, a code) back to the agent.
+- `Peacock.helpStatus {requestId, waitMs?}` answers the same shape. With `waitMs` (at most 60000)
+  the reply waits until the request moves on (taken, ended) or the time is up. The request belongs to
+  the grant, not to the connection, so a short-lived client can disconnect and ask again later. Ask
+  until `state` is `ended`. Every ending carries the page's `url` and `title` at that moment and
+  `reattach: true`, since the agent's sessions were let go when it asked:
+  - `outcome: "handed-back"`: the person took the page and gave it back.
+  - `outcome: "declined"`: asking again within a minute is answered with the same decline
+    (`retryAfterMs`).
+  - `outcome: "expired"`: nobody answered within 10 minutes. A request the person has taken never
+    times out.
+- Every change of control is sent to connected clients as the event `Peacock.controlChanged`
+  (`control`: `agent`, `help_requested` or `human_control`, with the request's fields).
+
+The request appears in the browser's agent bar with the reason, the kind and the page, and two
+buttons: 제어하기 (take control) and 거절 (decline). When the browser is closed or another view is up, a
+banner at the top of the window says the agent asked and opens the browser, beside the empty screen
+when no session is selected. When the window is in the background or the browser is not on screen, a
+macOS notification says it too, in Peacock's words with the agent's quoted after "에이전트:"; pressing
+it brings Peacock forward with the browser open, and it is withdrawn once the request no longer waits.
+A window that is reloaded or opened later picks up a request already waiting. 제어하기 is also in the
+agent bar without any request. Once a request ends, the bar keeps one line saying what was asked and
+how it ended, until the next request or the next time you take the page, or until you close it.
+
+### While the agent waits on you, and while you have control
+
+- From the moment the agent asks for help, and whenever you take the page, the agent's page
+  sessions, and the iframe and worker sessions under them, are detached and the agent is told with
+  `Target.detachedFromTarget`. Attaching again and every page command fail with error `-32010` (not
+  `-32001`, "session not found"). A command that was still running ends at once with `-32010`;
+  whatever it returns later is dropped. No page events reach the agent, and `Target.getTargets`
+  keeps showing the page as it was when the hold began.
+- A decline, or a timeout before you touch the page, gives it back to the agent at once
+  (`Peacock.controlChanged` with `reattach: true` and the page's `url` and `title`). 제어하기, or
+  starting to type, click, scroll or touch the page while the agent waits, turns the request into your
+  control, which never times out and never goes back to the agent by itself: "돌려주기" (hand back) in
+  the bar, or in the banner when the browser is closed, gives it back, and the agent attaches again.
+- On a narrow window the browser is laid over the conversation. While the agent waits on you, or
+  you have control, a card arriving in the conversation does not close it.
+
+This keeps a cooperating agent from incidentally watching what you type (page events, console logs,
+screencasts). It is not isolation from a hostile agent: a script it planted earlier (for example with
+`Page.addScriptToEvaluateOnNewDocument`, or code it ran on the page) can still run while you type,
+and after the hand-back the agent drives the page you signed in to.
+
+### Limits
+
+- The browser keeps its cookies and storage in memory only: sign-ins are gone when Peacock quits.
+- Pop-ups are not opened. A sign-in that opens a pop-up (some OAuth flows) loads in the same tab
+  instead, replacing the current page, and may not come back to it.
+- Passkeys, WebAuthn and other permission prompts are refused in the in-app browser, so an agent
+  should not ask for help with them. Sign in another way, or open the page in an external browser.
+
 ## App updates
 
 Settings > General > Update shows the installed version and whether a newer release

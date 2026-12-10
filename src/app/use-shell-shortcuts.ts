@@ -41,6 +41,8 @@ export interface ShellShortcutsContext {
   toggleInbox: () => void;
   /** Opens the inbox without toggling it; absent where nothing can ask for it. */
   openInbox?: () => void;
+  /** Opens the in-app browser, for an agent's request for help the person pressed (#242). */
+  openBrowser?: () => void;
   setAppError: (message: string) => void;
   setSearchOpen: Dispatch<SetStateAction<boolean>>;
   setFindOpen: Dispatch<SetStateAction<boolean>>;
@@ -75,6 +77,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     resolveToolCall,
     toggleInbox,
     openInbox,
+    openBrowser,
     setAppError,
     setSearchOpen,
     setFindOpen,
@@ -146,6 +149,10 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
           openInbox?.();
           return;
         }
+        if (shortcut.type === "browser") {
+          openBrowser?.();
+          return;
+        }
         const session = shortcutSessions[shortcut.index];
         if (!session) return;
         const groupId = parallelGroupIdOf(session.id);
@@ -197,6 +204,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     openNewSessionDialog,
     openParallelGroup,
     openInbox,
+    openBrowser,
     selectSession,
     selectedSession?.workspace,
     shortcutSessions,

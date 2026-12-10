@@ -7,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  Hand,
   RotateCw,
   Search,
   ShieldOff,
@@ -14,6 +15,8 @@ import {
 } from "lucide-react";
 import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
 import { t, useLanguage } from "../i18n";
+import { BrowserHandoffCard } from "./browser-handoff";
+import { showsResult } from "./use-browser-handoff";
 
 export interface BrowserPaneProps {
   paneId?: string;
@@ -21,6 +24,11 @@ export interface BrowserPaneProps {
   /** When set, `localhost` URLs are automatically tunneled to this paired remote machine via E2EE. */
   machineId?: string;
   onClose: () => void;
+  /** Told when the pane is mounted and when it goes away, for the shell's banner (#242). */
+  onMountedChange?: (mounted: boolean) => void;
+  /** The request whose ending line was closed, kept by the shell so it stays closed across reopening. */
+  dismissedResult?: string;
+  onDismissResult?: (requestId: string) => void;
 }
 
 /**
@@ -43,6 +51,23 @@ function buildAgentConnectionSnippet(grant: BrowserPaneIssuedGrant, url: string)
     `# Protocol (NUL-delimited JSON frames over TCP 127.0.0.1:${grant.port}):`,
     `# 1. Send hello frame: {"secret":"${grant.secret}"}\\0`,
     `# 2. Call Target.getTargets -> Target.attachToTarget(flatten:true) -> Page.*/DOM.*/Input.*/Runtime.*`,
+    `#`,
+    `# If Peacock closes the connection, the grant was revoked (Take back, pane closed, app quit): stop.`,
+    `#`,
+    `# Asking the person for help (a sign-in, a captcha) - no page session needed:`,
+    `# 3. {"id":10,"method":"Peacock.requestHelp","params":{"reason":"Sign in to GitHub","kind":"sign-in"}}`,
+    `#    -> {"requestId":"...","state":"pending"}   kind: sign-in | captcha | verification | other`,
+    `#    Asking again while a request is open returns the same requestId.`,
+    `#    From this moment your sessions are detached (Target.detachedFromTarget): attach and page`,
+    `#    commands fail with error -32010, and a command still running ends with -32010.`,
+    `# 4. {"id":11,"method":"Peacock.helpStatus","params":{"requestId":"...","waitMs":60000}}`,
+    `#    Replies when the request moves on, or after waitMs (at most 60000). Ask again, on this or a new`,
+    `#    connection, until "state" is "ended": "outcome" is "handed-back", "declined" (retryAfterMs) or`,
+    `#    "expired" (nobody answered within 10 minutes), each with url, title and reattach:true.`,
+    `#    The person typing or clicking on the page takes it: the request turns "human_control" and`,
+    `#    no longer times out.`,
+    `# Event Peacock.controlChanged tells each change of control; attach again once it says "control":"agent".`,
+    `# Passkeys and WebAuthn do not work in this browser, so do not ask for them.`,
   ].join("\n");
 }
 
@@ -58,6 +83,9 @@ export function BrowserPane({
   initialUrl,
   machineId,
   onClose,
+  onMountedChange,
+  dismissedResult,
+  onDismissResult,
 }: BrowserPaneProps) {
   useLanguage();
   const bridge = window.agentControlDesktop?.browserPane;
@@ -170,6 +198,11 @@ export function BrowserPane({
     };
   }, [bridge, paneId, resolvedUrl]);
 
+  useEffect(() => {
+    onMountedChange?.(true);
+    return () => onMountedChange?.(false);
+  }, [onMountedChange]);
+
   const handleClose = (): void => {
     if (bridge) void bridge.close(paneId);
     onClose();
@@ -248,10 +281,52 @@ export function BrowserPane({
   };
 
   const activeControl = state.agentControl ?? issuedGrant ?? undefined;
+  const control = activeControl?.control ?? "agent";
+  const helpRequest = activeControl?.request;
+
+  // Handing the page to the person and back (#242). Taking it puts the keyboard on the page.
+  const handoffStep = useCallback(
+    async (step: (id: string) => Promise<void>): Promise<boolean> => {
+      if (!bridge) return false;
+      setGrantError(null);
+      try {
+        await step(paneId);
+        return true;
+      } catch (error) {
+        setGrantError(error instanceof Error ? error.message : t("브라우저 제어를 바꾸지 못했습니다."));
+        return false;
+      }
+    },
+    [bridge, paneId],
+  );
+  const handleTakeControl = useCallback(async (): Promise<void> => {
+    if (!bridge) return;
+    if (await handoffStep((id) => bridge.takeControl(id))) void bridge.command(paneId, { kind: "focus", on: "page" });
+  }, [bridge, handoffStep, paneId]);
+  const handleDeclineHelp = useCallback(() => {
+    if (bridge) void handoffStep((id) => bridge.declineHelp(id));
+  }, [bridge, handoffStep]);
+  const handleHandBack = useCallback(() => {
+    if (bridge) void handoffStep((id) => bridge.handBack(id));
+  }, [bridge, handoffStep]);
+
+  // How the last request ended stays in the bar until the next request, until the person takes the
+  // page again, or until they close the line (kept by the shell; here only for a pane on its own).
+  const [ownDismissed, setOwnDismissed] = useState<string | undefined>(undefined);
+  const dismissed = onDismissResult ? dismissedResult : ownDismissed;
+  const showResult = showsResult(control, helpRequest, dismissed);
+  const dismissResult = useCallback(() => {
+    const id = helpRequest?.id;
+    if (id === undefined) return;
+    if (onDismissResult) onDismissResult(id);
+    else setOwnDismissed(id);
+  }, [helpRequest?.id, onDismissResult]);
 
   return (
     <aside
-      className={`side-tool-pane side-tool-pane--browser${activeControl ? " is-agent-driven" : ""}`}
+      className={`side-tool-pane side-tool-pane--browser${
+        control === "human_control" ? " is-human-driven" : activeControl ? " is-agent-driven" : ""
+      }`}
       aria-label={t("내장 브라우저")}
     >
       <header className="side-tool-pane__head">
@@ -371,6 +446,17 @@ export function BrowserPane({
             </span>
           </div>
           <div className="browser-pane__agent-actions">
+            {control === "agent" && (
+              <button
+                type="button"
+                className="browser-pane__agent-btn"
+                onClick={() => void handleTakeControl()}
+                title={t("에이전트의 연결을 끊고 이 페이지를 직접 다룹니다. 돌려주면 에이전트가 다시 붙습니다.")}
+              >
+                <Hand size={12} />
+                <span>{t("제어하기")}</span>
+              </button>
+            )}
             {issuedGrant && (
               <button
                 type="button"
@@ -393,6 +479,17 @@ export function BrowserPane({
             </button>
           </div>
         </div>
+      )}
+      {activeControl && (
+        <BrowserHandoffCard
+          control={control}
+          request={helpRequest}
+          showResult={showResult}
+          onTake={() => void handleTakeControl()}
+          onDecline={handleDeclineHelp}
+          onHandBack={handleHandBack}
+          onDismissResult={dismissResult}
+        />
       )}
 
       {findOpen && (

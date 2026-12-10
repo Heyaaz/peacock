@@ -68,6 +68,8 @@ import {
 } from "./deferred-views";
 import { ResizableSidePanel } from "./resizable-split";
 import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
+import { BrowserHandoffBanner } from "./browser-handoff";
+import { handoffBanner, handoffHoldsBrowser, useBrowserHandoff } from "./use-browser-handoff";
 import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
@@ -197,6 +199,15 @@ export default function App() {
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
+  // Who drives the in-app browser (#242), followed here because the pane is unmounted whenever it is
+  // closed or another view is up, and an agent asks for help whether or not the person is looking.
+  const browserBridge = window.agentControlDesktop?.browserPane;
+  const {
+    handoff: browserHandoff,
+    dismissedResult: dismissedHelpResult,
+    dismissResult: dismissHelpResult,
+  } = useBrowserHandoff(browserBridge);
+  const [browserMounted, setBrowserMounted] = useState(false);
   const [filesPane, setFilesPane] = useState<{
     open: boolean;
     machineId?: string;
@@ -523,6 +534,13 @@ export default function App() {
   const openBrowserUrl = useCallback((url: string): void => {
     setFilesPane((current) => ({ ...current, open: false }));
     setBrowserUrl(url);
+    setBrowserOpen(true);
+  }, []);
+
+  // the banner's "열기" and the help notification: the browser beside the conversation it was left in
+  const openBrowserForHandoff = useCallback((): void => {
+    setFilesPane((current) => ({ ...current, open: false }));
+    setCenterView("conversation");
     setBrowserOpen(true);
   }, []);
 
@@ -1021,6 +1039,8 @@ export default function App() {
     waiting: waitingCards,
     closeBrowser: () => setBrowserOpen(false),
     closeInspector: () => setInspectorOpen(false),
+    // the agent waits on the person in the browser, or the person drives it: a card does not close it
+    browserHeld: handoffHoldsBrowser(browserHandoff),
   });
   const readArtifact = useCallback(
     (artifactId: string) => {
@@ -1204,6 +1224,7 @@ export default function App() {
     resolveToolCall,
     toggleInbox,
     openInbox,
+    ...(browserBridge ? { openBrowser: openBrowserForHandoff } : {}),
     setAppError,
     setSearchOpen,
     setFindOpen,
@@ -1794,6 +1815,9 @@ export default function App() {
                   initialUrl={browserUrl}
                   machineId={terminalSession.machineId}
                   onClose={() => setBrowserOpen(false)}
+                  onMountedChange={setBrowserMounted}
+                  dismissedResult={dismissedHelpResult}
+                  onDismissResult={dismissHelpResult}
                 />
               </ResizableSidePanel>
             ) : filesPane.open ? (
@@ -2215,6 +2239,9 @@ export default function App() {
                   initialUrl={browserUrl}
                   machineId={selectedSession.machineId}
                   onClose={() => setBrowserOpen(false)}
+                  onMountedChange={setBrowserMounted}
+                  dismissedResult={dismissedHelpResult}
+                  onDismissResult={dismissHelpResult}
                 />
               </ResizableSidePanel>
             )}
@@ -2231,37 +2258,59 @@ export default function App() {
           </div>
         </main>
       ) : (
-        <main className="workspace workspace--empty">
-          <span className="workspace-empty__mark">
-            <PeacockMark />
-          </span>
-          <PeacockWordmark className="workspace-empty__wordmark" />
-          <h1>{t("무엇부터 할까요?")}</h1>
-          <p className="workspace-empty__lede">{t("에이전트를 고르면 새 세션 창이 열립니다.")}</p>
-          {backend.terminalSessions === true && (
-            <EmptyWorkspaceAgents
-              onPick={(agentKind) => {
-                const remembered = preferences.newSession;
-                const entry = agentCatalogEntry(agentKind);
-                openNewSessionDialog(undefined, {
-                  agentKind,
-                  surface:
-                    remembered?.agentKind === agentKind && entry.surfaces.includes(remembered.surface)
-                      ? remembered.surface
-                      : entry.defaultSurface,
-                });
-              }}
+        // With no session, the browser opened for an agent's request for help (the banner, the
+        // notification) sits beside the empty screen, which keeps its way to a new session.
+        <main
+          className={`workspace workspace--empty${browserOpen && browserBridge ? " workspace--with-browser" : ""}`}
+        >
+          <div className="workspace-empty__room">
+            <span className="workspace-empty__mark">
+              <PeacockMark />
+            </span>
+            <PeacockWordmark className="workspace-empty__wordmark" />
+            <h1>{t("무엇부터 할까요?")}</h1>
+            <p className="workspace-empty__lede">{t("에이전트를 고르면 새 세션 창이 열립니다.")}</p>
+            {backend.terminalSessions === true && (
+              <EmptyWorkspaceAgents
+                onPick={(agentKind) => {
+                  const remembered = preferences.newSession;
+                  const entry = agentCatalogEntry(agentKind);
+                  openNewSessionDialog(undefined, {
+                    agentKind,
+                    surface:
+                      remembered?.agentKind === agentKind && entry.surfaces.includes(remembered.surface)
+                        ? remembered.surface
+                        : entry.defaultSurface,
+                  });
+                }}
+              />
+            )}
+            <button
+              className="button-primary"
+              type="button"
+              onClick={() => openNewSession()}
+            >
+              <Plus size={16} /> {t("새 세션")} </button>
+          </div>
+          {browserOpen && browserBridge && (
+            <DeferredBrowserPane
+              initialUrl={browserUrl}
+              onClose={() => setBrowserOpen(false)}
+              onMountedChange={setBrowserMounted}
+              dismissedResult={dismissedHelpResult}
+              onDismissResult={dismissHelpResult}
             />
           )}
-          <button
-            className="button-primary"
-            type="button"
-            onClick={() => openNewSession()}
-          >
-            <Plus size={16} /> {t("새 세션")} </button>
         </main>
       )}
 
+      {browserBridge && browserHandoff && handoffBanner(browserHandoff, browserMounted) && (
+        <BrowserHandoffBanner
+          kind={handoffBanner(browserHandoff, browserMounted)!}
+          onOpen={openBrowserForHandoff}
+          onHandBack={() => void browserBridge.handBack(browserHandoff.paneId)}
+        />
+      )}
       {appError && (
         <div className="app-error">
           <span>{appError}</span>
