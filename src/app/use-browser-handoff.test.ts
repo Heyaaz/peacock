@@ -17,7 +17,7 @@ import {
   nextHandoff,
   showsResult,
   useBrowserHandoff,
-  type BrowserHandoff,
+  type BrowserHandoffState,
 } from "./use-browser-handoff";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -134,7 +134,7 @@ describe("useBrowserHandoff", () => {
   }
 
   function mount(bridge: BrowserPaneDesktopBridge) {
-    const seen: Array<BrowserHandoff | undefined> = [];
+    const seen: BrowserHandoffState[] = [];
     function Probe() {
       seen.push(useBrowserHandoff(bridge));
       return null;
@@ -147,13 +147,23 @@ describe("useBrowserHandoff", () => {
   it("picks up a request made before the window loaded, then follows the states after it", async () => {
     const fake = fakeBridge([{ id: "pane", agentControl: control({ control: "help_requested", request }) }]);
     const seen = mount(fake.bridge);
-    expect(seen.at(-1)).toBeUndefined();
+    expect(seen.at(-1)?.handoff).toBeUndefined();
     await act(async () => fake.answer());
-    expect(seen.at(-1)).toMatchObject({ paneId: "pane", control: "help_requested", request: { id: "r1" } });
+    expect(seen.at(-1)?.handoff).toMatchObject({ paneId: "pane", control: "help_requested", request: { id: "r1" } });
     act(() => fake.send(state(control({ control: "human_control", request: { ...request, state: "human_control" } }))));
-    expect(seen.at(-1)?.control).toBe("human_control");
+    expect(seen.at(-1)?.handoff?.control).toBe("human_control");
     act(() => root?.unmount());
     root = undefined;
     expect(fake.listening()).toBe(0);
+  });
+
+  it("keeps the closed result line's request, for every pane it draws", () => {
+    const fake = fakeBridge([]);
+    const seen = mount(fake.bridge);
+    expect(seen.at(-1)?.dismissedResult).toBeUndefined();
+    act(() => seen.at(-1)!.dismissResult("r1"));
+    expect(seen.at(-1)?.dismissedResult).toBe("r1");
+    const ended = { ...request, state: "ended" as const, outcome: "declined" as const };
+    expect(showsResult("agent", ended, seen.at(-1)?.dismissedResult)).toBe(false);
   });
 });

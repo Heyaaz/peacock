@@ -239,6 +239,28 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     expect(open()).toEqual(["browser"]);
   });
 
+  it("leaves a browser the person opened over a card alone when a hold lets go", async () => {
+    const { render, open } = await mount(700);
+    await render(["approval:a"]);
+    expect(open()).toEqual([]);
+    // opened again over the card that is still waiting, then held and let go
+    await act(async () => controls.openBrowser());
+    await render(["approval:a"], true);
+    await render(["approval:a"], false);
+    expect(open()).toEqual(["browser"]);
+  });
+
+  it("leaves the browser open when the card that came during the hold was answered before it let go", async () => {
+    const { render, open } = await mount(700);
+    await render([], true);
+    // the inspector is not held: it closes for the card as ever
+    await render(["approval:a"], true);
+    expect(open()).toEqual(["browser"]);
+    await render([], true);
+    await render([], false);
+    expect(open()).toEqual(["browser"]);
+  });
+
   it("leaves the browser open when a hold lets go with no card waiting", async () => {
     const { render, open } = await mount(700);
     await render([], true);

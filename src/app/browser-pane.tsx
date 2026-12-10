@@ -26,6 +26,9 @@ export interface BrowserPaneProps {
   onClose: () => void;
   /** Told when the pane is mounted and when it goes away, for the shell's banner (#242). */
   onMountedChange?: (mounted: boolean) => void;
+  /** The request whose ending line was closed, kept by the shell so it stays closed across reopening. */
+  dismissedResult?: string;
+  onDismissResult?: (requestId: string) => void;
 }
 
 /**
@@ -81,6 +84,8 @@ export function BrowserPane({
   machineId,
   onClose,
   onMountedChange,
+  dismissedResult,
+  onDismissResult,
 }: BrowserPaneProps) {
   useLanguage();
   const bridge = window.agentControlDesktop?.browserPane;
@@ -306,9 +311,16 @@ export function BrowserPane({
   }, [bridge, handoffStep]);
 
   // How the last request ended stays in the bar until the next request, until the person takes the
-  // page again, or until they close the line.
-  const [dismissedResult, setDismissedResult] = useState<string | undefined>(undefined);
-  const showResult = showsResult(control, helpRequest, dismissedResult);
+  // page again, or until they close the line (kept by the shell; here only for a pane on its own).
+  const [ownDismissed, setOwnDismissed] = useState<string | undefined>(undefined);
+  const dismissed = onDismissResult ? dismissedResult : ownDismissed;
+  const showResult = showsResult(control, helpRequest, dismissed);
+  const dismissResult = useCallback(() => {
+    const id = helpRequest?.id;
+    if (id === undefined) return;
+    if (onDismissResult) onDismissResult(id);
+    else setOwnDismissed(id);
+  }, [helpRequest?.id, onDismissResult]);
 
   return (
     <aside
@@ -476,7 +488,7 @@ export function BrowserPane({
           onTake={() => void handleTakeControl()}
           onDecline={handleDeclineHelp}
           onHandBack={handleHandBack}
-          onDismissResult={() => setDismissedResult(helpRequest?.id)}
+          onDismissResult={dismissResult}
         />
       )}
 

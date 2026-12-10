@@ -16,7 +16,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *
  * The browser is not closed while it is held (#242): the agent waits on the person there, or the
  * person drives it. A card that arrives meanwhile is seen without closing it; when the hold lets go
- * with a card still waiting, the covering browser is closed then, once.
+ * with such a card still waiting, the covering browser is closed then, once. A card that was already
+ * waiting before the hold does not close a browser the person opened over it on purpose.
  *
  * Adapted from OpenBot's useCardsFirst (MIT, CopilotKit/openbot,
  * app/src/components/computer/use-cards-first.ts).
@@ -122,17 +123,30 @@ export function useCoveringPanels({
       if (covering.inspector) closeInspector();
     },
   });
-  // the close a hold put off: a card still waiting when it lets go closes the covering browser, once
-  const latest = useRef({ waiting: waiting.length > 0, covers: covering.browser, closeBrowser });
-  // declared before the effect that reads it, so it runs first
+  // The close a hold put off: the cards that start waiting while the browser is held are noted, and
+  // when the hold lets go with one of them still waiting, the covering browser is closed, once.
+  const key = waiting.join(SEPARATOR);
+  const latest = useRef({ waiting, covers: covering.browser, closeBrowser });
+  // declared before the effects that read it, so it runs first
   useEffect(() => {
-    latest.current = { waiting: waiting.length > 0, covers: covering.browser, closeBrowser };
+    latest.current = { waiting, covers: covering.browser, closeBrowser };
   });
+  const hold = useRef<{ before: ReadonlySet<string>; arrived: Set<string> } | undefined>(undefined);
+  useEffect(() => {
+    if (!browserHeld) return;
+    const cards = key ? key.split(SEPARATOR) : [];
+    hold.current ??= { before: new Set(cards), arrived: new Set() };
+    for (const card of cards) if (!hold.current.before.has(card)) hold.current.arrived.add(card);
+  }, [browserHeld, key]);
   const wasHeld = useRef(browserHeld);
   useEffect(() => {
     const was = wasHeld.current;
     wasHeld.current = browserHeld;
-    if (was && !browserHeld && latest.current.waiting && latest.current.covers) latest.current.closeBrowser();
+    if (!was || browserHeld) return;
+    const arrived = hold.current?.arrived;
+    hold.current = undefined;
+    const { waiting: now, covers, closeBrowser: close } = latest.current;
+    if (arrived && covers && now.some((card) => arrived.has(card))) close();
   }, [browserHeld]);
   return { onBrowserCovers, onInspectorCovers, cardWaiting };
 }

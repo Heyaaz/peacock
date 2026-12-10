@@ -202,7 +202,11 @@ export default function App() {
   // Who drives the in-app browser (#242), followed here because the pane is unmounted whenever it is
   // closed or another view is up, and an agent asks for help whether or not the person is looking.
   const browserBridge = window.agentControlDesktop?.browserPane;
-  const browserHandoff = useBrowserHandoff(browserBridge);
+  const {
+    handoff: browserHandoff,
+    dismissedResult: dismissedHelpResult,
+    dismissResult: dismissHelpResult,
+  } = useBrowserHandoff(browserBridge);
   const [browserMounted, setBrowserMounted] = useState(false);
   const [filesPane, setFilesPane] = useState<{
     open: boolean;
@@ -1812,6 +1816,8 @@ export default function App() {
                   machineId={terminalSession.machineId}
                   onClose={() => setBrowserOpen(false)}
                   onMountedChange={setBrowserMounted}
+                  dismissedResult={dismissedHelpResult}
+                  onDismissResult={dismissHelpResult}
                 />
               </ResizableSidePanel>
             ) : filesPane.open ? (
@@ -2234,6 +2240,8 @@ export default function App() {
                   machineId={selectedSession.machineId}
                   onClose={() => setBrowserOpen(false)}
                   onMountedChange={setBrowserMounted}
+                  dismissedResult={dismissedHelpResult}
+                  onDismissResult={dismissHelpResult}
                 />
               </ResizableSidePanel>
             )}
@@ -2289,6 +2297,8 @@ export default function App() {
               initialUrl={browserUrl}
               onClose={() => setBrowserOpen(false)}
               onMountedChange={setBrowserMounted}
+              dismissedResult={dismissedHelpResult}
+              onDismissResult={dismissHelpResult}
             />
           )}
         </main>

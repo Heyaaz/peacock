@@ -89,8 +89,19 @@ export function showsResult(
   return control === "agent" && request?.state === "ended" && request.superseded !== true && request.id !== dismissed;
 }
 
-export function useBrowserHandoff(bridge: BrowserPaneDesktopBridge | undefined): BrowserHandoff | undefined {
+export interface BrowserHandoffState {
+  readonly handoff: BrowserHandoff | undefined;
+  /**
+   * The request whose ending line the person closed. Kept here, not in the pane, so a pane closed
+   * and opened again does not bring the line back.
+   */
+  readonly dismissedResult: string | undefined;
+  readonly dismissResult: (requestId: string) => void;
+}
+
+export function useBrowserHandoff(bridge: BrowserPaneDesktopBridge | undefined): BrowserHandoffState {
   const [handoff, setHandoff] = useState<BrowserHandoff | undefined>(undefined);
+  const [dismissedResult, setDismissedResult] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (!bridge) return;
     let active = true;
@@ -106,5 +117,5 @@ export function useBrowserHandoff(bridge: BrowserPaneDesktopBridge | undefined):
       stop();
     };
   }, [bridge]);
-  return handoff;
+  return { handoff, dismissedResult, dismissResult: setDismissedResult };
 }
