@@ -1,3 +1,9 @@
+/*
+ * Reading an approval's arguments by their names (which ones say where a call goes, what it
+ * is called, what it writes) and the step that turns an HTML body into its words follow
+ * OpenBot's `actionSummary` and `plainText` in shared/tool-name.ts (MIT, CopilotKit/openbot),
+ * rewritten here for Peacock's tools and Korean labels.
+ */
 import type { ToolActivity } from "../backend/types";
 import { t } from "../i18n";
 import { parseToolInput } from "./tool-summary";
