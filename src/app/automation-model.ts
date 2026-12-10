@@ -29,6 +29,12 @@ export function stepLimitText(limit: AutomationStepLimit): string {
  */
 export const AUTOMATION_RUN_STALE_MS = 60 * 60 * 1000;
 
+/*
+ * rowFact, band and sortedAutomations follow OpenBot's routine list (rowFact, band
+ * and sortedRows in app/src/lib/routines/by-bot.ts, and "One list" in
+ * docs/routines.md; CopilotKit/openbot, MIT).
+ */
+
 export type AutomationFactKind =
   | "running"
   | "failed"
