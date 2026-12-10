@@ -7,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  Hand,
   RotateCw,
   Search,
   ShieldOff,
@@ -14,6 +15,8 @@ import {
 } from "lucide-react";
 import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
 import { t, useLanguage } from "../i18n";
+import { BrowserHandoffCard } from "./browser-handoff";
+import { resultLeftMs } from "./use-browser-handoff";
 
 export interface BrowserPaneProps {
   paneId?: string;
@@ -21,6 +24,8 @@ export interface BrowserPaneProps {
   /** When set, `localhost` URLs are automatically tunneled to this paired remote machine via E2EE. */
   machineId?: string;
   onClose: () => void;
+  /** Told when the pane is mounted and when it goes away, for the shell's banner (#242). */
+  onMountedChange?: (mounted: boolean) => void;
 }
 
 /**
@@ -58,6 +63,7 @@ export function BrowserPane({
   initialUrl,
   machineId,
   onClose,
+  onMountedChange,
 }: BrowserPaneProps) {
   useLanguage();
   const bridge = window.agentControlDesktop?.browserPane;
@@ -170,6 +176,11 @@ export function BrowserPane({
     };
   }, [bridge, paneId, resolvedUrl]);
 
+  useEffect(() => {
+    onMountedChange?.(true);
+    return () => onMountedChange?.(false);
+  }, [onMountedChange]);
+
   const handleClose = (): void => {
     if (bridge) void bridge.close(paneId);
     onClose();
@@ -248,10 +259,40 @@ export function BrowserPane({
   };
 
   const activeControl = state.agentControl ?? issuedGrant ?? undefined;
+  const control = activeControl?.control ?? "agent";
+  const helpRequest = activeControl?.request;
+
+  // Handing the page to the person and back (#242). Taking it puts the keyboard on the page.
+  const handleTakeControl = useCallback(async (): Promise<void> => {
+    if (!bridge) return;
+    setGrantError(null);
+    await bridge.takeControl(paneId);
+    void bridge.command(paneId, { kind: "focus", on: "page" });
+  }, [bridge, paneId]);
+  const handleDeclineHelp = useCallback(() => {
+    if (bridge) void bridge.declineHelp(paneId);
+  }, [bridge, paneId]);
+  const handleHandBack = useCallback(() => {
+    if (bridge) void bridge.handBack(paneId);
+  }, [bridge, paneId]);
+
+  // How a request ended stays in the bar for a moment, counted from when it ended, not from when the
+  // pane was opened: a pane opened later does not bring an old ending back. `clock` is read when the
+  // pane opens and again when the line is due to go.
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const left = resultLeftMs(helpRequest, Date.now());
+    if (left <= 0) return;
+    const timer = window.setTimeout(() => setClock(Date.now()), left);
+    return () => window.clearTimeout(timer);
+  }, [helpRequest]);
+  const showResult = resultLeftMs(helpRequest, clock) > 0;
 
   return (
     <aside
-      className={`side-tool-pane side-tool-pane--browser${activeControl ? " is-agent-driven" : ""}`}
+      className={`side-tool-pane side-tool-pane--browser${
+        control === "human_control" ? " is-human-driven" : activeControl ? " is-agent-driven" : ""
+      }`}
       aria-label={t("내장 브라우저")}
     >
       <header className="side-tool-pane__head">
@@ -371,6 +412,17 @@ export function BrowserPane({
             </span>
           </div>
           <div className="browser-pane__agent-actions">
+            {control === "agent" && (
+              <button
+                type="button"
+                className="browser-pane__agent-btn"
+                onClick={() => void handleTakeControl()}
+                title={t("에이전트의 연결을 끊고 이 페이지를 직접 다룹니다. 돌려주면 에이전트가 다시 붙습니다.")}
+              >
+                <Hand size={12} />
+                <span>{t("제어하기")}</span>
+              </button>
+            )}
             {issuedGrant && (
               <button
                 type="button"
@@ -393,6 +445,16 @@ export function BrowserPane({
             </button>
           </div>
         </div>
+      )}
+      {activeControl && (
+        <BrowserHandoffCard
+          control={control}
+          request={helpRequest}
+          showResult={showResult}
+          onTake={() => void handleTakeControl()}
+          onDecline={handleDeclineHelp}
+          onHandBack={handleHandBack}
+        />
       )}
 
       {findOpen && (

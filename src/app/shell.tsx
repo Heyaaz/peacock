@@ -68,6 +68,8 @@ import {
 } from "./deferred-views";
 import { ResizableSidePanel } from "./resizable-split";
 import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
+import { BrowserHandoffBanner } from "./browser-handoff";
+import { handoffBanner, handoffHoldsBrowser, useBrowserHandoff } from "./use-browser-handoff";
 import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
@@ -197,6 +199,15 @@ export default function App() {
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
+  // Who drives the in-app browser (#242), followed here because the pane is unmounted whenever it is
+  // closed or another view is up, and an agent asks for help whether or not the person is looking.
+  const browserBridge = window.agentControlDesktop?.browserPane;
+  const browserHandoff = useBrowserHandoff(browserBridge);
+  const [browserMounted, setBrowserMounted] = useState(false);
+  const browserHeldRef = useRef(false);
+  useEffect(() => {
+    browserHeldRef.current = handoffHoldsBrowser(browserHandoff);
+  }, [browserHandoff]);
   const [filesPane, setFilesPane] = useState<{
     open: boolean;
     machineId?: string;
@@ -523,6 +534,13 @@ export default function App() {
   const openBrowserUrl = useCallback((url: string): void => {
     setFilesPane((current) => ({ ...current, open: false }));
     setBrowserUrl(url);
+    setBrowserOpen(true);
+  }, []);
+
+  // the banner's "열기" and the help notification: the browser beside the conversation it was left in
+  const openBrowserForHandoff = useCallback((): void => {
+    setFilesPane((current) => ({ ...current, open: false }));
+    setCenterView("conversation");
     setBrowserOpen(true);
   }, []);
 
@@ -1019,7 +1037,10 @@ export default function App() {
   const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
     sessionId: chatId ?? undefined,
     waiting: waitingCards,
-    closeBrowser: () => setBrowserOpen(false),
+    // the agent waits on the person in the browser, or the person drives it: a card does not close it
+    closeBrowser: () => {
+      if (!browserHeldRef.current) setBrowserOpen(false);
+    },
     closeInspector: () => setInspectorOpen(false),
   });
   const readArtifact = useCallback(
@@ -1204,6 +1225,7 @@ export default function App() {
     resolveToolCall,
     toggleInbox,
     openInbox,
+    ...(browserBridge ? { openBrowser: openBrowserForHandoff } : {}),
     setAppError,
     setSearchOpen,
     setFindOpen,
@@ -1794,6 +1816,7 @@ export default function App() {
                   initialUrl={browserUrl}
                   machineId={terminalSession.machineId}
                   onClose={() => setBrowserOpen(false)}
+                  onMountedChange={setBrowserMounted}
                 />
               </ResizableSidePanel>
             ) : filesPane.open ? (
@@ -2215,6 +2238,7 @@ export default function App() {
                   initialUrl={browserUrl}
                   machineId={selectedSession.machineId}
                   onClose={() => setBrowserOpen(false)}
+                  onMountedChange={setBrowserMounted}
                 />
               </ResizableSidePanel>
             )}
@@ -2262,6 +2286,13 @@ export default function App() {
         </main>
       )}
 
+      {browserBridge && browserHandoff && handoffBanner(browserHandoff, browserMounted) && (
+        <BrowserHandoffBanner
+          kind={handoffBanner(browserHandoff, browserMounted)!}
+          onOpen={openBrowserForHandoff}
+          onHandBack={() => void browserBridge.handBack(browserHandoff.paneId)}
+        />
+      )}
       {appError && (
         <div className="app-error">
           <span>{appError}</span>
