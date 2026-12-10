@@ -160,6 +160,8 @@ interface AcpChat {
   askSeq: number;
   /** The running turn was interrupted on purpose, so its end is not a failure. */
   interrupted?: boolean;
+  /** The agent wrote assistant text during this turn (a final message is not missing). */
+  turnSpoke: boolean;
   plan?: PlanActivity;
   terminals: Map<string, AcpTerminal>;
 }
@@ -248,6 +250,60 @@ function elicitationAnswer(
     return { value: number, summary };
   }
   return { value: raw, summary };
+}
+
+/** How the window reports a finished turn: a clean end, a stop that needs attention, or an error. */
+interface TurnOutcome {
+  failed: boolean;
+  /** `setStatus` activity: `completed` pings as done, `message` as a new reply, none for a user stop. */
+  activity?: "completed" | "failed" | "message";
+  notice?: string;
+  tone?: NoticeActivity["tone"];
+}
+
+const TURN_ENDED: TurnOutcome = { failed: false, activity: "completed" };
+
+/**
+ * ACP's stop reasons, as the window shows them. `end_turn` is the agent deciding
+ * it is done; the limits mean the work may not be, and saying "completed" there
+ * would hide that from the user.
+ */
+function turnOutcome(reason: string): TurnOutcome {
+  switch (reason) {
+    case "end_turn":
+      return TURN_ENDED;
+    case "cancelled":
+      // The user's own stop: no ping, and not a failure.
+      return { failed: false };
+    case "max_tokens":
+      return {
+        failed: false,
+        activity: "message",
+        notice: "응답이 토큰 한도에서 끊겼습니다. 이어서 진행하려면 메시지를 보내세요.",
+        tone: "warning",
+      };
+    case "max_turn_requests":
+      return {
+        failed: false,
+        activity: "message",
+        notice: "한 턴에 허용된 요청 수를 다 써서 작업이 중간에 멈췄습니다. 이어서 진행하려면 메시지를 보내세요.",
+        tone: "warning",
+      };
+    case "refusal":
+      return {
+        failed: true,
+        activity: "failed",
+        notice: "모델이 이 턴을 거부했습니다. 요청을 바꿔 다시 보내 주세요.",
+        tone: "warning",
+      };
+    default:
+      return {
+        failed: false,
+        activity: "message",
+        notice: `에이전트가 턴을 마쳤습니다: ${reason || "사유 없음"}`,
+        tone: "neutral",
+      };
+  }
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -1002,6 +1058,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
   private chunkMessage(chat: AcpChat, role: "user" | "assistant", update: AcpSessionUpdate): void {
     const block = update.content;
     if (!block || Array.isArray(block) || block.type !== "text" || !block.text) return;
+    if (role === "assistant") chat.turnSpoke = true;
     // A background task can wake the agent outside a prompt; those chunks are not
     // a live turn, so nothing must stay marked streaming with no turn to settle it.
     const live = role === "assistant" && chat.working;
@@ -1029,6 +1086,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
     if (role === "assistant") {
       chat.currentAssistant = id;
       if (live) chat.streamingMessages.add(id);
+      else if (!chat.replaying) this.announceBackground(chat);
     }
   }
 
@@ -1057,6 +1115,16 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.appendItem(chat, row);
     chat.currentThought = id;
     if (live) chat.streamingThoughts.add(id);
+  }
+
+  /**
+   * A background task or subagent woke the agent outside a prompt. The turn the
+   * user started is over, but this reply is new: mark it unread and ping, so a
+   * session does not look finished while the agent still has something to say.
+   */
+  private announceBackground(chat: AcpChat): void {
+    if (this.unread.has(chat.record.id)) return;
+    this.setStatus(chat.record.id, this.statuses.get(chat.record.id) ?? "idle", "message");
   }
 
   private applyTool(chat: AcpChat, update: AcpSessionUpdate): void {
@@ -1139,22 +1207,23 @@ export class AntigravityAcpController implements AgentRuntimeController {
     chat.working = true;
     chat.cancelRequested = false;
     chat.interrupted = false;
+    chat.turnSpoke = false;
     chat.turnStartedAt = Date.now();
     chat.turnSeq += 1;
     chat.activity = "응답을 기다리는 중";
     this.setStatus(sessionId, "running");
     this.emitUpdated(sessionId);
-    let failed = false;
+    let outcome: TurnOutcome = TURN_ENDED;
     try {
       const result = await client.request<AcpPromptResponse>(
         "session/prompt",
         { sessionId: chat.acpSessionId, prompt },
         0,
       );
-      if (result.stopReason === "refusal") failed = true;
+      outcome = turnOutcome(typeof result?.stopReason === "string" ? result.stopReason : "");
     } catch (error) {
       if (!chat.cancelRequested && !chat.interrupted) {
-        failed = true;
+        outcome = { failed: true, activity: "failed" };
         this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
       }
     } finally {
@@ -1163,6 +1232,14 @@ export class AntigravityAcpController implements AgentRuntimeController {
       // An approval or form the agent left open ended with this turn.
       this.settleTurnDependents(chat);
       const next = chat.cancelRequested ? undefined : chat.queued.shift();
+      if (!chat.cancelRequested) {
+        // A limit or refusal explains why a turn that looks over may not be done.
+        if (outcome.notice) this.addNotice(chat, "Antigravity", outcome.notice, outcome.tone ?? "neutral");
+        // Nothing follows and the agent never wrote a closing message: say the
+        // turn is over, so a silent stop cannot read as the window losing the work.
+        else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
+          this.addNotice(chat, "Antigravity", "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
+      }
       chat.interrupted = false;
       chat.turnStartedAt = undefined;
       chat.activity = undefined;
@@ -1185,7 +1262,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
         return;
       }
       chat.working = false;
-      this.setStatus(sessionId, failed ? "failed" : "idle", failed ? "failed" : "completed");
+      this.setStatus(sessionId, outcome.failed ? "failed" : "idle", outcome.activity);
       this.emitUpdated(sessionId);
     }
   }
@@ -1525,7 +1602,11 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.options.emit({ type: "session.commands", sessionId, commands: chat.commands });
   }
 
-  private setStatus(sessionId: string, status: SessionStatus, activity?: "completed" | "failed" | "permission"): void {
+  private setStatus(
+    sessionId: string,
+    status: SessionStatus,
+    activity?: "completed" | "failed" | "permission" | "message",
+  ): void {
     const chat = this.chats.get(sessionId);
     if (!chat) return;
     const changed = this.statuses.get(sessionId) !== status;
@@ -1629,6 +1710,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
         queued: [],
         elicit: new Map(),
         askSeq: 0,
+        turnSpoke: false,
         terminals: new Map(),
       };
       this.chats.set(sessionId, chat);

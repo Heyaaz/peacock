@@ -310,6 +310,13 @@ function eventSignal(events: AgentEvent[]) {
   };
 }
 
+/** Lets every microtask already queued (a turn's own continuation) run. */
+async function flushTasks(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  await promise;
+}
+
 function fixture(configure?: (process: FakeProcess) => void) {
   const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-agy-acp-")));
   const processes: FakeProcess[] = [];
@@ -431,7 +438,7 @@ describe("AntigravityAcpController", () => {
     process.finishPrompt();
     process.finishPrompt();
     await signal.wait((event) => event.type === "session.activity" && event.category === "completed");
-    expect((await controller.getTranscript(created.id)).some((item) => item.kind === "notice")).toBe(false);
+    expect((await controller.getTranscript(created.id)).some((item) => item.kind === "notice" && item.tone === "warning")).toBe(false);
   });
 
   it("strips the composer's /steer command from a message sent to an idle chat", async () => {
@@ -487,7 +494,7 @@ describe("AntigravityAcpController", () => {
   });
 
   it("drops the queue a user stop leaves behind", async () => {
-    const { controller, directory, processes, signal } = fixture();
+    const { controller, directory, processes, events } = fixture();
     const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, agentKind: "antigravity", title: "chat" });
     await controller.refreshSessionContext(created.id);
     const process = processes[0]!;
@@ -496,9 +503,11 @@ describe("AntigravityAcpController", () => {
     await controller.sendMessage(created.id, { text: "first", images: [], files: [] });
     await controller.queueFollowUp(created.id, { text: "second", images: [], files: [] });
     await controller.cancelRun(created.id);
-    await signal.wait((event) => event.type === "session.activity" && event.category === "completed");
+    await flushTasks();
     expect(process.cancels).toHaveLength(1);
     expect(process.prompts).toHaveLength(1);
+    // A stop is not a finished turn: no completed ping and nothing to report.
+    expect(events.some((event) => event.type === "session.activity")).toBe(false);
     expect(await controller.listQueuedMessages(created.id)).toEqual([]);
     expect((await controller.getTranscript(created.id)).some((item) => item.kind === "notice")).toBe(false);
   });
@@ -605,8 +614,8 @@ describe("AntigravityAcpController", () => {
     await expect(controller.resolveWorkspaceFile(created.id, path.join(directory, "src/index.ts"))).rejects.toThrow("workspace-relative");
   });
 
-  it("shows a background wake's reply as a settled message", async () => {
-    const { controller, directory, processes } = fixture();
+  it("shows a background wake's reply as a settled message and pings it", async () => {
+    const { controller, directory, processes, events } = fixture();
     const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, agentKind: "antigravity", title: "chat" });
     await controller.refreshSessionContext(created.id);
     processes[0]!.background("bg1", "done while you were away");
@@ -615,6 +624,9 @@ describe("AntigravityAcpController", () => {
       (item) => item.kind === "message" && item.id.endsWith("bg1"),
     );
     expect(row).toMatchObject({ content: "done while you were away", streaming: false });
+    expect(events.some((event) => event.type === "session.activity" && event.category === "message")).toBe(true);
+    const listed = (await controller.listSessions()).find((session) => session.id === created.id)!;
+    expect(listed.unread).toBe(true);
   });
 
   it("settles a permission card the agent abandoned when its turn ended", async () => {
@@ -630,6 +642,60 @@ describe("AntigravityAcpController", () => {
     expect(tool).toMatchObject({ status: "cancelled" });
     await expect(controller.resolveToolCall(tool!.id, { optionId: "allow-once" })).rejects.toThrow("No pending permission");
     expect(processes[0]!.responses.get(100)).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  it("says a turn stopped at its limit instead of reporting it done", async () => {
+    const { controller, directory, processes, events } = fixture();
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    process.holdPrompts = true;
+
+    await controller.sendMessage(created.id, { text: "do the long job", images: [], files: [] });
+    process.finishPrompt("max_turn_requests");
+    await flushTasks();
+
+    expect(events.some((event) => event.type === "session.activity" && event.category === "completed")).toBe(false);
+    expect(events.some((event) => event.type === "session.activity" && event.category === "message")).toBe(true);
+    const notice = (await controller.getTranscript(created.id)).find((item) => item.kind === "notice");
+    expect(notice?.content).toContain("요청 수");
+    const listed = (await controller.listSessions()).find((session) => session.id === created.id)!;
+    expect(listed.status).toBe("idle");
+    expect(listed.unread).toBe(true);
+  });
+
+  it("marks a refused turn as failed with an explanation", async () => {
+    const { controller, directory, processes, events } = fixture();
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    process.holdPrompts = true;
+
+    await controller.sendMessage(created.id, { text: "do something", images: [], files: [] });
+    process.finishPrompt("refusal");
+    await flushTasks();
+
+    expect(events.some((event) => event.type === "session.activity" && event.category === "failed")).toBe(true);
+    const notice = (await controller.getTranscript(created.id)).find((item) => item.kind === "notice");
+    expect(notice?.content).toContain("거부");
+    const listed = (await controller.listSessions()).find((session) => session.id === created.id)!;
+    expect(listed.status).toBe("failed");
+  });
+
+  it("marks a turn that ended without a closing message", async () => {
+    const { controller, directory, processes, events } = fixture();
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    process.holdPrompts = true;
+
+    await controller.sendMessage(created.id, { text: "just tools, no words", images: [], files: [] });
+    process.finishPrompt();
+    await flushTasks();
+
+    expect(events.some((event) => event.type === "session.activity" && event.category === "completed")).toBe(true);
+    const notice = (await controller.getTranscript(created.id)).find((item) => item.kind === "notice");
+    expect(notice?.content).toContain("마무리 메시지");
   });
 
   it("keeps the chat usable when the agent no longer has its conversation", async () => {
