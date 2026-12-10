@@ -687,12 +687,37 @@ export function lastTurnSettled(
 }
 
 /**
+ * Where a turn's answer starts: its last assistant message, and the assistant messages that
+ * run straight into it. Words with no step between them were one reply, so a table or diagram
+ * the model wrote in the earlier message is as much the answer as the last one is. A thought
+ * between two of them stays beside them; one before the first of them is work and folds.
+ */
+function answerRunStart(
+  items: readonly TranscriptItem[],
+  prompt: number,
+  answer: number,
+): number {
+  let first = answer;
+  for (let index = answer - 1; index > prompt; index -= 1) {
+    const item = items[index]!;
+    if (item.kind === "message" && item.role === "assistant") first = index;
+    else if (item.kind !== "thought") break;
+  }
+  return first;
+}
+
+/**
  * Finished turns whose work folds between the prompt and the final answer.
  *
  * A turn is a user message and everything up to the next one, and its final answer
- * is its last assistant message. The newest turn folds only once it has settled. A
- * turn with no answer, a still-streaming answer, nothing between prompt and answer,
- * or a question or approval still waiting stays open.
+ * is its last assistant message together with the assistant messages that run into
+ * it with no step between (`answerRunStart`). What folds is the work before that:
+ * tool lines, command, file and subagent cards, thoughts, plans and what the agent
+ * said on the way. A fold is one unbroken range, so a card that waits on the person
+ * cannot be left out of it: a question or approval still waiting keeps the whole turn
+ * open. The newest turn folds only once it has settled, so a turn still running is
+ * never folded, and the line that may be its answer arriving never is either. A turn
+ * with no answer, a still-streaming answer or nothing before the answer stays open.
  */
 export function turnFolds(
   items: readonly TranscriptItem[],
@@ -715,7 +740,9 @@ export function turnFolds(
       }
     }
     if (answer < start + 2) return;
-    const inner = items.slice(start + 1, answer);
+    const answerStart = answerRunStart(items, start, answer);
+    if (answerStart < start + 2) return;
+    const inner = items.slice(start + 1, answerStart);
     if (inner.some(needsAnswer)) return;
     const used = items.slice(start + 1, answer + 1);
     const tokens = used.reduce((sum, item) => sum + (item.usage?.tokens ?? 0), 0);
@@ -723,7 +750,7 @@ export function turnFolds(
     folds.push({
       id: items[start]!.id,
       start: start + 1,
-      end: answer,
+      end: answerStart,
       minutes: minutesBetween(items[start]!.createdAt, items[answer]!.createdAt),
       failedCount: inner.filter(
         (item) => item.kind === "tool" && (item.status === "failed" || item.status === "denied"),
