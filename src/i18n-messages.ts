@@ -139,6 +139,11 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "등록된 자동화": "Automations",
   "등록된 자동화가 없습니다.": "No automations registered.",
   "{0}번 연속 실패해 껐습니다": "Switched off after {0} failures in a row",
+  "스텝 상한": "Step limit",
+  "스텝 상한 {0}": "Step limit {0}",
+  "스텝 상한 {0} · 상한 미지원": "Step limit {0} · limit not supported",
+  "GJC가 스텝 상한 옵션을 지원하지 않아 상한은 기록만 하고, 프롬프트 끝에 마지막 스텝 안내를 붙입니다. 실행은 타임아웃으로만 끝납니다.":
+    "GJC has no step limit option, so the limit is only recorded and a last-step instruction is added to the end of the prompt. A run ends by its timeout alone.",
   "원인을 고친 뒤 다시 켜면 실패 횟수를 처음부터 셉니다.":
     "Turn it back on once the cause is fixed; the failure count starts over.",
   "레포 보기": "View repo",

@@ -26,6 +26,8 @@ export type Automation = {
   modelProfile?: string
   thinking?: string
   worktree: boolean
+  /** Step (model response) ceiling for an unattended run. Records from before it lack the field and use the default. */
+  maxSteps?: number
   createdAt: string
   updatedAt: string
   nextRunAt: string | null
@@ -37,6 +39,12 @@ export type Automation = {
   /** Set while the app has the automation off; switching it on clears it. */
   disabledReason?: AutomationDisabledReason
 }
+
+/**
+ * The step ceiling a run started with. `enforced: false` means the GJC CLI has no
+ * step limit option, so only the timeout ended the run.
+ */
+export type AutomationStepLimit = { max: number; enforced: boolean }
 
 export type AutomationRunTrigger = 'scheduled' | 'catch-up' | 'manual'
 
@@ -59,6 +67,8 @@ export type AutomationRun = {
   reason?: string
   /** Set on failed runs. Older records lack it and are reported like a first failure. */
   failureReport?: AutomationFailureReport
+  /** The step ceiling this run started with; absent on records from before it. */
+  stepLimit?: AutomationStepLimit
   startedAt: string
   finishedAt: string | null
   exitCode: number | null

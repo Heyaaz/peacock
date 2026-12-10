@@ -6,6 +6,7 @@ import { platform } from 'node:os'
 import { homedir } from 'node:os'
 import type { Automation, AutomationInput, AutomationRun, AutomationSchedule } from '../shared/automation-ipc.js'
 import { applyRunOutcome } from '../shared/automation-fatigue.js'
+import { isValidMaxSteps, resolveMaxSteps, stepLimitOf, withLastStepNotice } from '../shared/automation-step-limit.js'
 
 /** A recovery guard this old belongs to a worker that died mid-recovery. */
 const LOCK_RECOVERY_STALE_MS = 30_000
@@ -151,7 +152,8 @@ export function validateAutomationInput(input: unknown): AutomationInput {
   if (typeof value.enabled !== 'boolean' || typeof value.worktree !== 'boolean') throw new Error('enabled and worktree are required')
   if (value.modelProfile !== undefined && (typeof value.modelProfile !== 'string' || value.modelProfile.length > 200)) throw new Error('invalid model profile')
   if (value.thinking !== undefined && (typeof value.thinking !== 'string' || !validThinking.has(value.thinking))) throw new Error('invalid thinking')
-  return { name: value.name.trim(), prompt: value.prompt, workspace: value.workspace, schedule: { kind: schedule.kind as AutomationSchedule['kind'], time: schedule.time as AutomationSchedule['time'], ...(schedule.weekday === undefined ? {} : { weekday: schedule.weekday as number }) }, enabled: value.enabled, modelProfile: value.modelProfile as string | undefined, thinking: value.thinking as string | undefined, worktree: value.worktree }
+  if (value.maxSteps !== undefined && !isValidMaxSteps(value.maxSteps)) throw new Error('invalid max steps')
+  return { name: value.name.trim(), prompt: value.prompt, workspace: value.workspace, schedule: { kind: schedule.kind as AutomationSchedule['kind'], time: schedule.time as AutomationSchedule['time'], ...(schedule.weekday === undefined ? {} : { weekday: schedule.weekday as number }) }, enabled: value.enabled, modelProfile: value.modelProfile as string | undefined, thinking: value.thinking as string | undefined, worktree: value.worktree, maxSteps: resolveMaxSteps(value.maxSteps as number | undefined) }
 }
 
 export function launchCalendarInterval(schedule: AutomationSchedule): Record<string, number> | Array<Record<string, number>> {
@@ -535,6 +537,7 @@ export class AutomationService {
       trigger: options.trigger,
       ...(options.scheduledFor ? { scheduledFor: options.scheduledFor } : {}),
       ...(options.reason ? { reason: options.reason } : {}),
+      stepLimit: stepLimitOf(item.maxSteps),
       startedAt: this.now().toISOString(),
       finishedAt: null,
       exitCode: null,
@@ -555,7 +558,9 @@ export class AutomationService {
       if (item.modelProfile) args.push('--mpreset', item.modelProfile)
       if (item.thinking) args.push('--thinking', item.thinking)
       if (item.worktree) args.push('--worktree')
-      args.push(item.prompt)
+      // The GJC CLI has no step limit option, so the ceiling is recorded on the run
+      // and the model is told what to do on its last step; the timeout still ends it.
+      args.push(withLastStepNotice(item.prompt))
       const runtimePath = [
         path.dirname(this.opts.gjcExecutable),
         path.join(homedir(), '.bun/bin'),

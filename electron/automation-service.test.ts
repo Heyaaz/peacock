@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { AUTOMATION_LAST_STEP_NOTICE, withLastStepNotice } from '../shared/automation-step-limit.js'
 import {
   AutomationService,
   automationPlist,
@@ -44,7 +45,7 @@ describe('automation service contracts', () => {
     const concurrent = await Promise.all([service.runNow(created.id), service.runNow(created.id)])
     expect(concurrent.map((run) => run.status).sort()).toEqual(['completed', 'skipped'])
     expect(concurrent.find((run) => run.status === 'completed')).toMatchObject({ exitCode: 0 })
-    expect(spawnCalls[0]).toMatchObject({ executable: '/usr/local/bin/gjc', args: ['--print', '--mpreset', 'codex-medium', '--thinking', 'high', '--worktree', 'Review changes'], options: { cwd: '/tmp', shell: false } })
+    expect(spawnCalls[0]).toMatchObject({ executable: '/usr/local/bin/gjc', args: ['--print', '--mpreset', 'codex-medium', '--thinking', 'high', '--worktree', withLastStepNotice('Review changes')], options: { cwd: '/tmp', shell: false } })
     await service.updateEnabled(created.id, false)
     expect((await service.list())[0]?.enabled).toBe(false)
     await service.delete(created.id)
@@ -514,5 +515,46 @@ describe('automation fatigue rule', () => {
     const counted = (await worker.listRuns(watched.id)).filter((run) => run.status === 'failed').length
     expect(stored.find((item) => item.id === watched.id)?.consecutiveFailures).toBe(counted)
     expect(counted).toBeGreaterThan(0)
+  })
+})
+
+describe('automation step limit', () => {
+  const draft = { name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily' as const, time: '09:30' as const }, enabled: true, worktree: false }
+  const finishingSpawn = (calls: string[][]) => ((_executable: string, args: string[]) => {
+    calls.push(args)
+    const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; pid?: number; kill(): boolean }
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.pid = 1234; child.kill = () => true
+    setTimeout(() => child.emit('close', 0), 1)
+    return child
+  }) as never
+
+  it('validates the ceiling and stores the default when none is given', () => {
+    const base = { name: 'x', prompt: 'p', workspace: '/tmp/project', schedule: { kind: 'daily', time: '09:00' }, enabled: true, worktree: false }
+    expect(validateAutomationInput(base).maxSteps).toBe(100)
+    expect(validateAutomationInput({ ...base, maxSteps: 25 }).maxSteps).toBe(25)
+    for (const maxSteps of [0, 1.5, 1001, '10', null]) expect(() => validateAutomationInput({ ...base, maxSteps })).toThrow('invalid max steps')
+  })
+
+  it('ends the prompt with the last-step notice and records the ceiling on the run', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-steps-'))
+    const calls: string[][] = []
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: finishingSpawn(calls) })
+    const created = await service.create({ ...draft, maxSteps: 7 })
+    expect(created.maxSteps).toBe(7)
+
+    const run = await service.runNow(created.id)
+    expect(calls[0]!.at(-1)).toBe(`Review changes\n\n${AUTOMATION_LAST_STEP_NOTICE}`)
+    // The GJC CLI has no step limit option, so nothing but the timeout enforces it.
+    expect(calls[0]).not.toContain('--max-turns')
+    expect(run.stepLimit).toEqual({ max: 7, enforced: false })
+    expect((await service.listRuns(created.id))[0]?.stepLimit).toEqual({ max: 7, enforced: false })
+  })
+
+  it('runs a record saved before the ceiling existed with the default', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-steps-legacy-'))
+    const calls: string[][] = []
+    await writeFile(path.join(directory, 'automations.json'), JSON.stringify([{ id: 'old', name: 'Old', prompt: 'Review', workspace: '/tmp', enabled: true, worktree: false, schedule: { kind: 'daily', time: '09:00' }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', nextRunAt: null }]))
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: finishingSpawn(calls) })
+    expect((await service.runNow('old')).stepLimit).toEqual({ max: 100, enforced: false })
   })
 })

@@ -1,9 +1,16 @@
 import type { ManagementDesktopBridge, ManagementSnapshot, McpServerInput } from "../../shared/agent-contract";
 import type { Automation, AutomationInput, AutomationRun } from "../../shared/automation-ipc";
+import {
+  AUTOMATION_DEFAULT_MAX_STEPS,
+  AUTOMATION_MAX_STEPS_CEILING,
+  GJC_STEP_LIMIT_ENFORCED,
+  isValidMaxSteps,
+  stepLimitOf,
+} from "../../shared/automation-step-limit";
 import { Play, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { disabledReasonText } from "./automation-model";
+import { disabledReasonText, stepLimitText } from "./automation-model";
 import { isDeclinedConfirmation } from "./format";
 import { Dropdown } from "./primitives";
 import { locale, t } from "../i18n";
@@ -361,6 +368,7 @@ export function AutomationPanel({
   const [weekday, setWeekday] = useState("1");
   const [modelProfile, setModelProfile] = useState(defaultModel);
   const [thinking, setThinking] = useState("medium");
+  const [maxSteps, setMaxSteps] = useState(String(AUTOMATION_DEFAULT_MAX_STEPS));
   const [worktree, setWorktree] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -421,6 +429,7 @@ export function AutomationPanel({
       },
       ...(modelProfile.trim() ? { modelProfile: modelProfile.trim() } : {}),
       ...(thinking ? { thinking } : {}),
+      ...(isValidMaxSteps(Number(maxSteps)) ? { maxSteps: Number(maxSteps) } : {}),
     };
     void mutate("create", () => bridge.create(input)).then(() => {
       setName("");
@@ -505,7 +514,23 @@ export function AutomationPanel({
             ]}
             onChange={setThinking}
           />
+          <input
+            required
+            type="number"
+            min={1}
+            max={AUTOMATION_MAX_STEPS_CEILING}
+            step={1}
+            aria-label={t("스텝 상한")}
+            placeholder={t("스텝 상한")}
+            value={maxSteps}
+            onChange={(event) => setMaxSteps(event.target.value)}
+          />
         </div>
+        {!GJC_STEP_LIMIT_ENFORCED && (
+          <small className="automation-note">
+            {t("GJC가 스텝 상한 옵션을 지원하지 않아 상한은 기록만 하고, 프롬프트 끝에 마지막 스텝 안내를 붙입니다. 실행은 타임아웃으로만 끝납니다.")}
+          </small>
+        )}
         <label className="automation-check">
           <input
             type="checkbox"
@@ -564,6 +589,9 @@ export function AutomationPanel({
                 </button>
               </header>
               <p>{automation.prompt}</p>
+              <small>
+                {stepLimitText(stepLimitOf(automation.maxSteps))}
+              </small>
               <small>
                 {automation.nextRunAt
                   ? t`다음 실행 ${new Date(automation.nextRunAt).toLocaleString(locale())}`

@@ -11622,3 +11622,9 @@ button.diff-line-number:hover {
   user-select: none;
   opacity: 0.6;
 }
+
+/* Automations: step limit note (#245) */
+.automation-form .automation-note {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
