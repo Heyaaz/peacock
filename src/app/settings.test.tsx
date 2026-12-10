@@ -195,6 +195,38 @@ describe("settings dialog language", () => {
     expect(markup).toContain("Appearance");
     expect(markup).toContain("Notifications");
     expect(markup).not.toContain("모양");
+    // the shortcut list is on the same page, translated like the rest
+    expect(markup).toContain("Keyboard shortcuts");
+    expect(markup).toContain("⌘/ opens this list from anywhere.");
+    expect(markup).toContain("Search all conversations");
+  });
+
+  it("lists the keyboard shortcuts on the general page", () => {
+    vi.stubGlobal("window", { agentControlDesktop: undefined });
+    const markup = renderToStaticMarkup(
+      createElement(SettingsDialog, {
+        connection: {
+          state: "connected",
+          backend: "gjc",
+          label: "GJC",
+          detail: "",
+          workspace: "/tmp",
+        },
+        thoughtsExpanded: false,
+        onToggleThoughtsExpanded: () => undefined,
+        onClose: () => undefined,
+        onSaved: () => undefined,
+        updateStatus: null,
+        updateBusy: null,
+        updateError: "",
+        onCheckUpdate: () => undefined,
+        onInstallUpdate: () => undefined,
+      }),
+    );
+    expect(markup).toContain("키보드 단축키");
+    expect(markup).toContain("⌘/로 어디서든 이 목록을 엽니다.");
+    expect(markup).toContain("<kbd>⌘K</kbd>");
+    expect(markup).toContain("<kbd>⌘1–⌘9</kbd>");
   });
 });
 

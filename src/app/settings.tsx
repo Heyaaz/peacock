@@ -37,6 +37,8 @@ import { ProjectSettingsPanel, type ProjectChoice } from "./project-settings-pan
 import { gjcApprovalLabel } from "./settings-model";
 import { AdvancedSettingsPanel } from "./advanced-settings-panel";
 import { SettingsSection } from "./settings-layout";
+import { ShortcutTable } from "./shortcuts-panel";
+import { formatShortcut, shortcut } from "../../shared/shortcuts";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
 const RemoteAccessPanel = lazy(() =>
   import("./remote-access-panel").then((mod) => ({ default: mod.RemoteAccessPanel })),
@@ -1065,6 +1067,14 @@ export function SettingsDialog({
                     }
                   />
                 </div>
+              </SettingsSection>
+
+              <SettingsSection
+                title={t("키보드 단축키")}
+                description={t`${formatShortcut(shortcut("showShortcuts"))}로 어디서든 이 목록을 엽니다.`}
+                plain
+              >
+                <ShortcutTable card />
               </SettingsSection>
             </div>
           )}

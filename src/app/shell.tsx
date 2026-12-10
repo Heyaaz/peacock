@@ -96,6 +96,7 @@ import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
 import { useInbox } from "./use-inbox";
 import { useShellShortcuts } from "./use-shell-shortcuts";
+import { ShortcutsDialog } from "./shortcuts-panel";
 import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
@@ -184,6 +185,7 @@ export default function App() {
     undefined,
   );
   const [findOpen, setFindOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
@@ -1063,6 +1065,7 @@ export default function App() {
     resumeOpen,
     settingsOpen,
     findOpen,
+    shortcutsOpen,
     shortcutSessions,
     pendingApprovals,
     focusedApprovalId,
@@ -1078,6 +1081,7 @@ export default function App() {
     setAppError,
     setSearchOpen,
     setFindOpen,
+    setShortcutsOpen,
   });
 
   const { sendMessage, retryMessageDelivery, retryLastRequest } = useSendMessage({
@@ -1242,6 +1246,7 @@ export default function App() {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
     () => openNewSessionDialog(),
@@ -2095,16 +2100,18 @@ export default function App() {
           query={searchQuery}
           onQueryChange={setSearchQuery}
           onClose={() => setSearchOpen(false)}
-          onPick={(result) => {
+          onPick={(target) => {
             // a terminal agent's hit is a row of its chat view: open that, not its terminal
-            const picked = sessions.find((session) => session.id === result.sessionId);
+            const picked = sessions.find((session) => session.id === target.sessionId);
             if (picked && runsInTerminal(picked) && picked.surfaces?.includes("chat"))
               setAgentSurfaces((current) => ({ ...current, [picked.id]: "chat" }));
-            setRevealTarget({
-              sessionId: result.sessionId,
-              itemId: result.itemId,
-            });
-            selectSession(result.sessionId);
+            // a title match names no message: it opens the session where it was left
+            setRevealTarget(
+              target.itemId === undefined
+                ? null
+                : { sessionId: target.sessionId, itemId: target.itemId },
+            );
+            selectSession(target.sessionId);
             setSearchOpen(false);
             setSearchQuery("");
           }}
@@ -2202,6 +2209,8 @@ export default function App() {
           }}
         />
       )}
+      {/* Last, so it sits over every other dialog: ⌘/ works from wherever the user is. */}
+      {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
     </LoginHintContext.Provider>
   );
