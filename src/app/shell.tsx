@@ -180,7 +180,7 @@ export default function App() {
   const [findOpen, setFindOpen] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
-  const [browserUrl, setBrowserUrl] = useState("https://terminal.dori.bot/");
+  const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
   const [filesPane, setFilesPane] = useState<{
     open: boolean;
     machineId?: string;
