@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from "vitest";
+import { MESH_IPC } from "../shared/mesh-ipc.js";
+import type { IpcSecurity } from "./ipc-security.js";
+import { registerMeshIpcHandlers, type MeshIpcDeps } from "./mesh-ipc-handlers.js";
+
+const handled = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
+
+vi.mock("electron", () => ({
+  ipcMain: {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
+      handled.set(channel, handler);
+    },
+    removeHandler: (channel: string) => {
+      handled.delete(channel);
+    },
+  },
+}));
+
+/** The real wrapper only checks the sender; the test calls the handler directly. */
+const security = {
+  guarded: (handler: (...args: unknown[]) => unknown) => handler,
+} as unknown as IpcSecurity;
+
+function fixture() {
+  handled.clear();
+  const pairByLink = vi.fn(async () => ({}));
+  const disconnect = vi.fn();
+  const deps = {
+    store: { deviceName: "this-mac" },
+    machines: { listSummaries: () => [], pairByLink, disconnect },
+    uplink: { state: () => ({ enabled: false }) },
+    ledger: { summary: () => ({}) },
+  } as unknown as MeshIpcDeps;
+  registerMeshIpcHandlers(security, deps);
+  return { pairByLink, disconnect };
+}
+
+// `IpcSecurity.guarded` calls the handler with the IPC event first. The mesh
+// handlers are written payload-first, so the wrapper must drop that event;
+// passing it through made every pairing call fail with "Missing link".
+describe("mesh IPC payloads", () => {
+  it("hands pairing the link instead of the IPC event", async () => {
+    const { pairByLink } = fixture();
+    await handled.get(MESH_IPC.pairByLink)!({ sender: { id: 1 } }, { link: "  doriface://pair#abc  " });
+    expect(pairByLink).toHaveBeenCalledWith(
+      expect.objectContaining({ link: "doriface://pair#abc", replace: false }),
+    );
+  });
+
+  it("hands the machine commands a bare string payload", () => {
+    const { disconnect } = fixture();
+    handled.get(MESH_IPC.disconnectMachine)!({ sender: { id: 1 } }, "machine-1");
+    expect(disconnect).toHaveBeenCalledWith("machine-1");
+  });
+
+  it("still answers the channels that take no payload", () => {
+    fixture();
+    expect(handled.get(MESH_IPC.getState)!({ sender: { id: 1 } })).toMatchObject({
+      deviceName: "this-mac",
+      machines: [],
+    });
+  });
+
+  it("keeps reporting a payload that really is missing its link", async () => {
+    fixture();
+    await expect(handled.get(MESH_IPC.pairByLink)!({ sender: { id: 1 } }, {})).rejects.toThrow(
+      "Missing link",
+    );
+  });
+});

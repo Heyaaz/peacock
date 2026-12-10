@@ -43,7 +43,9 @@ export function registerMeshIpcHandlers(
   const channels: string[] = [];
   const handle = (channel: string, fn: (...args: unknown[]) => unknown): void => {
     channels.push(channel);
-    ipcMain.handle(channel, ipcSecurity.guarded(fn as never));
+    // `guarded` hands the handler the IPC event first; these handlers take only
+    // the renderer's payload, so the event stops at this wrapper.
+    ipcMain.handle(channel, ipcSecurity.guarded((_event: unknown, ...args: unknown[]) => fn(...args)));
   };
 
   handle(MESH_IPC.getState, () => buildState());
