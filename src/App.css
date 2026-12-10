@@ -13730,3 +13730,154 @@ button.diff-line-number:hover {
   min-width: 0;
   place-content: center;
 }
+
+/* Composer: a long paste held as a tile beside the typed text (#264) */
+.composer-pastes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 0;
+}
+.paste-tile {
+  position: relative;
+  display: inline-flex;
+  max-width: 240px;
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.paste-tile:hover,
+.paste-tile:focus-within {
+  border-color: var(--border-strong);
+}
+.paste-tile-open {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 28px 6px 9px;
+  color: var(--text-secondary);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.paste-tile-open:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+}
+.paste-tile-open svg {
+  flex: none;
+}
+.paste-tile-text {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+.paste-tile-label {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paste-tile-text small {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+.paste-tile-remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  place-items: center;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.paste-tile-remove:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+/* Composer: one line per file that did not attach (#266) */
+.composer-rejected {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 10px 0;
+  padding: 7px 8px 7px 10px;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.45;
+  border: 1px dashed color-mix(in srgb, var(--danger) 55%, transparent);
+  border-radius: 8px;
+}
+.composer-rejected ul {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  gap: 2px;
+  list-style: none;
+}
+.composer-rejected li {
+  display: flex;
+  min-width: 0;
+}
+.composer-rejected-name {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-rejected-colon {
+  flex: none;
+  white-space: pre;
+}
+.composer-rejected-reason {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.composer-rejected-dismiss {
+  display: grid;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  place-items: center;
+  color: color-mix(in srgb, var(--danger) 75%, transparent);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.composer-rejected-dismiss:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+/* Composer: the attachment row opens and closes by height instead of in one frame (#272) */
+.composer-collapse {
+  overflow: hidden;
+  transition: height 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+/* A block formatting context of its own, so the margins of what is inside count in the height
+   that is measured instead of collapsing out of it. */
+.composer-collapse-content {
+  display: flow-root;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-collapse {
+    transition: none;
+  }
+}
