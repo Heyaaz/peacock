@@ -10,7 +10,8 @@ This project is licensed as a whole under the GNU Affero General Public License 
   - `packages/crypto` (Noise IK / IKpsk2 / PQ hybrid handshakes, ChaCha20-Poly1305 record layer, CPace pairing, Ed25519/X25519 host identity)
   - `packages/relay-client` (E2EE relay client connector, pair-slot lookup, uplink & mux wire framing)
   - `packages/mesh` (Ed25519 signed mesh membership ledger, R3 view engine, `--compromised` subtree revocation)
-  - `packages/ghostty-wasm` (`ghostty-vt.wasm` built from Ghostty v1.4.0, MIT + AGPL-3.0 patches)
+  - `packages/ghostty-wasm` (`ghostty-vt.wasm` built from Ghostty v1.4.0, MIT + AGPL-3.0 patches, and `engine-pool.ts`)
+  - `apps/web/src/terminal/` (`kitty-png.ts`, `output-pacer.ts`, `synchronized-update.ts`, `hangul-keys.ts`, `file-links.ts`)
 
 ## Peacock (Original Base — MIT)
 - Upstream: https://github.com/Heyaaz/peacock

@@ -1,32 +1,96 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { WTerm } from "@wterm/dom";
+import type { TerminalThemeColors } from "@wterm/core";
 import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
 import { t } from "../i18n";
+import { acquireGhosttyCore } from "../doriterm/ghostty-wasm/engine-pool";
+import { KittyPngTranscoder } from "../doriterm/terminal/kitty-png";
+import { OutputPacer } from "../doriterm/terminal/output-pacer";
+import { ctrlChordFromHangulKey } from "../doriterm/terminal/hangul-keys";
+import { cwdFromOsc7, findTerminalLinkAt, resolveTerminalFilePath } from "../doriterm/terminal/file-links";
 import {
   TERMINAL_OUTPUT_HIGH_WATER,
   TERMINAL_OUTPUT_LOW_WATER,
   createOutputGate,
 } from "./terminal-flow";
+import { TERMINAL_FONTS, terminalKeyAction } from "./terminal-ghostty";
 
 const ghosttyWasmUrl = new URL("../doriterm/ghostty-wasm/wasm/ghostty-vt.wasm", import.meta.url).href;
+const textEncoder = new TextEncoder();
+
+/** Ghostty's default 16-color palette matching Peacock's `readTerminalTheme()`. */
+const GHOSTTY_THEME_COLORS: TerminalThemeColors = {
+  foreground: 0xffffff,
+  background: 0x282c34,
+  cursor: 0xffffff,
+  palette: [
+    0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6,
+    0x666666, 0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
+  ],
+};
 
 export interface GhosttyTerminalViewProps {
   cwd: string;
   active: boolean;
   hidden: boolean;
   session?: string;
+  /** Opens a Cmd/Ctrl+clicked terminal URL in Peacock's embedded browser pane (Shift opens system browser). */
+  onOpenUrl?: (url: string) => void;
+  /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
+  onOpenFilePath?: (filePath: string) => void;
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
 
 let nextGhosttyToken = 100_000;
 
+function readRowText(term: WTerm, row: number): string {
+  const bridge = term.bridge;
+  if (!bridge || row < 0 || row >= bridge.getRows()) return "";
+  const cols = bridge.getCols();
+  let line = "";
+  for (let col = 0; col < cols; col += 1) {
+    const cell = bridge.getCell(row, col);
+    if (cell.width === 0) continue;
+    line += cell.chars ?? (cell.char === 0 ? " " : String.fromCodePoint(cell.char));
+  }
+  return line;
+}
+
+function cellCoordsFromMouseEvent(host: HTMLElement, term: WTerm, event: MouseEvent): { row: number; col: number } | null {
+  const grid = host.querySelector<HTMLElement>(".term-grid") ?? host;
+  const rect = grid.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || term.cols <= 0 || term.rows <= 0) return null;
+  const cellWidth = rect.width / term.cols;
+  const cellHeight = rect.height / term.rows;
+  const col = Math.floor((event.clientX - rect.left) / cellWidth);
+  const row = Math.floor((event.clientY - rect.top) / cellHeight);
+  if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) return null;
+  return { row, col };
+}
+
 /**
  * Ghostty v1.4.0 WebAssembly terminal renderer (`libghostty` via `@wterm/ghostty` + `@wterm/dom`),
- * using Doriterm's patched `ghostty-vt.wasm` (OSC 7501 + Kitty graphics).
+ * upgraded with Doriterm's WASM engine pool (8 terminals per instance), Kitty PNG->RGBA transcoder,
+ * frame-paced output with DEC 2026 synchronized-update paint holds, Hangul 2-set Ctrl chords,
+ * OSC 7/52 handling, and Cmd/Ctrl+click URL/file link opening.
  */
-export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTerminalViewProps) {
+export function GhosttyTerminalView({
+  cwd,
+  active,
+  hidden,
+  session,
+  onOpenUrl,
+  onOpenFilePath,
+}: GhosttyTerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<WTerm | null>(null);
+  const pacerRef = useRef<OutputPacer | null>(null);
   const activeRef = useRef(active);
+  const hiddenRef = useRef(hidden);
+  const liveCwdRef = useRef(cwd);
+  const onOpenUrlRef = useRef(onOpenUrl);
+  const onOpenFilePathRef = useRef(onOpenFilePath);
   const [phase, setPhase] = useState<TerminalPhase>("starting");
   const [detail, setDetail] = useState("");
   const [epoch, setEpoch] = useState(0);
@@ -36,8 +100,31 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
   const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
 
   useEffect(() => {
+    onOpenUrlRef.current = onOpenUrl;
+    onOpenFilePathRef.current = onOpenFilePath;
+  });
+
+  useEffect(() => {
+    liveCwdRef.current = cwd;
+  }, [cwd]);
+
+  useEffect(() => {
     activeRef.current = active;
+    if (!active) return;
+    void document.fonts.ready.then(() => {
+      if (!activeRef.current) return;
+      termRef.current?.fit();
+      termRef.current?.focus();
+    });
   }, [active]);
+
+  useEffect(() => {
+    hiddenRef.current = hidden;
+    pacerRef.current?.setVisible(!hidden);
+    if (!hidden && activeRef.current) {
+      termRef.current?.fit();
+    }
+  }, [hidden]);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -62,6 +149,7 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
     let removeExit = (): void => undefined;
     let removeAttention = (): void => undefined;
     let destroyWterm = (): void => undefined;
+    let removeDomListeners = (): void => undefined;
 
     const gate = createOutputGate({
       highWater: TERMINAL_OUTPUT_HIGH_WATER,
@@ -71,19 +159,22 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
       },
     });
 
-    void (async () => {
-      const [{ WTerm }, { GhosttyCore }] = await Promise.all([
-        import("@wterm/dom"),
-        import("@wterm/ghostty"),
-      ]);
-      if (disposed) return;
+    const fontsLoaded = Promise.all(
+      TERMINAL_FONTS.map(([font, sample]) => document.fonts.load(font, sample)),
+    )
+      .then(() => document.fonts.ready)
+      .catch(() => document.fonts.ready);
 
-      const core = await GhosttyCore.load({
-        wasmPath: ghosttyWasmUrl,
-        scrollbackLines: 5000,
-        foregroundColor: "#ffffff",
-        backgroundColor: "#282c34",
-      });
+    void (async () => {
+      const [{ WTerm }, core] = await Promise.all([
+        import("@wterm/dom"),
+        acquireGhosttyCore(ghosttyWasmUrl, {
+          scrollbackLines: 5000,
+          foregroundColor: "#ffffff",
+          backgroundColor: "#282c34",
+        }),
+        fontsLoaded,
+      ]);
       if (disposed) {
         core.dispose();
         return;
@@ -97,7 +188,18 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
         onData: (data) => {
           if (liveId) bridge.write(liveId, data);
         },
+        onBinary: (data) => {
+          if (liveId) bridge.write(liveId, String.fromCharCode(...data));
+        },
+        onWorkingDirectory: (uri) => {
+          const parsed = cwdFromOsc7(uri);
+          if (parsed) liveCwdRef.current = parsed;
+        },
+        onClipboardWrite: (text) => {
+          void navigator.clipboard?.writeText(text).catch(() => undefined);
+        },
         onResize: (cols, rows) => {
+          pacer.resized(cols);
           if (liveId) bridge.resize(liveId, cols, rows);
         },
       });
@@ -106,7 +208,89 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
         term.destroy();
         return;
       }
-      destroyWterm = () => term.destroy();
+      term.setThemeColors(GHOSTTY_THEME_COLORS);
+      termRef.current = term;
+
+      // Output pipeline: IPC -> OutputGate -> OutputPacer (16 KiB/frame + DEC 2026 hold)
+      //                  -> KittyPngTranscoder (PNG f=100 -> RGBA f=32) -> WTerm.write
+      const kittyPng = new KittyPngTranscoder((bytes) => {
+        if (!disposed) term.write(bytes);
+      });
+      const pacer = new OutputPacer((bytes) => {
+        if (!disposed) kittyPng.push(bytes);
+      });
+      pacer.holdSynchronized((held) => {
+        if (!disposed) term.setRenderingPaused(held);
+      });
+      pacer.setVisible(!hiddenRef.current);
+      pacer.setHidden(document.hidden);
+      pacerRef.current = pacer;
+
+      const onVisibilityChange = (): void => {
+        pacer.setHidden(document.hidden);
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
+
+      // Capture-phase key handler for Peacock terminal shortcuts + Korean 2-set Ctrl chords
+      const onKeyDown = (event: KeyboardEvent): void => {
+        const hangulCtrl = ctrlChordFromHangulKey(event);
+        if (hangulCtrl !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (liveId) bridge.write(liveId, hangulCtrl);
+          return;
+        }
+        const action = terminalKeyAction(event);
+        if (!action) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (action.kind === "send") {
+          if (liveId) bridge.write(liveId, action.data);
+        } else if (action.kind === "clear") {
+          // RIS / clear screen & scrollback
+          term.write("\u001b[2J\u001b[3J\u001b[H");
+        } else {
+          void term.selectAll();
+        }
+      };
+
+      // Cmd/Ctrl+click opens URLs in Peacock's embedded browser pane (Shift -> external browser)
+      // and file paths in Peacock's read-only File Viewer pane.
+      const onClick = (event: MouseEvent): void => {
+        if (!(event.metaKey || event.ctrlKey)) return;
+        const coords = cellCoordsFromMouseEvent(host, term, event);
+        if (!coords) return;
+        const lineText = readRowText(term, coords.row);
+        const match = findTerminalLinkAt(lineText, coords.col);
+        if (!match) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (match.kind === "url") {
+          if (!event.shiftKey && onOpenUrlRef.current) {
+            onOpenUrlRef.current(match.text);
+          } else {
+            window.open(match.text, "_blank", "noopener,noreferrer");
+          }
+          return;
+        }
+        onOpenFilePathRef.current?.(resolveTerminalFilePath(match.text, liveCwdRef.current));
+      };
+
+      host.addEventListener("keydown", onKeyDown, true);
+      host.addEventListener("click", onClick);
+      removeDomListeners = () => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        host.removeEventListener("keydown", onKeyDown, true);
+        host.removeEventListener("click", onClick);
+      };
+
+      destroyWterm = () => {
+        pacer.drop();
+        kittyPng.reset();
+        pacerRef.current = null;
+        termRef.current = null;
+        term.destroy();
+      };
 
       try {
         startRequested = true;
@@ -122,16 +306,25 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
         liveId = started.id;
         setShellId(started.id);
         setNotice(started.notice ?? "");
-        if (started.replay) term.write(started.replay);
+        if (started.replay) {
+          pacer.replay({
+            srtt: () => undefined,
+            hold: (held) => {
+              if (!disposed) term.setRenderingPaused(held);
+            },
+          });
+          pacer.push(textEncoder.encode(started.replay));
+        }
         const accept = (event: { id: string }): boolean => event.id === started.id;
         removeOutput = bridge.onOutput((event: TerminalOutputEvent) => {
           if (!accept(event)) return;
-          gate.push(event.data.length);
-          term.write(event.data);
-          gate.ack(event.data.length);
+          const bytes = textEncoder.encode(event.data);
+          gate.push(bytes.byteLength);
+          pacer.push(bytes, (consumed) => gate.ack(consumed));
         });
         removeExit = bridge.onExit((event: TerminalExitEvent) => {
           if (!accept(event)) return;
+          pacer.streamClosed();
           if (event.disconnected) {
             setPhase("disconnected");
             setDetail("");
@@ -153,7 +346,10 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
           setPhase("exited");
           setDetail(String(started.exitCode));
         }
-        if (activeRef.current) term.focus();
+        if (activeRef.current) {
+          term.fit();
+          term.focus();
+        }
       } catch (error) {
         if (disposed) return;
         setPhase("error");
@@ -167,9 +363,11 @@ export function GhosttyTerminalView({ cwd, active, hidden, session }: GhosttyTer
 
     return () => {
       disposed = true;
+      removeDomListeners();
       removeOutput();
       removeExit();
       removeAttention();
+      gate.reset();
       destroyWterm();
       if (startRequested) void bridge.dispose(token).catch(() => undefined);
     };

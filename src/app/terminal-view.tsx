@@ -65,6 +65,8 @@ export function TerminalView(props: TerminalViewProps) {
           active={props.active}
           hidden={props.hidden}
           session={props.session}
+          onOpenUrl={props.onOpenUrl}
+          onOpenFilePath={props.onOpenFilePath}
         />
       </Suspense>
     );
