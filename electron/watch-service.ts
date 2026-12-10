@@ -245,6 +245,8 @@ export class WatchService {
   private enabled = true;
   private digestCadence: WatchDigestCadence = DEFAULT_WATCH_DIGEST_CADENCE;
   private lastDigestAt?: string;
+  /** config.json exists and could not be read; see `configUnreadable`. */
+  private configCorrupt = false;
   private loading?: Promise<void>;
   private chain: Promise<unknown> = Promise.resolve();
   private ticking?: Promise<void>;
@@ -569,25 +571,44 @@ export class WatchService {
   }
 
   private load(): Promise<void> {
-    this.loading ??= this.loadNow();
+    if (!this.loading) {
+      const loading = this.loadNow();
+      this.loading = loading;
+      // A load that failed is not remembered: the next change or tick reads the files again,
+      // instead of every later call getting the same rejection until the app restarts.
+      loading.catch(() => {
+        if (this.loading === loading) this.loading = undefined;
+      });
+    }
     return this.loading;
   }
 
   private async loadNow(): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    let raw: string | undefined;
     try {
-      const config = JSON.parse(await readFile(this.configFile(), "utf8")) as {
-        enabled?: unknown;
-        digestCadence?: unknown;
-        lastDigestAt?: unknown;
-      };
-      this.enabled = config?.enabled !== false;
-      if ((WATCH_DIGEST_CADENCES as readonly unknown[]).includes(config?.digestCadence))
-        this.digestCadence = config.digestCadence as WatchDigestCadence;
-      if (typeof config?.lastDigestAt === "string" && Number.isFinite(Date.parse(config.lastDigestAt)))
-        this.lastDigestAt = config.lastDigestAt;
-    } catch {
-      // No switch written yet: watching is on.
+      raw = await readFile(this.configFile(), "utf8");
+    } catch (error) {
+      // No switch written yet: watching is on. Any other failure is a file that is there and cannot
+      // be read, which is not the same thing and is not written over.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.configUnreadable(error);
+    }
+    if (raw !== undefined) {
+      try {
+        const config = JSON.parse(raw) as {
+          enabled?: unknown;
+          digestCadence?: unknown;
+          lastDigestAt?: unknown;
+        } | null;
+        if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("not a settings object");
+        this.enabled = config.enabled !== false;
+        if ((WATCH_DIGEST_CADENCES as readonly unknown[]).includes(config.digestCadence))
+          this.digestCadence = config.digestCadence as WatchDigestCadence;
+        if (typeof config.lastDigestAt === "string" && Number.isFinite(Date.parse(config.lastDigestAt)))
+          this.lastDigestAt = config.lastDigestAt;
+      } catch (error) {
+        this.configUnreadable(error);
+      }
     }
     // The digest clock starts the first time the service runs, and is kept, so an app that is
     // restarted more often than the cadence still sends its digests.
@@ -609,10 +630,28 @@ export class WatchService {
     }
   }
 
-  private writeConfig(
+  /**
+   * The settings file is there but unreadable. The defaults are used in memory, and the file is
+   * left as it is: writing the defaults over it would turn a switch the person set to off back on.
+   */
+  private configUnreadable(error: unknown): void {
+    this.configCorrupt = true;
+    this.log(
+      `watch config.json could not be read, so the defaults are used and the file is kept: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  private async writeConfig(
     change: Partial<{ enabled: boolean; digestCadence: WatchDigestCadence; lastDigestAt: string }>,
   ): Promise<void> {
-    return atomicJson(this.configFile(), {
+    if (this.configCorrupt) {
+      // The digest clock is only kept in memory while the file cannot be trusted. A setting the
+      // person changes now is theirs to keep: it replaces the file, which is put aside first.
+      if (change.enabled === undefined && change.digestCadence === undefined) return;
+      await rename(this.configFile(), `${this.configFile()}.corrupt`).catch(() => undefined);
+      this.configCorrupt = false;
+    }
+    await atomicJson(this.configFile(), {
       enabled: this.enabled,
       digestCadence: this.digestCadence,
       ...(this.lastDigestAt ? { lastDigestAt: this.lastDigestAt } : {}),

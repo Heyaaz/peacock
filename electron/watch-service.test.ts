@@ -448,3 +448,127 @@ describe("watch input validation", () => {
     expect(() => validateWatchFeedback({ findingId: "f", verdict: "useful", note: 3 })).toThrow();
   });
 });
+
+describe("an ended watch turned back on", () => {
+  const reviewsOf = (...ids: string[]) => ids.map((id) => ({ id, author: { login: `reviewer-${id}` }, state: "COMMENTED" }));
+
+  it("looks afresh instead of reporting everything that came in while it was ended", async () => {
+    const watches = service();
+    const created = await watches.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    answers.push(pull({ reviews: reviewsOf("r1") }));
+    await watches.tick();
+    now = T0 + HOUR;
+    answers.push(pull({ state: "MERGED", reviews: reviewsOf("r1") }));
+    await watches.tick();
+    expect((await watches.read()).watches[0]).toMatchObject({ status: "ended", endReason: "merged" });
+
+    // reopened a day later, after two reviews and a failing check
+    now = T0 + 25 * HOUR;
+    await watches.resume(created.id);
+    expect((await watches.read()).watches[0]).toMatchObject({ status: "active", baselined: false });
+    answers.push(pull({ reviews: reviewsOf("r1", "r2", "r3"), statusCheckRollup: [check("build", "FAILURE")] }));
+    await watches.tick();
+    expect((await watches.read()).findings).toEqual([]);
+    expect(notices).toEqual([]);
+    expect((await watches.read()).watches[0].baselined).toBe(true);
+
+    // the look after that is compared with the one just made
+    now = T0 + 26 * HOUR;
+    answers.push(pull({ reviews: reviewsOf("r1", "r2", "r3", "r4"), statusCheckRollup: [check("build", "FAILURE")] }));
+    await watches.tick();
+    const { findings } = await watches.read();
+    expect(findings.map((finding) => finding.reviewer)).toEqual(["reviewer-r4"]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it("looks afresh when the same pull request is watched again", async () => {
+    const watches = service();
+    await watches.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    answers.push(pull({ reviews: reviewsOf("r1") }));
+    await watches.tick();
+    now = T0 + HOUR;
+    answers.push(pull({ state: "CLOSED", reviews: reviewsOf("r1") }));
+    await watches.tick();
+    now = T0 + 30 * HOUR;
+    await watches.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    answers.push(pull({ reviews: reviewsOf("r1", "r2") }));
+    await watches.tick();
+    expect((await watches.read()).findings).toEqual([]);
+  });
+
+  it("still reports what changed while a paused watch was paused", async () => {
+    const watches = service();
+    const created = await watches.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    answers.push(pull({ reviews: reviewsOf("r1") }));
+    await watches.tick();
+    now = T0 + HOUR;
+    answers.push(new Error("To get started with GitHub CLI, please run:  gh auth login"));
+    await watches.tick();
+    expect((await watches.read()).watches[0].status).toBe("paused");
+    now = T0 + 5 * HOUR;
+    await watches.resume(created.id);
+    answers.push(pull({ reviews: reviewsOf("r1", "r2") }));
+    await watches.tick();
+    expect((await watches.read()).findings.map((finding) => finding.reviewer)).toEqual(["reviewer-r2"]);
+  });
+});
+
+describe("loading the watch files", () => {
+  it("tries again after a load that failed, instead of keeping the failure", async () => {
+    const blocked = path.join(directory, "blocked");
+    // a file where the watch directory should be: the first load cannot make the directory
+    await writeFile(blocked, "not a directory");
+    const watches = service({ directory: blocked });
+    await expect(watches.read()).rejects.toThrow();
+    await expect(watches.read()).rejects.toThrow();
+    await rm(blocked, { force: true });
+    const state = await watches.read();
+    expect(state).toMatchObject({ enabled: true, watches: [], findings: [] });
+    await watches.create({ repo: "acme/widgets", number: 12, title: "" });
+    expect((await watches.read()).watches).toHaveLength(1);
+  });
+
+  it("does not write the defaults over a settings file it cannot read", async () => {
+    const config = path.join(directory, "config.json");
+    await writeFile(config, '{"enabled": false, "digestCa');
+    const logs: string[] = [];
+    const watches = service({ log: (message) => logs.push(message) });
+    // in memory the defaults hold: watching is on
+    expect(await watches.read()).toMatchObject({ enabled: true });
+    expect(logs.some((message) => message.includes("config.json"))).toBe(true);
+    await watches.create({ repo: "acme/widgets", number: 12, title: "" });
+    answers.push(pull());
+    await watches.tick();
+    now = T0 + 25 * HOUR;
+    answers.push(pull());
+    await watches.tick();
+    // neither the digest clock at load nor a digest rewrote it
+    expect(await readFile(config, "utf8")).toBe('{"enabled": false, "digestCa');
+    expect(await readdir(directory)).not.toContain("config.json.corrupt");
+  });
+
+  it("keeps the unreadable file aside when the person changes a setting, then saves theirs", async () => {
+    const config = path.join(directory, "config.json");
+    await writeFile(config, "{ not json");
+    const watches = service();
+    await watches.read();
+    expect(await watches.setEnabled(false)).toBe(false);
+    expect(await readFile(`${config}.corrupt`, "utf8")).toBe("{ not json");
+    expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({ enabled: false });
+    expect((await service().read()).enabled).toBe(false);
+    // from here on it is an ordinary file
+    await watches.setDigestCadence("daily");
+    expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({ enabled: false, digestCadence: "daily" });
+  });
+
+  it("treats a settings file that is JSON of the wrong shape as unreadable, and a missing one as new", async () => {
+    const config = path.join(directory, "config.json");
+    await writeFile(config, "[1, 2]");
+    expect((await service().read()).enabled).toBe(true);
+    expect(await readFile(config, "utf8")).toBe("[1, 2]");
+    await rm(config);
+    await service().read();
+    expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({ enabled: true });
+    expect(await readdir(directory)).not.toContain("config.json.corrupt");
+  });
+});

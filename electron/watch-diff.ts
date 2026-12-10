@@ -396,14 +396,30 @@ export function applyFailure(
   return { ...record, watch };
 }
 
-/** Turned back on by the person: due at once, and the unseen findings before now no longer count. */
+/**
+ * Turned back on by the person: due at once, and the unseen findings before now no longer count.
+ *
+ * A paused watch keeps its last look, so what changed while it was paused is reported. An ended
+ * one (the pull request merged or closed, then reopened) has not looked for as long as it was
+ * ended, and its last look says nothing about now: comparing against it would turn every review
+ * and check run that came in the meantime into a finding at once. It looks afresh instead, and
+ * that first look is its baseline again.
+ */
 export function applyResume(record: WatchRecord, now: number): WatchRecord {
   const at = iso(now);
-  const watch: PullWatch = { ...record.watch, status: "active", unseenSince: at, nextCheckAt: at };
+  const ended = record.watch.status === "ended";
+  const watch: PullWatch = {
+    ...record.watch,
+    status: "active",
+    unseenSince: at,
+    nextCheckAt: at,
+    ...(ended ? { baselined: false } : {}),
+  };
   delete watch.pauseReason;
   delete watch.pauseDetail;
   delete watch.endReason;
-  return { ...record, watch };
+  // the last look is dropped with the baseline, so nothing is compared against it
+  return ended ? { version: record.version, watch, findings: record.findings } : { ...record, watch };
 }
 
 /** Whether the watch should look now. */

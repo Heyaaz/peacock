@@ -276,6 +276,43 @@ describe("applyLook", () => {
     expect(unseenStreak(resumed.findings, resumed.watch.unseenSince)).toBe(0);
   });
 
+  it("looks afresh when an ended watch is turned back on: what came in meanwhile is the baseline, not findings", () => {
+    const watching = record({ snapshot: snapshot({ reviews: [{ id: "r1", author: "alice", state: "commented" }] }) });
+    const ended = applyLook(watching, snapshot({ state: "merged", reviews: [{ id: "r1", author: "alice", state: "commented" }] }), context(T0));
+    expect(ended.watch.status).toBe("ended");
+    // the pull request is reopened and has had reviews and a failing check in the meantime
+    const resumed = applyResume(ended, T0 + 30 * HOUR);
+    expect(resumed.watch).toMatchObject({ status: "active", baselined: false });
+    expect(resumed.watch.endReason).toBeUndefined();
+    expect(resumed.snapshot).toBeUndefined();
+    const crowded = snapshot({
+      checks: [failing("build")],
+      reviews: [
+        { id: "r1", author: "alice", state: "commented" },
+        { id: "r2", author: "bob", state: "changes-requested" },
+        { id: "r3", author: "carol", state: "approved" },
+      ],
+    });
+    const baseline = applyLook(resumed, crowded, context(T0 + 30 * HOUR));
+    expect(baseline.findings).toEqual([]);
+    expect(baseline.watch.baselined).toBe(true);
+    // from the baseline on it reports as usual
+    const next = applyLook(baseline, snapshot({ ...crowded, reviews: [...crowded.reviews, { id: "r4", author: "dave", state: "commented" }] }), context(T0 + 31 * HOUR));
+    expect(next.findings.map((finding) => finding.reviewer)).toEqual(["dave"]);
+  });
+
+  it("keeps a paused watch's last look when it is turned back on, so what changed meanwhile is reported", () => {
+    const paused = record({
+      watch: watch({ status: "paused", pauseReason: "unauthenticated" }),
+      snapshot: snapshot({ reviews: [{ id: "r1", author: "alice", state: "commented" }] }),
+    });
+    const resumed = applyResume(paused, T0 + HOUR);
+    expect(resumed.watch).toMatchObject({ status: "active", baselined: true });
+    expect(resumed.snapshot).toEqual(paused.snapshot);
+    const looked = applyLook(resumed, snapshot({ reviews: [{ id: "r1", author: "alice", state: "commented" }, { id: "r2", author: "bob", state: "commented" }] }), context(T0 + HOUR));
+    expect(looked.findings.map((finding) => finding.reviewer)).toEqual(["bob"]);
+  });
+
   it("gives each finding its watch's delivery", () => {
     const quiet = applyLook(record({ watch: watch({ delivery: "digest" }) }), snapshot({ checks: [failing("build")] }), context(T0));
     expect(quiet.findings[0].delivery).toBe("digest");
