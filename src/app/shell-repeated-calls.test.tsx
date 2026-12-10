@@ -1,19 +1,15 @@
 /**
  * @vitest-environment happy-dom
  */
-import { act, createElement } from "react";
+import { act, createElement, useImperativeHandle, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  DEFAULT_MODEL_PRESET,
-  DEFAULT_NOTIFICATION_PREFERENCES,
-  DEFAULT_TOOL_VIEW_MODE,
-} from "../../shared/agent-contract";
-import type { AgentControlPreferences, TranscriptPageRequest } from "../../shared/agent-contract";
-import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
+import type { TranscriptPageRequest } from "../../shared/agent-contract";
 import { selectTranscriptPage } from "../../shared/transcript-page";
 import type { AgentEvent, AgentSession, TranscriptItem } from "../backend/types";
 import { composerSnapshots } from "./composer-session";
+
+const composer = vi.hoisted(() => ({ steered: 0, hasInput: true }));
 
 const server = vi.hoisted(() => ({
   items: [] as TranscriptItem[],
@@ -74,7 +70,20 @@ vi.mock("../backend/use-agent-backend", () => {
 });
 vi.mock("./sidebar", () => ({ Sidebar: () => null }));
 vi.mock("./composer", () => ({
-  Composer: () => createElement("form", { className: "composer" }, createElement("textarea")),
+  // the shell asks the composer for "tell the turn which way to go" through its handle
+  Composer: ({ ref }: { ref?: Ref<{ focusForSteer: () => boolean }> }) => {
+    useImperativeHandle(
+      ref,
+      () => ({
+        focusForSteer: () => {
+          composer.steered += 1;
+          return composer.hasInput;
+        },
+      }),
+      [],
+    );
+    return createElement("form", { className: "composer" }, createElement("textarea"));
+  },
   subscribeComposerReleaseRetry: () => () => undefined,
   releaseQueuedSession: async () => undefined,
   prefillComposerDraft: () => undefined,
@@ -157,6 +166,8 @@ describe("the repeated-call chip in the shell", () => {
     server.status = "running";
     server.revision = 1;
     server.cancelRun.mockClear();
+    composer.steered = 0;
+    composer.hasInput = true;
   });
 
   afterEach(() => {
@@ -180,73 +191,22 @@ describe("the repeated-call chip in the shell", () => {
   const steerButton = (): HTMLButtonElement =>
     [...chip()!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "방향 알려주기")!;
   const input = (): HTMLTextAreaElement => host!.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-  const prefer = (runningSubmission: "queue" | "steer"): void => {
-    const preferences = {
-      workspace: "",
-      workspaceLabel: "",
-      modelPreset: DEFAULT_MODEL_PRESET,
-      permissionHandling: "prompt",
-      agents: {},
-      thoughtsExpanded: false,
-      toolViewMode: DEFAULT_TOOL_VIEW_MODE,
-      notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
-      desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
-      language: "ko",
-      runningSubmission,
-    } as AgentControlPreferences;
-    // The rest of the bridge is absent, as in a browser, except what the shell calls at start-up
-    // without asking first: subscriptions give back their unsubscribe, settings calls answer nothing.
-    const settings = new Proxy(
-      { getPreferences: async () => preferences },
-      { get: (target, prop, receiver) => (Reflect.has(target, prop) ? Reflect.get(target, prop, receiver) : async () => undefined) },
-    );
-    (window as { agentControlDesktop?: unknown }).agentControlDesktop = new Proxy(
-      { settings },
-      {
-        get: (target, prop, receiver) => {
-          if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
-          return typeof prop === "string" && /^on[A-Z]/u.test(prop) ? () => () => undefined : undefined;
-        },
-      },
-    );
-  };
 
-  it("fills in /steer on 방향 알려주기 while the composer would hold what is typed for the turn's end", async () => {
+  it("asks the composer to steer on 방향 알려주기, and leaves the draft to it", async () => {
     await mount();
     await act(async () => steerButton().click());
-    expect(input().value).toBe("/steer ");
-    expect(document.activeElement).toBe(input());
-    expect(input().selectionStart).toBe(7);
-  });
-
-  it("puts /steer in front of a draft, and not twice", async () => {
-    await mount();
-    input().value = "다른 방법으로";
-    await act(async () => steerButton().click());
-    expect(input().value).toBe("/steer 다른 방법으로");
-    await act(async () => steerButton().click());
-    expect(input().value).toBe("/steer 다른 방법으로");
-  });
-
-  it("only focuses the composer when the preference already steers", async () => {
-    prefer("steer");
-    await mount();
-    await act(async () => steerButton().click());
+    expect(composer.steered).toBe(1);
+    // the chip no longer writes the textarea itself: the draft is the composer's
     expect(input().value).toBe("");
-    expect(document.activeElement).toBe(input());
   });
 
-  it("fills in /steer in steer mode too when a request is already held, which a plain one would queue behind", async () => {
-    prefer("steer");
-    composerSnapshots.set("s-1", {
-      value: "",
-      images: [],
-      files: [],
-      pendingQueue: [{ id: "local-1", text: "나중에", mode: "followUp", label: "Queued", images: [], files: [] }],
-    });
+  it("only focuses the input when the composer has none to steer through", async () => {
+    composer.hasInput = false;
     await mount();
     await act(async () => steerButton().click());
-    expect(input().value).toBe("/steer ");
+    expect(composer.steered).toBe(1);
+    expect(document.activeElement).toBe(input());
+    expect(input().value).toBe("");
   });
 
   it("goes away when the result changes", async () => {

@@ -32,6 +32,7 @@ import {
   Composer,
   prefillComposerDraft,
   submitComposerInput,
+  type ComposerHandle,
 } from "./composer";
 import {
   GlobalSearchDialog,
@@ -91,8 +92,7 @@ import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
 import { SubagentsPanel, TurnStatusLine } from "./turn-status";
-import { focusComposerForSteer, focusComposerInput } from "./composer-focus";
-import { composerQueue } from "./composer-session";
+import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
 import { ContextBar, ContextDialog } from "./context-usage";
@@ -917,6 +917,8 @@ export default function App() {
   // The call an agent keeps repeating with the same result, offered as a chip beside the turn status.
   const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
   const composerWrapRef = useRef<HTMLDivElement>(null);
+  // the composer's own handle: what the chip beside the turn status asks of it
+  const composerHandleRef = useRef<ComposerHandle>(null);
 
   // on a narrow window the browser or inspector is laid over the conversation and would hide a
   // card waiting on the person: it closes once when a card arrives (use-cards-first.ts)
@@ -1485,13 +1487,9 @@ export default function App() {
               onSteer: () => {
                 const root = composerWrapRef.current;
                 // A terminal agent's composer types into its terminal as it is. The chat composers
-                // (GJC, omp, Antigravity) read a `/steer ` prefix, which a held draft needs.
-                if (agentChat) focusComposerInput(root);
-                else
-                  focusComposerForSteer(root, {
-                    runningSubmission: preferences.runningSubmission,
-                    hasPending: composerQueue(sessionId).some((entry) => !entry.delivered),
-                  });
+                // (GJC, omp, Antigravity) read a `/steer ` prefix, which a held draft needs, and the
+                // composer puts it in itself.
+                if (agentChat || !composerHandleRef.current?.focusForSteer()) focusComposerInput(root);
               },
             }
           : {})}
@@ -1969,6 +1967,7 @@ export default function App() {
                 )}
                 <NudgeCard />
                 <Composer
+                  ref={composerHandleRef}
                   sessionId={selectedSession.id}
                   running={composerTurnLive(
                     selectedSession,
