@@ -11622,3 +11622,88 @@ button.diff-line-number:hover {
   user-select: none;
   opacity: 0.6;
 }
+
+/* ---- Approval card: arguments in words, numbered choices ---- */
+.tool-approval-fields {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  margin: 0 11px 10px 50px;
+}
+.tool-approval-fields > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(64px, 84px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+.tool-approval-fields dt {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+.tool-approval-fields dd {
+  max-height: 9.5em;
+  margin: 0;
+  overflow: auto;
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool-approval-fields dd.is-code {
+  font:
+    11px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.tool-approval-rest {
+  margin: 0 11px 10px 50px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+.tool-approval-rest > summary {
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.tool-approval-rest > ul {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tool-approval-rest li {
+  overflow-wrap: anywhere;
+}
+.tool-card > footer.tool-card-approval {
+  flex-wrap: wrap;
+}
+.tool-card-approval .permission-keys {
+  color: var(--text-tertiary);
+}
+/* The number is drawn, not typed, so a button's text stays the answer alone. */
+.permission-options button[data-key]::before {
+  content: attr(data-key);
+  display: inline-grid;
+  min-width: 14px;
+  height: 14px;
+  place-items: center;
+  font:
+    600 9.5px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 4px;
+}
+/* Only the picked choice carries a ring. The pointer passing over a button keeps its own hover
+   tint, which a ring does not share, so a hovered button never reads as the picked one. */
+.permission-options button[data-picked="true"] {
+  box-shadow: 0 0 0 2px rgba(240, 100, 22, 0.6);
+}
+.permission-options button:focus-visible {
+  outline: 2px solid rgba(240, 100, 22, 0.9);
+  outline-offset: 2px;
+}

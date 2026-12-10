@@ -17,7 +17,7 @@ export interface ToolSummary {
   output?: CompactText;
 }
 
-interface ToolInput {
+export interface ToolInput {
   record?: Record<string, unknown>;
   text?: string;
 }
@@ -54,7 +54,7 @@ function previewRecord(text: string): Record<string, unknown> {
   return record;
 }
 
-function parseInput(command: string | undefined): ToolInput {
+export function parseToolInput(command: string | undefined): ToolInput {
   const text = command?.trim();
   if (!text) return {};
   try {
@@ -171,7 +171,7 @@ const SUMMARIZERS: Record<string, Summarizer> = {
 };
 
 export function summarizeTool(tool: ToolActivity): ToolSummary {
-  const input = parseInput(tool.command);
+  const input = parseToolInput(tool.command);
   const output = readableOutput(tool.output);
   const summary = (SUMMARIZERS[tool.name] ?? genericSummary)(tool, input, output);
   if (tool.diff) return { ...summary, output: undefined };

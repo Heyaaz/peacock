@@ -1,0 +1,79 @@
+/**
+ * How an approval card is answered without the pointer: the choices are numbered, the
+ * arrow keys move between them, and a click that arrives right after the card moved
+ * is not taken for an answer. Plain functions; `use-approval-choice.ts` wires them to
+ * the window.
+ */
+
+/** The choice a number key names, when the card has one by that number. */
+export function choiceForDigit(key: string, count: number): number | undefined {
+  if (!/^[1-9]$/u.test(key)) return undefined;
+  const index = Number(key) - 1;
+  return index < count ? index : undefined;
+}
+
+/** Where ArrowUp and ArrowDown go from `index`, wrapping at either end. */
+export function stepChoice(index: number, count: number, key: string): number {
+  if (count <= 0) return 0;
+  if (key === "ArrowDown") return (index + 1) % count;
+  if (key === "ArrowUp") return (index - 1 + count) % count;
+  return index;
+}
+
+/**
+ * The choice that is picked: the one the person picked while it is still offered, the first
+ * otherwise. Nothing here reads the pointer, so passing over a choice never moves it.
+ */
+export function pickedChoice(optionIds: readonly string[], picked: string | undefined): number {
+  const index = picked === undefined ? -1 : optionIds.indexOf(picked);
+  return index >= 0 ? index : 0;
+}
+
+/**
+ * How long a card must have held still before a click on it answers. A card that was just
+ * scrolled to, or has just grown a line, moves under a pointer that has not: the click then
+ * lands on the answer that slid into place, not the one aimed at. Browsers hold a permission
+ * prompt's buttons for the same reason.
+ */
+export const SETTLE_MS = 350;
+/** A move this soon after a wheel, touch or key is the person's own scrolling, which they can see. */
+export const OWN_SCROLL_MS = 200;
+/** Smaller than a device pixel: subpixel rounding is not a move. */
+const MOVE_EPSILON_PX = 0.5;
+
+export interface SettleState {
+  /** The card's top edge in the window, as last seen. */
+  top: number | undefined;
+  /** Clicks are held back until then (performance.now). */
+  holdUntil: number;
+}
+
+/** A card that has just appeared holds still for the whole interval before it can be answered. */
+export function appearedAt(now: number): SettleState {
+  return { top: undefined, holdUntil: now + SETTLE_MS };
+}
+
+/**
+ * One reading of the card's position. A move nobody asked for (content above it measured,
+ * a reveal re-centring it) restarts the hold; one the person made by scrolling does not.
+ */
+export function observeTop(state: SettleState, top: number, now: number, ownScroll: boolean): SettleState {
+  const moved = state.top !== undefined && Math.abs(top - state.top) > MOVE_EPSILON_PX;
+  return {
+    top,
+    holdUntil: moved && !ownScroll ? Math.max(state.holdUntil, now + SETTLE_MS) : state.holdUntil,
+  };
+}
+
+export function hasSettled(state: SettleState, now: number): boolean {
+  return now >= state.holdUntil;
+}
+
+/**
+ * Whether a click on a choice may answer. Only a click the pointer made is held back: a key
+ * press that activates the focused button (`detail` 0) is aimed at what has focus, and the
+ * person sees the focus ring move.
+ */
+export function clickMayAnswer(detail: number, settled: boolean): boolean {
+  return detail === 0 || settled;
+}
