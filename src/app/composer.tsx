@@ -20,6 +20,8 @@ import {
   withoutReleasedRequest,
   withSteerPrefix,
 } from "../composer-utils";
+import { clipboardFiles, decidePaste, textWithRestoredPaste, withPastedTexts } from "../composer-paste";
+import type { PastedText } from "../composer-paste";
 import {
   activeMention,
   mentionKeyAction,
@@ -38,7 +40,7 @@ import {
   Paperclip,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, Ref } from "react";
+import type { ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
 import { flushSync } from "react-dom";
 import { httpUrls, humanErrorMessage } from "./format";
 import { LinkPreviewCard } from "./primitives";
@@ -77,6 +79,7 @@ import {
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { ComposerAttachments } from "./composer-attachments";
+import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
 import { CommandList } from "./composer-command-list";
 import { MentionList } from "./composer-mention-list";
 import type { MentionFiles } from "./composer-mention-list";
@@ -218,6 +221,9 @@ export const Composer = memo(function Composer({
   const [images, setImages] = useState(() => composerSnapshots.get(sessionId)?.images ?? []);
   const [files, setFiles] = useState(() => composerSnapshots.get(sessionId)?.files ?? []);
   const [attachmentError, setAttachmentError] = useState("");
+  // Long pastes held beside the typed text (see composer-pastes.ts); they leave with the message.
+  const pastes = usePastedTexts(sessionId);
+  const [pasteNotice, setPasteNotice] = useState("");
   const [configNotice, setConfigNotice] = useState("");
   const [choosingImages, setChoosingImages] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -264,7 +270,7 @@ export const Composer = memo(function Composer({
   // Anything the user could submit right now. This decides which single action the
   // submit slot exposes, so send and stop can never render together.
   const hasDraft =
-    value.trim().length > 0 || images.length > 0 || files.length > 0;
+    value.trim().length > 0 || images.length > 0 || files.length > 0 || pastes.length > 0;
   const composerRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const commandPaletteRef = useRef<HTMLDivElement>(null);
@@ -371,7 +377,7 @@ export const Composer = memo(function Composer({
     context: {
       sessionId,
       draftEmpty: value.length === 0,
-      hasAttachments: images.length > 0 || files.length > 0,
+      hasAttachments: images.length > 0 || files.length > 0 || pastes.length > 0,
       queued: pendingQueue.some((entry) => !entry.delivered),
       running,
       popupOpen: paletteOpen || mentionOpen,
@@ -556,6 +562,52 @@ export const Composer = memo(function Composer({
     [addDroppedImages, commitPrepared, sessionId, settingsBridge],
   );
 
+  // ⌘V: a screenshot or a copied file is attached the way a drop is, and a long text is held as a
+  // tile instead of filling the box. Anything else is left to the textarea.
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
+    const clipboard = event.clipboardData;
+    if (readOnly || !clipboard) return;
+    const action = decidePaste({
+      text: clipboard.getData("text/plain"),
+      files: clipboardFiles(clipboard),
+      tiles: pastedTextsOf(sessionId).length,
+    });
+    if (action.type === "type") return;
+    event.preventDefault();
+    if (action.type === "attach") {
+      void addDroppedAttachments(action.files);
+      return;
+    }
+    if (!addPastedText(sessionId, action.text)) return;
+    setAttachmentError("");
+    setPasteNotice(
+      t("긴 텍스트를 붙여넣은 텍스트로 첨부했습니다. 누르면 입력창으로 되돌립니다."),
+    );
+  }
+
+  /** Pressing a tile puts its text back in the box, after what is there, with the caret at the end. */
+  function editPastedText(paste: PastedText): void {
+    const taken = takePastedText(sessionId, paste.id);
+    if (!taken) return;
+    const next = textWithRestoredPaste(valueRef.current, taken.text);
+    valueRef.current = next;
+    setValue(next);
+    setCaret(next.length);
+    setPasteNotice("");
+    requestAnimationFrame(() => {
+      const input = textareaRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(next.length, next.length);
+    });
+  }
+
+  function removePastedText(paste: PastedText): void {
+    takePastedText(sessionId, paste.id);
+    setPasteNotice("");
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
   useEffect(() => {
     effortValueRef.current = currentEffort;
   }, [currentEffort]);
@@ -594,6 +646,7 @@ export const Composer = memo(function Composer({
     setFiles(restored.files);
     setPendingQueue(nextQueue);
     setAttachmentError("");
+    setPasteNotice("");
     queueMicrotask(() => {
       setHistoryCursor(-1);
       historyDraftRef.current = "";
@@ -940,7 +993,13 @@ export const Composer = memo(function Composer({
     }
     suggestion.dismiss();
     // `/steer ` speaks into a running turn; a draft that kept it after the turn ended is a plain message
-    const content = withoutIdleSteerPrefix((textareaRef.current?.value ?? value).trim(), running);
+    const typed = withoutIdleSteerPrefix((textareaRef.current?.value ?? value).trim(), running);
+    // The message is the typed words and the long pastes held beside them. Commands are read from
+    // what was typed, and a draft holding a paste counts as one with an attachment, so pasted text
+    // that happens to start with `!` or `/` is never taken for a command.
+    const heldPastes = pastedTextsOf(sessionId);
+    const content = withPastedTexts(typed, heldPastes);
+    const attached = images.length > 0 || files.length > 0 || heldPastes.length > 0;
     if (
       content &&
       isDuplicateSubmission(
@@ -956,7 +1015,7 @@ export const Composer = memo(function Composer({
     if (submission) lastSubmissionRef.current = submission;
     // GJC CLI semantics: an empty submit interrupts a live run and releases the
     // queue this composer has been holding. With nothing held it is a no-op.
-    if (!content && images.length === 0 && files.length === 0) {
+    if (!content && !attached) {
       if (!pendingQueue.some((entry) => !entry.delivered && !entry.blocked && !entry.sending))
         return;
       void releasePendingQueue();
@@ -964,21 +1023,21 @@ export const Composer = memo(function Composer({
     }
     // The app's own sign-in, not GJC's: sent on, the model answers that /login is a
     // terminal command.
-    if (onLogin && /^\/login(?:\s|$)/iu.test(content) && images.length === 0 && files.length === 0) {
+    if (onLogin && /^\/login(?:\s|$)/iu.test(typed) && !attached) {
       if (textareaRef.current) textareaRef.current.value = "";
       setValue("");
       onLogin();
       return;
     }
     // GJC's past sessions, picked in the window: GJC itself has no `/resume` over its SDK
-    if (onResumePicker && /^\/resume\s*$/iu.test(content) && images.length === 0 && files.length === 0) {
+    if (onResumePicker && /^\/resume\s*$/iu.test(typed) && !attached) {
       if (textareaRef.current) textareaRef.current.value = "";
       setValue("");
       onResumePicker();
       return;
     }
-    const modelCommand = content.match(/^\/(?:model|models)(?:\s+(.+))?$/iu);
-    if (modelCommand && images.length === 0 && files.length === 0) {
+    const modelCommand = typed.match(/^\/(?:model|models)(?:\s+(.+))?$/iu);
+    if (modelCommand && !attached) {
       const query = modelCommand[1]?.trim();
       if (!query) {
         if (modelOption) {
@@ -998,24 +1057,20 @@ export const Composer = memo(function Composer({
       setAttachmentError("");
       return;
     }
-    if (content) {
+    if (typed) {
       const history = promptHistoryRef.current.get(sessionId) ?? [];
-      if (history.at(-1) !== content)
+      if (history.at(-1) !== typed)
         promptHistoryRef.current.set(
           sessionId,
-          [...history, content].slice(-100),
+          [...history, typed].slice(-100),
         );
     }
     const held = pendingQueue.filter((entry) => !entry.delivered);
     const liveTurn = running || held.length > 0;
-    const immediateSdkCommand = isImmediateSdkCommandSubmission(
-      content,
-      commands,
-      images.length > 0 || files.length > 0,
-    );
+    const immediateSdkCommand = isImmediateSdkCommandSubmission(typed, commands, attached);
     // `/btw` asks beside the turn rather than into it, even before the runtime's
     // command list has said whether it can answer.
-    const sideQuestion = /^\/btw(?:\s|$)/iu.test(content) && images.length === 0 && files.length === 0;
+    const sideQuestion = /^\/btw(?:\s|$)/iu.test(typed) && !attached;
     const steer = immediateSteerText(content, {
       running,
       runningSubmission,
@@ -1061,6 +1116,8 @@ export const Composer = memo(function Composer({
     historyDraftRef.current = "";
     setImages([]);
     setFiles([]);
+    clearPastedTexts(sessionId);
+    setPasteNotice("");
     // Clicking the send arrow removes that focused button when the draft clears and
     // leaves focus on <body>. The advertised second Enter can only reach handleKeyDown
     // when the textarea owns focus, so restore it after every submission.
@@ -1483,6 +1540,9 @@ export const Composer = memo(function Composer({
       <ComposerAttachments
         images={images}
         files={files}
+        pastes={pastes}
+        onEditPaste={editPastedText}
+        onRemovePaste={removePastedText}
         onRemoveImage={(image) => {
           discardPrepared([image]);
           setImages((current) =>
@@ -1503,6 +1563,11 @@ export const Composer = memo(function Composer({
       {attachmentError && (
         <small className="composer-error">{attachmentError}</small>
       )}
+      {pasteNotice && (
+        <small className="composer-hint" role="status">
+          {pasteNotice}
+        </small>
+      )}
       {configNotice && !modelOption && (
         <small className="composer-hint">{configNotice}</small>
       )}
@@ -1519,6 +1584,7 @@ export const Composer = memo(function Composer({
         disabled={readOnly}
         onChange={(event) => {
           setValue(event.target.value);
+          setPasteNotice("");
           setCaret(event.target.selectionStart);
           // Leaving the token ends its dismissal, so the next `@` opens the popup.
           if (!activeMention(event.target.value, event.target.selectionStart))
@@ -1554,6 +1620,7 @@ export const Composer = memo(function Composer({
           });
         }}
         onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
       />
       {suggestion.text !== null && (
         <>

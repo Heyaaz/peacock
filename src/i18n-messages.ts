@@ -1655,4 +1655,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "GJC 기록을 최신으로 맞추지 못해, 가장 최근 사용량이 빠졌을 수 있습니다.": "GJC's log could not be brought up to date, so the newest usage may be missing.",
   "날짜는 이 컴퓨터의 시간대 기준이고, 주는 월요일에 시작합니다.": "Days follow this computer's time zone, and weeks start on Monday.",
   "이 기간에 GJC 사용 기록이 없습니다": "No GJC usage in this period",
+  "붙여넣은 텍스트": "Pasted text",
+  "붙여넣은 텍스트 {0}": "Pasted text {0}",
+  "{0} 입력창으로 되돌리기": "Put {0} back in the message box",
+  "{0} 삭제": "Remove {0}",
+  "{0}줄 · {1}자": "{0} lines · {1} characters",
+  "긴 텍스트를 붙여넣은 텍스트로 첨부했습니다. 누르면 입력창으로 되돌립니다.": "The long text was attached as pasted text. Press it to put it back in the message box.",
 };
