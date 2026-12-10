@@ -1671,4 +1671,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "디스크의 파일이 아니라 첨부할 수 없습니다. 파일을 끌어다 놓거나 파일 첨부 버튼을 사용해 주세요.": "Not a file on disk, so it cannot be attached. Drop the file or use the attach file button.",
   "이 알림 닫기": "Dismiss this notice",
   "첨부하지 못한 파일 알림 {0}개 닫기": "Dismiss these {0} notices about files that were not attached",
+  "파일을 찾지 못했습니다. 다시 첨부하세요.": "The file could not be found. Attach it again.",
+  "앱을 다시 시작하거나 새로 고친 뒤에는 되살릴 수 없습니다. 다시 첨부하세요.": "It cannot be restored after the app restarts or reloads. Attach it again.",
 };

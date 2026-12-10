@@ -67,6 +67,7 @@ import {
   mergeRecoveredDraft,
   acknowledgeComposerDraftRecoveries,
   parkComposerSession,
+  prefillComposerDraft,
   publishComposerDraftRecovery,
   heldComposerRequest,
   immediateSteerText,
@@ -91,6 +92,8 @@ import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { Collapse } from "./collapse";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
+import { attachmentRefs, draftSaver } from "../composer-draft-store";
+import { useStoredDraft } from "./use-stored-draft";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
 import { CommandList } from "./composer-command-list";
 import { MentionList } from "./composer-mention-list";
@@ -650,6 +653,8 @@ export const Composer = memo(function Composer({
       images: imagesRef.current,
       files: filesRef.current,
     });
+    // Whatever is waiting to be kept is the session being left, and it is written before the move.
+    draftSaver.flush();
     const prepared = pendingPreparedRef.current.get(previous);
     if (prepared) {
       const draft = draftsRef.current.get(previous)!;
@@ -755,6 +760,31 @@ export const Composer = memo(function Composer({
     applyRecoveries();
     return unsubscribe;
   }, [sessionId]);
+
+  // The draft survives a reload or a restart: it is kept in storage as it changes, and the one the
+  // last page kept for this session is put back the first time the session is shown. It sits after
+  // the effects above because those settle which session the state belongs to.
+  useStoredDraft({
+    sessionId,
+    ownerRef: draftSessionRef,
+    changes: [value, images, files, pastes],
+    snapshot: () => ({
+      text: valueRef.current,
+      pastes: pastedTextsOf(draftSessionRef.current).map((paste) => paste.text),
+      attachments: attachmentRefs(imagesRef.current, filesRef.current),
+    }),
+    restoreText: (owner, text) => prefillComposerDraft(owner, text),
+    restoreWorkspaceFile: workspaceBridge
+      ? async (owner, relativePath) => {
+          const prepared = await workspaceBridge.attachWorkspaceFiles(owner, [relativePath]);
+          commitPrepared(owner, "files", prepared);
+        }
+      : undefined,
+    reportMissing: (owner, missing) => {
+      if (renderedSessionRef.current === owner)
+        reportRejected(missing.map((entry) => rejection(entry.name, entry.reason)));
+    },
+  });
 
   useEffect(() => {
     saveComposerSnapshot(composerSnapshots, sessionId, {
@@ -1146,6 +1176,8 @@ export const Composer = memo(function Composer({
     clearPastedTexts(sessionId);
     setPasteNotice("");
     setRejected([]);
+    // The message is on its way: the draft that was kept for it must not come back after a restart.
+    draftSaver.discard(sessionId);
     // Clicking the send arrow removes that focused button when the draft clears and
     // leaves focus on <body>. The advertised second Enter can only reach handleKeyDown
     // when the textarea owns focus, so restore it after every submission.

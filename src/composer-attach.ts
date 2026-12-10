@@ -69,6 +69,13 @@ export function unreadableReason(kind: AttachKind): string {
     : t("파일을 읽지 못했습니다. 폴더이거나 이동·삭제됐을 수 있습니다.");
 }
 
+/** Why an attachment the last page held is not back: it cannot be leased again, or its file is gone. */
+export function reattachReason(cause: "lost" | "gone"): string {
+  return cause === "gone"
+    ? t("파일을 찾지 못했습니다. 다시 첨부하세요.")
+    : t("앱을 다시 시작하거나 새로 고친 뒤에는 되살릴 수 없습니다. 다시 첨부하세요.");
+}
+
 /** What the batch is told about the files kept out, one line each, in the order they arrived. */
 export function rejection(name: string, reason: string): RejectedFile {
   return { id: `rejected-${crypto.randomUUID()}`, name, reason };
