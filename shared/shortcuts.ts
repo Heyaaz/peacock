@@ -50,6 +50,12 @@ export interface ShortcutDefinition {
   combos: readonly ShortcutCombo[];
   /** Print the first and last chord (⌘1–⌘9) instead of listing them all. */
   range?: true;
+  /**
+   * Chords that also trigger it without being listed: the key presses that worked before chords
+   * were matched exactly (⌘⇧F finding, ⌘⇧↵ allowing). They are not printed, not in the native
+   * menu and not counted as slots; they only keep an old habit working.
+   */
+  aliases?: readonly ShortcutCombo[];
 }
 
 /** ⌘1–⌘9 open the first nine rows of the session list. */
@@ -80,6 +86,11 @@ export const SHORTCUTS = [
     group: "conversation",
     label: "이 대화에서 찾기",
     combos: [{ meta: true, orCtrl: true, key: "f" }],
+    // ⌘⇧F and ⌃⇧F by letter; ⌥⌘F by position, because Option makes the letter "ƒ"
+    aliases: [
+      { meta: true, orCtrl: true, shift: true, key: "f" },
+      { meta: true, orCtrl: true, alt: true, code: "KeyF" },
+    ],
   },
   {
     id: "sideChat",
@@ -94,12 +105,17 @@ export const SHORTCUTS = [
     group: "run",
     label: "승인 대기 중인 도구 허용",
     combos: [{ meta: true, key: "Enter" }],
+    aliases: [
+      { meta: true, shift: true, key: "Enter" },
+      { meta: true, alt: true, key: "Enter" },
+    ],
   },
   {
     id: "rejectTool",
     group: "run",
     label: "승인 대기 중인 도구 거절",
     combos: [{ meta: true, key: "Backspace" }],
+    aliases: [{ meta: true, shift: true, key: "Backspace" }],
   },
 ] as const satisfies readonly ShortcutDefinition[];
 
@@ -145,7 +161,8 @@ export function matchedComboIndex(id: ShortcutId, event: ShortcutEvent): number 
 }
 
 export function matchesShortcut(id: ShortcutId, event: ShortcutEvent): boolean {
-  return matchedComboIndex(id, event) !== undefined;
+  if (matchedComboIndex(id, event) !== undefined) return true;
+  return shortcut(id).aliases?.some((combo) => matchesCombo(combo, event)) ?? false;
 }
 
 function keyLabel(combo: ShortcutCombo): string {

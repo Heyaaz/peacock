@@ -11,6 +11,7 @@ import {
   matchedComboIndex,
   matchesCombo,
   matchesShortcut,
+  shortcut,
   shortcutAccelerators,
   shortcutGroups,
   type ShortcutCombo,
@@ -37,8 +38,8 @@ describe("matchesShortcut", () => {
   it("accepts Control for ⌘ only where the chord says so", () => {
     expect(matchesShortcut("findInConversation", press("f", { metaKey: true }))).toBe(true);
     expect(matchesShortcut("findInConversation", press("F", { ctrlKey: true }))).toBe(true);
-    expect(matchesShortcut("findInConversation", press("f", { metaKey: true, shiftKey: true }))).toBe(false);
     expect(matchesShortcut("findInConversation", press("f", { metaKey: true, ctrlKey: true }))).toBe(false);
+    expect(matchesShortcut("findInConversation", press("g", { metaKey: true }))).toBe(false);
     expect(matchesShortcut("newSession", press("t", { ctrlKey: true }))).toBe(false);
   });
 
@@ -65,11 +66,35 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut("cycleThinking", press("Tab"))).toBe(false);
     expect(matchesShortcut("cycleThinking", press("Tab", { shiftKey: true, metaKey: true }))).toBe(false);
     expect(matchesShortcut("approveTool", press("Enter", { metaKey: true }))).toBe(true);
-    expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, shiftKey: true }))).toBe(false);
+    expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, ctrlKey: true }))).toBe(false);
+    expect(matchesShortcut("approveTool", press("Enter", { shiftKey: true }))).toBe(false);
     expect(matchesShortcut("approveTool", press("Enter"))).toBe(false);
     expect(matchesShortcut("rejectTool", press("Backspace", { metaKey: true }))).toBe(true);
     expect(matchesShortcut("showShortcuts", press("/", { metaKey: true }))).toBe(true);
     expect(matchesShortcut("showShortcuts", press("/"))).toBe(false);
+  });
+
+  it("still answers the chords that worked before matching was exact, without listing them", () => {
+    // finding: ⌘⇧F and ⌃⇧F by letter, ⌥⌘F by position (Option makes the letter "ƒ")
+    expect(matchesShortcut("findInConversation", press("f", { metaKey: true, shiftKey: true }))).toBe(true);
+    expect(matchesShortcut("findInConversation", press("F", { ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(matchesShortcut("findInConversation", press("ƒ", { code: "KeyF", metaKey: true, altKey: true }))).toBe(true);
+    expect(matchesShortcut("findInConversation", press("f", { metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
+    // allowing: ⌘⇧↵ and ⌥⌘↵
+    expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, shiftKey: true }))).toBe(true);
+    expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, altKey: true }))).toBe(true);
+    expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
+    // rejecting: ⌘⇧⌫
+    expect(matchesShortcut("rejectTool", press("Backspace", { metaKey: true, shiftKey: true }))).toBe(true);
+    expect(matchesShortcut("rejectTool", press("Backspace", { metaKey: true, altKey: true }))).toBe(false);
+    // an alias never turns into another shortcut's chord
+    expect(matchesShortcut("approveTool", press("Backspace", { metaKey: true, shiftKey: true }))).toBe(false);
+    expect(matchesShortcut("rejectTool", press("Enter", { metaKey: true, shiftKey: true }))).toBe(false);
+    // and it is not a slot of its own: the slot index and the native menu only know the listed chords
+    expect(matchedComboIndex("approveTool", press("Enter", { metaKey: true, shiftKey: true }))).toBeUndefined();
+    expect(shortcutAccelerators("approveTool")).toEqual(["CommandOrControl+Return"]);
+    expect(shortcutAccelerators("findInConversation")).toEqual(["CommandOrControl+F"]);
+    expect(shortcutAccelerators("rejectTool")).toEqual(["CommandOrControl+Backspace"]);
   });
 
   it("tells which slot of ⌘1–⌘9 was pressed", () => {
@@ -114,6 +139,12 @@ describe("how shortcuts are printed", () => {
     });
   });
 
+  it("prints none of the aliases", () => {
+    expect(formatShortcut(shortcut("findInConversation"))).toBe("⌘F");
+    for (const definition of SHORTCUTS as readonly ShortcutDefinition[])
+      for (const alias of definition.aliases ?? []) expect(formatShortcut(definition)).not.toContain(formatCombo(alias));
+  });
+
   it("formats a single chord", () => {
     expect(formatCombo({ meta: true, key: "t" })).toBe("⌘T");
     expect(formatCombo({ meta: true, alt: true, shift: true, key: "x" })).toBe("⌥⌘⇧X");
@@ -149,15 +180,15 @@ describe("registry", () => {
     for (const shortcut of declared) {
       expect(groups.has(shortcut.group), shortcut.id).toBe(true);
       expect(shortcut.combos.length, shortcut.id).toBeGreaterThan(0);
-      for (const combo of shortcut.combos)
+      for (const combo of [...shortcut.combos, ...(shortcut.aliases ?? [])])
         expect(combo.key !== undefined || combo.code !== undefined, shortcut.id).toBe(true);
     }
   });
 
-  it("gives no two shortcuts the same chord", () => {
+  it("gives no two shortcuts the same chord, aliases included", () => {
     const seen = new Map<string, string>();
     for (const shortcut of SHORTCUTS)
-      for (const combo of shortcut.combos) {
+      for (const combo of [...shortcut.combos, ...((shortcut as ShortcutDefinition).aliases ?? [])]) {
         const key = signature(combo);
         expect(seen.get(key), `${shortcut.id} repeats ${key}`).toBeUndefined();
         seen.set(key, shortcut.id);
@@ -173,6 +204,9 @@ describe("registry", () => {
       press("Escape"),
       press("/", { metaKey: true }),
       press("5", { metaKey: true }),
+      press("f", { metaKey: true, shiftKey: true }),
+      press("Enter", { metaKey: true, altKey: true }),
+      press("Backspace", { metaKey: true, shiftKey: true }),
     ];
     for (const event of events)
       expect(SHORTCUTS.filter((shortcut) => matchesShortcut(shortcut.id, event)).length).toBe(1);

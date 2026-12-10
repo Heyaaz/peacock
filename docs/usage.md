@@ -234,11 +234,13 @@ listing, and `@` stays plain text there.
 | `⌘T`        | New session: opens one on the default agent in the current folder at once (in a new worktree of the project when Settings > Projects says so), or the new-session dialog when the folder is a broad one (home, Documents, Desktop) or unknown |
 | `⌘1`–`⌘9`   | Select a session in sidebar order |
 | `⌘K`        | Search every session and message |
+| `⌘/`        | List every shortcut (from anywhere, terminal included; Settings > General has the same table) |
 | `⌘F`        | Find in this conversation (not in a terminal) |
 | `⌥⌘U`       | Inbox |
 | `⌃⌥Space`   | Quick input from any app (the default; see [Quick input](#quick-input)) |
 | `⌘⇧B`       | Side chat |
-| `⌘↵` / `⌘⌫` | Allow / reject the focused approval card |
+| `⌘↵` / `⌘⌫` | Allow once / reject the focused approval card. `⌘↵` answers the card's starting choice (Allow once), never a folder or session grant listed before it |
+| `1`–`9`, `↑` / `↓`, Enter | Approval card: pick a choice by its number or with the arrows (the pointer passing over a choice picks nothing), Enter answers the picked one. The card starts on Allow once |
 | `1`–`9`, Enter | Answer a question card |
 | `Tab`       | Accept the suggested next message (GJC) |
 | `Shift+Tab` | Cycle thinking effort |

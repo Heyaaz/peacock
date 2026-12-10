@@ -136,3 +136,34 @@ describe("⌘↵ and ⌘⌫ on a waiting approval", () => {
     expect(idle.resolveToolCall).not.toHaveBeenCalled();
   });
 });
+
+describe("chords that worked before matching was exact", () => {
+  it("finds in the conversation with ⌘F, ⌘⇧F, ⌃⇧F and ⌥⌘F", async () => {
+    const ctx = context();
+    await mount(ctx);
+    const chords: KeyboardEventInit[] = [
+      { key: "f", metaKey: true },
+      { key: "f", metaKey: true, shiftKey: true },
+      { key: "F", ctrlKey: true, shiftKey: true },
+      { key: "ƒ", code: "KeyF", metaKey: true, altKey: true },
+    ];
+    for (const chord of chords) await press(chord);
+    expect(ctx.setFindOpen).toHaveBeenCalledTimes(chords.length);
+    expect(ctx.setFindOpen).toHaveBeenLastCalledWith(true);
+    // a chord nobody ever used is still nothing
+    await press({ key: "f", metaKey: true, ctrlKey: true });
+    expect(ctx.setFindOpen).toHaveBeenCalledTimes(chords.length);
+  });
+
+  it("allows with ⌘⇧↵ and ⌥⌘↵, and rejects with ⌘⇧⌫, on the same choices as ⌘↵", async () => {
+    const ctx = context({ pendingApprovals: [approval("a", ["allow_session", "allow_once", "reject_always", "reject_once"])] });
+    await mount(ctx);
+    await press({ key: "Enter", metaKey: true, shiftKey: true });
+    await press({ key: "Enter", metaKey: true, altKey: true });
+    expect(ctx.resolveToolCall).toHaveBeenNthCalledWith(1, "a", "a:allow_once");
+    expect(ctx.resolveToolCall).toHaveBeenNthCalledWith(2, "a", "a:allow_once");
+    await press({ key: "Backspace", metaKey: true, shiftKey: true });
+    expect(ctx.resolveToolCall).toHaveBeenNthCalledWith(3, "a", "a:reject_once");
+    expect(ctx.resolveToolCall).toHaveBeenCalledTimes(3);
+  });
+});
