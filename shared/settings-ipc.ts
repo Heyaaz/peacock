@@ -96,7 +96,8 @@ export type InvalidLinkReason =
 /**
  * `new` without a prefill creates a session at once (⌘T). With a prefill it opens
  * the dialog instead, so text that arrived from outside waits for the user. `inbox`
- * opens the inbox, for a watch notification the person pressed (#257).
+ * opens the inbox, for a watch notification the person pressed (#257). `browser` opens the
+ * in-app browser, for an agent's request for help the person pressed (#242).
  */
 export type SessionShortcut =
   | { type: "new"; prefill?: NewSessionPrefill }
@@ -104,7 +105,8 @@ export type SessionShortcut =
   | { type: "invalidLink"; reason: InvalidLinkReason }
   | { type: "select"; index: number }
   | { type: "abort" }
-  | { type: "inbox" };
+  | { type: "inbox" }
+  | { type: "browser" };
 
 export function sessionShortcutForInput(input: {
   type: string;

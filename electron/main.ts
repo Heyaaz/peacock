@@ -1075,7 +1075,32 @@ const browserPaneViews = new BrowserPaneViews(
 browserCdpGateway = new PaneCdpGateway(
   (id) => browserPaneViews.contents(id),
   (id) => browserPaneViews.notifyState(id),
+  { onHelpRequested: (id, request) => announceBrowserHelp(id, request.reason) },
 );
+// An agent's request for help in the browser (#242), kept until it is answered (notification-holder.ts).
+const browserHelpNotifications = new NotificationHolder<Notification>();
+/**
+ * Tells a person who cannot see the pane (the app behind another, the pane closed or covered) that the
+ * agent is waiting on them. Pressing it brings the app forward with the browser open, through the
+ * deep-link queue, which waits for a window that has to be created. In view, the card says it.
+ */
+function announceBrowserHelp(id: string, reason: string): void {
+  if (!Notification.isSupported()) return;
+  if (appWindows().some((window) => window.isFocused()) && browserPaneViews.isShowing(id)) return;
+  const notification = new Notification({
+    title: hostText("에이전트가 브라우저에서 도움을 요청했습니다"),
+    body: reason || hostText("사람이 해야 할 단계가 있습니다. 눌러서 브라우저를 엽니다."),
+  });
+  notification.on("click", () => {
+    pendingDeepLinks.push({ type: "browser" });
+    deliverDeepLinks();
+  });
+  notification.on("failed", (_event, error) => {
+    console.error("Browser help notification failed:", error);
+  });
+  browserHelpNotifications.hold(notification);
+  notification.show();
+}
 const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);
 const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   store: meshStore,

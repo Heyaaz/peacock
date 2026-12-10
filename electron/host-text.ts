@@ -128,6 +128,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "{0}님이 리뷰를 남겼습니다": "{0} left a review",
   "PR 감시 묶음": "PR watch digest",
   "찾아온 것 {0}개를 모았습니다. 눌러서 Inbox를 엽니다.": "{0} findings gathered. Click to open the Inbox.",
+  "에이전트가 브라우저에서 도움을 요청했습니다": "An agent asked for your help in the browser",
+  "사람이 해야 할 단계가 있습니다. 눌러서 브라우저를 엽니다.": "There is a step only you can do. Click to open the browser.",
   "채택하지 않은 시도를 정리할까요?": "Clean up the attempts that were not adopted?",
   "병렬 실행 시도를 모두 정리할까요?": "Clean up every attempt of this parallel run?",
   [END_WORKFLOW_DETAIL]:

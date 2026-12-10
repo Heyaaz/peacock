@@ -100,6 +100,17 @@ export class BrowserPaneViews {
     return image.isEmpty() ? null : image.toDataURL();
   }
 
+  /**
+   * Whether pane `id`'s page is on screen: its window is visible and the view is in it, not closed,
+   * never opened, or stepped aside for a dialog.
+   */
+  isShowing(id: string): boolean {
+    const view = this.views.get(id);
+    const window = this.getWindow();
+    if (!view || !window || window.isDestroyed()) return false;
+    return window.isVisible() && !window.isMinimized() && window.contentView.children.includes(view);
+  }
+
   hide(id: string): void {
     const view = this.views.get(id);
     const window = this.getWindow();
