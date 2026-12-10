@@ -187,6 +187,31 @@ describe("BrowserPane URL guard", () => {
   });
 });
 
+describe("RemoteMachineManager code pairing relay", () => {
+  it("looks a typed code up on the host uplink's relay when no relay is given", async () => {
+    const { createServer } = await import("node:http");
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url ?? "");
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const dir = mkdtempSync(path.join(tmpdir(), "peacock-mesh-code-relay-"));
+    try {
+      const store = new MeshStore(dir);
+      store.setHostUplinkConfig({ relayUrl: `http://127.0.0.1:${port}` });
+      const manager = new RemoteMachineManager(store, { log: () => {} });
+      await expect(manager.lookupCode("XVH2-ABCD")).rejects.toThrow(/No host is currently pairing/);
+      await expect(manager.pairByCode({ code: "XVH2-ABCD", fingerprint: "x" })).rejects.toThrow(/No host|pairing/);
+      expect(hits).toEqual(["/v1/pair/XVH", "/v1/pair/XVH"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("RemoteMachineManager local file viewer", () => {
   it("lists directory entries and reads text/markdown files", async () => {
     const dir = makeTempDir();

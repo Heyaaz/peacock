@@ -326,10 +326,10 @@ export function MeshSettingsPanel({
             )}
 
             <label className="mesh-field">
-              <span>릴레이 URL (비우면 링크/기본값 사용)</span>
+              <span>릴레이 URL (비우면 링크, 코드는 내 호스트 릴레이 사용)</span>
               <input
                 type="text"
-                placeholder="기본 릴레이"
+                placeholder={relayLabel(state?.hostUplink.relayUrl, state?.defaultRelayUrl)}
                 value={pairRelayInput}
                 onChange={(e) => setPairRelayInput(e.target.value)}
               />

@@ -81,9 +81,18 @@ export class RemoteMachineManager {
     return this.store.getMachine(machineId);
   }
 
+  /**
+   * The relay a typed code is looked up on when the user names none: the relay this Peacock's own host uplink uses.
+   * Someone who moved their host to a private relay pairs on that relay too, so an empty field must not send the
+   * lookup to the shared default. Without a configured uplink this is the shared default anyway.
+   */
+  private codeRelayUrl(relayUrl?: string): string {
+    return relayUrl?.trim() || this.store.hostUplinkConfig.relayUrl.trim() || DEFAULT_RELAY_URL;
+  }
+
   async lookupCode(codeInput: string, relayUrl?: string): Promise<PairCodeLookupResult> {
     const code = normalizePairingCode(codeInput);
-    const relay = relayUrl?.trim() || DEFAULT_RELAY_URL;
+    const relay = this.codeRelayUrl(relayUrl);
     const record = await lookupPairSlot({ relayUrl: relay, code });
     if (!record) {
       throw new Error("No host is currently pairing with that code on the relay (it may have expired).");
@@ -140,7 +149,7 @@ export class RemoteMachineManager {
     replace?: boolean;
   }): Promise<StoredRemoteMachine> {
     const code = normalizePairingCode(input.code);
-    const relayUrl = input.relayUrl?.trim() || DEFAULT_RELAY_URL;
+    const relayUrl = this.codeRelayUrl(input.relayUrl);
     const record = await lookupPairSlot({ relayUrl, code });
     if (!record) {
       throw new Error("No host is currently pairing with that code on the relay (it may have expired).");
