@@ -8,7 +8,7 @@ import type {
 /**
  * HANDING A GRANTED BROWSER PANE TO THE PERSON AND BACK (#242), as pure transitions.
  *
- * An agent that reaches a sign-in, a captcha or a passkey asks for help with `Peacock.requestHelp`.
+ * An agent that reaches a sign-in or a captcha asks for help with `Peacock.requestHelp`.
  * The request belongs to the grant, not to the connection that made it: an agent's CDP client
  * connects briefly and goes, so a later connection picks the same request up with
  * `Peacock.helpStatus`. There is one open request per grant; asking again joins it.
@@ -17,9 +17,12 @@ import type {
  *                                │  decline / nobody answers in time           ▲
  *                                └─────────────────────────────────────────────┘
  *
- * The person can also take the page without being asked. Once they hold it there is no timeout:
- * it goes back to the agent only when they hand it back. Taking it bumps the epoch, which is how
- * the session drops what the agent had started before.
+ * The agent is off the page from the moment it asks: a person may type into the page before pressing
+ * 제어하기, and nothing of it (a request body, a key event) may reach the agent. So `help_requested`
+ * holds the page just as `human_control` does (`holds`); the difference is only that an unanswered
+ * request times out. The person can also take the page without being asked. Once they hold it there
+ * is no timeout: it goes back to the agent only when they hand it back. Going from the agent to a
+ * hold bumps the epoch, which is how the session drops what the agent had started before.
  *
  * Adapted from OpenBot (MIT, CopilotKit/openbot, app/src/components/computer/help-request-card.tsx).
  */
@@ -32,6 +35,8 @@ export const HELP_RESPONSE_MS = 10 * 60_000;
 export const HELP_COOLDOWN_MS = 60_000;
 /** The longest reason the window shows, in characters. */
 export const HELP_REASON_MAX = 280;
+/** The longest page title the window shows with a request, in characters. */
+export const HELP_TITLE_MAX = 200;
 
 export interface HandoffTiming {
   readonly responseMs: number;
@@ -53,8 +58,10 @@ export interface HelpRequest {
   readonly acceptedAt?: number;
   readonly endedAt?: number;
   readonly outcome?: BrowserHelpOutcome;
-  /** The page as the person handed it back. */
-  readonly handedBack?: PageInfo;
+  /** The page when the request ended. */
+  readonly endPage?: PageInfo;
+  /** Ended, and the person took the page again since: the window stops saying how it ended. */
+  readonly superseded?: boolean;
 }
 
 export interface PageInfo {
@@ -68,7 +75,7 @@ export interface Handoff {
   readonly epoch: number;
   /** The open request, or the one that ended last. */
   readonly request?: HelpRequest;
-  /** The page as it was when the person took it: what the agent's target list shows meanwhile. */
+  /** The page as it was when the hold began: what the agent's target list shows meanwhile. */
   readonly frozen?: PageInfo;
   /** Until then (ms), asking again is answered with the declined request. */
   readonly cooldownUntil?: number;
@@ -77,6 +84,11 @@ export interface Handoff {
 export const INITIAL_HANDOFF: Handoff = { control: "agent", epoch: 0 };
 
 export type HelpPhase = "pending" | "human_control" | "ended";
+
+/** The agent is off the page: it asked and waits, or the person has it. */
+export function holds(control: BrowserPaneControl): boolean {
+  return control !== "agent";
+}
 
 export function phaseOf(request: HelpRequest): HelpPhase {
   if (request.outcome !== undefined) return "ended";
@@ -89,30 +101,47 @@ export function helpKindOf(raw: unknown): BrowserHelpKind {
   return KINDS.find((kind) => kind === raw) ?? "other";
 }
 
-/** Control characters and bidirectional overrides: a reason cannot break its line or reorder what is around it. */
-function unsafe(code: number): boolean {
+/** Control characters: a line break or a tab becomes a space. */
+function control(code: number): boolean {
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+}
+
+/**
+ * Invisible formatting, dropped: bidirectional marks, embeddings, overrides and isolates (which could
+ * reorder what is drawn around the text), and zero-width characters (which could hide a word in one).
+ */
+function invisible(code: number): boolean {
   return (
-    code < 0x20 ||
-    (code >= 0x7f && code <= 0x9f) ||
-    code === 0x200e ||
-    code === 0x200f ||
+    code === 0x061c ||
+    (code >= 0x200b && code <= 0x200f) ||
     (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069)
+    (code >= 0x2060 && code <= 0x2069) ||
+    code === 0xfeff
   );
 }
 
-/** The agent's reason as one plain line of at most `HELP_REASON_MAX` characters; anything not a string is "". */
-export function cleanReason(raw: unknown): string {
+/** Text from the agent or the page as one plain line of at most `max` characters; anything not a string is "". */
+export function cleanLine(raw: unknown, max: number): string {
   if (typeof raw !== "string") return "";
   const flat = [...raw]
-    .map((char) => (unsafe(char.codePointAt(0) ?? 0) ? " " : char))
+    .flatMap((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      if (invisible(code)) return [];
+      return [control(code) ? " " : char];
+    })
     .join("")
     .replace(/\s+/gu, " ")
     .trim();
   const chars = [...flat];
-  if (chars.length <= HELP_REASON_MAX) return flat;
-  return `${chars.slice(0, HELP_REASON_MAX - 1).join("").trimEnd()}…`;
+  if (chars.length <= max) return flat;
+  return `${chars.slice(0, max - 1).join("").trimEnd()}…`;
 }
+
+/** The agent's reason, as the window shows it. */
+export const cleanReason = (raw: unknown): string => cleanLine(raw, HELP_REASON_MAX);
+
+/** The page's title, as the window shows it with a request. */
+export const cleanTitle = (raw: unknown): string => cleanLine(raw, HELP_TITLE_MAX);
 
 /** How long a `waitMs` asks to wait, from 0 to `HELP_WAIT_MAX_MS`. */
 export function waitOf(raw: unknown): number {
@@ -125,12 +154,13 @@ function openRequest(handoff: Handoff): HelpRequest | undefined {
   return request !== undefined && phaseOf(request) !== "ended" ? request : undefined;
 }
 
-/** Ends a request nobody answered in time; anything else comes back as it was. */
-export function expire(handoff: Handoff, now: number, timing: HandoffTiming): Handoff {
+/** Ends a request nobody answered in time, on page `page`; anything else comes back as it was. */
+export function expire(handoff: Handoff, page: PageInfo, now: number, timing: HandoffTiming): Handoff {
   const request = handoff.request;
   if (handoff.control !== "help_requested" || request === undefined || phaseOf(request) !== "pending") return handoff;
   if (now < request.requestedAt + timing.responseMs) return handoff;
-  return { ...handoff, control: "agent", request: { ...request, outcome: "expired", endedAt: now } };
+  const { frozen: _frozen, ...rest } = handoff;
+  return { ...rest, control: "agent", request: { ...request, outcome: "expired", endedAt: now, endPage: page } };
 }
 
 /** How long until the open request times out; undefined when nothing is waiting on an answer. */
@@ -147,20 +177,20 @@ export interface HelpAsk extends PageInfo {
 }
 
 /**
- * An agent asks for help. An open request is joined, whatever this one says; within the cooldown
- * after a decline the declined request stands. A person already holding the page (taken without
- * being asked) makes the new request start out taken.
+ * An agent asks for help, on page `page` as it is. An open request is joined, whatever this one
+ * says. A person already holding the page (taken without being asked) makes the new request start
+ * out taken; otherwise, within the cooldown after a decline, the declined request stands. A new
+ * request takes the page off the agent at once: the epoch moves and the page is frozen.
  */
-export function requestHelp(handoff: Handoff, ask: HelpAsk, now: number, timing: HandoffTiming): Handoff {
-  const current = expire(handoff, now, timing);
+export function requestHelp(
+  handoff: Handoff,
+  ask: HelpAsk,
+  page: PageInfo,
+  now: number,
+  timing: HandoffTiming,
+): Handoff {
+  const current = expire(handoff, page, now, timing);
   if (openRequest(current) !== undefined) return current;
-  if (
-    current.request?.outcome === "declined" &&
-    current.cooldownUntil !== undefined &&
-    now < current.cooldownUntil
-  ) {
-    return current;
-  }
   const request: HelpRequest = {
     id: ask.id,
     reason: ask.reason,
@@ -171,30 +201,51 @@ export function requestHelp(handoff: Handoff, ask: HelpAsk, now: number, timing:
   };
   const { cooldownUntil: _cooldown, ...rest } = current;
   if (current.control === "human_control") return { ...rest, request: { ...request, acceptedAt: now } };
-  return { ...rest, control: "help_requested", request };
+  if (
+    current.request?.outcome === "declined" &&
+    current.cooldownUntil !== undefined &&
+    now < current.cooldownUntil
+  ) {
+    return current;
+  }
+  return { ...rest, control: "help_requested", epoch: current.epoch + 1, request, frozen: page };
 }
 
-/** The person takes the page, asked for or not. */
+/**
+ * The person takes the page, asked for or not. From a request the page is already held and frozen,
+ * so only the request is marked taken (and stops timing out); from the agent the epoch moves and the
+ * page is frozen now. An ended request is marked superseded: the window stops saying how it ended.
+ */
 export function takeControl(handoff: Handoff, page: PageInfo, now: number): Handoff {
+  const request = handoff.request;
   if (handoff.control === "human_control") return handoff;
-  const pending = handoff.request !== undefined && phaseOf(handoff.request) === "pending";
+  if (handoff.control === "help_requested") {
+    const pending = request !== undefined && phaseOf(request) === "pending";
+    return {
+      ...handoff,
+      control: "human_control",
+      ...(pending && request ? { request: { ...request, acceptedAt: now } } : {}),
+    };
+  }
+  const ended = request !== undefined && phaseOf(request) === "ended" && request.superseded !== true;
   return {
     ...handoff,
     control: "human_control",
     epoch: handoff.epoch + 1,
-    ...(pending && handoff.request ? { request: { ...handoff.request, acceptedAt: now } } : {}),
+    ...(ended && request ? { request: { ...request, superseded: true } } : {}),
     frozen: page,
   };
 }
 
-/** The person declines the open request; asking again waits out the cooldown. */
-export function decline(handoff: Handoff, now: number, timing: HandoffTiming): Handoff {
+/** The person declines the open request, on page `page`; asking again waits out the cooldown. */
+export function decline(handoff: Handoff, page: PageInfo, now: number, timing: HandoffTiming): Handoff {
   const request = handoff.request;
   if (handoff.control !== "help_requested" || request === undefined || phaseOf(request) !== "pending") return handoff;
+  const { frozen: _frozen, ...rest } = handoff;
   return {
-    ...handoff,
+    ...rest,
     control: "agent",
-    request: { ...request, outcome: "declined", endedAt: now },
+    request: { ...request, outcome: "declined", endedAt: now, endPage: page },
     cooldownUntil: now + timing.cooldownMs,
   };
 }
@@ -209,7 +260,7 @@ export function handBack(handoff: Handoff, page: PageInfo, now: number): Handoff
     ...rest,
     control: "agent",
     ...(taken && request
-      ? { request: { ...request, outcome: "handed-back" as const, endedAt: now, handedBack: page } }
+      ? { request: { ...request, outcome: "handed-back" as const, endedAt: now, endPage: page } }
       : {}),
   };
 }
@@ -222,10 +273,10 @@ export interface HelpReply {
   readonly outcome?: BrowserHelpOutcome;
   /** When an unanswered request times out. */
   readonly expiresAt?: string;
-  /** The page as it was handed back. */
+  /** Ended: the page as it was then. */
   readonly url?: string;
   readonly title?: string;
-  /** Handed back: the agent's sessions were let go, so it attaches again. */
+  /** Ended: the agent's sessions were let go when it asked, so it attaches again. */
   readonly reattach?: true;
   /** Declined: asking again before this is answered with the same decline. */
   readonly retryAfterMs?: number;
@@ -246,15 +297,13 @@ export function helpReply(
   const base = { requestId: request.id, state, control: handoff.control };
   if (state === "pending") return { ...base, expiresAt: iso(request.requestedAt + timing.responseMs) };
   if (state === "human_control" || request.outcome === undefined) return base;
-  if (request.outcome === "handed-back") {
-    const page = request.handedBack ?? request;
-    return { ...base, outcome: request.outcome, url: page.url, title: page.title, reattach: true };
-  }
+  const page = request.endPage ?? request;
+  const ended = { ...base, outcome: request.outcome, url: page.url, title: page.title, reattach: true as const };
   if (request.outcome === "declined") {
     const left = (handoff.cooldownUntil ?? 0) - now;
-    return { ...base, outcome: request.outcome, ...(left > 0 ? { retryAfterMs: left } : {}) };
+    return { ...ended, ...(left > 0 ? { retryAfterMs: left } : {}) };
   }
-  return { ...base, outcome: request.outcome };
+  return ended;
 }
 
 /** Whether a reply held for `requestId` may go out: its request moved on from `phase`, or is gone. */
@@ -264,8 +313,9 @@ export function movedOn(handoff: Handoff, requestId: string, phase: HelpPhase): 
 }
 
 /**
- * The `Peacock.controlChanged` event for one transition. A request is described when it changed or
- * is still open; a hand-back always says the agent may attach again, and on which page.
+ * The `Peacock.controlChanged` event for one transition. A request is described when it is open or
+ * has just ended; the end of a hold (hand-back, decline, timeout) always says the agent may attach
+ * again, and on which page.
  */
 export function controlEvent(
   before: Handoff,
@@ -275,11 +325,12 @@ export function controlEvent(
   timing: HandoffTiming,
 ): Record<string, unknown> {
   const request = after.request;
-  const described =
-    request !== undefined && (request !== before.request || phaseOf(request) !== "ended")
-      ? helpReply(after, request.id, now, timing)
-      : undefined;
-  const released = before.control === "human_control" && after.control === "agent";
+  const earlier = before.request;
+  const fresh =
+    request !== undefined &&
+    (phaseOf(request) !== "ended" || earlier === undefined || earlier.id !== request.id || phaseOf(earlier) !== "ended");
+  const described = fresh && request ? helpReply(after, request.id, now, timing) : undefined;
+  const released = holds(before.control) && !holds(after.control);
   return {
     ...(described ?? {}),
     control: after.control,
@@ -301,5 +352,6 @@ export function requestView(handoff: Handoff): BrowserHelpRequestView | undefine
     state: phaseOf(request),
     ...(request.outcome !== undefined ? { outcome: request.outcome } : {}),
     ...(request.endedAt !== undefined ? { endedAt: iso(request.endedAt) } : {}),
+    ...(request.superseded === true ? { superseded: true } : {}),
   };
 }

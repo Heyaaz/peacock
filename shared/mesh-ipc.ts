@@ -44,6 +44,7 @@ export const BROWSER_PANE_IPC = {
   takeControl: "agent-control:browser-pane:take-control",
   declineHelp: "agent-control:browser-pane:decline-help",
   handBack: "agent-control:browser-pane:hand-back",
+  agentControls: "agent-control:browser-pane:agent-controls",
 } as const;
 
 export type MachineConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -188,9 +189,10 @@ export type BrowserPaneCommand =
   | { kind: "focus"; on: "page" | "app" };
 
 /**
- * Who drives a granted pane (#242): the agent; the agent, waiting on its request for help; or the
- * person, who took the page. While the person holds it the agent's page sessions are let go and its
- * commands are refused, until the person hands it back. It never goes back to the agent by itself.
+ * Who drives a granted pane (#242): the agent; nobody yet, the agent having asked for help; or the
+ * person, who took the page. From the moment the agent asks, its page sessions are let go and its
+ * commands are refused. An unanswered request times out; a page the person took goes back to the
+ * agent only when they hand it back.
  */
 export type BrowserPaneControl = "agent" | "help_requested" | "human_control";
 
@@ -214,6 +216,8 @@ export interface BrowserHelpRequestView {
   state: "pending" | "human_control" | "ended";
   outcome?: BrowserHelpOutcome;
   endedAt?: string;
+  /** Ended, and the person took the page again since: no longer worth a line in the bar. */
+  superseded?: boolean;
 }
 
 export interface BrowserPaneAgentControl {
@@ -224,6 +228,12 @@ export interface BrowserPaneAgentControl {
   connectedClients: number;
   control: BrowserPaneControl;
   request?: BrowserHelpRequestView;
+}
+
+/** A granted pane's agent control, as a window that just loaded asks for it. */
+export interface BrowserPaneAgentControlEntry {
+  id: string;
+  agentControl: BrowserPaneAgentControl;
 }
 
 export interface BrowserPaneIssuedGrant extends BrowserPaneAgentControl {
@@ -289,5 +299,7 @@ export interface BrowserPaneDesktopBridge {
   declineHelp(id: string): Promise<void>;
   /** Gives the page back to the agent, which may attach again. */
   handBack(id: string): Promise<void>;
+  /** Every granted pane's agent control now, for a window that missed the states sent before it loaded. */
+  agentControls(): Promise<BrowserPaneAgentControlEntry[]>;
   onState(listener: (state: BrowserPaneState) => void): () => void;
 }

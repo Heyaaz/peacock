@@ -9,6 +9,7 @@ import {
   DEFAULT_HANDOFF_TIMING,
   INITIAL_HANDOFF,
   cleanReason,
+  cleanTitle,
   controlEvent,
   decline,
   expire,
@@ -16,6 +17,7 @@ import {
   handBack,
   helpKindOf,
   helpReply,
+  holds,
   movedOn,
   phaseOf,
   requestHelp,
@@ -82,8 +84,10 @@ export interface PaneCdpGatewayOptions {
   /** How long an unanswered request waits, and the cooldown after a decline. */
   readonly timing?: Partial<HandoffTiming>;
   readonly now?: () => number;
-  /** A new request for help on pane `id` (not one that joined an open request). */
+  /** A new request for help on pane `id` waits on the person (not one that joined an open request). */
   readonly onHelpRequested?: (id: string, request: BrowserHelpRequestView) => void;
+  /** Where a failing `onChange` or `onHelpRequested` is reported; the transition stands. */
+  readonly log?: (message: string) => void;
 }
 
 export const keyOf = (secret: string): string => createHash("sha256").update(secret).digest("hex");
@@ -100,7 +104,8 @@ const sameKey = (a: Buffer, b: Buffer): boolean => a.length === b.length && timi
  *
  * A grant also carries who drives the pane (#242): an agent may ask the person for help with
  * `Peacock.requestHelp`, and the person may take the page, with or without a request, and hand it
- * back. While they hold it every agent session on the page is let go and refused (-32010).
+ * back. From the moment the agent asks, and while the person holds the page, every agent session on
+ * it is let go and refused (-32010).
  */
 export class PaneCdpGateway {
   readonly #contents: (id: string) => PaneContents | undefined;
@@ -109,6 +114,7 @@ export class PaneCdpGateway {
   readonly #timing: HandoffTiming;
   readonly #now: () => number;
   readonly #onHelpRequested: ((id: string, request: BrowserHelpRequestView) => void) | undefined;
+  readonly #log: (message: string) => void;
   #server: Server | undefined;
   #listenGen = 0;
   #listening: Promise<number> | undefined;
@@ -124,6 +130,7 @@ export class PaneCdpGateway {
     this.#timing = { ...DEFAULT_HANDOFF_TIMING, ...options.timing };
     this.#now = options.now ?? Date.now;
     this.#onHelpRequested = options.onHelpRequested;
+    this.#log = options.log ?? ((message) => console.error(message));
   }
 
   /** Grants pane `id` to whoever holds the secret whose SHA-256 is `key` (hex); a new grant replaces the old one. */
@@ -202,6 +209,14 @@ export class PaneCdpGateway {
     };
   }
 
+  /** Every granted pane's summary, for a window that loaded after the states were sent. */
+  agentControls(): Array<{ readonly id: string; readonly agentControl: PaneGrantSummary }> {
+    return [...this.#grants.keys()].flatMap((id) => {
+      const agentControl = this.grantInfo(id);
+      return agentControl ? [{ id, agentControl }] : [];
+    });
+  }
+
   /** The person takes pane `id`, asked for or not; false when it has no grant or they already hold it. */
   takeControl(id: string): boolean {
     return this.#transition(id, (handoff, page, now) => takeControl(handoff, page, now));
@@ -209,7 +224,7 @@ export class PaneCdpGateway {
 
   /** The person declines the agent's open request on pane `id`. */
   declineHelp(id: string): boolean {
-    return this.#transition(id, (handoff, _page, now) => decline(handoff, now, this.#timing));
+    return this.#transition(id, (handoff, page, now) => decline(handoff, page, now, this.#timing));
   }
 
   /** The person hands pane `id` back to the agent. */
@@ -231,7 +246,25 @@ export class PaneCdpGateway {
     return { url: contents.getURL(), title: contents.getTitle() };
   }
 
-  /** Makes `next` grant `id`'s handoff and tells everyone who follows it. */
+  /** Pane `id`'s handoff after it times out, if it was due. */
+  #expired(id: string, grant: Grant): Handoff {
+    return expire(grant.handoff, this.#livePage(id), this.#now(), this.#timing);
+  }
+
+  /** Calls out of the gateway: one that throws is logged, and what the gateway was doing goes on. */
+  #tell(what: string, call: () => void): void {
+    try {
+      call();
+    } catch (error) {
+      this.#log(`pane-cdp: ${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * Makes `next` grant `id`'s handoff and tells everyone who follows it. The agent is cut off the
+   * page first, then the window hears of it, then the agent's clients and held replies, and last
+   * whoever announces a new request.
+   */
   #apply(id: string, grant: Grant, next: Handoff): void {
     const before = grant.handoff;
     if (next === before || this.#grants.get(id) !== grant) return;
@@ -241,36 +274,39 @@ export class PaneCdpGateway {
     grant.expiry = undefined;
     const delay = expiryDelay(next, now, this.#timing);
     if (delay !== undefined) {
-      grant.expiry = setTimeout(() => this.#apply(id, grant, expire(grant.handoff, this.#now(), this.#timing)), delay);
+      grant.expiry = setTimeout(() => this.#apply(id, grant, this.#expired(id, grant)), delay);
       grant.expiry.unref?.();
     }
-    if (before.control !== "human_control" && next.control === "human_control") {
+    if (!holds(before.control) && holds(next.control)) {
       for (const client of grant.clients) void client.yieldToPerson();
     }
+    this.#tell("onChange", () => this.#onChange(id));
     const event = controlEvent(before, next, this.#livePage(id), now, this.#timing);
     for (const client of grant.clients) client.notify("Peacock.controlChanged", event);
     for (const check of [...grant.waiters]) check(false);
     const request = next.request;
     if (request !== undefined && request.id !== before.request?.id && phaseOf(request) === "pending") {
       const view = requestView(next);
-      if (view) this.#onHelpRequested?.(id, view);
+      const announce = this.#onHelpRequested;
+      if (view && announce) this.#tell("onHelpRequested", () => announce(id, view));
     }
-    this.#onChange(id);
   }
 
   /** `Peacock.requestHelp` and `Peacock.helpStatus`, for a client of grant `id`. */
   async #peacock(id: string, grant: Grant, method: string, params: Record<string, unknown>): Promise<unknown> {
     if (this.#grants.get(id) !== grant) throw new CdpError(-32000, "The grant has ended");
-    this.#apply(id, grant, expire(grant.handoff, this.#now(), this.#timing));
+    this.#apply(id, grant, this.#expired(id, grant));
     let requestId: string;
     if (method === "Peacock.requestHelp") {
+      const page = this.#livePage(id);
       const ask = {
         id: randomUUID(),
         reason: cleanReason(params["reason"]),
         kind: helpKindOf(params["kind"]),
-        ...this.#livePage(id),
+        url: page.url,
+        title: cleanTitle(page.title),
       };
-      this.#apply(id, grant, requestHelp(grant.handoff, ask, this.#now(), this.#timing));
+      this.#apply(id, grant, requestHelp(grant.handoff, ask, page, this.#now(), this.#timing));
       requestId = grant.handoff.request?.id ?? ask.id;
     } else if (method === "Peacock.helpStatus") {
       const asked = params["requestId"];
@@ -414,10 +450,10 @@ export class PaneCdpGateway {
     }
     const control: PaneCdpControl = {
       epoch: () => grant.handoff.epoch,
-      held: () => grant.handoff.control === "human_control",
+      held: () => holds(grant.handoff.control),
       peacock: (method, params) => this.#peacock(id, grant, method, params),
     };
-    // While a person holds the page the agent's target list keeps the page as it was when they took it.
+    // While the page is held the agent's target list keeps the page as it was when the hold began.
     const session = new PaneCdpSession(
       contents.debugger,
       {

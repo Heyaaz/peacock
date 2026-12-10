@@ -291,6 +291,9 @@ export function registerMeshIpcHandlers(
     deps.browserCdp.handBack(asString(raw, "id"));
   });
 
+  // A window that loaded (or reloaded) after the states went out asks where each grant stands.
+  handle(BROWSER_PANE_IPC.agentControls, () => deps.browserCdp.agentControls());
+
   return () => {
     for (const channel of channels) {
       ipcMain.removeHandler(channel);

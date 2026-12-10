@@ -73,6 +73,7 @@ import { WatchService } from "./watch-service.js";
 import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
 import { noticeText } from "./watch-delivery.js";
 import { NotificationHolder } from "./notification-holder.js";
+import { HelpNotices, helpNoticeText } from "./browser-help-notice.js";
 import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
 import { registerParallelIpcHandlers } from "./parallel-ipc-handlers.js";
@@ -1074,23 +1075,28 @@ const browserPaneViews = new BrowserPaneViews(
 );
 browserCdpGateway = new PaneCdpGateway(
   (id) => browserPaneViews.contents(id),
-  (id) => browserPaneViews.notifyState(id),
-  { onHelpRequested: (id, request) => announceBrowserHelp(id, request.reason) },
+  (id) => {
+    browserPaneViews.notifyState(id);
+    const request = browserCdpGateway?.grantInfo(id)?.request;
+    browserHelpNotices.settle(id, request?.state === "pending" ? request.id : undefined);
+  },
+  {
+    onHelpRequested: (id, request) => announceBrowserHelp(id, request.id, request.reason),
+    log: (message) => console.error(message),
+  },
 );
-// An agent's request for help in the browser (#242), kept until it is answered (notification-holder.ts).
-const browserHelpNotifications = new NotificationHolder<Notification>();
+// An agent's request for help in the browser (#242): kept, so its click still arrives, until the
+// request no longer waits, and then closed (browser-help-notice.ts).
+const browserHelpNotices = new HelpNotices<Notification>();
 /**
  * Tells a person who cannot see the pane (the app behind another, the pane closed or covered) that the
  * agent is waiting on them. Pressing it brings the app forward with the browser open, through the
  * deep-link queue, which waits for a window that has to be created. In view, the card says it.
  */
-function announceBrowserHelp(id: string, reason: string): void {
+function announceBrowserHelp(id: string, requestId: string, reason: string): void {
   if (!Notification.isSupported()) return;
   if (appWindows().some((window) => window.isFocused()) && browserPaneViews.isShowing(id)) return;
-  const notification = new Notification({
-    title: hostText("에이전트가 브라우저에서 도움을 요청했습니다"),
-    body: reason || hostText("사람이 해야 할 단계가 있습니다. 눌러서 브라우저를 엽니다."),
-  });
+  const notification = new Notification(helpNoticeText(reason));
   notification.on("click", () => {
     pendingDeepLinks.push({ type: "browser" });
     deliverDeepLinks();
@@ -1098,7 +1104,7 @@ function announceBrowserHelp(id: string, reason: string): void {
   notification.on("failed", (_event, error) => {
     console.error("Browser help notification failed:", error);
   });
-  browserHelpNotifications.hold(notification);
+  browserHelpNotices.show(id, requestId, notification);
   notification.show();
 }
 const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);

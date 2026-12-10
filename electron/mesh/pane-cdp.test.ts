@@ -13,6 +13,8 @@ function createFakePaneContents(initialUrl = "https://example.com", initialTitle
   const detachListeners = new Set<() => void>();
   // a method named here answers only when its gate is opened: a command still in flight
   const gates = new Map<string, Promise<void>>();
+  // each session the pane opens has its own id, so two of them can be told apart
+  let opened = 0;
   const sendCommand = vi.fn(async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
     const gate = gates.get(method);
     if (gate) {
@@ -23,12 +25,13 @@ function createFakePaneContents(initialUrl = "https://example.com", initialTitle
       return { targetInfo: { targetId: "REAL_TARGET_1" } };
     }
     if (method === "Target.attachToTarget") {
-      return { sessionId: "REAL_SESSION_1" };
+      opened += 1;
+      return { sessionId: `REAL_SESSION_${opened}` };
     }
     if (method === "Target.detachFromTarget") {
       return {};
     }
-    if (method === "Runtime.evaluate" && sessionId === "REAL_SESSION_1") {
+    if (method === "Runtime.evaluate" && sessionId?.startsWith("REAL_SESSION_")) {
       return { result: { type: "string", value: `eval:${String(params?.expression ?? "")}` } };
     }
     if (method === "Page.navigate" && sessionId === "REAL_SESSION_1") {
@@ -77,16 +80,20 @@ function createFakePaneContents(initialUrl = "https://example.com", initialTitle
       url = nextUrl;
       title = nextTitle;
     },
-    /** Holds the next `method` call until the returned function is called. */
-    hold: (method: string): (() => void) => {
-      let open = (): void => undefined;
+    /** Holds the next `method` call until the returned function is called; given an error, the call fails with it. */
+    hold: (method: string): ((error?: Error) => void) => {
+      let open = (_error?: Error): void => undefined;
       gates.set(
         method,
-        new Promise<void>((resolve) => {
-          open = resolve;
+        new Promise<void>((resolve, reject) => {
+          open = (error) => (error ? reject(error) : resolve());
         }),
       );
-      return () => open();
+      return (error) => open(error);
+    },
+    /** An event from the pane's debugger, on real session `sessionId`. */
+    emit: (method: string, params: Record<string, unknown>, sessionId: string) => {
+      for (const listener of [...listeners]) listener({}, method, params, sessionId);
     },
     triggerDetach: () => {
       attached = false;
@@ -305,6 +312,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
   const clients: NulCdpClient[] = [];
 
   afterEach(async () => {
+    vi.useRealTimers();
     for (const client of clients.splice(0)) client.close();
     for (const gw of gateways.splice(0)) await gw.stop();
   });
@@ -337,6 +345,10 @@ describe("PaneCdpGateway handoff (#242)", () => {
   const targetIdOf = (msg: Record<string, unknown>): string =>
     (resultOf(msg).targetInfos as Array<{ targetId: string }>)[0]!.targetId;
   const isControlChanged = (msg: Record<string, unknown>): boolean => msg.method === "Peacock.controlChanged";
+  const detachCalls = (fake: ReturnType<typeof createFakePaneContents>, real: string): number =>
+    fake.sendCommand.mock.calls.filter(
+      ([method, params]) => method === "Target.detachFromTarget" && params?.sessionId === real,
+    ).length;
 
   it("keeps a request on the grant across reconnects, then hands the page back with reattach", async () => {
     const { fake, gateway, helped } = setup();
@@ -421,8 +433,55 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(helped).toHaveLength(1);
   });
 
-  it("lets go of the agent's sessions and refuses attach and forward with -32010 while a person holds the page", async () => {
+  it("takes the page off the agent the moment it asks, and gives it back on a decline", async () => {
     const { fake, gateway } = setup();
+    const issued = await gateway.issueGrant("pane-h");
+    const { client, sessionId } = await attached(issued.port, issued.secret);
+    const targetId = targetIdOf((await client.call(3, "Target.getTargets")).msg);
+
+    // before the request, the page's events reach the agent
+    fake.emit("Network.requestWillBeSent", { requestId: "n1", request: { postData: "q=1" } }, "REAL_SESSION_1");
+    const seen = await client.until((msg) => msg.method === "Network.requestWillBeSent");
+    expect(seen.msg.sessionId).toBe(sessionId);
+
+    const asked = await client.call(4, "Peacock.requestHelp", { reason: "Sign in", kind: "sign-in" });
+    expect(asked.before.map((msg) => msg.method)).toEqual(["Target.detachedFromTarget", "Peacock.controlChanged"]);
+    expect(asked.before[0]!.params).toMatchObject({ sessionId, targetId });
+    expect(asked.before[1]!.params).toMatchObject({ control: "help_requested", state: "pending" });
+    await vi.waitFor(() => expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1));
+
+    // what the person types before pressing 제어하기 does not reach the agent
+    fake.setPage("https://accounts.example.com/login", "Sign in");
+    fake.emit("Network.requestWillBeSent", { requestId: "n2", request: { postData: "password=hunter2" } }, "REAL_SESSION_1");
+    fake.emit("Input.dragIntercepted", {}, "REAL_SESSION_1");
+    const evaluate = await client.call(5, "Runtime.evaluate", { expression: "document.title" }, sessionId);
+    expect(evaluate.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
+    const reattach = await client.call(6, "Target.attachToTarget", { targetId, flatten: true });
+    expect(reattach.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
+    const frozen = await client.call(7, "Target.getTargets");
+    expect((resultOf(frozen.msg).targetInfos as unknown[])[0]).toMatchObject({
+      url: "https://app.example.com/start",
+      title: "Start",
+      attached: false,
+    });
+    expect([...evaluate.before, ...reattach.before, ...frozen.before]).toEqual([]);
+    expect(gateway.grantInfo("pane-h")?.control).toBe("help_requested");
+
+    expect(gateway.declineHelp("pane-h")).toBe(true);
+    const declined = await client.until(isControlChanged);
+    expect(declined.msg.params).toMatchObject({
+      control: "agent",
+      outcome: "declined",
+      reattach: true,
+      url: "https://accounts.example.com/login",
+      title: "Sign in",
+    });
+    const again = await client.call(8, "Target.attachToTarget", { targetId, flatten: true });
+    expect(resultOf(again.msg).sessionId).toEqual(expect.any(String));
+  });
+
+  it("lets go of the agent's sessions and refuses attach and forward with -32010 while a person holds the page", async () => {
+    const { fake, gateway, helped } = setup();
     const issued = await gateway.issueGrant("pane-h");
     const { client, sessionId } = await attached(issued.port, issued.secret);
     const targetId = targetIdOf((await client.call(3, "Target.getTargets")).msg);
@@ -434,9 +493,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const changed = await client.until(isControlChanged);
     expect(changed.msg.params).toMatchObject({ control: "human_control" });
     expect(changed.msg.params).not.toHaveProperty("requestId");
-    await vi.waitFor(() =>
-      expect(fake.sendCommand).toHaveBeenCalledWith("Target.detachFromTarget", { sessionId: "REAL_SESSION_1" }),
-    );
+    await vi.waitFor(() => expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1));
     expect(gateway.grantInfo("pane-h")?.control).toBe("human_control");
 
     // what the person does is not what the agent's target list shows
@@ -453,9 +510,11 @@ describe("PaneCdpGateway handoff (#242)", () => {
     });
     expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Runtime.evaluate")).toEqual([]);
 
-    // Peacock's own commands still answer, even on the session that was let go; the request starts taken
+    // Peacock's own commands still answer, even on the session that was let go; the request starts
+    // taken, and nobody is told of it: the person already has the page
     const asked = await client.call(7, "Peacock.requestHelp", { reason: "Waiting for you" }, sessionId);
     expect(resultOf(asked.msg)).toMatchObject({ state: "human_control", control: "human_control" });
+    expect(helped).toEqual([]);
 
     expect(gateway.handBack("pane-h")).toBe(true);
     const back = await client.until(isControlChanged);
@@ -474,41 +533,73 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(resultOf(again.msg).sessionId).not.toBe(sessionId);
   });
 
-  it("drops results that come back after the person took the page", async () => {
+  it("tells the agent its nested sessions are gone first, under the page session they belonged to", async () => {
+    const { fake, gateway } = setup();
+    const issued = await gateway.issueGrant("pane-h");
+    const { client, sessionId } = await attached(issued.port, issued.secret);
+    fake.emit(
+      "Target.attachedToTarget",
+      { sessionId: "REAL_NESTED_1", targetInfo: { type: "iframe" }, waitingForDebugger: false },
+      "REAL_SESSION_1",
+    );
+    const nestedAttach = await client.until((msg) => msg.method === "Target.attachedToTarget");
+    expect(nestedAttach.msg.sessionId).toBe(sessionId);
+    const nested = (nestedAttach.msg.params as { sessionId: string }).sessionId;
+    expect(nested).not.toBe("REAL_NESTED_1");
+
+    gateway.takeControl("pane-h");
+    const first = await client.until((msg) => msg.method === "Target.detachedFromTarget");
+    expect(first.msg).toMatchObject({ params: { sessionId: nested }, sessionId });
+    const second = await client.until((msg) => msg.method === "Target.detachedFromTarget");
+    expect(second.msg.params).toMatchObject({ sessionId });
+    expect(second.msg).not.toHaveProperty("sessionId", sessionId);
+    const onNested = await client.call(4, "Runtime.evaluate", { expression: "1" }, nested);
+    expect(onNested.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
+    // the iframe's own events stop too
+    fake.emit("Runtime.consoleAPICalled", { type: "log", args: [] }, "REAL_NESTED_1");
+    const after = await client.call(5, "Browser.getVersion");
+    expect(after.before.filter((msg) => msg.method === "Runtime.consoleAPICalled")).toEqual([]);
+  });
+
+  it("ends a command still running when the page is held at once, whatever it does later", async () => {
     const { fake, gateway } = setup();
     const issued = await gateway.issueGrant("pane-h");
     const { client, sessionId } = await attached(issued.port, issued.secret);
     const targetId = targetIdOf((await client.call(3, "Target.getTargets")).msg);
 
-    const releaseEvaluate = fake.hold("Runtime.evaluate");
+    // one that answers late, one that fails late, and one whose detached session never answers
+    const answerLate = fake.hold("Runtime.evaluate");
     client.send({ id: 4, sessionId, method: "Runtime.evaluate", params: { expression: "location.href" } });
     await vi.waitFor(() =>
-      expect(fake.sendCommand).toHaveBeenCalledWith("Runtime.evaluate", expect.anything(), "REAL_SESSION_1"),
+      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Runtime.evaluate")).toHaveLength(1),
     );
-    // a second session opening at the same moment
-    const releaseAttach = fake.hold("Target.attachToTarget");
-    client.send({ id: 5, method: "Target.attachToTarget", params: { targetId, flatten: true } });
-    await vi.waitFor(() =>
-      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Target.attachToTarget")).toHaveLength(2),
-    );
+    const failLate = fake.hold("Page.reload");
+    client.send({ id: 5, sessionId, method: "Page.reload" });
+    fake.hold("Page.captureScreenshot");
+    client.send({ id: 6, sessionId, method: "Page.captureScreenshot" });
+    // and a second session opening at the same moment
+    const openLate = fake.hold("Target.attachToTarget");
+    client.send({ id: 7, method: "Target.attachToTarget", params: { targetId, flatten: true } });
+    await vi.waitFor(() => {
+      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Page.captureScreenshot")).toHaveLength(1);
+      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Target.attachToTarget")).toHaveLength(2);
+    });
 
     gateway.takeControl("pane-h");
-    releaseEvaluate();
-    releaseAttach();
-    const evaluated = await client.until((msg) => msg.id === 4);
-    expect(evaluated.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
-    expect(evaluated.msg).not.toHaveProperty("result");
-    const opened = await client.until((msg) => msg.id === 5);
-    expect(opened.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
-    expect([...evaluated.before, ...opened.before].filter((msg) => msg.method === "Target.attachedToTarget")).toEqual(
-      [],
-    );
-    // the session that finished opening is let go as well
-    expect(
-      fake.sendCommand.mock.calls.filter(
-        ([method, params]) => method === "Target.detachFromTarget" && params?.sessionId === "REAL_SESSION_1",
-      ).length,
-    ).toBeGreaterThanOrEqual(2);
+    for (const id of [4, 5, 6, 7]) {
+      const reply = await client.until((msg) => msg.id === id);
+      expect(reply.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
+      expect(reply.msg).not.toHaveProperty("result");
+      expect(reply.before.filter((msg) => msg.method === "Target.attachedToTarget")).toEqual([]);
+    }
+    answerLate();
+    failLate(new Error("Inspected target navigated or closed"));
+    openLate();
+    // the session that opened after all (the second one) is let go, apart from the first
+    await vi.waitFor(() => expect(detachCalls(fake, "REAL_SESSION_2")).toBe(1));
+    expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
+    const quiet = await client.call(8, "Browser.getVersion");
+    expect(quiet.before).toEqual([]);
   });
 
   it("ends the request with the grant: revoking closes its clients and a new grant starts clean", async () => {
@@ -517,10 +608,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const client = connect(issued.port, issued.secret);
     const asked = await client.call(1, "Peacock.requestHelp", { reason: "Log in" });
     const requestId = resultOf(asked.msg).requestId as string;
-    client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 30_000 } });
-    await sleep(50);
     gateway.takeControl("pane-h");
-    await client.until((msg) => msg.id === 2);
 
     // to the agent, the connection closing is the revoke
     const closed = client.closed();
@@ -533,6 +621,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const info = gateway.grantInfo("pane-h");
     expect(info).toMatchObject({ control: "agent" });
     expect(info).not.toHaveProperty("request");
+    expect(gateway.agentControls()).toEqual([{ id: "pane-h", agentControl: info }]);
     const fresh = connect(again.port, again.secret);
     const stale = await fresh.call(1, "Peacock.helpStatus", { requestId });
     expect(stale.msg.error).toMatchObject({ code: -32602 });
@@ -540,14 +629,44 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(sessionId).toEqual(expect.any(String));
   });
 
+  it("lets go of held replies and timers when a grant is replaced or the gateway stops", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const turns = async (check: () => boolean): Promise<void> => {
+      for (let turn = 0; turn < 2_000 && !check(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(check()).toBe(true);
+    };
+    const { gateway } = setup();
+    for (const end of ["replace", "stop"] as const) {
+      const issued = await gateway.issueGrant("pane-h");
+      const client = connect(issued.port, issued.secret);
+      const asked = await client.call(1, "Peacock.requestHelp", { reason: "Log in" });
+      const requestId = resultOf(asked.msg).requestId as string;
+      client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 60_000 } });
+      // the request's timeout and the held reply
+      await turns(() => vi.getTimerCount() === 2);
+      const closed = client.closed();
+      if (end === "replace") await gateway.issueGrant("pane-h");
+      else await gateway.stop();
+      await closed;
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
   it("times out a request nobody answers, but never one a person has taken", async () => {
-    const { gateway } = setup({ timing: { responseMs: 60 } });
+    const { fake, gateway } = setup({ timing: { responseMs: 60 } });
     const issued = await gateway.issueGrant("pane-h");
     const client = connect(issued.port, issued.secret);
     const first = await client.call(1, "Peacock.requestHelp", { reason: "Anyone?" });
     const firstId = resultOf(first.msg).requestId as string;
+    fake.setPage("https://app.example.com/after", "After");
     const expired = await client.until(isControlChanged);
-    expect(expired.msg.params).toMatchObject({ control: "agent", requestId: firstId, outcome: "expired" });
+    expect(expired.msg.params).toMatchObject({
+      control: "agent",
+      requestId: firstId,
+      outcome: "expired",
+      reattach: true,
+      url: "https://app.example.com/after",
+    });
     expect(gateway.grantInfo("pane-h")).toMatchObject({
       control: "agent",
       request: { id: firstId, state: "ended", outcome: "expired" },
@@ -587,6 +706,37 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(resultOf(later.msg)).toMatchObject({ state: "pending" });
     expect(resultOf(later.msg).requestId).not.toBe(requestId);
     expect(helped).toHaveLength(2);
+  });
+
+  it("goes on when whoever follows the gateway throws", async () => {
+    const fake = createFakePaneContents();
+    const logged: string[] = [];
+    let broken = false;
+    const gateway = new PaneCdpGateway(
+      (id) => (id === "pane-h" ? fake.pane : undefined),
+      () => {
+        if (broken) throw new Error("window gone");
+      },
+      {
+        onHelpRequested: () => {
+          throw new Error("no notifications");
+        },
+        log: (message) => logged.push(message),
+      },
+    );
+    gateways.push(gateway);
+    const issued = await gateway.issueGrant("pane-h");
+    const { client, sessionId } = await attached(issued.port, issued.secret);
+    broken = true;
+    const asked = await client.call(3, "Peacock.requestHelp", { reason: "Captcha" });
+    expect(resultOf(asked.msg)).toMatchObject({ state: "pending" });
+    expect(asked.before.map((msg) => msg.method)).toEqual(["Target.detachedFromTarget", "Peacock.controlChanged"]);
+    const refused = await client.call(4, "Runtime.evaluate", { expression: "1" }, sessionId);
+    expect(refused.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
+    expect(gateway.takeControl("pane-h")).toBe(true);
+    expect(logged.some((line) => line.includes("onChange"))).toBe(true);
+    expect(logged.some((line) => line.includes("onHelpRequested"))).toBe(true);
+    broken = false;
   });
 });
 
