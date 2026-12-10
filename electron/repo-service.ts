@@ -391,7 +391,7 @@ const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
  * build has never seen lands there too — fail closed, because a check nobody
  * understands is not a passing check.
  */
-function entryOutcome(entry: unknown): "failing" | "pending" | "passing" {
+export function entryOutcome(entry: unknown): "failing" | "pending" | "passing" {
   const source = asRecord(entry);
   const status = upper(source.status);
   const conclusion = upper(source.conclusion);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import {
   PULL_REQUEST_BODY_LIMIT,
@@ -12,6 +12,7 @@ import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
 import { humanErrorMessage, isDeclinedConfirmation } from "./format";
 import { ciLabel, pullRequestFailureText } from "./github-labels";
+import { PullWatchButton } from "./watch-section";
 
 /**
  * The last step of the diff panel's commit, push, pull request path.
@@ -40,7 +41,7 @@ function PullLink({ pull }: { pull: GithubPullSummary }) {
   );
 }
 
-function Pull({ pull, onRefresh }: { pull: GithubPullSummary; onRefresh: () => void }) {
+function Pull({ pull, onRefresh, watch }: { pull: GithubPullSummary; onRefresh: () => void; watch?: ReactNode }) {
   return (
     <div className="pull-request__existing">
       <PullLink pull={pull} />
@@ -50,6 +51,7 @@ function Pull({ pull, onRefresh }: { pull: GithubPullSummary; onRefresh: () => v
         <button className="button-secondary" type="button" onClick={onRefresh}>
           {t("PR 상태 새로 고침")}
         </button>
+        {watch}
       </span>
     </div>
   );
@@ -155,7 +157,21 @@ function PullRequestStep({
     return (
       <section className="pull-request">
         {title}
-        <Pull pull={pull} onRefresh={() => setAgain((count) => count + 1)} />
+        <Pull
+          pull={pull}
+          onRefresh={() => setAgain((count) => count + 1)}
+          watch={
+            pull.state === "open" && (
+              <PullWatchButton
+                bridge={window.agentControlDesktop?.watch}
+                repo={target.repo}
+                number={pull.number}
+                title={pull.title}
+                workspace={session.worktree?.sourceWorkspace ?? session.workspace}
+              />
+            )
+          }
+        />
       </section>
     );
   const ready = pushed && (git?.ahead ?? 0) === 0;

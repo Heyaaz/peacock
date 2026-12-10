@@ -5,6 +5,7 @@ import type {
   AutomationDesktopBridge,
   AutomationRun,
 } from "../../shared/automation-ipc";
+import type { WatchDesktopBridge } from "../../shared/watch-ipc";
 import type { AgentSession, TranscriptItem } from "../backend/types";
 import { t, useLanguage } from "../i18n";
 import { sessionTitleText } from "./format";
@@ -20,6 +21,7 @@ import {
   type InboxSectionId,
 } from "./inbox-model";
 import type { ProjectGroup } from "./project-model";
+import { WatchInboxSection } from "./watch-section";
 
 export interface InboxViewProps {
   sessions: readonly AgentSession[];
@@ -27,6 +29,8 @@ export interface InboxViewProps {
   transcripts: Readonly<Record<string, readonly TranscriptItem[] | undefined>>;
   /** The desktop's automation service; absent in the remote client. */
   automations?: AutomationDesktopBridge;
+  /** The desktop's pull request watches, for "찾아온 것"; absent in the remote client. */
+  watch?: WatchDesktopBridge;
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
 }
@@ -65,6 +69,7 @@ export function InboxView({
   projects,
   transcripts,
   automations,
+  watch,
   onOpenSession,
   onClose,
 }: InboxViewProps) {
@@ -281,6 +286,7 @@ export function InboxView({
           {sections.map(renderSection)}
         </div>
       )}
+      <WatchInboxSection bridge={watch} now={now} />
     </main>
   );
 }

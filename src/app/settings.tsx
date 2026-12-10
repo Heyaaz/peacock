@@ -39,6 +39,8 @@ import { AdvancedSettingsPanel } from "./advanced-settings-panel";
 import { SettingsSection } from "./settings-layout";
 import { ShortcutTable } from "./shortcuts-panel";
 import { formatShortcut, shortcut } from "../../shared/shortcuts";
+
+import { WatchSettingsSection } from "./watch-section";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
 const RemoteAccessPanel = lazy(() =>
   import("./remote-access-panel").then((mod) => ({ default: mod.RemoteAccessPanel })),
@@ -995,6 +997,8 @@ export function SettingsDialog({
                   />
                 </label>
               </SettingsSection>
+
+              <WatchSettingsSection bridge={window.agentControlDesktop?.watch} />
 
               <SettingsSection title={t("데스크톱")}>
                 {(

@@ -1610,6 +1610,7 @@ export default function App() {
           projects={projectGroups}
           transcripts={transcripts}
           automations={window.agentControlDesktop?.automations}
+          watch={window.agentControlDesktop?.watch}
           onOpenSession={openInboxSession}
           onClose={openConversation}
         />

@@ -8,6 +8,7 @@ import {
   nativeImage,
   net,
   Notification,
+  powerMonitor,
   powerSaveBlocker,
   shell,
   systemPreferences,
@@ -68,6 +69,9 @@ import { PullRequestService } from "./pull-request-service.js";
 import { TurnBaselines } from "./turn-baselines.js";
 import { RepoService } from "./repo-service.js";
 import { registerRepoIpcHandlers } from "./repo-ipc-handlers.js";
+import { WatchService } from "./watch-service.js";
+import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
+import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
 import { registerParallelIpcHandlers } from "./parallel-ipc-handlers.js";
 import { PARALLEL_IPC } from "../shared/parallel-ipc.js";
@@ -776,6 +780,18 @@ const unregisterProductivityIpc =
   registerProductivityIpcHandlers(productivityService, ipcSecurity);
 const unregisterAutomationIpc =
   registerAutomationIpcHandlers(automationService, ipcSecurity);
+// Pull request watches (#256) look at GitHub only while the app runs; the timer starts once
+// the app is ready, below. Every window hears each change, the inbox and the diff panel alike.
+const watchService = new WatchService({
+  directory: path.join(userDataDirectory, "watches"),
+  ghExecutable: process.env.GAJA_GH_BIN || undefined,
+  notify: (state) => {
+    for (const window of BrowserWindow.getAllWindows())
+      if (!window.isDestroyed()) window.webContents.send(WATCH_IPC.changed, state);
+  },
+  log: (message) => console.log(`watch: ${message}`),
+});
+const unregisterWatchIpc = registerWatchIpcHandlers(watchService, ipcSecurity);
 remoteAccess = new RemoteAccessService({
   userDataDirectory,
   webRoot: path.join(app.getAppPath(), "dist/web"),
@@ -1953,6 +1969,11 @@ app.whenReady().then(() => {
     .catch((error) =>
       console.error("Automation scheduler initialization failed", error),
     );
+  // A smoke run must not reach GitHub on its own.
+  if (!smokeMode && !terminalSmokeMode) {
+    watchService.start();
+    powerMonitor.on("resume", () => watchService.wake());
+  }
   installApplicationMenu();
   // Sessions the runtime reported before the first event still count as working.
   void agentRouter
@@ -2004,6 +2025,8 @@ app.on("before-quit", () => {
   unregisterDesktopServicesIpc();
   unregisterProductivityIpc();
   unregisterAutomationIpc();
+  unregisterWatchIpc();
+  watchService.stop();
   unregisterRemoteIpc();
   unregisterRepoIpc();
   unregisterParallelIpc();
