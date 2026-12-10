@@ -246,6 +246,27 @@ export class PaneCdpGateway {
     return { url: contents.getURL(), title: contents.getTitle() };
   }
 
+  /**
+   * Sets grant `id`'s timer for its unanswered request, if it has one. A timer can fire a little
+   * before the clock says the deadline has passed (it runs on the event loop's time, cached at the
+   * start of a busy turn); then it is set again for what is left. Dropping it instead left the request
+   * waiting for good, and a reply held for it waiting out its whole `waitMs`.
+   */
+  #schedule(id: string, grant: Grant): void {
+    clearTimeout(grant.expiry);
+    grant.expiry = undefined;
+    const delay = expiryDelay(grant.handoff, this.#now(), this.#timing);
+    if (delay === undefined) return;
+    grant.expiry = setTimeout(() => {
+      grant.expiry = undefined;
+      if (this.#grants.get(id) !== grant) return;
+      const next = this.#expired(id, grant);
+      if (next === grant.handoff) this.#schedule(id, grant);
+      else this.#apply(id, grant, next);
+    }, delay);
+    grant.expiry.unref?.();
+  }
+
   /** Pane `id`'s handoff after it times out, if it was due. */
   #expired(id: string, grant: Grant): Handoff {
     return expire(grant.handoff, this.#livePage(id), this.#now(), this.#timing);
@@ -270,13 +291,7 @@ export class PaneCdpGateway {
     if (next === before || this.#grants.get(id) !== grant) return;
     grant.handoff = next;
     const now = this.#now();
-    clearTimeout(grant.expiry);
-    grant.expiry = undefined;
-    const delay = expiryDelay(next, now, this.#timing);
-    if (delay !== undefined) {
-      grant.expiry = setTimeout(() => this.#apply(id, grant, this.#expired(id, grant)), delay);
-      grant.expiry.unref?.();
-    }
+    this.#schedule(id, grant);
     if (!holds(before.control) && holds(next.control)) {
       for (const client of grant.clients) void client.yieldToPerson();
     }

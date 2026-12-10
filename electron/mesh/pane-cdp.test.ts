@@ -175,8 +175,6 @@ class NulCdpClient {
   }
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 /** A client past its hello, attached to the pane's one page; returns its outward session id. */
 async function attachedClient(port: number, secret: string): Promise<{ client: NulCdpClient; sessionId: string }> {
   const client = new NulCdpClient(port);
@@ -345,6 +343,16 @@ describe("PaneCdpGateway handoff (#242)", () => {
   const targetIdOf = (msg: Record<string, unknown>): string =>
     (resultOf(msg).targetInfos as Array<{ targetId: string }>)[0]!.targetId;
   const isControlChanged = (msg: Record<string, unknown>): boolean => msg.method === "Peacock.controlChanged";
+  /**
+   * Every frame the client sent before this one has been handled: frames are taken in order, and a
+   * held reply registers before the next frame is read. Its reply comes back over the socket, so
+   * whatever the gateway set off in the same turn has run by then too.
+   */
+  const handled = (client: NulCdpClient, id: number) => client.call(id, "Browser.getVersion");
+  /** Timers and the clock in the test's hands (sockets stay real); set before the gateway is made. */
+  const useFakeClock = (): void => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: Date.parse("2026-12-10T00:00:00.000Z") });
+  };
   const detachCalls = (fake: ReturnType<typeof createFakePaneContents>, real: string): number =>
     fake.sendCommand.mock.calls.filter(
       ([method, params]) => method === "Target.detachFromTarget" && params?.sessionId === real,
@@ -381,7 +389,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(resultOf(status.msg)).toMatchObject({ requestId, state: "pending" });
 
     second.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 5_000 } });
-    await sleep(50);
+    await handled(second, 20);
     expect(gateway.takeControl("pane-h")).toBe(true);
     const taken = await second.until((msg) => msg.id === 2);
     expect(resultOf(taken.msg)).toMatchObject({ requestId, state: "human_control", control: "human_control" });
@@ -448,7 +456,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(asked.before.map((msg) => msg.method)).toEqual(["Target.detachedFromTarget", "Peacock.controlChanged"]);
     expect(asked.before[0]!.params).toMatchObject({ sessionId, targetId });
     expect(asked.before[1]!.params).toMatchObject({ control: "help_requested", state: "pending" });
-    await vi.waitFor(() => expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1));
+    expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
 
     // what the person types before pressing 제어하기 does not reach the agent
     fake.setPage("https://accounts.example.com/login", "Sign in");
@@ -493,7 +501,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const changed = await client.until(isControlChanged);
     expect(changed.msg.params).toMatchObject({ control: "human_control" });
     expect(changed.msg.params).not.toHaveProperty("requestId");
-    await vi.waitFor(() => expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1));
+    expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
     expect(gateway.grantInfo("pane-h")?.control).toBe("human_control");
 
     // what the person does is not what the agent's target list shows
@@ -570,9 +578,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     // one that answers late, one that fails late, and one whose detached session never answers
     const answerLate = fake.hold("Runtime.evaluate");
     client.send({ id: 4, sessionId, method: "Runtime.evaluate", params: { expression: "location.href" } });
-    await vi.waitFor(() =>
-      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Runtime.evaluate")).toHaveLength(1),
-    );
     const failLate = fake.hold("Page.reload");
     client.send({ id: 5, sessionId, method: "Page.reload" });
     fake.hold("Page.captureScreenshot");
@@ -580,10 +585,10 @@ describe("PaneCdpGateway handoff (#242)", () => {
     // and a second session opening at the same moment
     const openLate = fake.hold("Target.attachToTarget");
     client.send({ id: 7, method: "Target.attachToTarget", params: { targetId, flatten: true } });
-    await vi.waitFor(() => {
-      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Page.captureScreenshot")).toHaveLength(1);
-      expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Target.attachToTarget")).toHaveLength(2);
-    });
+    await handled(client, 30);
+    expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Runtime.evaluate")).toHaveLength(1);
+    expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Page.captureScreenshot")).toHaveLength(1);
+    expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Target.attachToTarget")).toHaveLength(2);
 
     gateway.takeControl("pane-h");
     for (const id of [4, 5, 6, 7]) {
@@ -595,11 +600,11 @@ describe("PaneCdpGateway handoff (#242)", () => {
     answerLate();
     failLate(new Error("Inspected target navigated or closed"));
     openLate();
-    // the session that opened after all (the second one) is let go, apart from the first
-    await vi.waitFor(() => expect(detachCalls(fake, "REAL_SESSION_2")).toBe(1));
-    expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
-    const quiet = await client.call(8, "Browser.getVersion");
+    const quiet = await handled(client, 8);
     expect(quiet.before).toEqual([]);
+    // the session that opened after all (the second one) is let go, apart from the first
+    expect(detachCalls(fake, "REAL_SESSION_2")).toBe(1);
+    expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
   });
 
   it("ends the request with the grant: revoking closes its clients and a new grant starts clean", async () => {
@@ -630,20 +635,17 @@ describe("PaneCdpGateway handoff (#242)", () => {
   });
 
   it("lets go of held replies and timers when a grant is replaced or the gateway stops", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const turns = async (check: () => boolean): Promise<void> => {
-      for (let turn = 0; turn < 2_000 && !check(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-      expect(check()).toBe(true);
-    };
-    const { gateway } = setup();
+    useFakeClock();
+    const { gateway } = setup({ now: () => Date.now() });
     for (const end of ["replace", "stop"] as const) {
       const issued = await gateway.issueGrant("pane-h");
       const client = connect(issued.port, issued.secret);
       const asked = await client.call(1, "Peacock.requestHelp", { reason: "Log in" });
       const requestId = resultOf(asked.msg).requestId as string;
       client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 60_000 } });
+      await handled(client, 3);
       // the request's timeout and the held reply
-      await turns(() => vi.getTimerCount() === 2);
+      expect(vi.getTimerCount()).toBe(2);
       const closed = client.closed();
       if (end === "replace") await gateway.issueGrant("pane-h");
       else await gateway.stop();
@@ -653,12 +655,20 @@ describe("PaneCdpGateway handoff (#242)", () => {
   });
 
   it("times out a request nobody answers, but never one a person has taken", async () => {
-    const { fake, gateway } = setup({ timing: { responseMs: 60 } });
+    useFakeClock();
+    const { fake, gateway } = setup({ timing: { responseMs: 60_000 }, now: () => Date.now() });
     const issued = await gateway.issueGrant("pane-h");
     const client = connect(issued.port, issued.secret);
     const first = await client.call(1, "Peacock.requestHelp", { reason: "Anyone?" });
     const firstId = resultOf(first.msg).requestId as string;
     fake.setPage("https://app.example.com/after", "After");
+    vi.advanceTimersByTime(59_999);
+    expect(gateway.grantInfo("pane-h")?.control).toBe("help_requested");
+    vi.advanceTimersByTime(1);
+    expect(gateway.grantInfo("pane-h")).toMatchObject({
+      control: "agent",
+      request: { id: firstId, state: "ended", outcome: "expired" },
+    });
     const expired = await client.until(isControlChanged);
     expect(expired.msg.params).toMatchObject({
       control: "agent",
@@ -667,26 +677,76 @@ describe("PaneCdpGateway handoff (#242)", () => {
       reattach: true,
       url: "https://app.example.com/after",
     });
-    expect(gateway.grantInfo("pane-h")).toMatchObject({
-      control: "agent",
-      request: { id: firstId, state: "ended", outcome: "expired" },
-    });
+    // asked about right after it timed out, an ended request is answered at once, however long the wait
+    const late = await client.call(2, "Peacock.helpStatus", { requestId: firstId, waitMs: 60_000 });
+    expect(resultOf(late.msg)).toMatchObject({ state: "ended", outcome: "expired" });
+    expect(vi.getTimerCount()).toBe(0);
 
-    const second = await client.call(2, "Peacock.requestHelp", { reason: "Sign in, please" });
+    const second = await client.call(3, "Peacock.requestHelp", { reason: "Sign in, please" });
     const secondId = resultOf(second.msg).requestId as string;
     expect(secondId).not.toBe(firstId);
+    vi.advanceTimersByTime(59_999);
     gateway.takeControl("pane-h");
-    await sleep(150);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60 * 60_000);
     expect(gateway.grantInfo("pane-h")).toMatchObject({
       control: "human_control",
       request: { id: secondId, state: "human_control" },
     });
-    const status = await client.call(3, "Peacock.helpStatus", { requestId: secondId });
+    const status = await client.call(4, "Peacock.helpStatus", { requestId: secondId });
     expect(resultOf(status.msg)).toMatchObject({ state: "human_control", control: "human_control" });
   });
 
+  it("sets the timeout again when its timer fires before the clock says the request is due", async () => {
+    useFakeClock();
+    // the clock the request is dated by runs behind the timers, as Date.now can behind a busy loop's time
+    let lag = 0;
+    const { gateway } = setup({ timing: { responseMs: 30_000 }, now: () => Date.now() - lag });
+    const issued = await gateway.issueGrant("pane-h");
+    const client = connect(issued.port, issued.secret);
+    const asked = await client.call(1, "Peacock.requestHelp", { reason: "Captcha" });
+    const requestId = resultOf(asked.msg).requestId as string;
+    client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 60_000 } });
+    await handled(client, 3);
+    lag = 5;
+    vi.advanceTimersByTime(30_000);
+    expect(gateway.grantInfo("pane-h")?.control).toBe("help_requested");
+    vi.advanceTimersByTime(5);
+    expect(gateway.grantInfo("pane-h")).toMatchObject({ control: "agent", request: { outcome: "expired" } });
+    // the reply held for it hears the timeout then, not after its whole wait
+    const held = await client.until((msg) => msg.id === 2);
+    expect(resultOf(held.msg)).toMatchObject({ requestId, state: "ended", outcome: "expired" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tells a held reply of the timeout when the person takes the page in the same turn", async () => {
+    useFakeClock();
+    const { gateway } = setup({ timing: { responseMs: 30_000 }, now: () => Date.now() });
+    const issued = await gateway.issueGrant("pane-h");
+    const client = connect(issued.port, issued.secret);
+    const asked = await client.call(1, "Peacock.requestHelp", { reason: "Captcha" });
+    const requestId = resultOf(asked.msg).requestId as string;
+    client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 60_000 } });
+    await handled(client, 3);
+    vi.advanceTimersByTime(30_000);
+    expect(gateway.takeControl("pane-h")).toBe(true);
+    // both changes went out in that turn, in order; the held reply, let go by the first, follows them
+    const held = await client.until((msg) => msg.id === 2);
+    expect(resultOf(held.msg)).toMatchObject({ requestId, state: "ended", outcome: "expired" });
+    const changes = held.before.filter(isControlChanged).map((msg) => msg.params);
+    expect(changes).toEqual([
+      expect.objectContaining({ control: "agent", requestId, outcome: "expired", reattach: true }),
+      { control: "human_control" },
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+    const status = await client.call(4, "Peacock.helpStatus", { requestId });
+    expect(resultOf(status.msg)).toMatchObject({ state: "ended", outcome: "expired", control: "human_control" });
+    expect(gateway.grantInfo("pane-h")?.request).toMatchObject({ id: requestId, superseded: true });
+  });
+
   it("answers a request right after a decline with the decline, until the cooldown passes", async () => {
-    const { gateway, helped } = setup({ timing: { cooldownMs: 150 } });
+    useFakeClock();
+    const { gateway, helped } = setup({ timing: { cooldownMs: 60_000 }, now: () => Date.now() });
     const issued = await gateway.issueGrant("pane-h");
     const client = connect(issued.port, issued.secret);
     expect(gateway.declineHelp("pane-h")).toBe(false);
@@ -697,12 +757,14 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const declined = await client.until(isControlChanged);
     expect(declined.msg.params).toMatchObject({ control: "agent", requestId, outcome: "declined" });
     const again = await client.call(2, "Peacock.requestHelp", { reason: "Please" });
-    expect(resultOf(again.msg)).toMatchObject({ requestId, state: "ended", outcome: "declined" });
-    expect(resultOf(again.msg).retryAfterMs).toBeGreaterThan(0);
+    expect(resultOf(again.msg)).toMatchObject({ requestId, state: "ended", outcome: "declined", retryAfterMs: 60_000 });
     expect(gateway.grantInfo("pane-h")?.control).toBe("agent");
 
-    await sleep(200);
-    const later = await client.call(3, "Peacock.requestHelp", { reason: "Please" });
+    vi.advanceTimersByTime(59_999);
+    const almost = await client.call(3, "Peacock.requestHelp", { reason: "Please" });
+    expect(resultOf(almost.msg)).toMatchObject({ requestId, outcome: "declined", retryAfterMs: 1 });
+    vi.advanceTimersByTime(1);
+    const later = await client.call(4, "Peacock.requestHelp", { reason: "Please" });
     expect(resultOf(later.msg)).toMatchObject({ state: "pending" });
     expect(resultOf(later.msg).requestId).not.toBe(requestId);
     expect(helped).toHaveLength(2);
