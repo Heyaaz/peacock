@@ -68,6 +68,8 @@ import { createTranscriptNavigation } from "./transcript-navigation";
 import { createSessionActions } from "./session-actions";
 import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
 import { ChatHeader } from "./chat-header";
+import { MachineConnectionBanner } from "./machine-connection-banner";
+import { useMachineConnection } from "./use-machine-connection";
 import { HandoffDialog } from "./handoff-dialog";
 import { LoginHintContext } from "./login-hint";
 import { OnboardingView } from "./onboarding-view";
@@ -598,6 +600,13 @@ export default function App() {
 
   const selectedSession =
     sessions.find((session) => session.id === selectedId) ?? null;
+  // A session or the files panel that belongs to a remote machine waits on that machine; the
+  // connection line says so once, and the panel keeps its own errors to itself meanwhile.
+  const machineConnection = useMachineConnection(window.agentControlDesktop?.mesh, [
+    centerView === "conversation" ? selectedSession?.machineId : undefined,
+    filesPane.open ? filesPane.machineId : undefined,
+  ]);
+  const connectionNotice = machineConnection.notice;
   // A terminal session has no conversation, so nothing below that reads one
   // from GJC runs for it; `chatId` is the selection those reads follow. A terminal
   // agent whose transcript is read (Claude Code, omp) has a chat screen beside its
@@ -1429,7 +1438,7 @@ export default function App() {
 
   return (
     <LoginHintContext.Provider value={loginHint}>
-    <div className={`app-shell ${navOpen ? "is-nav-open" : ""}`}>
+    <div className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}`}>
       <button
         className="nav-toggle"
         type="button"
@@ -1489,6 +1498,13 @@ export default function App() {
         openParallelGroupId={centerView === "parallel" ? parallelGroupId : null}
         onOpenParallelGroup={openParallelGroup}
       />
+
+      {connectionNotice && (
+        <MachineConnectionBanner
+          notice={connectionNotice}
+          onReconnect={() => void machineConnection.reconnect(connectionNotice.machineId)}
+        />
+      )}
 
       {gjcOffline ? (
         <main className="workspace workspace--empty workspace--offline">
@@ -1592,6 +1608,7 @@ export default function App() {
                 machineLabel={filesPane.machineLabel}
                 initialDirectory={filesPane.directory ?? terminalSession.workspace}
                 initialFilePath={filesPane.filePath}
+                connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
               />
             ) : undefined
@@ -2001,6 +2018,7 @@ export default function App() {
                 machineLabel={filesPane.machineLabel}
                 initialDirectory={filesPane.directory ?? selectedSession.workspace}
                 initialFilePath={filesPane.filePath}
+                connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
               />
             )}
