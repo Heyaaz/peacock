@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -556,5 +556,188 @@ describe('automation step limit', () => {
     await writeFile(path.join(directory, 'automations.json'), JSON.stringify([{ id: 'old', name: 'Old', prompt: 'Review', workspace: '/tmp', enabled: true, worktree: false, schedule: { kind: 'daily', time: '09:00' }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', nextRunAt: null }]))
     const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: finishingSpawn(calls) })
     expect((await service.runNow('old')).stepLimit).toEqual({ max: 100, enforced: false })
+  })
+})
+
+describe('automation lock files', () => {
+  const draft = { name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily' as const, time: '09:30' as const }, enabled: true, worktree: false }
+  const deadOwner = { pid: 999999, token: 'dead', startedAt: new Date().toISOString(), automationId: 'automation-1' }
+  type LockInternals = {
+    acquireLock: (lock: string, automationId: string) => Promise<{ token: string } | undefined>
+    recordLockChild: (lock: string, owner: unknown, pid: number | undefined) => Promise<void>
+  }
+  const lockService = async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-ownerless-'))
+    const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: (() => { throw new Error('must not spawn') }) as never })
+    return { directory, service, internals: service as unknown as LockInternals }
+  }
+  const age = async (target: string, seconds: number) => {
+    const then = new Date(Date.now() - seconds * 1000)
+    await utimes(target, then, then)
+  }
+
+  it('waits for a lock with no owner file while it is young: its creator may still be naming it', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    await mkdir(lock)
+    expect(await internals.acquireLock(lock, 'automation-1')).toBeUndefined()
+    expect(await readdir(directory)).toContain('.run-automation-1.lock')
+  })
+
+  it('recovers a lock that never got an owner file once it is older than 30 seconds', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    // the creator died between mkdir and writing its name, leaving only the aside file
+    await mkdir(lock)
+    await writeFile(path.join(lock, 'owner.json.abc.tmp'), '{"pid"')
+    await age(lock, 60)
+    const owner = await internals.acquireLock(lock, 'automation-1')
+    expect(owner).toBeDefined()
+    expect(JSON.parse(await readFile(path.join(lock, 'owner.json'), 'utf8'))).toMatchObject({ token: owner!.token, pid: process.pid })
+    expect(await readdir(lock)).toEqual(['owner.json'])
+    expect((await readdir(directory)).filter((name) => name.includes('.stale-'))).toEqual([])
+  })
+
+  it('does not take an old lock whose owner file exists but cannot be read', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    await mkdir(lock)
+    await writeFile(path.join(lock, 'owner.json'), '{"pid": 12')
+    await age(lock, 600)
+    expect(await internals.acquireLock(lock, 'automation-1')).toBeUndefined()
+    expect(await readFile(path.join(lock, 'owner.json'), 'utf8')).toBe('{"pid": 12')
+  })
+
+  it('does not take an old lock whose owner is alive', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    await mkdir(lock)
+    await writeFile(path.join(lock, 'owner.json'), JSON.stringify({ ...deadOwner, pid: process.pid, token: 'live' }))
+    await age(lock, 600)
+    expect(await internals.acquireLock(lock, 'automation-1')).toBeUndefined()
+  })
+
+  it('lets only one of several recoverers take an ownerless lock', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    await mkdir(lock)
+    await age(lock, 60)
+    const owners = await Promise.all(Array.from({ length: 6 }, () => internals.acquireLock(lock, 'automation-1')))
+    expect(owners.filter(Boolean)).toHaveLength(1)
+    const stored = JSON.parse(await readFile(path.join(lock, 'owner.json'), 'utf8')) as { token: string }
+    expect(stored.token).toBe(owners.find(Boolean)!.token)
+  })
+
+  it('lets a definition change through a definitions lock that was never named', async () => {
+    const { directory, service } = await lockService()
+    const lock = path.join(directory, '.definitions.lock')
+    await mkdir(lock)
+    await age(lock, 120)
+    const created = await service.create(draft)
+    expect((await service.list()).map((item) => item.id)).toEqual([created.id])
+    expect(await readdir(directory)).not.toContain('.definitions.lock')
+  })
+
+  it('never shows a half-written owner file, even while the child pid is recorded again and again', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    const owner = await internals.acquireLock(lock, 'automation-1')
+    expect(owner).toBeDefined()
+    const unreadable: string[] = []
+    let writing = true
+    const reader = (async () => {
+      while (writing) {
+        const text = await readFile(path.join(lock, 'owner.json'), 'utf8').catch((error: NodeJS.ErrnoException) => `missing:${error.code}`)
+        try { JSON.parse(text) } catch { unreadable.push(text) }
+      }
+    })()
+    for (let pid = 100; pid < 400; pid += 1) await internals.recordLockChild(lock, owner, pid)
+    writing = false
+    await reader
+    expect(unreadable).toEqual([])
+    expect(JSON.parse(await readFile(path.join(lock, 'owner.json'), 'utf8'))).toMatchObject({ token: owner!.token, childPid: 399 })
+    expect(await readdir(lock)).toEqual(['owner.json'])
+  })
+
+  it('keeps no aside file behind when the owner cannot be written', async () => {
+    const { directory, internals } = await lockService()
+    const lock = path.join(directory, '.run-automation-1.lock')
+    await mkdir(lock)
+    await rm(lock, { recursive: true })
+    // the lock directory is gone, so neither the aside file nor the rename can land
+    await expect(internals.recordLockChild(lock, deadOwner, 42)).rejects.toThrow()
+    expect(await readdir(directory)).toEqual([])
+  })
+})
+
+describe('counting a run while the app holds the definitions lock', () => {
+  const draft = { name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily' as const, time: '09:30' as const }, enabled: true, worktree: false }
+  const failing = (() => {
+    const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; pid?: number; kill(): boolean }
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.pid = 1234; child.kill = () => true
+    setTimeout(() => child.emit('close', 1), 1)
+    return child
+  }) as never
+
+  /** Makes the definitions lock look held for the first `times` attempts to take it. */
+  const busyFor = (service: AutomationService, times: number) => {
+    const internals = service as unknown as { acquireLock: (lock: string, id: string) => Promise<unknown> }
+    const take = internals.acquireLock.bind(service)
+    const calls = { busy: 0, taken: 0 }
+    internals.acquireLock = async (lock, id) => {
+      if (id === 'definitions' && calls.busy < times) {
+        calls.busy += 1
+        return undefined
+      }
+      if (id === 'definitions') calls.taken += 1
+      return take(lock, id)
+    }
+    return calls
+  }
+
+  it('tries again when the lock stayed busy for a whole wait, instead of dropping the count', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-outcome-wait-'))
+    const options = { directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none' as const }
+    const app = new AutomationService(options)
+    const created = await app.create(draft)
+    // outcomeLockWaitMs 50 is two 25 ms looks per try; busy for the whole first try and into the second
+    const worker = new AutomationService({ ...options, spawnProcess: failing, outcomeLockWaitMs: 50 })
+    const calls = busyFor(worker, 3)
+    const run = await worker.runNow(created.id)
+    expect(run.status).toBe('failed')
+    expect(run.failureReport).toBe('first')
+    expect(calls.busy).toBe(3)
+    expect(calls.taken).toBe(1)
+    expect((await app.list())[0]?.consecutiveFailures).toBe(1)
+  })
+
+  it('gives up after three waits, and the run is still written', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-outcome-giveup-'))
+    const options = { directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none' as const }
+    const app = new AutomationService(options)
+    const created = await app.create(draft)
+    const worker = new AutomationService({ ...options, spawnProcess: failing, outcomeLockWaitMs: 25 })
+    const calls = busyFor(worker, 1_000)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const run = await worker.runNow(created.id)
+      expect(run.status).toBe('failed')
+      // one 25 ms look per try, three tries
+      expect(calls.busy).toBe(3)
+      expect((await worker.listRuns(created.id)).map((entry) => entry.id)).toEqual([run.id])
+      expect((await app.list())[0]?.consecutiveFailures).toBe(0)
+      expect(errors).toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('lets the app give up sooner than the worker: its own change fails with a message instead of freezing', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-app-wait-'))
+    const app = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', definitionsLockWaitMs: 50 })
+    const calls = busyFor(app, 1_000)
+    await expect(app.create(draft)).rejects.toThrow('다른 프로세스가 사용 중')
+    // two 25 ms looks, and no retry: only a finished run's count is repeated
+    expect(calls.busy).toBe(2)
   })
 })

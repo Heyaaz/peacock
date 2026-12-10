@@ -10,9 +10,29 @@ import { isValidMaxSteps, resolveMaxSteps, stepLimitOf, withLastStepNotice } fro
 
 /** A recovery guard this old belongs to a worker that died mid-recovery. */
 const LOCK_RECOVERY_STALE_MS = 30_000
-/** How long a definition change waits for another process's change to the same file. */
-const DEFINITIONS_LOCK_ATTEMPTS = 200
+/**
+ * A lock directory with no owner file this old was left by a process that died between creating
+ * it and naming itself. A younger one may still be being named, so it is waited for, not taken.
+ */
+const LOCK_OWNERLESS_STALE_MS = 30_000
+/** How long the app's own definition change waits for another process's change to the same file. */
+const DEFINITIONS_LOCK_WAIT_MS = 5_000
+/**
+ * How long the scheduled worker waits to count a finished run. The app holds the same lock while it
+ * reloads launchd, which takes longer than a file write, so a worker that gave up at the app's five
+ * seconds lost the run's place in the consecutive-failure count.
+ */
+const OUTCOME_LOCK_WAIT_MS = 30_000
+/** A worker that still found the lock busy waits this many times before giving up. */
+const OUTCOME_LOCK_TRIES = 3
 const DEFINITIONS_LOCK_RETRY_MS = 25
+
+/** The definitions file stayed locked by another process for the whole wait. */
+class DefinitionsLockBusyError extends Error {
+  constructor() {
+    super('자동화 정의를 다른 프로세스가 사용 중입니다. 잠시 뒤 다시 시도하세요.')
+  }
+}
 
 export type LaunchctlRunner = (args: string[]) => Promise<void> | void
 export type AutomationServiceOptions = {
@@ -28,6 +48,10 @@ export type AutomationServiceOptions = {
   timeoutMs?: number
   /** How long to wait after SIGTERM before SIGKILL, and after SIGKILL before giving up. */
   killGraceMs?: number
+  /** How long a definition change waits for the definitions lock another process holds. */
+  definitionsLockWaitMs?: number
+  /** How long counting a finished run waits for the definitions lock, per try. */
+  outcomeLockWaitMs?: number
 }
 
 interface AutomationLockOwner {
@@ -51,6 +75,16 @@ function processAlive(pid: number | undefined): boolean {
 
 function lockOwnerAlive(owner: AutomationLockOwner): boolean {
   return processAlive(owner.pid) || processAlive(owner.childPid)
+}
+
+/** A lock that may be taken over: the dead owner's token, or "never had an owner". */
+type StaleLock = { token: string } | { ownerless: true }
+
+/** Whether `current` is still the lock `inspected` was, and still takeable. */
+function sameStaleLock(current: StaleLock | 'gone' | undefined, inspected: StaleLock): boolean {
+  if (!current || current === 'gone') return false
+  if ('ownerless' in inspected) return 'ownerless' in current
+  return 'token' in current && current.token === inspected.token
 }
 
 const MAX_NAME = 200, MAX_PROMPT = 20_000, MAX_OUTPUT = 32_000
@@ -196,16 +230,20 @@ export class AutomationService {
    * file, and without the lock a worker finishing while the app saves would write
    * back a list that lacks the other's change.
    */
-  private mutateDefinitions<T>(task: () => Promise<T>): Promise<T> {
+  private mutateDefinitions<T>(
+    task: () => Promise<T>,
+    waitMs = this.opts.definitionsLockWaitMs ?? DEFINITIONS_LOCK_WAIT_MS,
+  ): Promise<T> {
     return this.serialize(async () => {
       await mkdir(this.dir, { recursive: true, mode: 0o700 })
       const lock = path.join(this.dir, '.definitions.lock')
       let owner: AutomationLockOwner | undefined
-      for (let attempt = 0; attempt < DEFINITIONS_LOCK_ATTEMPTS && !owner; attempt += 1) {
+      const attempts = Math.max(1, Math.ceil(waitMs / DEFINITIONS_LOCK_RETRY_MS))
+      for (let attempt = 0; attempt < attempts && !owner; attempt += 1) {
         owner = await this.acquireLock(lock, 'definitions')
         if (!owner) await new Promise((resolve) => setTimeout(resolve, DEFINITIONS_LOCK_RETRY_MS))
       }
-      if (!owner) throw new Error('자동화 정의를 다른 프로세스가 사용 중입니다. 잠시 뒤 다시 시도하세요.')
+      if (!owner) throw new DefinitionsLockBusyError()
       try {
         return await task()
       } finally {
@@ -318,7 +356,19 @@ export class AutomationService {
    * is reported. The definition is read again here: the run may be half an hour
    * old, and the automation may have been switched off or deleted in the meantime.
    */
-  private recordRunOutcome(run: AutomationRun): Promise<void> {
+  private async recordRunOutcome(run: AutomationRun): Promise<void> {
+    // Waiting for the lock changes nothing, so a try that only timed out is safe to repeat; the
+    // worker is a background process and can afford to wait out the app's launchd reload.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.countRunOutcome(run)
+      } catch (error) {
+        if (!(error instanceof DefinitionsLockBusyError) || attempt >= OUTCOME_LOCK_TRIES) throw error
+      }
+    }
+  }
+
+  private countRunOutcome(run: AutomationRun): Promise<void> {
     return this.mutateDefinitions(async () => {
       const all = await this.defs()
       const item = all.find((candidate) => candidate.id === run.automationId)
@@ -338,7 +388,7 @@ export class AutomationService {
       // unloaded the next time the app starts. Until then runScheduled skips it.
       if (fatigue.disable)
         await this.sync(item).catch((error) => console.error(`Automation ${item.id} was switched off but could not be unscheduled`, error))
-    })
+    }, this.opts.outcomeLockWaitMs ?? OUTCOME_LOCK_WAIT_MS)
   }
 
   private async skipRun(
@@ -387,9 +437,10 @@ export class AutomationService {
     }
     if (await this.createLock(lock, owner)) return owner
 
-    const inspected = await this.readLockOwner(lock)
-    // An unreadable owner is not proof that nothing is running; leave it alone.
-    if (!inspected || lockOwnerAlive(inspected)) return undefined
+    const inspected = await this.findStaleLock(lock)
+    // The holder vanished between the failed mkdir and the look: just take it.
+    if (inspected === 'gone') return (await this.createLock(lock, owner)) ? owner : undefined
+    if (!inspected) return undefined
 
     // Serialize recovery with a guard. Two recoverers that read the same stale
     // token must not both rename: the second can otherwise move the first
@@ -402,21 +453,16 @@ export class AutomationService {
     try {
       // Re-read under the guard. The directory may have changed between the
       // first inspection and this claim.
-      const current = await this.readLockOwner(lock)
-      if (
-        !current ||
-        current.token !== inspected.token ||
-        lockOwnerAlive(current)
-      )
-        return undefined
+      const current = await this.findStaleLock(lock)
+      if (!sameStaleLock(current, inspected)) return undefined
       const tombstone = `${lock}.stale-${randomUUID()}`
       try {
         await rename(lock, tombstone)
       } catch {
         return undefined
       }
-      const moved = await this.readLockOwner(tombstone)
-      if (!moved || moved.token !== inspected.token || lockOwnerAlive(moved)) {
+      const moved = await this.findStaleLock(tombstone)
+      if (!sameStaleLock(moved, inspected)) {
         await rename(tombstone, lock).catch(() => undefined)
         return undefined
       }
@@ -426,6 +472,22 @@ export class AutomationService {
       await guardFile.close().catch(() => undefined)
       await rm(guard, { force: true }).catch(() => undefined)
     }
+  }
+
+  /**
+   * Whether a lock that is in the way can be taken over, and which lock it is, so a recoverer
+   * can check it is still looking at the same one. A lock is stale when its owner (and that
+   * owner's child) is dead, or when it never got an owner file and has sat that way too long
+   * for its creator to still be naming it. An owner file that exists but cannot be read is not
+   * proof that nothing is running: it stays.
+   */
+  private async findStaleLock(lock: string): Promise<StaleLock | 'gone' | undefined> {
+    const owner = await this.readLockOwner(lock)
+    if (owner) return lockOwnerAlive(owner) ? undefined : { token: owner.token }
+    const info = await stat(lock).catch(() => undefined)
+    if (!info) return 'gone'
+    if (await stat(path.join(lock, 'owner.json')).then(() => true, () => false)) return undefined
+    return Date.now() - info.mtimeMs >= LOCK_OWNERLESS_STALE_MS ? { ownerless: true } : undefined
   }
 
   /**
@@ -479,14 +541,24 @@ export class AutomationService {
     return true
   }
 
+  /**
+   * Names the lock's owner. The file is written aside and renamed into place, so a reader never
+   * sees half an owner: a truncated owner.json reads as "no owner", which a recoverer must not
+   * mistake for a dead one. A crash before the rename leaves no owner file, and the lock is then
+   * recovered by age (see LOCK_OWNERLESS_STALE_MS).
+   */
   private async writeLockOwner(
     lock: string,
     owner: AutomationLockOwner,
   ): Promise<void> {
-    await writeFile(path.join(lock, 'owner.json'), JSON.stringify(owner), {
-      encoding: 'utf8',
-      mode: 0o600,
-    })
+    const temp = path.join(lock, `owner.json.${randomUUID()}.tmp`)
+    try {
+      await writeFile(temp, JSON.stringify(owner), { encoding: 'utf8', mode: 0o600 })
+      await rename(temp, path.join(lock, 'owner.json'))
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined)
+      throw error
+    }
   }
 
   private async recordLockChild(
