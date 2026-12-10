@@ -580,6 +580,12 @@ export interface AgentSession {
   ownership: SessionOwnership;
   attachment: SessionAttachment;
   worktree?: ManagedWorktree;
+  /** Paired remote mesh machine id when this session runs on another computer. */
+  machineId?: string;
+  /** Display name of the paired remote machine. */
+  machineName?: string;
+  /** Remote herdr-core terminal address when attached to a remote terminal. */
+  terminalAddress?: string;
   /**
    * Set only on the answer to a create call, never on a row the runtime lists: what the new
    * worktree's setup (copied files, setup script) reported when it did not finish cleanly.
