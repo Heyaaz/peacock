@@ -15,7 +15,7 @@ import { clickMayAnswer, pickedChoice } from "./approval-choice";
 import { ActiveApprovalContext, useApprovalKeys, useSettledClick } from "./use-approval-choice";
 
 /** A choice's label in the window's language; a grant names the folder it covers. */
-function permissionChoiceLabel(option: PermissionOption): string {
+export function permissionChoiceLabel(option: PermissionOption): string {
   const grant = option.grant;
   if (grant && (option.kind === "allow_session" || option.kind === "allow_always")) {
     const always = option.kind === "allow_always";
