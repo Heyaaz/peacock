@@ -1,4 +1,5 @@
 import type { FileAttachment, MessageDelivery } from "../../shared/agent-contract";
+import { matchesShortcut } from "../../shared/shortcuts";
 import type { AgentCommand, AgentConfigOption, ImageAttachment, MessageInput } from "../backend/types";
 import {
   appendPendingRequest,
@@ -673,14 +674,7 @@ export const Composer = memo(function Composer({
       onCycleThinking();
     }
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
-      if (
-        !event.shiftKey ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.key !== "Tab"
-      )
-        return;
+      if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
       event.preventDefault();
       event.stopPropagation();

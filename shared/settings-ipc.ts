@@ -1,4 +1,5 @@
 import type { ImageAttachment, SessionWorkLink, WorktreePull } from "./agent-contract.js";
+import { matchedComboIndex, matchesShortcut } from "./shortcuts.js";
 
 export const SETTINGS_IPC = {
   getPreferences: "agent-control:settings:get-preferences",
@@ -112,21 +113,17 @@ export function sessionShortcutForInput(input: {
   shift: boolean;
 }): SessionShortcut | undefined {
   if (input.type !== "keyDown") return undefined;
-  if (
-    !input.meta &&
-    !input.control &&
-    !input.alt &&
-    !input.shift &&
-    isEscapeKey(input.key)
-  ) {
-    return { type: "abort" };
-  }
-  if (!input.meta || input.control || input.alt || input.shift)
-    return undefined;
-  if (input.key.toLowerCase() === "t") return { type: "new" };
-  if (/^[1-9]$/u.test(input.key))
-    return { type: "select", index: Number(input.key) - 1 };
-  return undefined;
+  const event = {
+    key: input.key,
+    metaKey: input.meta,
+    ctrlKey: input.control,
+    altKey: input.alt,
+    shiftKey: input.shift,
+  };
+  if (matchesShortcut("abortRun", event)) return { type: "abort" };
+  if (matchesShortcut("newSession", event)) return { type: "new" };
+  const slot = matchedComboIndex("selectSession", event);
+  return slot === undefined ? undefined : { type: "select", index: slot };
 }
 
 export function isEscapeKey(key: string): boolean {

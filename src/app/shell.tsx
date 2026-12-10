@@ -90,6 +90,7 @@ import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
 import { useInbox } from "./use-inbox";
 import { useShellShortcuts } from "./use-shell-shortcuts";
+import { ShortcutsDialog } from "./shortcuts-panel";
 import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
@@ -178,6 +179,7 @@ export default function App() {
     undefined,
   );
   const [findOpen, setFindOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
@@ -1051,6 +1053,7 @@ export default function App() {
     resumeOpen,
     settingsOpen,
     findOpen,
+    shortcutsOpen,
     shortcutSessions,
     pendingApprovals,
     focusedApprovalId,
@@ -1066,6 +1069,7 @@ export default function App() {
     setAppError,
     setSearchOpen,
     setFindOpen,
+    setShortcutsOpen,
   });
 
   const { sendMessage, retryMessageDelivery, retryLastRequest } = useSendMessage({
@@ -1230,6 +1234,7 @@ export default function App() {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
     () => openNewSessionDialog(),
@@ -2158,6 +2163,8 @@ export default function App() {
           }}
         />
       )}
+      {/* Last, so it sits over every other dialog: ⌘/ works from wherever the user is. */}
+      {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
     </LoginHintContext.Provider>
   );

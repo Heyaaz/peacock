@@ -38,6 +38,7 @@ import { registerGjcIpcHandlers } from "./gjc-ipc-handlers.js";
 import { SessionWorktreeRemoval } from "./session-worktree-removal.js";
 import { DesktopEventStream } from "./desktop-event-stream.js";
 import { DESKTOP_IPC, type SessionShortcut } from "../shared/settings-ipc.js";
+import { shortcutAccelerators } from "../shared/shortcuts.js";
 import { registerSettingsIpcHandlers } from "./settings-ipc-handlers.js";
 import { SettingsStore, validDirectory } from "./settings-store.js";
 import { SessionMetadataStore } from "./session-metadata-store.js";
@@ -538,14 +539,14 @@ async function handOffQuickInput(handoff: QuickInputHandoff): Promise<void> {
 }
 
 function installApplicationMenu(): void {
-  const sessionItems: MenuItemConstructorOptions[] = Array.from(
-    { length: 9 },
-    (_, index) => ({
-      label: `세션 ${index + 1}`,
-      accelerator: `CommandOrControl+${index + 1}`,
-      click: () => sendSessionShortcut({ type: "select", index }),
-    }),
-  );
+  // The accelerators come from the shortcut registry, so the menu and the shortcut list agree.
+  const sessionItems: MenuItemConstructorOptions[] = shortcutAccelerators(
+    "selectSession",
+  ).map((accelerator, index) => ({
+    label: `세션 ${index + 1}`,
+    accelerator,
+    click: () => sendSessionShortcut({ type: "select", index }),
+  }));
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       { role: "appMenu" },
@@ -554,7 +555,7 @@ function installApplicationMenu(): void {
         submenu: [
           {
             label: "새 세션",
-            accelerator: "CommandOrControl+T",
+            accelerator: shortcutAccelerators("newSession")[0],
             click: () => sendSessionShortcut({ type: "new" }),
           },
           { type: "separator" },

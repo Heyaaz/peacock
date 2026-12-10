@@ -3,6 +3,7 @@ import type { MutableRefObject } from "react";
 import type { AgentBackend } from "../backend/agent-backend";
 import type { AgentCommand, AgentSession } from "../backend/types";
 import { useSideQuestions } from "./side-questions";
+import { matchesShortcut } from "../../shared/shortcuts";
 
 export function useSideChat(
   backend: AgentBackend,
@@ -26,11 +27,7 @@ export function useSideChat(
     if (!askSideBackend) return;
     function onSideShortcut(event: globalThis.KeyboardEvent): void {
       if (
-        !event.metaKey ||
-        !event.shiftKey ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.code !== "KeyB" ||
+        !matchesShortcut("sideChat", event) ||
         surfaceRef.current === "terminal" ||
         !selectedSessionRef.current
       )
