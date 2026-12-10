@@ -31,6 +31,64 @@ describe("ReplayBuffer", () => {
     expect(text.endsWith("line 9999\r\n")).toBe(true);
     expect(text.startsWith("line ")).toBe(true);
   });
+
+  describe("modes a cut takes with it", () => {
+    it("starts a cut replay with the sequences that restore the modes the dropped output set", () => {
+      const buffer = new ReplayBuffer(30);
+      buffer.push("\x1b[?2004h\x1b[?25l\x1b[?1049hfirst\r\n");
+      buffer.push("second line here\r\n");
+      // 46 characters are over the limit already: the first line is cut, and what it set is restored
+      expect(buffer.read()).toBe("\x1b[?1049h\x1b[?25l\x1b[?2004h" + "second line here\r\n");
+      buffer.push("third line here!!\r\n");
+      expect(buffer.read()).toBe("\x1b[?1049h\x1b[?25l\x1b[?2004h" + "third line here!!\r\n");
+    });
+
+    it("restores the modes of the part of the text the cut leaves out of a chunk", () => {
+      const buffer = new ReplayBuffer(12);
+      buffer.push(`\x1b[?2004h${"x".repeat(10)}\r\ntail\r\n`);
+      expect(buffer.read()).toBe("\x1b[?2004htail\r\n");
+    });
+
+    it("restores nothing for a mode the dropped output turned off again", () => {
+      const buffer = new ReplayBuffer(30);
+      buffer.push("\x1b[?2004h\x1b[?25l\x1b[?1000h first\r\n\x1b[?2004l\x1b[?25h\x1b[?1000l\r\n");
+      buffer.push("second line here\r\n");
+      buffer.push("third line here!!\r\n");
+      expect(buffer.read()).toBe("third line here!!\r\n");
+    });
+
+    it("does not restore a mode the kept tail sets itself", () => {
+      const buffer = new ReplayBuffer(20);
+      buffer.push(`${"m".repeat(30)}\r\n`);
+      buffer.push("tail start\r\n\x1b[?1049hvim\r\n");
+      expect(buffer.read()).toBe("\x1b[?1049hvim\r\n");
+    });
+
+    it("follows a mode sequence that two dropped chunks share", () => {
+      const buffer = new ReplayBuffer(12);
+      buffer.push("\x1b[?20");
+      buffer.push("04h\r\n");
+      buffer.push("ab\r\ncdefghij\r\n");
+      expect(buffer.read()).toBe("\x1b[?2004hcdefghij\r\n");
+    });
+
+    it("adds nothing to a replay that was never cut, whatever modes it set", () => {
+      const buffer = new ReplayBuffer(1024);
+      buffer.push("\x1b[?2004h\x1b[?25l");
+      buffer.push("prompt$ ");
+      expect(buffer.read()).toBe("\x1b[?2004h\x1b[?25lprompt$ ");
+    });
+
+    it("keeps the modes of a program that ran for a long time, after much output", () => {
+      const buffer = new ReplayBuffer(2048);
+      buffer.push("\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[?1h");
+      for (let index = 0; index < 5000; index += 1) buffer.push(`frame ${index}\r\n`);
+      const text = buffer.read();
+      expect(text.startsWith("\x1b[?1049h\x1b[?25l\x1b[?1h\x1b[?2004h\x1b[?1004h\x1b[?1002h\x1b[?1006h")).toBe(true);
+      expect(text.endsWith("frame 4999\r\n")).toBe(true);
+      expect(text.length).toBeLessThanOrEqual(2048 + 80);
+    });
+  });
 });
 
 describe("createOutputBatcher", () => {
