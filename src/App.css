@@ -2586,6 +2586,105 @@
   align-items: center;
   gap: 2px;
 }
+
+/* Diff block: a fenced diff/patch in a reply, drawn as a diff (diff-block.tsx). The rows reuse the
+   inspector's .diff-lines/.diff-line markup and its colours; the frame and tints are this block's. */
+.diff-block > header {
+  gap: 8px;
+}
+.diff-block__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font:
+    11px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-block__counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font:
+    10.5px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.diff-block__added {
+  color: var(--success);
+}
+.diff-block__removed {
+  color: var(--danger);
+}
+.diff-block__frame {
+  overflow: hidden;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: 0 0 8px 8px;
+}
+.diff-block .diff-lines {
+  max-height: none;
+  padding: 6px 0;
+  overflow: visible;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.diff-block .diff-line code {
+  padding: 0 8px 0 4px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.diff-block .diff-line-number {
+  flex-basis: calc(var(--diff-digits, 3) * 1ch + 12px);
+  user-select: none;
+}
+.diff-block--plain .diff-line-number {
+  display: none;
+}
+.diff-block .diff-line--add {
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+}
+.diff-block .diff-line--del {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+.diff-block .diff-line--hunk {
+  background: color-mix(in srgb, var(--overlay) 4%, transparent);
+}
+.diff-block__file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  color: var(--text-secondary);
+  font:
+    10.5px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: var(--bg-code-header);
+  border-bottom: 1px solid var(--border);
+}
+.diff-block__section:not(:first-child) > .diff-block__file {
+  border-top: 1px solid var(--border);
+}
+.diff-block__file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-block__file-status {
+  flex: none;
+  color: var(--text-tertiary);
+}
 .mermaid-scroll {
   overflow-x: auto;
   padding: 14px;
