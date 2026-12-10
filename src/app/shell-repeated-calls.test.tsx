@@ -4,9 +4,16 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TranscriptPageRequest } from "../../shared/agent-contract";
+import {
+  DEFAULT_MODEL_PRESET,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  DEFAULT_TOOL_VIEW_MODE,
+} from "../../shared/agent-contract";
+import type { AgentControlPreferences, TranscriptPageRequest } from "../../shared/agent-contract";
+import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
 import { selectTranscriptPage } from "../../shared/transcript-page";
 import type { AgentEvent, AgentSession, TranscriptItem } from "../backend/types";
+import { composerSnapshots } from "./composer-session";
 
 const server = vi.hoisted(() => ({
   items: [] as TranscriptItem[],
@@ -156,9 +163,11 @@ describe("the repeated-call chip in the shell", () => {
     act(() => root?.unmount());
     host?.remove();
     server.listeners.clear();
+    composerSnapshots.delete("s-1");
+    delete (window as { agentControlDesktop?: unknown }).agentControlDesktop;
   });
 
-  it("shows while the turn runs, stops the run on 중단 and focuses the composer on 방향 알려주기", async () => {
+  it("shows while the turn runs and stops the run on 중단", async () => {
     await mount();
     expect(chip()?.textContent).toContain("같은 호출을 반복 중");
     const [stop, steer] = [...chip()!.querySelectorAll<HTMLButtonElement>("button")];
@@ -166,9 +175,78 @@ describe("the repeated-call chip in the shell", () => {
 
     await act(async () => stop!.click());
     expect(server.cancelRun).toHaveBeenCalledWith("s-1");
+  });
 
-    await act(async () => steer!.click());
-    expect(document.activeElement).toBe(host!.querySelector(".composer textarea"));
+  const steerButton = (): HTMLButtonElement =>
+    [...chip()!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "방향 알려주기")!;
+  const input = (): HTMLTextAreaElement => host!.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+  const prefer = (runningSubmission: "queue" | "steer"): void => {
+    const preferences = {
+      workspace: "",
+      workspaceLabel: "",
+      modelPreset: DEFAULT_MODEL_PRESET,
+      permissionHandling: "prompt",
+      agents: {},
+      thoughtsExpanded: false,
+      toolViewMode: DEFAULT_TOOL_VIEW_MODE,
+      notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
+      desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
+      language: "ko",
+      runningSubmission,
+    } as AgentControlPreferences;
+    // The rest of the bridge is absent, as in a browser, except what the shell calls at start-up
+    // without asking first: subscriptions give back their unsubscribe, settings calls answer nothing.
+    const settings = new Proxy(
+      { getPreferences: async () => preferences },
+      { get: (target, prop, receiver) => (Reflect.has(target, prop) ? Reflect.get(target, prop, receiver) : async () => undefined) },
+    );
+    (window as { agentControlDesktop?: unknown }).agentControlDesktop = new Proxy(
+      { settings },
+      {
+        get: (target, prop, receiver) => {
+          if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+          return typeof prop === "string" && /^on[A-Z]/u.test(prop) ? () => () => undefined : undefined;
+        },
+      },
+    );
+  };
+
+  it("fills in /steer on 방향 알려주기 while the composer would hold what is typed for the turn's end", async () => {
+    await mount();
+    await act(async () => steerButton().click());
+    expect(input().value).toBe("/steer ");
+    expect(document.activeElement).toBe(input());
+    expect(input().selectionStart).toBe(7);
+  });
+
+  it("puts /steer in front of a draft, and not twice", async () => {
+    await mount();
+    input().value = "다른 방법으로";
+    await act(async () => steerButton().click());
+    expect(input().value).toBe("/steer 다른 방법으로");
+    await act(async () => steerButton().click());
+    expect(input().value).toBe("/steer 다른 방법으로");
+  });
+
+  it("only focuses the composer when the preference already steers", async () => {
+    prefer("steer");
+    await mount();
+    await act(async () => steerButton().click());
+    expect(input().value).toBe("");
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("fills in /steer in steer mode too when a request is already held, which a plain one would queue behind", async () => {
+    prefer("steer");
+    composerSnapshots.set("s-1", {
+      value: "",
+      images: [],
+      files: [],
+      pendingQueue: [{ id: "local-1", text: "나중에", mode: "followUp", label: "Queued", images: [], files: [] }],
+    });
+    await mount();
+    await act(async () => steerButton().click());
+    expect(input().value).toBe("/steer ");
   });
 
   it("goes away when the result changes", async () => {

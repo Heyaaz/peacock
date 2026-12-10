@@ -19,6 +19,7 @@ import {
   releaseRequests,
   restorePulledDraft,
   withoutReleasedRequest,
+  withSteerPrefix,
   droppedImageAttachments,
   readableToolText,
   resolveModelPreset,
@@ -66,6 +67,20 @@ describe("composer utilities", () => {
     // Once anything is held, a plain submission joins that queue so an earlier
     // request is not overtaken merely because the default is steer.
     expect(liveTurnSubmissionMode("next", "steer", true)).toBe("queue");
+  });
+
+  it("puts a single /steer prefix in front of a draft", () => {
+    expect(withSteerPrefix("")).toBe("/steer ");
+    expect(withSteerPrefix("try another way")).toBe("/steer try another way");
+    expect(withSteerPrefix("  try another way")).toBe("/steer try another way");
+    // Already steering: not doubled, and a bare prefix gets its space.
+    expect(withSteerPrefix("/steer try another way")).toBe("/steer try another way");
+    expect(withSteerPrefix("/steer")).toBe("/steer ");
+    expect(withSteerPrefix("/steer ")).toBe("/steer ");
+    // Asking to steer replaces an explicit queue; a word that only starts like a command is text.
+    expect(withSteerPrefix("/queue later")).toBe("/steer later");
+    expect(withSteerPrefix("/steering notes")).toBe("/steer /steering notes");
+    expect(liveTurnSubmissionMode(withSteerPrefix("/queue later"), "queue", true)).toBe("steer");
   });
 
   it("extracts text from structured tool output and keeps a bounded tail preview", () => {

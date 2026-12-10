@@ -50,6 +50,17 @@ export function liveTurnSubmissionMode(
   return runningSubmission;
 }
 
+/**
+ * The draft with `/steer ` in front, so what the person adds reaches the running turn at once.
+ * A draft already marked `/steer` stays as it is, and one marked `/queue` is changed to
+ * `/steer` (the person is asking to steer), so the prefix never doubles.
+ */
+export function withSteerPrefix(draft: string): string {
+  const text = draft.trimStart();
+  const marked = /^\/(?:steer|queue)(?:\s+|$)/u.exec(text);
+  return `/steer ${marked ? text.slice(marked[0].length) : text}`;
+}
+
 export interface CompactText {
   text: string;
   omittedLines: number;

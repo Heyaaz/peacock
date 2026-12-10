@@ -85,7 +85,8 @@ import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
 import { SubagentsPanel, TurnStatusLine } from "./turn-status";
-import { focusComposerInput } from "./composer-focus";
+import { focusComposerForSteer, focusComposerInput } from "./composer-focus";
+import { composerQueue } from "./composer-session";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
 import { ContextBar, ContextDialog } from "./context-usage";
@@ -1435,7 +1436,21 @@ export default function App() {
       <RepeatedCallChip
         repeat={repeatedCall}
         {...(offered.cancel ? { onStop: () => void cancelRun(sessionId).catch(() => undefined) } : {})}
-        {...(offered.send ? { onSteer: () => void focusComposerInput(composerWrapRef.current) } : {})}
+        {...(offered.send
+          ? {
+              onSteer: () => {
+                const root = composerWrapRef.current;
+                // A terminal agent's composer types into its terminal as it is. The chat composers
+                // (GJC, omp, Antigravity) read a `/steer ` prefix, which a held draft needs.
+                if (agentChat) focusComposerInput(root);
+                else
+                  focusComposerForSteer(root, {
+                    runningSubmission: preferences.runningSubmission,
+                    hasPending: composerQueue(sessionId).some((entry) => !entry.delivered),
+                  });
+              },
+            }
+          : {})}
       />
     );
   })();
