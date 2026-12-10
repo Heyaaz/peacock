@@ -138,6 +138,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "등록된 서버": "Registered servers",
   "등록된 자동화": "Automations",
   "등록된 자동화가 없습니다.": "No automations registered.",
+  "{0}번 연속 실패해 껐습니다": "Switched off after {0} failures in a row",
+  "원인을 고친 뒤 다시 켜면 실패 횟수를 처음부터 셉니다.":
+    "Turn it back on once the cause is fixed; the failure count starts over.",
   "레포 보기": "View repo",
   "로컬 저장소": "Local repository",
   "로컬 폴더 열기": "Open local folder",

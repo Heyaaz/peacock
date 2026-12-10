@@ -5,9 +5,13 @@ import { spawn } from 'node:child_process'
 import { platform } from 'node:os'
 import { homedir } from 'node:os'
 import type { Automation, AutomationInput, AutomationRun, AutomationSchedule } from '../shared/automation-ipc.js'
+import { applyRunOutcome } from '../shared/automation-fatigue.js'
 
 /** A recovery guard this old belongs to a worker that died mid-recovery. */
 const LOCK_RECOVERY_STALE_MS = 30_000
+/** How long a definition change waits for another process's change to the same file. */
+const DEFINITIONS_LOCK_ATTEMPTS = 200
+const DEFINITIONS_LOCK_RETRY_MS = 25
 
 export type LaunchctlRunner = (args: string[]) => Promise<void> | void
 export type AutomationServiceOptions = {
@@ -184,6 +188,30 @@ export class AutomationService {
     return result
   }
 
+  /**
+   * Serializes a definition change in this process and, through a lock directory,
+   * against the scheduled worker. The worker records a run's outcome in the same
+   * file, and without the lock a worker finishing while the app saves would write
+   * back a list that lacks the other's change.
+   */
+  private mutateDefinitions<T>(task: () => Promise<T>): Promise<T> {
+    return this.serialize(async () => {
+      await mkdir(this.dir, { recursive: true, mode: 0o700 })
+      const lock = path.join(this.dir, '.definitions.lock')
+      let owner: AutomationLockOwner | undefined
+      for (let attempt = 0; attempt < DEFINITIONS_LOCK_ATTEMPTS && !owner; attempt += 1) {
+        owner = await this.acquireLock(lock, 'definitions')
+        if (!owner) await new Promise((resolve) => setTimeout(resolve, DEFINITIONS_LOCK_RETRY_MS))
+      }
+      if (!owner) throw new Error('자동화 정의를 다른 프로세스가 사용 중입니다. 잠시 뒤 다시 시도하세요.')
+      try {
+        return await task()
+      } finally {
+        await this.releaseLock(lock, owner)
+      }
+    })
+  }
+
   private defsFile() { return path.join(this.dir, 'automations.json') }
   private runsDirectory() { return path.join(this.dir, 'runs') }
   private plistPath(id: string) { return path.join(this.opts.launchAgentsDirectory ?? this.dir, `com.gajae.automation.${id}.plist`) }
@@ -227,13 +255,13 @@ export class AutomationService {
   }
   async list(): Promise<Automation[]> { return (await this.defs()).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)) }
   create(input: unknown): Promise<Automation> {
-    return this.serialize(async () => { const valid = validateAutomationInput(input); const now = this.now().toISOString(); const item: Automation = { ...valid, id: randomUUID(), createdAt: now, updatedAt: now, nextRunAt: this.next(valid.schedule, this.now()) }; const all = await this.defs(); all.push(item); await mkdir(this.dir, { recursive: true }); await atomicJson(this.defsFile(), all); try { await this.sync(item) } catch (error) { await atomicJson(this.defsFile(), all.filter((candidate) => candidate.id !== item.id)); throw error } return item })
+    return this.mutateDefinitions(async () => { const valid = validateAutomationInput(input); const now = this.now().toISOString(); const item: Automation = { ...valid, id: randomUUID(), createdAt: now, updatedAt: now, nextRunAt: this.next(valid.schedule, this.now()), consecutiveFailures: 0 }; const all = await this.defs(); all.push(item); await mkdir(this.dir, { recursive: true }); await atomicJson(this.defsFile(), all); try { await this.sync(item) } catch (error) { await atomicJson(this.defsFile(), all.filter((candidate) => candidate.id !== item.id)); throw error } return item })
   }
   updateEnabled(id: string, enabled: boolean): Promise<Automation> {
-    return this.serialize(async () => { if (typeof id !== 'string' || typeof enabled !== 'boolean') throw new Error('invalid input'); const all = await this.defs(); const item = all.find((a) => a.id === id); if (!item) throw new Error('automation not found'); const previous = { enabled: item.enabled, updatedAt: item.updatedAt, nextRunAt: item.nextRunAt }; item.enabled = enabled; item.updatedAt = this.now().toISOString(); item.nextRunAt = enabled ? this.next(item.schedule, this.now()) : null; await atomicJson(this.defsFile(), all); try { await this.sync(item) } catch (error) { Object.assign(item, previous); await atomicJson(this.defsFile(), all); throw error } return item })
+    return this.mutateDefinitions(async () => { if (typeof id !== 'string' || typeof enabled !== 'boolean') throw new Error('invalid input'); const all = await this.defs(); const item = all.find((a) => a.id === id); if (!item) throw new Error('automation not found'); const previous = { enabled: item.enabled, updatedAt: item.updatedAt, nextRunAt: item.nextRunAt, consecutiveFailures: item.consecutiveFailures, disabledReason: item.disabledReason }; item.enabled = enabled; item.updatedAt = this.now().toISOString(); item.nextRunAt = enabled ? this.next(item.schedule, this.now()) : null; if (enabled) { item.consecutiveFailures = 0; delete item.disabledReason } await atomicJson(this.defsFile(), all); try { await this.sync(item) } catch (error) { Object.assign(item, previous); await atomicJson(this.defsFile(), all); throw error } return item })
   }
   delete(id: string): Promise<void> {
-    return this.serialize(async () => { const all = await this.defs(); const item = all.find((a) => a.id === id); if (!item) return; await this.unload(item); await atomicJson(this.defsFile(), all.filter((a) => a.id !== id)); await rm(this.plistPath(id), { force: true }) })
+    return this.mutateDefinitions(async () => { const all = await this.defs(); const item = all.find((a) => a.id === id); if (!item) return; await this.unload(item); await atomicJson(this.defsFile(), all.filter((a) => a.id !== id)); await rm(this.plistPath(id), { force: true }) })
   }
   async listRuns(automationId?: string): Promise<AutomationRun[]> { const runs = await this.runs(); return automationId ? runs.filter((r) => r.automationId === automationId) : runs }
   async runNow(id: string): Promise<AutomationRun> { const item = (await this.defs()).find((a) => a.id === id); if (!item) throw new Error('automation not found'); return this.execute(item, { trigger: 'manual' }) }
@@ -250,7 +278,10 @@ export class AutomationService {
     if (!item.enabled)
       return this.skipRun(item, {
         trigger: 'scheduled',
-        reason: '자동화가 비활성화되어 있습니다.',
+        reason:
+          item.disabledReason === 'consecutive-failures'
+            ? '연속 실패로 꺼진 자동화입니다.'
+            : '자동화가 비활성화되어 있습니다.',
       })
     const plan = automationRunPlan(item.schedule, now)
     if (plan.kind === 'missed-window')
@@ -277,6 +308,34 @@ export class AutomationService {
       trigger: plan.kind,
       scheduledFor: plan.scheduledFor,
       ...(plan.reason ? { reason: plan.reason } : {}),
+    })
+  }
+
+  /**
+   * Counts a finished run toward the fatigue rule and stamps the run with how it
+   * is reported. The definition is read again here: the run may be half an hour
+   * old, and the automation may have been switched off or deleted in the meantime.
+   */
+  private recordRunOutcome(run: AutomationRun): Promise<void> {
+    return this.mutateDefinitions(async () => {
+      const all = await this.defs()
+      const item = all.find((candidate) => candidate.id === run.automationId)
+      if (!item) return
+      const fatigue = applyRunOutcome(item, run.status === 'failed' ? 'failed' : 'completed')
+      if (fatigue.report) run.failureReport = fatigue.report
+      if (fatigue.consecutiveFailures === (item.consecutiveFailures ?? 0) && !fatigue.disable) return
+      item.consecutiveFailures = fatigue.consecutiveFailures
+      if (fatigue.disable) {
+        item.enabled = false
+        item.disabledReason = 'consecutive-failures'
+        item.nextRunAt = null
+        item.updatedAt = this.now().toISOString()
+      }
+      await atomicJson(this.defsFile(), all)
+      // The scheduled worker has no launchd access (platform 'none'); its plist is
+      // unloaded the next time the app starts. Until then runScheduled skips it.
+      if (fatigue.disable)
+        await this.sync(item).catch((error) => console.error(`Automation ${item.id} was switched off but could not be unscheduled`, error))
     })
   }
 
@@ -551,6 +610,9 @@ export class AutomationService {
       run.error = String(error)
     } finally {
       run.finishedAt = this.now().toISOString()
+      // The run records how its failure is reported, so it is counted before it is
+      // written. Failing to count must not lose the run.
+      await this.recordRunOutcome(run).catch((error) => console.error(`Automation ${item.id} outcome could not be counted`, error))
       // History persistence and lock cleanup are separate obligations: a failure
       // to write the run must not turn into a permanently held lock.
       try {

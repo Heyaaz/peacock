@@ -275,8 +275,11 @@ it and send in the new session.
 The inbox button next to the search box (`⌥⌘U`) lists, across every project, what
 waits for an approval or an answer, what failed, what finished since you last
 looked (Newly finished) and what is still running. Automation runs appear there
-too. It lists every session that reports its state, whichever agent runs it, and
-opening a session from it marks that session read.
+too: an automation that keeps failing is reported once (the first failure after a
+success), the failures after it stay in the automation's run history, and ten in a
+row switch it off with one last entry. Turning it back on starts the count over. It
+lists every session that reports its state, whichever agent runs it, and opening a
+session from it marks that session read.
 
 ## Session delete
 

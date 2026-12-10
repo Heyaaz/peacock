@@ -13,6 +13,9 @@ export type AutomationSchedule = {
   weekday?: number
 }
 
+/** Why the app, not the user, switched an automation off. */
+export type AutomationDisabledReason = 'consecutive-failures'
+
 export type Automation = {
   id: string
   name: string
@@ -26,9 +29,23 @@ export type Automation = {
   createdAt: string
   updatedAt: string
   nextRunAt: string | null
+  /**
+   * Failed runs in a row since the last success or the last time it was switched
+   * on. Records from before the fatigue rule lack the field and count as zero.
+   */
+  consecutiveFailures?: number
+  /** Set while the app has the automation off; switching it on clears it. */
+  disabledReason?: AutomationDisabledReason
 }
 
 export type AutomationRunTrigger = 'scheduled' | 'catch-up' | 'manual'
+
+/**
+ * How a failed run is reported. The first failure after a success and the one
+ * that switches the automation off reach the inbox; the failures in between stay
+ * in the run history only.
+ */
+export type AutomationFailureReport = 'first' | 'repeat' | 'disabled'
 
 export type AutomationRun = {
   id: string
@@ -40,6 +57,8 @@ export type AutomationRun = {
   scheduledFor?: string
   /** Human-readable explanation on skipped and catch-up runs. */
   reason?: string
+  /** Set on failed runs. Older records lack it and are reported like a first failure. */
+  failureReport?: AutomationFailureReport
   startedAt: string
   finishedAt: string | null
   exitCode: number | null
@@ -47,7 +66,10 @@ export type AutomationRun = {
   error: string
 }
 
-export type AutomationInput = Omit<Automation, 'id' | 'createdAt' | 'updatedAt' | 'nextRunAt'>
+export type AutomationInput = Omit<
+  Automation,
+  'id' | 'createdAt' | 'updatedAt' | 'nextRunAt' | 'consecutiveFailures' | 'disabledReason'
+>
 
 export interface AutomationDesktopBridge {
   list(): Promise<Automation[]>

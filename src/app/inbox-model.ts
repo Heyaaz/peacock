@@ -2,8 +2,10 @@ import type {
   Automation,
   AutomationRun,
 } from "../../shared/automation-ipc";
+import { reachesInbox } from "../../shared/automation-fatigue";
 import { sessionAttentionGroup } from "../../shared/desktop-integration";
 import type { AgentSession, TranscriptItem } from "../backend/types";
+import { disabledReasonText } from "./automation-model";
 import { directoryName } from "./format";
 import { projectNameOf, projectPathOf, type ProjectGroup } from "./project-model";
 
@@ -104,6 +106,9 @@ function firstLine(text: string): string | undefined {
 }
 
 function runPreview(run: AutomationRun): string | undefined {
+  // The report that switched the automation off says so instead of repeating the error.
+  if (run.status === "failed" && run.failureReport === "disabled")
+    return disabledReasonText("consecutive-failures");
   if (run.status === "failed") return firstLine(run.error) ?? lastLine(run.output);
   return lastLine(run.output);
 }
@@ -152,6 +157,8 @@ export function buildInbox(input: InboxInput): InboxSection[] {
   );
   for (const run of input.runs ?? []) {
     if (run.status !== "completed" && run.status !== "failed") continue;
+    // Failures after the first one stay in the run history (fatigue rule).
+    if (!reachesInbox(run)) continue;
     // A run of a deleted automation has nothing left to act on.
     const automation = automations.get(run.automationId);
     if (!automation) continue;

@@ -226,6 +226,29 @@ describe("buildInbox", () => {
     );
   });
 
+  it("keeps only the first failure and the one that switched it off in the inbox", () => {
+    const sections = inbox([], {
+      automations: [automation()],
+      runs: [
+        run({ id: "first", status: "failed", failureReport: "first", error: "token expired", finishedAt: "2026-10-29T08:00:00Z" }),
+        run({ id: "again", status: "failed", failureReport: "repeat", error: "token expired", finishedAt: "2026-10-29T09:00:00Z" }),
+        run({ id: "last", status: "failed", failureReport: "disabled", error: "token expired", finishedAt: "2026-10-29T10:00:00Z" }),
+        // Recorded before the rule: no report, still shown.
+        run({ id: "legacy", status: "failed", error: "old", finishedAt: "2026-10-29T07:00:00Z" }),
+        // The report only filters failures.
+        run({ id: "fine", status: "completed", failureReport: "repeat", finishedAt: "2026-10-29T06:00:00Z" }),
+      ],
+    });
+
+    expect(layout(sections)).toEqual({
+      failed: ["automation-run:last", "automation-run:first", "automation-run:legacy"],
+      completed: ["automation-run:fine"],
+    });
+    const items = sections.flatMap((section) => section.items);
+    expect(items.find((item) => item.key === "automation-run:last")?.preview).toBe("10번 연속 실패해 껐습니다");
+    expect(items.find((item) => item.key === "automation-run:first")?.preview).toBe("token expired");
+  });
+
   it("puts sessions and runs that share a section in one recency order", () => {
     const sections = inbox(
       [

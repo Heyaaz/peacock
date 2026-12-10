@@ -3,6 +3,7 @@ import type { Automation, AutomationInput, AutomationRun } from "../../shared/au
 import { Play, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { disabledReasonText } from "./automation-model";
 import { isDeclinedConfirmation } from "./format";
 import { Dropdown } from "./primitives";
 import { locale, t } from "../i18n";
@@ -571,6 +572,12 @@ export function AutomationPanel({
                   ? t` · 최근 ${automationRunStatusLabel(latest.status)}`
                   : ""}
               </small>
+              {automation.disabledReason && (
+                <p className="automation-hint">
+                  {disabledReasonText(automation.disabledReason)}{" "}
+                  {t("원인을 고친 뒤 다시 켜면 실패 횟수를 처음부터 셉니다.")}
+                </p>
+              )}
               {automation.enabled && history.length === 0 && (
                 <p className="automation-hint">
                   {t("아직 실행 전입니다. ‘지금 실행’으로 권한과 도구 설정을 먼저 확인하세요.")} </p>
