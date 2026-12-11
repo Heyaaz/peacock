@@ -454,6 +454,67 @@ describe("attachments in a kept draft", () => {
     }
   });
 
+  it("stops naming what was not back once the list that says so is closed", async () => {
+    const id = crypto.randomUUID();
+    seed(id, {
+      text: "words",
+      attachments: [
+        { kind: "image", name: "shot.png" },
+        { kind: "file", name: "dropped.log" },
+      ],
+    });
+    const test = await mount({ sessionId: id });
+    try {
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(lines(test.node)).toHaveLength(2);
+      expect(stored(id)?.attachments).toHaveLength(2);
+      await act(async () =>
+        test.node.querySelector<HTMLButtonElement>(".composer-rejected-dismiss")!.click(),
+      );
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(lines(test.node)).toEqual([]);
+      expect(stored(id)).toMatchObject({ text: "words", attachments: [] });
+      // Nor do later changes bring the names back.
+      await type(test.textarea(), "more words");
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(stored(id)).toMatchObject({ text: "more words", attachments: [] });
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("forgets a draft that was only those names once the list that says so is closed, so a restart does not ask again", async () => {
+    const id = crypto.randomUUID();
+    seed(id, { text: "", attachments: [{ kind: "image", name: "shot.png" }] });
+    const test = await mount({ sessionId: id });
+    try {
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(window.localStorage.getItem(draftKey(id))).not.toBeNull();
+      await act(async () =>
+        test.node.querySelector<HTMLButtonElement>(".composer-rejected-dismiss")!.click(),
+      );
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(window.localStorage.getItem(draftKey(id))).toBeNull();
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("keeps naming what was not back while the list is open, as another session is shown and back", async () => {
+    const id = crypto.randomUUID();
+    seed(id, { text: "", attachments: [{ kind: "image", name: "shot.png" }] });
+    const test = await mount({ sessionId: id });
+    try {
+      await advance(DRAFT_SAVE_DELAY_MS);
+      await test.rerender({ sessionId: crypto.randomUUID() });
+      await test.rerender({ sessionId: id });
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(stored(id)?.attachments).toEqual([{ kind: "image", name: "shot.png" }]);
+    } finally {
+      await test.close();
+    }
+  });
+
   it("keeps the names of what is attached, so the next page can ask for it again", async () => {
     installWorkspace([]);
     const settings = (window as unknown as { agentControlDesktop: { settings: Record<string, unknown> } }).agentControlDesktop.settings;

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { reattachReason } from "../composer-attach";
 import type { PastedText } from "../composer-paste";
@@ -7,6 +7,7 @@ import {
   draftClaimed,
   draftSaver,
   holdUnrestoredAttachments,
+  releaseUnrestoredAttachments,
   withUnrestoredAttachments,
 } from "../composer-draft-store";
 import type { DraftAttachmentRef, DraftContent } from "../composer-draft-store";
@@ -36,8 +37,11 @@ export interface StoredDraftEnv {
  *
  * Restoring happens once per session per page, the first time the session is shown. Writing waits for
  * that, so a draft that has not been read yet is never overwritten by the empty one a fresh page starts with.
+ *
+ * Returns what to call when the person dismisses the list of what could not be brought back: the
+ * draft stops naming it, so a restart does not ask for it again.
  */
-export function useStoredDraft(env: StoredDraftEnv): void {
+export function useStoredDraft(env: StoredDraftEnv): () => void {
   const latest = useRef(env);
   latest.current = env;
 
@@ -87,4 +91,10 @@ export function useStoredDraft(env: StoredDraftEnv): void {
 
   // Leaving the screen writes what is waiting, so a move between screens never loses the last words.
   useEffect(() => () => draftSaver.flush(), []);
+
+  return useCallback((): void => {
+    const owner = latest.current.ownerRef.current;
+    if (!releaseUnrestoredAttachments(owner) || !draftClaimed(owner)) return;
+    draftSaver.save(owner, latest.current.snapshot());
+  }, []);
 }

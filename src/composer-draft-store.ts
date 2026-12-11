@@ -24,11 +24,12 @@ export const DRAFT_SAVE_DELAY_MS = 400;
  */
 export const DRAFT_PASTES_MAX_CHARS = 200_000;
 /**
- * The characters all kept drafts take together. The window's storage is small and shared with
- * what the app keeps there for other things (a remote pairing among them), and those must still
- * fit when someone has left many long drafts behind.
+ * The characters of long pastes all kept drafts hold together. The window's storage is small and
+ * shared with what the app keeps there for other things (a remote pairing among them), and those
+ * must still fit when someone has left many long drafts behind. Only pastes count: the words of a
+ * draft are what the person typed, and a store full of pastes must not be able to refuse them.
  */
-export const DRAFT_STORE_MAX_CHARS = 1_000_000;
+export const DRAFT_ALL_PASTES_MAX_CHARS = 1_000_000;
 
 /** What is remembered of an attachment: enough to name it, and to ask for it again if it was an `@` file. */
 export interface DraftAttachmentRef {
@@ -179,13 +180,14 @@ export function removeStoredDraft(
   }
 }
 
-/** What the other kept drafts take, read without parsing them. */
-function otherDraftChars(storage: DraftStorage, exceptKey: string): number {
+/** The characters of paste the other kept drafts hold. One that cannot be read holds none: it is swept, not counted. */
+function otherDraftPasteChars(storage: DraftStorage, exceptKey: string, now: number): number {
   let total = 0;
   for (let index = storage.length - 1; index >= 0; index -= 1) {
     const key = storage.key(index);
     if (!key || key === exceptKey || !key.startsWith(DRAFT_KEY_PREFIX)) continue;
-    total += storage.getItem(key)?.length ?? 0;
+    const draft = parseStoredDraft(storage.getItem(key), now);
+    if (draft) total += draft.pastes.reduce((sum, paste) => sum + paste.length, 0);
   }
   return total;
 }
@@ -195,10 +197,11 @@ function otherDraftChars(storage: DraftStorage, exceptKey: string): number {
  * stored draft as it is, so opening the app does not make an old draft look new.
  *
  * Storage is small and a paste is not. The pastes are kept only while they are within
- * `DRAFT_PASTES_MAX_CHARS` and the drafts together within `DRAFT_STORE_MAX_CHARS`; otherwise what is kept
- * is the words and the attachment names without them, and when even that does not fit, or the
- * storage refuses it, nothing -- the draft of an earlier edit is not left to come back in its place.
- * A draft that cannot be kept must never stop a message from being typed or sent.
+ * `DRAFT_PASTES_MAX_CHARS` and the pastes of all the drafts together within `DRAFT_ALL_PASTES_MAX_CHARS`;
+ * otherwise what is kept is the words and the attachment names without them. The words are never
+ * held back by what other drafts take. When the storage refuses even them, nothing is kept -- the
+ * draft of an earlier edit is not left to come back in its place. A draft that cannot be kept must
+ * never stop a message from being typed or sent.
  */
 export function writeStoredDraft(
   sessionId: string,
@@ -216,9 +219,11 @@ export function writeStoredDraft(
     const existing = parseStoredDraft(storage.getItem(key), now);
     const withoutPastes: DraftContent = { ...content, pastes: [] };
     const pasteChars = content.pastes.reduce((sum, paste) => sum + paste.length, 0);
-    const attempts: DraftContent[] =
-      content.pastes.length > 0 && pasteChars <= DRAFT_PASTES_MAX_CHARS ? [content, withoutPastes] : [withoutPastes];
-    const others = otherDraftChars(storage, key);
+    const keepsPastes =
+      content.pastes.length > 0 &&
+      pasteChars <= DRAFT_PASTES_MAX_CHARS &&
+      otherDraftPasteChars(storage, key, now) + pasteChars <= DRAFT_ALL_PASTES_MAX_CHARS;
+    const attempts: DraftContent[] = keepsPastes ? [content, withoutPastes] : [withoutPastes];
     for (const attempt of attempts) {
       // What would be kept is compared, not what was typed: a draft whose pastes never fit is
       // unchanged when only they differ.
@@ -230,7 +235,6 @@ export function writeStoredDraft(
         attachments: [...attempt.attachments],
         savedAt: now,
       } satisfies StoredDraft);
-      if (others + json.length > DRAFT_STORE_MAX_CHARS) continue;
       try {
         storage.setItem(key, json);
         return;
@@ -357,6 +361,14 @@ export function withUnrestoredAttachments(sessionId: string, content: DraftConte
   }
   holdUnrestoredAttachments(sessionId, remaining);
   return remaining.length === 0 ? content : { ...content, attachments: [...content.attachments, ...remaining] };
+}
+
+/**
+ * The person has read what was missing and let it go: the draft stops naming it. Whether any was
+ * still named; the caller writes the draft again, as it is, so the stored one does not keep them.
+ */
+export function releaseUnrestoredAttachments(sessionId: string): boolean {
+  return unrestored.delete(sessionId);
 }
 
 /** The message was sent: nothing the draft named is waiting to be attached any more, and the draft goes. */
