@@ -6,7 +6,7 @@ a second runtime: both clients drive the one `GjcSdkController` in the host
 process, so a session started here shows up there and the result of an action is
 the same on both screens.
 
-Setup, on the desktop, in Settings → 원격 접속:
+Setup, on the desktop, in Settings → 기기 연결 (원격 접속 (Tailscale)):
 
 1. Turn it on. The host binds `127.0.0.1:8791` (configurable) and maps it with
    `tailscale serve --bg --https=443`. Loopback only; Tailscale Funnel / public
@@ -28,7 +28,7 @@ What a paired device may do:
 | Permission        | Allowed                                                                                            | Refused (stays desktop-only)                                                    |
 | ----------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | 보기 전용 (view)   | session list, status, transcripts, diffs, artifacts, queued messages, what is left of each subscription | everything below                                                                  |
-| 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read                                   | create/delete/rename/compact sessions, git commit/push, file preview, host settings |
+| 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read, new sessions at a project root, rename, model and effort, reading files in a session's folder | delete/fork/resume/compact sessions, the mode switch, git commit/push, host settings |
 
 Host-destructive work keeps its host confirmation dialog, which a remote
 device cannot answer, so it is not exposed at all. The permission is enforced in
@@ -194,3 +194,40 @@ a file on the Mac, and nothing of another machine's is read.
   desktop's conversation search. The query is at most 200 characters and the limit
   40 rows (20 sessions); the host asks its index for more, drops rows of hidden
   sessions and of sessions the phone does not list, and cuts to the limit after that.
+
+## Limits
+
+What the app caps, and where the number lives. Everything else (how many other
+computers, how many sessions) is bounded only by the relay and the machines.
+
+| What | Limit | Where |
+| --- | --- | --- |
+| Other computers in 기기 연결 | no cap in the app | `electron/mesh/mesh-store.ts` |
+| Computers whose shells a phone may open | 64 | `MAX_TERMINAL_MACHINES`, `electron/remote/settings.ts` |
+| Paired phones and browsers | 24 | `MAX_DEVICES`, `electron/remote/devices.ts` |
+| Wrong pairing codes | 8 per address, 40 in all | `electron/remote/devices.ts` |
+| Push subscriptions | 4 per device; a fifth replaces the oldest | `electron/remote/push.ts` |
+| Live terminal views | 2 per device, 8 per host | `electron/remote/server.ts` |
+| Terminal input | 64 KB a request; 64K characters and 40 requests a second per device and terminal | `electron/remote/server.ts` |
+| New sessions from a phone | 5 a minute per device; refused while 16 sessions are working | `electron/remote/session-control.ts` |
+| A file read from a phone | 8 MB | `REMOTE_FILE_MAX_BYTES`, `shared/remote-mobile.ts` |
+| A search from a phone | 200 characters; 40 rows (20 sessions) | `shared/remote-mobile.ts` |
+
+## Adding another Mac
+
+Each Mac runs its own Peacock. To let this Mac use another one's terminals and
+files (and let a phone reach that Mac's shells through this one):
+
+1. Install Peacock on the other Mac.
+2. On the other Mac, in Settings → 기기 연결 → 이 Mac 설정, enter your relay's
+   address in 중계 서버 주소 (the same address every Mac in the mesh uses, such as
+   `http://100.x.y.z:8787` for a relay on your tailnet) and turn on
+   다른 기기가 이 Mac에 접속하도록 허용.
+3. Still on the other Mac: + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터가 이 Mac에 접속하게
+   하기 → QR·코드 만들기. A code is valid for ten minutes.
+4. On this Mac: + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터에 연결, and type the code
+   or paste the link. Check that the 보안 확인 코드 matches on both screens before
+   confirming; if it differs, do not connect.
+5. For a phone to open that Mac's shells, turn on 휴대폰에서 이 컴퓨터 터미널 허용 in
+   its detail on this Mac, and 터미널 권한 on the phone's detail. A phone that pairs
+   again is a new device and starts with 터미널 권한 off.
