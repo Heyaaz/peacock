@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "../backend/types";
 import { Composer, saveComposerQueue, type ComposerProps } from "./composer";
 
@@ -79,7 +79,61 @@ async function nextFrame(): Promise<void> {
   });
 }
 
+/** The desktop app on a pointer that can hover: where the focus may be handed back. */
+function inDesktopApp(hover: boolean = true): void {
+  Object.defineProperty(window, "agentControlDesktop", {
+    configurable: true,
+    writable: true,
+    value: { gjc: {}, onCycleEffort: () => () => undefined },
+  });
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: hover ? query === "(hover: hover)" : query === "(hover: none)", media: query }));
+}
+
 describe("composer after a model or reasoning pick", () => {
+  beforeEach(() => inDesktopApp());
+  afterEach(() => {
+    delete (window as { agentControlDesktop?: unknown }).agentControlDesktop;
+    vi.unstubAllGlobals();
+  });
+
+  async function pickGptB(test: Awaited<ReturnType<typeof mount>>): Promise<void> {
+    await act(async () => test.node.querySelector<HTMLButtonElement>(".composer-model > button")!.click());
+    const row = [...test.node.querySelectorAll<HTMLElement>(".model-catalog-row")].find(
+      (entry) => entry.textContent?.includes("gpt-b") || entry.textContent?.includes("GPT B"),
+    );
+    expect(row).toBeDefined();
+    await act(async () => {
+      row!.setAttribute("tabindex", "-1");
+      row!.focus();
+      row!.click();
+    });
+    await nextFrame();
+    expect(test.onConfigChange).toHaveBeenCalledWith("model", "gpt-b");
+    expect(test.node.querySelector(".model-catalog-picker")).toBeNull();
+  }
+
+  it("leaves the focus alone on a screen with nothing to hover with, so no keyboard comes up", async () => {
+    inDesktopApp(false);
+    const test = await mount();
+    try {
+      await pickGptB(test);
+      expect(document.activeElement).not.toBe(test.node.querySelector("textarea"));
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("leaves the focus alone in the remote client, which has no desktop bridge", async () => {
+    delete (window as { agentControlDesktop?: unknown }).agentControlDesktop;
+    const test = await mount();
+    try {
+      await pickGptB(test);
+      expect(document.activeElement).not.toBe(test.node.querySelector("textarea"));
+    } finally {
+      await test.close();
+    }
+  });
+
   it("gives the focus back to the message box when a model is chosen", async () => {
     const test = await mount();
     try {

@@ -2384,6 +2384,11 @@
      window re-wraps the text and the block being read jumps. */
   scrollbar-gutter: stable;
 }
+/* Focused by code when the way back to the newest content is used, so a ring around the whole
+   conversation would only be noise: the arrow keys scroll it, and nothing else is selected. */
+.transcript:focus {
+  outline: none;
+}
 .transcript-column {
   width: min(760px, calc(100% - 48px));
   min-width: 0;
@@ -4410,6 +4415,10 @@ button.diff-line-number:hover {
 }
 .turn-fold-failed {
   color: var(--danger);
+}
+/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
+.turn-fold-denied {
+  color: var(--text-secondary);
 }
 .turn-fold-usage {
   font-variant-numeric: tabular-nums;
@@ -6690,9 +6699,12 @@ button.diff-line-number:hover {
 .subagent-state--approved {
   background: #6f92d8;
 }
-.subagent-state--failed,
-.subagent-state--denied {
+.subagent-state--failed {
   background: var(--danger);
+}
+/* A refusal is a decision, not a breakage: a calm dot, so only real failures read as red. */
+.subagent-state--denied {
+  background: var(--text-tertiary);
 }
 
 .modal-backdrop {

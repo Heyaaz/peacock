@@ -410,6 +410,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   시스템: "System",
   실패: "Failed",
   "실패 {0}개": "{0} failed",
+  "거절 {0}개": "{0} declined",
   "같은 호출을 반복 중": "Repeating the same call",
   "{0} {1}회 연속": "{0} · {1} times in a row",
   "중단": "Stop",
