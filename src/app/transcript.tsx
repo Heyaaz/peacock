@@ -53,6 +53,7 @@ import {
   transcriptReadingWidth,
   transcriptRestoreSettled,
   transcriptRestoreWidthDecision,
+  sentRequestTakesView,
   transcriptScrollMovedUp,
   transcriptSelectionActive,
   transcriptSelectionHoldStep,
@@ -1228,6 +1229,14 @@ export function Transcript({
   useEffect(() => {
     if (answeredSendRef.current === sentRequestToken) return;
     answeredSendRef.current = sentRequestToken;
+    const focused = document.activeElement;
+    if (
+      !sentRequestTakesView({
+        selectionHeld: selectionHoldRef.current.held,
+        composerFocused: focused instanceof Element && focused.closest(".composer") !== null,
+      })
+    )
+      return;
     scrollToLatest();
   }, [sentRequestToken]);
 

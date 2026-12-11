@@ -282,3 +282,20 @@ export function transcriptSelectionHoldStep(
 export function transcriptScrollMovedUp(previousTop: number, top: number): boolean {
   return top < previousTop - 1;
 }
+
+/**
+ * Whether a request that was just sent takes the view to the newest content.
+ *
+ * The reader pressing send does: the request and its reply should appear where they are
+ * looking. A request the reader did not just send does not take it from a selection they hold:
+ * the queue hands a held request over the moment a turn ends, with the reader mid-selection
+ * in the transcript, and neither the view nor the selection is theirs to lose then.
+ * What tells the two apart is where the reader is: acting on the composer (its field or one of
+ * its buttons has focus) is sending; selecting text in the transcript is not.
+ */
+export function sentRequestTakesView(frame: {
+  selectionHeld: boolean;
+  composerFocused: boolean;
+}): boolean {
+  return !frame.selectionHeld || frame.composerFocused;
+}
