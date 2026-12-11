@@ -76,7 +76,7 @@ describe("the notices' classes", () => {
   it("start after the sidebar's rail or drawer where the sidebar is one", async () => {
     const source = await css;
     expect(source).toMatch(/@media \(max-width: 720px\) \{\s*\/\*[^*]*\*\/\s*\.app-toasts--column \{\s*left: 76px;/u);
-    expect(source).toMatch(/@media \(max-width: 560px\) \{\s*\.app-toasts--column \{\s*left: 0;/u);
+    expect(source).toMatch(/@media \(max-width: 560px\) \{[^@]*?\.app-toasts--column \{\s*left: 0;/u);
   });
 
   it("are no wider than the column they are in", async () => {

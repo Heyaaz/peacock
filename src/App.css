@@ -7313,11 +7313,6 @@ button.diff-line-number:hover {
     left: 76px;
   }
 }
-@media (max-width: 560px) {
-  .app-toasts--column {
-    left: 0;
-  }
-}
 .app-toast {
   display: flex;
   width: fit-content;
@@ -8542,6 +8537,10 @@ button.diff-line-number:hover {
     padding-right: env(safe-area-inset-right, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
+  }
+  /* The sidebar is a drawer over the screen here, so there is no column for a notice to keep out of. */
+  .app-toasts--column {
+    left: 0;
   }
   /* The session list covers the conversation instead of holding a column open;
      the toggle above it is the only way back to it. */
