@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { notificationPermission, showSampleNotification, type NotificationApi } from "./notify-sample";
+import { showSampleNotification, type NotificationApi } from "./notify-sample";
 
 function fakeApi(permission: NotificationPermission, requested: NotificationPermission = permission) {
   const shown: { title: string; options?: NotificationOptions }[] = [];
@@ -51,19 +51,5 @@ describe("showSampleNotification", () => {
       }
     }
     await expect(showSampleNotification(Broken as unknown as NotificationApi)).resolves.toBe(false);
-  });
-});
-
-describe("notificationPermission", () => {
-  it("reads the window's permission, and says nothing where there is no API", () => {
-    expect(notificationPermission({ permission: "default" })).toBe("default");
-    expect(notificationPermission({ permission: "granted" })).toBe("granted");
-    expect(notificationPermission(undefined)).toBeUndefined();
-    const hostile = {
-      get permission(): NotificationPermission {
-        throw new Error("no");
-      },
-    };
-    expect(notificationPermission(hostile)).toBeUndefined();
   });
 });

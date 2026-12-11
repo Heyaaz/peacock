@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionActivity } from "../backend/types";
 import { QuestionBanner } from "./question-card";
+import { QuestionFailureCard } from "./question-failure";
 import { itemFailureText } from "./render-failure";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -196,6 +197,62 @@ describe("the pinned question when its card cannot be drawn", () => {
     await banner([{ ...first, status: "rejected", error: "Pick one of the listed answers" }], onAnswer);
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Pick one of the listed answers");
     expect(button("No").disabled).toBe(false);
+  });
+
+  it("opens again for the next step of a CLI question, which keeps its id and changes its request", async () => {
+    const step = (requestId: string): QuestionActivity =>
+      question({
+        id: "cli-ask:q1",
+        cli: { requestId, interaction: "selector", selectedOptions: [], controls: null as never },
+      });
+    const onAnswer = await banner([step("req-1")]);
+    await act(async () => {
+      button("Yes").click();
+    });
+    expect(button("No").disabled).toBe(true);
+
+    // Same id, same status, no error: only the request moved on.
+    await banner([step("req-2")], onAnswer);
+    expect(button("No").disabled).toBe(false);
+    await act(async () => {
+      button("No").click();
+    });
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      "cli-ask:q1",
+      { selected: [], cli: { requestId: "req-2", answer: { kind: "value", value: "No" } } },
+      expect.any(String),
+    );
+  });
+
+  it("keeps its own try open across steps of a CLI question when it stays mounted", async () => {
+    // Through the banner a new row remounts the stand-in; drawn on its own it must reopen itself.
+    const step = (requestId: string): QuestionActivity =>
+      question({
+        id: "cli-ask:q1",
+        cli: { requestId, interaction: "selector", selectedOptions: [], controls: [] },
+      });
+    const onAnswer = vi.fn();
+    const draw = (item: QuestionActivity) =>
+      act(async () => {
+        root.render(createElement(QuestionFailureCard, { item, onAnswer, idempotencyKey: (id: string) => `key-${id}` }));
+      });
+
+    await draw(step("req-1"));
+    await act(async () => {
+      button("Yes").click();
+    });
+    expect(button("No").disabled).toBe(true);
+
+    await draw(step("req-2"));
+    expect(button("No").disabled).toBe(false);
+    await act(async () => {
+      button("No").click();
+    });
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      "cli-ask:q1",
+      { selected: [], cli: { requestId: "req-2", answer: { kind: "value", value: "No" } } },
+      "key-cli-ask:q1",
+    );
   });
 
   it("goes back to the full card when the row stops breaking it", async () => {

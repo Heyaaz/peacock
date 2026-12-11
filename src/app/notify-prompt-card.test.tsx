@@ -24,14 +24,11 @@ beforeEach(() => {
   window.localStorage.clear();
   forgetNotifyPromptState();
   forgetNudgeState();
-  // A desktop window whose host has the notifications off, so the offer has something to do.
+  // A desktop window. Its Notification.permission reads "granted" whatever macOS has been asked.
   (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
-    settings: {
-      setNotificationPreferences: vi.fn(),
-      getPreferences: vi.fn().mockResolvedValue({ notificationPreferences: off() }),
-    },
+    settings: { setNotificationPreferences: vi.fn() },
   };
-  vi.stubGlobal("Notification", { permission: "default" });
+  vi.stubGlobal("Notification", { permission: "granted" });
 });
 
 afterEach(() => {
@@ -46,10 +43,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A task starts: the offer is decided and, here, brought up. */
+/** A task starts and brings the offer up. */
 function arm(): Promise<void> {
   return act(async () => {
-    await armNotifyPrompt();
+    armNotifyPrompt();
   });
 }
 
@@ -94,18 +91,13 @@ describe("NotifyPromptCard", () => {
     expect(card()!.textContent).toContain("알림으로 알려 드릴까요?");
   });
 
-  it("is never drawn when the notifications are on and allowed already", async () => {
-    (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
-      settings: {
-        setNotificationPreferences: vi.fn(),
-        getPreferences: vi.fn().mockResolvedValue({ notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES }),
-      },
-    };
-    vi.stubGlobal("Notification", { permission: "granted" });
+  it("is drawn once on the first task even when the notifications are on and permission reads granted", async () => {
     await mount(createElement(NotifyPromptCard, { preferences: DEFAULT_NOTIFICATION_PREFERENCES }));
     await arm();
-    expect(card()).toBeNull();
-    expect(getNotifyPromptSnapshot().answered).toBe("enabled");
+    expect(card()).not.toBeNull();
+    // Nothing was decided for the person.
+    expect(getNotifyPromptSnapshot().answered).toBeNull();
+    expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBeNull();
   });
 
   it("draws nothing in a window that has no desktop host", async () => {
