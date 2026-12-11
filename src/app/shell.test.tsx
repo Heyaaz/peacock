@@ -702,7 +702,7 @@ describe("session delete optimism", () => {
     await settle();
     const settled = renderApp();
     expect(actionProbe.sidebar!.sessions).toEqual([]);
-    expect(settled).not.toContain("app-error");
+    expect(settled).not.toContain("app-toast");
   });
 
   it("leaves the row and deletes nothing when the user declines", async () => {
@@ -715,7 +715,7 @@ describe("session delete optimism", () => {
     const markup = renderApp();
     expect(actionProbe.sidebar!.sessions.map((item) => item.id)).toEqual([row.id]);
     expect(actionProbe.deleteSession).not.toHaveBeenCalled();
-    expect(markup).not.toContain("app-error");
+    expect(markup).not.toContain("app-toast");
   });
 
   it("puts the row and the selection back when the backend delete fails", async () => {
@@ -741,8 +741,10 @@ describe("session delete optimism", () => {
     expect(actionProbe.stateChanges).toHaveBeenCalledWith(
       "세션을 지우지 못했습니다",
     );
-    // The error is what the app-error bar renders, and the detail pane is back.
+    // The error is what the bottom notice renders, as an alert that stays until it is closed,
+    // and the detail pane is back.
     expect(markup).toContain("세션을 지우지 못했습니다");
+    expect(markup).toMatch(/role="alert"[^>]*><span class="app-toast__message">세션을 지우지 못했습니다/u);
     expect(markup).toContain(row.title);
   });
 });

@@ -7266,39 +7266,80 @@ button.diff-line-number:hover {
   word-break: break-word;
 }
 
-.app-error {
+/* The notices along the bottom of the window (src/app/app-toasts.tsx). They have classes of their own:
+   the crash screen's `.app-error` (above) once shared this name, and with it a fixed position, a red
+   pill and 20px buttons that the crash screen had no use for. */
+.app-toasts {
   position: fixed;
   left: 50%;
   bottom: 22px;
   z-index: 30;
   display: flex;
+  width: max-content;
   max-width: min(620px, calc(100vw - 48px));
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  transform: translateX(-50%);
+  /* the gap between two of them is not theirs to catch a click */
+  pointer-events: none;
+}
+.app-toast {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
   gap: 10px;
   padding: 9px 10px 9px 12px;
-  color: #ffd8d8;
-  font-size: 10.5px;
-  background: rgba(84, 31, 36, 0.96);
-  border: 1px solid rgba(238, 123, 123, 0.35);
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid transparent;
   border-radius: 8px;
   box-shadow: var(--shadow-lg);
-  transform: translateX(-50%);
+  pointer-events: auto;
 }
-.app-error span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.app-toast--error {
+  color: #ffd8d8;
+  background: rgba(84, 31, 36, 0.96);
+  border-color: rgba(238, 123, 123, 0.35);
 }
-.app-error button {
+.app-toast--info {
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+}
+/* An error stays until it is read, so it is shown whole: wrapped, and scrolled when it is long. */
+.app-toast__message {
+  min-width: 0;
+  max-height: 40vh;
+  flex: 1;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.app-toast__close {
   display: grid;
   width: 20px;
   height: 20px;
+  flex: none;
+  margin-top: 1px;
   padding: 0;
   place-items: center;
   color: inherit;
   background: transparent;
   border: 0;
   border-radius: 4px;
+  opacity: 0.8;
+}
+.app-toast__close:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  opacity: 1;
+}
+.app-toast__close:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+  opacity: 1;
 }
 .toggle {
   width: 28px;
