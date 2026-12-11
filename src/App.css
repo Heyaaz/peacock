@@ -950,6 +950,17 @@
   color: var(--text-tertiary);
   font-size: 12px;
 }
+/* The icon sits on a tile of its own, as OpenBot's empty state draws it. */
+.sidebar-empty__icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 2px;
+  place-items: center;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border-radius: var(--radius-sm);
+}
 /* Without these the button keeps the browser's own face, which in the dark theme is
    a mid gray the inherited tertiary text color disappears into. */
 .sidebar-empty button {

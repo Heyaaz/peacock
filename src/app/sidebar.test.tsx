@@ -598,6 +598,33 @@ describe("Sidebar project selector", () => {
     expect(markup.split("<span>레포 보기</span>").length - 1).toBe(1);
   });
 
+  it("draws the empty rail with the conversation icon, not the search field's magnifier", () => {
+    // Nothing was searched for: the rail is filtered by project and never by the query, so a
+    // magnifier would promise a search that did not happen.
+    const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
+    const empty = markup.match(/<div class="sidebar-empty">([\s\S]*?)<\/div>/u)?.[1];
+    expect(empty).toContain("sidebar-empty__icon");
+    expect(empty).toContain("lucide-message-square");
+    expect(empty).not.toContain("lucide-search");
+    expect(empty).toContain('aria-hidden="true"');
+  });
+
+  it("draws an empty project with the folder icon", () => {
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([], { projectId: "/tmp/project" })),
+    );
+    const empty = markup.match(/<div class="sidebar-empty">([\s\S]*?)<\/div>/u)?.[1];
+    expect(empty).toContain("lucide-folder-open");
+    expect(empty).not.toContain("lucide-message-square");
+    expect(empty).not.toContain("lucide-search");
+  });
+
+  it("keeps the magnifier where a search is: the search field", () => {
+    const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
+    const field = markup.match(/<label class="search-field">([\s\S]*?)<\/label>/u)?.[1];
+    expect(field).toContain("lucide-search");
+  });
+
   it("renders the empty rail in English when English is selected", () => {
     setLanguageMode("en");
     const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
@@ -619,6 +646,18 @@ describe("Sidebar project selector", () => {
     const allEmpty = renderToStaticMarkup(createElement(Sidebar, props([])));
     expect(allEmpty).toContain("세션이 없습니다");
     expect(allEmpty).toContain("sidebar-empty__new");
+  });
+
+  it("heads the pinned section with its name alone: nothing in it is a button, so it draws no ⋯", () => {
+    // The ellipsis there was an icon with no handler, which looked like a menu and did nothing.
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([session(1, { pinned: true }), session(2)])),
+    );
+    const header = markup.match(/<header><span>고정됨<\/span>([\s\S]*?)<\/header>/u);
+    expect(header).not.toBeNull();
+    expect(header![1]).toBe("");
+    expect(markup).not.toContain("lucide-ellipsis");
+    expect(markup).not.toContain("lucide-more-horizontal");
   });
 
   it("keeps the repository entry point out of the row it belongs to", () => {

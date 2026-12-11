@@ -19,7 +19,7 @@ import {
   Inbox,
   Laptop,
   Layers,
-  MoreHorizontal,
+  MessageSquare,
   Pencil,
   PanelLeftClose,
   Plug,
@@ -933,7 +933,6 @@ function SidebarView({
           <section className="session-section">
             <header>
               <span>{t("고정됨")}</span>
-              <MoreHorizontal size={15} />
             </header>
             {model.pinned.map(renderNode)}
           </section>
@@ -1067,7 +1066,13 @@ function SidebarView({
 
         {sessions.length === 0 && remoteMachines.length === 0 && (
           <div className="sidebar-empty">
-            <Search size={18} />
+            {/* The icon says what is missing, not what to do about it: an empty rail has no
+                conversation, an empty project has no folder's worth of them. The magnifier is the
+                search field's, and nothing here was searched for (the rail is filtered by project,
+                never by the query). */}
+            <span className="sidebar-empty__icon" aria-hidden="true">
+              {projectId === ALL_PROJECTS_ID ? <MessageSquare size={16} /> : <FolderOpen size={16} />}
+            </span>
             <span>
               {projectId === ALL_PROJECTS_ID
                 ? t("세션이 없습니다")
