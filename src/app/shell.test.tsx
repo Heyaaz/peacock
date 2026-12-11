@@ -19,6 +19,7 @@ import App, {
   syncAppBadge,
   unreadBadgeCount,
 } from "./shell";
+import type { TerminalSessionPane } from "./terminal-session-pane";
 
 /**
  * The shell is exercised without a DOM: it renders to static markup, and the state
@@ -85,6 +86,10 @@ const actionProbe = vi.hoisted(() => {
     },
     /** What the list of side panels was given in the last pass; null while it is not drawn. */
     launcher: null as null | PanelLauncherProps,
+    /** What a terminal session's screen was given in the last pass; null while it is not drawn. */
+    terminal: null as null | Parameters<typeof TerminalSessionPane>[0],
+    /** The way back to the list of panels each panel was given in the last pass. */
+    back: {} as Record<string, (() => void) | undefined>,
     /** More of the backend, for the tests that need a feature the stand-in does not have. */
     backend: {} as Record<string, unknown>,
     sidebar: null as null | {
@@ -114,6 +119,8 @@ const actionProbe = vi.hoisted(() => {
       this.onRename = null;
       this.header = null;
       this.launcher = null;
+      this.terminal = null;
+      this.back = {};
       this.backend = {};
       this.sidebar = null;
       this.repo = null;
@@ -167,6 +174,18 @@ vi.mock("./panel-launcher", async (importOriginal) => {
   };
 });
 
+vi.mock("./terminal-session-pane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./terminal-session-pane")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    TerminalSessionPane: (props: Parameters<typeof actual.TerminalSessionPane>[0]) => {
+      actionProbe.terminal = props;
+      return createElement(actual.TerminalSessionPane, props);
+    },
+  };
+});
+
 // The children are shallow stand-ins so the shell's own props and the store above
 // stay the only state in the tree; the sidebar holds the props the delete tests
 // drive.
@@ -203,7 +222,10 @@ vi.mock("./transcript", () => ({
   Transcript: () => null,
 }));
 vi.mock("./inspector", () => ({
-  DiffPanel: () => null,
+  DiffPanel: (props: { onBack?: () => void }) => {
+    actionProbe.back.diff = props.onBack;
+    return null;
+  },
   GoalProgressRow: () => null,
   Inspector: () => null,
 }));
@@ -224,11 +246,21 @@ vi.mock("./deferred-views", async () => {
     DeferredProjectList: ProjectList,
     DeferredRepoView: RepoView,
     DeferredSettingsDialog: SettingsDialog,
-    // the side tools only note whether they were given a way back to the list of panels
-    DeferredBrowserPane: (props: { onBack?: () => void }) =>
-      createElement("aside", { className: "browser-stand-in", "data-back": props.onBack ? "yes" : "no" }),
-    DeferredFileViewerPane: (props: { onBack?: () => void }) =>
-      createElement("aside", { className: "files-stand-in", "data-back": props.onBack ? "yes" : "no" }),
+    // the side tools only note whether they were given a way back to the list of panels, and where
+    // the files were asked to open
+    DeferredBrowserPane: (props: { onBack?: () => void }) => {
+      actionProbe.back.browser = props.onBack;
+      return createElement("aside", { className: "browser-stand-in", "data-back": props.onBack ? "yes" : "no" });
+    },
+    DeferredFileViewerPane: (props: { onBack?: () => void; machineId?: string; initialDirectory?: string }) => {
+      actionProbe.back.files = props.onBack;
+      return createElement("aside", {
+        className: "files-stand-in",
+        "data-back": props.onBack ? "yes" : "no",
+        "data-machine": props.machineId,
+        "data-directory": props.initialDirectory,
+      });
+    },
   };
 });
 vi.mock("./repo-view", () => ({
@@ -606,6 +638,8 @@ function renderApp(): string {
   actionProbe.projectsView = null;
   actionProbe.header = null;
   actionProbe.launcher = null;
+  actionProbe.terminal = null;
+  actionProbe.back = {};
   actionProbe.store.beginPass();
   return renderToStaticMarkup(createElement(App));
 }
@@ -971,12 +1005,20 @@ describe("terminal sessions", () => {
     actionProbe.sidebar!.onSelect(claude.id);
     const withGit = renderApp();
     expect(withGit).toContain('data-surface="terminal"');
-    expect(withGit).toContain('title="변경 파일 보기"');
-    expect(withGit).toContain('aria-pressed="false"');
+    // the changed files are an entry of the list the one panel button opens, not a button of their own
+    expect(withGit).not.toContain('title="변경 파일 보기"');
+    expect(withGit).toMatch(/<button[^>]*data-panel-toggle[^>]*aria-pressed="false"/u);
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    expect(Object.keys(actionProbe.launcher ?? {})).toContain("onOpenDiff");
+    actionProbe.launcher!.onClose();
     actionProbe.sidebar!.onSelect(shell.id);
     const withoutGit = renderApp();
     expect(withoutGit).toContain('data-surface="terminal"');
     expect(withoutGit).not.toContain('title="변경 파일 보기"');
+    // nothing to open in a shell with no git, no browser and no files on this device
+    expect(withoutGit).not.toContain("data-panel-toggle");
+    expect(actionProbe.terminal!.onTogglePanels).toBeUndefined();
   });
 
   it("shows a terminal agent's terminal with its chat beside it, and none of GJC's own controls", async () => {
@@ -1261,6 +1303,217 @@ describe("the list of side panels", () => {
     const markup = renderApp();
     expect(markup).toContain("session-tree-dialog");
     expect(markup).not.toContain("panel-launcher");
+    expect(panelButton(markup)).toContain('aria-pressed="false"');
+  });
+});
+
+describe("the list of side panels on a terminal session", () => {
+  beforeEach(() => {
+    vi.stubGlobal("window", { agentControlDesktop: { browserPane: {}, mesh: {}, terminal: {} } });
+    actionProbe.reset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Puts one row in the shell through its own fork path, as listed rows are. */
+  async function seedRow(row: AgentSession): Promise<void> {
+    actionProbe.forkSession.mockResolvedValueOnce(row);
+    renderApp();
+    actionProbe.sidebar!.onFork(session(`source-${row.id}`));
+    await settle();
+    renderApp();
+  }
+
+  /** A Claude Code terminal session that offers its changed files, selected. */
+  async function selectTerminal(overrides: Partial<AgentSession> = {}): Promise<string> {
+    const row = session("terminal-claude", {
+      title: "리뷰",
+      runtime: "herdr",
+      agentKind: "claude",
+      capabilities: { git: true },
+      ...overrides,
+    });
+    await seedRow(row);
+    actionProbe.sidebar!.onSelect(row.id);
+    return renderApp();
+  }
+
+  const panelButton = (markup: string): string => markup.match(/<button[^>]*data-panel-toggle[^>]*>/u)?.[0] ?? "";
+  const listed = (): (string | undefined)[] => Object.keys(actionProbe.launcher ?? {}).filter((key) => key !== "onClose");
+
+  it("gives the header the one panel button, and keeps the split buttons and none of the three it replaces", async () => {
+    const markup = await selectTerminal();
+    expect(markup).toContain('data-surface="terminal"');
+    expect(panelButton(markup)).toContain('aria-pressed="false"');
+    expect(markup).not.toContain("panel-launcher");
+    expect(actionProbe.launcher).toBeNull();
+    for (const title of ["내장 브라우저 패널", "파일 탐색기", "변경 파일 보기"]) {
+      expect(markup).not.toContain(`title="${title}"`);
+      expect(markup).not.toContain(`aria-label="${title}"`);
+    }
+    expect(markup).toContain('aria-label="좌우 터미널 분할"');
+    expect(markup).toContain('aria-label="상하 터미널 분할"');
+  });
+
+  it("opens the list in the side slot from the panel button, and closes it with the same button", async () => {
+    await selectTerminal();
+    actionProbe.terminal!.onTogglePanels!();
+    const open = renderApp();
+    expect(open).toContain("panel-launcher");
+    // the same slot as in a chat, which is where the panels' width, overlay and keyboard rules apply
+    expect(open).toContain('data-panel="launcher"');
+    expect(panelButton(open)).toContain('aria-pressed="true"');
+    expect(actionProbe.terminal!.panelsOpen).toBe(true);
+    // what the terminal's own buttons were: the chat's panels are not drawn on this screen, and the
+    // conversation tree and the hand-off are a conversation's
+    expect(listed()).toEqual(["onOpenBrowser", "onOpenFiles", "onOpenDiff"]);
+    actionProbe.terminal!.onTogglePanels!();
+    const closed = renderApp();
+    expect(closed).not.toContain("panel-launcher");
+    expect(panelButton(closed)).toContain('aria-pressed="false"');
+  });
+
+  it("closes the list when it asks to be closed, as Escape does", async () => {
+    await selectTerminal();
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onClose();
+    const markup = renderApp();
+    expect(markup).not.toContain("panel-launcher");
+    expect(panelButton(markup)).toContain('aria-pressed="false"');
+  });
+
+  it("offers each panel only where its own button used to be shown", async () => {
+    // no git: no changed files; this device has no browser pane and no files
+    vi.stubGlobal("window", { agentControlDesktop: { browserPane: {} } });
+    await selectTerminal({ agentKind: "shell", capabilities: { git: false } });
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenBrowser"]);
+    actionProbe.launcher!.onClose();
+    vi.stubGlobal("window", { agentControlDesktop: { mesh: {} } });
+    renderApp();
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenFiles"]);
+  });
+
+  it("leaves the panel button out of a session with nothing to open", async () => {
+    vi.stubGlobal("window", {});
+    const markup = await selectTerminal({ agentKind: "shell", capabilities: { git: false } });
+    expect(markup).toContain('data-surface="terminal"');
+    expect(markup).not.toContain("data-panel-toggle");
+    expect(actionProbe.terminal!.onTogglePanels).toBeUndefined();
+  });
+
+  it("does not offer the conversation tree or the hand-off, which a terminal session's header never had", async () => {
+    actionProbe.backend = { getSessionTree: vi.fn(), handoffSessions: vi.fn() };
+    await selectTerminal({ capabilities: { git: true, sessionTree: true } });
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenBrowser", "onOpenFiles", "onOpenDiff"]);
+  });
+
+  it("opens the files in the list's place, with a way back to the list", async () => {
+    await selectTerminal();
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenFiles!();
+    const files = renderApp();
+    expect(files).not.toContain("panel-launcher");
+    expect(files).toContain('class="files-stand-in" data-back="yes"');
+    expect(files).toContain('data-directory="/tmp/gajae-bot"');
+    expect(panelButton(files)).toContain('aria-pressed="true"');
+    actionProbe.back.files!();
+    const list = renderApp();
+    expect(list).toContain("panel-launcher");
+    expect(list).not.toContain("files-stand-in");
+    expect(panelButton(list)).toContain('aria-pressed="true"');
+    // the panel button closes whatever is open, and the next press opens the list again
+    actionProbe.launcher!.onOpenFiles!();
+    renderApp();
+    actionProbe.terminal!.onTogglePanels!();
+    const closed = renderApp();
+    expect(closed).not.toContain("files-stand-in");
+    expect(closed).not.toContain("panel-launcher");
+    expect(panelButton(closed)).toContain('aria-pressed="false"');
+    actionProbe.terminal!.onTogglePanels!();
+    expect(renderApp()).toContain("panel-launcher");
+  });
+
+  it("lists the folder of the machine a remote terminal session runs on", async () => {
+    await selectTerminal({ machineId: "air", machineName: "에어", workspace: "/Users/me/repo" });
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenFiles!();
+    const files = renderApp();
+    expect(files).toContain('data-machine="air"');
+    expect(files).toContain('data-directory="/Users/me/repo"');
+  });
+
+  it("opens the browser in the list's place, in the slot it keeps its width in, with a way back", async () => {
+    await selectTerminal();
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenBrowser!();
+    const browser = renderApp();
+    expect(browser).not.toContain("panel-launcher");
+    expect(browser).toContain('data-panel="browser"');
+    expect(browser).toContain('class="browser-stand-in" data-back="yes"');
+    expect(panelButton(browser)).toContain('aria-pressed="true"');
+    actionProbe.back.browser!();
+    const list = renderApp();
+    expect(list).toContain('data-panel="launcher"');
+    expect(list).not.toContain("browser-stand-in");
+  });
+
+  it("opens the changed files beside the terminal, with a way back to the list", async () => {
+    await selectTerminal();
+    actionProbe.terminal!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenDiff!();
+    const diff = renderApp();
+    expect(diff).not.toContain("panel-launcher");
+    expect(actionProbe.terminal!.diffOpen).toBe(true);
+    expect(panelButton(diff)).toContain('aria-pressed="true"');
+    expect(actionProbe.back.diff).toBeTypeOf("function");
+    actionProbe.back.diff!();
+    const list = renderApp();
+    expect(list).toContain("panel-launcher");
+    expect(actionProbe.terminal!.diffOpen).toBe(false);
+  });
+
+  it("puts the list away when the session chosen next has nothing to open", async () => {
+    await selectTerminal();
+    const plain = session("terminal-shell", { title: "셸", runtime: "herdr", agentKind: "shell", capabilities: { git: false } });
+    await seedRow(plain);
+    actionProbe.terminal!.onTogglePanels!();
+    expect(renderApp()).toContain("panel-launcher");
+    vi.stubGlobal("window", {});
+    actionProbe.sidebar!.onSelect(plain.id);
+    renderApp();
+    const markup = renderApp();
+    expect(markup).not.toContain("panel-launcher");
+    expect(markup).not.toContain("data-panel-toggle");
+  });
+
+  it("does not count a panel a chat left open as open on a terminal session", async () => {
+    // the chat's inspector is not drawn on a terminal screen, so the button does not read as pressed for it
+    const chat = session("gjc-1", { title: "GJC 채팅" });
+    await seedRow(chat);
+    actionProbe.sidebar!.onSelect(chat.id);
+    renderApp();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenInspector!();
+    expect(panelButton(renderApp())).toContain('aria-pressed="true"');
+    const terminal = session("terminal-claude", { title: "리뷰", runtime: "herdr", agentKind: "claude", capabilities: { git: true } });
+    await seedRow(terminal);
+    actionProbe.sidebar!.onSelect(terminal.id);
+    const markup = renderApp();
+    expect(markup).toContain('data-surface="terminal"');
     expect(panelButton(markup)).toContain('aria-pressed="false"');
   });
 });

@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   ListTree,
   MessageCircleQuestion,
+  PanelRight,
   Users,
   X,
 } from "lucide-react";
@@ -179,6 +180,27 @@ export function PanelLauncher(props: PanelLauncherProps) {
         </ul>
       </div>
     </aside>
+  );
+}
+
+/**
+ * The one button a header holds for every panel: it opens the list, or closes the panels (and the
+ * list) that are open, and reads as pressed meanwhile. The chat's header and a terminal session's
+ * both draw it, so the two cannot drift apart; the shell decides what pressing it does.
+ */
+export function PanelToggleButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button
+      className={`icon-button ${open ? "is-active" : ""}`}
+      type="button"
+      data-panel-toggle
+      title={t("패널 열기·닫기")}
+      aria-label={t("패널 열기·닫기")}
+      aria-pressed={open}
+      onClick={onClick}
+    >
+      <PanelRight size={18} />
+    </button>
   );
 }
 

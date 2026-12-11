@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { setLanguageMode } from "../i18n";
+import { PanelLauncher } from "./panel-launcher";
 import { TerminalSessionPane } from "./terminal-session-pane";
 
 const lifecycle = vi.hoisted(() => ({ mounted: [] as string[], unmounted: [] as string[] }));
@@ -66,10 +67,11 @@ async function render(props: Partial<Parameters<typeof TerminalSessionPane>[0]> 
   return container;
 }
 
-const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('button[title="변경 파일 보기"]');
+/** The header's one button for every panel, the same one the chat's header has. */
+const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-panel-toggle]");
 
 describe("TerminalSessionPane", () => {
-  it("is a title, a folder and the terminal, with no changed-files button, for a session that offers none", async () => {
+  it("is a title, a folder and the terminal, with no panel button, for a session that has no panel to open", async () => {
     const container = await render({ session: row({ agentKind: "shell", subtitle: "repo" }) });
     expect(container.querySelector('[data-surface="terminal"]')).not.toBeNull();
     expect(container.querySelector("strong")?.textContent).toBe("리뷰");
@@ -78,23 +80,51 @@ describe("TerminalSessionPane", () => {
     expect(container.querySelector(".chat-header__actions")).toBeNull();
   });
 
-  it("offers the changed files in the header for a session that has them", async () => {
-    const onToggleDiff = vi.fn();
-    const container = await render({ changedFiles: true, onToggleDiff });
+  it("has one panel button for the panels, which asks the shell to open or close them", async () => {
+    const onTogglePanels = vi.fn();
+    const container = await render({ onTogglePanels });
     const button = toggle(container)!;
+    expect(button.getAttribute("aria-label")).toBe("패널 열기·닫기");
+    expect(button.getAttribute("title")).toBe("패널 열기·닫기");
     expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(button.classList.contains("is-active")).toBe(false);
+    expect(container.querySelectorAll(".chat-header__actions button")).toHaveLength(1);
     await act(async () => button.click());
-    expect(onToggleDiff).toHaveBeenCalledTimes(1);
+    expect(onTogglePanels).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the panel beside the terminal, in the same body, while the button is on", async () => {
+  it("is pressed while a panel or the list of panels is open", async () => {
+    const container = await render({ onTogglePanels: () => undefined, panelsOpen: true });
+    expect(toggle(container)!.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle(container)!.classList.contains("is-active")).toBe(true);
+  });
+
+  it("no longer has a button of its own for the browser, the files or the changed files", async () => {
+    const container = await render({ changedFiles: true, onTogglePanels: () => undefined, panelsOpen: true });
+    for (const title of ["내장 브라우저 패널", "파일 탐색기", "변경 파일 보기"]) {
+      expect(container.querySelector(`[title="${title}"]`)).toBeNull();
+      expect(container.querySelector(`[aria-label="${title}"]`)).toBeNull();
+    }
+  });
+
+  it("keeps the split buttons, with the panel button after them", async () => {
+    const container = await render({ splitEnabled: true, onTogglePanels: () => undefined });
+    expect([...container.querySelectorAll(".chat-header__actions button")].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "좌우 터미널 분할",
+      "상하 터미널 분할",
+      "패널 열기·닫기",
+    ]);
+  });
+
+  it("opens the panel beside the terminal, in the same body, while the panel is open", async () => {
     const panel = createElement("aside", { className: "diff-panel" }, "panel");
-    const closed = await render({ changedFiles: true, onToggleDiff: () => undefined, panel });
+    const closed = await render({ changedFiles: true, onTogglePanels: () => undefined, panel });
     expect(closed.querySelector(".diff-panel")).toBeNull();
+    expect(toggle(closed)!.getAttribute("aria-pressed")).toBe("false");
     act(() => root?.unmount());
     root = undefined;
     document.body.innerHTML = "";
-    const open = await render({ changedFiles: true, diffOpen: true, onToggleDiff: () => undefined, panel });
+    const open = await render({ changedFiles: true, diffOpen: true, panelsOpen: true, onTogglePanels: () => undefined, panel });
     expect(toggle(open)!.getAttribute("aria-pressed")).toBe("true");
     const body = open.querySelector(".workspace-body")!;
     expect([...body.children].map((child) => child.className)).toEqual([
@@ -107,7 +137,7 @@ describe("TerminalSessionPane", () => {
   it("draws the notices it is given inside the terminals' box, and not beside it, where a panel could cover them", async () => {
     const toasts = createElement("div", { className: "app-toasts app-toasts--pane" }, "알림");
     const panel = createElement("aside", { className: "diff-panel" });
-    const container = await render({ toasts, changedFiles: true, diffOpen: true, panel, onToggleDiff: () => undefined });
+    const container = await render({ toasts, changedFiles: true, diffOpen: true, panel, onTogglePanels: () => undefined });
     const box = container.querySelector(".terminal-split-container")!;
     expect(box.querySelector(":scope > .app-toasts--pane")?.textContent).toBe("알림");
     const body = container.querySelector(".workspace-body")!;
@@ -134,6 +164,28 @@ describe("TerminalSessionPane", () => {
     expect(container.querySelector(".diff-panel")).toBeNull();
   });
 
+  it("draws the list of panels beside the terminal, in the same body, and opens what is chosen in it", async () => {
+    const onOpenBrowser = vi.fn();
+    const onOpenFiles = vi.fn();
+    const onOpenDiff = vi.fn();
+    const list = createElement(PanelLauncher, { onOpenBrowser, onOpenFiles, onOpenDiff, onClose: () => undefined });
+    const container = await render({ changedFiles: true, panelsOpen: true, onTogglePanels: () => undefined, extraPanel: list });
+    const body = container.querySelector(".workspace-body")!;
+    expect([...body.children].map((child) => child.className)).toEqual([
+      "terminal-split-container terminal-split-container--none",
+      "panel-launcher",
+    ]);
+    expect([...body.querySelectorAll<HTMLElement>("[data-launcher-item]")].map((item) => item.dataset.launcherItem)).toEqual([
+      "browser",
+      "files",
+      "diff",
+    ]);
+    await act(async () => body.querySelector<HTMLButtonElement>('[data-launcher-item="files"]')!.click());
+    expect(onOpenFiles).toHaveBeenCalledTimes(1);
+    expect(onOpenBrowser).not.toHaveBeenCalled();
+    expect(onOpenDiff).not.toHaveBeenCalled();
+  });
+
   it("names the folder's branch in the header, or the worktree's until it is read", async () => {
     const read = await render({ git: git("main"), changedFiles: true });
     expect(read.textContent).toContain("main");
@@ -153,8 +205,8 @@ describe("TerminalSessionPane", () => {
 
   it("is in English when English is selected", async () => {
     setLanguageMode("en");
-    const container = await render({ changedFiles: true, onToggleDiff: () => undefined, git: git("main") });
-    expect(container.querySelector('button[title="View changed files"]')).not.toBeNull();
+    const container = await render({ changedFiles: true, onTogglePanels: () => undefined, git: git("main") });
+    expect(container.querySelector('button[title="Open or close panels"]')).not.toBeNull();
     expect(container.querySelector(".chat-branch[title*='Git branch in']")).not.toBeNull();
   });
 
