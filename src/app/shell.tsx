@@ -84,6 +84,8 @@ import { OnboardingView } from "./onboarding-view";
 import type { OnboardingStep } from "../../shared/onboarding";
 import { useComposerCallbacks } from "./use-composer-callbacks";
 import { usePreferenceToggles } from "./use-preference-toggles";
+import { PhoneSettingsSheet } from "./phone-settings-sheet";
+import { readPhoneToolViewMode } from "./phone-settings";
 import { useComposerModel } from "./use-composer-model";
 import { defaultSessionInput } from "./default-new-session";
 import { useCreateSession } from "./use-create-session";
@@ -202,6 +204,8 @@ export default function App() {
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"general" | "agents" | "advanced">("general");
+  // A remote client's own small settings sheet (design M7), opened where the desktop opens Settings.
+  const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorToolId, setInspectorToolId] = useState<string>();
   const [resumingId, setResumingId] = useState<string | null>(null);
@@ -329,7 +333,8 @@ export default function App() {
     permissionHandling: "prompt",
     agents: {},
     thoughtsExpanded: false,
-    toolViewMode: DEFAULT_TOOL_VIEW_MODE,
+    // a browser has no host preferences to load: its density is the one it kept itself (M7)
+    toolViewMode: window.agentControlDesktop?.settings ? DEFAULT_TOOL_VIEW_MODE : readPhoneToolViewMode(),
     notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
     desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
     language: getLanguage(),
@@ -1396,6 +1401,7 @@ export default function App() {
   handlersRef.current = handlers;
 
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const closePhoneSettings = useCallback(() => setPhoneSettingsOpen(false), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
     (workspace?: string) => {
@@ -1416,7 +1422,17 @@ export default function App() {
   );
   const openSettings = useCallback(() => {
     // Remote clients do not edit host preferences; the panel that does lives in
-    // the desktop app, where the runtime and workspace it changes also live.
+    // the desktop app, where the runtime and workspace it changes also live. A
+    // phone gets its own sheet for what it keeps itself (design M7).
+    if (backend.remoteAccess) {
+      setPhoneSettingsOpen(true);
+      return;
+    }
+    setSettingsOpen(true);
+  }, [backend]);
+  // What only the host's settings answer, such as the permission mode behind an
+  // auto-denied tool: the phone's sheet has none of it, so a phone is told where it is.
+  const openHostSettings = useCallback(() => {
     if (backend.remoteAccess) {
       setAppNotice(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
       return;
@@ -1593,9 +1609,9 @@ export default function App() {
       return undefined;
     return {
       message: t("현재 권한 모드 때문에 자동 거부됨"),
-      onOpenSettings: openSettings,
+      onOpenSettings: openHostSettings,
     };
-  }, [approvalChannel, language, openSettings, preferences.permissionHandling]);
+  }, [approvalChannel, language, openHostSettings, preferences.permissionHandling]);
 
   const remoteViewOnly = remoteStatus?.permission === "view";
 
@@ -2553,6 +2569,13 @@ export default function App() {
           projects={projectGroups.filter((group) => group.repository)}
           onOpenRemoteSession={openRemoteSession}
           onOpenRemoteFiles={openRemoteFiles}
+        />
+      )}
+      {phoneSettingsOpen && (
+        <PhoneSettingsSheet
+          toolViewMode={preferences.toolViewMode}
+          onToolViewModeChange={changeToolViewMode}
+          onClose={closePhoneSettings}
         />
       )}
       {(onboardingStep || loginOpen) && onboardingBridge && (

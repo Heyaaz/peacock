@@ -6,6 +6,7 @@ import type {
 } from "../backend/types";
 import { t } from "../i18n";
 import { humanErrorMessage } from "./format";
+import { storePhoneToolViewMode } from "./phone-settings";
 
 export function usePreferenceToggles(
   settingsBridge: NonNullable<Window["agentControlDesktop"]>["settings"] | undefined,
@@ -45,13 +46,17 @@ export function usePreferenceToggles(
   // The header density selector is optimistic for the same reason as the thought
   // toggle: the click has to land immediately, while the store is the authority on
   // whether it persisted. A browser has no host settings bridge, so the density
-  // stays local to that client instead of pretending to save on the host.
+  // stays local to that client instead of pretending to save on the host: in its own
+  // storage (phone-settings.ts), so the next visit opens on the same choice.
   const changeToolViewMode = useCallback(
     (next: ToolViewMode): void => {
       const current = preferencesRef.current.toolViewMode;
       if (next === current) return;
       setPreferences((latest) => ({ ...latest, toolViewMode: next }));
-      if (!settingsBridge) return;
+      if (!settingsBridge) {
+        storePhoneToolViewMode(next);
+        return;
+      }
       void settingsBridge.setToolViewMode(next).then(
         (saved) =>
           setPreferences((latest) => ({ ...latest, toolViewMode: saved })),

@@ -279,6 +279,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "설정 열기": "Open settings",
   "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.":
     "Settings are available in the Peacock desktop app.",
+  // The phone's own settings sheet (design M7)
+  "이 기기 설정": "This device's settings",
+  "이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.":
+    "Saved on this phone only. The Mac's settings do not change.",
   "설정을 불러오지 못했습니다:": "Could not load settings:",
   "설정을 불러온 뒤 저장할 수 있습니다.":
     "Settings can be saved after they load.",
