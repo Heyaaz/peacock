@@ -23,6 +23,8 @@ export interface TranscriptNavigationContext {
   setRevealTarget: Dispatch<SetStateAction<{ sessionId: string; itemId: string } | null>>;
   setSentRequestToken: Dispatch<SetStateAction<number>>;
   setAppError: (message: string) => void;
+  /** Mentions something that is not a failure; it goes by itself, where an error stays. */
+  setAppNotice: (message: string) => void;
   updateTranscriptPageState: (
     sessionId: string,
     update: (current: SessionTranscriptPageState) => SessionTranscriptPageState,
@@ -45,6 +47,7 @@ export function createTranscriptNavigation(context: TranscriptNavigationContext)
     setRevealTarget,
     setSentRequestToken,
     setAppError,
+    setAppNotice,
     updateTranscriptPageState,
     readTranscriptPage,
   } = context;
@@ -132,7 +135,8 @@ export function createTranscriptNavigation(context: TranscriptNavigationContext)
       )
         return;
       if (!page.items.some((item) => item.id === itemId)) {
-        setAppError(t("요청 위치를 대화에서 찾지 못했습니다."));
+        // The page loaded; the request just is not in it. Nothing failed, so this is said and let go.
+        setAppNotice(t("요청 위치를 대화에서 찾지 못했습니다."));
         return;
       }
       setRevealTarget({ sessionId, itemId });

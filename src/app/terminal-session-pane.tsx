@@ -27,6 +27,7 @@ export function TerminalSessionPane({
   onOpenFilePath,
   extraPanel,
   splitEnabled = false,
+  toasts,
 }: {
   session: AgentSession;
   /** The folder's git status, when the session offers it. */
@@ -44,6 +45,11 @@ export function TerminalSessionPane({
   onOpenFilePath?: (filePath: string) => void;
   extraPanel?: ReactNode;
   splitEnabled?: boolean;
+  /**
+   * The app's notices, drawn over the bottom of the terminals: this pane has no composer, and a
+   * panel beside it (the in-app browser) must not cover them.
+   */
+  toasts?: ReactNode;
 }) {
   const [split, setSplit] = useState<SplitDirection>("none");
   const branch = git?.branch || session.worktree?.branch;
@@ -182,6 +188,7 @@ export function TerminalSessionPane({
               />
             </div>
           )}
+          {toasts}
         </div>
         {showPanel && panel}
         {extraPanel}

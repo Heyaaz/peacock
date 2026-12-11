@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentControlPreferences } from "../backend/types";
 import { createSessionActions } from "./session-actions";
+import { createTranscriptNavigation } from "./transcript-navigation";
 import { usePreferenceToggles } from "./use-preference-toggles";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,6 +102,45 @@ describe("the thought toggle in a browser", () => {
   it("says that the preference belongs to the desktop app, and lets that go by itself", async () => {
     const { setAppError, setAppNotice } = await toggleWithoutHostSettings();
     expect(setAppNotice).toHaveBeenCalledExactlyOnceWith("설정은 Peacock 데스크톱 앱에서 열 수 있습니다.");
+    expect(setAppError).not.toHaveBeenCalled();
+  });
+});
+
+describe("revealing a request that is not in the conversation", () => {
+  function navigation(items: Array<{ id: string }>) {
+    const setAppError = vi.fn();
+    const setAppNotice = vi.fn();
+    const setRevealTarget = vi.fn();
+    const navigate = createTranscriptNavigation({
+      backend: {} as never,
+      selectedIdRef: { current: "session-1" },
+      transcriptsRef: { current: {} },
+      transcriptPageStatesRef: { current: {} },
+      revealRequestGenerationRef: { current: 0 },
+      setRevealTarget,
+      setSentRequestToken: vi.fn(),
+      setAppError,
+      setAppNotice,
+      updateTranscriptPageState: vi.fn(),
+      readTranscriptPage: vi.fn(async () => ({ items }) as never),
+    });
+    return { navigate, setAppError, setAppNotice, setRevealTarget };
+  }
+
+  it("only mentions that the place was not found, and goes by itself", async () => {
+    const { navigate, setAppError, setAppNotice, setRevealTarget } = navigation([{ id: "other" }]);
+    navigate.revealTranscriptItem("missing");
+    await vi.waitFor(() => expect(setAppNotice).toHaveBeenCalledTimes(1));
+    expect(setAppNotice).toHaveBeenCalledWith("요청 위치를 대화에서 찾지 못했습니다.");
+    expect(setAppError).not.toHaveBeenCalled();
+    expect(setRevealTarget).not.toHaveBeenCalled();
+  });
+
+  it("says nothing and goes there when the place is on the page", async () => {
+    const { navigate, setAppError, setAppNotice, setRevealTarget } = navigation([{ id: "found" }]);
+    navigate.revealTranscriptItem("found");
+    await vi.waitFor(() => expect(setRevealTarget).toHaveBeenCalledWith({ sessionId: "session-1", itemId: "found" }));
+    expect(setAppNotice).not.toHaveBeenCalled();
     expect(setAppError).not.toHaveBeenCalled();
   });
 });

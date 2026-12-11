@@ -467,6 +467,34 @@ describe("session shortcuts from the main process", () => {
     expect(host!.querySelector(".inbox-view")).not.toBeNull();
   });
 
+  it("lets what only says something is not offered here go by itself, as an announcement", async () => {
+    // a remote client asking to delete: only the desktop app does that
+    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+    await mountApp();
+    // the clock is the test's from before the message appears, so the timer set for it is run here
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        (probe.sidebar!.onDelete as (session: AgentSession) => void)(probe.initialSession!);
+      });
+      for (let turn = 0; turn < 10 && !notice(); turn += 1) await act(async () => undefined);
+      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
+      expect(host!.querySelector(".app-toast--error")).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(4_499);
+      });
+      expect(notice()).not.toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(notice()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("folds the sidebar away with ⌘B, keeps that, and brings it back from the button", async () => {
     window.localStorage.removeItem("peacock.sidebarOpen");
     try {

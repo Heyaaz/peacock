@@ -108,6 +108,7 @@ import { useShellShortcuts } from "./use-shell-shortcuts";
 import { ShortcutsDialog } from "./shortcuts-panel";
 import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
+import { appToastPlacement, routeAppMessages, type ToastPlacement } from "./app-notices";
 import { AppToasts } from "./app-toasts";
 import { SidebarGrip, SidebarReveal } from "./sidebar-chrome";
 import { sidebarShellClasses, sidebarShellStyle } from "./sidebar-layout";
@@ -276,6 +277,10 @@ export default function App() {
   const dismissAppError = useCallback(() => setAppError(""), []);
   const dismissAppNotice = useCallback(() => setAppNotice(""), []);
   useNoticeLifetime(appNotice, dismissAppNotice);
+  // An error that only says something is not offered here (a remote client asking for what only the
+  // desktop does) is shown as an announcement, and goes by itself like one.
+  const shownNotices = routeAppMessages(appError, appNotice);
+  useNoticeLifetime(shownNotices.errorIsAdvisory ? appError : "", dismissAppError);
   const exportSessionHtml = useCallback(
     (session: AgentSession) => {
       if (!backend.exportSessionHtml) return;
@@ -1086,6 +1091,7 @@ export default function App() {
     setRevealTarget,
     setSentRequestToken,
     setAppError,
+    setAppNotice,
     updateTranscriptPageState,
     readTranscriptPage,
   });
@@ -1735,6 +1741,29 @@ export default function App() {
     );
   })();
 
+  // Where the notices are drawn: in the column the person is working in, so a side panel beside it
+  // (the in-app browser is a native view, drawn over the page) never covers the button that closes
+  // one. Exactly one of the `renderToasts` calls below answers for a given screen.
+  const toastPlacement = appToastPlacement({
+    gjcOffline,
+    centerView,
+    parallelShown: Boolean(openGroup && parallelBridge),
+    repositoryShown: Boolean(activeProject),
+    terminalSession: Boolean(terminalSession),
+    selectedSession: Boolean(selectedSession),
+    surface: viewSurface,
+  });
+  const renderToasts = (placement: ToastPlacement) =>
+    toastPlacement === placement ? (
+      <AppToasts
+        placement={placement}
+        error={shownNotices.error}
+        notice={shownNotices.notice}
+        onDismissError={dismissAppError}
+        onDismissNotice={shownNotices.noticeIsError ? dismissAppError : dismissAppNotice}
+      />
+    ) : null;
+
   if (remoteBridge && remoteGateNeeded(remoteStatus)) {
     return (
       <div className="app-shell app-shell--remote">
@@ -1895,6 +1924,7 @@ export default function App() {
         />
       ) : terminalSession ? (
         <TerminalSessionPane
+          toasts={renderToasts("pane")}
           session={terminalSession}
           git={selectedGit}
           changedFiles={Boolean(selectedCapabilities?.git)}
@@ -2097,6 +2127,7 @@ export default function App() {
               />
               </ActiveApprovalContext.Provider>
               <div className="composer-wrap" ref={composerWrapRef}>
+                {renderToasts("composer")}
                 {agentChat && agentEntry ? (
                   <>
                   {repeatChip}
@@ -2402,6 +2433,7 @@ export default function App() {
               onClick={() => openNewSession()}
             >
               <Plus size={16} /> {t("새 세션")} </button>
+            {renderToasts("inline")}
           </div>
           {browserOpen && browserBridge && (
             <DeferredBrowserPane
@@ -2435,12 +2467,7 @@ export default function App() {
       ) : (
         <SidebarReveal onToggle={toggleSidebarByClick} />
       )}
-      <AppToasts
-        error={appError}
-        notice={appNotice}
-        onDismissError={dismissAppError}
-        onDismissNotice={dismissAppNotice}
-      />
+      {renderToasts("column")}
       {searchOpen && (
         <GlobalSearchDialog
           query={searchQuery}
