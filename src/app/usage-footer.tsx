@@ -156,7 +156,7 @@ export function ringWindows(
 }
 
 const RING_SIZE = 32;
-const RING_STROKE = 2.5;
+const RING_STROKE = 1.5;
 const RING_GAP = 1.5;
 
 /** One circle of a ring, emptying as its window runs down. */
