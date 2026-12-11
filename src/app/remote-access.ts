@@ -79,6 +79,9 @@ export interface RemoteAccess {
   actions: RemoteAccessActions;
 }
 
+/** How often 기기 연결 rereads the phone side while it is open, as it does the relay side: a phone that comes in, or goes, shows without 새로고침. */
+const REMOTE_POLL_MS = 5_000;
+
 export function shouldApplyRemoteResponse(
   responseGeneration: number,
   latestGeneration: number,
@@ -91,6 +94,8 @@ export function shouldApplyRemoteResponse(
  *
  * Every call takes a generation number, and only the newest call's answer is applied:
  * a slow refresh that lands after a toggle would otherwise put the old switch back.
+ * While the page is open the state is reread every few seconds; a reread takes no
+ * generation of its own, so it can never make an action's answer stale.
  */
 export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): RemoteAccess | null {
   const [state, setState] = useState<RemoteAccessState | null>(null);
@@ -99,6 +104,10 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
   const [qr, setQr] = useState<string>("");
   const [portDraft, setPortDraft] = useState("");
   const requestGeneration = useRef(0);
+  const busyRef = useRef<string | null>(null);
+  // Whether the error on screen is a failed read rather than a failed action: a reread may take
+  // back its own kind, never the reason an action did not happen.
+  const readFailed = useRef(false);
 
   const apply = useCallback((next: RemoteAccessState) => {
     setState(next);
@@ -108,7 +117,9 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
   const run = useCallback(
     async (label: string, action: () => Promise<RemoteAccessState>): Promise<void> => {
       const generation = ++requestGeneration.current;
+      busyRef.current = label;
       setBusy(label);
+      readFailed.current = false;
       setError("");
       try {
         const next = await action();
@@ -118,7 +129,10 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
         if (shouldApplyRemoteResponse(generation, requestGeneration.current))
           setError(remoteMessage(failure));
       } finally {
-        if (shouldApplyRemoteResponse(generation, requestGeneration.current)) setBusy(null);
+        if (shouldApplyRemoteResponse(generation, requestGeneration.current)) {
+          busyRef.current = null;
+          setBusy(null);
+        }
       }
     },
     [apply],
@@ -134,13 +148,40 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
         if (active && shouldApplyRemoteResponse(generation, requestGeneration.current)) apply(next);
       })
       .catch((failure: unknown) => {
-        if (active && shouldApplyRemoteResponse(generation, requestGeneration.current))
-          setError(remoteMessage(failure));
+        if (!active || !shouldApplyRemoteResponse(generation, requestGeneration.current)) return;
+        readFailed.current = true;
+        setError(remoteMessage(failure));
       });
     return () => {
       active = false;
     };
   }, [apply, bridge]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      if (busyRef.current !== null || document.visibilityState === "hidden") return;
+      const generation = requestGeneration.current;
+      void bridge
+        .getState()
+        .then((next) => {
+          if (!active || !shouldApplyRemoteResponse(generation, requestGeneration.current)) return;
+          // Only the state: the port being typed stays as typed.
+          setState(next);
+          if (readFailed.current) {
+            readFailed.current = false;
+            setError("");
+          }
+        })
+        // A failed reread leaves the page as it was and says nothing; the next one may work.
+        .catch(() => undefined);
+    }, REMOTE_POLL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [bridge]);
 
   const pairingUrl = state?.baseUrl
     ? `${state.baseUrl.replace(/\/$/u, "")}/#pair=${state.pairing?.code ?? ""}`
