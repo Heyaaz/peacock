@@ -21,10 +21,12 @@ export function QuestionFailureCard({
   const [sent, setSent] = useState(false);
   const card = useRef<HTMLElement>(null);
 
-  // A rejected answer or a new status opens the card for another try.
+  // A rejected answer, a new status or the next step of a CLI question (the same id under a new
+  // request) opens the card for another try.
+  const requestId = item.cli?.requestId;
   useEffect(() => {
     setSent(false);
-  }, [item.status, item.error, item.id]);
+  }, [item.status, item.error, item.id, requestId]);
 
   useEffect(() => {
     if (!autoFocus || !view.open) return;
