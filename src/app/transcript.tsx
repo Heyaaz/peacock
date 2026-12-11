@@ -1277,15 +1277,17 @@ export function Transcript({
       const was = selectionHoldRef.current;
       const step = transcriptSelectionHoldStep(was, {
         active,
-        following: followingRef.current && !scrolledAwayRef.current,
+        // A resume still waiting for a release is the view the last hold took and has not given
+        // back: a selection that starts on that press (a drag) keeps the claim, though the last
+        // hold left the reading latch set.
+        following: resumePendingRef.current || (followingRef.current && !scrolledAwayRef.current),
       });
       selectionHoldRef.current = step.hold;
       if (step.hold.held) scrolledAwayRef.current = true;
       // Where the view stood when the hold began, for the scroll that takes it from there.
       if (step.hold.held && !was.held && transcriptRef.current)
         lastScrollTopRef.current = transcriptRef.current.scrollTop;
-      // A selection held again (a drag that started on the press that ended the last one)
-      // owes nothing.
+      // Held again: the claim now sits on the new hold, which gives the view back when it ends.
       if (step.hold.held) resumePendingRef.current = false;
       if (step.resume) {
         // A click on a control in the transcript ends the selection on its press. Resuming
