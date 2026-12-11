@@ -50,6 +50,19 @@ describe("a collapsed sidebar", () => {
     expect(block).toContain("padding-left: var(--sidebar-collapsed-inset);");
   });
 
+  it("gives the headers no inset while the connection line is up, which sits beside the window buttons instead", async () => {
+    const source = await css;
+    const block = source.match(/@media \(min-width: 721px\) \{([\s\S]*?)\n\}\n@media/u)?.[1] ?? "";
+    // every rule that moves a header over by the inset is held to the shell without the line
+    const insets = [...block.matchAll(/([^{}]+)\{\s*padding-left: var\(--sidebar-collapsed-inset\);\s*\}/gu)];
+    expect(insets).toHaveLength(1);
+    expect(insets[0]![1]).toContain(".app-shell.is-sidebar-collapsed:not(.has-connection-banner)");
+    // the line takes the inset as its own margin, so it clears the buttons where the headers do not
+    expect(block).toMatch(/\.is-sidebar-collapsed > \.connection-banner \{\s*margin-left: var\(--sidebar-collapsed-inset\);/u);
+    // and the shell wears the class the rule is held to
+    expect(source).toContain(".app-shell.has-connection-banner {");
+  });
+
   it("leaves room for the macOS window buttons, which end near 70px", async () => {
     const inset = (await css).match(/--sidebar-collapsed-inset: (\d+)px;/u);
     expect(Number(inset?.[1])).toBeGreaterThanOrEqual(96);

@@ -111,6 +111,7 @@ import { Sidebar } from "./sidebar";
 import { appToastPlacement, routeAppMessages, type ToastPlacement } from "./app-notices";
 import { AppToasts } from "./app-toasts";
 import { SidebarGrip, SidebarReveal } from "./sidebar-chrome";
+import { useSidebarToggles } from "./sidebar-focus";
 import { sidebarShellClasses, sidebarShellStyle } from "./sidebar-layout";
 import { useNoticeLifetime } from "./use-notice-lifetime";
 import { useSidebarLayout } from "./use-sidebar-layout";
@@ -190,9 +191,10 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const sidebarLayout = useSidebarLayout();
-  const { toggle: toggleSidebar } = sidebarLayout;
-  // The buttons' click must not hand the event to `toggle`, whose argument is the key's `instant`.
-  const toggleSidebarByClick = useCallback(() => toggleSidebar(), [toggleSidebar]);
+  const { toggleByClick: toggleSidebarByClick, toggleByKey: toggleSidebar } = useSidebarToggles(
+    sidebarLayout.open,
+    sidebarLayout.toggle,
+  );
   const [revealTarget, setRevealTarget] = useState<{
     sessionId: string;
     itemId: string;

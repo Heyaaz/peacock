@@ -154,11 +154,13 @@
     border-right-width: 0;
     transition: visibility 0s linear var(--sidebar-motion);
   }
-  /* The window buttons are over the top left corner now, so each header starts after them. */
+  /* The window buttons are over the top left corner now, so each header starts after them. With the
+     connection line showing, that line is what sits beside the buttons (it takes the inset as its
+     own margin, below) and the headers are on the row under it, clear of them: no inset there. */
   .app-shell :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
     transition: padding-left var(--sidebar-motion) var(--sidebar-ease);
   }
-  .app-shell.is-sidebar-collapsed
+  .app-shell.is-sidebar-collapsed:not(.has-connection-banner)
     :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
     padding-left: var(--sidebar-collapsed-inset);
   }

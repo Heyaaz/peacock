@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptPageRequest } from "../../shared/agent-contract";
@@ -20,6 +20,9 @@ const probe = vi.hoisted(() => ({
   sidebar: null as null | Record<string, unknown>,
   composer: null as null | Record<string, unknown>,
   transcript: null as null | Record<string, unknown>,
+  /** What the stand-ins draw, for a test that needs a real element to hold the focus; nothing by default. */
+  drawSidebar: null as null | ((props: Record<string, unknown>) => ReactNode),
+  drawComposer: null as null | ((props: Record<string, unknown>) => ReactNode),
   renders: 0,
   listeners: new Set<(event: AgentEvent) => void>(),
   sessions: [] as AgentSession[],
@@ -114,13 +117,13 @@ vi.mock("./sidebar", () => ({
   Sidebar: (props: Record<string, unknown>) => {
     probe.sidebar = props;
     probe.renders += 1;
-    return null;
+    return probe.drawSidebar?.(props) ?? null;
   },
 }));
 vi.mock("./composer", () => ({
   Composer: (props: Record<string, unknown>) => {
     probe.composer = props;
-    return null;
+    return probe.drawComposer?.(props) ?? null;
   },
   subscribeComposerReleaseRetry: () => () => undefined,
   releaseQueuedSession: async () => undefined,
@@ -365,6 +368,8 @@ describe("session shortcuts from the main process", () => {
     shortcut = undefined;
     probe.sidebar = null;
     probe.composer = null;
+    probe.drawSidebar = null;
+    probe.drawComposer = null;
     probe.newSessionDialog = null;
     probe.createSession.mockClear();
     probe.prefillComposerDraft.mockClear();
@@ -517,6 +522,63 @@ describe("session shortcuts from the main process", () => {
       expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
       expect(host!.querySelector(".sidebar-reveal")).toBeNull();
       expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("expanded");
+    } finally {
+      window.localStorage.removeItem("peacock.sidebarOpen");
+    }
+  });
+
+  it("hands the focus on when the sidebar closes or opens, so it never falls to the page", async () => {
+    window.localStorage.removeItem("peacock.sidebarOpen");
+    probe.drawSidebar = (props) =>
+      createElement(
+        "aside",
+        { className: "sidebar" },
+        createElement(
+          "div",
+          { className: "sidebar-titlebar" },
+          createElement("button", { className: "icon-button sidebar-collapse", onClick: props.onToggleSidebar as () => void }),
+        ),
+        createElement("input", { className: "sidebar-field" }),
+      );
+    probe.drawComposer = () => createElement("div", { className: "composer" }, createElement("textarea"));
+    const pressKey = () =>
+      act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true }));
+      });
+    const shell = () => host!.querySelector(".app-shell")!;
+    const collapse = () => host!.querySelector<HTMLButtonElement>(".sidebar-collapse")!;
+    const reveal = () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!;
+    const field = () => host!.querySelector<HTMLInputElement>(".sidebar-field")!;
+    const composerInput = () => host!.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    try {
+      await mountApp();
+
+      // closed with its button: the button that opens it again has the focus, and gives it back
+      collapse().focus();
+      await act(async () => collapse().click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(document.activeElement).toBe(reveal());
+      await act(async () => reveal().click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(document.activeElement).toBe(collapse());
+
+      // closed with the key from inside the sidebar: what the person types into next
+      field().focus();
+      await pressKey();
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(document.activeElement).toBe(composerInput());
+
+      // opened with the key from the button that opens it: that button goes away, so the focus moves on
+      reveal().focus();
+      await pressKey();
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(document.activeElement).toBe(collapse());
+
+      // closed with the key from the composer: the person keeps typing where they were
+      composerInput().focus();
+      await pressKey();
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(document.activeElement).toBe(composerInput());
     } finally {
       window.localStorage.removeItem("peacock.sidebarOpen");
     }
