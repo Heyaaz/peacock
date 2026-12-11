@@ -1,11 +1,15 @@
 import type {
+  AgentConfigOption,
   AgentEvent,
+  AgentSession,
   MessageDelivery,
   TranscriptChange,
   TranscriptPage,
   TranscriptPageRequest,
   ToolDecision,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract.js";
+import type { ModelUsageReport } from "../../shared/model-usage.js";
 import {
   REMOTE_API,
   createRemoteOperationId,
@@ -18,7 +22,15 @@ import {
   type RemotePermission,
   type RemoteSnapshot,
   type RemoteStreamFrame,
+  type RemoteTerminalScreen,
 } from "../../shared/remote-protocol.js";
+import type {
+  RemoteSessionRoot,
+  SessionDirectoryListing,
+  SessionFileContent,
+} from "../../shared/remote-mobile.js";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc.js";
+import type { SessionSearchHit } from "../../shared/session-search.js";
 import { t } from "../i18n";
 
 
@@ -174,6 +186,8 @@ export interface RemoteClientOptions {
   deviceName?: () => string;
   onResync?: () => void;
   onEvent?: (event: AgentEvent) => void;
+  /** The host says this device's list of another computer's terminals changed; it says nothing of how. */
+  onTerminalsChanged?: () => void;
   now?: () => number;
   /** Backoff bounds for the event stream; tests shrink these. */
   reconnect?: ReconnectOptions;
@@ -189,6 +203,20 @@ export interface RemoteClientOptions {
  * recorded outcome instead of sending the instruction a second time.
  */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
+/** How long a new session may take to answer: GJC starts and attaches it before it replies. */
+const CREATE_SESSION_TIMEOUT_MS = 60_000;
+/** A file read can carry up to 8 MB (design M6), more than an ordinary answer moves in 15 seconds over a slow link. */
+const FILE_READ_TIMEOUT_MS = 60_000;
+
+/** What a phone names when it starts a session; the host ignores anything else (design M5). */
+export interface RemoteCreateSessionRequest {
+  title?: string;
+  workspace: string;
+  runtime: AgentSession["runtime"];
+  agentKind?: AgentSession["agentKind"];
+  modelPreset?: string;
+}
 
 /**
  * A stream has to stay up this long before the backoff resets.
@@ -207,6 +235,9 @@ const STABLE_STREAM_MS = 30_000;
  * the phone's sleep already killed, and replacing it costs less than trusting it.
  */
 const FRESH_STREAM_MS = 35_000;
+
+/** A live terminal view that heard nothing, not even the 15-second ping, for this long has lost its line. */
+const TERMINAL_STREAM_SILENCE_MS = 45_000;
 
 class RemoteRequestTimeout extends Error {}
 
@@ -442,7 +473,11 @@ export class RemoteClient {
     return body;
   }
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async request<T>(
+    path: string,
+    init: RequestInit = {},
+    timeoutMs: number = this.requestTimeoutMs,
+  ): Promise<T> {
     // Which token this request answers with: a refusal that arrives after a later
     // pairing is about a token this client no longer holds. The auth generation
     // also keeps a late abort/error from moving the status of the new credential.
@@ -461,7 +496,7 @@ export class RemoteClient {
         timedOut = true;
         controller.abort();
         reject(new RemoteRequestTimeout());
-      }, this.requestTimeoutMs);
+      }, timeoutMs);
     });
     const withinDeadline = <U>(work: Promise<U>): Promise<U> =>
       Promise.race([work, deadline]);
@@ -560,8 +595,8 @@ export class RemoteClient {
     }
   }
 
-  private async readResult<T>(path: string): Promise<T> {
-    const body = await this.request<{ result: T }>(path);
+  private async readResult<T>(path: string, timeoutMs?: number): Promise<T> {
+    const body = await this.request<{ result: T }>(path, {}, timeoutMs);
     return body.result;
   }
 
@@ -579,14 +614,22 @@ export class RemoteClient {
    * replayable, so a lost connection is resolved by looking the outcome up
    * rather than by sending the instruction twice.
    */
-  async control<T>(path: string, payload: Record<string, unknown> = {}): Promise<T> {
+  async control<T>(
+    path: string,
+    payload: Record<string, unknown> = {},
+    options: { timeoutMs?: number } = {},
+  ): Promise<T> {
     const operationId = createRemoteOperationId();
     try {
-      const outcome = await this.request<RemoteOperationOutcome>(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, operationId }),
-      });
+      const outcome = await this.request<RemoteOperationOutcome>(
+        path,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, operationId }),
+        },
+        options.timeoutMs,
+      );
       return this.unwrapOutcome(outcome) as T;
     } catch (error) {
       if (!(error instanceof RemoteRequestError) || !error.uncertain) throw error;
@@ -678,6 +721,11 @@ export class RemoteClient {
     return this.readResult<unknown[]>(REMOTE_API.historySessions);
   }
 
+  /** What each subscription has left, read from the host's local traces (account names left out). */
+  usage() {
+    return this.readResult<ModelUsageReport>(REMOTE_API.usage);
+  }
+
   sendMessage(sessionId: string, input: unknown) {
     return this.control<MessageDelivery>(REMOTE_API.messages(sessionId), { input });
   }
@@ -724,6 +772,155 @@ export class RemoteClient {
       submission,
       idempotencyKey,
     });
+  }
+
+  // Session management (design M5). The host rebuilds each request from these fields and checks
+  // the folder, the agent and the setting itself; the client only names them.
+
+  sessionRoots() {
+    return this.readResult<RemoteSessionRoot[]>(REMOTE_API.sessionRoots);
+  }
+
+  /**
+   * Starts a session. A new GJC session can take longer than an ordinary request to answer, and a
+   * deadline that fires first turns into an unknown outcome the user has to check; the operation
+   * ID still makes a lost answer a lookup, never a second session.
+   */
+  createSession(input: RemoteCreateSessionRequest) {
+    return this.control<AgentSession>(REMOTE_API.sessions, { input }, { timeoutMs: CREATE_SESSION_TIMEOUT_MS });
+  }
+
+  renameSession(sessionId: string, title: string) {
+    return this.control<void>(REMOTE_API.rename(sessionId), { title });
+  }
+
+  sessionConfigOptions(sessionId: string) {
+    return this.readResult<AgentConfigOption[]>(REMOTE_API.sessionConfigOptions(sessionId));
+  }
+
+  setSessionConfig(sessionId: string, configId: string, value: string) {
+    return this.control<void>(REMOTE_API.sessionConfig(sessionId), { configId, value });
+  }
+
+  // Files and search (design M6). A file is named by its path inside the session's folder, never
+  // an absolute path; the host resolves and checks it, and answers with relative paths only.
+
+  workspaceFiles(sessionId: string) {
+    return this.readResult<WorkspaceFileIndex>(REMOTE_API.workspaceFiles(sessionId));
+  }
+
+  /** One folder of a session; `""` is the session's folder itself. */
+  sessionFiles(sessionId: string, directory = "") {
+    return this.readResult<SessionDirectoryListing>(withQuery(REMOTE_API.sessionFiles(sessionId), { path: directory }));
+  }
+
+  sessionFile(sessionId: string, path: string) {
+    return this.readResult<SessionFileContent>(
+      withQuery(REMOTE_API.sessionFile(sessionId), { path }),
+      FILE_READ_TIMEOUT_MS,
+    );
+  }
+
+  searchTranscripts(query: string, limit?: number) {
+    return this.readResult<GlobalSearchResult[]>(withQuery(REMOTE_API.search, { q: query, scope: "transcripts", limit }));
+  }
+
+  searchSessions(query: string, limit?: number) {
+    return this.readResult<SessionSearchHit[]>(withQuery(REMOTE_API.search, { q: query, scope: "sessions", limit }));
+  }
+
+  /**
+   * Another computer's terminals this device may open (mobile M3): an empty list when it has no terminal
+   * access (403) or the host predates them (404), undefined when the host could not be asked, so a caller keeps
+   * what it last knew instead of dropping rows on a dropped connection.
+   */
+  async terminals(): Promise<AgentSession[] | undefined> {
+    try {
+      const body = await this.request<{ sessions?: unknown }>(REMOTE_API.terminals);
+      return Array.isArray(body.sessions) ? (body.sessions as AgentSession[]) : [];
+    } catch (error) {
+      if (error instanceof RemoteRequestError && (error.status === 403 || error.status === 404)) return [];
+      return undefined;
+    }
+  }
+
+  /**
+   * Opens one live terminal view's event stream (mobile M4). Frames go to `onFrame` until the stream ends,
+   * then `onEnd` hears the host's refusal when the stream never opened. Closing it from here says nothing.
+   */
+  openTerminalStream(
+    sessionId: string,
+    onFrame: (frame: SseFrame) => void,
+    onEnd: (refusal?: RemoteRequestError) => void,
+  ): () => void {
+    const controller = new AbortController();
+    let closed = false;
+    // A line that died without a word (a phone that changed networks) never ends the read; the host's
+    // heartbeat is how a quiet terminal is told apart from a dead line.
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    const heard = (): void => {
+      if (silence !== undefined) clearTimeout(silence);
+      silence = setTimeout(() => {
+        finish();
+        controller.abort();
+      }, TERMINAL_STREAM_SILENCE_MS);
+    };
+    const finish = (refusal?: RemoteRequestError): void => {
+      if (silence !== undefined) clearTimeout(silence);
+      if (closed) return;
+      closed = true;
+      onEnd(refusal);
+    };
+    heard();
+    void (async () => {
+      try {
+        const response = await this.fetchImpl(this.url(REMOTE_API.terminalStream(sessionId)), {
+          headers: { ...this.authorized(), Accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) {
+          const body = await readErrorBody(response);
+          finish(new RemoteRequestError(body.message, { status: response.status, ...(body.code ? { code: body.code } : {}) }));
+          return;
+        }
+        const parser = new SseParser();
+        const reader = response.body.getReader();
+        controller.signal.addEventListener("abort", () => void reader.cancel().catch(() => undefined), { once: true });
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done || closed) break;
+          heard();
+          for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
+            if (closed) return;
+            onFrame(frame);
+          }
+        }
+      } catch {
+        // a dropped line, or this side closing it
+      }
+      finish();
+    })();
+    return () => {
+      if (silence !== undefined) clearTimeout(silence);
+      closed = true;
+      controller.abort();
+    };
+  }
+
+  /** Types into a live view; the host answers whether this `seq` was typed now or before. */
+  terminalInput(sessionId: string, input: { attachId: string; seq: number; data: string }) {
+    return this.request<{ applied: boolean; seq: number }>(REMOTE_API.terminalInput(sessionId), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  }
+
+  async terminalScreen(sessionId: string, lines?: number): Promise<RemoteTerminalScreen> {
+    const query = lines === undefined ? "" : `?lines=${Math.max(0, Math.floor(lines))}`;
+    const body = await this.request<{ screen: RemoteTerminalScreen }>(`${REMOTE_API.terminalScreen(sessionId)}${query}`);
+    return body.screen;
   }
 
   /** Can this client reach the host at all: a device token, or an identity grant. */
@@ -858,6 +1055,10 @@ export class RemoteClient {
       this.closeRealtime();
       return;
     }
+    if (frame.event === "terminals") {
+      this.options.onTerminalsChanged?.();
+      return;
+    }
     if (frame.event === "resync") {
       const notice = frame.data as RemoteStreamFrame;
       if (typeof notice.seq === "number") this.lastSeq = notice.seq;
@@ -942,6 +1143,15 @@ async function readErrorBody(response: Response): Promise<{ code?: string; messa
   } catch {
     return { message: t`요청이 실패했습니다 (${response.status})` };
   }
+}
+
+/** A path with its query string; empty and absent values are left out. */
+function withQuery(path: string, values: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
 }
 
 function defaultBaseUrl(): string {

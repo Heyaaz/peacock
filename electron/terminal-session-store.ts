@@ -61,14 +61,20 @@ export class TerminalSessionStore {
       agentSessionRef?: string;
       /** The worktree the session's `workspace` is the folder of. */
       worktree?: ManagedWorktree;
+      coreId?: string;
+      terminalAddress?: string;
+      remoteArgv?: string[];
     },
   ): TerminalSessionRecord {
     const agentKind = input.agentKind ?? "shell";
     const launch = launchOptions(agentKind, input.launch);
+    const machineId = typeof input.machineId === "string" && input.machineId.trim() ? input.machineId.trim() : undefined;
+    const machineName = typeof input.machineName === "string" && input.machineName.trim() ? input.machineName.trim() : undefined;
+    const workspace = machineId ? (input.workspace.trim() || "~") : path.resolve(input.workspace);
     const session: TerminalSessionRecord = {
       id: `${TERMINAL_SESSION_PREFIX}${randomUUID()}`,
       title: sessionTitle(input.title),
-      workspace: path.resolve(input.workspace),
+      workspace,
       createdAt: this.now().toISOString(),
       agentKind,
       ...(launch ? { launch } : {}),
@@ -76,6 +82,14 @@ export class TerminalSessionStore {
         ? { agentSessionRef: input.agentSessionRef }
         : {}),
       ...(input.worktree ? { worktree: { ...input.worktree } } : {}),
+      ...(machineId ? { machineId } : {}),
+      ...(machineName ? { machineName } : {}),
+      ...(input.coreId && input.terminalAddress
+        ? { coreId: input.coreId, terminalAddress: input.terminalAddress }
+        : {}),
+      ...(Array.isArray(input.remoteArgv) && input.remoteArgv.length > 0
+        ? { remoteArgv: [...input.remoteArgv] }
+        : {}),
     };
     this.sessions = [session, ...this.sessions];
     this.write();
@@ -174,13 +188,21 @@ function sessionTitle(value: string): string {
 function parseRecord(raw: unknown): TerminalSessionRecord[] {
   if (!raw || typeof raw !== "object") return [];
   const value = raw as Record<string, unknown>;
+  const machineId = typeof value.machineId === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(value.machineId)
+    ? value.machineId
+    : undefined;
+  const machineName = typeof value.machineName === "string" && value.machineName.trim()
+    ? value.machineName.trim().slice(0, 128)
+    : undefined;
+  const validWorkspace = typeof value.workspace === "string" && (
+    machineId ? value.workspace.trim().length > 0 : path.isAbsolute(value.workspace)
+  );
   if (
     typeof value.id !== "string" ||
     !value.id.startsWith(TERMINAL_SESSION_PREFIX) ||
     typeof value.title !== "string" ||
     !value.title.trim() ||
-    typeof value.workspace !== "string" ||
-    !path.isAbsolute(value.workspace) ||
+    !validWorkspace ||
     typeof value.createdAt !== "string"
   )
     return [];
@@ -197,11 +219,14 @@ function parseRecord(raw: unknown): TerminalSessionRecord[] {
     typeof value.terminalAddress === "string" &&
     TERMINAL_ADDRESS.test(value.terminalAddress);
   const worktree = parseManagedWorktree(value.worktree);
+  const remoteArgv = Array.isArray(value.remoteArgv) && value.remoteArgv.every((item) => typeof item === "string")
+    ? (value.remoteArgv as string[])
+    : undefined;
   return [
     {
       id: value.id,
       title: value.title,
-      workspace: value.workspace,
+      workspace: value.workspace as string,
       createdAt: value.createdAt,
       agentKind,
       ...(bound
@@ -217,6 +242,9 @@ function parseRecord(raw: unknown): TerminalSessionRecord[] {
         ? { transcriptPath: value.transcriptPath }
         : {}),
       ...(worktree ? { worktree } : {}),
+      ...(machineId ? { machineId } : {}),
+      ...(machineName ? { machineName } : {}),
+      ...(remoteArgv && remoteArgv.length > 0 ? { remoteArgv } : {}),
     },
   ];
 }

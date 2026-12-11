@@ -8,6 +8,8 @@ import {
 import { Brain, Check, ListChecks, Paperclip } from "lucide-react";
 import { memo, useContext } from "react";
 import { httpUrls } from "./format";
+import { LightboxImage } from "./image-lightbox";
+import { noteNudgeWin } from "./nudge-store";
 import { LinkPreviewCard, MessageCopyButton } from "./primitives";
 import { SkillInvocation, SkillPromptCard, type SkillArgsView } from "./skill-activity";
 import { t, useLanguage } from "../i18n";
@@ -18,6 +20,8 @@ import { ToolCard } from "./transcript-tool-card";
 import type { TranscriptProps } from "./transcript";
 import { AssistantAgentKindContext, AssistantNameContext } from "./assistant-name";
 import { AgentMark } from "./agent-mark";
+import { CardBoundary } from "./render-boundary";
+import { ItemFailureLine } from "./transcript-failure";
 
 /**
  * A reasoning card. Whether it is open is not the card's own business: the transcript
@@ -71,20 +75,14 @@ export function ThoughtCard({
 }
 
 
-export const TranscriptItemView = memo(function TranscriptItemView({
-  item,
-  thoughtsExpanded = false,
-  skillArgsView = "line",
-  onToggleThoughtsExpanded,
-  onResolveTool,
-  onAnswerQuestion,
-  onReadArtifact,
-  autoDenyHint,
-  onRetryLastRequest,
-  onRevealInspector,
-  onStopTool,
-}: {
+type TranscriptItemViewProps = {
   item: TranscriptItem;
+  /**
+   * This is the newest answer, so its copy button stays on view. Every other message keeps its
+   * copy button and time out of sight until the pointer or the keyboard reaches it (a screen with
+   * no hover shows them all), so a long conversation has no column of icons down its side.
+   */
+  newestReply?: boolean;
   thoughtsExpanded?: boolean;
   skillArgsView?: SkillArgsView;
   onToggleThoughtsExpanded?: () => void;
@@ -95,7 +93,38 @@ export const TranscriptItemView = memo(function TranscriptItemView({
   onRetryLastRequest?: TranscriptProps["onRetryLastRequest"];
   onRevealInspector?: TranscriptProps["onRevealInspector"];
   onStopTool?: TranscriptProps["onStopTool"];
-}) {
+};
+
+/**
+ * One transcript row. A row that throws while drawing is replaced by a line of its own and the rest
+ * of the conversation stays; it is drawn again whenever its data changes.
+ */
+export const TranscriptItemView = memo(function TranscriptItemView(props: TranscriptItemViewProps) {
+  return (
+    <CardBoundary
+      name={`transcript ${props.item.kind}`}
+      resetKeys={[props.item, props.thoughtsExpanded, props.skillArgsView]}
+      fallback={<ItemFailureLine item={props.item} onResolveTool={props.onResolveTool} />}
+    >
+      <TranscriptItemBody {...props} />
+    </CardBoundary>
+  );
+});
+
+function TranscriptItemBody({
+  item,
+  newestReply = false,
+  thoughtsExpanded = false,
+  skillArgsView = "line",
+  onToggleThoughtsExpanded,
+  onResolveTool,
+  onAnswerQuestion,
+  onReadArtifact,
+  autoDenyHint,
+  onRetryLastRequest,
+  onRevealInspector,
+  onStopTool,
+}: TranscriptItemViewProps) {
   useLanguage();
   const assistant = useContext(AssistantNameContext) || t("에이전트");
   const assistantKind = useContext(AssistantAgentKindContext);
@@ -136,7 +165,7 @@ export const TranscriptItemView = memo(function TranscriptItemView({
         {item.images && item.images.length > 0 && (
           <div className="message-images">
             {item.images.map((image) => (
-              <img
+              <LightboxImage
                 key={image.id}
                 src={`data:${image.mimeType};base64,${image.data}`}
                 alt={image.name}
@@ -160,14 +189,20 @@ export const TranscriptItemView = memo(function TranscriptItemView({
             <LinkPreviewCard key={url} url={url} />
           ))}
         {item.role === "user" && (
-          <div className="message-meta">
+          <div className="message-meta message-meta--on-hover">
             <time className="user-time">{item.createdAt}</time>
             {copyText ? <MessageCopyButton text={copyText} /> : null}
           </div>
         )}
         {item.role === "assistant" && !item.streaming && copyText ? (
-          <div className="message-meta message-meta--assistant">
-            <MessageCopyButton text={copyText} />
+          <div
+            className={`message-meta message-meta--assistant${newestReply ? "" : " message-meta--on-hover"}`}
+          >
+            {/* Copying an answer is a moment the person got something: a one-time nudge may follow. */}
+            <MessageCopyButton
+              text={copyText}
+              onCopied={() => noteNudgeWin("result_copied")}
+            />
           </div>
         ) : null}
       </article>
@@ -287,4 +322,4 @@ export const TranscriptItemView = memo(function TranscriptItemView({
       onStop={onStopTool}
     />
   );
-});
+}

@@ -15,14 +15,17 @@ import { terminalAgentSession } from "./terminal-session-row.js";
 export { terminalAgentSession } from "./terminal-session-row.js";
 import { hostText } from "./host-text.js";
 import { ReplayBuffer, createOutputBatcher, type OutputBatcher } from "./terminal-output.js";
+import { Osc7501Scanner } from "./mesh/osc-7501.js";
 import type { TerminalSessionStore } from "./terminal-session-store.js";
 import { isAgentKindId } from "../shared/agent-contract.js";
 import { launchOptions } from "../shared/agent-launch.js";
 import { terminalIsolation } from "./gjc-input-validation.js";
+import { savePastedTerminalImage } from "./terminal-paste-image.js";
 import {
   TERMINAL_IPC,
   isTerminalSessionId,
   type AgentAvailability,
+  type TerminalAttentionEvent,
   type TerminalSessionCreateInput,
   type TerminalExitEvent,
   type TerminalOutputEvent,
@@ -55,6 +58,8 @@ interface LiveTerminal {
   backend: "pty" | "hc";
   /** Why a session's shell runs in the app instead of herdr-core. */
   notice?: string;
+  /** The shell runs on a paired remote machine, not on this computer. */
+  remote?: boolean;
   replay: ReplayBuffer;
   outgoing: OutputBatcher;
   /** The views showing this shell, by start token. With none, output only goes to the replay. */
@@ -232,6 +237,7 @@ export class TerminalHost {
       cwd: terminal.cwd,
       backend: terminal.backend,
       ...(terminal.notice ? { notice: terminal.notice } : {}),
+      ...(terminal.remote ? { remote: true } : {}),
     }));
   }
 
@@ -243,7 +249,7 @@ export class TerminalHost {
   ): Promise<LiveTerminal> {
     const key = stored.id;
     const token = request.token;
-    const cwd = resolveShellCwd(stored.workspace);
+    const cwd = stored.machineId ? stored.workspace : resolveShellCwd(stored.workspace);
     const { terminal, onData, onExit } = this.createLive(sender, key, token, cwd);
     let handle: TerminalHandle;
     try {
@@ -256,9 +262,10 @@ export class TerminalHost {
         onExit,
       });
       terminal.backend = "hc";
+      if (stored.machineId) terminal.remote = true;
     } catch (error) {
-      // an agent session asked for that agent: an in-app shell instead would be a different thing
-      if ((stored.agentKind ?? "shell") !== "shell") throw error;
+      // Remote machine or agent session must never silently fall back to local Mac pty.
+      if (stored.machineId || (stored.agentKind ?? "shell") !== "shell") throw error;
       this.log(`herdr-core could not open terminal session ${key}; using an in-app shell`, error);
       terminal.notice = fallbackNotice(error);
       handle = ptyHandle(
@@ -308,10 +315,24 @@ export class TerminalHost {
         markExited = resolve;
       }),
     };
+    const oscScanner = new Osc7501Scanner();
     const onData = (data: string): void => {
       if (!isCurrent()) return;
       if (key !== SURFACE_KEY) terminal.replay.push(data);
       if (terminal.views.size > 0) terminal.outgoing.push(data);
+      if (!sender.isDestroyed()) {
+        for (const report of oscScanner.feed(data)) {
+          const payload: TerminalAttentionEvent = {
+            id,
+            ...(key !== SURFACE_KEY ? { sessionId: key } : {}),
+            state: report.state,
+            ...(report.msg ? { msg: report.msg } : {}),
+            ...(report.title ? { title: report.title } : {}),
+            ...(report.app ? { app: report.app } : {}),
+          };
+          sender.send(TERMINAL_IPC.attention, payload);
+        }
+      }
     };
     const onExit = (end: TerminalEnd): void => {
       markExited();
@@ -342,6 +363,9 @@ export class TerminalHost {
   }
 
   private rejoin(current: LiveTerminal, request: TerminalStartRequest): TerminalSessionInfo {
+    // The view that paused the stream (output it had not applied yet) is gone, a reload or a new
+    // window; the new one starts empty and never says to resume.
+    current.handle.handle({ t: "p", paused: false });
     current.handle.handle({ t: "r", c: request.cols, r: request.rows });
     // The replay covers anything still waiting, and this view is not listening yet.
     current.outgoing.flush();
@@ -353,6 +377,7 @@ export class TerminalHost {
       ...(current.exitCode === undefined ? {} : { exitCode: current.exitCode }),
       ...(this.provider ? { backend: current.backend } : {}),
       ...(current.notice ? { notice: current.notice } : {}),
+      ...(current.remote ? { remote: true } : {}),
     };
   }
 
@@ -491,6 +516,10 @@ export function registerTerminalIpcHandlers(
     agents?: TerminalAgents;
     /** Asks about a session's worktree when the session is deleted; without it a delete leaves worktrees alone. */
     worktrees?: SessionWorktreeRemoval;
+    /** Where pasted clipboard images are saved; `peacock-paste` in the temporary folder when unset. */
+    pasteImageDirectory?: string;
+    /** Told when a terminal session is deleted, so a phone with terminal access rereads its list (mobile M4). */
+    onSessionsChanged?: () => void;
   },
 ): {
   unregister(): void;
@@ -574,9 +603,16 @@ export function registerTerminalIpcHandlers(
       await host.closeSession(id, record);
       sessions.delete(id);
       agents?.forget(id);
+      options?.onSessionsChanged?.();
       // the terminal has ended, so nothing writes in the worktree any more
       if (decision) return { worktree: await worktrees!.run(decision) };
     }),
+  );
+  ipcMain.handle(
+    TERMINAL_IPC.savePastedImage,
+    security.guarded((_event: IpcMainInvokeEvent, mimeType: unknown, data: unknown) =>
+      savePastedTerminalImage(mimeType, data, { directory: options?.pasteImageDirectory }),
+    ),
   );
   ipcMain.handle(
     TERMINAL_IPC.killBackground,
@@ -615,6 +651,7 @@ export function registerTerminalIpcHandlers(
         TERMINAL_IPC.deleteSession,
         TERMINAL_IPC.killBackground,
         TERMINAL_IPC.listAgents,
+        TERMINAL_IPC.savePastedImage,
       ])
         ipcMain.removeHandler(channel);
       ipcMain.removeListener(TERMINAL_IPC.input, onInput);

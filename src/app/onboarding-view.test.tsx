@@ -164,6 +164,86 @@ describe("OnboardingView", () => {
     expect(onStartConversation).toHaveBeenCalled();
   });
 
+  describe("the install progress bar", () => {
+    const bar = (container: HTMLElement): HTMLProgressElement => container.querySelector("progress")!;
+    const line = (container: HTMLElement): string => container.querySelector(".onboarding-progress small")!.textContent!;
+
+    /** Reports `receivedBytes` as arriving at `at` ms, for the speed the view works out from the times. */
+    function receive(fake: ReturnType<typeof fakeBridge>, at: number, receivedBytes: number, totalBytes?: number): void {
+      vi.spyOn(Date, "now").mockReturnValue(at);
+      fake.emit({ type: "install-progress", receivedBytes, ...(totalBytes ? { totalBytes } : {}) });
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it("is the indeterminate bar, not a full one, while the size is not known", async () => {
+      const fake = fakeBridge();
+      const { container } = await render(fake.bridge, "install");
+      await click(container, "GJC 설치");
+      expect(bar(container).hasAttribute("value")).toBe(false);
+      expect(line(container)).toBe("받는 중…");
+
+      receive(fake, 0, 5_000_000);
+      expect(bar(container).hasAttribute("value")).toBe(false);
+      expect(bar(container).hasAttribute("max")).toBe(false);
+      expect(line(container)).toBe("받는 중 5MB");
+    });
+
+    it("fills as far as the bytes have come once the size is known", async () => {
+      const fake = fakeBridge();
+      const { container } = await render(fake.bridge, "install");
+      await click(container, "GJC 설치");
+      receive(fake, 0, 70_000_000, 140_000_000);
+      expect(bar(container).getAttribute("value")).toBe("70000000");
+      expect(bar(container).getAttribute("max")).toBe("140000000");
+      expect(bar(container).value / bar(container).max).toBe(0.5);
+    });
+
+    it("says the time left only when both the size and the speed are known", async () => {
+      const fake = fakeBridge();
+      const { container } = await render(fake.bridge, "install");
+      await click(container, "GJC 설치");
+
+      // one reading is no speed
+      receive(fake, 0, 4_000_000, 140_000_000);
+      expect(line(container)).toBe("받는 중 4MB / 140MB");
+      // two seconds of readings are not steady yet
+      receive(fake, 1000, 5_000_000, 140_000_000);
+      expect(line(container)).not.toContain("남음");
+      // 1 MB per second over 4 s: 136 MB to go
+      receive(fake, 4000, 8_000_000, 140_000_000);
+      expect(line(container)).toBe("받는 중 8MB / 140MB · 약 2분 남음");
+      // and it is gone once every byte is in
+      receive(fake, 5000, 140_000_000, 140_000_000);
+      expect(line(container)).toBe("설치를 확인하는 중…");
+    });
+
+    it("says no time left while the size is not known, however steady the speed", async () => {
+      const fake = fakeBridge();
+      const { container } = await render(fake.bridge, "install");
+      await click(container, "GJC 설치");
+      receive(fake, 0, 1_000_000);
+      receive(fake, 5000, 6_000_000);
+      expect(line(container)).toBe("받는 중 6MB");
+      expect(bar(container).hasAttribute("value")).toBe(false);
+    });
+
+    it("starts the speed over when the install is tried again", async () => {
+      const fake = fakeBridge();
+      const { container } = await render(fake.bridge, "install");
+      await click(container, "GJC 설치");
+      receive(fake, 0, 4_000_000, 140_000_000);
+      receive(fake, 4000, 8_000_000, 140_000_000);
+      expect(line(container)).toContain("남음");
+      await act(async () => fake.install.reject(new Error("network down")));
+      fake.bridge.installGjc.mockReturnValueOnce(new Promise(() => undefined));
+      await click(container, "다시 시도");
+      // the old readings are gone, though these bytes are past them: a first reading says no time
+      receive(fake, 5000, 9_000_000, 140_000_000);
+      expect(line(container)).toBe("받는 중 9MB / 140MB");
+    });
+  });
+
   it("says why a sign-in failed and lets the user retry or pick another AI", async () => {
     const fake = fakeBridge();
     const { container } = await render(fake.bridge, "sign-in");

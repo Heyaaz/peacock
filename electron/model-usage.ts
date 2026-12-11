@@ -324,14 +324,33 @@ async function readClaudeUsage(home: string): Promise<ModelUsageSource | undefin
 }
 
 let antigravityCache: { executable: string; at: number; source: ModelUsageSource } | undefined;
+/**
+ * The CLI runs that are under way, per executable. A read that finds the cache empty or stale
+ * waits for the run already going instead of starting its own: `agy -p /usage` takes up to 25
+ * seconds, and every window that asks while it runs would otherwise start another.
+ */
+const antigravityRuns = new Map<string, Promise<ModelUsageSource>>();
 
-async function readAntigravityUsage(
+function readAntigravityUsage(
   executable: string,
   now: () => number,
 ): Promise<ModelUsageSource> {
   const cached = antigravityCache;
   if (cached && cached.executable === executable && now() - cached.at < ANTIGRAVITY_CACHE_MS)
-    return cached.source;
+    return Promise.resolve(cached.source);
+  const running = antigravityRuns.get(executable);
+  if (running) return running;
+  const run = runAntigravityUsage(executable, now).finally(() => {
+    if (antigravityRuns.get(executable) === run) antigravityRuns.delete(executable);
+  });
+  antigravityRuns.set(executable, run);
+  return run;
+}
+
+async function runAntigravityUsage(
+  executable: string,
+  now: () => number,
+): Promise<ModelUsageSource> {
   let source: ModelUsageSource;
   try {
     const { stdout } = await execFileAsync(executable, ["-p", "/usage"], {

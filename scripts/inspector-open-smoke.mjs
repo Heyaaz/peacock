@@ -60,12 +60,16 @@ const probe = `(async (seeded, ESTIMATED_ROW_PX) => {
   for (let i = 0; i < 80 && !document.querySelector('.transcript-entry[id^="transcript-seeded-"]'); i += 1) await wait(50);
 
   const transcript = document.querySelector('.transcript');
-  const toggle = [...document.querySelectorAll('button')].find(
-    (b) => b.getAttribute('title') === '세션 정보',
-  );
-  if (!toggle) return { error: 'inspector toggle not found' };
+  // The inspector is one entry of the list of panels: the header's panel button opens the list,
+  // and the session info entry (data-session-info) opens the inspector in its place.
+  const toggle = document.querySelector('[data-panel-toggle]');
+  if (!toggle) return { error: 'panel button not found' };
   if (!document.querySelector('.inspector')) {
-    toggle.click();
+    if (!document.querySelector('.panel-launcher')) toggle.click();
+    for (let i = 0; i < 80 && !document.querySelector('.panel-launcher [data-session-info]'); i += 1) await wait(25);
+    const entry = document.querySelector('.panel-launcher [data-session-info]');
+    if (!entry) return { error: 'session info entry not found in the panel list' };
+    entry.click();
     for (let i = 0; i < 80 && !document.querySelector('.inspector'); i += 1) await wait(25);
   }
   const panel = document.querySelector('.inspector');
@@ -404,15 +408,16 @@ const HISTORY_TOLERANCE_PX = 4
 // Opening and closing the detail panel changes the reading width, which re-wraps every
 // block and discards every measured row height: the view then has to keep the block the
 // viewport top sits on, and its offset, or stay at the bottom when it was following. Only
-// a real click on the panel toggle produces that reflow, and nothing may scroll the
-// transcript between a case's before and after readings -- doing so would mask the jump.
+// a real click on the panel button (and, to open, on the list's session info entry) produces
+// that reflow, and nothing may scroll the transcript between a case's before and after
+// readings -- doing so would mask the jump.
 const toggleProbe = `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const transcript = document.querySelector('.transcript');
-  const toggle = [...document.querySelectorAll('button')].find(
-    (b) => b.getAttribute('title') === '세션 정보',
-  );
-  if (!transcript || !toggle) return { error: 'transcript or inspector toggle is missing' };
+  // The header's panel button opens the list of panels and closes whatever is open; the inspector
+  // is the list's session info entry (data-session-info).
+  const toggle = document.querySelector('[data-panel-toggle]');
+  if (!transcript || !toggle) return { error: 'transcript or panel button is missing' };
 
   const panelOpen = () => Boolean(document.querySelector('.inspector'));
   const columnWidth = () => {
@@ -465,9 +470,16 @@ const toggleProbe = `(async () => {
     sameTranscript: transcript === document.querySelector('.transcript'),
   });
   const togglePanel = async () => {
+    const closing = panelOpen();
     toggle.click();
     await wait(60);
     await settle();
+    if (!closing) {
+      // the list stands in the slot now: the inspector replaces it
+      document.querySelector('.panel-launcher [data-session-info]')?.click();
+      await wait(60);
+      await settle();
+    }
     return snapshot();
   };
 
@@ -1707,19 +1719,7 @@ app.whenReady().then(async () => {
     const issues = [];
     document.querySelector('.session-row').click();
     await wait(500);
-    const toggle = document.querySelector('.recent-requests-timeline-toggle');
-    if (!toggle) return ['timeline toggle missing'];
-    toggle.click();
-    await wait(100);
-    const popup = document.querySelector('.prompt-timeline');
-    if (!popup) return ['timeline did not open'];
-    if (getComputedStyle(popup).display !== 'flex') issues.push('timeline inherited chip grid');
-    const header = popup.querySelector('header').getBoundingClientRect();
-    const list = popup.querySelector('ol').getBoundingClientRect();
-    if (list.top < header.bottom - 1 || Math.abs(list.left - popup.getBoundingClientRect().left) > 12) issues.push('timeline header/list misaligned');
-    const button = document.querySelector('.recent-requests-timeline-toggle');
-    if (button.scrollWidth > button.clientWidth + 1) issues.push('timeline toggle clips count');
-    popup.querySelector('header button').click();
+    if (document.querySelector('.recent-requests')) issues.push('recent request strip still visible');
     const mode = document.querySelector('button[aria-label="대화 표시 방식"]');
     if (!mode) issues.push('view mode trigger missing');
     else {

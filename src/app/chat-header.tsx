@@ -1,9 +1,10 @@
-import { ArrowLeftRight, FolderGit2, GitBranch, Layers, ListTree, MessageCircleQuestion, PanelRight, Users } from "lucide-react";
+import { GitBranch, Layers } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession, ToolViewMode } from "../backend/types";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { statusLabel } from "./format";
+import { PanelToggleButton } from "./panel-launcher";
 import { Dropdown } from "./primitives";
 
 interface ChatHeaderProps {
@@ -14,13 +15,6 @@ interface ChatHeaderProps {
   setTerminalMounted: (mounted: boolean) => void;
   toolViewMode: ToolViewMode;
   changeToolViewMode: (mode: ToolViewMode) => void;
-  diffOpen: boolean;
-  setDiffOpen: (update: (open: boolean) => boolean) => void;
-  inspectorOpen: boolean;
-  setInspectorOpen: (update: (open: boolean) => boolean) => void;
-  /** Absent when the backend cannot answer side questions. */
-  sideOpen?: boolean;
-  setSideOpen?: (update: (open: boolean) => boolean) => void;
   /**
    * A terminal agent's chat (Claude Code, omp): the agent's terminal is the session's own, and
    * GJC's changed-files and session-info panels have nothing to read for it.
@@ -28,15 +22,17 @@ interface ChatHeaderProps {
   terminalAgent?: boolean;
   /** Absent where the session has one screen only (a phone shows a terminal agent's chat). */
   surfaceToggle?: boolean;
-  /** The subagents panel of a chat that lists them (omp's); absent elsewhere. */
-  subagentsOpen?: boolean;
-  setSubagentsOpen?: (update: (open: boolean) => boolean) => void;
-  /** Opens the conversation's tree, where the session has one (omp's chat). */
-  onOpenTree?: () => void;
-  /** Hands this conversation to another chat agent; absent where no target exists. */
-  onHandoff?: () => void;
-  /** The changed-files panel, for a chat whose folder Gajae reads (GJC's, omp's); defaults to a non-terminal chat. */
-  changedFiles?: boolean;
+  /**
+   * Whether a panel is open on the right: one of them, or the list of them. The button is pressed
+   * then, and closes them.
+   */
+  panelsOpen?: boolean;
+  /**
+   * Opens the list of panels, or closes the panels that are open. The one button every panel, the
+   * conversation tree and the hand-off hang from (see panel-launcher.tsx); absent where the session
+   * has none of them to offer.
+   */
+  onTogglePanels?: () => void;
 }
 
 export function ChatHeader({
@@ -47,19 +43,10 @@ export function ChatHeader({
   setTerminalMounted,
   toolViewMode,
   changeToolViewMode,
-  diffOpen,
-  setDiffOpen,
-  inspectorOpen,
-  setInspectorOpen,
-  sideOpen = false,
-  setSideOpen,
   terminalAgent = false,
   surfaceToggle = true,
-  subagentsOpen = false,
-  setSubagentsOpen,
-  onOpenTree,
-  onHandoff,
-  changedFiles,
+  panelsOpen = false,
+  onTogglePanels,
 }: ChatHeaderProps) {
   return (
   <header className="chat-header">
@@ -135,65 +122,7 @@ export function ChatHeader({
             { value: "detailed", label: t("상세"), description: t("추론까지 펼침") },
           ]} />
       </div>
-      {onHandoff && (
-        <button
-          className="icon-button"
-          type="button"
-          data-handoff
-          title={t("다른 에이전트로 이어가기")}
-          onClick={onHandoff}
-        >
-          <ArrowLeftRight size={18} />
-        </button>
-      )}
-      {onOpenTree && (
-        <button className="icon-button" type="button" title={t("대화 트리")} onClick={onOpenTree}>
-          <ListTree size={18} />
-        </button>
-      )}
-      {setSubagentsOpen && (
-        <button
-          className={`icon-button ${subagentsOpen ? "is-active" : ""}`}
-          type="button"
-          title={t("서브에이전트")}
-          aria-pressed={subagentsOpen}
-          onClick={() => setSubagentsOpen((open) => !open)}
-        >
-          <Users size={18} />
-        </button>
-      )}
-      {setSideOpen && (
-        <button
-          className={`icon-button ${sideOpen ? "is-active" : ""}`}
-          type="button"
-          title={t("사이드 채팅 (⌘⇧B)")}
-          aria-pressed={sideOpen}
-          onClick={() => setSideOpen((open) => !open)}
-        >
-          <MessageCircleQuestion size={18} />
-        </button>
-      )}
-      {(changedFiles ?? !terminalAgent) && (
-        <button
-          className={`icon-button ${diffOpen ? "is-active" : ""}`}
-          type="button"
-          title={t("변경 파일 보기")}
-          onClick={() => setDiffOpen((open) => !open)}
-        >
-          <FolderGit2 size={18} />
-        </button>
-      )}
-      {!terminalAgent && (
-        <button
-          className={`icon-button ${inspectorOpen ? "is-active" : ""}`}
-          type="button"
-          data-session-info
-          title={t("세션 정보")}
-          onClick={() => setInspectorOpen((open) => !open)}
-        >
-          <PanelRight size={18} />
-        </button>
-      )}
+      {onTogglePanels && <PanelToggleButton open={panelsOpen} onClick={onTogglePanels} />}
     </div>
   </header>
   );

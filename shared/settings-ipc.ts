@@ -1,4 +1,5 @@
 import type { ImageAttachment, SessionWorkLink, WorktreePull } from "./agent-contract.js";
+import { matchedComboIndex, matchesShortcut } from "./shortcuts.js";
 
 export const SETTINGS_IPC = {
   getPreferences: "agent-control:settings:get-preferences",
@@ -94,14 +95,18 @@ export type InvalidLinkReason =
 
 /**
  * `new` without a prefill creates a session at once (⌘T). With a prefill it opens
- * the dialog instead, so text that arrived from outside waits for the user.
+ * the dialog instead, so text that arrived from outside waits for the user. `inbox`
+ * opens the inbox, for a watch notification the person pressed (#257). `browser` opens the
+ * in-app browser, for an agent's request for help the person pressed (#242).
  */
 export type SessionShortcut =
   | { type: "new"; prefill?: NewSessionPrefill }
   | { type: "open"; sessionId: string }
   | { type: "invalidLink"; reason: InvalidLinkReason }
   | { type: "select"; index: number }
-  | { type: "abort" };
+  | { type: "abort" }
+  | { type: "inbox" }
+  | { type: "browser" };
 
 export function sessionShortcutForInput(input: {
   type: string;
@@ -112,21 +117,17 @@ export function sessionShortcutForInput(input: {
   shift: boolean;
 }): SessionShortcut | undefined {
   if (input.type !== "keyDown") return undefined;
-  if (
-    !input.meta &&
-    !input.control &&
-    !input.alt &&
-    !input.shift &&
-    isEscapeKey(input.key)
-  ) {
-    return { type: "abort" };
-  }
-  if (!input.meta || input.control || input.alt || input.shift)
-    return undefined;
-  if (input.key.toLowerCase() === "t") return { type: "new" };
-  if (/^[1-9]$/u.test(input.key))
-    return { type: "select", index: Number(input.key) - 1 };
-  return undefined;
+  const event = {
+    key: input.key,
+    metaKey: input.meta,
+    ctrlKey: input.control,
+    altKey: input.alt,
+    shiftKey: input.shift,
+  };
+  if (matchesShortcut("abortRun", event)) return { type: "abort" };
+  if (matchesShortcut("newSession", event)) return { type: "new" };
+  const slot = matchedComboIndex("selectSession", event);
+  return slot === undefined ? undefined : { type: "select", index: slot };
 }
 
 export function isEscapeKey(key: string): boolean {

@@ -6,7 +6,10 @@ import {
   AUTOMATION_RUN_WINDOW_MS,
   buildInbox,
   elapsedLabel,
+  foldList,
+  groupByProject,
   lastReplyLine,
+  type InboxItem,
   type InboxSection,
 } from "./inbox-model";
 import { buildProjectGroups } from "./project-model";
@@ -226,6 +229,29 @@ describe("buildInbox", () => {
     );
   });
 
+  it("keeps only the first failure and the one that switched it off in the inbox", () => {
+    const sections = inbox([], {
+      automations: [automation()],
+      runs: [
+        run({ id: "first", status: "failed", failureReport: "first", error: "token expired", finishedAt: "2026-10-29T08:00:00Z" }),
+        run({ id: "again", status: "failed", failureReport: "repeat", error: "token expired", finishedAt: "2026-10-29T09:00:00Z" }),
+        run({ id: "last", status: "failed", failureReport: "disabled", error: "token expired", finishedAt: "2026-10-29T10:00:00Z" }),
+        // Recorded before the rule: no report, still shown.
+        run({ id: "legacy", status: "failed", error: "old", finishedAt: "2026-10-29T07:00:00Z" }),
+        // The report only filters failures.
+        run({ id: "fine", status: "completed", failureReport: "repeat", finishedAt: "2026-10-29T06:00:00Z" }),
+      ],
+    });
+
+    expect(layout(sections)).toEqual({
+      failed: ["automation-run:last", "automation-run:first", "automation-run:legacy"],
+      completed: ["automation-run:fine"],
+    });
+    const items = sections.flatMap((section) => section.items);
+    expect(items.find((item) => item.key === "automation-run:last")?.preview).toBe("10번 연속 실패해 껐습니다");
+    expect(items.find((item) => item.key === "automation-run:first")?.preview).toBe("token expired");
+  });
+
   it("puts sessions and runs that share a section in one recency order", () => {
     const sections = inbox(
       [
@@ -258,5 +284,104 @@ describe("elapsedLabel", () => {
     expect(elapsedLabel(NOW - 8 * 60_000, NOW)).toBe("8m");
     expect(elapsedLabel(NOW - 2 * 3_600_000, NOW)).toBe("2h");
     expect(elapsedLabel(NOW - 3 * 86_400_000, NOW)).toBe("3d");
+  });
+});
+
+describe("groupByProject", () => {
+  it("splits a section by project, newest project first, keeping each group's order", () => {
+    const sections = inbox([
+      session({ id: "a1", status: "waiting", workspace: "/work/alpha", updatedAtMs: NOW - 5_000 }),
+      session({ id: "b1", status: "waiting", workspace: "/work/beta", updatedAtMs: NOW - 1_000 }),
+      session({ id: "a2", status: "waiting", workspace: "/work/alpha", updatedAtMs: NOW - 2_000 }),
+      session({ id: "b2", status: "waiting", workspace: "/work/beta", updatedAtMs: NOW - 9_000 }),
+    ]);
+    const waiting = sections.find((section) => section.id === "waiting")!;
+
+    expect(
+      waiting.groups.map((group) => [group.project, group.items.map((item) => item.key)]),
+    ).toEqual([
+      ["beta", ["session:b1", "session:b2"]],
+      ["alpha", ["session:a2", "session:a1"]],
+    ]);
+  });
+
+  it("covers every row of the section exactly once, so counts include folded rows", () => {
+    const sessions = Array.from({ length: 11 }, (_, index) =>
+      session({
+        id: `s${index}`,
+        status: index % 2 ? "failed" : "waiting",
+        workspace: `/work/p${index % 4}`,
+        updatedAtMs: NOW - index,
+      }),
+    );
+    for (const section of inbox(sessions)) {
+      const grouped = section.groups.flatMap((group) => group.items.map((item) => item.key));
+      expect(grouped.sort()).toEqual(section.items.map((item) => item.key).sort());
+    }
+  });
+
+  it("groups automation runs under their workspace name beside sessions", () => {
+    const sections = inbox([session({ id: "s", status: "failed", workspace: "/work/beta" })], {
+      automations: [automation()],
+      runs: [run({ id: "r", status: "failed", finishedAt: "2026-10-29T11:00:00Z" })],
+    });
+    const failed = sections.find((section) => section.id === "failed")!;
+    expect(failed.groups.map((group) => group.project)).toEqual(["beta"]);
+    expect(failed.groups[0]!.items).toHaveLength(2);
+  });
+
+  it("keeps two projects that share a name apart, by their root path", () => {
+    const sections = inbox([
+      session({ id: "one", status: "waiting", workspace: "/work/client-a/app", updatedAtMs: NOW - 1_000 }),
+      session({ id: "two", status: "waiting", workspace: "/work/client-b/app", updatedAtMs: NOW - 2_000 }),
+      session({ id: "three", status: "waiting", workspace: "/work/client-a/app", updatedAtMs: NOW - 3_000 }),
+    ]);
+    const waiting = sections.find((section) => section.id === "waiting")!;
+    // both are called "app", and are still two groups
+    expect(waiting.groups.map((group) => [group.project, group.path, group.items.map((item) => item.key)])).toEqual([
+      ["app", "/work/client-a/app", ["session:one", "session:three"]],
+      ["app", "/work/client-b/app", ["session:two"]],
+    ]);
+    // the badge and the section header still count every row
+    expect(waiting.items).toHaveLength(3);
+  });
+
+  it("groups a session and an automation run of the same folder together, whichever way the path is written", () => {
+    const sections = inbox([session({ id: "s", status: "failed", workspace: "/work/beta" })], {
+      automations: [automation({ workspace: "/work/beta/" })],
+      runs: [run({ id: "r", status: "failed", finishedAt: "2026-10-29T11:00:00Z" })],
+    });
+    const failed = sections.find((section) => section.id === "failed")!;
+    expect(failed.groups).toHaveLength(1);
+    expect(failed.groups[0]).toMatchObject({ project: "beta", path: "/work/beta" });
+  });
+
+  it("uses the project's root, not the session's own folder, when the project is known", () => {
+    const sessions = [session({ id: "deep", status: "waiting", workspace: "/work/mono/packages/ui" })];
+    const sections = buildInbox({
+      sessions,
+      projects: buildProjectGroups(sessions, [{ path: "/work/mono/packages/ui", root: "/work/mono", repository: true }]),
+      now: NOW,
+    });
+    expect(sections[0]!.groups[0]).toMatchObject({ project: "mono", path: "/work/mono" });
+  });
+
+  it("returns no groups for no rows", () => {
+    expect(groupByProject([] as InboxItem[])).toEqual([]);
+  });
+});
+
+describe("foldList", () => {
+  it("shows the first rows and counts the rest", () => {
+    expect(foldList([1, 2, 3, 4, 5], 3, false)).toEqual({ shown: [1, 2, 3], hidden: 2 });
+  });
+
+  it("shows everything once expanded", () => {
+    expect(foldList([1, 2, 3, 4, 5], 3, true)).toEqual({ shown: [1, 2, 3, 4, 5], hidden: 0 });
+  });
+
+  it("does not fold a list at or under the limit", () => {
+    expect(foldList([1, 2, 3], 3, false)).toEqual({ shown: [1, 2, 3], hidden: 0 });
+    expect(foldList([], 3, false)).toEqual({ shown: [], hidden: 0 });
   });
 });

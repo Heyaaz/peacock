@@ -27,13 +27,72 @@ What a paired device may do:
 
 | Permission        | Allowed                                                                                            | Refused (stays desktop-only)                                                    |
 | ----------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 보기 전용 (view)   | session list, status, transcripts, diffs, artifacts, queued messages                                | everything below                                                                  |
+| 보기 전용 (view)   | session list, status, transcripts, diffs, artifacts, queued messages, what is left of each subscription | everything below                                                                  |
 | 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read                                   | create/delete/rename/compact sessions, git commit/push, file preview, host settings |
 
 Host-destructive work keeps its host confirmation dialog, which a remote
 device cannot answer, so it is not exposed at all. The permission is enforced in
 the host: a view-only device that calls the control endpoints directly gets
 `403`.
+
+The phone does not draw a control it cannot use. Its backend lists what the host
+does not expose in `unsupportedActions` (`src/backend/backend-actions.ts`), and the
+window leaves out the button, menu entry or slash command behind each name: new
+session, rename, delete and hide, fork, resume and past sessions, compact, the
+model and effort pickers (the model stays on screen as text), ⇧⇥ effort cycling,
+goal controls, git stage/commit/push, and the settings entry. A call that still
+arrives (a stale tab) is refused with the "desktop only" reason as before. Offering
+one again is a host operation plus deleting its name from
+`REMOTE_UNSUPPORTED_ACTIONS`; the window needs no change. A view-only phone draws
+none of the session controls at all (new session, rename, the model and effort
+pickers and the rest), whatever its backend offers; only its own settings sheet stays.
+
+Another computer's terminals (opt-in, off by default):
+
+- A shell never travels with the session list or the event stream. A phone can
+  still open the shells of another computer (a mesh machine such as an Air) once
+  the owner turns on two switches in 기기 연결: `터미널 권한` on the phone's
+  detail (control devices only; a pairing code never carries it, and turning the
+  device view-only drops it), and `휴대폰에서 이 컴퓨터 터미널 허용` on that
+  computer's detail. This Mac's own shells never open on a phone: from one, a phone
+  could edit the files that grant it access. The owner's Tailscale identity gets no
+  terminal access either; pair the phone with a code.
+- These terminals have their own routes, `/api/terminals` (the list) and
+  `/api/terminals/<id>/screen` (the screen as text, at most 500 lines of
+  history, `GET` only), behind one gate checked on every request, and once more
+  when a screen comes back from the other computer. A device that may not open a
+  terminal, and a terminal that does not exist, get the same `403`.
+- A phone only reads what the desktop opened. A session whose terminal the desktop
+  has not opened answers `409` (open it on the desktop first), an ended one `410`;
+  the host never starts, restarts or ends a terminal for a phone.
+- When a computer's terminal is added or deleted, or a device's terminal access
+  changes, the host sends a frame named `terminals` on the event stream that says only that the
+  list changed; the phone reads the list again.
+- The live view is `GET /api/terminals/<id>/stream`, an event stream of one
+  passive attach. Its first frame, `hello`, carries the attach ID and the size the
+  terminal has on its computer; the phone draws that grid with xterm (the web
+  build allows no WebAssembly, which the ghostty renderer needs), shrinking the
+  font to its width and then scrolling sideways. The attach never resizes the
+  terminal, never asks the phone's display or reports its focus, and drops the
+  replies a viewer's terminal makes to queries, so the desktop keeps the terminal
+  as it was. It attaches as hc's `resumed` viewer, which takes the size only once
+  it types, and that size is the terminal's own.
+- Typing is `POST /api/terminals/<id>/input` with `{attachId, seq, data}`: the
+  page's `Origin` is required, a body is at most 64 KB, and a device may type at
+  most 64K characters and 40 requests a second into one terminal. `seq` one past
+  the last typed is typed, an older one is answered as already done, and one that
+  skips ahead closes the view (`409`). The phone sends one request at a time and
+  never sends an unanswered one again; it says the outcome is unknown instead.
+  Before each input the host asks the terminal's size, and when the desktop
+  resized it the view closes (`409`) with nothing typed.
+- A device may hold two live views and the host eight. The host keeps no replay
+  buffer: a phone that stops reading holds the terminal's output back (it is
+  never dropped) and is let go after 30 seconds.
+- Turning either switch off, making the device view-only, revoking it, or the
+  desktop closing the session closes its live views at once. A screen the phone
+  already showed stays on the phone.
+- The host log records each live view's opening and closing (device, session,
+  computer, time, characters in and out), never what was typed or shown.
 
 The host confirmation is drawn in the app's style but owned by the main
 process (`electron/confirm-overlay.ts`): a separate window over Peacock with
@@ -64,6 +123,13 @@ Security shape:
   paired and is not in that list: to cut one off, turn remote access off or remove
   the device from the tailnet.
 
+Subscription limits (the rings and the line under the composer) are read by the host from
+the providers' local traces and handed to a phone as `GET /api/usage`, which a view-only
+device may call. The host reads the files at most once every 30 seconds however many devices
+ask. Claude Code's rows are named by the signed-in e-mail address on the desktop; a phone
+receives them as `#1`, `#2` (the same order, the in-use mark kept), so no account name leaves
+the host. The numbers are the host's, as old as its last session.
+
 Reconnection and duplicate safety:
 
 - The event stream is `text/event-stream` with sequence numbers. A reconnect
@@ -78,3 +144,53 @@ Reconnection and duplicate safety:
 
 The remote client installs as a PWA. Its service worker caches static app assets
 only — `/api/` responses and the device token are always fetched live.
+
+Sessions from a phone (design M5). A 조작 가능 device may start, rename and
+re-model sessions, in a narrower form than the desktop's dialog; everything else in
+the table above stays desktop-only.
+
+- `POST /api/sessions` starts a session. The host rebuilds the request from the
+  title, folder, runtime, agent and (GJC only) model profile, and drops the rest:
+  no worktree, branch, launch options or work link. The folder must be one of
+  `GET /api/session-roots`, the project roots of this Mac's own sessions a phone can
+  see, matched exactly after resolving symlinks (not a folder inside one). Home,
+  Documents, Desktop, Downloads and `/` are never offered. A shell is never started:
+  a herdr session must name a non-shell agent. The operation ID keeps a retried
+  request to one session; one device may start five a minute, and none while
+  sixteen sessions are already working. Only a start the host would make counts
+  toward the five: a refused folder or agent does not. The sixth is answered as a
+  failed operation ("Too many new sessions; wait a minute").
+- `POST /api/sessions/<id>/rename` takes a title cleaned to one line, without
+  control or text-direction characters, cut to 120 characters.
+- `POST /api/sessions/<id>/config` changes the model or the effort only, to a value
+  from the list the host last published for that session (`session.config`); a mode
+  is refused. `GET /api/sessions/<id>/config-options` hands a phone that list, which
+  it would otherwise only hear when it next changes. The list is kept by the remote
+  access service, not the listener, so access switched on (or moved to another
+  port) after a session opened still knows its model and effort.
+
+Files and search from a phone (design M6). These are reads; nothing here changes
+a file on the Mac, and nothing of another machine's is read.
+
+- `GET /api/sessions/<id>/files?path=<dir>` lists one folder of a session's folder
+  on this Mac, and `GET /api/sessions/<id>/file?path=<file>` reads one file
+  (조작 가능 only: a view-only device sees names, never contents). A path is relative
+  to the session's folder; an absolute path, `..`, a backslash or a control
+  character is refused. The folder and the target are resolved through symlinks and
+  must stay inside the folder (with the separator, so `/proj` never admits
+  `/proj-secret`); a link is listed only while it points inside. Sockets, FIFOs and
+  devices are refused, and `.git`, `.ssh`, `.aws`, `.kube`, `.docker`, every
+  name starting with `.env` (`.envrc` included), `.dev.vars`, `.yarnrc.yml`,
+  `credentials.json`, keys and certificates (`.p8` and `AuthKey_*.p8` among them)
+  and Terraform's `*.tfvars` are neither listed nor read. A folder is checked
+  again once read, as a file is once open. A file over 8 MB is refused; an image (SVG included) comes
+  back as a data URL shown in an `<img>`, a PDF or binary file as its size only. No
+  answer carries an absolute path. A session on another machine, a hidden session and
+  a session working in home, Documents, Desktop, Downloads or `/` are refused.
+- `GET /api/sessions/<id>/workspace-files` hands `@` the session's file names
+  without those secret names; a chosen name goes into the message as text, and a
+  native attachment stays refused.
+- `GET /api/search?q=<words>&scope=transcripts|sessions&limit=<n>` runs the
+  desktop's conversation search. The query is at most 200 characters and the limit
+  40 rows (20 sessions); the host asks its index for more, drops rows of hidden
+  sessions and of sessions the phone does not list, and cuts to the limit after that.

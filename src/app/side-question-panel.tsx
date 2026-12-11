@@ -3,6 +3,7 @@ import { ArrowUp, MessageCircleQuestion, RotateCcw, Trash2, X } from "lucide-rea
 import { t, useLanguage } from "../i18n";
 import type { SideExchange } from "./side-questions";
 import { formatDuration } from "./format";
+import { PanelListButton } from "./panel-launcher";
 import { MarkdownBody } from "./transcript-markdown";
 
 /** GJC gives up on a /btw answer after 120 s; past this the wait is worth explaining. */
@@ -43,6 +44,7 @@ export function SideQuestionPanel({
   onRetry,
   onClear,
   onClose,
+  onBack,
 }: {
   exchanges: readonly SideExchange[];
   /** The session's GJC has no `btw.ask`, so nothing can be asked. */
@@ -51,6 +53,8 @@ export function SideQuestionPanel({
   onRetry: (id: string) => void;
   onClear: () => void;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
 }) {
   useLanguage();
   const [draft, setDraft] = useState("");
@@ -93,6 +97,7 @@ export function SideQuestionPanel({
             <Trash2 size={15} />
           </button>
         )}
+        {onBack && <PanelListButton onClick={onBack} />}
         <button
           className="icon-button"
           type="button"
@@ -114,7 +119,7 @@ export function SideQuestionPanel({
           <div className="side-panel-empty">
             <MessageCircleQuestion size={22} aria-hidden="true" />
             <p>{t("작업을 멈추지 않고 이 세션에 대해 따로 물어볼 수 있습니다.")}</p>
-            <small>{t("/btw 질문 · ⌘⇧B")}</small>
+            <small>{t("/btw 질문 · ⇧⌘B")}</small>
           </div>
         ) : (
           exchanges.map((exchange) => (

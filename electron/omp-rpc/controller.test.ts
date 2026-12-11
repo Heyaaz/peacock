@@ -9,6 +9,7 @@ import { OmpRpcController, ompRpcArgs, sessionOfOmpToolId } from "./controller.j
 import { FakeRpcProcess, settle } from "./fake-process.test-util.js";
 import { OmpRpcSessionStore } from "./session-store.js";
 import { PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-prompt-suggestion.js";
+import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TITLE } from "../../shared/todo-reminder.js";
 import type { PrepareWorktree } from "../worktree-service.js";
 
 type Row = { dir: string; frame: Record<string, unknown> };
@@ -37,7 +38,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -64,6 +65,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
   const modes = { fast: false, autoCompaction: true };
   const bashCalls: { child: FakeRpcProcess; frame: Record<string, unknown> }[] = [];
   let treeLeaf: string | undefined;
+  let todoPhases = options.todoPhases;
   const spawn = vi.fn((command: string, args: readonly string[], spawnOptions: { cwd: string; env: Record<string, string> }) => {
     const child = new FakeRpcProcess();
     processes.push({ child, command, args, env: spawnOptions.env });
@@ -86,6 +88,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
           fastModeActive: false,
           slowModeSupported: false,
           slowModeEnabled: false,
+          ...(todoPhases ? { todoPhases } : {}),
         });
       else if (frame.type === "set_fast_mode") {
         modes.fast = frame.enabled === true;
@@ -208,6 +211,8 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
         else if (frame.op === "drop") goal = null;
         answer({ goal, state: goal ? { enabled: goal.status === "active", mode: "active", goal } : null });
       } else if (frame.type === "btw") answer({ record: { id: "btw-1", leafId: null, question: frame.question, answer: "", status: "running", createdAt: 1, updatedAt: 1 } });
+      else if (frame.type === "steer" && options.refuseSteer?.())
+        queueMicrotask(() => child.emitFrames({ id: frame.id, type: "response", command: "steer", success: false, error: "nothing to steer" }));
       else answer();
     });
     queueMicrotask(() => child.ready());
@@ -226,12 +231,13 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
     commandRules: commandRules as never,
     ...(options.prepareWorktree ? { prepareWorktree: options.prepareWorktree } : {}),
     ...(options.promptSuggestions !== undefined ? { promptSuggestionsEnabled: () => options.promptSuggestions! } : {}),
+    ...(options.todoReminder !== undefined ? { todoReminderEnabled: () => options.todoReminder! } : {}),
   });
   const answerBash = (data: Record<string, unknown>) => {
     const call = bashCalls.shift()!;
     call.child.emitFrames({ id: call.frame.id, type: "response", command: "bash", success: true, data });
   };
-  return { directory, workspace, sessionFile, store, events, claim, detect, controller, processes, spawn, prompts: () => prompts, addRule, bashCalls, answerBash, setBusyPrompt: (value: boolean) => { busyPrompt = value; } };
+  return { directory, workspace, sessionFile, store, events, claim, detect, controller, processes, spawn, prompts: () => prompts, addRule, bashCalls, answerBash, setBusyPrompt: (value: boolean) => { busyPrompt = value; }, setTodoPhases: (value: unknown[]) => { todoPhases = value; } };
 }
 
 async function newChat(context: ReturnType<typeof setup>, title = "chat") {
@@ -623,6 +629,80 @@ describe("OmpRpcController approvals and questions (P3)", () => {
     await context.controller.resolveToolCall(`${session.id}:call_s`, { optionId: "allow_session" });
     expect(uiResponses(child).at(-1)).toEqual({ type: "extension_ui_response", id: "req-s", value: "Approve bash for this session" });
     expect(child.sent("steer")).toEqual([]);
+  });
+
+  it("records what the person allowed for the session on the chat's row, until omp's process ends", async () => {
+    const context = setup();
+    const { session, child } = await working(context);
+    const allowances = async () => (await context.controller.listSessions())[0]!.sessionAllowances;
+    expect(await allowances()).toBeUndefined();
+    child.emitFrames(
+      { type: "tool_execution_start", toolCallId: "call_1", toolName: "bash", args: { command: "echo 1" } },
+      { type: "extension_ui_request", id: "req-1", method: "select", title: "Allow tool: bash\nCommand: echo 1", options: ["Approve", "Approve bash for this session", "Deny"] },
+      { type: "tool_execution_start", toolCallId: "call_2", toolName: "edit", args: { path: "src/a.ts" } },
+      {
+        type: "extension_ui_request",
+        id: "req-2",
+        method: "select",
+        title: "Allow tool: edit\nPath: src/a.ts",
+        options: ["Approve Directory: src", "Always Approve Directory: src", "Approve Once", "Deny"],
+      },
+    );
+    await settle();
+    // this call only: nothing to list
+    await context.controller.resolveToolCall(`${session.id}:call_1`, { optionId: "allow_once" });
+    expect(await allowances()).toBeUndefined();
+    await context.controller.resolveToolCall(`${session.id}:call_2`, { optionId: "allow_once" });
+    expect(await allowances()).toBeUndefined();
+
+    child.emitFrames(
+      { type: "tool_execution_start", toolCallId: "call_3", toolName: "bash", args: { command: "echo 3" } },
+      { type: "extension_ui_request", id: "req-3", method: "select", title: "Allow tool: bash\nCommand: echo 3", options: ["Approve", "Approve bash for this session", "Deny"] },
+      { type: "tool_execution_start", toolCallId: "call_4", toolName: "edit", args: { path: "src/b.ts" } },
+      {
+        type: "extension_ui_request",
+        id: "req-4",
+        method: "select",
+        title: "Allow tool: edit\nPath: src/b.ts",
+        options: ["Approve Directory: src", "Always Approve Directory: src", "Approve Once", "Deny"],
+      },
+    );
+    await settle();
+    context.events.length = 0;
+    await context.controller.resolveToolCall(`${session.id}:call_3`, { optionId: "allow_session" });
+    await context.controller.resolveToolCall(`${session.id}:call_4`, { optionId: "grant-folder" });
+    expect(await allowances()).toEqual([
+      { id: "tool:bash", scope: "tool", tool: "bash" },
+      { id: "folder:edit:src:", scope: "folder", tool: "edit", target: "src" },
+    ]);
+    expect(context.events.filter((event) => event.type === "session.updated").at(-1)).toMatchObject({
+      session: { sessionAllowances: [{ id: "tool:bash" }, { id: "folder:edit:src:" }] },
+    });
+
+    // the same answer again is listed once; "항상 허용" is not a session allow
+    child.emitFrames(
+      { type: "tool_execution_start", toolCallId: "call_5", toolName: "bash", args: { command: "echo 5" } },
+      { type: "extension_ui_request", id: "req-5", method: "select", title: "Allow tool: bash\nCommand: echo 5", options: ["Approve", "Approve bash for this session", "Deny"] },
+      { type: "tool_execution_start", toolCallId: "call_6", toolName: "edit", args: { path: "src/c.ts" } },
+      {
+        type: "extension_ui_request",
+        id: "req-6",
+        method: "select",
+        title: "Allow tool: edit\nPath: src/c.ts",
+        options: ["Approve Directory: src", "Always Approve Directory: lib", "Approve Once", "Deny"],
+      },
+    );
+    await settle();
+    await context.controller.resolveToolCall(`${session.id}:call_5`, { optionId: "allow_session" });
+    await context.controller.resolveToolCall(`${session.id}:call_6`, { optionId: "grant-folder-always" });
+    expect(await allowances()).toHaveLength(2);
+
+    // omp's grants went with its process
+    child.exit(0);
+    await settle();
+    expect(await allowances()).toBeUndefined();
+    expect(context.events.filter((event) => event.type === "session.updated").at(-1)).toMatchObject({ session: { id: session.id } });
+    expect((context.events.filter((event) => event.type === "session.updated").at(-1) as { session: { sessionAllowances?: unknown } }).session.sessionAllowances).toBeUndefined();
   });
 
   it("answers from a project command rule without a card, and saves a rule a card asks for", async () => {
@@ -1436,5 +1516,174 @@ describe("OmpRpcController folder git panel", () => {
     const diff = await context.controller.getDiff(session.id);
     expect(diff.files.map((file) => file.path)).toContain("note.txt");
     await expect(context.controller.stageFiles(session.id, ["note.txt"])).rejects.toThrow("managed Peacock worktree");
+  });
+});
+
+describe("OmpRpcController todo reminder", () => {
+  const OPEN_TODO = [{ name: "작업", tasks: [{ content: "읽기", status: "completed" }, { content: "고치기", status: "in_progress" }, { content: "확인", status: "pending" }] }];
+  const DONE_TODO = [{ name: "작업", tasks: [{ content: "읽기", status: "completed" }, { content: "고치기", status: "abandoned" }] }];
+
+  /** One model step as omp's `turn_end` reports it: the assistant message and the tools it called. */
+  const step = (index: number, name = "bash") => ({
+    type: "turn_end",
+    message: { role: "assistant", content: [{ type: "toolCall", id: `call-${index}`, name, arguments: {} }], stopReason: "toolUse" },
+    toolResults: [],
+  });
+  const answer = { type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" }, toolResults: [] };
+  const reminders = (child: FakeRpcProcess) => child.sent("steer").filter((frame) => frame.message === TODO_REMINDER_MESSAGE);
+
+  async function startRun(context: ReturnType<typeof setup>) {
+    const session = await newChat(context);
+    await context.controller.refreshSessionContext(session.id);
+    await context.controller.sendMessage(session.id, { text: "go", images: [], files: [] });
+    const child = context.processes[0]!.child;
+    child.emitFrames({ type: "agent_start" });
+    await settle();
+    return { session, child };
+  }
+
+  it("steers once when five steps in a row call tools and leave an unfinished todo list alone", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { child } = await startRun(context);
+    child.emitFrames(step(1), step(2), step(3), step(4));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+    child.emitFrames(step(5));
+    await settle();
+    expect(child.sent("steer")).toHaveLength(1);
+    expect(reminders(child)).toHaveLength(1);
+    // the same stale stretch is reminded once, however long it goes on
+    child.emitFrames(step(6), step(7), step(8), step(9), step(10), step(11), step(12));
+    await settle();
+    expect(child.sent("steer")).toHaveLength(1);
+  });
+
+  it("does not count a reminder it could not send as given, so the stretch is not left without one", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { session, child } = await startRun(context);
+    const state = () => (context.controller as unknown as { chat(id: string): { todoReminder: unknown } }).chat(session.id).todoReminder;
+    // no prompt of ours is in flight when the fifth stale step ends (omp ran on by itself)
+    child.emitFrames({ type: "prompt_result", status: "completed", agentInvoked: true });
+    await settle();
+    child.emitFrames(step(1), step(2), step(3), step(4), step(5));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+    // the stale count stands and the reminder is still owed
+    expect(state()).toEqual({ stale: 5, reminded: false });
+  });
+
+  it("owes the reminder again when omp refuses the steer, and sends it with the next stale step", async () => {
+    let refuse = true;
+    const context = setup({ todoPhases: OPEN_TODO, refuseSteer: () => refuse });
+    const { child } = await startRun(context);
+    child.emitFrames(step(1), step(2), step(3), step(4), step(5));
+    await settle(10);
+    expect(reminders(child)).toHaveLength(1);
+    // refused: the next stale step asks again, and this time it is taken
+    refuse = false;
+    child.emitFrames(step(6));
+    await settle(10);
+    expect(reminders(child)).toHaveLength(2);
+    // taken: the stretch is reminded, and stays so
+    child.emitFrames(step(7), step(8), step(9));
+    await settle(10);
+    expect(reminders(child)).toHaveLength(2);
+  });
+
+  it("starts counting again when the todo tool is called, and reminds again in the next stale stretch", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { child } = await startRun(context);
+    child.emitFrames(step(1), step(2), step(3), step(4), step(5, "todo"), step(6), step(7), step(8), step(9));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+    child.emitFrames(step(10));
+    await settle();
+    expect(reminders(child)).toHaveLength(1);
+    child.emitFrames(step(11, "todo"), step(12), step(13), step(14), step(15), step(16));
+    await settle();
+    expect(reminders(child)).toHaveLength(2);
+  });
+
+  it("does not count a step that only answers, and a new run starts from zero", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { session, child } = await startRun(context);
+    child.emitFrames(step(1), step(2), step(3), answer, answer);
+    await settle();
+    child.emitFrames(step(4));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+    child.emitFrames({ type: "prompt_result", status: "completed", agentInvoked: true });
+    await settle();
+    await context.controller.sendMessage(session.id, { text: "again", images: [], files: [] });
+    child.emitFrames({ type: "agent_start" }, step(5), step(6), step(7));
+    await settle();
+    // three steps before the run ended and three after it: the run's end took the count away
+    expect(child.sent("steer")).toEqual([]);
+  });
+
+  it("stays quiet with nothing left to do, with no todo list, and with the switch off", async () => {
+    const done = setup({ todoPhases: DONE_TODO });
+    const first = await startRun(done);
+    first.child.emitFrames(...Array.from({ length: 8 }, (_, index) => step(index)));
+    await settle();
+    expect(first.child.sent("steer")).toEqual([]);
+
+    const none = setup();
+    const second = await startRun(none);
+    second.child.emitFrames(...Array.from({ length: 8 }, (_, index) => step(index)));
+    await settle();
+    expect(second.child.sent("steer")).toEqual([]);
+
+    const off = setup({ todoPhases: OPEN_TODO, todoReminder: false });
+    const third = await startRun(off);
+    third.child.emitFrames(...Array.from({ length: 8 }, (_, index) => step(index)));
+    await settle();
+    expect(third.child.sent("steer")).toEqual([]);
+  });
+
+  it("reads the list omp reports after the todo tool ran, so a finished list ends the reminders", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { child } = await startRun(context);
+    context.setTodoPhases(DONE_TODO);
+    child.emitFrames({ type: "tool_execution_end", toolCallId: "t1", toolName: "todo", result: { content: [] }, isError: false }, step(1, "todo"));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    child.emitFrames(...Array.from({ length: 8 }, (_, index) => step(index + 2)));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+  });
+
+  it("ignores a step cut short by Stop or an error", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { child } = await startRun(context);
+    const cut = (stopReason: string) => ({ ...step(0), message: { ...step(0).message, stopReason } });
+    child.emitFrames(step(1), step(2), step(3), step(4), cut("aborted"), cut("error"));
+    await settle();
+    expect(child.sent("steer")).toEqual([]);
+    child.emitFrames(step(5));
+    await settle();
+    expect(reminders(child)).toHaveLength(1);
+  });
+
+  it("keeps the reminder out of the queue the composer lists, but not what the person queued", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { session, child } = await startRun(context);
+    child.emitFrames({ type: "queue_update", steering: [TODO_REMINDER_MESSAGE, "mine"], followUp: ["later"] });
+    await settle();
+    expect((await context.controller.listQueuedMessages(session.id)).map((message) => message.text)).toEqual(["mine", "later"]);
+  });
+
+  it("draws the reminder omp records as a user message as a notice, not as the person's words", async () => {
+    const context = setup({ todoPhases: OPEN_TODO });
+    const { session, child } = await startRun(context);
+    child.emitFrames({ type: "message_start", messageId: "msg-1", message: { role: "user", content: [{ type: "text", text: "go" }], attribution: "user", timestamp: Date.parse("2026-11-25T00:59:00Z") } });
+    child.emitFrames({
+      type: "message_start",
+      messageId: "msg-9",
+      message: { role: "user", content: [{ type: "text", text: TODO_REMINDER_MESSAGE }], attribution: "user", timestamp: Date.parse("2026-11-25T01:00:00Z") },
+    });
+    await settle();
+    const live = await context.controller.getTranscript(session.id);
+    expect(live.filter((item) => item.kind === "message" && item.role === "user")).toEqual([expect.objectContaining({ content: "go" })]);
+    expect(live).toContainEqual(expect.objectContaining({ kind: "notice", title: TODO_REMINDER_TITLE, content: TODO_REMINDER_BODY, tone: "neutral" }));
   });
 });

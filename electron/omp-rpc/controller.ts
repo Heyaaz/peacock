@@ -21,6 +21,7 @@ import type {
   QuestionActivity,
   RuntimeModeId,
   RuntimeModeState,
+  SessionAllowance,
   SessionLiveStatus,
   SessionTreeEntry,
   SessionUsageStats,
@@ -38,7 +39,7 @@ import type {
   TranscriptPageRequest,
 } from "../../shared/agent-contract.js";
 import { normalizeRulePrefix, type CommandRuleDecision, type CommandRuleMatch } from "../../shared/command-rules.js";
-import { permissionOptionLabel } from "../../shared/permission-options.js";
+import { permissionOptionLabel, sessionAllowanceOf } from "../../shared/permission-options.js";
 import { agentCatalogEntry } from "../../shared/agent-catalog.js";
 import { launchOptions } from "../../shared/agent-launch.js";
 import { selectTranscriptPage, transcriptSyncWindow } from "../../shared/transcript-page.js";
@@ -59,6 +60,17 @@ import { OmpRpcClient, type RpcFrame, type RpcProcess, type RpcPromptResult } fr
 import { OMP_RPC_SESSION_PREFIX, type OmpRpcSessionRecord, type OmpRpcSessionStore } from "./session-store.js";
 import { transcriptSyncEvents } from "./transcript-sync.js";
 import { parsePromptSuggestion, PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-prompt-suggestion.js";
+import {
+  INITIAL_TODO_REMINDER_STATE,
+  isTodoToolName,
+  reminderNotSent,
+  stepTodoReminder,
+  TODO_REMINDER_MESSAGE,
+  TODO_REMINDER_TITLE,
+  todoReminderBody,
+  todoUnfinished,
+  type TodoReminderState,
+} from "../../shared/todo-reminder.js";
 import {
   approvalChoices,
   approvalDetail,
@@ -97,6 +109,8 @@ export interface OmpRpcControllerOptions {
   recapIdleMs?: number;
   /** Settings › 에이전트 › omp's next-input suggestion; absent means on. Off asks omp nothing. */
   promptSuggestionsEnabled?(): boolean;
+  /** Settings › 에이전트 › omp's todo reminder; absent means on. Off sends omp nothing. */
+  todoReminderEnabled?(): boolean;
   /** Fills a new chat's worktree from its project's settings (copied files, setup script). */
   prepareWorktree?: PrepareWorktree;
   /** Git for making and taking back a chat's worktree (tests hand in a fake). */
@@ -168,6 +182,8 @@ interface ChatRuntime {
   liveVersion: number;
   /** A prompt is being worked on (from its acceptance to its prompt_result). */
   working: boolean;
+  /** The count of steps that left the todo list as it was, for the todo reminder (shared/todo-reminder.ts). */
+  todoReminder: TodoReminderState;
   /** The file revision when the turn began, to tell when the file has caught up. */
   turnFileRevision?: string;
   resyncTimer?: ReturnType<typeof setTimeout>;
@@ -268,6 +284,12 @@ export class OmpRpcController implements AgentRuntimeController {
   private readonly pendingUi = new Map<string, PendingUi>();
   /** Calls an approval was paired with, per chat, so a second prompt pairs with another. */
   private readonly pairedCalls = new Map<string, Set<string>>();
+  /**
+   * What the person answered "for this session" to, per chat. omp holds the grant and has no
+   * call to take it back, so this is a record of the answers given (the row lists it) and
+   * goes when the chat's omp process does.
+   */
+  private readonly allowances = new Map<string, SessionAllowance[]>();
   /** Side questions by omp's record id. */
   private readonly sideQuestions = new Map<string, PendingSideQuestion>();
   /** Renames that wait for the chat's omp to start. */
@@ -370,6 +392,7 @@ export class OmpRpcController implements AgentRuntimeController {
     this.chats.delete(sessionId);
     for (const [requestId, pending] of this.pendingUi) if (pending.sessionId === sessionId) this.pendingUi.delete(requestId);
     this.pairedCalls.delete(sessionId);
+    this.allowances.delete(sessionId);
     this.statuses.delete(sessionId);
     this.unread.delete(sessionId);
     this.revisions.delete(sessionId);
@@ -449,6 +472,8 @@ export class OmpRpcController implements AgentRuntimeController {
     if (!body && input.images.length === 0 && input.files.length === 0) throw new Error("The message is empty");
     const client = await this.ensureProcess(sessionId);
     const chat = this.chat(sessionId);
+    // the person speaking ends the stale stretch of the todo list the agent was in
+    chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
     const images = await this.images(input);
     const message = this.promptText(body, input);
     if (chat.working && (steer || queue)) {
@@ -939,13 +964,18 @@ export class OmpRpcController implements AgentRuntimeController {
         if (!chat.working) {
           chat.working = true;
           chat.turnFileRevision ??= chat.follower.revision();
+          // a run omp began on its own (a session opened or resumed elsewhere) starts with nothing stale
+          chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
         }
         chat.turnStartedAt ??= Date.now();
         this.applyStatus(sessionId, "running");
         break;
       case "tool_execution_end":
         // the todo tool changes the list the status line counts
-        if (frame.toolName === "todo") this.refreshStateSoon(sessionId, client);
+        if (isTodoToolName(frame.toolName)) this.refreshStateSoon(sessionId, client);
+        break;
+      case "turn_end":
+        this.remindStaleTodo(sessionId, client, frame);
         break;
       case "subagent_lifecycle":
       case "subagent_progress":
@@ -957,6 +987,41 @@ export class OmpRpcController implements AgentRuntimeController {
       default:
         this.onOtherFrame(sessionId, client, frame);
     }
+  }
+
+  /**
+   * One model step ended (`turn_end`: the assistant message and its tool results). Counts the steps that
+   * call tools and leave the todo list as it was; the fifth in a row steers omp once, and omp reads the
+   * reminder before its next model call. This lives here and not in the window because the steps are seen
+   * only here: the window may be closed, on another screen or a phone, and it reads the rows, not the steps.
+   * The reminder is a steer, which omp records as a user message; the transcript draws it as a notice
+   * (`todoReminderBody`).
+   */
+  private remindStaleTodo(sessionId: string, client: OmpRpcClient, frame: RpcFrame): void {
+    const chat = this.chat(sessionId);
+    if (this.options.todoReminderEnabled?.() === false) {
+      chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
+      return;
+    }
+    const message = record(frame.message);
+    // a step cut short by Stop or an error has no next step to remind
+    if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return;
+    const calls = (Array.isArray(message.content) ? message.content.map(record) : []).filter((block) => block.type === "toolCall");
+    const { state, remind } = stepTodoReminder(chat.todoReminder, {
+      calledTools: calls.length > 0,
+      wroteTodo: calls.some((block) => isTodoToolName(block.name)),
+      unfinished: todoUnfinished(todoPhases(chat.state?.todoPhases)),
+    });
+    // A reminder that cannot be sent is not one that was given: the stretch stays unreminded, so the
+    // next stale step tries again instead of the stretch going without one for good.
+    const sendable = remind && chat.working;
+    chat.todoReminder = remind && !sendable ? reminderNotSent(state) : state;
+    if (!sendable) return;
+    client.call({ type: "steer", message: TODO_REMINDER_MESSAGE }).catch((error: unknown) => {
+      this.log(`could not send the todo reminder to ${sessionId}`, error);
+      // omp refused it: the next stale step tries again (a list update meanwhile already restarted the count)
+      chat.todoReminder = reminderNotSent(chat.todoReminder);
+    });
   }
 
   /** A UI request omp sends: an approval, a question, a notice, or the close of one of them. */
@@ -1126,12 +1191,22 @@ export class OmpRpcController implements AgentRuntimeController {
     pending.client.send({ type: "extension_ui_response", id: pending.requestId, value: choice.label });
     const chat = this.chat(pending.sessionId);
     this.emitLive(pending.sessionId, chat.live.updateTool(pending.rowId, (tool) => ({ ...dropOptions(tool), status: allows ? "approved" : "denied" })));
+    this.recordAllowance(pending.sessionId, sessionAllowanceOf(choice.option, pending.toolName));
     this.settleWaiting(pending.sessionId);
     if (!allows && decision.comment)
       await pending.client
         .call({ type: "steer", message: `[${pending.toolName} 거절 사유] ${decision.comment}` })
         .catch((error: unknown) => this.log(`could not pass the rejection reason to ${pending.sessionId}`, error));
     if (ruleFailure) throw ruleFailure;
+  }
+
+  /** Notes a "for this session" answer on the chat's row, once however often it is given. */
+  private recordAllowance(sessionId: string, allowance: SessionAllowance | undefined): void {
+    if (!allowance) return;
+    const known = this.allowances.get(sessionId) ?? [];
+    if (known.some((entry) => entry.id === allowance.id)) return;
+    this.allowances.set(sessionId, [...known, allowance]);
+    this.emitUpdated(sessionId);
   }
 
   private pendingApprovalTool(toolId: string): string {
@@ -1556,6 +1631,7 @@ export class OmpRpcController implements AgentRuntimeController {
     this.dismissRecap(sessionId);
     if (!this.chat(sessionId).working) return this.sendMessage(sessionId, input);
     const client = await this.ensureProcess(sessionId);
+    this.chat(sessionId).todoReminder = INITIAL_TODO_REMINDER_STATE;
     const images = await this.images(input);
     await client.call({ type: "steer", message: this.promptText(input.text.trim(), input), ...(images ? { images } : {}) });
     return "steer";
@@ -1626,9 +1702,11 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   /** The open cards of a chat whose turn ended or whose omp went away: nothing will read their answers. */
-  protected closeCards(sessionId: string, _reason: "ended" | "exited"): void {
+  protected closeCards(sessionId: string, reason: "ended" | "exited"): void {
     for (const [requestId, pending] of [...this.pendingUi]) if (pending.sessionId === sessionId) this.closeDialog(requestId, "closed");
     this.pairedCalls.delete(sessionId);
+    // omp's grants are in its process: a new one starts with none
+    if (reason === "exited" && this.allowances.delete(sessionId)) this.emitUpdated(sessionId);
   }
 
   /** Whether the chat waits on the user (an approval or a question). */
@@ -1640,6 +1718,7 @@ export class OmpRpcController implements AgentRuntimeController {
   private onTurnEnd(sessionId: string, client: OmpRpcClient, result: RpcPromptResult): void {
     const chat = this.chat(sessionId);
     chat.working = false;
+    chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
     chat.turnStartedAt = undefined;
     chat.activity = undefined;
     this.closeCards(sessionId, "ended");
@@ -1922,6 +2001,7 @@ export class OmpRpcController implements AgentRuntimeController {
         fileRows: [],
         liveVersion: 0,
         working: false,
+        todoReminder: INITIAL_TODO_REMINDER_STATE,
         resyncAttempt: 0,
         notices: 0,
         queue: { steering: [], followUp: [] },
@@ -2065,6 +2145,7 @@ export class OmpRpcController implements AgentRuntimeController {
       attachment: "attached",
       // the chat's own cards answer omp's approvals; no GJC permission mode refuses them
       ...(capabilities.approvals ? { approvalChannel: true } : {}),
+      ...(this.allowances.has(record.id) ? { sessionAllowances: [...this.allowances.get(record.id)!] } : {}),
       agentKind: "omp",
       surfaces: ["chat"],
       capabilities,
@@ -2104,8 +2185,10 @@ export function sessionOfOmpToolId(toolId: string): string | undefined {
  * ids cannot tell that they are the same request; the minute it was sent and its text can.
  */
 function promptKey(item: TranscriptItem): string | undefined {
-  if (item.kind !== "message" || item.role !== "user") return undefined;
-  return `${item.createdAt}\u0000${item.content}`;
+  if (item.kind === "message" && item.role === "user") return `${item.createdAt}\u0000${item.content}`;
+  // the app's todo reminder is a steer omp records as a user message, and the rows draw it as a notice on both sides
+  if (item.kind === "notice" && item.title === TODO_REMINDER_TITLE) return `${TODO_REMINDER_TITLE}\u0000${item.createdAt}\u0000${item.content}`;
+  return undefined;
 }
 
 /** omp's todo phases (`get_state.todoPhases`) as the status line's checklist. */
@@ -2177,8 +2260,10 @@ export function flattenSessionTree(value: unknown, leafId: string | undefined, b
     const id = string(entry.id);
     const message = record(entry.message);
     let row: Omit<SessionTreeEntry, "depth" | "onPath" | "current" | "id"> | undefined;
-    if (entry.type === "message" && message.role === "user") row = { role: "user", text: preview(textOf(message.content)) };
-    else if (entry.type === "message" && message.role === "assistant") {
+    if (entry.type === "message" && message.role === "user") {
+      // the app's own todo reminder is no request to branch from
+      if (todoReminderBody(textOf(message.content)) === undefined) row = { role: "user", text: preview(textOf(message.content)) };
+    } else if (entry.type === "message" && message.role === "assistant") {
       const text = preview(textOf(message.content));
       const tools = (Array.isArray(message.content) ? message.content.map(record) : []).filter((block) => block.type === "toolCall").map((block) => string(block.name) ?? "tool");
       row = text ? { role: "assistant", text } : tools.length > 0 ? { role: "tool", text: tools.join(", ") } : undefined;
@@ -2222,7 +2307,8 @@ function runtimeModes(state: Record<string, unknown>, autoRetry: boolean | undef
 /** omp's queue (`queue_update`) as the window lists it: steering first, then follow-ups. */
 function queuedMessages(queue: { steering: string[]; followUp: string[] }): QueuedMessage[] {
   return [
-    ...queue.steering.map((text, index): QueuedMessage => ({ id: `steer-${index}`, text, mode: "steer", label: text })),
+    // the app's own todo reminder waits there too, but it is not something the person sent or can take back
+    ...queue.steering.flatMap((text, index): QueuedMessage[] => (todoReminderBody(text) === undefined ? [{ id: `steer-${index}`, text, mode: "steer", label: text }] : [])),
     ...queue.followUp.map((text, index): QueuedMessage => ({ id: `follow-${index}`, text, mode: "followUp", label: text })),
   ];
 }

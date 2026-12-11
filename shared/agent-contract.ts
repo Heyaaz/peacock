@@ -8,6 +8,7 @@ import type { GjcSetting, GjcSettingChange } from "./gjc-settings.js";
 import type { QuickInputShortcutStatus } from "./quick-input.js";
 import type { AgentLaunchOptions } from "./agent-launch.js";
 import type { PullRequestInput, PullRequestQuery, PullRequestStatus } from "./pull-request.js";
+import type { UsageReport, UsageReportQuery } from "./usage-report.js";
 import type { DiffScope, TurnDiffState } from "./turn-diff.js";
 import type { GithubPullSummary } from "./repo-ipc.js";
 import type { HandoffResult, HandoffSessionInput } from "./provider-handoff.js";
@@ -325,6 +326,11 @@ export interface AgentPreferences {
    * finished turn). Unset means on; GJC keeps its own `promptSuggestions` setting.
    */
   promptSuggestions?: boolean;
+  /**
+   * omp's reminder for a todo list that stopped moving: after five steps that call tools
+   * without writing the todo list, the app steers the running turn once. Unset means on.
+   */
+  todoReminder?: boolean;
 }
 
 export type AgentPreferencesMap = Partial<Record<AgentKindId, AgentPreferences>>;
@@ -570,6 +576,13 @@ export interface AgentSession {
   retry?: SessionRetry;
   /** Tool approvals wait for a decision here instead of being refused (GJC's approval channel). */
   approvalChannel?: boolean;
+  /**
+   * What the person allowed "for this session" on an approval card, as Peacock recorded the
+   * answer (omp). The runtime keeps the grant itself and has no call to take it back, so
+   * this lists the answers given, not what the runtime holds, and it empties when the
+   * runtime's process ends.
+   */
+  sessionAllowances?: SessionAllowance[];
   mode?: string;
   model?: string;
   modelDisplay?: string;
@@ -580,6 +593,12 @@ export interface AgentSession {
   ownership: SessionOwnership;
   attachment: SessionAttachment;
   worktree?: ManagedWorktree;
+  /** Paired remote mesh machine id when this session runs on another computer. */
+  machineId?: string;
+  /** Display name of the paired remote machine. */
+  machineName?: string;
+  /** Remote herdr-core terminal address when attached to a remote terminal. */
+  terminalAddress?: string;
   /**
    * Set only on the answer to a create call, never on a row the runtime lists: what the new
    * worktree's setup (copied files, setup script) reported when it did not finish cleanly.
@@ -901,6 +920,19 @@ export interface PermissionOption {
    * grant of the whole tool ("이 세션 동안 허용").
    */
   grant?: { scope: "folder" | "target"; target?: string; files?: boolean };
+}
+
+/** One "이 세션 동안 허용" answer: what it covers, so the window can say what is allowed. */
+export interface SessionAllowance {
+  /** Same covered thing, same id: answering it twice lists it once. */
+  id: string;
+  /** The whole tool, a folder (`target` is its path) or the call's own targets. */
+  scope: "tool" | "folder" | "target";
+  /** The tool the card was asking about. */
+  tool: string;
+  target?: string;
+  /** A target grant that covers files. */
+  files?: boolean;
 }
 
 export const TRANSCRIPT_BODY_ARTIFACT_PREFIX = "gajae-transcript-body-";
@@ -1789,6 +1821,13 @@ export interface ManagementDesktopBridge {
     scope: "user" | "project",
   ): Promise<ManagementSnapshot>;
   uninstallPlugin(workspace: string, name: string): Promise<ManagementSnapshot>;
+  /**
+   * GJC's usage over a range of local days, cut by day, week or month and by model, project or
+   * agent role. It reads GJC's call log read-only, bringing it up to date first when the last
+   * synchronization is more than a minute old. A log that cannot be read comes back as
+   * `{ available: false }` rather than an error.
+   */
+  getUsageReport(workspace: string, query: UsageReportQuery): Promise<UsageReport>;
 }
 
 /**

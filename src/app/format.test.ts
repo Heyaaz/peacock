@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLanguageMode } from "../i18n";
-import { humanErrorMessage, parseDiffFiles, parseDiffLines } from "./format";
+import { humanErrorMessage, parseDiffFiles, parseDiffLines, toolStatusLabel } from "./format";
 
 afterEach(() => setLanguageMode("ko"));
 
@@ -122,5 +122,19 @@ describe("parseDiffFiles", () => {
     expect(files[1]?.path).toBe("src/b.ts");
     expect(files[0]?.lines.filter((line) => line.kind === "added")).toHaveLength(1);
     expect(files[1]?.lines.filter((line) => line.kind === "removed")).toHaveLength(1);
+  });
+});
+
+describe("toolStatusLabel", () => {
+  it("tells a refused call from a failed one", () => {
+    // Both used to say 실패, so a call the person turned down looked like one that broke.
+    expect(toolStatusLabel("denied")).toBe("거절함");
+    expect(toolStatusLabel("failed")).toBe("실패");
+    expect(toolStatusLabel("denied")).not.toBe(toolStatusLabel("failed"));
+  });
+
+  it("says the refusal in English too", () => {
+    setLanguageMode("en");
+    expect(toolStatusLabel("denied")).toBe("Declined");
   });
 });

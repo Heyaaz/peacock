@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { packager } from '@electron/packager';
@@ -43,6 +44,25 @@ async function exists(file) {
   catch { return false; }
 }
 
+/**
+ * Whether packager can compile the Icon Composer sources (`peacock-icon.icon`)
+ * here. It shells out to Xcode 26's `actool` on macOS 26; a Mac with only the
+ * Command Line Tools has an older actool (or none), and packager would fail the
+ * whole build instead of using the `.icns` beside it.
+ */
+async function iconComposerUsable() {
+  if (process.platform !== 'darwin') return false;
+  // Packager's own gate: `.icon` support needs macOS 26 (Darwin 25) or newer.
+  if (Number(os.release().split('.')[0]) < 25) return false;
+  try {
+    const { stdout } = await exec('actool', ['--version']);
+    const version = /<key>short-bundle-version<\/key>\s*<string>(\d+)\./u.exec(stdout);
+    return version ? Number(version[1]) >= 26 : false;
+  } catch {
+    return false;
+  }
+}
+
 if (notarize && (!identity || !identity.startsWith('Developer ID Application:'))) {
   throw new Error('Public release requires a Developer ID Application identity (--identity or GJC_DEVELOPER_IDENTITY).');
 }
@@ -76,6 +96,19 @@ await exec(path.join(root, 'node_modules', '.bin', 'electron-rebuild'), ['--forc
 // Contents/Resources and installs a copy into userData on first use.
 const herdrCore = await ensureHerdrCore(root);
 
+// The `.icon` sources compile to Assets.car only with Xcode 26. Without it, hand
+// packager an `.icns` from a folder that has no `.icon` beside it, so it keeps
+// the legacy icon instead of failing on a missing actool.
+let iconPath = path.join(root, 'src/assets/peacock-icon');
+let iconStaging;
+if (!(await iconComposerUsable())) {
+  console.log('icon: Xcode 26 actool not found; packaging with the .icns icon only');
+  iconStaging = await mkdtemp(path.join(os.tmpdir(), 'peacock-icon-'));
+  iconPath = path.join(iconStaging, 'peacock-icon.icns');
+  await copyFile(path.join(root, 'src/assets/peacock-icon.icns'), iconPath);
+  process.once('exit', () => rmSync(iconStaging, { recursive: true, force: true }));
+}
+
 const [outputDirectory] = await packager({
   dir: root,
   name: packageJson.productName,
@@ -98,7 +131,7 @@ const [outputDirectory] = await packager({
   // rename, to this bundle.
   protocols: [{ name: 'Peacock', schemes: ['peacock', 'gajae'] }],
   appVersion: packageJson.version,
-  icon: path.join(root, 'src/assets/peacock-icon'),
+  icon: iconPath,
   // The menu bar image is derived from this at runtime; see menuBarIconPath.
   extraResource: [
     path.join(root, 'src/assets/peacock-menubar-Template.png'),

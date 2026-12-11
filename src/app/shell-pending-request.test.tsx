@@ -44,6 +44,8 @@ vi.mock("../backend/use-agent-backend", () => {
   const backend = new Proxy(
     {
       remoteAccess: undefined,
+      usage: undefined,
+      unsupportedActions: undefined,
       getConnection: async () => ({
         state: "connected" as const,
         backend: "gjc" as const,
@@ -106,7 +108,6 @@ vi.mock("./composer", () => ({
 vi.mock("./transcript", () => ({
   ApprovalBanner: () => null,
   ConversationFindBar: () => null,
-  RecentRequestStrip: () => null,
   Transcript: (props: Record<string, unknown>) => {
     server.transcript = props;
     return null;

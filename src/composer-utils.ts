@@ -1,4 +1,5 @@
 import type { FileAttachment, ImageAttachment } from "../shared/agent-contract";
+import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGES } from "./composer-attach";
 
 const LOCAL_COMPOSER_COMMANDS = new Set([
   "steer",
@@ -48,6 +49,17 @@ export function liveTurnSubmissionMode(
   if (/^\/steer(?:\s+|$)/u.test(text)) return "steer";
   if (hasPending) return "queue";
   return runningSubmission;
+}
+
+/**
+ * The draft with `/steer ` in front, so what the person adds reaches the running turn at once.
+ * A draft already marked `/steer` stays as it is, and one marked `/queue` is changed to
+ * `/steer` (the person is asking to steer), so the prefix never doubles.
+ */
+export function withSteerPrefix(draft: string): string {
+  const text = draft.trimStart();
+  const marked = /^\/(?:steer|queue)(?:\s+|$)/u.exec(text);
+  return `/steer ${marked ? text.slice(marked[0].length) : text}`;
 }
 
 export interface CompactText {
@@ -127,21 +139,31 @@ export function compactToolCommand(
   };
 }
 
-const IMAGE_MIME_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_MESSAGE_IMAGES = 6;
-
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
   }
   return btoa(binary);
+}
+
+/**
+ * One image read straight into the message, for a file with no native path to lease.
+ *
+ * The id is what removing, keying and discarding the attachment go by, so it is unique on its own:
+ * a clock reading with a position in the batch repeated whenever two images were read in the same
+ * millisecond, which is every batch whose files are prepared one after the other.
+ */
+export async function inlineImageAttachment(file: File): Promise<ImageAttachment> {
+  if (!IMAGE_MIME_TYPES.has(file.type))
+    throw new Error(`${file.name} is not a supported PNG, JPEG, WebP, or GIF image`);
+  if (file.size > MAX_IMAGE_BYTES) throw new Error(`${file.name} exceeds the 10 MB image limit`);
+  return {
+    id: `drop-${crypto.randomUUID()}`,
+    name: file.name,
+    mimeType: file.type,
+    data: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
+  };
 }
 
 export async function droppedImageAttachments(
@@ -151,22 +173,7 @@ export async function droppedImageAttachments(
   if (files.length === 0) return [];
   if (existingCount + files.length > MAX_MESSAGE_IMAGES)
     throw new Error("Attach at most 6 images per message");
-  return Promise.all(
-    files.map(async (file, index) => {
-      if (!IMAGE_MIME_TYPES.has(file.type))
-        throw new Error(
-          `${file.name} is not a supported PNG, JPEG, WebP, or GIF image`,
-        );
-      if (file.size > MAX_IMAGE_BYTES)
-        throw new Error(`${file.name} exceeds the 10 MB image limit`);
-      return {
-        id: `drop-${Date.now()}-${index}`,
-        name: file.name,
-        mimeType: file.type,
-        data: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
-      };
-    }),
-  );
+  return Promise.all(files.map((file) => inlineImageAttachment(file)));
 }
 
 export function resolveModelPreset(

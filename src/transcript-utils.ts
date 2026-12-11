@@ -1,4 +1,5 @@
 import type { SessionStatus, TranscriptItem } from "./backend/types";
+import { approveChoice, rejectChoice } from "./app/approval-choice";
 import { t } from "./i18n";
 import { isDefaultSessionTitle } from "../shared/session-title";
 import {
@@ -196,8 +197,11 @@ function currentTurnApproval(
     if (item.kind === "message" && item.role === "user") break;
     if (item.kind !== "tool" || item.status !== "approval-required") continue;
     const options = item.permissionOptions ?? [];
-    const deny = options.find((option) => option.kind.startsWith("reject"));
-    const allow = options.find((option) => option.kind.startsWith("allow"));
+    // The same answers the keyboard gives: "이번만 허용" and "거절", not the first of each kind listed.
+    const denyIndex = rejectChoice(options);
+    const allowIndex = approveChoice(options);
+    const deny = denyIndex === undefined ? undefined : options[denyIndex];
+    const allow = allowIndex === undefined ? undefined : options[allowIndex];
     return {
       toolId: item.id,
       ...(deny ? { deny: { optionId: deny.optionId, name: deny.name } } : {}),
@@ -644,8 +648,13 @@ export interface TurnFold {
    * times do not parse.
    */
   minutes: number | null;
-  /** Failed or denied calls inside the fold, so folding does not hide them. */
+  /** Failed calls inside the fold, so folding does not hide them. */
   failedCount: number;
+  /**
+   * Calls inside the fold that were refused. Counted apart from the failures: a refusal is a
+   * decision, not a breakage, and the card says "거절함" where the row would say "실패".
+   */
+  deniedCount: number;
   /** Tokens the folded calls used, summed from the runtime's per-call usage. */
   tokens?: number;
   /** What the priced calls cost, summed when the runtime includes a price. */
@@ -687,12 +696,37 @@ export function lastTurnSettled(
 }
 
 /**
+ * Where a turn's answer starts: its last assistant message, and the assistant messages that
+ * run straight into it. Words with no step between them were one reply, so a table or diagram
+ * the model wrote in the earlier message is as much the answer as the last one is. A thought
+ * between two of them stays beside them; one before the first of them is work and folds.
+ */
+function answerRunStart(
+  items: readonly TranscriptItem[],
+  prompt: number,
+  answer: number,
+): number {
+  let first = answer;
+  for (let index = answer - 1; index > prompt; index -= 1) {
+    const item = items[index]!;
+    if (item.kind === "message" && item.role === "assistant") first = index;
+    else if (item.kind !== "thought") break;
+  }
+  return first;
+}
+
+/**
  * Finished turns whose work folds between the prompt and the final answer.
  *
  * A turn is a user message and everything up to the next one, and its final answer
- * is its last assistant message. The newest turn folds only once it has settled. A
- * turn with no answer, a still-streaming answer, nothing between prompt and answer,
- * or a question or approval still waiting stays open.
+ * is its last assistant message together with the assistant messages that run into
+ * it with no step between (`answerRunStart`). What folds is the work before that:
+ * tool lines, command, file and subagent cards, thoughts, plans and what the agent
+ * said on the way. A fold is one unbroken range, so a card that waits on the person
+ * cannot be left out of it: a question or approval still waiting keeps the whole turn
+ * open. The newest turn folds only once it has settled, so a turn still running is
+ * never folded, and the line that may be its answer arriving never is either. A turn
+ * with no answer, a still-streaming answer or nothing before the answer stays open.
  */
 export function turnFolds(
   items: readonly TranscriptItem[],
@@ -715,7 +749,9 @@ export function turnFolds(
       }
     }
     if (answer < start + 2) return;
-    const inner = items.slice(start + 1, answer);
+    const answerStart = answerRunStart(items, start, answer);
+    if (answerStart < start + 2) return;
+    const inner = items.slice(start + 1, answerStart);
     if (inner.some(needsAnswer)) return;
     const used = items.slice(start + 1, answer + 1);
     const tokens = used.reduce((sum, item) => sum + (item.usage?.tokens ?? 0), 0);
@@ -723,11 +759,10 @@ export function turnFolds(
     folds.push({
       id: items[start]!.id,
       start: start + 1,
-      end: answer,
+      end: answerStart,
       minutes: minutesBetween(items[start]!.createdAt, items[answer]!.createdAt),
-      failedCount: inner.filter(
-        (item) => item.kind === "tool" && (item.status === "failed" || item.status === "denied"),
-      ).length,
+      failedCount: inner.filter((item) => item.kind === "tool" && item.status === "failed").length,
+      deniedCount: inner.filter((item) => item.kind === "tool" && item.status === "denied").length,
       ...(tokens > 0 ? { tokens } : {}),
       ...(cost > 0 ? { costUsd: cost } : {}),
     });
@@ -811,8 +846,14 @@ export interface ToolRunSummary {
   added: number;
   removed: number;
   failedCount: number;
+  /** Calls that were refused: counted apart from the failures, as the cards name them. */
+  deniedCount: number;
   approvalRequiredCount: number;
-  /** True when every call in the run finished without failure or denial. */
+  /**
+   * True when every call in the run finished without failure or denial. A refusal still keeps a
+   * run from counting as done, though it is not a failure: the call did not happen, and a refusal
+   * a rule made on its own carries a hint (open the settings) that only the open card shows.
+   */
   allCompleted: boolean;
 }
 
@@ -831,9 +872,9 @@ function toolDiffCounts(diff: string): { added: number; removed: number } {
  * One-line summary for a collapsed tool-run block, e.g. "명령 3개 실행 · 파일 2개
  * 수정 (+12 −3) · 1개 실패".
  *
- * A run with any failed or approval-required call is reported distinctly so the
+ * A run with any failed, refused or approval-required call is reported distinctly so the
  * collapsed summary itself tells the user something needs attention, without
- * requiring the block to expand first.
+ * requiring the block to expand first. Failures and refusals are counted apart.
  */
 export function summarizeToolRun(
   items: readonly Extract<TranscriptItem, { kind: "tool" }>[],
@@ -843,6 +884,7 @@ export function summarizeToolRun(
   let removed = 0;
   let commandCount = 0;
   let failedCount = 0;
+  let deniedCount = 0;
   let approvalRequiredCount = 0;
   for (const item of items) {
     if (item.diff && item.targetPath) {
@@ -853,7 +895,8 @@ export function summarizeToolRun(
     } else {
       commandCount += 1;
     }
-    if (item.status === "failed" || item.status === "denied") failedCount += 1;
+    if (item.status === "failed") failedCount += 1;
+    if (item.status === "denied") deniedCount += 1;
     if (item.status === "approval-required") approvalRequiredCount += 1;
   }
   return {
@@ -862,8 +905,9 @@ export function summarizeToolRun(
     added,
     removed,
     failedCount,
+    deniedCount,
     approvalRequiredCount,
-    allCompleted: failedCount === 0 && approvalRequiredCount === 0,
+    allCompleted: failedCount === 0 && deniedCount === 0 && approvalRequiredCount === 0,
   };
 }
 
@@ -1131,6 +1175,21 @@ export function copyableMessageText(content: string): string {
     )
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
+}
+
+/**
+ * The newest answer that has words to copy: the one message whose copy button stays on view.
+ * Every older message shows its own only while the pointer or the keyboard is on it, so a long
+ * conversation does not grow a column of icons down its side. The person's own messages never
+ * count, and neither does an answer with nothing in it to copy (nothing draws a button under it).
+ */
+export function newestReplyId(items: readonly TranscriptItem[]): string | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    if (item.kind === "message" && item.role === "assistant" && copyableMessageText(item.content) !== "")
+      return item.id;
+  }
+  return undefined;
 }
 
 function requestText(content: string): string {

@@ -3,6 +3,7 @@ import { isRemotePermission, parseRemotePort } from "../shared/remote-protocol.j
 import { REMOTE_IPC } from "../shared/remote-ipc.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import type { RemoteAccessService } from "./remote/service.js";
+import { isTerminalMachineId } from "./remote/settings.js";
 
 /**
  * Desktop-side controls for remote access.
@@ -15,6 +16,11 @@ import type { RemoteAccessService } from "./remote/service.js";
 function deviceId(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/u.test(value))
     throw new Error("Device ID is invalid");
+  return value;
+}
+
+function flag(value: unknown, label: string): boolean {
+  if (typeof value !== "boolean") throw new Error(`${label} must be a boolean`);
   return value;
 }
 
@@ -31,7 +37,8 @@ export function registerRemoteIpcHandlers(
     ipcMain.handle(channel, security.guarded((_event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => handler(...args)));
   };
   handle(REMOTE_IPC.getState, () => service.state());
-  handle(REMOTE_IPC.refresh, () => service.state());
+  // 상태 다시 확인 asks Tailscale again; the plain read may answer from the last few seconds.
+  handle(REMOTE_IPC.refresh, () => service.refresh());
   handle(REMOTE_IPC.setEnabled, (enabled) => {
     if (typeof enabled !== "boolean") throw new Error("Enabled must be a boolean");
     return service.setEnabled(enabled);
@@ -48,6 +55,13 @@ export function registerRemoteIpcHandlers(
   );
   handle(REMOTE_IPC.revokeDevice, (id) => service.revokeDevice(deviceId(id)));
   handle(REMOTE_IPC.forgetDevice, (id) => service.forgetDevice(deviceId(id)));
+  handle(REMOTE_IPC.setDeviceTerminal, (id, enabled) =>
+    service.setDeviceTerminal(deviceId(id), flag(enabled, "Terminal access")),
+  );
+  handle(REMOTE_IPC.setTerminalMachine, (id, allowed) => {
+    if (!isTerminalMachineId(id)) throw new Error("Machine ID is invalid");
+    return service.setTerminalMachine(id, flag(allowed, "Allowed"));
+  });
   return () => {
     for (const channel of Object.values(REMOTE_IPC)) ipcMain.removeHandler(channel);
   };

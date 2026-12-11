@@ -88,6 +88,24 @@ describe("Inspector", () => {
     expect(markup).toContain("완료");
   });
 
+  it("names a refused call as refused, with its own calm state, and a failed one as failed", () => {
+    // The card used to call both "실패" in the failure's red.
+    const refused = renderToStaticMarkup(
+      createElement(Inspector, props([{ ...taskTool("shell-1", "denied"), name: "bash" } as TranscriptItem, taskTool("agent-1", "denied")])),
+    );
+    expect(refused).toContain("거절함");
+    expect(refused).not.toContain("실패");
+    expect(refused).toContain("subagent-state--denied");
+    expect(refused).toContain("subagent-card--denied");
+    expect(refused).not.toContain("subagent-state--failed");
+    const failed = renderToStaticMarkup(
+      createElement(Inspector, props([{ ...taskTool("shell-1", "failed"), name: "bash" } as TranscriptItem])),
+    );
+    expect(failed).toContain("실패");
+    expect(failed).toContain("subagent-state--failed");
+    expect(failed).not.toContain("거절함");
+  });
+
   it("does not mark a queued task complete", () => {
     const markup = renderToStaticMarkup(createElement(Inspector, props([taskTool("queued", "pending")])));
     expect(markup).toContain("subagent-card--waiting");
@@ -227,6 +245,22 @@ describe("GoalProgressRow", () => {
       ]);
     } finally {
       cleanup();
+    }
+  });
+
+  it("draws no controls where the backend cannot operate a goal, and still reports it", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(createElement(GoalProgressRow, { goal: ultragoalGoal(), busy: false }));
+      });
+      expect(host.querySelector(".goal-progress-actions")).toBeNull();
+      expect(host.querySelector(".goal-progress-copy strong")?.textContent).toBe("Ship workflow cards");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
     }
   });
 

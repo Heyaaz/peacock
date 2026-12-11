@@ -5,6 +5,8 @@ import type { QuestionActivity, QuestionSubmission } from "../backend/types";
 import { t, useLanguage } from "../i18n";
 import { CliQuestionCard } from "./cli-question-card";
 import { questionParts } from "./question-parts";
+import { QuestionFailureCard } from "./question-failure";
+import { CardBoundary } from "./render-boundary";
 
 export interface QuestionCardProps {
   item: QuestionActivity;
@@ -285,7 +287,13 @@ function WorkflowQuestionCard({
   );
 }
 
-/** The pending ask, pinned above the composer so it is not scrolled away. */
+/**
+ * The pending ask, pinned above the composer so it is not scrolled away.
+ *
+ * This copy is the one that is answered, and it sits outside the transcript's own row boundaries. A
+ * card that fails to draw from this row is replaced by a plainer card that can still answer it
+ * (`QuestionFailureCard`), because an unanswerable question leaves the agent waiting on nobody.
+ */
 export function QuestionBanner({
   pending,
   onAnswer,
@@ -297,7 +305,15 @@ export function QuestionBanner({
   if (!current) return null;
   return (
     <div className="question-banner">
-      <QuestionCard item={current} onAnswer={onAnswer} autoFocus />
+      <CardBoundary
+        name="pinned question"
+        resetKeys={[current]}
+        fallback={
+          <QuestionFailureCard item={current} onAnswer={onAnswer} autoFocus idempotencyKey={questionIdempotencyKey} />
+        }
+      >
+        <QuestionCard item={current} onAnswer={onAnswer} autoFocus />
+      </CardBoundary>
     </div>
   );
 }

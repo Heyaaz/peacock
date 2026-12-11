@@ -245,6 +245,17 @@ export function immediateSteerText(
   return /^\/steer(?:\s|$)/u.test(content.trim()) ? content : `/steer ${content}`;
 }
 
+/**
+ * A draft as it is sent: `/steer ` is how a person speaks into a turn that is running, and the
+ * composer fills it in for them (the palette, the repeated-call chip). When the turn has ended by
+ * the time they send, the prefix is dropped and the rest goes as an ordinary message, instead of the
+ * runtime being handed a `/steer` with nothing to steer. A bare `/steer` leaves nothing to send.
+ */
+export function withoutIdleSteerPrefix(content: string, running: boolean): string {
+  if (running) return content;
+  return content.replace(/^\/steer(?:\s+|$)/u, "").trim();
+}
+
 /** The held row a submission becomes while a turn is live. */
 export function heldComposerRequest(
   content: string,

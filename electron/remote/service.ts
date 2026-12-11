@@ -9,10 +9,15 @@ import {
 } from "../../shared/remote-protocol.js";
 import { DeviceStore } from "./devices.js";
 import { OperationReceiptFile } from "./operation-receipts.js";
+import { RemotePush } from "./push.js";
+import { remotePushKind } from "../../shared/remote-push.js";
 import type { RemoteOperationsHost } from "./operations.js";
+import type { RemoteSearchSource } from "./remote-search.js";
 import { RemoteServer } from "./server.js";
-import { RemoteSettingsStore } from "./settings.js";
+import { RemoteSessionConfigs } from "./session-control.js";
+import { RemoteSettingsStore, isTerminalMachineId } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
+import type { RemoteTerminalRelay } from "./terminal-relay.js";
 
 /**
  * Owns the lifetime of the remote access server: settings, the device registry,
@@ -32,6 +37,16 @@ export interface RemoteAccessServiceOptions {
   devices?: DeviceStore;
   tailscale?: TailscaleClient;
   log?: (message: string) => void;
+  /** The clock a Tailscale summary's age is read on; tests pass their own. */
+  now?: () => number;
+  /** The project root a local workspace belongs to, for a phone's new sessions (design M5). */
+  projectRoot?: (workspace: string) => Promise<string>;
+  /** The desktop's conversation search, for a phone's search (design M6). */
+  search?: () => RemoteSearchSource | undefined;
+  /** Web Push subscriptions and delivery (#305); tests pass one with a fake transport. */
+  push?: RemotePush;
+  /** Another computer's terminals, once the mesh exists (mobile design M3/M4); read per request. */
+  terminals?: () => RemoteTerminalRelay | undefined;
 }
 
 const UNKNOWN_TAILSCALE: TailscaleSummary = {
@@ -43,6 +58,13 @@ const UNKNOWN_TAILSCALE: TailscaleSummary = {
 /** How long a read owner login stays good enough to admit a request. */
 const IDENTITY_TTL_MS = 30_000;
 
+/**
+ * How long a read Tailscale summary answers a plain reread. Each read spawns three `tailscale` processes and the open
+ * 기기 연결 page rereads every few seconds; what changes the answer from here (switching access, moving the port) and
+ * 상태 다시 확인 read afresh instead.
+ */
+const TAILSCALE_TTL_MS = 30_000;
+
 export class RemoteAccessService {
   private applying: Promise<void> = Promise.resolve();
   private disposed = false;
@@ -51,13 +73,24 @@ export class RemoteAccessService {
   private readonly tailscale: TailscaleClient;
   private readonly log: (message: string) => void;
   private readonly webRoot: string;
+  private readonly push: RemotePush;
   private server?: RemoteServer;
+  /**
+   * Each session's last published configuration, kept here rather than in a listener: a session's
+   * configuration is published once when it opens, and access switched on (or moved to another port)
+   * after that must still let a phone change its model or effort (design M5).
+   */
+  private readonly sessionConfigs = new RemoteSessionConfigs();
   /** The port whose Serve mapping this app created and still owns. */
   private serveManagedPort?: number;
   private lastError = "";
   private lastTailscale = UNKNOWN_TAILSCALE;
   private identityCache?: { at: number; login?: string };
   private starting?: Promise<void>;
+  private readonly now: () => number;
+  private tailscaleSeq = 0;
+  private tailscaleCache?: { at: number; port: number; seq: number; summary: TailscaleSummary };
+  private tailscaleRead?: { port: number; seq: number; promise: Promise<TailscaleSummary> };
 
   constructor(private readonly options: RemoteAccessServiceOptions) {
     this.settings = options.settings ?? new RemoteSettingsStore(options.userDataDirectory);
@@ -65,11 +98,20 @@ export class RemoteAccessService {
       options.devices ?? new DeviceStore(path.join(options.userDataDirectory, "remote-devices.json"));
     this.tailscale = options.tailscale ?? new TailscaleClient();
     this.log = options.log ?? (() => undefined);
+    this.now = options.now ?? Date.now;
     this.webRoot = options.webRoot;
     this.devices.subscribe((change) => {
       if (change.type === "revoked") this.server?.closeDeviceStreams(change.deviceId);
       if (change.type === "revoked" || change.type === "removed")
         this.log(`remote device access removed: ${change.deviceId}`);
+    });
+    // A phone's push subscription lives exactly as long as its pairing (#305).
+    this.push =
+      options.push ??
+      new RemotePush({ filePath: path.join(options.userDataDirectory, "remote-push.json"), log: this.log });
+    this.push.retainDevices((deviceId) => this.devices.get(deviceId) !== undefined);
+    this.devices.subscribe((change) => {
+      if (change.type === "revoked" || change.type === "removed") this.push.removeDevice(change.deviceId);
     });
   }
 
@@ -86,9 +128,10 @@ export class RemoteAccessService {
     return this.starting;
   }
 
-  async state(): Promise<RemoteAccessState> {
+  /** The host's state; `fresh` asks Tailscale again instead of answering from a recent read. */
+  async state(options: { fresh?: boolean } = {}): Promise<RemoteAccessState> {
     await this.start();
-    this.lastTailscale = await this.tailscale.summary(this.settings.get().port).catch(() => ({
+    this.lastTailscale = await this.readTailscale(this.settings.get().port, options.fresh === true).catch(() => ({
       ...UNKNOWN_TAILSCALE,
       detail: "Tailscale 상태를 확인하지 못했습니다.",
     }));
@@ -107,8 +150,40 @@ export class RemoteAccessService {
       tailscale: this.lastTailscale,
       devices: this.devices.list(),
       pairing: this.devices.currentPairing(),
+      terminalMachines: settings.terminalMachines,
       ...(error ? { error } : {}),
     };
+  }
+
+  /** 상태 다시 확인: the state with Tailscale asked again. */
+  refresh(): Promise<RemoteAccessState> {
+    return this.state({ fresh: true });
+  }
+
+  /**
+   * The Tailscale summary for `port`: unless `fresh` is asked for, the last one read while it is recent, else the
+   * read already under way; otherwise a new read. A read that lands after a newer one does not replace it.
+   */
+  private readTailscale(port: number, fresh: boolean): Promise<TailscaleSummary> {
+    const now = this.now();
+    const cached = this.tailscaleCache;
+    if (!fresh && cached?.port === port && now - cached.at < TAILSCALE_TTL_MS) return Promise.resolve(cached.summary);
+    const running = this.tailscaleRead;
+    if (!fresh && running?.port === port) return running.promise;
+    const seq = ++this.tailscaleSeq;
+    const promise = this.tailscale
+      .summary(port)
+      .then((summary) => {
+        if (!this.tailscaleCache || this.tailscaleCache.seq < seq)
+          this.tailscaleCache = { at: now, port, seq, summary };
+        const latest = this.tailscaleCache;
+        return latest.port === port && latest.seq > seq ? latest.summary : summary;
+      })
+      .finally(() => {
+        if (this.tailscaleRead?.seq === seq) this.tailscaleRead = undefined;
+      });
+    this.tailscaleRead = { port, seq, promise };
+    return promise;
   }
 
   private baseUrl(): string | undefined {
@@ -120,20 +195,20 @@ export class RemoteAccessService {
 
   async setEnabled(enabled: boolean): Promise<RemoteAccessState> {
     const previous = this.settings.get();
-    if (previous.enabled === enabled) return this.state();
+    if (previous.enabled === enabled) return this.state({ fresh: true });
     this.settings.save({ ...previous, enabled });
     await this.apply();
-    return this.state();
+    return this.state({ fresh: true });
   }
 
   async setPort(port: number): Promise<RemoteAccessState> {
     const parsed = parseRemotePort(port);
     if (parsed === undefined) throw new Error("Port must be between 1024 and 65535");
     const previous = this.settings.get();
-    if (previous.port === parsed) return this.state();
+    if (previous.port === parsed) return this.state({ fresh: true });
     this.settings.save({ ...previous, port: parsed });
     await this.apply();
-    return this.state();
+    return this.state({ fresh: true });
   }
 
   async issuePairingCode(permission: RemotePermission): Promise<RemoteAccessState> {
@@ -166,8 +241,48 @@ export class RemoteAccessService {
     return this.state();
   }
 
+  /** Terminal access for one device: the device store refuses it for a view-only device. */
+  async setDeviceTerminal(deviceId: string, enabled: boolean): Promise<RemoteAccessState> {
+    this.devices.setTerminal(deviceId, enabled);
+    this.log(`remote device terminal access ${enabled ? "granted" : "removed"}: ${deviceId}`);
+    return this.state();
+  }
+
+  /** Whether phones with terminal access may open this other computer's shells; kept with the other settings. */
+  async setTerminalMachine(machineId: string, allowed: boolean): Promise<RemoteAccessState> {
+    if (!isTerminalMachineId(machineId)) throw new Error("Machine ID is invalid");
+    const previous = this.settings.get();
+    const others = previous.terminalMachines.filter((id) => id !== machineId);
+    this.settings.save({ ...previous, terminalMachines: allowed ? [...others, machineId] : others });
+    this.log(`remote terminals ${allowed ? "allowed" : "refused"} for machine ${machineId}`);
+    this.server?.notifyTerminalsChanged();
+    return this.state();
+  }
+
+  /** The stored terminal sessions changed (a phone with access rereads its list). */
+  notifyTerminalsChanged(): void {
+    this.server?.notifyTerminalsChanged();
+  }
+
   publish(event: AgentEvent): void {
+    this.sessionConfigs.remember(event);
     this.server?.publish(event);
+  }
+
+  /**
+   * Wakes the paired phones for a session activity the desktop announces (#305).
+   *
+   * Nothing is sent while remote access is off: the phone could not open the
+   * session anyway, and the user has closed the remote surface. A session hidden
+   * from remote devices is not even named to them.
+   */
+  notifyActivity(sessionId: string, category: string): void {
+    const kind = remotePushKind(category);
+    if (!kind || !this.settings.get().enabled) return;
+    if (this.options.host.hiddenFromRemote?.(sessionId)) return;
+    void this.push.send({ kind, sessionId }).catch((error: unknown) => {
+      this.log(`remote push failed: ${describe(error)}`);
+    });
   }
 
   async dispose(): Promise<void> {
@@ -253,6 +368,12 @@ export class RemoteAccessService {
       allowedHosts: () => this.allowedHosts(),
       allowedOrigins: () => this.allowedOrigins(port),
       identity: () => this.ownerIdentity(),
+      ...(this.options.projectRoot ? { projectRoot: this.options.projectRoot } : {}),
+      ...(this.options.search ? { search: this.options.search } : {}),
+      sessionConfigs: this.sessionConfigs,
+      push: this.push,
+      terminals: () => this.options.terminals?.(),
+      terminalMachines: () => this.settings.get().terminalMachines,
       receipts: new OperationReceiptFile(
         path.join(
           this.options.userDataDirectory,

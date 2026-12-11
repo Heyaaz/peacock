@@ -8,6 +8,7 @@ import {
   nativeImage,
   net,
   Notification,
+  powerMonitor,
   powerSaveBlocker,
   shell,
   systemPreferences,
@@ -38,6 +39,7 @@ import { registerGjcIpcHandlers } from "./gjc-ipc-handlers.js";
 import { SessionWorktreeRemoval } from "./session-worktree-removal.js";
 import { DesktopEventStream } from "./desktop-event-stream.js";
 import { DESKTOP_IPC, type SessionShortcut } from "../shared/settings-ipc.js";
+import { shortcutAccelerators } from "../shared/shortcuts.js";
 import { registerSettingsIpcHandlers } from "./settings-ipc-handlers.js";
 import { SettingsStore, validDirectory } from "./settings-store.js";
 import { SessionMetadataStore } from "./session-metadata-store.js";
@@ -62,11 +64,19 @@ import {
 } from "./ipc-security.js";
 import { AttachmentStore } from "./attachment-store.js";
 import { RemoteAccessService } from "./remote/service.js";
+import { MeshTerminalRelay, type RemoteTerminalRelay } from "./remote/terminal-relay.js";
 import { registerRemoteIpcHandlers } from "./remote-ipc-handlers.js";
 import { PullRequestService } from "./pull-request-service.js";
 import { TurnBaselines } from "./turn-baselines.js";
 import { RepoService } from "./repo-service.js";
 import { registerRepoIpcHandlers } from "./repo-ipc-handlers.js";
+import { WatchService } from "./watch-service.js";
+import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
+import { noticeText } from "./watch-delivery.js";
+import { NotificationHolder } from "./notification-holder.js";
+import { openSessionOnClick } from "./session-notice.js";
+import { HelpNotices, helpNoticeText } from "./browser-help-notice.js";
+import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
 import { registerParallelIpcHandlers } from "./parallel-ipc-handlers.js";
 import { PARALLEL_IPC } from "../shared/parallel-ipc.js";
@@ -74,13 +84,24 @@ import { registerTerminalIpcHandlers } from "./terminal-ipc-handlers.js";
 import { attachTerminalSmoke } from "./terminal-smoke.js";
 import { attachHcTerminalSmoke } from "./hc-terminal-smoke.js";
 import { attachHcAgentSmoke, type ShownNotification } from "./hc-agent-smoke.js";
-import { HcCore, hcSessionName } from "./herdr-core/core.js";
+import { HcCore, hcSessionName, spawnHcConnect } from "./herdr-core/core.js";
+import { MeshStore } from "./mesh/mesh-store.js";
+import { MeshLedgerService } from "./mesh/mesh-ledger.js";
+import { RemoteMachineManager } from "./mesh/remote-machine-manager.js";
+import { RemotePortForwarder } from "./mesh/remote-port-forward.js";
+import { PeacockHostUplink } from "./mesh/host-uplink.js";
+import { RoutedTerminalProvider } from "./mesh/routed-terminal-provider.js";
+import { BrowserPaneViews } from "./mesh/browser-pane-views.js";
+import { PaneCdpGateway } from "./mesh/pane-cdp.js";
+import { registerMeshIpcHandlers } from "./mesh-ipc-handlers.js";
+import { BROWSER_PANE_IPC } from "../shared/mesh-ipc.js";
 import { HcSessionTerminals } from "./herdr-core/terminals.js";
 import { HerdrAgentController } from "./herdr-core/agent-controller.js";
 import { AgentHooks } from "./herdr-core/agent-hooks.js";
 import { AgentDetector } from "./herdr-core/agent-detect.js";
 import { installHerdrCore, readHcVersion } from "./herdr-core/install.js";
 import { agentEnvironment, coreEnvironment, corePath } from "./herdr-core/env.js";
+import { setShellAppLocale } from "./shell-locale.js";
 import { OmpRpcController } from "./omp-rpc/controller.js";
 import { OmpAccounts } from "./omp-rpc/accounts.js";
 import { registerOmpAccountsIpc } from "./omp-accounts-ipc.js";
@@ -88,6 +109,7 @@ import { OmpRpcSessionStore } from "./omp-rpc/session-store.js";
 import { AntigravityAcpController } from "./antigravity-acp/controller.js";
 import { AntigravityAcpSessionStore } from "./antigravity-acp/session-store.js";
 import { readModelUsage } from "./model-usage.js";
+import { cachedModelUsage, withModelUsage } from "./remote/usage.js";
 import { MODEL_USAGE_IPC } from "../shared/model-usage.js";
 import { HC_BUNDLE, HC_VERSION } from "./herdr-core/version.js";
 import {
@@ -236,6 +258,9 @@ let productivityService: ProductivityService | undefined;
 // Declared before the controller so the event fan-out below can reach it; the
 // instance itself is created once the controller exists.
 let remoteAccess: RemoteAccessService | undefined;
+// Another computer's terminals for the remote server (mobile M3/M4): the mesh is created further down, so the
+// server reaches it through a thunk, as it does the workspace.
+let remoteTerminalRelay: RemoteTerminalRelay | undefined;
 // Declared here because the event fan-out and window lookups below run before it exists.
 let quickInput: QuickInputWindow | undefined;
 // Best-of-N groups learn that an attempt finished from the same events.
@@ -252,6 +277,9 @@ const desktopEvents = new DesktopEventStream((message) =>
 let lastNotification: { body: string; at: number } | undefined;
 /** The last few announcements handed to macOS, for the smokes that check one was. */
 const shownNotifications: ShownNotification[] = [];
+// The session notices on screen. A press opens the session through the deep-link queue, so each is
+// kept until it is answered (session-notice.ts).
+const sessionNotifications = new NotificationHolder<Notification>();
 // Each window names the session it is showing. Main uses it to suppress the
 // notification for a turn the user is already watching, which window focus
 // alone cannot tell: a focused window may be showing a different session.
@@ -378,6 +406,9 @@ function broadcastAgentEvent(event: AgentEvent): void {
       event.category === "recovered" ? "message" : event.category
     ];
   if (!preference.enabled) return;
+  // Paired phones hear about the outcomes this Mac announces, on the same terms (#305). The checks
+  // below are about this Mac's own notification center, so they do not hold a phone's push back.
+  remoteAccess?.notifyActivity(event.sessionId, event.category);
   if (!Notification.isSupported()) return;
   const delivery = notificationDelivery(preference);
   // the agent in the title: with several agents at work, who finished matters as much as what
@@ -389,12 +420,10 @@ function broadcastAgentEvent(event: AgentEvent): void {
     silent: delivery.silent,
     ...(delivery.sound ? { sound: delivery.sound } : {}),
   });
-  notification.on("click", () => {
-    const window = appWindows()[0];
-    if (!window || window.isDestroyed()) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+  // A press opens the session the notice is about, as a menu bar row does, not just the window (#275).
+  openSessionOnClick(notification, event.sessionId, {
+    holder: sessionNotifications,
+    open: openSessionInWindow,
   });
   // A notification that macOS refuses to deliver is invisible to the user and
   // was previously invisible here too. Recording the outcome is what makes the
@@ -488,9 +517,9 @@ function sendSessionShortcut(shortcut: SessionShortcut): void {
   window.webContents.send(DESKTOP_IPC.sessionShortcut, shortcut);
 }
 
-// A menu bar click takes the deep-link queue: it may have to create the window,
-// and the queue already waits for that window to load before sending.
-function openSessionFromMenuBar(sessionId: string): void {
+// A menu bar click or a press on a session notice takes the deep-link queue: it may have to create
+// the window, and the queue already waits for that window to load before sending.
+function openSessionInWindow(sessionId: string): void {
   pendingDeepLinks.push({ type: "open", sessionId });
   deliverDeepLinks();
 }
@@ -529,14 +558,14 @@ async function handOffQuickInput(handoff: QuickInputHandoff): Promise<void> {
 }
 
 function installApplicationMenu(): void {
-  const sessionItems: MenuItemConstructorOptions[] = Array.from(
-    { length: 9 },
-    (_, index) => ({
-      label: `세션 ${index + 1}`,
-      accelerator: `CommandOrControl+${index + 1}`,
-      click: () => sendSessionShortcut({ type: "select", index }),
-    }),
-  );
+  // The accelerators come from the shortcut registry, so the menu and the shortcut list agree.
+  const sessionItems: MenuItemConstructorOptions[] = shortcutAccelerators(
+    "selectSession",
+  ).map((accelerator, index) => ({
+    label: `세션 ${index + 1}`,
+    accelerator,
+    click: () => sendSessionShortcut({ type: "select", index }),
+  }));
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       { role: "appMenu" },
@@ -545,7 +574,7 @@ function installApplicationMenu(): void {
         submenu: [
           {
             label: "새 세션",
-            accelerator: "CommandOrControl+T",
+            accelerator: shortcutAccelerators("newSession")[0],
             click: () => sendSessionShortcut({ type: "new" }),
           },
           { type: "separator" },
@@ -766,13 +795,61 @@ const unregisterProductivityIpc =
   registerProductivityIpcHandlers(productivityService, ipcSecurity);
 const unregisterAutomationIpc =
   registerAutomationIpcHandlers(automationService, ipcSecurity);
+// The notifications of watches that are on screen. macOS reports a click to the object that showed
+// the notification, so each one is kept until it is answered (notification-holder.ts).
+const watchNotifications = new NotificationHolder<Notification>();
+// Pull request watches (#256) look at GitHub only while the app runs; the timer starts once
+// the app is ready, below. Every window hears each change, the inbox and the diff panel alike.
+const watchService = new WatchService({
+  directory: path.join(userDataDirectory, "watches"),
+  ghExecutable: process.env.GAJA_GH_BIN || undefined,
+  notify: (state) => {
+    for (const window of BrowserWindow.getAllWindows())
+      if (!window.isDestroyed()) window.webContents.send(WATCH_IPC.changed, state);
+  },
+  // An immediate watch's finding, or a digest (#257). Pressing it brings the app forward with the
+  // inbox open, through the deep-link queue, which waits for a window that has to be created.
+  announce: (notice) => {
+    if (!Notification.isSupported()) return;
+    const text = noticeText(notice);
+    const notification = new Notification({
+      title: text.title,
+      ...(text.subtitle ? { subtitle: text.subtitle } : {}),
+      body: text.body,
+    });
+    notification.on("click", () => {
+      pendingDeepLinks.push({ type: "inbox" });
+      deliverDeepLinks();
+    });
+    notification.on("failed", (_event, error) => {
+      console.error("Watch notification failed:", error);
+    });
+    watchNotifications.hold(notification);
+    notification.show();
+  },
+  log: (message) => console.log(`watch: ${message}`),
+});
+const unregisterWatchIpc = registerWatchIpcHandlers(watchService, ipcSecurity);
+// What each subscription has left, read from local traces (Codex rollouts, Claude's status line,
+// `agy -p /usage`). The window's rings and a paired phone's read the same thing.
+const readHostModelUsage = () =>
+  readModelUsage({
+    resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
+  });
 remoteAccess = new RemoteAccessService({
   userDataDirectory,
   webRoot: path.join(app.getAppPath(), "dist/web"),
   version: app.getVersion(),
   workspace: () => workspace,
-  host: agentRouter,
+  // a phone has no traces of its own to read: the host reads them, kept for half a minute so the
+  // devices that poll share one read of the files
+  host: withModelUsage(agentRouter, cachedModelUsage(readHostModelUsage)),
+  terminals: () => remoteTerminalRelay,
   log: (message) => console.log(`remote access: ${message}`),
+  // a phone's new session starts at a project root, as the rail groups this Mac's sessions (design M5)
+  projectRoot: projectRootOf,
+  // a phone searches through the desktop's own index; the server keeps rows of hidden sessions back (design M6)
+  search: () => productivityService,
 });
 const unregisterRemoteIpc = registerRemoteIpcHandlers(remoteAccess, ipcSecurity);
 const unregisterRepoIpc = registerRepoIpcHandlers(repoService, ipcSecurity);
@@ -863,20 +940,21 @@ function userLoginPath(): Promise<string> {
 }
 // Terminal sessions' shells run in herdr-core, which outlives the app. Without it (another
 // platform, no bundle, a core that fails) a session falls back to an in-app shell.
+const locateHcBinary = async (): Promise<{ binary: string; version: number[] | null }> => {
+  const override = process.env.GAJAE_HC_BIN?.trim();
+  if (override) return { binary: override, version: await readHcVersion(override) };
+  const source = app.isPackaged
+    ? path.join(process.resourcesPath, HC_BUNDLE)
+    : path.join(app.getAppPath(), "build", "herdr-core", HC_VERSION, HC_BUNDLE);
+  return installHerdrCore({ source, root: path.join(userDataDirectory, "bin", "herdr-core") });
+};
 const hcCore =
   process.platform === "darwin"
     ? new HcCore({
         session: hcSession,
         // a smoke core this run named is its own to stop; one the caller named is the caller's
         disposable: hcSmokeRun && !process.env.GAJAE_HC_SESSION?.trim(),
-        locate: async () => {
-          const override = process.env.GAJAE_HC_BIN?.trim();
-          if (override) return { binary: override, version: await readHcVersion(override) };
-          const source = app.isPackaged
-            ? path.join(process.resourcesPath, HC_BUNDLE)
-            : path.join(app.getAppPath(), "build", "herdr-core", HC_VERSION, HC_BUNDLE);
-          return installHerdrCore({ source, root: path.join(userDataDirectory, "bin", "herdr-core") });
-        },
+        locate: locateHcBinary,
         environment: () => hcCoreEnvironment(),
       })
     : undefined;
@@ -939,6 +1017,8 @@ herdrAgents =
         emit: (event) => broadcastAgentEvent(event),
         claim: (sessionId) => agentRouter.claimSession(sessionId, "herdr"),
         home: homedir(),
+        // a phone with terminal access rereads its list when a terminal session goes (mobile M4)
+        onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
       })
     : undefined;
 if (herdrAgents) agentRouter.registerRuntime("herdr", herdrAgents);
@@ -953,6 +1033,7 @@ const ompRpc = new OmpRpcController({
   emit: (event) => broadcastAgentEvent(event),
   claim: (sessionId) => agentRouter.claimSession(sessionId, "omp-rpc"),
   promptSuggestionsEnabled: () => settingsStore.get().agents.omp?.promptSuggestions !== false,
+  todoReminderEnabled: () => settingsStore.get().agents.omp?.todoReminder !== false,
   // the agent smoke runs omp apart from the user's own extras (prewalk): GAJAE_SMOKE_OMP_ARGS, read only there
   extraArgs: hcAgentSmokePhase ? (process.env.GAJAE_SMOKE_OMP_ARGS?.split(" ").filter(Boolean) ?? []) : [],
 });
@@ -968,18 +1049,10 @@ const antigravityAcp = new AntigravityAcpController({
   claim: (sessionId) => agentRouter.claimSession(sessionId, "antigravity-acp"),
 });
 agentRouter.registerRuntime("antigravity-acp", antigravityAcp);
-// What each subscription has left, read from local traces (Codex rollouts, Claude's
-// status line, `agy -p /usage`). A window may read it at any time; the Antigravity
-// answer is cached in the reader because running its CLI is the only expensive part.
+// A window may read it at any time; the Antigravity answer is cached in the reader because
+// running its CLI is the only expensive part.
 const unregisterModelUsageIpc = (() => {
-  ipcMain.handle(
-    MODEL_USAGE_IPC.read,
-    ipcSecurity.guarded(async () =>
-      readModelUsage({
-        resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
-      }),
-    ),
-  );
+  ipcMain.handle(MODEL_USAGE_IPC.read, ipcSecurity.guarded(readHostModelUsage));
   return () => ipcMain.removeHandler(MODEL_USAGE_IPC.read);
 })();
 // omp's sign-in in the settings: an omp of its own with no session, started when asked
@@ -990,10 +1063,95 @@ const ompAccounts = new OmpAccounts({
   openUrl: (url) => void shell.openExternal(url),
 });
 const unregisterOmpAccountsIpc = registerOmpAccountsIpc(ompAccounts, ipcSecurity);
+const meshStore = new MeshStore(userDataDirectory);
+const meshLedger = new MeshLedgerService(userDataDirectory, meshStore);
+const remoteMachines = new RemoteMachineManager(meshStore);
+const remotePortForwarder = new RemotePortForwarder(remoteMachines);
+const meshHostUplink = new PeacockHostUplink({
+  store: meshStore,
+  openLocalHc: async () => {
+    const { binary } = await locateHcBinary();
+    const env = await hcCoreEnvironment();
+    return spawnHcConnect(binary, env);
+  },
+});
+if (!smokeMode && !mockBackend) {
+  meshHostUplink.startIfEnabled();
+}
+let browserCdpGateway: PaneCdpGateway | undefined;
+const browserPaneViews = new BrowserPaneViews(
+  () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()),
+  (state) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(BROWSER_PANE_IPC.state, state);
+    }
+  },
+  {
+    onClosed: (id) => browserCdpGateway?.revoke(id),
+    getAgentControl: (id) => browserCdpGateway?.grantInfo(id),
+    // typing or clicking on a page the agent asked for help with is taking it (#242)
+    onPersonInput: (id) => browserCdpGateway?.personInput(id),
+  },
+);
+browserCdpGateway = new PaneCdpGateway(
+  (id) => browserPaneViews.contents(id),
+  (id) => {
+    browserPaneViews.notifyState(id);
+    const request = browserCdpGateway?.grantInfo(id)?.request;
+    browserHelpNotices.settle(id, request?.state === "pending" ? request.id : undefined);
+  },
+  {
+    onHelpRequested: (id, request) => announceBrowserHelp(id, request.id, request.reason),
+    log: (message) => console.error(message),
+  },
+);
+// An agent's request for help in the browser (#242): kept, so its click still arrives, until the
+// request no longer waits, and then closed (browser-help-notice.ts).
+const browserHelpNotices = new HelpNotices<Notification>();
+/**
+ * Tells a person who cannot see the pane (the app behind another, the pane closed or covered) that the
+ * agent is waiting on them. Pressing it brings the app forward with the browser open, through the
+ * deep-link queue, which waits for a window that has to be created. In view, the card says it.
+ */
+function announceBrowserHelp(id: string, requestId: string, reason: string): void {
+  if (!Notification.isSupported()) return;
+  if (appWindows().some((window) => window.isFocused()) && browserPaneViews.isShowing(id)) return;
+  const notification = new Notification(helpNoticeText(reason));
+  notification.on("click", () => {
+    pendingDeepLinks.push({ type: "browser" });
+    deliverDeepLinks();
+  });
+  notification.on("failed", (_event, error) => {
+    console.error("Browser help notification failed:", error);
+  });
+  browserHelpNotices.show(id, requestId, notification);
+  notification.show();
+}
+const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);
+remoteTerminalRelay = new MeshTerminalRelay({
+  store: terminalSessions,
+  connect: (machineId) => remoteMachines.connect(machineId),
+  // a phone's live view attaches to what runs there and never starts or ends a terminal (mobile M4)
+  provider: routedTerminals,
+});
+const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
+  store: meshStore,
+  machines: remoteMachines,
+  uplink: meshHostUplink,
+  ledger: meshLedger,
+  portForwarder: remotePortForwarder,
+  terminalSessions,
+  browserViews: browserPaneViews,
+  browserCdp: browserCdpGateway,
+  // a phone with terminal access rereads its list when a computer's terminal is added here
+  onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
+});
 const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,
-  provider: hcTerminals,
+  provider: routedTerminals,
   worktrees: sessionWorktrees,
+  // a phone with terminal access rereads its list when a terminal goes from here
+  onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
   ...(herdrAgents
     ? {
         agents: {
@@ -1008,6 +1166,11 @@ const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
 /** Quits from a smoke: views let go of their shells first, and a smoke's own core stops. */
 function exitWithTerminals(code: number): void {
   terminalIpc.disposeAll();
+  meshHostUplink.dispose();
+  remotePortForwarder.dispose();
+  remoteMachines.dispose();
+  void browserCdpGateway?.stop();
+  browserPaneViews.dispose();
   herdrAgents?.dispose();
   ompRpc.dispose();
   ompAccounts.dispose();
@@ -1231,7 +1394,7 @@ function createWindow(): BrowserWindow {
                     connected: !offline,
                     sessions: sessions.length,
                     headerLabelsRemoved: !document.querySelector('.runtime-badge, .model-badge'),
-                    inspectorControl: Boolean(document.querySelector('button[title="세션 정보"]')),
+                    panelControl: Boolean(document.querySelector('[data-panel-toggle]')),
                     connectionChipRemoved: !document.querySelector('.connection-pill'),
                     composer: true,
                     customProfiles,
@@ -1294,6 +1457,22 @@ function createWindow(): BrowserWindow {
             };
             const buttonWithText = (text) => Array.from(document.querySelectorAll('button'))
               .find((button) => button.textContent?.trim().includes(text));
+            // A panel is one entry of the list of panels: the header's panel button opens the list,
+            // and the entry (data-launcher-item) opens the panel in its place.
+            const openPanel = async (entry) => {
+              const panelButton = document.querySelector('[data-panel-toggle]');
+              assert(panelButton, 'Panel button did not render in the chat header');
+              if (!document.querySelector('.panel-launcher')) {
+                panelButton.click();
+                await wait(50);
+              }
+              assert(document.querySelector('.panel-launcher'), 'Panel list did not open from the panel button');
+              const item = document.querySelector('.panel-launcher [data-launcher-item="' + entry + '"]');
+              assert(item, 'Panel list has no ' + entry + ' entry');
+              item.click();
+              await wait(50);
+              assert(!document.querySelector('.panel-launcher'), 'Panel list stayed after an entry was chosen');
+            };
             // Settings tabs follow the system language, so the smoke accepts either.
             const settingsTab = (korean, english) => buttonWithText(korean) || buttonWithText(english);
 
@@ -1329,13 +1508,25 @@ function createWindow(): BrowserWindow {
             assert(document.querySelector('.markdown-body h3'), 'Markdown heading did not render');
             assert(document.querySelector('.markdown-body table'), 'GitHub-flavored Markdown table did not render');
             assert(document.querySelector('.message-author strong')?.textContent?.trim() === 'GJC', 'The assistant is not labelled with the session agent');
-            assert(document.querySelector('.assistant-mark svg'), 'The assistant avatar did not render');
+            assert(document.querySelector('.assistant-mark svg, .assistant-mark img'), 'The assistant avatar did not render');
             assert(!document.querySelector('.runtime-badge, .model-badge'), 'Removed header labels still render');
-            const inspectorControl = document.querySelector('button[title="세션 정보"]');
-            assert(inspectorControl, 'Session inspector control did not render');
+            // The header holds one button for every panel; none of them has a button of its own.
+            const panelToggle = document.querySelector('[data-panel-toggle]');
+            assert(panelToggle, 'Panel button did not render in the chat header');
+            assert(panelToggle.getAttribute('aria-pressed') === 'false', 'Panel button reads as pressed with no panel open');
+            assert(!document.querySelector('.chat-header [data-session-info], .chat-header [data-handoff]'), 'Single-panel buttons are still in the chat header');
+            assert(!document.querySelector('.panel-launcher'), 'Panel list is open before the panel button was pressed');
+            panelToggle.click();
+            await wait(50);
+            assert(document.querySelector('.panel-launcher'), 'Panel list did not open from the panel button');
+            assert(panelToggle.getAttribute('aria-pressed') === 'true', 'Panel button does not read as pressed with the panel list open');
+            const inspectorControl = document.querySelector('.panel-launcher [data-session-info]');
+            assert(inspectorControl, 'Session info entry did not render in the panel list');
             inspectorControl.click();
             await wait(50);
             assert(document.querySelector('.inspector'), 'Session inspector did not open');
+            assert(!document.querySelector('.panel-launcher'), 'Panel list stayed beside the inspector it opened');
+            assert(panelToggle.getAttribute('aria-pressed') === 'true', 'Panel button does not read as pressed with the inspector open');
             assert(document.querySelector('.subagent-card')?.textContent?.includes('executor'), 'Sub-agent status did not render in the inspector');
             const sessionIdChip = document.querySelector('.inspector-session-id code');
             assert(sessionIdChip?.textContent?.trim(), 'Inspector did not render the session id');
@@ -1528,11 +1719,11 @@ function createWindow(): BrowserWindow {
             await wait(50);
             assert(!document.querySelector('.workspace-menu'), 'Workspace switcher did not close on outside click');
 
-            document.querySelector('button[title="변경 파일 보기"]')?.click();
+            await openPanel('diff');
             await wait(100);
             assert(document.querySelector('.diff-panel'), 'Changed-files review panel did not render');
             assert(document.querySelector('.diff-panel')?.textContent?.includes('README.md'), 'Changed file did not render');
-            assert(document.querySelector('.diff-panel pre')?.textContent?.includes('+# Gajae'), 'Full diff patch did not render');
+            assert(document.querySelector('.diff-panel pre')?.textContent?.includes('+# Peacock'), 'Full diff patch did not render');
             document.querySelector('.diff-panel > header .icon-button')?.click();
 
             const forkTarget = document.querySelector('.session-row');
@@ -1562,7 +1753,7 @@ function createWindow(): BrowserWindow {
             const settingsNav = (label) => Array.from(document.querySelectorAll('.settings-dialog > nav button')).find((button) => button.textContent?.trim() === label);
             settingsNav('에이전트')?.click();
             await wait(100);
-            assert(document.querySelector('.agent-card[aria-label="Claude Code"]') && document.querySelectorAll('.agent-card').length === 4, 'Agent cards did not render');
+            assert(document.querySelector('.agent-card[aria-label="Claude Code"]') && document.querySelectorAll('.agent-card').length === 5, 'Agent cards did not render: ' + document.querySelectorAll('.agent-card').length);
             const gjcCard = document.querySelector('#agent-card-gjc');
             assert(gjcCard?.querySelector('input[list="gjc-model-profiles"]'), 'GJC model profile field did not render on its card');
             const approvalDropdown = gjcCard.querySelector('.dropdown-trigger[aria-label="GJC 기본 승인 방식"]');
@@ -1581,7 +1772,7 @@ function createWindow(): BrowserWindow {
             assert(document.querySelector('.settings-back'), 'A GJC page has no way back to the agents');
             settingsNav('승인 규칙')?.click();
             await wait(100);
-            assert(document.querySelectorAll('.approval-mode-row').length === 4, 'Approval modes by agent did not render');
+            assert(document.querySelectorAll('.approval-mode-row').length === 5, 'Approval modes by agent did not render: ' + document.querySelectorAll('.approval-mode-row').length);
             settingsNav('고급')?.click();
             await wait(100);
             assert(document.querySelector('.environment-check'), 'Diagnostics did not render under 고급');
@@ -1807,7 +1998,7 @@ function createWindow(): BrowserWindow {
               compactWorkspaceControl: true,
               sessionWideImageDrop: true,
               directNativeImagePicker: true,
-              inspectorControl: true,
+              panelControl: true,
               subagentStatus: true,
               connectionChipRemoved: true,
               cleanEmptyState: true,
@@ -1879,6 +2070,8 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  // shells and agents started from here on get a UTF-8 LANG in this language when a Dock launch left none
+  setShellAppLocale(app.getLocale());
   void remoteAccess?.start();
   void agentHooks
     ?.start()
@@ -1904,6 +2097,11 @@ app.whenReady().then(() => {
     .catch((error) =>
       console.error("Automation scheduler initialization failed", error),
     );
+  // A smoke run must not reach GitHub on its own.
+  if (!smokeMode && !terminalSmokeMode) {
+    watchService.start();
+    powerMonitor.on("resume", () => watchService.wake());
+  }
   installApplicationMenu();
   // Sessions the runtime reported before the first event still count as working.
   void agentRouter
@@ -1919,7 +2117,7 @@ app.whenReady().then(() => {
   renderDesktopStatus = desktopStatusRenderer(
     electronStatusSurface({
       iconPath: menuBarIconPath,
-      openSession: openSessionFromMenuBar,
+      openSession: openSessionInWindow,
       openApp: () => revealWindow(sessionWindow()),
     }),
   );
@@ -1955,10 +2153,18 @@ app.on("before-quit", () => {
   unregisterDesktopServicesIpc();
   unregisterProductivityIpc();
   unregisterAutomationIpc();
+  unregisterWatchIpc();
+  watchService.stop();
   unregisterRemoteIpc();
   unregisterRepoIpc();
   unregisterParallelIpc();
   unregisterOnboardingIpc();
+  unregisterMeshIpc();
+  meshHostUplink.dispose();
+  remotePortForwarder.dispose();
+  remoteMachines.dispose();
+  void browserCdpGateway?.stop();
+  browserPaneViews.dispose();
   terminalIpc.disposeAll();
   terminalIpc.unregister();
   // the core and its shells keep running; only a smoke run's own core stops

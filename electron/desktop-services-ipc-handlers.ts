@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import type { McpServerInput } from '../shared/agent-contract.js'
 import { DESKTOP_SERVICES_IPC as IPC } from '../shared/desktop-services-ipc.js'
+import { parseUsageReportQuery } from '../shared/usage-report.js'
 import { ManagementService } from './desktop-services.js'
 import { IpcSecurity } from './ipc-security.js'
 
@@ -42,6 +43,8 @@ export function registerDesktopServicesIpcHandlers(management: ManagementService
   const managementChannels = Object.values(IPC.management)
 
   ipcMain.handle(IPC.management.getSnapshot, security.guarded((_event, value: unknown) => management.getSnapshot(workspace(value))))
+  ipcMain.handle(IPC.management.getUsageReport, security.guarded((_event, value: unknown, query: unknown) =>
+    management.getUsageReport(workspace(value), parseUsageReportQuery(query))))
   ipcMain.handle(IPC.management.addMcpServer, security.guarded(async (event: IpcMainInvokeEvent, value: unknown, input: unknown) => {
     const target = workspace(value)
     const server = mcpInput(input)

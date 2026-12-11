@@ -101,6 +101,8 @@ export interface HerdrAgentControllerOptions {
   prepareWorktree?: PrepareWorktree;
   /** Git for making and taking back a session's worktree (tests hand in a fake). */
   git?: GitRunner;
+  /** Told when a terminal session is deleted, so a phone with terminal access rereads its list (mobile M4). */
+  onSessionsChanged?(): void;
 }
 
 /** How long a parallel run's request waits for its agent: a folder-trust dialog waits on the user. */
@@ -271,6 +273,7 @@ export class HerdrAgentController implements AgentRuntimeController {
     } finally {
       this.options.store.delete(sessionId);
       this.forget(sessionId);
+      this.options.onSessionsChanged?.();
     }
     this.options.emit({ type: "session.deleted", sessionId });
   }

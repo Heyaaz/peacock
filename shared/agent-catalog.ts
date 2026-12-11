@@ -183,6 +183,8 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
       send: true,
       cancel: true,
       approvals: true,
+      questions: true,
+      compact: true,
       modelConfig: true,
       thinking: true,
       git: true,

@@ -8,8 +8,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "../../shared/agent-contract";
 import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
 import type { QuickInputShortcutStatus } from "../../shared/quick-input";
+import { buildUsageReport } from "../../shared/usage-report-model";
 import type { AgentControlPreferences } from "../backend/types";
 import { setLanguageMode } from "../i18n";
+import { forgetNudgeState } from "./nudge-store";
 import {
   canSavePreferences,
   mergeInitialPreferences,
@@ -194,6 +196,38 @@ describe("settings dialog language", () => {
     expect(markup).toContain("Appearance");
     expect(markup).toContain("Notifications");
     expect(markup).not.toContain("모양");
+    // the shortcut list is on the same page, translated like the rest
+    expect(markup).toContain("Keyboard shortcuts");
+    expect(markup).toContain("⌘/ opens this list from anywhere.");
+    expect(markup).toContain("Search all conversations");
+  });
+
+  it("lists the keyboard shortcuts on the general page", () => {
+    vi.stubGlobal("window", { agentControlDesktop: undefined });
+    const markup = renderToStaticMarkup(
+      createElement(SettingsDialog, {
+        connection: {
+          state: "connected",
+          backend: "gjc",
+          label: "GJC",
+          detail: "",
+          workspace: "/tmp",
+        },
+        thoughtsExpanded: false,
+        onToggleThoughtsExpanded: () => undefined,
+        onClose: () => undefined,
+        onSaved: () => undefined,
+        updateStatus: null,
+        updateBusy: null,
+        updateError: "",
+        onCheckUpdate: () => undefined,
+        onInstallUpdate: () => undefined,
+      }),
+    );
+    expect(markup).toContain("키보드 단축키");
+    expect(markup).toContain("⌘/로 어디서든 이 목록을 엽니다.");
+    expect(markup).toContain("<kbd>⌘</kbd><kbd>K</kbd>");
+    expect(markup).toContain('aria-label="⌘1–⌘9"');
   });
 });
 
@@ -285,6 +319,54 @@ describe("settings reasoning-card toggle", () => {
       act(() => root.unmount());
       host.remove();
       delete bridge.agentControlDesktop;
+    }
+  });
+});
+
+describe("settings one-time tips toggle", () => {
+  it("switches the one-time nudges off and on, and keeps the choice", async () => {
+    window.localStorage.removeItem("peacock.nudges.enabled");
+    forgetNudgeState();
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const checkbox = () =>
+      [...host.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("한 번만 보여 주는 안내"))
+        ?.querySelector<HTMLInputElement>("input[type=checkbox]");
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SettingsDialog, {
+            connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+            thoughtsExpanded: false,
+            onToggleThoughtsExpanded: () => undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+            updateStatus: null,
+            updateBusy: null,
+            updateError: "",
+            onCheckUpdate: () => undefined,
+            onInstallUpdate: () => undefined,
+          }),
+        ),
+      );
+      expect(checkbox()?.checked).toBe(true);
+      await act(async () => checkbox()?.click());
+      expect(checkbox()?.checked).toBe(false);
+      expect(window.localStorage.getItem("peacock.nudges.enabled")).toBe("0");
+      await act(async () => checkbox()?.click());
+      expect(checkbox()?.checked).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+      window.localStorage.removeItem("peacock.nudges.enabled");
+      forgetNudgeState();
     }
   });
 });
@@ -517,6 +599,143 @@ describe("settings desktop preferences (일반)", () => {
       expect(host.querySelector('.quick-input-shortcut-row [role="alert"]')?.textContent).toContain(
         "Command+Space을(를) 등록하지 못했습니다",
       );
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+    }
+  });
+});
+
+describe("settings usage page", () => {
+  it("opens the usage report for the settings folder without loading the management snapshot", async () => {
+    const getUsageReport = vi.fn(async () => ({
+      ...buildUsageReport([], { range: "30d", interval: "day", groupBy: "model" }, new Date(2026, 11, 11)),
+      stale: false,
+    }));
+    const getSnapshot = vi.fn(async () => {
+      throw new Error("the usage page must not wait for the snapshot");
+    });
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+      management: { getUsageReport, getSnapshot },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SettingsDialog, {
+            initialTab: "usage",
+            connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+            thoughtsExpanded: false,
+            onToggleThoughtsExpanded: () => undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+            updateStatus: null,
+            updateBusy: null,
+            updateError: "",
+            onCheckUpdate: () => undefined,
+            onInstallUpdate: () => undefined,
+          }),
+        ),
+      );
+      await act(async () => undefined);
+      expect(host.textContent).toContain("GJC 기록의 기간별 토큰, 캐시, 비용");
+      expect(host.textContent).toContain("이 기간에 GJC 사용 기록이 없습니다");
+      expect(host.querySelector('button[aria-label="기간"]')).not.toBeNull();
+      expect(getUsageReport).toHaveBeenLastCalledWith("/loaded", { range: "30d", interval: "day", groupBy: "model" });
+      expect(getSnapshot).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+    }
+  });
+});
+
+describe("settings terminal renderer", () => {
+  const props = {
+    connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+    thoughtsExpanded: false,
+    onToggleThoughtsExpanded: () => undefined,
+    onClose: () => undefined,
+    onSaved: () => undefined,
+    updateStatus: null,
+    updateBusy: null,
+    updateError: "",
+    onCheckUpdate: () => undefined,
+    onInstallUpdate: () => undefined,
+  } as const;
+
+  it("picks the terminal renderer on the general page", async () => {
+    // A stored choice, so the starting value does not hang on whether the test DOM has WebGL2.
+    window.localStorage.setItem("peacock.terminalRenderer", "xterm");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(SettingsDialog, props)));
+      const trigger = host.querySelector<HTMLButtonElement>('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]');
+      expect(trigger?.textContent).toContain("xterm.js");
+      await act(async () => trigger!.click());
+      const ghostty = [...host.querySelectorAll<HTMLButtonElement>('.dropdown-menu [role="option"]')].find((option) =>
+        option.textContent?.includes("libghostty WASM"),
+      );
+      await act(async () => ghostty!.click());
+      expect(window.localStorage.getItem("peacock.terminalRenderer")).toBe("ghostty-wasm");
+      expect(host.querySelector('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]')?.textContent).toContain("libghostty WASM");
+      expect(host.querySelectorAll('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]')).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      window.localStorage.removeItem("peacock.terminalRenderer");
+    }
+  });
+});
+
+describe("settings devices page", () => {
+  const props = {
+    connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+    thoughtsExpanded: false,
+    onToggleThoughtsExpanded: () => undefined,
+    onClose: () => undefined,
+    onSaved: () => undefined,
+    updateStatus: null,
+    updateBusy: null,
+    updateError: "",
+    onCheckUpdate: () => undefined,
+    onInstallUpdate: () => undefined,
+  } as const;
+
+  it("lists one 기기 연결 page where 원격·폰 and 원격 머신 · 메시 were", () => {
+    vi.stubGlobal("window", { agentControlDesktop: undefined });
+    const markup = renderToStaticMarkup(createElement(SettingsDialog, props));
+    const nav = /<nav aria-label="설정">[\s\S]*?<\/nav>/u.exec(markup)?.[0] ?? "";
+    expect(nav.match(/기기 연결/gu)).toHaveLength(1);
+    expect(nav).not.toContain("원격·폰");
+    expect(nav).not.toContain("원격 머신");
+    expect(nav).not.toContain("메시");
+  });
+
+  it("opens 기기 연결 from the approval page's phone link", async () => {
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(SettingsDialog, { ...props, initialTab: "approvals" })));
+      const link = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("기기 연결 설정"));
+      expect(link).toBeDefined();
+      await act(async () => link!.click());
+      expect(host.querySelector(".settings-content > header h2")?.textContent).toBe("기기 연결");
+      expect(host.querySelector(".settings-content > header p")?.textContent).toBe("휴대폰과 다른 컴퓨터를 이 Mac에 연결합니다");
+      expect(host.querySelector('.settings-dialog > nav button[aria-current="page"]')?.textContent).toContain("기기 연결");
     } finally {
       act(() => root.unmount());
       host.remove();

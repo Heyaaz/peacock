@@ -8,4 +8,6 @@ export const REMOTE_IPC = {
   revokeDevice: "agent-control:remote:revoke-device",
   forgetDevice: "agent-control:remote:forget-device",
   refresh: "agent-control:remote:refresh",
+  setDeviceTerminal: "agent-control:remote:set-device-terminal",
+  setTerminalMachine: "agent-control:remote:set-terminal-machine",
 } as const;

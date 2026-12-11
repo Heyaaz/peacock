@@ -26,6 +26,7 @@ import type {
   RuntimeModeId,
 } from "../shared/agent-contract.js";
 import type { HandoffSessionInput } from "../shared/provider-handoff.js";
+import type { UsageReportQuery } from "../shared/usage-report.js";
 import type { ProductivityDesktopBridge } from "../shared/productivity-ipc.js";
 import { OMP_ACCOUNTS_IPC, type OmpAccountsDesktopBridge, type OmpLoginAnswer, type OmpLoginEvent } from "../shared/omp-accounts.js";
 import { MODEL_USAGE_IPC, type ModelUsageDesktopBridge } from "../shared/model-usage.js";
@@ -36,6 +37,16 @@ import type {
   RemoteDesktopBridge,
   RemotePermission,
 } from "../shared/remote-protocol.js";
+import {
+  BROWSER_PANE_IPC,
+  MESH_IPC,
+  type BrowserPaneBounds,
+  type BrowserPaneCommand,
+  type BrowserPaneDesktopBridge,
+  type BrowserPaneState,
+  type MeshDesktopBridge,
+  type OpenRemoteTerminalInput,
+} from "../shared/mesh-ipc.js";
 import { REMOTE_IPC } from "../shared/remote-ipc.js";
 import type {
   AutomationDesktopBridge,
@@ -50,6 +61,16 @@ import {
 import { DESKTOP_SERVICES_IPC as SERVICES_IPC } from "../shared/desktop-services-ipc.js";
 import { PRODUCTIVITY_IPC } from "../shared/productivity-ipc.js";
 import { AUTOMATION_IPC } from "../shared/automation-ipc.js";
+import { WATCH_IPC } from "../shared/watch-ipc.js";
+import type {
+  PullWatchInput,
+  WatchDelivery,
+  WatchDesktopBridge,
+  WatchDigestCadence,
+  WatchFeedbackInput,
+  WatchMute,
+  WatchState,
+} from "../shared/watch-ipc.js";
 import { REPO_IPC } from "../shared/repo-ipc.js";
 import {
   QUICK_INPUT_IPC,
@@ -70,6 +91,7 @@ import type {
 import type { ParallelGroup } from "../shared/parallel-run.js";
 import {
   TERMINAL_IPC,
+  type TerminalAttentionEvent,
   type TerminalDesktopBridge,
   type TerminalExitEvent,
   type TerminalOutputEvent,
@@ -566,12 +588,16 @@ const management: ManagementDesktopBridge = Object.freeze({
     ipcRenderer.invoke(SERVICES_IPC.management.installPlugin, w, target, scope),
   uninstallPlugin: (w: string, n: string) =>
     ipcRenderer.invoke(SERVICES_IPC.management.uninstallPlugin, w, n),
+  getUsageReport: (w: string, q: UsageReportQuery) =>
+    ipcRenderer.invoke(SERVICES_IPC.management.getUsageReport, w, q),
 });
 const productivity: ProductivityDesktopBridge = Object.freeze({
   previewLink: (url: string) =>
     ipcRenderer.invoke(PRODUCTIVITY_IPC.previewLink, url),
   searchTranscripts: (query: string, limit?: number) =>
     ipcRenderer.invoke(PRODUCTIVITY_IPC.searchTranscripts, query, limit),
+  searchSessions: (query: string, limit?: number) =>
+    ipcRenderer.invoke(PRODUCTIVITY_IPC.searchSessions, query, limit),
   rebuildSearch: () => ipcRenderer.invoke(PRODUCTIVITY_IPC.rebuildSearch),
 });
 /**
@@ -609,6 +635,27 @@ const automations: AutomationDesktopBridge = Object.freeze({
     ipcRenderer.invoke(AUTOMATION_IPC.listRuns, automationId),
   runNow: (id: string) => ipcRenderer.invoke(AUTOMATION_IPC.runNow, id),
 });
+/** Pull request watches (#256); the main process does every read and keeps the files. */
+const watch: WatchDesktopBridge = Object.freeze({
+  read: () => ipcRenderer.invoke(WATCH_IPC.read),
+  create: (input: PullWatchInput) => ipcRenderer.invoke(WATCH_IPC.create, input),
+  remove: (id: string) => ipcRenderer.invoke(WATCH_IPC.remove, id),
+  resume: (id: string) => ipcRenderer.invoke(WATCH_IPC.resume, id),
+  setOptions: (id: string, options: { ci: boolean; reviews: boolean }) =>
+    ipcRenderer.invoke(WATCH_IPC.setOptions, id, options),
+  unmute: (id: string, mute: WatchMute) => ipcRenderer.invoke(WATCH_IPC.unmute, id, mute),
+  setEnabled: (enabled: boolean) => ipcRenderer.invoke(WATCH_IPC.setEnabled, enabled),
+  setDelivery: (id: string, delivery: WatchDelivery) => ipcRenderer.invoke(WATCH_IPC.setDelivery, id, delivery),
+  setDigestCadence: (cadence: WatchDigestCadence) => ipcRenderer.invoke(WATCH_IPC.setDigestCadence, cadence),
+  markSeen: (findingIds: string[]) => ipcRenderer.invoke(WATCH_IPC.markSeen, findingIds),
+  feedback: (input: WatchFeedbackInput) => ipcRenderer.invoke(WATCH_IPC.feedback, input),
+  dismiss: (findingId: string) => ipcRenderer.invoke(WATCH_IPC.dismiss, findingId),
+  onChanged: (listener: (state: WatchState) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, state: WatchState) => listener(state);
+    ipcRenderer.on(WATCH_IPC.changed, wrapped);
+    return () => ipcRenderer.removeListener(WATCH_IPC.changed, wrapped);
+  },
+});
 const terminal: TerminalDesktopBridge = Object.freeze({
   start: (request: TerminalStartRequest) =>
     ipcRenderer.invoke(TERMINAL_IPC.start, request),
@@ -634,6 +681,15 @@ const terminal: TerminalDesktopBridge = Object.freeze({
     ipcRenderer.invoke(TERMINAL_IPC.deleteSession, sessionId),
   killBackground: () => ipcRenderer.invoke(TERMINAL_IPC.killBackground),
   listAgents: () => ipcRenderer.invoke(TERMINAL_IPC.listAgents),
+  pathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+  savePastedImage: (mimeType: string, data: ArrayBuffer) =>
+    ipcRenderer.invoke(TERMINAL_IPC.savePastedImage, mimeType, data),
   onOutput: (listener: (event: TerminalOutputEvent) => void) => {
     const wrapped = (
       _event: Electron.IpcRendererEvent,
@@ -657,6 +713,17 @@ const terminal: TerminalDesktopBridge = Object.freeze({
     };
     ipcRenderer.on(TERMINAL_IPC.exit, wrapped);
     return () => ipcRenderer.removeListener(TERMINAL_IPC.exit, wrapped);
+  },
+  onAttention: (listener: (event: TerminalAttentionEvent) => void) => {
+    const wrapped = (
+      _event: Electron.IpcRendererEvent,
+      payload: TerminalAttentionEvent,
+    ) => {
+      if (!payload || typeof payload.id !== "string" || typeof payload.state !== "string") return;
+      listener(payload);
+    };
+    ipcRenderer.on(TERMINAL_IPC.attention, wrapped);
+    return () => ipcRenderer.removeListener(TERMINAL_IPC.attention, wrapped);
   },
 });
 const quickInput: QuickInputDesktopBridge = Object.freeze({
@@ -688,6 +755,10 @@ const remote: RemoteDesktopBridge = Object.freeze({
   forgetDevice: (deviceId: string) =>
     ipcRenderer.invoke(REMOTE_IPC.forgetDevice, deviceId),
   refresh: () => ipcRenderer.invoke(REMOTE_IPC.refresh),
+  setDeviceTerminal: (deviceId: string, enabled: boolean) =>
+    ipcRenderer.invoke(REMOTE_IPC.setDeviceTerminal, deviceId, enabled),
+  setTerminalMachine: (machineId: string, allowed: boolean) =>
+    ipcRenderer.invoke(REMOTE_IPC.setTerminalMachine, machineId, allowed),
 });
 const parallel: ParallelDesktopBridge = Object.freeze({
   list: () => ipcRenderer.invoke(PARALLEL_IPC.list),
@@ -751,6 +822,64 @@ const usage: ModelUsageDesktopBridge = Object.freeze({
   read: () => ipcRenderer.invoke(MODEL_USAGE_IPC.read),
 });
 
+const mesh: MeshDesktopBridge = Object.freeze({
+  getState: () => ipcRenderer.invoke(MESH_IPC.getState),
+  pairByLink: (input: { link: string; name?: string; relayUrl?: string; replace?: boolean }) =>
+    ipcRenderer.invoke(MESH_IPC.pairByLink, input),
+  lookupCode: (input: { code: string; relayUrl?: string }) =>
+    ipcRenderer.invoke(MESH_IPC.lookupCode, input),
+  pairByCode: (input: { code: string; fingerprint: string; name?: string; relayUrl?: string; replace?: boolean }) =>
+    ipcRenderer.invoke(MESH_IPC.pairByCode, input),
+  connectMachine: (machineId: string) => ipcRenderer.invoke(MESH_IPC.connectMachine, machineId),
+  disconnectMachine: (machineId: string) => ipcRenderer.invoke(MESH_IPC.disconnectMachine, machineId),
+  renameMachine: (machineId: string, name: string) => ipcRenderer.invoke(MESH_IPC.renameMachine, { machineId, name }),
+  removeMachine: (machineId: string) => ipcRenderer.invoke(MESH_IPC.removeMachine, machineId),
+  listTerminals: (machineId: string) => ipcRenderer.invoke(MESH_IPC.listTerminals, machineId),
+  openRemoteTerminal: (input: OpenRemoteTerminalInput) => ipcRenderer.invoke(MESH_IPC.openRemoteTerminal, input),
+  listFiles: (input: { machineId?: string; directory?: string }) => ipcRenderer.invoke(MESH_IPC.listFiles, input),
+  readFile: (input: { machineId?: string; filePath: string }) => ipcRenderer.invoke(MESH_IPC.readFile, input),
+  setHostUplink: (input: { enabled: boolean; relayUrl?: string }) =>
+    ipcRenderer.invoke(MESH_IPC.setHostUplink, input),
+  issueHostPairing: () => ipcRenderer.invoke(MESH_IPC.issueHostPairing),
+  clearHostPairing: () => ipcRenderer.invoke(MESH_IPC.clearHostPairing),
+  revokePairedDevice: (deviceId: string) => ipcRenderer.invoke(MESH_IPC.revokePairedDevice, deviceId),
+  dismissRelayNotice: () => ipcRenderer.invoke(MESH_IPC.dismissRelayNotice),
+  foundMesh: (name?: string) => ipcRenderer.invoke(MESH_IPC.foundMesh, name),
+  revokeMeshMember: (input: { signPub: string; reason: "revoke" | "compromised" | "leave" }) =>
+    ipcRenderer.invoke(MESH_IPC.revokeMeshMember, input),
+  renameMeshMember: (input: { signPub: string; name: string }) =>
+    ipcRenderer.invoke(MESH_IPC.renameMeshMember, input),
+  leaveMesh: () => ipcRenderer.invoke(MESH_IPC.leaveMesh),
+  exportMeshRecords: () => ipcRenderer.invoke(MESH_IPC.exportMeshRecords),
+  mergeMeshRecords: (recordsJson: string) => ipcRenderer.invoke(MESH_IPC.mergeMeshRecords, recordsJson),
+  resolveBrowserUrl: (input: { url: string; machineId?: string }) =>
+    ipcRenderer.invoke(MESH_IPC.resolveBrowserUrl, input),
+});
+
+const browserPane: BrowserPaneDesktopBridge = Object.freeze({
+  show: (id: string, url: string, bounds: BrowserPaneBounds) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.show, { id, url, bounds }),
+  hide: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.hide, id),
+  close: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.close, id),
+  command: (id: string, command: BrowserPaneCommand) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.command, { id, command }),
+  grant: (id: string, keyHash: string, driver?: string) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.grant, { id, keyHash, driver }),
+  issueGrant: (id: string, driver?: string) =>
+    ipcRenderer.invoke(BROWSER_PANE_IPC.issueGrant, { id, driver }),
+  revoke: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.revoke, id),
+  snapshot: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.snapshot, id),
+  takeControl: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.takeControl, id),
+  declineHelp: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.declineHelp, id),
+  handBack: (id: string) => ipcRenderer.invoke(BROWSER_PANE_IPC.handBack, id),
+  agentControls: () => ipcRenderer.invoke(BROWSER_PANE_IPC.agentControls),
+  onState: (listener: (state: BrowserPaneState) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, state: BrowserPaneState) => listener(state);
+    ipcRenderer.on(BROWSER_PANE_IPC.state, wrapped);
+    return () => ipcRenderer.removeListener(BROWSER_PANE_IPC.state, wrapped);
+  },
+});
+
 contextBridge.exposeInMainWorld(
   "agentControlDesktop",
   Object.freeze({
@@ -764,6 +893,7 @@ contextBridge.exposeInMainWorld(
     management,
     productivity,
     automations,
+    watch,
     repo,
     parallel,
     remote,
@@ -772,6 +902,8 @@ contextBridge.exposeInMainWorld(
     onboarding,
     ompAccounts,
     usage,
+    mesh,
+    browserPane,
     onCycleEffort: (listener: () => void) => {
       const wrapped = () => listener();
       ipcRenderer.on(DESKTOP_IPC.cycleEffort, wrapped);

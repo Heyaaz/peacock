@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TODO_REMINDER_MESSAGE } from "../../shared/todo-reminder";
 import { flattenSessionTree } from "./controller";
 
 type Tree = {
@@ -43,6 +44,18 @@ describe("flattenSessionTree", () => {
       ["u0", 0, true, false],
       ["a2", 0, true, true],
       ["a1", 1, false, false],
+    ]);
+  });
+
+  it("leaves the app's todo reminder out: it is no request to branch from", () => {
+    const root: Tree = {
+      ...turn("u0", "user", "hi"),
+      children: [{ ...turn("r1", "user", TODO_REMINDER_MESSAGE), children: [turn("a2", "assistant", "updated")] }],
+    };
+    const rows = flattenSessionTree([root], "a2");
+    expect(rows.map((row) => [row.id, row.role])).toEqual([
+      ["u0", "user"],
+      ["a2", "assistant"],
     ]);
   });
 });

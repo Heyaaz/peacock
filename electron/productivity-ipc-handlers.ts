@@ -19,13 +19,19 @@ export function registerProductivityIpcHandlers(service: ProductivityService, se
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit))) throw new Error('Invalid limit')
     return service.searchTranscripts(requiredQuery(value), limit as number | undefined)
   }
+  const searchSessions = (_event: Electron.IpcMainInvokeEvent, value: unknown, limit?: unknown) => {
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit))) throw new Error('Invalid limit')
+    return service.searchSessions(requiredQuery(value), limit as number | undefined)
+  }
   const rebuild = () => service.rebuildSearch()
   ipcMain.handle(PRODUCTIVITY_IPC.previewLink, security.guarded(preview))
   ipcMain.handle(PRODUCTIVITY_IPC.searchTranscripts, security.guarded(search))
+  ipcMain.handle(PRODUCTIVITY_IPC.searchSessions, security.guarded(searchSessions))
   ipcMain.handle(PRODUCTIVITY_IPC.rebuildSearch, security.guarded(rebuild))
   return () => {
     ipcMain.removeHandler(PRODUCTIVITY_IPC.previewLink)
     ipcMain.removeHandler(PRODUCTIVITY_IPC.searchTranscripts)
+    ipcMain.removeHandler(PRODUCTIVITY_IPC.searchSessions)
     ipcMain.removeHandler(PRODUCTIVITY_IPC.rebuildSearch)
   }
 }

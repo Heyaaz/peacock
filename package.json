@@ -2,9 +2,9 @@
   "name": "agent-control",
   "productName": "Peacock",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Peacock: a native macOS desktop app for coding-agent sessions (Claude Code, omp, Codex, Antigravity, GJC).",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "https://github.com/Heyaaz/peacock.git"
@@ -30,6 +30,7 @@
     "desktop:offline-smoke": "electron scripts/offline-shell-smoke.mjs",
     "desktop:attachment-smoke": "electron scripts/attachment-render-smoke.mjs",
     "desktop:inspector-smoke": "electron scripts/inspector-open-smoke.mjs",
+    "desktop:browser-handoff-smoke": "electron scripts/browser-handoff-smoke.mjs",
     "desktop:session-read-smoke": "electron scripts/session-read-smoke.mjs",
     "desktop:message-delivery-smoke": "electron scripts/message-delivery-smoke.mjs",
     "desktop:transcript-page-smoke": "electron scripts/transcript-page-smoke.mjs",
@@ -48,6 +49,7 @@
     "rebuild:native": "electron-rebuild --force --only node-pty",
     "herdr-core:fetch": "node scripts/fetch-herdr-core.mjs",
     "herdr-core:types": "node scripts/hc-types.mjs",
+    "relay:build": "node scripts/tailnet-relay/build.mjs",
     "package:mac": "node package-mac.mjs",
     "gjc:e2e": "npm run build && node scripts/gjc-sdk-e2e.mjs",
     "lint": "oxlint",
@@ -61,6 +63,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1",
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
@@ -72,6 +78,8 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "@vitejs/plugin-react": "^6.1.0",
+    "@wterm/dom": "^0.6.1",
+    "@wterm/ghostty": "^0.6.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",

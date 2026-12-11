@@ -16,6 +16,7 @@ export const TERMINAL_IPC = {
   dispose: "agent-control:terminal:dispose",
   output: "agent-control:terminal:output",
   exit: "agent-control:terminal:exit",
+  attention: "agent-control:terminal:attention",
   listSessions: "agent-control:terminal:list-sessions",
   createSession: "agent-control:terminal:create-session",
   renameSession: "agent-control:terminal:rename-session",
@@ -23,7 +24,22 @@ export const TERMINAL_IPC = {
   deleteSession: "agent-control:terminal:delete-session",
   killBackground: "agent-control:terminal:kill-background",
   listAgents: "agent-control:terminal:list-agents",
+  savePastedImage: "agent-control:terminal:save-pasted-image",
 } as const;
+
+/**
+ * Clipboard images a terminal accepts, by MIME type, with the extension their file gets.
+ * The agent in the terminal (Claude Code) attaches a pasted image file path as an image.
+ */
+export const TERMINAL_PASTE_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = Object.freeze({
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+});
+
+/** The largest clipboard image main writes to disk for a terminal paste. */
+export const TERMINAL_PASTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Terminal session ids carry this prefix, so a session row says which runtime owns it. */
 export const TERMINAL_SESSION_PREFIX = "terminal-";
@@ -56,6 +72,12 @@ export interface TerminalSessionRecord {
   transcriptPath?: string;
   /** The worktree this app made for the session; `workspace` is its folder. */
   worktree?: ManagedWorktree;
+  /** When set, this terminal session lives on a paired Doriterm remote machine rather than local herdr-core. */
+  machineId?: string;
+  /** Display name of the remote machine at creation time. */
+  machineName?: string;
+  /** Optional command argv to launch on a remote machine (when creating a fresh remote shell/agent). */
+  remoteArgv?: string[];
 }
 
 /** Whether an agent can be started here, and where it was found. */
@@ -82,6 +104,10 @@ export interface TerminalSessionCreateInput {
   isolation?: "workspace" | "worktree";
   /** The new worktree's branch; a new `peacock/<id>` branch when unset. */
   worktreeBranch?: string;
+  /** When set, opens the session on this paired remote machine instead of local Mac. */
+  machineId?: string;
+  /** Display name of the target remote machine. */
+  machineName?: string;
 }
 
 export interface TerminalStartRequest {
@@ -115,8 +141,15 @@ export interface TerminalSessionInfo {
   exitCode?: number;
   /** Where the shell runs: in herdr-core (kept when the app quits), or in the app (`pty`). */
   backend?: "hc" | "pty";
+  /** The shell runs on a paired remote machine, where this computer's file paths mean nothing. */
+  remote?: boolean;
   /** Why the shell runs in the app although it should have run in herdr-core. */
   notice?: string;
+  /**
+   * The terminal's size belongs to its computer (a phone watching another computer's shell): the view draws
+   * exactly this grid, shrinking its font or scrolling sideways to fit, and never resizes the terminal.
+   */
+  grid?: { cols: number; rows: number };
 }
 
 export interface TerminalOutputEvent {
@@ -135,6 +168,21 @@ export interface TerminalExitEvent {
   disconnected?: boolean;
 }
 
+export interface TerminalAttentionEvent {
+  id: string;
+  sessionId?: string;
+  state: "needs_you" | "working" | "done" | "idle";
+  msg?: string;
+  title?: string;
+  app?: string;
+}
+
+/** What a terminal view needs of a bridge: the desktop's own, or a phone's to another computer's terminal. */
+export type TerminalViewBridge = Pick<
+  TerminalDesktopBridge,
+  "start" | "write" | "resize" | "setPaused" | "dispose" | "onOutput" | "onExit" | "onAttention" | "pathForFile" | "savePastedImage"
+>;
+
 export interface TerminalDesktopBridge {
   start(request: TerminalStartRequest): Promise<TerminalSessionInfo>;
   write(id: string, data: string): void;
@@ -152,6 +200,14 @@ export interface TerminalDesktopBridge {
   killBackground(): Promise<number>;
   /** The terminal agents and whether each can be started here. */
   listAgents(): Promise<AgentAvailability[]>;
+  /** The local path of a file the user dropped on the view, or "" when it has none (a pasted blob, say). */
+  pathForFile(file: File): string;
+  /**
+   * Saves a clipboard image to a temporary file and resolves its absolute path. Main accepts
+   * only the types in {@link TERMINAL_PASTE_IMAGE_EXTENSIONS} and up to {@link TERMINAL_PASTE_IMAGE_MAX_BYTES}.
+   */
+  savePastedImage(mimeType: string, data: ArrayBuffer): Promise<string>;
   onOutput(listener: (event: TerminalOutputEvent) => void): () => void;
   onExit(listener: (event: TerminalExitEvent) => void): () => void;
+  onAttention?(listener: (event: TerminalAttentionEvent) => void): () => void;
 }

@@ -32,10 +32,12 @@ describe("initial renderer graph", () => {
     expect(main).toContain("__GAJAE_INCLUDE_MOCK__");
   });
 
-  it("loads the QR panel from the remote settings tab", () => {
+  it("loads the devices page, and the QR library with it, from its settings tab", () => {
     const settings = source("app/settings.tsx");
+    expect(staticImports(settings)).not.toContain("./device-connections-tab");
     expect(staticImports(settings)).not.toContain("./remote-access-panel");
-    expect(settings).toContain('tab === "remote"');
-    expect(settings).toContain('import("./remote-access-panel")');
+    expect(staticImports(settings)).not.toContain("./mesh-settings-panel");
+    expect(settings).toContain('tab === "devices"');
+    expect(settings).toContain('import("./device-connections-tab")');
   });
 });

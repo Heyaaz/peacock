@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   CLOSE_INHERITED,
   contaminatedNames,
+  agentEnvironment,
   coreEnvironment,
   loginShellPath,
   parseEnvBlock,
@@ -50,6 +51,23 @@ describe("coreEnvironment", () => {
       PATH: "/opt/homebrew/bin:/usr/bin",
       HC_SESSION: "gajae",
     });
+  });
+
+  it("gives a launch with no locale a UTF-8 LANG in the app's language", () => {
+    const dock = { HOME: "/Users/me", SHELL: "/bin/zsh", __CF_USER_TEXT_ENCODING: "0x1F5:0x3:0x33" };
+    expect(coreEnvironment(dock, { session: "gajae", path: "/usr/bin", locale: "ko" })).toMatchObject({
+      LANG: "ko_KR.UTF-8",
+    });
+    expect(agentEnvironment(dock, "/usr/bin", "en-US")).toMatchObject({ LANG: "en_US.UTF-8" });
+    expect(agentEnvironment(dock, "/usr/bin")).toHaveProperty("LANG");
+  });
+
+  it("keeps the locale the environment has, whichever of the three it names", () => {
+    for (const locale of [{ LANG: "C" }, { LC_ALL: "ko_KR.UTF-8" }, { LC_CTYPE: "UTF-8" }]) {
+      const env = agentEnvironment({ HOME: "/h", ...locale }, "/usr/bin", "ja");
+      expect(env).toMatchObject(locale);
+      if (!("LANG" in locale)) expect(env).not.toHaveProperty("LANG");
+    }
   });
 
   it("never names another core's socket", () => {

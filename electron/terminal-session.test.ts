@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   openLoginShell,
+  ptyEnvironment,
   type PtyProcess,
 } from "./terminal-session.js";
 
@@ -128,5 +129,35 @@ describe("login shell session", () => {
     }
     session.dispose();
     expect(output).toContain("gajae-pty-ok");
+  });
+
+  it("gives a shell started with no locale a UTF-8 LANG, and the shell's own locale when there is one", () => {
+    expect(ptyEnvironment({ HOME: "/h" }, "/work", "ko")).toMatchObject({
+      LANG: "ko_KR.UTF-8",
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      PWD: "/work",
+      HOME: "/h",
+    });
+    expect(ptyEnvironment({ HOME: "/h" }, "/work").LANG).toMatch(/\.UTF-8$/u);
+    expect(ptyEnvironment({ LANG: "C" }, "/work", "ko").LANG).toBe("C");
+    expect(ptyEnvironment({ LC_ALL: "en_US.UTF-8" }, "/work", "ko")).not.toHaveProperty("LANG");
+  });
+
+  it("hands the spawned shell that environment", () => {
+    let spawned: Record<string, string> | undefined;
+    const session = openLoginShell({
+      cwd: tmpdir(),
+      env: { SHELL: "/bin/sh" },
+      locale: "ko-KR",
+      spawn: (_file, _args, options) => {
+        spawned = options.env;
+        return new FakePty();
+      },
+      onData: () => undefined,
+      onExit: () => undefined,
+    });
+    session.dispose();
+    expect(spawned?.LANG).toBe("ko_KR.UTF-8");
   });
 });

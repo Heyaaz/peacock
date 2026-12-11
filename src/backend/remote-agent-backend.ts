@@ -14,10 +14,20 @@ import {
   type TranscriptPage,
   type TranscriptPageRequest,
 } from "../../shared/agent-contract";
-import type { ForkSessionInput } from "../../shared/agent-contract";
+import type { ForkSessionInput, WorkspaceFileIndex } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
-import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
+import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
+import type { RemoteAccessBridge, RemoteClientStatus, RemoteTerminalBridge } from "../../shared/remote-protocol";
+import {
+  remoteConfigOptions,
+  type RemoteSessionRoot,
+  type SessionDirectoryListing,
+  type SessionFileContent,
+} from "../../shared/remote-mobile";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import type { SessionSearchHit } from "../../shared/session-search";
 import type { AgentBackend } from "./agent-backend";
+import type { BackendAction } from "./backend-actions";
 import type {
   AgentEvent,
   AgentSession,
@@ -29,18 +39,39 @@ import type {
   TranscriptItem,
 } from "./types";
 import { RemoteClient, type RemoteClientOptions } from "../remote/client";
+import { openRemoteTerminal } from "../remote/terminal-connection";
 import { StreamDeltaCoalescer } from "./stream-delta-coalescer";
 import { t } from "../i18n";
 
+
+/**
+ * What the remote surface does not expose, which the window leaves out (backend-actions.ts) instead of
+ * drawing a control that can only answer "desktop only". Each name is the one its controls are hidden by.
+ * Offering one on the phone again means giving the host its operation, implementing the method below that
+ * now throws, and deleting its name here; nothing in the window changes.
+ */
+export const REMOTE_UNSUPPORTED_ACTIONS: ReadonlySet<BackendAction> = new Set<BackendAction>([
+  "removeSession",
+  "forkSession",
+  "resumeSession",
+  "compactSession",
+  "cycleThinking",
+  "goalControl",
+  "gitWrite",
+]);
 
 /**
  * The browser's real backend.
  *
  * It speaks to the host over the remote API instead of faking a runtime, which
  * is what the browser used to do. Everything the remote surface does not expose
- * (creating sessions, deletion, compaction, git writes, file previews) fails
- * with a reason instead of an empty result, so a phone never looks like it did
- * something the host never did.
+ * (deletion, compaction, git writes, file previews) is named in
+ * `unsupportedActions`, so the window draws no control for it; a call that
+ * still gets here (a stale tab, a link) fails with a reason instead of an empty
+ * result, so a phone never looks like it did something the host never did.
+ * New sessions, titles, model and effort go to the host, which decides what a
+ * phone may start and change (design M5); a local session's files, `@` names
+ * and the conversation search are read through it too (M6).
  */
 
 function desktopOnlyError(): string {
@@ -50,6 +81,20 @@ function desktopOnlyError(): string {
 export class RemoteAgentBackend implements AgentBackend {
   readonly client: RemoteClient;
   readonly remoteAccess: RemoteAccessBridge;
+  readonly unsupportedActions = REMOTE_UNSUPPORTED_ACTIONS;
+  /**
+   * The host reads the providers' traces; a phone has none of its own. One object for the backend's life, because
+   * the usage poller shares one reading per bridge.
+   */
+  readonly usage: ModelUsageDesktopBridge = { read: () => this.client.usage() };
+  readonly remoteTerminals: RemoteTerminalBridge;
+  /**
+   * Another computer's terminal rows this device last reported, by id (mobile M3). They come from their own
+   * route rather than the snapshot, so a change to them is told to the shell as session events here.
+   */
+  private terminalRows = new Map<string, AgentSession>();
+  private terminalRefresh?: Promise<void>;
+  private terminalRefreshAgain = false;
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   /** Same 16ms join the desktop uses, so a remote chunk does not parse on its own. */
   private readonly coalescer = new StreamDeltaCoalescer((event) => {
@@ -66,13 +111,20 @@ export class RemoteAgentBackend implements AgentBackend {
    */
   private watchedTranscriptIds?: ReadonlySet<string>;
   private watchedTranscriptKey?: string;
+  /** How many configurations the stream has delivered per session; a read answered after a newer one is dropped. */
+  private readonly configVersions = new Map<string, number>();
 
   constructor(options: RemoteClientOptions = {}) {
     this.client = new RemoteClient({
       ...options,
       onEvent: (event) => this.ingest(event),
       onResync: () => this.requestReplayRepair(),
+      onTerminalsChanged: () => this.refreshTerminalRows(),
     });
+    this.remoteTerminals = {
+      readScreen: (sessionId, lines) => this.client.terminalScreen(sessionId, lines),
+      open: (sessionId, handlers) => openRemoteTerminal(this.client, sessionId, handlers),
+    };
     this.remoteAccess = {
       getStatus: async () => this.client.getStatus(),
       subscribe: (listener: (status: RemoteClientStatus) => void) =>
@@ -95,6 +147,12 @@ export class RemoteAgentBackend implements AgentBackend {
 
   /** Publishes text on the frame clock while keeping other events immediate. */
   private ingest(event: AgentEvent): void {
+    if (event.type === "session.config") {
+      this.configVersions.set(event.sessionId, (this.configVersions.get(event.sessionId) ?? 0) + 1);
+      // The host refuses a mode change from a phone, so a phone is not offered the mode menu at all.
+      this.coalescer.receive({ ...event, options: remoteConfigOptions(event.options) });
+      return;
+    }
     this.coalescer.receive(event);
   }
 
@@ -180,9 +238,36 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   async listSessions(): Promise<AgentSession[]> {
-    const snapshot = await this.client.snapshot();
+    const [snapshot, terminals] = await Promise.all([this.client.snapshot(), this.client.terminals()]);
     this.lastConnection = snapshot.connection;
-    return snapshot.sessions;
+    // an unreadable terminal list keeps the rows already shown: a dropped request is not a revoked one
+    if (terminals) this.terminalRows = new Map(terminals.map((row) => [row.id, row]));
+    const listed = new Set(snapshot.sessions.map((session) => session.id));
+    return [...snapshot.sessions, ...[...this.terminalRows.values()].filter((row) => !listed.has(row.id))];
+  }
+
+  /** Rereads the terminal rows and tells the shell which came, changed or went. One read at a time. */
+  private refreshTerminalRows(): void {
+    this.terminalRefreshAgain = true;
+    if (this.terminalRefresh) return;
+    this.terminalRefresh = (async () => {
+      while (this.terminalRefreshAgain) {
+        this.terminalRefreshAgain = false;
+        const terminals = await this.client.terminals();
+        if (!terminals) continue;
+        const previous = this.terminalRows;
+        this.terminalRows = new Map(terminals.map((row) => [row.id, row]));
+        for (const row of terminals) {
+          const before = previous.get(row.id);
+          if (!before) this.ingest({ type: "session.created", session: row });
+          else if (JSON.stringify(before) !== JSON.stringify(row)) this.ingest({ type: "session.updated", session: row });
+        }
+        for (const id of previous.keys())
+          if (!this.terminalRows.has(id)) this.ingest({ type: "session.deleted", sessionId: id });
+      }
+    })().finally(() => {
+      this.terminalRefresh = undefined;
+    });
   }
 
   getTranscript(sessionId: string): Promise<TranscriptItem[]> {
@@ -212,7 +297,23 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   async refreshSessionContext(sessionId: string): Promise<void> {
+    const config = this.loadSessionConfig(sessionId);
     await this.client.context(sessionId);
+    await config;
+  }
+
+  /**
+   * The model and effort lists the host last published for a session.
+   *
+   * GJC publishes them when a session attaches, which is usually before this phone connected, and a
+   * stream starts at the present, so the composer's menus would hold only the current model. The
+   * host keeps the last list; it is used unless the stream delivered a newer one meanwhile.
+   */
+  private async loadSessionConfig(sessionId: string): Promise<void> {
+    const seen = this.configVersions.get(sessionId) ?? 0;
+    const options = await this.client.sessionConfigOptions(sessionId).catch(() => undefined);
+    if (!options?.length || (this.configVersions.get(sessionId) ?? 0) !== seen) return;
+    this.ingest({ type: "session.config", sessionId, options });
   }
 
   async listHistorySessions(): Promise<HistorySession[]> {
@@ -304,8 +405,51 @@ export class RemoteAgentBackend implements AgentBackend {
     throw new Error(desktopOnlyError());
   }
 
-  createSession(_input: CreateSessionInput): Promise<AgentSession> {
-    return this.desktopOnly();
+  // Session management (design M5): what a phone names, and nothing the host would drop anyway.
+
+  listSessionRoots(): Promise<RemoteSessionRoot[]> {
+    return this.client.sessionRoots();
+  }
+
+  createSession(input: CreateSessionInput): Promise<AgentSession> {
+    return this.client.createSession({
+      workspace: input.workspace,
+      runtime: input.runtime,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.agentKind !== undefined ? { agentKind: input.agentKind } : {}),
+      ...(input.modelPreset !== undefined ? { modelPreset: input.modelPreset } : {}),
+    });
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    await this.client.renameSession(sessionId, title);
+  }
+
+  async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
+    await this.client.setSessionConfig(sessionId, configId, value);
+  }
+
+  // Files and search (design M6): read-only, by paths relative to a local session's folder; the
+  // host resolves and checks every path and keeps hidden sessions out of search.
+
+  listSessionFiles(sessionId: string, directory: string): Promise<SessionDirectoryListing> {
+    return this.client.sessionFiles(sessionId, directory);
+  }
+
+  readSessionFile(sessionId: string, path: string): Promise<SessionFileContent> {
+    return this.client.sessionFile(sessionId, path);
+  }
+
+  listMentionFiles(sessionId: string): Promise<WorkspaceFileIndex> {
+    return this.client.workspaceFiles(sessionId);
+  }
+
+  searchTranscripts(query: string, limit?: number): Promise<GlobalSearchResult[]> {
+    return this.client.searchTranscripts(query, limit);
+  }
+
+  searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]> {
+    return this.client.searchSessions(query, limit);
   }
 
   handoffSession(_input: HandoffSessionInput): Promise<HandoffResult> {
@@ -324,10 +468,6 @@ export class RemoteAgentBackend implements AgentBackend {
     return this.desktopOnly();
   }
 
-  renameSession(_sessionId: string, _title: string): Promise<void> {
-    return this.desktopOnly();
-  }
-
   confirmSessionRemoval(_sessionId: string, _action: "delete" | "hide"): Promise<boolean> {
     return this.desktopOnly();
   }
@@ -337,10 +477,6 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   hideSession(_sessionId: string): Promise<void> {
-    return this.desktopOnly();
-  }
-
-  setSessionConfig(_sessionId: string, _configId: string, _value: string): Promise<void> {
     return this.desktopOnly();
   }
 

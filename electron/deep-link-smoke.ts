@@ -68,7 +68,7 @@ async function view(): Promise<WindowView> {
       } : null,
       composer: document.querySelector(".composer textarea")?.value ?? "",
       settings: Boolean(document.querySelector(".settings-dialog")),
-      notice: document.querySelector(".app-error span")?.textContent ?? null,
+      notice: document.querySelector(".app-toast__message")?.textContent ?? null,
       selected: document.querySelector(".session-row.is-selected")?.textContent ?? null,
     };
   })()`)) as WindowView;
@@ -124,7 +124,7 @@ async function createFromDialog(label: string, prompt: string): Promise<void> {
 }
 
 async function dismissNotice(): Promise<void> {
-  await click(".app-error button");
+  await click(".app-toast__close");
   await waitFor("notice cleared", (state) => state.notice === null);
 }
 

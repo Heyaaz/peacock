@@ -81,6 +81,33 @@ function props(
   } as unknown as Parameters<typeof Sidebar>[0];
 }
 
+describe("the button that folds the sidebar away", () => {
+  it("sits in the row the window buttons are in, named with its key", () => {
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([session(0)], { onToggleSidebar: noop })),
+    );
+    const titlebar = markup.match(/<div class="sidebar-titlebar">([\s\S]*?)<div class="sidebar-actions">/u)?.[1];
+    expect(titlebar).toContain("window-drag-region");
+    expect(titlebar).toContain("sidebar-collapse");
+    expect(titlebar).toContain('aria-label="사이드바 접기 (⌘B)"');
+    expect(titlebar).toContain('title="사이드바 접기 (⌘B)"');
+  });
+
+  it("is not drawn where nothing can fold the sidebar", () => {
+    const markup = renderToStaticMarkup(createElement(Sidebar, props([session(0)])));
+    expect(markup).toContain("window-drag-region");
+    expect(markup).not.toContain("sidebar-collapse");
+  });
+
+  it("says what it does in English when English is selected", () => {
+    setLanguageMode("en");
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([session(0)], { onToggleSidebar: noop })),
+    );
+    expect(markup).toContain('aria-label="Collapse sidebar (⌘B)"');
+  });
+});
+
 describe("Sidebar memoization", () => {
   it("is wrapped so a transcript chunk cannot re-render the session list", () => {
     // A streamed reply changes state the shell owns, which re-runs every child.
@@ -232,6 +259,35 @@ describe("Sidebar project sections", () => {
       createElement(Sidebar, props([session(0)], { projectId: "/tmp/project", grouping: "project" })),
     );
     expect(markup).not.toContain("session-grouping");
+  });
+
+  it("offers a new session in a local project's own header", () => {
+    const alpha = [session(2, { workspace: "/work/alpha" })];
+    const markup = renderToStaticMarkup(
+      createElement(
+        Sidebar,
+        props(alpha, {
+          projects: [project("alpha", "/work/alpha", alpha)],
+          grouping: "project",
+          projectOf: (row: AgentSession) => ({ id: row.workspace, name: "alpha" }),
+        }),
+      ),
+    );
+    expect(markup).toContain('class="session-project-add"');
+    expect(markup).toContain('aria-label="alpha에 새 세션"');
+  });
+
+  it("does not add a new session from the local machine bucket", () => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        Sidebar,
+        props([session(0)], {
+          grouping: "machine",
+          projectOf: () => ({ id: "local:this-mac", name: "이 Mac", kind: "local-machine" }),
+        }),
+      ),
+    );
+    expect(markup).not.toContain("session-project-add");
   });
 });
 
@@ -542,6 +598,33 @@ describe("Sidebar project selector", () => {
     expect(markup.split("<span>레포 보기</span>").length - 1).toBe(1);
   });
 
+  it("draws the empty rail with the conversation icon, not the search field's magnifier", () => {
+    // Nothing was searched for: the rail is filtered by project and never by the query, so a
+    // magnifier would promise a search that did not happen.
+    const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
+    const empty = markup.match(/<div class="sidebar-empty">([\s\S]*?)<\/div>/u)?.[1];
+    expect(empty).toContain("sidebar-empty__icon");
+    expect(empty).toContain("lucide-message-square");
+    expect(empty).not.toContain("lucide-search");
+    expect(empty).toContain('aria-hidden="true"');
+  });
+
+  it("draws an empty project with the folder icon", () => {
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([], { projectId: "/tmp/project" })),
+    );
+    const empty = markup.match(/<div class="sidebar-empty">([\s\S]*?)<\/div>/u)?.[1];
+    expect(empty).toContain("lucide-folder-open");
+    expect(empty).not.toContain("lucide-message-square");
+    expect(empty).not.toContain("lucide-search");
+  });
+
+  it("keeps the magnifier where a search is: the search field", () => {
+    const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
+    const field = markup.match(/<label class="search-field">([\s\S]*?)<\/label>/u)?.[1];
+    expect(field).toContain("lucide-search");
+  });
+
   it("renders the empty rail in English when English is selected", () => {
     setLanguageMode("en");
     const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
@@ -563,6 +646,18 @@ describe("Sidebar project selector", () => {
     const allEmpty = renderToStaticMarkup(createElement(Sidebar, props([])));
     expect(allEmpty).toContain("세션이 없습니다");
     expect(allEmpty).toContain("sidebar-empty__new");
+  });
+
+  it("heads the pinned section with its name alone: nothing in it is a button, so it draws no ⋯", () => {
+    // The ellipsis there was an icon with no handler, which looked like a menu and did nothing.
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([session(1, { pinned: true }), session(2)])),
+    );
+    const header = markup.match(/<header><span>고정됨<\/span>([\s\S]*?)<\/header>/u);
+    expect(header).not.toBeNull();
+    expect(header![1]).toBe("");
+    expect(markup).not.toContain("lucide-ellipsis");
+    expect(markup).not.toContain("lucide-more-horizontal");
   });
 
   it("keeps the repository entry point out of the row it belongs to", () => {

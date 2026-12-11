@@ -432,6 +432,34 @@ describe("currentTurnWork", () => {
     expect(approval.progress && elapsedTurnMs(approval.progress.clock, 9_000)).toBe(3_000);
   });
 
+  it("offers 이번만 허용 and 거절 on the progress row, not the first grant or refusal listed", () => {
+    const progress = resolveTurnProgress(
+      [
+        user,
+        {
+          ...call,
+          status: "approval-required" as const,
+          permissionOptions: [
+            { optionId: "folder", kind: "allow_session" as const, name: "Approve Directory" },
+            { optionId: "always", kind: "allow_always" as const, name: "Always" },
+            { optionId: "once", kind: "allow_once" as const, name: "Allow once" },
+            { optionId: "never", kind: "reject_always" as const, name: "Never" },
+            { optionId: "no", kind: "reject_once" as const, name: "Reject" },
+          ],
+        },
+      ],
+      { status: "waiting" },
+      "s",
+      undefined,
+      1_000,
+    );
+    expect(progress.progress?.approval).toEqual({
+      toolId: "work",
+      deny: { optionId: "no", name: "Reject" },
+      allow: { optionId: "once", name: "Allow once" },
+    });
+  });
+
   it("does not turn an approval we never saw running into a zero-length summary", () => {
     const opened = resolveTurnProgress(
       [user, { ...call, status: "approval-required" as const }],
@@ -1369,6 +1397,24 @@ describe("summarizeToolRun", () => {
     const clean = summarizeToolRun([toolOf("d"), toolOf("e")]);
     expect(clean.allCompleted).toBe(true);
   });
+
+  it("counts a refused call apart from a failed one, and still holds the run open for it", () => {
+    const refused = summarizeToolRun([
+      toolOf("a"),
+      { ...toolOf("b"), status: "denied" },
+      { ...toolOf("c"), status: "denied" },
+      { ...toolOf("d"), status: "failed" },
+    ]);
+    expect(refused.failedCount).toBe(1);
+    expect(refused.deniedCount).toBe(2);
+    expect(refused.allCompleted).toBe(false);
+    // A refusal alone is no failure, but the call did not happen: the run is not "all completed",
+    // so it stays open for the hint a rule's refusal carries.
+    const alone = summarizeToolRun([toolOf("e"), { ...toolOf("f"), status: "denied" }]);
+    expect(alone.failedCount).toBe(0);
+    expect(alone.deniedCount).toBe(1);
+    expect(alone.allCompleted).toBe(false);
+  });
 });
 
 describe("toolRunCollapsed", () => {
@@ -1539,7 +1585,7 @@ describe("foldCoversBlock", () => {
     tool("t2"),
     { ...message, id: "a1" },
   ];
-  const fold = { id: "u1", start: 1, end: 3, minutes: 1, failedCount: 0 };
+  const fold = { id: "u1", start: 1, end: 3, minutes: 1, failedCount: 0, deniedCount: 0 };
 
   it("catches the rows a fold would collapse", () => {
     expect(foldCoversBlock(fold, "t1", items)).toBe(true);

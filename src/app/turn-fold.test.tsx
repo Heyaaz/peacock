@@ -21,8 +21,19 @@ const user = (id: string, createdAt = "10:00"): TranscriptItem => ({
 const answer = (id: string, createdAt = "10:00", streaming = false): TranscriptItem => ({
   id, sessionId: "s-1", kind: "message", role: "assistant", content: `answer ${id}`, createdAt, streaming,
 });
-const tool = (id: string, status: "completed" | "failed" | "approval-required" = "completed"): TranscriptItem => ({
+const tool = (
+  id: string,
+  status: "completed" | "failed" | "denied" | "approval-required" = "completed",
+): TranscriptItem => ({
   id, sessionId: "s-1", kind: "tool", name: "bash", description: `run ${id}`, status, createdAt: "10:01",
+});
+const question = (
+  id: string,
+  status: "pending" | "answered" | "rejected" | "closed",
+  answerable = true,
+): TranscriptItem => ({
+  id, sessionId: "s-1", kind: "question", question: "계속할까요?", options: [], multi: false, status,
+  createdAt: "10:01", answerable, tag: "pending", expectedSessionId: "s-1",
 });
 const thought = (id: string): TranscriptItem => ({
   id, sessionId: "s-1", kind: "thought", content: `thinking ${id}`, createdAt: "10:01", streaming: false,
@@ -34,8 +45,20 @@ describe("turnFolds", () => {
       user("u1", "10:00"), thought("r1"), tool("t1"), answer("a0", "10:02"), tool("t2", "failed"), answer("a1", "10:07"),
     ];
     expect(turnFolds(items, true)).toEqual([
-      { id: "u1", start: 1, end: 5, minutes: 7, failedCount: 1 },
+      { id: "u1", start: 1, end: 5, minutes: 7, failedCount: 1, deniedCount: 0 },
     ]);
+  });
+
+  it("counts a refused call apart from a failed one", () => {
+    // Both used to be one failure count, so a call the person turned down read as a breakage in the row.
+    const items = [
+      user("u1", "10:00"), tool("t1", "failed"), tool("t2", "denied"), tool("t3", "denied"), answer("a1", "10:04"),
+    ];
+    expect(turnFolds(items, true)[0]).toMatchObject({ failedCount: 1, deniedCount: 2 });
+    expect(turnFolds([user("u1"), tool("t1", "denied"), answer("a1")], true)[0]).toMatchObject({
+      failedCount: 0,
+      deniedCount: 1,
+    });
   });
 
   it("leaves the newest turn open until it has settled", () => {
@@ -49,6 +72,42 @@ describe("turnFolds", () => {
     expect(turnFolds([user("u1"), tool("t1"), answer("a1", "10:00", true)], true)).toEqual([]);
     expect(turnFolds([user("u1"), answer("a1")], true)).toEqual([]);
     expect(turnFolds([user("u1"), tool("t1", "approval-required"), answer("a1")], true)).toEqual([]);
+  });
+
+  it("keeps a turn open while a question waits for the person, and folds it once answered", () => {
+    const open = (status: "pending" | "rejected") =>
+      turnFolds([user("u1"), tool("t1"), question("q1", status), answer("a1")], true);
+    expect(open("pending")).toEqual([]);
+    expect(open("rejected")).toEqual([]);
+    for (const status of ["answered", "closed"] as const)
+      expect(turnFolds([user("u1"), tool("t1"), question("q1", status), answer("a1")], true)).toHaveLength(1);
+    // A diagnostic row nobody can answer is not waiting on anyone.
+    expect(turnFolds([user("u1"), tool("t1"), question("q1", "pending", false), answer("a1")], true)).toHaveLength(1);
+  });
+
+  it("never folds a turn that is still running, whatever it has said so far", () => {
+    const items = [
+      user("u0"), tool("t0"), answer("a0"),
+      user("u1"), tool("t1"), answer("a1-interim"), tool("t2"),
+    ];
+    expect(turnFolds(items, false).map((fold) => fold.id)).toEqual(["u0"]);
+    expect(turnFolds([...items.slice(0, 6)], false).map((fold) => fold.id)).toEqual(["u0"]);
+  });
+
+  it("keeps the replies that run into the final answer out of the fold", () => {
+    // A table the model wrote in one reply and a closing line in the next are one answer.
+    const items = [user("u1", "10:00"), tool("t1"), answer("a0", "10:02"), answer("a1", "10:05")];
+    expect(turnFolds(items, true)).toEqual([
+      { id: "u1", start: 1, end: 2, minutes: 5, failedCount: 0, deniedCount: 0 },
+    ]);
+    // A step between two replies makes the earlier one words on the way, which fold.
+    const withStep = [user("u1"), tool("t1"), answer("a0"), tool("t2"), answer("a1")];
+    expect(turnFolds(withStep, true)[0]).toMatchObject({ start: 1, end: 4 });
+    // A thought between replies stays beside them; one ahead of the first reply is work.
+    const thinking = [user("u1"), thought("r0"), tool("t1"), answer("a0"), thought("r1"), answer("a1")];
+    expect(turnFolds(thinking, true)[0]).toMatchObject({ start: 1, end: 3 });
+    // Replies and nothing before them have no work to fold.
+    expect(turnFolds([user("u1"), answer("a0"), answer("a1")], true)).toEqual([]);
   });
 
   it("sums the usage of the calls the turn folded, including its answer", () => {
@@ -165,6 +224,30 @@ describe("Transcript turn folds", () => {
     await act(async () => toggle.click());
     expect(view.querySelector(".turn-fold button")!.getAttribute("aria-expanded")).toBe("true");
     expect(view.textContent).toContain("run t1");
+  });
+
+  it("names a refused call as a refusal in its own, calmer part of the row, not as a failure", async () => {
+    const view = await render([user("u1", "10:00"), tool("t1", "denied"), tool("t2", "denied"), answer("a1", "10:04")]);
+    expect(view.querySelector(".turn-fold-failed")).toBeNull();
+    expect(view.querySelector(".turn-fold-denied")?.textContent).toBe("거절 2개");
+    expect(view.querySelector(".turn-fold button")?.textContent).not.toContain("실패");
+    // Both, side by side, when a turn had both.
+    await act(async () => root?.unmount());
+    host?.remove();
+    const both = await render([
+      user("u1", "10:00"), tool("t1", "failed"), tool("t2", "denied"), answer("a1", "10:04"),
+    ]);
+    expect(both.querySelector(".turn-fold-failed")?.textContent).toBe("실패 1개");
+    expect(both.querySelector(".turn-fold-denied")?.textContent).toBe("거절 1개");
+  });
+
+  it("leaves every reply that ends the turn in view beside the closed fold", async () => {
+    const table = { ...answer("a0", "10:02"), content: "| 이름 | 값 |\n| --- | --- |\n| x | 1 |" };
+    const view = await render([user("u1", "10:00"), tool("t1"), table, answer("a1", "10:04")]);
+    expect(view.querySelector(".turn-fold button")!.getAttribute("aria-expanded")).toBe("false");
+    expect(view.querySelector("table")).not.toBeNull();
+    expect(view.textContent).toContain("answer a1");
+    expect(view.textContent).not.toContain("run t1");
   });
 
   it("names the tokens and cost under the fold line when the runtime recorded them", async () => {

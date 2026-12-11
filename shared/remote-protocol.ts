@@ -81,6 +81,11 @@ export interface RemoteAccessState {
   tailscale: TailscaleSummary;
   devices: RemoteDeviceSummary[];
   pairing: RemotePairingSummary | null;
+  /**
+   * The other computers (mesh machine IDs) whose shells a phone with terminal access may open.
+   * Empty, or absent from an older host, is off.
+   */
+  terminalMachines?: string[];
   error?: string;
 }
 
@@ -91,6 +96,11 @@ export interface RemoteDeviceSummary {
   createdAt: string;
   lastSeenAt?: string;
   clientAddress?: string;
+  /**
+   * The owner turned on terminal access for this device afterwards, on the Mac: a pairing code never
+   * carries it, and only a control device may hold it.
+   */
+  terminal?: boolean;
 }
 
 export interface RemotePairingSummary {
@@ -146,7 +156,11 @@ export type RemoteErrorCode =
   | "not-found"
   | "rate-limited"
   | "unavailable"
-  | "internal";
+  | "internal"
+  // terminal routes: the request no longer matches the terminal (open it on the desktop first, or attach again)
+  | "conflict"
+  // terminal routes: the terminal has ended
+  | "gone";
 
 export interface RemoteErrorBody {
   error: { code: RemoteErrorCode; message: string };
@@ -211,6 +225,7 @@ export type RemoteOperationName =
   | "git-status"
   | "diff"
   | "artifact"
+  | "usage"
   | "send-message"
   | "steer"
   | "queue-follow-up"
@@ -220,7 +235,18 @@ export type RemoteOperationName =
   | "resolve-tool-call"
   | "pending-questions"
   | "answer-question"
-  | "mark-read";
+  | "mark-read"
+  // Session management (design M5): the host rebuilds and checks every request itself.
+  | "session-roots"
+  | "create-session"
+  | "rename-session"
+  | "session-config"
+  | "set-session-config"
+  // The phone's reads of files and conversations (design M6)
+  | "workspace-files"
+  | "session-files"
+  | "session-file"
+  | "search";
 
 export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermission> = {
   state: "view",
@@ -236,6 +262,7 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "git-status": "view",
   diff: "view",
   artifact: "view",
+  usage: "view",
   "send-message": "control",
   steer: "control",
   "queue-follow-up": "control",
@@ -246,6 +273,17 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "pending-questions": "view",
   "answer-question": "control",
   "mark-read": "control",
+  // Only a device that may create sessions needs the folders they may start in.
+  "session-roots": "control",
+  "create-session": "control",
+  "rename-session": "control",
+  "session-config": "view",
+  "set-session-config": "control",
+  // A view-only device sees names, as it already sees the conversation; a file's contents need control.
+  "workspace-files": "view",
+  "session-files": "view",
+  "session-file": "control",
+  search: "view",
 };
 
 export function remoteOperationRequiresControl(operation: RemoteOperationName): boolean {
@@ -265,6 +303,7 @@ export const REMOTE_API = {
   state: "/api/state",
   historySessions: "/api/history-sessions",
   events: "/api/events",
+  usage: "/api/usage",
   operations: "/api/operations",
   operation: (operationId: string) =>
     `/api/operations/${encodeURIComponent(operationId)}`,
@@ -298,6 +337,23 @@ export const REMOTE_API = {
     `${REMOTE_API.session(sessionId)}/questions`,
   answerQuestion: (sessionId: string, gateId: string) =>
     `${REMOTE_API.session(sessionId)}/questions/${encodeURIComponent(gateId)}/answer`,
+  // Session management (design M5); a new session is a POST to `sessions`.
+  sessionRoots: "/api/session-roots",
+  rename: (sessionId: string) => `${REMOTE_API.session(sessionId)}/rename`,
+  sessionConfigOptions: (sessionId: string) => `${REMOTE_API.session(sessionId)}/config-options`,
+  sessionConfig: (sessionId: string) => `${REMOTE_API.session(sessionId)}/config`,
+  // Files and search (design M6); a path and a query travel in the query string.
+  workspaceFiles: (sessionId: string) => `${REMOTE_API.session(sessionId)}/workspace-files`,
+  sessionFiles: (sessionId: string) => `${REMOTE_API.session(sessionId)}/files`,
+  sessionFile: (sessionId: string) => `${REMOTE_API.session(sessionId)}/file`,
+  search: "/api/search",
+  // Another computer's shells (M3/M4) are their own route family, outside the operation table and the shared
+  // session state: only a device the owner gave terminal access reaches them.
+  terminals: "/api/terminals",
+  terminal: (sessionId: string) => `/api/terminals/${encodeURIComponent(sessionId)}`,
+  terminalScreen: (sessionId: string) => `${REMOTE_API.terminal(sessionId)}/screen`,
+  terminalStream: (sessionId: string) => `${REMOTE_API.terminal(sessionId)}/stream`,
+  terminalInput: (sessionId: string) => `${REMOTE_API.terminal(sessionId)}/input`,
 } as const;
 
 const OPERATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u;
@@ -363,6 +419,51 @@ export interface RemoteAccessBridge {
   refresh(): Promise<void>;
 }
 
+/** At most this many lines of a terminal's history come with one screen read. */
+export const REMOTE_TERMINAL_SCREEN_MAX_LINES = 500;
+
+/** One read of another computer's terminal: its screen and the history above it, as plain text. */
+export interface RemoteTerminalScreen {
+  text: string;
+  /** hc read the whole screen; false when it says the text is partial. */
+  complete: boolean;
+  /** When the host read it. */
+  at: string;
+}
+
+/** How a phone's live view of another computer's terminal ended (mobile M4). */
+export type RemoteTerminalViewEnd =
+  /** The terminal's program exited. */
+  | { kind: "exited"; exitCode: number }
+  /** The host closed the view: access was taken away, the terminal changed size, input went missing, … */
+  | { kind: "closed"; reason: string }
+  /** The view never opened; `status` is the host's answer when there was one. */
+  | { kind: "refused"; status?: number; message: string }
+  /** The connection to the host, or the host's to the terminal, dropped. */
+  | { kind: "dropped" };
+
+export interface RemoteTerminalHandlers {
+  /** The view is attached: draw exactly this grid, which the phone never changes. */
+  onReady(grid: { cols: number; rows: number }): void;
+  onOutput(data: string): void;
+  /** An input got no answer: whether it ran is unknown, and it was not sent again. */
+  onUncertain?(): void;
+  onEnd(end: RemoteTerminalViewEnd): void;
+}
+
+/** One live view: what is typed goes in order, one request at a time; nothing is ever sent twice. */
+export interface RemoteTerminalConnection {
+  send(data: string): void;
+  close(): void;
+}
+
+/** What a phone can do with another computer's terminal it was allowed to open. */
+export interface RemoteTerminalBridge {
+  readScreen(sessionId: string, lines?: number): Promise<RemoteTerminalScreen>;
+  /** A live view with typing (mobile M4); absent where the host has none. */
+  open?(sessionId: string, handlers: RemoteTerminalHandlers): RemoteTerminalConnection;
+}
+
 export interface RemoteDesktopBridge {
   getState(): Promise<RemoteAccessState>;
   setEnabled(enabled: boolean): Promise<RemoteAccessState>;
@@ -376,4 +477,8 @@ export interface RemoteDesktopBridge {
   revokeDevice(deviceId: string): Promise<RemoteAccessState>;
   forgetDevice(deviceId: string): Promise<RemoteAccessState>;
   refresh(): Promise<RemoteAccessState>;
+  /** Terminal access for one control device; absent from a main without terminals. */
+  setDeviceTerminal?(deviceId: string, enabled: boolean): Promise<RemoteAccessState>;
+  /** Whether a phone with terminal access may open this other computer's shells. */
+  setTerminalMachine?(machineId: string, allowed: boolean): Promise<RemoteAccessState>;
 }

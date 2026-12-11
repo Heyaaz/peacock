@@ -7,9 +7,11 @@ import type {
   SubagentSnapshot,
 } from "../../shared/agent-contract";
 import type { AgentBackend } from "../backend/agent-backend";
+import { backendSupports } from "../backend/backend-actions";
 import type { AgentSession, ToolActivity, TranscriptItem } from "../backend/types";
 import { Bot, ChevronRight, Copy, RotateCcw, Target, X } from "lucide-react";
 import { todoStatusView } from "./todo-status";
+import { PanelListButton } from "./panel-launcher";
 import { PullRequestSection } from "./pull-request-section";
 import { turnDiffReasonText, turnStartLabel } from "./turn-diff-text";
 import type { DiffScope } from "../../shared/turn-diff";
@@ -61,13 +63,30 @@ export interface InspectorProps {
   resuming?: boolean;
   onResume?: () => void;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
   revealToolId?: string;
+}
+
+/**
+ * What a tool call reads as in a work card. A refused call is not a breakage: it gets its own word
+ * and a calm dot where a failure is red. The snapshot's own statuses stay what the runtime reports
+ * (a refusal is "failed" there), so the card knows a refusal by a flag of its own.
+ */
+type InspectorWork = SubagentSnapshot & { refused?: boolean };
+
+function toolWorkStatus(status: ToolActivity["status"]): Pick<InspectorWork, "status" | "refused"> {
+  if (status === "running") return { status: "running" };
+  if (status === "pending" || status === "approval-required") return { status: "waiting" };
+  if (status === "denied") return { status: "failed", refused: true };
+  if (status === "failed" || status === "cancelled") return { status: "failed" };
+  return { status: "completed" };
 }
 
 const InspectorWorkCard = memo(function InspectorWorkCard({
   work,
   highlighted,
-}: { work: SubagentSnapshot; highlighted: boolean }) {
+}: { work: InspectorWork; highlighted: boolean }) {
   useLanguage();
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -78,13 +97,14 @@ const InspectorWorkCard = memo(function InspectorWorkCard({
     ref.current.scrollIntoView({ block: "nearest" });
     ref.current.focus();
   }, [highlighted]);
+  const state = work.refused ? "denied" : work.status;
   return (
     <details ref={ref} tabIndex={-1}
-      className={`subagent-card subagent-card--${work.status}${highlighted ? " is-search-reveal" : ""}`}>
+      className={`subagent-card subagent-card--${state}${highlighted ? " is-search-reveal" : ""}`}>
       <summary>
-        <span className={`subagent-state subagent-state--${work.status}`} />
+        <span className={`subagent-state subagent-state--${state}`} />
         <strong>{work.label}</strong>
-        <em>{work.status === "running" ? t("작업 중") : work.status === "waiting" ? t("대기") : work.status === "failed" ? t("실패") : t("완료")}</em>
+        <em>{work.refused ? t("거절함") : work.status === "running" ? t("작업 중") : work.status === "waiting" ? t("대기") : work.status === "failed" ? t("실패") : t("완료")}</em>
       </summary>
       <small>{[work.role, work.id].filter(Boolean).join(" · ")}</small>
       {work.objective && <p>{work.objective}</p>}
@@ -109,13 +129,14 @@ function InspectorView({
   resuming = false,
   onResume,
   onClose,
+  onBack,
   revealToolId,
 }: InspectorProps) {
   useLanguage();
   const shellWork = useMemo(() => transcript.filter(
     (item): item is ToolActivity => item.kind === "tool" && /^(bash|shell|exec|execute)$/iu.test(item.name),
   ), [transcript]);
-  const subagents: SubagentSnapshot[] = useMemo(
+  const subagents: InspectorWork[] = useMemo(
     () =>
       liveSubagents.length > 0
         ? liveSubagents
@@ -124,17 +145,10 @@ function InspectorView({
               (item): item is ToolActivity =>
                 item.kind === "tool" && /^(task|subagent)$/iu.test(item.name),
             )
-            .map((tool): SubagentSnapshot => ({
+            .map((tool): InspectorWork => ({
               id: tool.id,
               label: subagentLabel(tool),
-              status:
-                tool.status === "running"
-                  ? "running"
-                  : tool.status === "failed" || tool.status === "denied" || tool.status === "cancelled"
-                    ? "failed"
-                    : tool.status === "approval-required" || tool.status === "pending"
-                      ? "waiting"
-                      : "completed",
+              ...toolWorkStatus(tool.status),
               detail: tool.output,
             })),
     [liveSubagents, transcript],
@@ -143,6 +157,7 @@ function InspectorView({
     <aside className="inspector">
       <header>
         <strong>{t("세션 정보")}</strong>
+        {onBack && <PanelListButton onClick={onBack} />}
         <button className="icon-button" type="button" onClick={onClose}>
           <X size={17} />
         </button>
@@ -198,8 +213,7 @@ function InspectorView({
           <summary><h3>{t("셸 작업")}</h3><ChevronRight size={12} aria-hidden /></summary>
         <p>{t("이 대화의 셸 실행 기록입니다.")}</p>
         {shellWork.map((tool) => <InspectorWorkCard key={tool.id} highlighted={tool.id === revealToolId}
-          work={{ id: tool.id, label: tool.description,
-            status: tool.status === "running" ? "running" : tool.status === "pending" || tool.status === "approval-required" ? "waiting" : tool.status === "failed" || tool.status === "denied" || tool.status === "cancelled" ? "failed" : "completed",
+          work={{ id: tool.id, label: tool.description, ...toolWorkStatus(tool.status),
             objective: tool.command, detail: tool.output }} />)}
         {shellWork.length === 0 && <p>{t("보고된 셸 작업이 없습니다.")}</p>}
         </details>
@@ -217,7 +231,8 @@ export function GoalProgressRow({
 }: {
   goal: GoalSnapshot;
   busy: boolean;
-  onOperate: (operation: GoalOperation) => void;
+  /** Pauses, resumes, completes or drops the goal; absent where the backend cannot (a phone), and the row only reports. */
+  onOperate?: (operation: GoalOperation) => void;
 }) {
   const [listOpen, setListOpen] = useState(false);
   const listId = useId();
@@ -267,6 +282,7 @@ export function GoalProgressRow({
       ) : (
         <span className="goal-progress-copy">{copy}</span>
       )}
+      {onOperate && (
       <span className="goal-progress-actions">
         {goal.mode === "paused" ? (
           offers("resume") && (
@@ -300,6 +316,7 @@ export function GoalProgressRow({
           {t("해제")} </button>
         )}
       </span>
+      )}
       {hasList && listOpen && (
         <div className="goal-progress-list" id={listId}>
           {tasks.length > 0 && (
@@ -441,6 +458,7 @@ export function DiffPanel({
   refreshKey,
   scope = "all",
   onScopeChange,
+  onBack,
 }: {
   session: AgentSession;
   backend: AgentBackend;
@@ -448,6 +466,8 @@ export function DiffPanel({
   loading: boolean;
   onRefresh: () => void;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
   /** What the diff is of; the choice is offered only where `onScopeChange` is given and the host says a turn can be read alone. */
   scope?: DiffScope;
   onScopeChange?: (scope: DiffScope) => void;
@@ -704,6 +724,7 @@ export function DiffPanel({
     <aside className="diff-panel">
       <header>
         <strong>{t("변경된 파일")}</strong>
+        {onBack && <PanelListButton onClick={onBack} />}
         <button className="icon-button" type="button" onClick={onClose}>
           <X size={16} />
         </button>
@@ -761,7 +782,7 @@ export function DiffPanel({
         <p className="diff-scope__reason">{turnStartLabel(diff.turn.startedAt)}</p>
       )}
       {gitError && <p className="diff-error">{gitError}</p>}
-      {session.worktree?.managed ? (
+      {!backendSupports(backend, "gitWrite") ? null : session.worktree?.managed ? (
         <section className="git-actions">
           <div className="git-file-list">
             {git?.files.map((file) => (

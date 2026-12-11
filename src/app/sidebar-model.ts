@@ -89,16 +89,23 @@ export interface SessionRowNode {
 }
 
 /** How the rail sections its unpinned rows. */
-export type SessionGrouping = "status" | "project";
+export type SessionGrouping = "status" | "project" | "machine";
 
-/** The project a row belongs to: the main working tree of its repository, or its folder. */
+/** Section id for the local Mac bucket in machine-grouped view. */
+export const LOCAL_MACHINE_SECTION_ID = "local:this-mac";
+
+export type SessionSectionKind = "local-machine" | "project" | "remote-machine";
+
+/** The project or machine a row belongs to. */
 export interface SessionProjectRef {
   id: string;
   name: string;
+  kind?: SessionSectionKind;
+  machineId?: string;
 }
 
 export interface SessionGroupBlock {
-  /** A `SessionGroupId`, or `project:<root>` for a project section. */
+  /** A `SessionGroupId`, or `project:<id>` for a project/machine section. */
   id: string;
   label: string;
   /**
@@ -111,11 +118,13 @@ export interface SessionGroupBlock {
    * past the cap, so the control that closes it again stays reachable.
    */
   overflow: number;
-  /** Set on a project section, whose header folds it. */
+  /** Set on a project or machine section, whose header folds it. */
   project?: {
     collapsed: boolean;
     /** Families with a working member, shown on the header while it is folded. */
     working: number;
+    kind?: SessionSectionKind;
+    machineId?: string;
   };
 }
 
@@ -555,10 +564,13 @@ export function sessionListModel(
       entry.roots.push(root);
       byProject.set(ref.id, entry);
     }
-    // Sections keep a fixed place, ordered like the project selector, so a row
-    // updating in one project does not move the others.
+    const sectionRank = (kind?: SessionSectionKind): number =>
+      kind === "local-machine" ? 0 : kind === "remote-machine" ? 2 : 1;
+    // Sections keep a fixed place: local machine/projects first, remote machines after,
+    // alphabetically within each tier so updating one row never shuffles sections.
     const sections = [...byProject.values()].sort(
       (left, right) =>
+        sectionRank(left.ref.kind) - sectionRank(right.ref.kind) ||
         left.ref.name.localeCompare(right.ref.name) ||
         left.ref.id.localeCompare(right.ref.id),
     );
@@ -571,6 +583,8 @@ export function sessionListModel(
       pushBlock(projectSectionId(ref.id), ref.name, roots, {
         collapsed: collapsedProjects?.has(ref.id) ?? false,
         working: roots.filter((root) => groupOf(root) === "working").length,
+        ...(ref.kind ? { kind: ref.kind } : {}),
+        ...(ref.machineId ? { machineId: ref.machineId } : {}),
       });
     }
   }

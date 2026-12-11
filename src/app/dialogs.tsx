@@ -1,4 +1,11 @@
-import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import type { GlobalSearchResult, ProductivityDesktopBridge } from "../../shared/productivity-ipc";
+import {
+  sessionSearchTerms,
+  withoutSessionHits,
+  type MatchPreview,
+  type SessionSearchField,
+  type SessionSearchHit,
+} from "../../shared/session-search";
 import type {
   AgentKindId,
   AgentPreferencesMap,
@@ -14,6 +21,7 @@ import { initialAgent } from "./agent-choice";
 import { ANTIGRAVITY_MODES, CLAUDE_PERMISSION_MODES, OMP_APPROVAL_MODES, type AgentLaunchOptions } from "../../shared/agent-launch";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
+import type { RemoteSessionRoot } from "../../shared/remote-mobile";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import {
   FileSearch,
@@ -23,12 +31,13 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { directoryName, sessionTitleText } from "./format";
 import { Dropdown } from "./primitives";
+import "./phone-sheets.css";
 
 
 /** What a new session opens: GJC in the app, or a terminal for any other agent. */
@@ -69,6 +78,12 @@ export interface NewSessionDialogProps {
   agentDefaults?: AgentPreferencesMap;
   /** Whether the backend runs terminal sessions (the desktop's GJC backend); otherwise only GJC is offered. */
   terminalSessions?: boolean;
+  /**
+   * The only folders a session may start in, when the host decides them (a phone, design M5).
+   * The folder is then picked from this list, in place of the system picker, and the session
+   * always works in the folder itself: a phone does not make worktrees.
+   */
+  loadWorkspaceChoices?: () => Promise<RemoteSessionRoot[]>;
   onCancel: () => void;
   /** A promise keeps the dialog open until it settles; a rejection is shown in it. */
   onCreate: (input: NewSessionInput) => void | Promise<void>;
@@ -88,6 +103,7 @@ export function NewSessionDialog({
   choice,
   agentDefaults = {},
   terminalSessions = false,
+  loadWorkspaceChoices,
   onCancel,
   onCreate,
 }: NewSessionDialogProps) {
@@ -134,6 +150,34 @@ export function NewSessionDialog({
   >(undefined);
   const settingsBridge = window.agentControlDesktop?.settings;
   const images = prefill?.images ?? [];
+  // The host's list of folders, for a phone; null while it loads.
+  const [workspaceChoices, setWorkspaceChoices] = useState<RemoteSessionRoot[] | null>(null);
+  const [workspaceChoicesError, setWorkspaceChoicesError] = useState("");
+  const hostChoosesFolder = loadWorkspaceChoices !== undefined;
+
+  useEffect(() => {
+    if (!loadWorkspaceChoices) return;
+    let current = true;
+    loadWorkspaceChoices().then(
+      (roots) => {
+        if (!current) return;
+        setWorkspaceChoices(roots);
+        // what the dialog opened on stays when the host offers it; otherwise the first offered folder
+        setWorkspace((chosen) =>
+          roots.some((root) => root.root === chosen) ? chosen : (roots[0]?.root ?? ""),
+        );
+      },
+      (error: unknown) => {
+        if (!current) return;
+        setWorkspaceChoices([]);
+        setWorkspaceChoicesError(error instanceof Error ? error.message : String(error));
+        setWorkspace("");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [loadWorkspaceChoices]);
 
   useEffect(() => {
     if (!workspace || !settingsBridge) return;
@@ -178,10 +222,13 @@ export function NewSessionDialog({
   // An answer for a folder the user has since left must not decide anything.
   const info = inspection?.workspace === workspace ? inspection.info : undefined;
   // a project that starts new sessions in a worktree by default opens the dialog on it
-  const isolation = pickedIsolation ?? (info?.newSessionWorktreeRoot ? "worktree" : "workspace");
+  const isolation = hostChoosesFolder
+    ? "workspace"
+    : (pickedIsolation ?? (info?.newSessionWorktreeRoot ? "worktree" : "workspace"));
   const broad = !terminal && info?.broad === true;
   const showIsolation =
-    info?.git === true || isolation === "worktree" || prefill?.mainCheckout === true;
+    !hostChoosesFolder &&
+    (info?.git === true || isolation === "worktree" || prefill?.mainCheckout === true);
   const agentEntry = agentCatalogEntry(agentKind);
   const modes = permissionModes(agentKind);
 
@@ -404,6 +451,32 @@ export function NewSessionDialog({
               )}
           </fieldset>
         )}
+        {hostChoosesFolder ? (
+          <div className="new-session-field">
+            <span>{t("폴더")}</span>
+            {workspaceChoices === null ? (
+              <p className="new-session-field__note">{t("호스트에서 프로젝트 폴더를 불러오는 중…")}</p>
+            ) : workspaceChoices.length > 0 ? (
+              <Dropdown
+                ariaLabel={t("폴더")}
+                value={workspace}
+                options={workspaceChoices.map((root) => ({
+                  value: root.root,
+                  label: root.name,
+                  description: root.root,
+                }))}
+                onChange={setWorkspace}
+              />
+            ) : (
+              <p className="new-session-field__note" role="alert">
+                {workspaceChoicesError || t("휴대폰에서 시작할 수 있는 프로젝트 폴더가 없습니다. 이 Mac에서 먼저 그 폴더의 세션을 열어 주세요.")}
+              </p>
+            )}
+            <small className="new-session-field__note">
+              {t("휴대폰에서는 이 Mac이 이미 쓰고 있는 프로젝트 폴더에서만 새 세션을 시작할 수 있습니다.")}
+            </small>
+          </div>
+        ) : (
         <label>
           <span>{t("폴더")}</span>
           <div className="project-location-field">
@@ -421,6 +494,7 @@ export function NewSessionDialog({
             </button>
           </div>
         </label>
+        )}
         {broad && (
           <p className="broad-workspace-warning" role="alert">
             {t("홈·문서·바탕화면처럼 넓은 폴더입니다. 에이전트가 이 폴더 안의 모든 파일을 읽고 바꿀 수 있습니다. 작업할 프로젝트 폴더를 따로 고르는 것을 권장합니다.")}
@@ -624,29 +698,95 @@ export function ResumeSessionDialog({
   );
 }
 
+/** What a search row opens: the session, and the message in it when the row names one. */
+export interface SearchTarget {
+  sessionId: string;
+  itemId?: string;
+}
+
+/** Where in a session a search matched, as the row says it. */
+function searchFieldLabel(field: SessionSearchField): string {
+  if (field === "title") return t("제목");
+  return field === "firstMessage" ? t("첫 메시지") : t("마지막 메시지");
+}
+
+function MatchedText({ preview }: { preview: MatchPreview }) {
+  return (
+    <>
+      {preview.before}
+      <mark>{preview.match}</mark>
+      {preview.after}
+    </>
+  );
+}
+
+/** What a session row opens: its message when it names one, otherwise just the session. */
+function sessionHitTarget(hit: SessionSearchHit): SearchTarget {
+  return { sessionId: hit.sessionId, ...(hit.itemId === undefined ? {} : { itemId: hit.itemId }) };
+}
+
+/** Said once per change, never per row: how many rows the words found, or why there are none. */
+function resultsStatus({
+  query,
+  loading,
+  error,
+  settled,
+  count,
+}: {
+  query: string;
+  loading: boolean;
+  error: string;
+  settled: boolean;
+  count: number;
+}): string {
+  if (!query.trim()) return "";
+  if (loading) return t("대화 인덱스를 검색하는 중…");
+  if (error) return error;
+  if (!settled) return "";
+  if (count === 0) return t("검색 결과가 없습니다");
+  return count === 1 ? t("결과 1개") : t`결과 ${count}개`;
+}
+
 export function GlobalSearchDialog({
   query,
   onQueryChange,
   onClose,
   onPick,
+  search,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
   onClose: () => void;
-  onPick: (result: GlobalSearchResult) => void;
+  onPick: (target: SearchTarget) => void;
+  /**
+   * The search a phone runs through the host (design M6), which answers only with sessions the
+   * phone can see; absent, the desktop searches its own index.
+   */
+  search?: Pick<ProductivityDesktopBridge, "searchTranscripts" | "searchSessions">;
 }) {
   const [results, setResults] = useState<GlobalSearchResult[]>([]);
+  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [resolvedQuery, setResolvedQuery] = useState("");
+  // The highlighted row belongs to the words it was chosen under: other words show other rows,
+  // so it falls back to the first one without an effect having to reset it.
+  const [cursor, setCursor] = useState({ query, index: 0 });
+  const listId = useId();
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // A word an input method has not committed yet. Its text is already in the box, but the input
+  // method still holds it: emptying the box now would bring its last syllable back with the next key.
+  const composingRef = useRef(false);
 
   useEffect(() => {
-    const bridge = window.agentControlDesktop?.productivity;
+    const bridge = search ?? window.agentControlDesktop?.productivity;
     const value = query.trim();
     if (!bridge || !value) {
       queueMicrotask(() => {
         setLoading(false);
         setResults([]);
+        setSessionHits([]);
         setResolvedQuery("");
       });
       return;
@@ -655,11 +795,15 @@ export function GlobalSearchDialog({
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError("");
-      void bridge
-        .searchTranscripts(value, 40)
-        .then((hits) => {
+      // Sessions are asked for only from two characters on; a shorter query would match nearly all.
+      void Promise.all([
+        bridge.searchTranscripts(value, 40),
+        sessionSearchTerms(value).length > 0 ? bridge.searchSessions(value, 20) : Promise.resolve([]),
+      ])
+        .then(([hits, sessions]) => {
           if (active) {
             setResults(hits);
+            setSessionHits(sessions);
             setResolvedQuery(value);
           }
         })
@@ -675,7 +819,72 @@ export function GlobalSearchDialog({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, search]);
+
+  const settled = !loading && resolvedQuery === query.trim();
+  // The first or last message that matched is already a session row; it is not listed twice.
+  const messageRows = withoutSessionHits(results, sessionHits);
+  const showHeadings = sessionHits.length > 0 && messageRows.length > 0;
+  // What Enter opens for each row the keys can reach: session rows, then transcript rows, as
+  // drawn. Rows are drawn only once the answer is for these words, so a highlight never moves
+  // over rows that are about to be replaced.
+  const options: SearchTarget[] = settled ? [...sessionHits.map(sessionHitTarget), ...messageRows] : [];
+  const active = cursor.query === query ? Math.max(0, Math.min(cursor.index, options.length - 1)) : 0;
+  const optionId = (index: number) => `${listId}-option-${index}`;
+  const optionProps = (index: number) => ({
+    id: optionId(index),
+    role: "option" as const,
+    "aria-selected": index === active,
+    // Focus stays in the box; the box names the highlighted row (aria-activedescendant).
+    tabIndex: -1,
+    // Moving, not entering: a row that scrolls under a resting pointer must not take the highlight.
+    onMouseMove: () => {
+      if (index !== active) setCursor({ query, index });
+    },
+  });
+  const moveTo = (index: number) => {
+    setCursor({ query, index });
+    // The first row shows its heading too; any other only has to come into view.
+    if (index === 0 && resultsRef.current) resultsRef.current.scrollTop = 0;
+    else document.getElementById(optionId(index))?.scrollIntoView?.({ block: "nearest" });
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // An input method's Enter picks a character, and its arrows pick a candidate: not the list's.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      // One layer at a time, as a search field takes it everywhere: the words go first, the
+      // dialog on the next press.
+      if (query !== "") {
+        event.preventDefault();
+        event.stopPropagation();
+        onQueryChange("");
+      } else {
+        onClose();
+      }
+      return;
+    }
+    // Shift+Home selects the box's text, Cmd+Down moves its caret: those stay the box's.
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const count = options.length;
+    if (count === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveTo((active + 1) % count);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveTo((active - 1 + count) % count);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      moveTo(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      moveTo(count - 1);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const picked = options[active];
+      if (picked) onPick(picked);
+    }
+  };
 
   return (
     <div
@@ -693,17 +902,61 @@ export function GlobalSearchDialog({
         <header>
           <Search size={18} />
           <input
+            ref={inputRef}
             autoFocus
+            role="combobox"
+            aria-label={t("메시지, 파일, 도구 실행 검색")}
+            aria-autocomplete="list"
+            aria-expanded={options.length > 0}
+            aria-controls={`${listId}-list`}
+            aria-activedescendant={options.length > 0 ? optionId(active) : undefined}
+            autoComplete="off"
+            spellCheck={false}
             value={query}
             placeholder={t("메시지, 파일, 도구 실행 검색")}
             onChange={(event) => onQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") onClose();
+            onCompositionStart={() => {
+              composingRef.current = true;
             }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            // Leaving the box commits or drops the word either way.
+            onBlur={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={onKeyDown}
           />
+          {query !== "" && (
+            <button
+              type="button"
+              className="global-search-clear"
+              aria-label={t("검색어 지우기")}
+              // Focus stays in the box, so the next key still types or moves the highlight.
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                // The × keeps focus in the box (mousedown is held back), so a word being composed
+                // would stay open under the cleared box; it is committed or cancelled first.
+                if (composingRef.current) return;
+                onQueryChange("");
+                inputRef.current?.focus();
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
           <kbd>ESC</kbd>
         </header>
-        <div className="global-search-results">
+        <p className="global-search-status" role="status" aria-live="polite">
+          {resultsStatus({ query, loading, error, settled, count: options.length })}
+        </p>
+        <div
+          className="global-search-results"
+          id={`${listId}-list`}
+          ref={resultsRef}
+          {...(options.length > 0 ? { role: "listbox", "aria-label": t("검색 결과") } : {})}
+        >
           {!query.trim() && (
             <div className="global-search-empty">
               <FileSearch size={24} />
@@ -719,21 +972,49 @@ export function GlobalSearchDialog({
             </div>
           )}
           {error && <p className="diff-error">{error}</p>}
-          {!loading &&
-            resolvedQuery === query.trim() &&
+          {settled &&
             query.trim() &&
             !error &&
-            results.length === 0 && (
+            results.length === 0 &&
+            sessionHits.length === 0 && (
               <div className="global-search-empty">
                 <strong>{t("검색 결과가 없습니다")}</strong>
               </div>
             )}
-          {!loading &&
-            resolvedQuery === query.trim() &&
-            results.map((result) => (
+          {settled && showHeadings && (
+            <h3 className="global-search-heading" role="presentation">
+              {t("세션 결과")}
+            </h3>
+          )}
+          {settled &&
+            sessionHits.map((hit, index) => (
+              <button
+                type="button"
+                key={`session-${hit.sessionId}-${hit.field}`}
+                {...optionProps(index)}
+                onClick={() => onPick(sessionHitTarget(hit))}
+              >
+                <span>
+                  <strong>{hit.sessionTitle}</strong>
+                  <small>{hit.workspace}</small>
+                </span>
+                <p>
+                  <MatchedText preview={hit.preview} />
+                </p>
+                <code>{searchFieldLabel(hit.field)}</code>
+              </button>
+            ))}
+          {settled && showHeadings && (
+            <h3 className="global-search-heading" role="presentation">
+              {t("대화 내용")}
+            </h3>
+          )}
+          {settled &&
+            messageRows.map((result, index) => (
               <button
                 type="button"
                 key={`${result.sessionId}-${result.itemId}`}
+                {...optionProps(sessionHits.length + index)}
                 onClick={() => onPick(result)}
               >
                 <span>

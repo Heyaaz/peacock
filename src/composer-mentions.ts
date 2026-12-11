@@ -38,6 +38,25 @@ export function withoutMention(
   return { value: before + after, caret: before.length };
 }
 
+/**
+ * The draft with a chosen mention written out as `@path `, and where the caret goes. A phone's
+ * mention (design M6) attaches nothing: it names a file of the session's folder, which the agent
+ * reads on the Mac itself.
+ */
+export function withMentionText(
+  value: string,
+  token: MentionToken,
+  path: string,
+): { value: string; caret: number } {
+  const before = value.slice(0, token.start);
+  const after = value.slice(token.end);
+  const written = `@${path}`;
+  return {
+    value: before + written + (after.startsWith(" ") ? after : ` ${after}`),
+    caret: before.length + written.length + 1,
+  };
+}
+
 /** A file list prepared once so each keystroke only scans lower-cased strings. */
 export interface MentionCandidates {
   paths: readonly string[];

@@ -14,7 +14,7 @@ import type {
   NotificationPreferences,
 } from "../../shared/agent-contract";
 import type { AgentControlPreferences, BackendConnection } from "../backend/types";
-import { ArrowLeft, Bot, ChevronRight, FolderGit2, FolderOpen, ShieldCheck, SlidersHorizontal, Smartphone, Wrench, X } from "lucide-react";
+import { ArrowLeft, Bot, ChevronRight, FolderGit2, FolderOpen, MonitorSmartphone, ShieldCheck, SlidersHorizontal, Wrench, X } from "lucide-react";
 import {
   DEFAULT_DESKTOP_INTEGRATION,
   type DesktopIntegrationPreferences,
@@ -26,9 +26,11 @@ import { readStoredTheme, setThemeMode, type ThemeMode } from "../theme";
 import { getLanguage, setLanguageMode, t, useLanguageMode } from "../i18n";
 import { LazyViewBoundary } from "./lazy-boundary";
 import { AutomationPanel, ManagementPanel } from "./panels";
+import { UsageReportPanel } from "./usage-report";
 import { Dropdown } from "./primitives";
 import { AppUpdateRow } from "./app-update-row";
 import { QuickInputShortcutRow } from "./quick-input-shortcut-row";
+import { useNudgesEnabled } from "./nudge-store";
 import { GjcSettingsPanel } from "./gjc-settings-panel";
 import { AgentsSettingsPanel } from "./agents-settings-panel";
 import { ApprovalSettingsPanel } from "./approval-settings-panel";
@@ -36,9 +38,20 @@ import { ProjectSettingsPanel, type ProjectChoice } from "./project-settings-pan
 import { gjcApprovalLabel } from "./settings-model";
 import { AdvancedSettingsPanel } from "./advanced-settings-panel";
 import { SettingsSection } from "./settings-layout";
+import { ShortcutTable } from "./shortcuts-panel";
+import { formatShortcut, shortcut } from "../../shared/shortcuts";
+
+import { WatchSettingsSection } from "./watch-section";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
-const RemoteAccessPanel = lazy(() =>
-  import("./remote-access-panel").then((mod) => ({ default: mod.RemoteAccessPanel })),
+import { useTerminalRenderer, type TerminalRendererKind } from "./terminal-renderer-pref";
+import {
+  TERMINAL_THEME_OPTIONS,
+  useTerminalAppearance,
+  type TerminalThemePresetId,
+} from "./terminal-prefs";
+// The QR code library and both connection bridges load with this page, not with the dialog.
+const DeviceConnectionsTab = lazy(() =>
+  import("./device-connections-tab").then((mod) => ({ default: mod.DeviceConnectionsTab })),
 );
 
 export interface SettingsDialogProps {
@@ -65,15 +78,19 @@ export interface SettingsDialogProps {
   onLogin?: () => void;
   /** The repositories the window knows, for the project page. */
   projects?: readonly ProjectChoice[];
+  /** Opens a remote terminal session created or picked on 기기 연결. */
+  onOpenRemoteSession?: (sessionId: string) => void;
+  /** Opens the remote file viewer for a connected computer from 기기 연결. */
+  onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
 }
 
-/** The five pages, and GJC's own pages under 에이전트. */
+/** The settings pages, and GJC's own pages under 에이전트. */
 export type SettingsTab =
   | "general"
   | "agents"
   | "approvals"
   | "projects"
-  | "remote"
+  | "devices"
   | "advanced"
   | "gjcSettings"
   | "mcp"
@@ -217,6 +234,8 @@ export function SettingsDialog({
   initialTab = "general",
   onLogin,
   projects = [],
+  onOpenRemoteSession,
+  onOpenRemoteFiles,
 }: SettingsDialogProps) {
   const detectedPreset = connection.modelPreset ?? DEFAULT_MODEL_PRESET;
   const fallbackPreferences: AgentControlPreferences = {
@@ -234,7 +253,10 @@ export function SettingsDialog({
   };
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
+  const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
+  const [terminalAppearance, updateTerminalAppearance] = useTerminalAppearance();
   const languageMode = useLanguageMode();
+  const [nudgesEnabled, setNudgesEnabled] = useNudgesEnabled();
   const [management, setManagement] = useState<ManagementSnapshot | null>(null);
   const [managementError, setManagementError] = useState("");
   const [managementLoading, setManagementLoading] = useState(false);
@@ -293,7 +315,7 @@ export function SettingsDialog({
     agents: t("에이전트"),
     approvals: t("승인 규칙"),
     projects: t("프로젝트"),
-    remote: t("원격·폰"),
+    devices: t("기기 연결"),
     advanced: t("고급"),
     gjcSettings: t("GJC 세부 설정"),
     mcp: t("MCP 서버"),
@@ -302,16 +324,16 @@ export function SettingsDialog({
     automations: t("자동화"),
   };
   const pageDescription: Record<SettingsTab, string> = {
-    general: t("모양, 새 세션, 알림, 데스크톱 동작"),
+    general: t("모양, 새 세션, 터미널, 알림, 데스크톱 동작"),
     agents: t("이 Mac의 에이전트와, 새 세션이 시작할 때 쓰는 설정"),
     approvals: t("묻지 않고 넘어가는 것과 승인할 수 있는 곳"),
     projects: t("프로젝트별 worktree 기본값, setup 스크립트, 복사할 파일"),
-    remote: t("휴대폰에서 이 Mac의 세션을 보고 조작합니다"),
+    devices: t("휴대폰과 다른 컴퓨터를 이 Mac에 연결합니다"),
     advanced: t("herdr-core, 데이터 폴더, 진단"),
     gjcSettings: t("터미널의 GJC와 함께 쓰는 설정입니다"),
     mcp: t("GJC가 불러오는 MCP 서버"),
     skills: t("GJC가 찾은 스킬과 설치한 플러그인"),
-    usage: t("GJC 세션의 모델별 토큰, 캐시, 비용"),
+    usage: t("GJC 기록의 기간별 토큰, 캐시, 비용"),
     automations: t("앱이 닫혀 있어도 정한 시간에 GJC 작업을 실행합니다"),
   };
   const navItems: { id: Exclude<SettingsTab, GjcPage>; label: string; icon: ReactNode }[] = [
@@ -319,7 +341,7 @@ export function SettingsDialog({
     { id: "agents", label: pageTitle.agents, icon: <Bot size={16} aria-hidden="true" /> },
     { id: "approvals", label: pageTitle.approvals, icon: <ShieldCheck size={16} aria-hidden="true" /> },
     { id: "projects", label: pageTitle.projects, icon: <FolderGit2 size={16} aria-hidden="true" /> },
-    { id: "remote", label: pageTitle.remote, icon: <Smartphone size={16} aria-hidden="true" /> },
+    { id: "devices", label: pageTitle.devices, icon: <MonitorSmartphone size={16} aria-hidden="true" /> },
     { id: "advanced", label: pageTitle.advanced, icon: <Wrench size={16} aria-hidden="true" /> },
   ];
 
@@ -504,7 +526,7 @@ export function SettingsDialog({
     if (
       !managementBridge ||
       management ||
-      !["mcp", "skills", "usage"].includes(tab)
+      !["mcp", "skills"].includes(tab)
     )
       return;
     let active = true;
@@ -847,6 +869,96 @@ export function SettingsDialog({
                 </div>
               </SettingsSection>
 
+              <SettingsSection
+                title={t("터미널")}
+                description={t("CLI 에이전트와 셸 화면의 렌더러, 테마, 글꼴 크기를 설정합니다. 바꾸면 바로 적용됩니다.")}
+              >
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("렌더러 엔진")}</strong>
+                    <small>{t("libghostty WASM은 WebGL2 가속·동기화 렌더·한글 조합 단축키를 지원합니다. WebGL2가 없으면 xterm.js로 자동 전환됩니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 렌더러 엔진")}
+                    value={terminalRenderer}
+                    options={[
+                      { value: "ghostty-wasm", label: t("libghostty WASM (권장)") },
+                      { value: "xterm", label: "xterm.js" },
+                    ]}
+                    onChange={(value) => setTerminalRenderer(value as TerminalRendererKind)}
+                  />
+                </div>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("터미널 테마")}</strong>
+                    <small>{t("‘앱 테마 자동’은 라이트/다크 모드에 맞춰 터미널 색상을 바꿉니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 테마")}
+                    value={terminalAppearance.themePreset}
+                    options={TERMINAL_THEME_OPTIONS.map((option) => ({
+                      value: option.id,
+                      label: t(option.label),
+                    }))}
+                    onChange={(value) =>
+                      updateTerminalAppearance({ themePreset: value as TerminalThemePresetId })
+                    }
+                  />
+                </div>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("글꼴 크기")}</strong>
+                    <small>{t("터미널에서 ⌘+ / ⌘- / ⌘0으로 바로 키우거나 되돌릴 수 있습니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 글꼴 크기")}
+                    value={String(terminalAppearance.fontSize)}
+                    options={[11, 12, 13, 14, 15, 16, 18, 20, 22].map((size) => ({
+                      value: String(size),
+                      label: size === 14 ? `${size}px (${t("기본")})` : `${size}px`,
+                    }))}
+                    onChange={(value) => updateTerminalAppearance({ fontSize: Number(value) })}
+                  />
+                </div>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("행간")}</strong>
+                    <small>{t("줄 사이 여백을 넓혀 한글과 TUI 출력을 읽기 편하게 합니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 행간")}
+                    value={String(terminalAppearance.lineHeight)}
+                    options={[
+                      { value: "1", label: "1.0" },
+                      { value: "1.1", label: "1.1" },
+                      { value: "1.15", label: `1.15 (${t("기본")})` },
+                      { value: "1.25", label: "1.25" },
+                      { value: "1.4", label: "1.4" },
+                      { value: "1.5", label: "1.5" },
+                    ]}
+                    onChange={(value) => updateTerminalAppearance({ lineHeight: Number(value) })}
+                  />
+                </div>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("안쪽 여백")}</strong>
+                    <small>{t("터미널 가장자리와 글자 사이 간격입니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 안쪽 여백")}
+                    value={String(terminalAppearance.padding)}
+                    options={[
+                      { value: "2", label: "2px" },
+                      { value: "6", label: "6px" },
+                      { value: "8", label: `8px (${t("기본")})` },
+                      { value: "12", label: "12px" },
+                      { value: "16", label: "16px" },
+                    ]}
+                    onChange={(value) => updateTerminalAppearance({ padding: Number(value) })}
+                  />
+                </div>
+              </SettingsSection>
+
               <SettingsSection title={t("새 세션")}>
                 <div className="settings-toggle-row">
                   <span>
@@ -963,7 +1075,23 @@ export function SettingsDialog({
                     </div>
                   );
                 })}
+                <label className="settings-toggle-row">
+                  <span>
+                    <strong>{t("한 번만 보여 주는 안내")}</strong>
+                    <small>
+                      {t("답을 복사하거나 자동화·긴 작업이 잘 끝난 직후에만, GitHub 별 요청 같은 안내를 한 번씩 보여 줍니다.")}
+                    </small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    aria-label={t("한 번만 보여 주는 안내")}
+                    checked={nudgesEnabled}
+                    onChange={(event) => setNudgesEnabled(event.target.checked)}
+                  />
+                </label>
               </SettingsSection>
+
+              <WatchSettingsSection bridge={window.agentControlDesktop?.watch} />
 
               <SettingsSection title={t("데스크톱")}>
                 {(
@@ -1037,6 +1165,14 @@ export function SettingsDialog({
                   />
                 </div>
               </SettingsSection>
+
+              <SettingsSection
+                title={t("키보드 단축키")}
+                description={t`${formatShortcut(shortcut("showShortcuts"))}로 어디서든 이 목록을 엽니다.`}
+                plain
+              >
+                <ShortcutTable card />
+              </SettingsSection>
             </div>
           )}
 
@@ -1056,16 +1192,19 @@ export function SettingsDialog({
               agents={preferences.agents ?? {}}
               permissionHandling={preferences.permissionHandling}
               onOpenAgent={openAgentCard}
-              onOpenRemote={() => setTab("remote")}
+              onOpenRemote={() => setTab("devices")}
             />
           )}
 
           {tab === "projects" && <ProjectSettingsPanel bridge={settingsBridge} projects={projects} />}
 
-          {tab === "remote" && (
+          {tab === "devices" && (
             <LazyViewBoundary>
               <Suspense fallback={null}>
-                <RemoteAccessPanel />
+                <DeviceConnectionsTab
+                  onOpenSession={onOpenRemoteSession}
+                  onOpenFiles={onOpenRemoteFiles}
+                />
               </Suspense>
             </LazyViewBoundary>
           )}
@@ -1073,7 +1212,16 @@ export function SettingsDialog({
           {tab === "advanced" && <AdvancedSettingsPanel bridge={settingsBridge} onLogin={onLogin} />}
 
           {tab === "gjcSettings" && <GjcSettingsPanel bridge={settingsBridge} />}
-          {(tab === "mcp" || tab === "skills" || tab === "usage") && (
+          {tab === "usage" && (
+            <div className="settings-stack">
+              {managementBridge ? (
+                <UsageReportPanel bridge={managementBridge} workspace={preferences.workspace} />
+              ) : (
+                <p className="settings-empty">{t("데스크톱 앱에서 볼 수 있습니다.")}</p>
+              )}
+            </div>
+          )}
+          {(tab === "mcp" || tab === "skills") && (
             <div className="settings-stack">
               {managementLoading && (
                 <p className="settings-empty">{t("불러오는 중…")}</p>

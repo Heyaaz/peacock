@@ -16,7 +16,7 @@ compatibility target is `0.19.0`); to install it yourself, run GJC's installer:
 curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/main/scripts/install.sh | sh
 ```
 
-The app is version `0.4.0`; that is the desktop app release version and is
+The app is version `0.5.0`; that is the desktop app release version and is
 separate from the GJC CLI version. Update each independently.
 
 Lookup order for the executable:
@@ -164,9 +164,26 @@ An authoritative command update replaces that provisional skill list. TUI-only
 commands and commands without a public SDK equivalent are not claimed as supported;
 desktop slash commands are not a complete copy of the CLI command surface.
 
+## Panels beside the conversation
+
+A chat's header holds one panel button (the right-panel icon) instead of a button for each panel.
+It opens a list in the right-hand slot: Open browser, Open files, View changed files, Session info,
+Subagents, Side chat (`⌘⇧B`), Open conversation tree and Continue with another agent. A session is
+offered only the ones it can use, and the button is left out where it has none. Choosing a panel opens it
+in the list's place; the conversation tree and the hand-off open their dialogs. The arrow keys, Home
+and End move through the list, and Esc closes it. While any panel (or the list) is open the button reads
+as pressed and closes them; a small list icon beside an open panel's close button goes back to the list.
+Each panel keeps its own width. On a window too narrow for the conversation beside it, the list is laid over
+the conversation like the other panels, and closes when a card waits on you.
+
+A terminal session (a shell, or a CLI agent shown as its terminal) has the same button and the same list,
+holding Open browser, Open files and View changed files, each only where the session offers it; the button is
+left out where there is none. The split buttons (side by side, top and bottom) stay in its header, ahead of the
+panel button.
+
 ## Side chat (`/btw`)
 
-`/btw <question>`, the header's Side chat button, or `⌘⇧B` opens a panel beside the
+`/btw <question>`, the Side chat entry of the header's panel button, or `⌘⇧B` opens a panel beside the
 conversation. The agent answers from the session's context and saves nothing, so
 the conversation gains no row: GJC answers through `btw.ask`, omp over RPC with its
 own `btw`. It works while a turn runs and does not affect that turn. Follow-ups
@@ -191,6 +208,18 @@ one-line JSON reply, and follows Settings > Agents > omp > Suggestions (on unles
 turned off). It is asked whether or not the window has focus, so a suggestion is
 waiting when you come back, and one that has not arrived after 30 seconds is
 dropped. Other agents' chats offer none.
+
+## Todo reminder
+
+In an omp chat, when the agent's todo list still has an item to do and five steps in
+a row call tools without writing the todo list, the app steers the running turn once
+to update it, so the list does not sit at "0 of N" until the end. Writing the todo
+list starts the count again, so a stale stretch is reminded once; a new request of
+yours, the end of the run, or a list with nothing left to do also starts it over.
+omp records the steer as a user message, so the transcript draws it as a dim
+"todo 알림" notice instead of your own bubble, and it never appears in the held-work
+chip. Settings > Agents > omp > todo reminder turns it off (on by default) and
+applies as soon as it is saved. GJC, Antigravity and terminal agents send none.
 
 ## Away recap
 
@@ -222,11 +251,14 @@ listing, and `@` stays plain text there.
 | `⌘T`        | New session: opens one on the default agent in the current folder at once (in a new worktree of the project when Settings > Projects says so), or the new-session dialog when the folder is a broad one (home, Documents, Desktop) or unknown |
 | `⌘1`–`⌘9`   | Select a session in sidebar order |
 | `⌘K`        | Search every session and message |
+| `⌘/`        | List every shortcut (from anywhere, terminal included; Settings > General has the same table) |
+| `⌘B`        | Collapse or expand the sidebar, terminal included. Drag the sidebar's edge to resize it (180–480 px, at most 40% of the window; double-click puts it back); the width and the open state are remembered |
 | `⌘F`        | Find in this conversation (not in a terminal) |
 | `⌥⌘U`       | Inbox |
 | `⌃⌥Space`   | Quick input from any app (the default; see [Quick input](#quick-input)) |
 | `⌘⇧B`       | Side chat |
-| `⌘↵` / `⌘⌫` | Allow / reject the focused approval card |
+| `⌘↵` / `⌘⌫` | Allow once / reject the focused approval card. `⌘↵` answers the card's starting choice (Allow once), never a folder or session grant listed before it |
+| `1`–`9`, `↑` / `↓`, Enter | Approval card: pick a choice by its number or with the arrows (the pointer passing over a choice picks nothing), Enter answers the picked one. The card starts on Allow once |
 | `1`–`9`, Enter | Answer a question card |
 | `Tab`       | Accept the suggested next message (GJC) |
 | `Shift+Tab` | Cycle thinking effort |
@@ -275,8 +307,11 @@ it and send in the new session.
 The inbox button next to the search box (`⌥⌘U`) lists, across every project, what
 waits for an approval or an answer, what failed, what finished since you last
 looked (Newly finished) and what is still running. Automation runs appear there
-too. It lists every session that reports its state, whichever agent runs it, and
-opening a session from it marks that session read.
+too: an automation that keeps failing is reported once (the first failure after a
+success), the failures after it stay in the automation's run history, and ten in a
+row switch it off with one last entry. Turning it back on starts the count over. It
+lists every session that reports its state, whichever agent runs it, and opening a
+session from it marks that session read.
 
 ## Session delete
 
@@ -406,8 +441,11 @@ a folder as broad as home, Documents or Desktop is warned about before the sessi
   you select it, when one of its turns ends and when the window gets focus back, not on every
   status change, and an open panel is read again at the same moments.
 - **Remote access** lists Claude Code, omp and Codex sessions; a shell never
-  leaves the desktop. A phone reaches no terminal, so there a Claude Code or omp
-  terminal session opens as a chat built from the agent's transcript file.
+  leaves the desktop with them. A phone reaches no terminal, so there a Claude Code or omp
+  terminal session opens as a chat built from the agent's transcript file. The one exception
+  is opt-in: a phone the owner gave terminal access can see and type into the shells of
+  another computer the owner allowed, once the desktop has opened them (see
+  [remote access](remote-access.md)).
 - **Search** (⌘K) covers Claude Code and omp sessions too: their rows are read
   from the agents' own transcript files, and a file that grew while no window
   followed it is noticed before the next search answers. A shell or Codex
@@ -525,7 +563,7 @@ session (the dialog's Terminal choice) stays terminal-only.
 - **Queue.** The messages omp holds for the running turn (steering first, then
   follow-ups) are listed above the composer. A follow-up can be sent now, and any
   item removed. This is separate from the composer's own held requests.
-- **Subagents.** The header's Subagents button opens a panel of running, waiting and
+- **Subagents.** The Subagents entry of the header's panel button opens a panel of running, waiting and
   finished subagents with their task, model, cost, time, tool count, context use and
   latest activity. A running or waiting one can be stopped or told more; Show
   conversation reads its messages.
@@ -533,7 +571,7 @@ session (the dialog's Terminal choice) stays terminal-only.
   `/goal show` drive omp's goal mode, which uses the same goal row as GJC. omp has no
   Complete operation, so the row has none; a goal does not start the next turn by
   itself over RPC.
-- **Conversation tree.** The header's Conversation tree button lists the messages
+- **Conversation tree.** The Open conversation tree entry of the header's panel button lists the messages
   in reading order, the current branch first and others indented. Move here goes to
   any entry within the same session file; your own messages also offer Rewrite from
   here (back to that message, its text returned to the composer) and Fork up to
@@ -543,7 +581,7 @@ session (the dialog's Terminal choice) stays terminal-only.
 - **Shell commands.** `!command` runs in omp's shell and `!!command` runs it without
   adding the output to the model's context; the card says "Run by you" and has a
   Stop button. One runs at a time.
-- **Changed files.** The header's changed-files button opens the same panel as a GJC
+- **Changed files.** The View changed files entry of the header's panel button opens the same panel as a GJC
   chat, read from the chat's folder with `git diff HEAD`; Stage, Unstage, Commit
   and Push work only in a managed worktree, as in GJC: a chat started in a
   [separate copy](#sessions-in-their-own-worktree) is in one, a chat in its folder as it is is not.
@@ -853,6 +891,79 @@ before anything is created.
 - The group is one record in `agent-control-sessions.json`. If the app quits while
   attempts are being created, the unfinished ones are marked failed on the next
   start.
+
+## In-app browser: agent control and handing over
+
+The in-app browser (the Open browser entry of the panel button in a chat's or a terminal session's header) can be handed to a coding agent and
+back. The robot button in the browser's toolbar grants scoped CDP control of that one pane: the agent
+sees one page, opens only http and https pages, and cannot read cookies or upload files. "CDP 정보
+복사" copies the port, a one-time secret and the protocol notes. "권한 회수" (Take back), opening
+DevTools on the page, or closing the pane ends the grant and closes every agent connection at once:
+**to an agent, the connection closing means the grant was revoked.**
+
+### Asking the person for help
+
+When the agent reaches a step only a person should do (a sign-in, a captcha), it asks with Peacock's
+own CDP commands. They need no page session and work while the agent is off the page:
+
+- `Peacock.requestHelp {reason, kind?, waitMs?}` answers `{requestId, state: "pending", control,
+  expiresAt}`. `kind` is `sign-in`, `captcha`, `verification` or `other`. The reason is shown as
+  one plain line of at most 280 characters, with control and invisible formatting characters
+  removed. A grant has one open request; asking again, from any connection, returns the same
+  `requestId`. **From this moment the agent is off the page** (see below). Typing, clicking, scrolling
+  or touching the page then takes it for you, as 제어하기 does, so a timeout never hands a half-filled
+  form (a password, a code) back to the agent.
+- `Peacock.helpStatus {requestId, waitMs?}` answers the same shape. With `waitMs` (at most 60000)
+  the reply waits until the request moves on (taken, ended) or the time is up. The request belongs to
+  the grant, not to the connection, so a short-lived client can disconnect and ask again later. Ask
+  until `state` is `ended`. Every ending carries the page's `url` and `title` at that moment and
+  `reattach: true`, since the agent's sessions were let go when it asked:
+  - `outcome: "handed-back"`: the person took the page and gave it back.
+  - `outcome: "declined"`: asking again within a minute is answered with the same decline
+    (`retryAfterMs`).
+  - `outcome: "expired"`: nobody answered within 10 minutes. A request the person has taken never
+    times out.
+- Every change of control is sent to connected clients as the event `Peacock.controlChanged`
+  (`control`: `agent`, `help_requested` or `human_control`, with the request's fields).
+
+The request appears in the browser's agent bar with the reason, the kind and the page, and two
+buttons: 제어하기 (take control) and 거절 (decline). When the browser is closed or another view is up, a
+banner at the top of the window says the agent asked and opens the browser, beside the empty screen
+when no session is selected. When the window is in the background or the browser is not on screen, a
+macOS notification says it too, in Peacock's words with the agent's quoted after "에이전트:"; pressing
+it brings Peacock forward with the browser open, and it is withdrawn once the request no longer waits.
+A window that is reloaded or opened later picks up a request already waiting. 제어하기 is also in the
+agent bar without any request. Once a request ends, the bar keeps one line saying what was asked and
+how it ended, until the next request or the next time you take the page, or until you close it.
+
+### While the agent waits on you, and while you have control
+
+- From the moment the agent asks for help, and whenever you take the page, the agent's page
+  sessions, and the iframe and worker sessions under them, are detached and the agent is told with
+  `Target.detachedFromTarget`. Attaching again and every page command fail with error `-32010` (not
+  `-32001`, "session not found"). A command that was still running ends at once with `-32010`;
+  whatever it returns later is dropped. No page events reach the agent, and `Target.getTargets`
+  keeps showing the page as it was when the hold began.
+- A decline, or a timeout before you touch the page, gives it back to the agent at once
+  (`Peacock.controlChanged` with `reattach: true` and the page's `url` and `title`). 제어하기, or
+  starting to type, click, scroll or touch the page while the agent waits, turns the request into your
+  control, which never times out and never goes back to the agent by itself: "돌려주기" (hand back) in
+  the bar, or in the banner when the browser is closed, gives it back, and the agent attaches again.
+- On a narrow window the browser is laid over the conversation. While the agent waits on you, or
+  you have control, a card arriving in the conversation does not close it.
+
+This keeps a cooperating agent from incidentally watching what you type (page events, console logs,
+screencasts). It is not isolation from a hostile agent: a script it planted earlier (for example with
+`Page.addScriptToEvaluateOnNewDocument`, or code it ran on the page) can still run while you type,
+and after the hand-back the agent drives the page you signed in to.
+
+### Limits
+
+- The browser keeps its cookies and storage in memory only: sign-ins are gone when Peacock quits.
+- Pop-ups are not opened. A sign-in that opens a pop-up (some OAuth flows) loads in the same tab
+  instead, replacing the current page, and may not come back to it.
+- Passkeys, WebAuthn and other permission prompts are refused in the in-app browser, so an agent
+  should not ask for help with them. Sign in another way, or open the page in an external browser.
 
 ## App updates
 

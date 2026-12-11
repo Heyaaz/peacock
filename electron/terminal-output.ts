@@ -6,6 +6,8 @@
  * independent of how much is already buffered.
  */
 
+import { TerminalModeTracker } from "./terminal-modes.js";
+
 /** A cut replay starts at the next line within this many characters, if there is one. */
 const REPLAY_LINE_SEARCH = 4096;
 
@@ -13,11 +15,18 @@ const REPLAY_LINE_SEARCH = 4096;
  * The tail of a shell's output. Chunks are kept as they came and joined only
  * when a view asks, because flattening the whole tail per chunk was what capped
  * terminal throughput.
+ *
+ * What was cut off may have changed the terminal's modes (a program hid the cursor, asked for
+ * bracketed paste, entered the alternate screen, turned mouse reporting on), and the tail will not
+ * say so. Each dropped chunk goes through a mode tracker, and a cut read starts with the sequences
+ * that restore the modes as they stood where the tail begins.
  */
 export class ReplayBuffer {
   private chunks: string[] = [];
   private length = 0;
   private trimmed = false;
+  /** The modes after everything dropped so far. */
+  private readonly dropped = new TerminalModeTracker();
 
   constructor(private readonly limit: number) {}
 
@@ -25,7 +34,9 @@ export class ReplayBuffer {
     this.chunks.push(chunk);
     this.length += chunk.length;
     while (this.chunks.length > 1 && this.length - this.chunks[0]!.length >= this.limit) {
-      this.length -= this.chunks.shift()!.length;
+      const dropped = this.chunks.shift()!;
+      this.length -= dropped.length;
+      this.dropped.feed(dropped);
       this.trimmed = true;
     }
   }
@@ -36,7 +47,10 @@ export class ReplayBuffer {
     // The cut can land inside an escape sequence, which would print as junk.
     const kept = text.slice(-this.limit);
     const newline = kept.slice(0, REPLAY_LINE_SEARCH).indexOf("\n");
-    return newline < 0 ? kept : kept.slice(newline + 1);
+    const tail = newline < 0 ? kept : kept.slice(newline + 1);
+    const modes = this.dropped.clone();
+    modes.feed(text.slice(0, text.length - tail.length));
+    return modes.restore() + tail;
   }
 }
 

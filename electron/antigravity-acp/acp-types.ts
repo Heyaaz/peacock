@@ -185,3 +185,40 @@ export interface AcpWriteTextFileRequest {
   content: string;
 }
 
+/** One property of an `elicitation/create` form (ACP v1, form mode). */
+export interface AcpElicitationField {
+  type?: string;
+  title?: string | null;
+  description?: string | null;
+  default?: unknown;
+  enum?: string[] | null;
+  oneOf?: { const?: string; title?: string; description?: string | null }[] | null;
+  items?: {
+    type?: string;
+    enum?: string[] | null;
+    oneOf?: { const?: string; title?: string; description?: string | null }[] | null;
+  } | null;
+}
+
+export interface AcpElicitationSchema {
+  type?: string;
+  title?: string | null;
+  description?: string | null;
+  properties?: Record<string, AcpElicitationField>;
+  required?: string[] | null;
+}
+
+export interface AcpRequestElicitation {
+  sessionId?: string;
+  toolCallId?: string | null;
+  requestId?: string | number;
+  mode?: string;
+  message?: string;
+  requestedSchema?: AcpElicitationSchema;
+}
+
+export type AcpElicitationResult =
+  | { action: "accept"; content?: Record<string, unknown> }
+  | { action: "decline" }
+  | { action: "cancel" };
+
