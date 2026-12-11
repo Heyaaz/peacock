@@ -216,6 +216,17 @@ vi.mock("./dialogs", () => ({
 }));
 
 vi.mock("./composer", () => ({ Composer: () => null }));
+// The terminal's look is read once, outside the store: held in useState, it would take store slots
+// that a chat's children held before, once a test moves from a chat to a terminal session.
+vi.mock("./terminal-prefs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./terminal-prefs")>();
+  return {
+    ...actual,
+    useTerminalAppearance: () => [actual.readTerminalAppearance(), () => undefined],
+    useResolvedTerminalTheme: (presetId: Parameters<typeof actual.resolveTerminalTheme>[0]) =>
+      actual.resolveTerminalTheme(presetId),
+  };
+});
 vi.mock("./transcript", () => ({
   ApprovalBanner: () => null,
   ConversationFindBar: () => null,

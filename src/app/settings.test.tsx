@@ -671,21 +671,23 @@ describe("settings terminal renderer", () => {
   } as const;
 
   it("picks the terminal renderer on the general page", async () => {
-    window.localStorage.removeItem("peacock.terminalRenderer");
+    // A stored choice, so the starting value does not hang on whether the test DOM has WebGL2.
+    window.localStorage.setItem("peacock.terminalRenderer", "xterm");
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(SettingsDialog, props)));
-      const trigger = host.querySelector<HTMLButtonElement>('.dropdown-trigger[aria-label="터미널 렌더러"]');
-      expect(trigger?.textContent).toContain("xterm.js (기본)");
+      const trigger = host.querySelector<HTMLButtonElement>('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]');
+      expect(trigger?.textContent).toContain("xterm.js");
       await act(async () => trigger!.click());
       const ghostty = [...host.querySelectorAll<HTMLButtonElement>('.dropdown-menu [role="option"]')].find((option) =>
         option.textContent?.includes("libghostty WASM"),
       );
       await act(async () => ghostty!.click());
       expect(window.localStorage.getItem("peacock.terminalRenderer")).toBe("ghostty-wasm");
-      expect(host.querySelector('.dropdown-trigger[aria-label="터미널 렌더러"]')?.textContent).toContain("libghostty WASM");
+      expect(host.querySelector('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]')?.textContent).toContain("libghostty WASM");
+      expect(host.querySelectorAll('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]')).toHaveLength(1);
     } finally {
       act(() => root.unmount());
       host.remove();
