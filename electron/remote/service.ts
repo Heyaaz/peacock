@@ -32,6 +32,8 @@ export interface RemoteAccessServiceOptions {
   devices?: DeviceStore;
   tailscale?: TailscaleClient;
   log?: (message: string) => void;
+  /** The clock a Tailscale summary's age is read on; tests pass their own. */
+  now?: () => number;
 }
 
 const UNKNOWN_TAILSCALE: TailscaleSummary = {
@@ -42,6 +44,13 @@ const UNKNOWN_TAILSCALE: TailscaleSummary = {
 
 /** How long a read owner login stays good enough to admit a request. */
 const IDENTITY_TTL_MS = 30_000;
+
+/**
+ * How long a read Tailscale summary answers a plain reread. Each read spawns three `tailscale` processes and the open
+ * 기기 연결 page rereads every few seconds; what changes the answer from here (switching access, moving the port) and
+ * 상태 다시 확인 read afresh instead.
+ */
+const TAILSCALE_TTL_MS = 30_000;
 
 export class RemoteAccessService {
   private applying: Promise<void> = Promise.resolve();
@@ -58,6 +67,10 @@ export class RemoteAccessService {
   private lastTailscale = UNKNOWN_TAILSCALE;
   private identityCache?: { at: number; login?: string };
   private starting?: Promise<void>;
+  private readonly now: () => number;
+  private tailscaleSeq = 0;
+  private tailscaleCache?: { at: number; port: number; seq: number; summary: TailscaleSummary };
+  private tailscaleRead?: { port: number; seq: number; promise: Promise<TailscaleSummary> };
 
   constructor(private readonly options: RemoteAccessServiceOptions) {
     this.settings = options.settings ?? new RemoteSettingsStore(options.userDataDirectory);
@@ -65,6 +78,7 @@ export class RemoteAccessService {
       options.devices ?? new DeviceStore(path.join(options.userDataDirectory, "remote-devices.json"));
     this.tailscale = options.tailscale ?? new TailscaleClient();
     this.log = options.log ?? (() => undefined);
+    this.now = options.now ?? Date.now;
     this.webRoot = options.webRoot;
     this.devices.subscribe((change) => {
       if (change.type === "revoked") this.server?.closeDeviceStreams(change.deviceId);
@@ -86,9 +100,10 @@ export class RemoteAccessService {
     return this.starting;
   }
 
-  async state(): Promise<RemoteAccessState> {
+  /** The host's state; `fresh` asks Tailscale again instead of answering from a recent read. */
+  async state(options: { fresh?: boolean } = {}): Promise<RemoteAccessState> {
     await this.start();
-    this.lastTailscale = await this.tailscale.summary(this.settings.get().port).catch(() => ({
+    this.lastTailscale = await this.readTailscale(this.settings.get().port, options.fresh === true).catch(() => ({
       ...UNKNOWN_TAILSCALE,
       detail: "Tailscale 상태를 확인하지 못했습니다.",
     }));
@@ -111,6 +126,37 @@ export class RemoteAccessService {
     };
   }
 
+  /** 상태 다시 확인: the state with Tailscale asked again. */
+  refresh(): Promise<RemoteAccessState> {
+    return this.state({ fresh: true });
+  }
+
+  /**
+   * The Tailscale summary for `port`: unless `fresh` is asked for, the last one read while it is recent, else the
+   * read already under way; otherwise a new read. A read that lands after a newer one does not replace it.
+   */
+  private readTailscale(port: number, fresh: boolean): Promise<TailscaleSummary> {
+    const now = this.now();
+    const cached = this.tailscaleCache;
+    if (!fresh && cached?.port === port && now - cached.at < TAILSCALE_TTL_MS) return Promise.resolve(cached.summary);
+    const running = this.tailscaleRead;
+    if (!fresh && running?.port === port) return running.promise;
+    const seq = ++this.tailscaleSeq;
+    const promise = this.tailscale
+      .summary(port)
+      .then((summary) => {
+        if (!this.tailscaleCache || this.tailscaleCache.seq < seq)
+          this.tailscaleCache = { at: now, port, seq, summary };
+        const latest = this.tailscaleCache;
+        return latest.port === port && latest.seq > seq ? latest.summary : summary;
+      })
+      .finally(() => {
+        if (this.tailscaleRead?.seq === seq) this.tailscaleRead = undefined;
+      });
+    this.tailscaleRead = { port, seq, promise };
+    return promise;
+  }
+
   private baseUrl(): string | undefined {
     if (this.lastTailscale.serveOrigin && this.lastTailscale.serveEnabled)
       return `${this.lastTailscale.serveOrigin}/`;
@@ -120,20 +166,20 @@ export class RemoteAccessService {
 
   async setEnabled(enabled: boolean): Promise<RemoteAccessState> {
     const previous = this.settings.get();
-    if (previous.enabled === enabled) return this.state();
+    if (previous.enabled === enabled) return this.state({ fresh: true });
     this.settings.save({ ...previous, enabled });
     await this.apply();
-    return this.state();
+    return this.state({ fresh: true });
   }
 
   async setPort(port: number): Promise<RemoteAccessState> {
     const parsed = parseRemotePort(port);
     if (parsed === undefined) throw new Error("Port must be between 1024 and 65535");
     const previous = this.settings.get();
-    if (previous.port === parsed) return this.state();
+    if (previous.port === parsed) return this.state({ fresh: true });
     this.settings.save({ ...previous, port: parsed });
     await this.apply();
-    return this.state();
+    return this.state({ fresh: true });
   }
 
   async issuePairingCode(permission: RemotePermission): Promise<RemoteAccessState> {

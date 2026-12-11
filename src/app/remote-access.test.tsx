@@ -175,6 +175,29 @@ describe("useRemoteAccess", () => {
     }
   });
 
+  it("does not start a reread while the last one is still out", async () => {
+    vi.useFakeTimers();
+    let answer: (value: RemoteAccessState) => void = () => undefined;
+    const getState = vi
+      .fn<RemoteDesktopBridge["getState"]>()
+      .mockResolvedValueOnce(state())
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValue(state());
+    const remote = await hook({ getState });
+    try {
+      await tick();
+      expect(getState).toHaveBeenCalledTimes(2);
+      await tick();
+      await tick();
+      expect(getState).toHaveBeenCalledTimes(2);
+      await act(async () => answer(state()));
+      await tick();
+      expect(getState).toHaveBeenCalledTimes(3);
+    } finally {
+      remote.unmount();
+    }
+  });
+
   it("stops rereading once the page is gone", async () => {
     vi.useFakeTimers();
     const getState = vi.fn(async () => state());

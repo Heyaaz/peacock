@@ -166,8 +166,11 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
   useEffect(() => {
     if (!bridge) return;
     let active = true;
+    // One reread at a time: the host may take seconds to answer (it asks Tailscale), and ticks must not pile up behind it.
+    let reading = false;
     const timer = window.setInterval(() => {
-      if (busyRef.current !== null || document.visibilityState === "hidden") return;
+      if (reading || busyRef.current !== null || document.visibilityState === "hidden") return;
+      reading = true;
       const generation = requestGeneration.current;
       void bridge
         .getState()
@@ -181,7 +184,10 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
           }
         })
         // A failed reread leaves the page as it was and says nothing; the next one may work.
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          reading = false;
+        });
     }, REMOTE_POLL_MS);
     return () => {
       active = false;
