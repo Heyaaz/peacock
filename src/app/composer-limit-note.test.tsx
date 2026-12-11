@@ -8,6 +8,7 @@ import type { AgentKindId } from "../../shared/agent-contract";
 import type { ModelUsageReport, ModelUsageSource, ModelUsageWindow } from "../../shared/model-usage";
 import { setLanguageMode } from "../i18n";
 import { ComposerLimitNote } from "./composer-limit-note";
+import { UsageFooter } from "./usage-footer";
 import { limitNote, limitNoteText, usageProviderOf } from "./usage-limit-note";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -132,6 +133,22 @@ describe("ComposerLimitNote", () => {
       act(() => root?.unmount());
       document.body.innerHTML = "";
     }
+  });
+
+  it("shares one reading with the rail's rings instead of reading twice", async () => {
+    const read = vi.fn(async () => report());
+    const shared = { read };
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        createElement("div", null, createElement(UsageFooter, { bridge: shared }), createElement(ComposerLimitNote, { agentKind: "claude", bridge: shared })),
+      );
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".usage-ring")).not.toBeNull();
+    expect(container.querySelector(".composer-limit-note")?.textContent).toContain("Claude 5시간 한도 14% 남음");
   });
 
   it("stays out of the way when the host cannot read limits", async () => {
