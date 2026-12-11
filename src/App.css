@@ -6539,6 +6539,38 @@ button.diff-line-number:hover {
   place-items: center;
   background: rgba(0, 0, 0, 0.68);
   backdrop-filter: blur(5px);
+  animation: modal-backdrop-in 150ms ease-out;
+}
+/* A modal arrives rather than appears: the veil fades in over 150ms, and the window (the backdrop's
+   one child, whichever dialog it is) fades and grows from 0.98 in the same time. The veil fades by
+   its color and blur, not its opacity: an opacity on the backdrop would fade the window with it, on
+   top of its own fade. `scale` is the individual property, so a dialog's own `transform` is not
+   touched. Only the way in: a modal is taken down at once. */
+@keyframes modal-backdrop-in {
+  from {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@keyframes modal-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.modal-backdrop > * {
+  animation: modal-in 150ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The window fades and no more: it does not grow. */
+  .modal-backdrop > * {
+    animation-name: modal-fade-in;
+  }
 }
 .settings-dialog {
   display: grid;
