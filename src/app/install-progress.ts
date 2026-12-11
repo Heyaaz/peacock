@@ -23,16 +23,26 @@ const STEADY_MS = 2_000;
 const SAMPLE_GAP_MS = 500;
 
 /**
- * `samples` with `sample` added: only the last `WINDOW_MS`, and no more than one reading every
- * `SAMPLE_GAP_MS`, the newest standing in for the moment it arrived in. Bytes that went backwards
- * are a new download, which starts the readings over.
+ * `samples` with `sample` added, kept to about the last `WINDOW_MS` and to one reading every
+ * `SAMPLE_GAP_MS`. Bytes that went backwards are a new download, which starts the readings over.
+ *
+ * The last reading is the newest, standing in for the moment now: each new one replaces it until a
+ * gap has passed since the reading before it, and only then does it stay as a reading of its own.
+ * (Judging the gap from the newest reading itself never fires, as progress arrives with every
+ * chunk, so the list stayed [first, newest] and the first one aged out of the window.)
+ *
+ * The newest reading from before the window is kept as the window's starting point. Without it,
+ * a reading that ages out leaves the window with only a few milliseconds between its ends, and
+ * the speed goes unknown for `STEADY_MS` every `WINDOW_MS`, which took the time left off the screen.
  */
 export function trackSpeed(samples: readonly SpeedSample[], sample: SpeedSample): SpeedSample[] {
   if (samples.some((each) => each.bytes > sample.bytes)) return [sample];
-  const recent = samples.filter((each) => sample.at - each.at <= WINDOW_MS);
-  const last = recent[recent.length - 1];
-  if (last && recent.length > 1 && sample.at - last.at < SAMPLE_GAP_MS) return [...recent.slice(0, -1), sample];
-  return [...recent, sample];
+  const fixed = samples.slice(0, -1);
+  const before = fixed[fixed.length - 1];
+  const kept = before && sample.at - before.at < SAMPLE_GAP_MS ? fixed : samples;
+  const all = [...kept, sample];
+  const inWindow = all.findIndex((each) => sample.at - each.at <= WINDOW_MS);
+  return all.slice(Math.max(0, inWindow - 1));
 }
 
 /** Bytes per second over the readings, or undefined while they span too little time or show no progress. */
