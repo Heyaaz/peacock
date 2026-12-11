@@ -44,6 +44,8 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --shadow-lg: 0 28px 80px rgba(0, 0, 0, 0.55);
+  /* The one curve entrances share: a strong ease-out, since the browser's own reads as no curve at all. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: dark;
 }
 

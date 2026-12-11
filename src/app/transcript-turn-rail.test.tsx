@@ -133,23 +133,23 @@ describe("the turn rail beside a conversation", () => {
 
   it("goes to a turn through the reveal path: the view stops following and the button back to the newest shows", async () => {
     await render(CONVERSATION);
-    expect(host?.querySelector(".scroll-to-latest")).toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).toBeNull();
     await act(async () => marks()[0]?.click());
     await wait(50);
-    expect(host?.querySelector(".scroll-to-latest")).not.toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).not.toBeNull();
   });
 
   it("can go to the same turn again once the first trip has finished", async () => {
     await render(CONVERSATION);
     await act(async () => marks()[0]?.click());
     await wait(400);
-    expect(host?.querySelector(".scroll-to-latest")).not.toBeNull();
-    await act(async () => host?.querySelector<HTMLButtonElement>(".scroll-to-latest")?.click());
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).not.toBeNull();
+    await act(async () => host?.querySelector<HTMLButtonElement>(".scroll-to-latest[data-active='true']")?.click());
     await wait(300);
-    expect(host?.querySelector(".scroll-to-latest")).toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).toBeNull();
     // The same mark again: the reveal is asked for afresh, not remembered as already done.
     await act(async () => marks()[0]?.click());
     await wait(50);
-    expect(host?.querySelector(".scroll-to-latest")).not.toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).not.toBeNull();
   });
 });

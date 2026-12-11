@@ -27,7 +27,7 @@ import {
 } from "../transcript-utils";
 import { GajaeProgressRow } from "./gajae-progress";
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
-import { FolderGit2 } from "lucide-react";
+import { ArrowDown, FolderGit2 } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -1568,6 +1568,7 @@ export function Transcript({
       <div
         className="transcript"
         aria-live="polite"
+        data-away={following ? undefined : "true"}
         ref={transcriptRef}
         onScroll={() => {
           const scrolled = transcriptRef.current;
@@ -1670,18 +1671,24 @@ export function Transcript({
           })}
         </div>
       </div>
-      {!following && (
-        <button
-          className="scroll-to-latest"
-          type="button"
-          onClick={() => {
-            onReturnToLatest?.();
-            scrollToLatest();
-          }}
-        >
-          {t("최신 내용으로")} </button>
-      )}
       </div>
+      {/* Always drawn, so it can come and go with a transition: out of reach (inert, hidden) while
+          the view follows the newest content. It sits beside the scroller, not in it, because the
+          scroller's bottom fade (`data-away`) would fade the button along with the words. */}
+      <button
+        className="scroll-to-latest"
+        type="button"
+        data-active={!following}
+        inert={following}
+        aria-label={t("최신 내용으로")}
+        title={t("최신 내용으로")}
+        onClick={() => {
+          onReturnToLatest?.();
+          scrollToLatest();
+        }}
+      >
+        <ArrowDown size={16} aria-hidden="true" />
+      </button>
       <TranscriptRail turns={railMarks} activeId={readTurnId} onJump={jumpToTurn} />
     </div>
     </LightboxProvider>
