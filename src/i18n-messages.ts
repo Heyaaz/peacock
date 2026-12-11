@@ -1562,6 +1562,11 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "마지막 메시지": "Last message",
   "세션 결과": "Sessions",
   "대화 내용": "Conversation content",
+  "결과 1개": "1 result",
+  "결과 {0}개": "{0} results",
+  "검색어 지우기": "Clear search",
+  "{0} {1} 한도 {2}% 남음": "{0} {1} limit {2}% left",
+  "{0} 뒤 초기화": "Resets in {0}",
 
   "실행할 명령": "Command to run",
   "실행 위치": "Runs in",
