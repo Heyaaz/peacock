@@ -6,7 +6,7 @@ a second runtime: both clients drive the one `GjcSdkController` in the host
 process, so a session started here shows up there and the result of an action is
 the same on both screens.
 
-Setup, on the desktop, in Settings → 원격 접속:
+Setup, on the desktop, in Settings → 기기 연결 (원격 접속 (Tailscale)):
 
 1. Turn it on. The host binds `127.0.0.1:8791` (configurable) and maps it with
    `tailscale serve --bg --https=443`. Loopback only; Tailscale Funnel / public
@@ -28,7 +28,7 @@ What a paired device may do:
 | Permission        | Allowed                                                                                            | Refused (stays desktop-only)                                                    |
 | ----------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | 보기 전용 (view)   | session list, status, transcripts, diffs, artifacts, queued messages, what is left of each subscription | everything below                                                                  |
-| 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read                                   | create/delete/rename/compact sessions, git commit/push, file preview, host settings |
+| 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read, new sessions at a project root, rename, model and effort, reading files in a session's folder | delete/fork/resume/compact sessions, the mode switch, git commit/push, host settings |
 
 Host-destructive work keeps its host confirmation dialog, which a remote
 device cannot answer, so it is not exposed at all. The permission is enforced in
@@ -194,3 +194,174 @@ a file on the Mac, and nothing of another machine's is read.
   desktop's conversation search. The query is at most 200 characters and the limit
   40 rows (20 sessions); the host asks its index for more, drops rows of hidden
   sessions and of sessions the phone does not list, and cuts to the limit after that.
+
+## How the pieces connect
+
+Three different links carry the traffic, and each has its own security model.
+
+```mermaid
+flowchart LR
+  subgraph phone["Phone or browser"]
+    app["Peacock web app<br/>(home-screen app or tab)"]
+  end
+  subgraph mac["This Mac (the host)"]
+    serve["Tailscale Serve<br/>https://mac.tailnet.ts.net"]
+    host["Peacock host<br/>127.0.0.1:8791"]
+    store[("remote-devices.json<br/>remote-access.json<br/>remote-push.json")]
+  end
+  relay["Your relay<br/>(on your tailnet)"]
+  subgraph other["Another Mac (e.g. an Air)"]
+    peer["Peacock<br/>(accepting connections)"]
+    hc["herdr-core (hc)<br/>its shells"]
+  end
+  pushsvc["Apple / Google<br/>push service"]
+
+  app -- "① HTTPS over Tailscale<br/>device token or owner login" --> serve --> host
+  host --- store
+  host -- "② end-to-end encrypted<br/>(the relay sees only ciphertext)" --> relay --> peer --> hc
+  host -- "③ encrypted Web Push<br/>{kind, sessionId} only" --> pushsvc --> app
+```
+
+1. **Phone → this Mac.** Tailscale is the network: the host listens on loopback only
+   and Tailscale Serve publishes it inside your tailnet, never on the internet
+   (Funnel is refused). Every request then proves who it is with a device token or
+   the owner's Tailscale login (below).
+2. **This Mac → another Mac.** Macs reach each other through a relay you run. The
+   two ends agree keys with each other and encrypt everything between them, so the
+   relay forwards bytes it cannot read. A phone never talks to the other Mac: the
+   host opens that Mac's terminals on the phone's behalf, after its own checks.
+3. **This Mac → phone notifications.** A notice goes through the phone's push
+   service (Apple for iOS, Google for Chrome). It is encrypted for the phone and
+   carries only what kind of notice it is and which session; the lock screen text
+   ("승인이 필요합니다", "응답이 끝났습니다") is fixed and names no session.
+
+## Who gets in
+
+A request is one of two kinds of caller. They differ in what they may reach.
+
+| | Owner login | Paired device |
+| --- | --- | --- |
+| How it proves itself | Tailscale Serve stamps the request with the login of the device it came from, and that login is this Mac's own | A token the device received when it typed a pairing code |
+| Needs a code | No | Once, then the token is kept in that browser |
+| Permission | 조작 가능 | 보기 전용 or 조작 가능, as chosen when the code was made |
+| Shows in 기기 연결 | No | Yes, and can be changed or revoked there |
+| Push notifications | No | Yes |
+| Other computers' terminals | No | Only with 터미널 권한 on |
+
+The owner login is a convenience for your own devices, and it cannot be revoked
+from the app. That is why the reachable-from-anywhere powers (notifications and
+terminals) need a paired device: one you can see in the list and take back.
+
+A token lives in one browser's storage. On iOS a home-screen app and a Safari or
+Chrome tab keep separate storage, so pair the one you use (the home-screen app, for
+notifications). Pairing again makes a **new** device: the old entry is not reused,
+and the new one starts with 터미널 권한 off.
+
+## When a phone may open another computer's terminal
+
+Every terminal request (the list, the screen, the live view, each keystroke) goes
+through the same gate, and every check must pass:
+
+```mermaid
+flowchart TD
+  start(["Phone asks for a terminal"]) --> who{"Paired device?<br/>(not the owner login)"}
+  who -- no --> deny["403 — not listed"]
+  who -- yes --> perm{"조작 가능?"}
+  perm -- no --> deny
+  perm -- yes --> flag{"터미널 권한 on<br/>for this device?"}
+  flag -- no --> deny
+  flag -- yes --> shell{"A shell session,<br/>not an agent?"}
+  shell -- no --> deny
+  shell -- yes --> where{"On another computer?<br/>(this Mac's shells never open)"}
+  where -- no --> deny
+  where -- yes --> allowed{"That computer's<br/>휴대폰에서 이 컴퓨터 터미널 허용 on?"}
+  allowed -- no --> deny
+  allowed -- yes --> open{"Opened on the desktop?"}
+  open -- no --> notopen["409 — open it on the desktop first"]
+  open -- yes --> ok(["Listed, readable, typeable"])
+```
+
+- A denied terminal and a missing one get the same `403`, so a phone cannot probe
+  which sessions exist.
+- Turning either switch off, making the device 보기 전용, revoking it, or the desktop
+  closing the session ends the phone's live views at once.
+- The phone attaches as a passive viewer: it never resizes the terminal or takes its
+  focus. If the desktop resized it, the next keystroke closes the view instead of
+  typing at the old size, and the phone reconnects at the new size.
+
+## Limits
+
+The app caps the following. Anything not listed (how many other computers, how
+many sessions) is bounded only by the relay and the machines themselves.
+
+| What | Limit | When it is reached | Why | Where |
+| --- | --- | --- | --- | --- |
+| Other computers in 기기 연결 | none | — | Each one is a relay connection only while in use | `electron/mesh/mesh-store.ts` |
+| Computers a phone may open shells on | 64 | Extra entries are dropped when the setting is read | Keeps a hand-edited settings file bounded | `MAX_TERMINAL_MACHINES`, `electron/remote/settings.ts` |
+| Paired phones and browsers | 24 | A new pairing is refused: remove one first | Each is a standing credential; the list should stay reviewable | `MAX_DEVICES`, `electron/remote/devices.ts` |
+| Phone pairing code | 5 minutes, one use | The code stops working; make a new one | A code shown on screen should not outlive the moment | `PAIRING_TTL_MS`, `electron/remote/devices.ts` |
+| Wrong pairing codes | 8 per address, 40 in all, per 5 minutes | Further tries are refused until the window passes | Makes guessing a code impractical | `electron/remote/devices.ts` |
+| Computer-to-computer code | 10 minutes | Make a new one | Same as above | 기기 추가 → 다른 컴퓨터 |
+| Push subscriptions | 4 per device | A fifth replaces the oldest | A reinstalled app gets a new endpoint; old ones lapse | `MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE`, `electron/remote/push.ts` |
+| Undelivered notification kept | 6 hours | The push service drops it | A turn that ended hours ago is still worth hearing about, a day later is not | `electron/remote/push.ts` |
+| Live terminal views | 2 per device, 8 on the host | `429`; close one first | Each is a live attach over the relay | `electron/remote/server.ts` |
+| A phone that stops reading a live view | 30 seconds | The view is closed | The terminal's output waits for a stalled phone and is never dropped | `electron/remote/server.ts` |
+| Terminal input | 64 KB a request; 64K characters and 40 requests a second, per device and terminal | refused (`413` or `429`), nothing is typed | A paste can not flood the other computer | `electron/remote/server.ts` |
+| New sessions from a phone | 5 a minute per device; none while 16 sessions are working | The request fails with a reason | A stuck button or script can not start dozens of agents | `electron/remote/session-control.ts` |
+| A file read from a phone | 8 MB | Refused | Matches the desktop file panel | `REMOTE_FILE_MAX_BYTES`, `shared/remote-mobile.ts` |
+| A search from a phone | 200 characters; 40 rows (20 sessions) | The query is refused / the list is cut | Keeps one search cheap for the host | `shared/remote-mobile.ts` |
+
+## Adding another Mac
+
+Each Mac runs its own Peacock. Connecting them lets this Mac open the other one's
+terminals and files, and (with the switches below) lets a phone reach that Mac's
+shells through this one.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor You
+  participant B as Other Mac (Peacock)
+  participant R as Your relay
+  participant A as This Mac (Peacock)
+  You->>B: 기기 연결 → 이 Mac 설정: relay address, turn on 다른 기기가 이 Mac에 접속하도록 허용
+  B->>R: Registers and waits for connections
+  You->>B: + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터가 이 Mac에 접속하게 하기 → QR·코드 만들기
+  B-->>You: Code or link (10 minutes) and a 보안 확인 코드
+  You->>A: + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터에 연결, type the code
+  A->>R: Connects to the other Mac through the relay
+  A-->>You: 보안 확인 코드
+  Note over You,A: Both screens must show the same 보안 확인 코드. If they differ, do not connect.
+  A->>B: Encrypted session, its terminals and files open from this Mac
+```
+
+1. **Install Peacock on the other Mac.**
+2. **Point it at your relay.** On the other Mac, in Settings → 기기 연결 → 이 Mac 설정,
+   type your relay's address in 중계 서버 주소 and press 적용. Every Mac in the mesh
+   uses the same relay, for example `http://100.x.y.z:8787` for one running on your
+   tailnet. There is no default relay: until an address is set, connections stay off.
+3. **Let it accept connections.** Turn on 다른 기기가 이 Mac에 접속하도록 허용.
+4. **Make a code there.** + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터가 이 Mac에 접속하게
+   하기 → QR·코드 만들기. The code (or link) is valid for ten minutes.
+5. **Use it here.** On this Mac: + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터에 연결, and type
+   the code or paste the link.
+6. **Compare the 보안 확인 코드.** Both Macs show one; they must match. A mismatch
+   means something between them is not the Mac you think, so stop.
+7. **Optional, for a phone:** in the other Mac's detail on *this* Mac, turn on
+   휴대폰에서 이 컴퓨터 터미널 허용; in the phone's detail, turn on 터미널 권한. Open the
+   terminal once on the desktop; it then appears in the phone's sidebar.
+
+### When the other Mac's shell does not show on the phone
+
+Work down this list; each item is one of the gate's checks above.
+
+1. Did you change the switches on **this** Mac, the one the phone connects to?
+   Switches on the other Mac only govern phones paired to *that* Mac.
+2. Is the phone a paired device, not the owner login? In the phone's settings sheet,
+   a pairing-code field under the notification switch means it is not paired yet.
+3. Is it the device you think? Pairing again creates a new entry in 기기 연결 with
+   터미널 권한 off; turn it on for the newest iPhone entry.
+4. Is the device 조작 가능? 보기 전용 devices cannot hold 터미널 권한.
+5. Is 휴대폰에서 이 컴퓨터 터미널 허용 on for that computer?
+6. Is the terminal open on the desktop? Unopened ones answer "데스크톱에서 먼저 이
+   터미널을 여세요."
