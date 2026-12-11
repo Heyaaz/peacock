@@ -392,6 +392,28 @@ describe("selection pauses following", () => {
     expect(document.getSelection()?.isCollapsed).toBe(false);
   });
 
+  it("gives the view back when a selection made on the press that ended another ends in turn", async () => {
+    const { element, scroll, update } = await render([message("m-1", "hello")]);
+    await select(element);
+    scroll.scrollHeight = 1_480;
+    await update(next);
+    // A second drag: its press collapses the first selection, then a new one grows.
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+    await clearSelection();
+    await select(element);
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+    await wait(250);
+    expect(scroll.scrollTop).toBe(600);
+
+    await clearSelection();
+    await wait(250);
+    expect(scroll.scrollTop).toBe(scroll.bottom());
+  });
+
   it("owes no resume to a reader who scrolled while the press was down", async () => {
     const { element, scroll, update } = await render([message("m-1", "hello")]);
     await select(element);
