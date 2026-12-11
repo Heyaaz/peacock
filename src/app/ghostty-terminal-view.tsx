@@ -1,8 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 // wterm's stylesheet (its package exports it as `@wterm/dom/css` too, which TypeScript cannot resolve)
 import "@wterm/dom/src/terminal.css";
 import type { WTerm } from "@wterm/dom";
-import type { TerminalThemeColors } from "@wterm/core";
 import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
 import { t } from "../i18n";
 import { acquireGhosttyCore } from "../doriterm/ghostty-wasm/engine-pool";
@@ -24,20 +23,17 @@ import {
 import { TERMINAL_FONTS, optionMetaSequence, terminalKeyAction } from "./terminal-ghostty";
 import { createCompositionAwareSender } from "./terminal-composition";
 import { attachTerminalFileInput, bracketedPasteData } from "./terminal-paste";
+import {
+  adjustTerminalFontSize,
+  resetTerminalFontSize,
+  useResolvedTerminalTheme,
+  useTerminalAppearance,
+} from "./terminal-prefs";
+import { TerminalSearchBar } from "./terminal-search-bar";
+import { TerminalContextMenu, type TerminalContextMenuState } from "./terminal-context-menu";
 
 const ghosttyWasmUrl = new URL("../doriterm/ghostty-wasm/wasm/ghostty-vt.wasm", import.meta.url).href;
 const textEncoder = new TextEncoder();
-
-/** Ghostty's default 16-color palette matching Peacock's `readTerminalTheme()`. */
-const GHOSTTY_THEME_COLORS: TerminalThemeColors = {
-  foreground: 0xffffff,
-  background: 0x282c34,
-  cursor: 0xffffff,
-  palette: [
-    0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6,
-    0x666666, 0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
-  ],
-};
 
 export interface GhosttyTerminalViewProps {
   cwd: string;
@@ -48,12 +44,14 @@ export interface GhosttyTerminalViewProps {
   onOpenUrl?: (url: string) => void;
   /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
   onOpenFilePath?: (filePath: string) => void;
-  /**
-   * The notices to draw over the bottom of this terminal, as for the xterm view. Not optional: the
-   * one that renders this passes it on, and leaving it out there would put the notices back under
-   * the panels beside the terminal.
-   */
-  toasts: ReactNode;
+  /** The notices to draw over the bottom of this terminal, inside it and so beside the panels next to it. */
+  toasts?: ReactNode;
+  /** Called if libghostty WASM / WebGL2 initialization fails so the host can fall back to xterm.js. */
+  onFallbackToXterm?: () => void;
+  isSplit?: boolean;
+  onSplitHorizontal?: () => void;
+  onSplitVertical?: () => void;
+  onCloseSplit?: () => void;
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
@@ -93,7 +91,8 @@ function cellCoordsFromMouseEvent(host: HTMLElement, term: WTerm, event: MouseEv
  * Ghostty v1.4.0 WebAssembly terminal renderer (`libghostty` via `@wterm/ghostty` + `@wterm/dom`),
  * upgraded with Doriterm's WASM engine pool (8 terminals per instance), Kitty PNG->RGBA transcoder,
  * frame-paced output with DEC 2026 synchronized-update paint holds, Hangul 2-set Ctrl chords,
- * OSC 7/52 handling, and Cmd/Ctrl+click URL/file link opening.
+ * OSC 7/52 handling, Cmd/Ctrl+click URL/file link opening, live theme/font customization,
+ * built-in scrollback search (Cmd+F), and right-click context menu.
  */
 export function GhosttyTerminalView({
   cwd,
@@ -103,15 +102,27 @@ export function GhosttyTerminalView({
   onOpenUrl,
   onOpenFilePath,
   toasts,
+  onFallbackToXterm,
+  isSplit,
+  onSplitHorizontal,
+  onSplitVertical,
+  onCloseSplit,
 }: GhosttyTerminalViewProps) {
+  const [appearance] = useTerminalAppearance();
+  const resolvedTheme = useResolvedTerminalTheme(appearance.themePreset);
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
+
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<WTerm | null>(null);
   const pacerRef = useRef<OutputPacer | null>(null);
+  const liveIdRef = useRef<string | undefined>(undefined);
   const activeRef = useRef(active);
   const hiddenRef = useRef(hidden);
   const liveCwdRef = useRef(cwd);
   const onOpenUrlRef = useRef(onOpenUrl);
   const onOpenFilePathRef = useRef(onOpenFilePath);
+  const onFallbackRef = useRef(onFallbackToXterm);
   const [phase, setPhase] = useState<TerminalPhase>("starting");
   const [detail, setDetail] = useState("");
   const [epoch, setEpoch] = useState(0);
@@ -120,9 +131,21 @@ export function GhosttyTerminalView({
   const [notice, setNotice] = useState("");
   const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
 
+  // Built-in WTerm search state (Cmd+F)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchCount, setSearchCount] = useState(0);
+  const [searchActiveIndex, setSearchActiveIndex] = useState(-1);
+  const [searchLimited, setSearchLimited] = useState(false);
+
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
+
   useEffect(() => {
     onOpenUrlRef.current = onOpenUrl;
     onOpenFilePathRef.current = onOpenFilePath;
+    onFallbackRef.current = onFallbackToXterm;
   });
 
   useEffect(() => {
@@ -147,6 +170,26 @@ export function GhosttyTerminalView({
     }
   }, [hidden]);
 
+  // Run WTerm native search when query or case sensitivity changes
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (!searchOpen || !searchQuery) {
+      term.clearSearch();
+      setSearchCount(0);
+      setSearchActiveIndex(-1);
+      setSearchLimited(false);
+      return;
+    }
+    term.search(searchQuery, { caseSensitive: searchCaseSensitive });
+  }, [searchOpen, searchQuery, searchCaseSensitive]);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    termRef.current?.clearSearch();
+    termRef.current?.focus();
+  }, []);
+
   useLayoutEffect(() => {
     const host = hostRef.current;
     const bridge = window.agentControlDesktop?.terminal;
@@ -164,6 +207,7 @@ export function GhosttyTerminalView({
     const restart = restartRef.current;
     restartRef.current = false;
     let liveId: string | undefined;
+    liveIdRef.current = undefined;
     let disposed = false;
     let startRequested = false;
     let removeOutput = (): void => undefined;
@@ -189,12 +233,13 @@ export function GhosttyTerminalView({
       .catch(() => document.fonts.ready);
 
     void (async () => {
+      const initialTheme = resolvedThemeRef.current;
       const [{ WTerm }, core] = await Promise.all([
         import("@wterm/dom"),
         acquireGhosttyCore(ghosttyWasmUrl, {
           scrollbackLines: 5000,
-          foregroundColor: "#ffffff",
-          backgroundColor: "#282c34",
+          foregroundColor: initialTheme.foreground,
+          backgroundColor: initialTheme.background,
         }),
         fontsLoaded,
       ]);
@@ -231,7 +276,13 @@ export function GhosttyTerminalView({
         term.destroy();
         return;
       }
-      term.setThemeColors(GHOSTTY_THEME_COLORS);
+      term.setThemeColors(resolvedThemeRef.current.ghostty);
+      term.onSearchChange = (state) => {
+        if (disposed) return;
+        setSearchCount(state.count);
+        setSearchActiveIndex(state.activeIndex);
+        setSearchLimited(state.limited);
+      };
       termRef.current = term;
 
       // Output pipeline: IPC -> OutputGate -> OutputPacer (16 KiB/frame + DEC 2026 hold)
@@ -281,8 +332,16 @@ export function GhosttyTerminalView({
         } else if (action.kind === "clear") {
           // RIS / clear screen & scrollback
           term.write("\u001b[2J\u001b[3J\u001b[H");
-        } else {
+        } else if (action.kind === "selectAll") {
           void term.selectAll();
+        } else if (action.kind === "find") {
+          setSearchOpen(true);
+        } else if (action.kind === "zoomIn") {
+          adjustTerminalFontSize(1);
+        } else if (action.kind === "zoomOut") {
+          adjustTerminalFontSize(-1);
+        } else if (action.kind === "zoomReset") {
+          resetTerminalFontSize();
         }
       };
 
@@ -351,6 +410,7 @@ export function GhosttyTerminalView({
         });
         if (disposed) return;
         liveId = started.id;
+        liveIdRef.current = started.id;
         remote = started.remote === true;
         setShellId(started.id);
         setNotice(started.notice ?? "");
@@ -405,12 +465,17 @@ export function GhosttyTerminalView({
       }
     })().catch((error: unknown) => {
       if (disposed) return;
+      if (onFallbackRef.current) {
+        onFallbackRef.current();
+        return;
+      }
       setPhase("error");
       setDetail(error instanceof Error ? error.message : t("libghostty WASM 초기화에 실패했습니다"));
     });
 
     return () => {
       disposed = true;
+      liveIdRef.current = undefined;
       removeDomListeners();
       removeOutput();
       removeExit();
@@ -420,6 +485,46 @@ export function GhosttyTerminalView({
       if (startRequested) void bridge.dispose(token).catch(() => undefined);
     };
   }, [cwd, epoch, session]);
+
+  // Apply theme, font size, line height, and padding live without restarting the shell
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.setThemeColors(resolvedTheme.ghostty);
+    const frame = requestAnimationFrame(() => term.fit());
+    return () => cancelAnimationFrame(frame);
+  }, [appearance.fontSize, appearance.lineHeight, appearance.padding, resolvedTheme]);
+
+  const handleCopy = useCallback(() => {
+    const selected = termRef.current?.getSelectionText() || window.getSelection()?.toString() || "";
+    if (selected) void navigator.clipboard?.writeText(selected).catch(() => undefined);
+    termRef.current?.focus();
+  }, []);
+
+  const handlePaste = useCallback(() => {
+    const bridge = window.agentControlDesktop?.terminal;
+    const id = liveIdRef.current;
+    if (!bridge || !id) return;
+    void navigator.clipboard
+      ?.readText()
+      .then((text) => {
+        if (!text) return;
+        const bracketed = termRef.current?.bridge?.bracketedPaste() ?? false;
+        bridge.write(id, bracketedPasteData(text, bracketed));
+        termRef.current?.focus();
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleSelectAll = useCallback(() => {
+    void termRef.current?.selectAll();
+    termRef.current?.focus();
+  }, []);
+
+  const handleClear = useCallback(() => {
+    termRef.current?.write("\u001b[2J\u001b[3J\u001b[H");
+    termRef.current?.focus();
+  }, []);
 
   const status =
     phase === "starting"
@@ -432,13 +537,23 @@ export function GhosttyTerminalView({
             ? detail || t("터미널을 열지 못했습니다")
             : "";
 
+  const paneStyle = {
+    "--terminal-bg": resolvedTheme.background,
+    "--terminal-fg": resolvedTheme.foreground,
+    "--terminal-padding": `${appearance.padding}px`,
+    "--term-font-size": `${appearance.fontSize}px`,
+    "--term-line-height": String(appearance.lineHeight),
+  } as CSSProperties;
+
   return (
     <section
       className="terminal-pane terminal-pane--ghostty"
+      style={paneStyle}
       hidden={hidden}
       data-terminal-phase={phase}
       data-terminal-id={shellId}
       data-terminal-renderer="ghostty-wasm"
+      data-terminal-theme={resolvedTheme.id}
       aria-label={t("터미널")}
     >
       {attention ? (
@@ -459,7 +574,48 @@ export function GhosttyTerminalView({
           {notice}
         </p>
       ) : null}
-      <div className="terminal-pane__host" ref={hostRef} />
+      {searchOpen && (
+        <TerminalSearchBar
+          query={searchQuery}
+          caseSensitive={searchCaseSensitive}
+          matchCount={searchCount}
+          activeIndex={searchActiveIndex}
+          limited={searchLimited}
+          onQueryChange={setSearchQuery}
+          onToggleCaseSensitive={() => setSearchCaseSensitive((v) => !v)}
+          onNext={() => {
+            termRef.current?.findNext();
+          }}
+          onPrevious={() => {
+            termRef.current?.findPrevious();
+          }}
+          onClose={closeSearch}
+        />
+      )}
+      <div
+        className="terminal-pane__host"
+        ref={hostRef}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          const hasSelection = Boolean(termRef.current?.getSelectionText() || window.getSelection()?.toString());
+          setContextMenu({ x: event.clientX, y: event.clientY, hasSelection });
+        }}
+      />
+      {contextMenu && (
+        <TerminalContextMenu
+          menu={contextMenu}
+          isSplit={isSplit}
+          onCopy={handleCopy}
+          onPaste={handlePaste}
+          onSelectAll={handleSelectAll}
+          onFind={() => setSearchOpen(true)}
+          onClear={handleClear}
+          onSplitHorizontal={onSplitHorizontal}
+          onSplitVertical={onSplitVertical}
+          onCloseSplit={onCloseSplit}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
       {status ? (
         <footer className="terminal-pane__bar">
           <span className="terminal-pane__cwd">

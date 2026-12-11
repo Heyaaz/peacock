@@ -30,9 +30,14 @@ describe("terminal keys", () => {
     expect(press("ArrowRight", { alt: true })).toEqual({ kind: "send", data: "\x1bf" });
   });
 
-  it("clears and selects on the Command shortcuts", () => {
+  it("clears, selects, finds, and zooms on Command shortcuts", () => {
     expect(press("k", { meta: true })).toEqual({ kind: "clear" });
     expect(press("a", { meta: true })).toEqual({ kind: "selectAll" });
+    expect(press("f", { meta: true })).toEqual({ kind: "find" });
+    expect(press("=", { meta: true })).toEqual({ kind: "zoomIn" });
+    expect(press("+", { meta: true, shift: true })).toEqual({ kind: "zoomIn" });
+    expect(press("-", { meta: true })).toEqual({ kind: "zoomOut" });
+    expect(press("0", { meta: true })).toEqual({ kind: "zoomReset" });
   });
 
   it("sends Escape and Return for Shift+Enter, the newline Claude Code and zsh take", () => {

@@ -1,8 +1,18 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../i18n";
 import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
 import { useTerminalRenderer } from "./terminal-renderer-pref";
+import {
+  TERMINAL_THEME_PRESETS,
+  adjustTerminalFontSize,
+  resetTerminalFontSize,
+  useResolvedTerminalTheme,
+  useTerminalAppearance,
+} from "./terminal-prefs";
+import { TerminalSearchBar } from "./terminal-search-bar";
+import { findTerminalMatches, stepSearchIndex, type TerminalSearchMatch } from "./terminal-search";
+import { TerminalContextMenu, type TerminalContextMenuState } from "./terminal-context-menu";
 
 const GhosttyTerminalViewLazy = lazy(() =>
   import("./ghostty-terminal-view").then((mod) => ({ default: mod.GhosttyTerminalView })),
@@ -31,7 +41,7 @@ import {
  * Copyright (c) 2026 devswha, MIT License. See THIRD_PARTY_NOTICES.md.
  */
 
-interface TerminalViewProps {
+export interface TerminalViewProps {
   cwd: string;
   active: boolean;
   hidden: boolean;
@@ -46,6 +56,11 @@ interface TerminalViewProps {
   onOpenFilePath?: (filePath: string) => void;
   /** The notices to draw over the bottom of this terminal, inside it and so beside the panels next to it. */
   toasts?: ReactNode;
+  /** Optional split controls surfaced in the terminal right-click context menu. */
+  isSplit?: boolean;
+  onSplitHorizontal?: () => void;
+  onSplitVertical?: () => void;
+  onCloseSplit?: () => void;
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
@@ -54,17 +69,18 @@ let nextTerminalToken = 1;
 
 export function TerminalView(props: TerminalViewProps) {
   const [renderer] = useTerminalRenderer();
-  if (renderer === "ghostty-wasm") {
+  const [ghosttyFailed, setGhosttyFailed] = useState(false);
+
+  useEffect(() => {
+    if (renderer === "ghostty-wasm") setGhosttyFailed(false);
+  }, [renderer]);
+
+  if (renderer === "ghostty-wasm" && !ghosttyFailed) {
     return (
       <Suspense fallback={null}>
         <GhosttyTerminalViewLazy
-          cwd={props.cwd}
-          active={props.active}
-          hidden={props.hidden}
-          session={props.session}
-          onOpenUrl={props.onOpenUrl}
-          onOpenFilePath={props.onOpenFilePath}
-          toasts={props.toasts}
+          {...props}
+          onFallbackToXterm={() => setGhosttyFailed(true)}
         />
       </Suspense>
     );
@@ -72,7 +88,26 @@ export function TerminalView(props: TerminalViewProps) {
   return <XtermTerminalView {...props} />;
 }
 
-function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFilePath, toasts }: TerminalViewProps) {
+function XtermTerminalView({
+  cwd,
+  active,
+  hidden,
+  session,
+  onOpenUrl,
+  onOpenFilePath,
+  toasts,
+  isSplit,
+  onSplitHorizontal,
+  onSplitVertical,
+  onCloseSplit,
+}: TerminalViewProps) {
+  const [appearance] = useTerminalAppearance();
+  const resolvedTheme = useResolvedTerminalTheme(appearance.themePreset);
+  const appearanceRef = useRef(appearance);
+  const resolvedThemeRef = useRef(resolvedTheme);
+  appearanceRef.current = appearance;
+  resolvedThemeRef.current = resolvedTheme;
+
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -90,6 +125,85 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
   const [shellId, setShellId] = useState("");
   const [notice, setNotice] = useState("");
   const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
+
+  // Search state (Cmd+F)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchMatches, setSearchMatches] = useState<TerminalSearchMatch[]>([]);
+  const [searchActiveIndex, setSearchActiveIndex] = useState(-1);
+  const [searchLimited, setSearchLimited] = useState(false);
+  const [searchError, setSearchError] = useState<string | undefined>(undefined);
+
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
+
+  const selectMatch = useCallback((match: TerminalSearchMatch | undefined) => {
+    const term = termRef.current;
+    if (!term || !match) return;
+    term.scrollToLine(Math.max(0, match.row - Math.floor(term.rows / 3)));
+    term.select(match.col, match.row, match.length);
+  }, []);
+
+  const runSearch = useCallback(
+    (query: string, caseSensitive: boolean, regex: boolean, jump = true) => {
+      const term = termRef.current;
+      if (!term || !query) {
+        setSearchMatches([]);
+        setSearchActiveIndex(-1);
+        setSearchLimited(false);
+        setSearchError(undefined);
+        term?.clearSelection();
+        return;
+      }
+      const buffer = term.buffer.active;
+      const lines: string[] = [];
+      for (let i = 0; i < buffer.length; i += 1) {
+        lines.push(buffer.getLine(i)?.translateToString(true) ?? "");
+      }
+      const result = findTerminalMatches(lines, query, { caseSensitive, regex });
+      setSearchMatches(result.matches);
+      setSearchLimited(result.limited);
+      setSearchError(result.error);
+      if (result.matches.length === 0) {
+        setSearchActiveIndex(-1);
+        term.clearSelection();
+        return;
+      }
+      // Start at the last (most recent) match near the bottom of scrollback
+      const nextIndex = result.matches.length - 1;
+      setSearchActiveIndex(nextIndex);
+      if (jump) selectMatch(result.matches[nextIndex]);
+    },
+    [selectMatch],
+  );
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    runSearch(searchQuery, searchCaseSensitive, searchRegex, true);
+  }, [searchOpen, searchQuery, searchCaseSensitive, searchRegex, runSearch]);
+
+  const stepSearch = useCallback(
+    (direction: 1 | -1) => {
+      if (searchMatches.length === 0) return;
+      const nextIndex = stepSearchIndex(searchActiveIndex, searchMatches.length, direction);
+      setSearchActiveIndex(nextIndex);
+      selectMatch(searchMatches[nextIndex]);
+    },
+    [searchActiveIndex, searchMatches, selectMatch],
+  );
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchError(undefined);
+    termRef.current?.clearSelection();
+    termRef.current?.focus();
+  }, []);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+  }, []);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -159,9 +273,12 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
       // The emulator sizes its cells from the font it can measure when it opens.
       await fontsLoaded;
       if (disposed) return;
+      const currentAppearance = appearanceRef.current;
       const term = new Terminal({
         ...TERMINAL_OPTIONS,
-        theme: readTerminalTheme(),
+        fontSize: currentAppearance.fontSize,
+        lineHeight: currentAppearance.lineHeight,
+        theme: resolvedThemeRef.current.xterm,
         // OSC 8 hyperlinks: xterm's own handler asks with a confirm() dialog on every plain click.
         linkHandler: {
           activate: (event, uri) => activateTerminalUrl(event, uri, onOpenUrlRef.current),
@@ -215,7 +332,11 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
           event.preventDefault();
           if (action.kind === "send") keySender.send(action.data);
           else if (action.kind === "clear") term.clear();
-          else term.selectAll();
+          else if (action.kind === "selectAll") term.selectAll();
+          else if (action.kind === "find") setSearchOpen(true);
+          else if (action.kind === "zoomIn") adjustTerminalFontSize(1);
+          else if (action.kind === "zoomOut") adjustTerminalFontSize(-1);
+          else if (action.kind === "zoomReset") resetTerminalFontSize();
         }
         return false;
       });
@@ -312,6 +433,16 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
     };
   }, [cwd, epoch, session]);
 
+  // Apply appearance & theme changes live without recreating the PTY session
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.theme = resolvedTheme.xterm;
+    term.options.fontSize = appearance.fontSize;
+    term.options.lineHeight = appearance.lineHeight;
+    fitRef.current?.();
+  }, [appearance.fontSize, appearance.lineHeight, appearance.padding, resolvedTheme]);
+
   useEffect(() => {
     activeRef.current = active;
     if (!active) return;
@@ -322,6 +453,32 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
     });
   }, [active]);
 
+  const handleCopy = useCallback(() => {
+    const selected = termRef.current?.getSelection();
+    if (selected) void navigator.clipboard?.writeText(selected).catch(() => undefined);
+    termRef.current?.focus();
+  }, []);
+
+  const handlePaste = useCallback(() => {
+    void navigator.clipboard
+      ?.readText()
+      .then((text) => {
+        if (text) termRef.current?.paste(text);
+        termRef.current?.focus();
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleSelectAll = useCallback(() => {
+    termRef.current?.selectAll();
+    termRef.current?.focus();
+  }, []);
+
+  const handleClear = useCallback(() => {
+    termRef.current?.clear();
+    termRef.current?.focus();
+  }, []);
+
   const status =
     phase === "error"
       ? detail || t("터미널을 열지 못했습니다")
@@ -331,12 +488,23 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
           ? t("터미널 연결이 끊겼습니다")
           : "";
 
+  const paneStyle = {
+    "--terminal-bg": resolvedTheme.background,
+    "--terminal-fg": resolvedTheme.foreground,
+    "--terminal-padding": `${appearance.padding}px`,
+    "--term-font-size": `${appearance.fontSize}px`,
+    "--term-line-height": String(appearance.lineHeight),
+  } as CSSProperties;
+
   return (
     <section
       className="terminal-pane"
+      style={paneStyle}
       hidden={hidden}
       data-terminal-state={phase}
       data-terminal-id={shellId || undefined}
+      data-terminal-renderer="xterm"
+      data-terminal-theme={resolvedTheme.id}
       aria-label={t("터미널")}
     >
       {attention ? (
@@ -357,7 +525,48 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
           {notice}
         </p>
       ) : null}
-      <div className="terminal-pane__host" ref={hostRef} />
+      {searchOpen && (
+        <TerminalSearchBar
+          query={searchQuery}
+          caseSensitive={searchCaseSensitive}
+          regex={searchRegex}
+          supportsRegex
+          matchCount={searchMatches.length}
+          activeIndex={searchActiveIndex}
+          limited={searchLimited}
+          error={searchError}
+          onQueryChange={setSearchQuery}
+          onToggleCaseSensitive={() => setSearchCaseSensitive((v) => !v)}
+          onToggleRegex={() => setSearchRegex((v) => !v)}
+          onNext={() => stepSearch(1)}
+          onPrevious={() => stepSearch(-1)}
+          onClose={closeSearch}
+        />
+      )}
+      <div
+        className="terminal-pane__host"
+        ref={hostRef}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          const hasSelection = Boolean(termRef.current?.hasSelection?.() || termRef.current?.getSelection());
+          setContextMenu({ x: event.clientX, y: event.clientY, hasSelection });
+        }}
+      />
+      {contextMenu && (
+        <TerminalContextMenu
+          menu={contextMenu}
+          isSplit={isSplit}
+          onCopy={handleCopy}
+          onPaste={handlePaste}
+          onSelectAll={handleSelectAll}
+          onFind={openSearch}
+          onClear={handleClear}
+          onSplitHorizontal={onSplitHorizontal}
+          onSplitVertical={onSplitVertical}
+          onCloseSplit={onCloseSplit}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
       {status ? (
         <footer className="terminal-pane__bar">
           <span className="terminal-pane__cwd">
@@ -383,31 +592,5 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
 
 /** Ghostty's default colors. It draws a selection by swapping the foreground and background. */
 export function readTerminalTheme(): ITheme {
-  return {
-    background: "#282c34",
-    foreground: "#ffffff",
-    cursor: "#ffffff",
-    cursorAccent: "#282c34",
-    selectionBackground: "#ffffff",
-    selectionForeground: "#282c34",
-    black: "#1d1f21",
-    red: "#cc6666",
-    green: "#b5bd68",
-    yellow: "#f0c674",
-    blue: "#81a2be",
-    magenta: "#b294bb",
-    cyan: "#8abeb7",
-    white: "#c5c8c6",
-    brightBlack: "#666666",
-    brightRed: "#d54e53",
-    brightGreen: "#b9ca4a",
-    brightYellow: "#e7c547",
-    brightBlue: "#7aa6da",
-    brightMagenta: "#c397d8",
-    brightCyan: "#70c0b1",
-    brightWhite: "#eaeaea",
-    scrollbarSliderBackground: "rgba(255, 255, 255, 0.16)",
-    scrollbarSliderHoverBackground: "rgba(255, 255, 255, 0.28)",
-    scrollbarSliderActiveBackground: "rgba(255, 255, 255, 0.36)",
-  };
+  return { ...TERMINAL_THEME_PRESETS["ghostty-dark"].xterm };
 }
