@@ -12,6 +12,7 @@ import {
   foldCoversBlock,
   foldTranscriptBlocks,
   lastTurnSettled,
+  newestReplyId,
   resolveTurnProgress,
   TRANSCRIPT_BOTTOM_EPSILON_PX as BOTTOM_EPSILON_PX,
   transcriptBlockIndexForItem,
@@ -355,6 +356,8 @@ export function Transcript({
   const turnPhase = turnSession?.phase;
   const turnRetrying = turnSession?.retrying;
   const newestSettled = lastTurnSettled(visibleItems, { status: turnStatus, phase: turnPhase });
+  // The one answer whose copy button stays on view; every other message shows its own on hover.
+  const newestReply = useMemo(() => newestReplyId(visibleItems), [visibleItems]);
   const folds = useMemo(
     () => (toolViewMode === "detailed" ? [] : turnFolds(visibleItems, newestSettled)),
     [newestSettled, toolViewMode, visibleItems],
@@ -1650,7 +1653,7 @@ export function Transcript({
                   />
                 ) : block.kind === "item" ? (
                   <div className="transcript-entry" id={`transcript-${encodeURIComponent(block.item.id)}`}>
-                    <TranscriptItemView item={block.item} thoughtsExpanded={effectiveThoughtsExpanded} skillArgsView={SKILL_ARGS_VIEW[toolViewMode]} onToggleThoughtsExpanded={onToggleThoughtsExpanded} onResolveTool={onResolveTool} onAnswerQuestion={onAnswerQuestion} onReadArtifact={onReadArtifact} autoDenyHint={autoDenyHint} onRetryLastRequest={onRetryLastRequest} onRevealInspector={onRevealInspector} onStopTool={onStopTool} />
+                    <TranscriptItemView item={block.item} newestReply={block.item.id === newestReply} thoughtsExpanded={effectiveThoughtsExpanded} skillArgsView={SKILL_ARGS_VIEW[toolViewMode]} onToggleThoughtsExpanded={onToggleThoughtsExpanded} onResolveTool={onResolveTool} onAnswerQuestion={onAnswerQuestion} onReadArtifact={onReadArtifact} autoDenyHint={autoDenyHint} onRetryLastRequest={onRetryLastRequest} onRevealInspector={onRevealInspector} onStopTool={onStopTool} />
                   </div>
                 ) : block.kind === "fold" ? (
                   <TurnFoldRow fold={block.fold} open={block.open} onToggle={setFoldOpen} />

@@ -2376,6 +2376,24 @@
 .message-meta .user-time {
   margin: 0;
 }
+/* Everything but the newest answer keeps its copy button and time out of sight until the pointer
+   or the keyboard is on the message. Only where there is a pointer to bring them out: on a touch
+   screen they stay drawn, since nothing there can hover. */
+@media (hover: hover) {
+  .message-meta--on-hover {
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .message:hover .message-meta--on-hover,
+  .message:focus-within .message-meta--on-hover {
+    opacity: 1;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: reduce) {
+  .message-meta--on-hover {
+    transition: none;
+  }
+}
 .message-copy {
   display: inline-flex;
   align-items: center;
