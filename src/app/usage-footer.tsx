@@ -11,17 +11,11 @@ import type {
 } from "../../shared/model-usage";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
+import { pollModelUsage } from "./model-usage-poll";
+import { windowLabel } from "./usage-window";
 
-/** The providers' traces move at the speed of a session, not a second. */
-const POLL_MS = 60_000;
 /** Long enough to cross from a ring to the card above it without the card closing. */
 const HOVER_CLOSE_MS = 180;
-
-function windowLabel(window: ModelUsageWindow): string {
-  if (window.kind === "five_hour") return t("5시간");
-  if (window.kind === "weekly") return t("주간");
-  return window.label ?? t("모델");
-}
 
 /** Red at a fifth or less left, yellow at half or less, green above. */
 export function usageLevel(remainingPercent: number): "low" | "mid" | "high" {
@@ -271,25 +265,10 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
   const cardId = useId();
   useEffect(() => {
     if (!host) return;
-    let active = true;
-    const load = () => {
-      host.read().then(
-        (next) => {
-          if (!active) return;
-          setReport(next);
-          setNow(Date.now());
-        },
-        () => undefined,
-      );
-    };
-    load();
-    const timer = setInterval(load, POLL_MS);
-    window.addEventListener("focus", load);
-    return () => {
-      active = false;
-      clearInterval(timer);
-      window.removeEventListener("focus", load);
-    };
+    return pollModelUsage(host, (next) => {
+      setReport(next);
+      setNow(Date.now());
+    });
   }, [host]);
   // A ring the pointer rests on is shown over a pressed one; the pressed one comes back after.
   const openId = hoveredId ?? pinnedId ?? focusedId;

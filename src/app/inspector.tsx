@@ -67,10 +67,25 @@ export interface InspectorProps {
   revealToolId?: string;
 }
 
+/**
+ * What a tool call reads as in a work card. A refused call is not a breakage: it gets its own word
+ * and a calm dot where a failure is red. The snapshot's own statuses stay what the runtime reports
+ * (a refusal is "failed" there), so the card knows a refusal by a flag of its own.
+ */
+type InspectorWork = SubagentSnapshot & { refused?: boolean };
+
+function toolWorkStatus(status: ToolActivity["status"]): Pick<InspectorWork, "status" | "refused"> {
+  if (status === "running") return { status: "running" };
+  if (status === "pending" || status === "approval-required") return { status: "waiting" };
+  if (status === "denied") return { status: "failed", refused: true };
+  if (status === "failed" || status === "cancelled") return { status: "failed" };
+  return { status: "completed" };
+}
+
 const InspectorWorkCard = memo(function InspectorWorkCard({
   work,
   highlighted,
-}: { work: SubagentSnapshot; highlighted: boolean }) {
+}: { work: InspectorWork; highlighted: boolean }) {
   useLanguage();
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -81,13 +96,14 @@ const InspectorWorkCard = memo(function InspectorWorkCard({
     ref.current.scrollIntoView({ block: "nearest" });
     ref.current.focus();
   }, [highlighted]);
+  const state = work.refused ? "denied" : work.status;
   return (
     <details ref={ref} tabIndex={-1}
-      className={`subagent-card subagent-card--${work.status}${highlighted ? " is-search-reveal" : ""}`}>
+      className={`subagent-card subagent-card--${state}${highlighted ? " is-search-reveal" : ""}`}>
       <summary>
-        <span className={`subagent-state subagent-state--${work.status}`} />
+        <span className={`subagent-state subagent-state--${state}`} />
         <strong>{work.label}</strong>
-        <em>{work.status === "running" ? t("작업 중") : work.status === "waiting" ? t("대기") : work.status === "failed" ? t("실패") : t("완료")}</em>
+        <em>{work.refused ? t("거절함") : work.status === "running" ? t("작업 중") : work.status === "waiting" ? t("대기") : work.status === "failed" ? t("실패") : t("완료")}</em>
       </summary>
       <small>{[work.role, work.id].filter(Boolean).join(" · ")}</small>
       {work.objective && <p>{work.objective}</p>}
@@ -119,7 +135,7 @@ function InspectorView({
   const shellWork = useMemo(() => transcript.filter(
     (item): item is ToolActivity => item.kind === "tool" && /^(bash|shell|exec|execute)$/iu.test(item.name),
   ), [transcript]);
-  const subagents: SubagentSnapshot[] = useMemo(
+  const subagents: InspectorWork[] = useMemo(
     () =>
       liveSubagents.length > 0
         ? liveSubagents
@@ -128,17 +144,10 @@ function InspectorView({
               (item): item is ToolActivity =>
                 item.kind === "tool" && /^(task|subagent)$/iu.test(item.name),
             )
-            .map((tool): SubagentSnapshot => ({
+            .map((tool): InspectorWork => ({
               id: tool.id,
               label: subagentLabel(tool),
-              status:
-                tool.status === "running"
-                  ? "running"
-                  : tool.status === "failed" || tool.status === "denied" || tool.status === "cancelled"
-                    ? "failed"
-                    : tool.status === "approval-required" || tool.status === "pending"
-                      ? "waiting"
-                      : "completed",
+              ...toolWorkStatus(tool.status),
               detail: tool.output,
             })),
     [liveSubagents, transcript],
@@ -203,8 +212,7 @@ function InspectorView({
           <summary><h3>{t("셸 작업")}</h3><ChevronRight size={12} aria-hidden /></summary>
         <p>{t("이 대화의 셸 실행 기록입니다.")}</p>
         {shellWork.map((tool) => <InspectorWorkCard key={tool.id} highlighted={tool.id === revealToolId}
-          work={{ id: tool.id, label: tool.description,
-            status: tool.status === "running" ? "running" : tool.status === "pending" || tool.status === "approval-required" ? "waiting" : tool.status === "failed" || tool.status === "denied" || tool.status === "cancelled" ? "failed" : "completed",
+          work={{ id: tool.id, label: tool.description, ...toolWorkStatus(tool.status),
             objective: tool.command, detail: tool.output }} />)}
         {shellWork.length === 0 && <p>{t("보고된 셸 작업이 없습니다.")}</p>}
         </details>

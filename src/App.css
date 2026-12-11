@@ -30,7 +30,7 @@
 .app-shell {
   position: relative;
   display: grid;
-  grid-template-columns: 292px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-column) minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -42,6 +42,27 @@
      cell sizes against zoomed pointer coordinates. */
   --shell-zoom: 1.1;
   zoom: var(--shell-zoom);
+  /* The sidebar's width (src/app/sidebar-layout.ts). `--sidebar-width` is the one the person dragged it
+     to, set on this element by the shell; until then it is the default here. The column is that width
+     held between 180px and 480px or 40% of the window, whichever is less: in CSS, so it follows the
+     window as it is resized without the remembered width being touched. A percentage here is of the
+     shell's own width, which is already net of its zoom. */
+  --sidebar-width: 292px;
+  --sidebar-column: clamp(180px, var(--sidebar-width), min(480px, 40%));
+  /* What a collapsed sidebar leaves the headers beside the macOS window buttons (x 18..70). */
+  --sidebar-collapsed-inset: 104px;
+  --sidebar-motion: 200ms;
+  --sidebar-ease: cubic-bezier(0.77, 0, 0.175, 1);
+  transition: grid-template-columns var(--sidebar-motion) var(--sidebar-ease);
+}
+/* A key or a drag of the edge lands at once; only a click on the button eases (is-sidebar-still). */
+.app-shell.is-sidebar-still {
+  --sidebar-motion: 0ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell {
+    --sidebar-motion: 0ms;
+  }
 }
 
 .sidebar {
@@ -57,6 +78,103 @@
 .window-drag-region {
   min-height: 46px;
   -webkit-app-region: drag;
+}
+/* The collapse button sits in the row the window buttons are in, at its far end. */
+.sidebar-titlebar {
+  position: relative;
+}
+.sidebar-collapse {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  -webkit-app-region: no-drag;
+}
+
+/* The grip on the sidebar's right edge (SidebarGrip). It is the width of the column less half of its
+   own, so it straddles the border; it is drawn after every header in the shell, which is what keeps
+   their window-drag regions from covering it. */
+.sidebar-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-column) - 3px);
+  z-index: 5;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-app-region: no-drag;
+  transition: left var(--sidebar-motion) var(--sidebar-ease);
+}
+.sidebar-grip::after {
+  position: absolute;
+  inset: 0 2px;
+  content: "";
+  background: transparent;
+  transition: background-color 0.12s ease-out;
+}
+.sidebar-grip:hover::after,
+.sidebar-grip:focus-visible::after,
+.sidebar-grip:active::after {
+  background: var(--accent-bright);
+}
+.sidebar-grip:focus-visible {
+  outline: none;
+}
+
+/* The way back to a collapsed sidebar, next to the window buttons. It is a window-drag region itself
+   (the headers beside it leave this space empty) with the button cut out of it. */
+.sidebar-reveal {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  width: var(--sidebar-collapsed-inset);
+  height: 46px;
+  align-items: center;
+  padding-left: 68px;
+  -webkit-app-region: drag;
+}
+.sidebar-reveal .icon-button {
+  -webkit-app-region: no-drag;
+}
+
+/* A collapsed sidebar. Under 721px the sidebar is a rail or a drawer, which these do not apply to. */
+@media (min-width: 721px) {
+  .app-shell.is-sidebar-collapsed {
+    --sidebar-column: 0px;
+  }
+  /* Hidden once it has closed, so Tab and a screen reader skip what is not on screen; the width
+     eases first. The border goes at once, or it would stay as a 1px line. */
+  .app-shell.is-sidebar-collapsed > .sidebar {
+    overflow: hidden;
+    visibility: hidden;
+    border-right-width: 0;
+    transition: visibility 0s linear var(--sidebar-motion);
+  }
+  /* The window buttons are over the top left corner now, so each header starts after them. With the
+     connection line showing, that line is what sits beside the buttons (it takes the inset as its
+     own margin, below) and the headers are on the row under it, clear of them: no inset there. */
+  .app-shell :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
+    transition: padding-left var(--sidebar-motion) var(--sidebar-ease);
+  }
+  .app-shell.is-sidebar-collapsed:not(.has-connection-banner)
+    :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
+    padding-left: var(--sidebar-collapsed-inset);
+  }
+  .app-shell.is-sidebar-collapsed > .connection-banner {
+    margin-left: var(--sidebar-collapsed-inset);
+  }
+}
+@media (max-width: 720px) {
+  /* `.icon-button` sets its own display further down, so the button is named by its row as well. */
+  .sidebar-grip,
+  .sidebar-reveal,
+  .sidebar-titlebar .sidebar-collapse {
+    display: none;
+  }
 }
 
 .sidebar-actions {
@@ -240,12 +358,40 @@
   border: 0;
   outline: 0;
 }
+.global-search-clear {
+  display: inline-grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+.global-search-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
 .global-search-dialog > header kbd {
   padding: 2px 5px;
   color: var(--text-tertiary);
   font-size: 10px;
   border: 1px solid var(--border);
   border-radius: 4px;
+}
+/* Read aloud once per change (dialogs.tsx resultsStatus); nothing to see. */
+.global-search-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .global-search-results {
   max-height: calc(min(650px, 76vh) - 52px);
@@ -264,7 +410,8 @@
   border: 0;
   border-radius: 8px;
 }
-.global-search-results > button:hover {
+/* The row the arrow keys are on; a moving pointer moves it too, so one row is lit at a time. */
+.global-search-results > button[aria-selected="true"] {
   color: var(--text-primary);
   background: var(--bg-hover);
 }
@@ -833,6 +980,17 @@
   padding: 48px 8px;
   color: var(--text-tertiary);
   font-size: 12px;
+}
+/* The icon sits on a tile of its own, as OpenBot's empty state draws it. */
+.sidebar-empty__icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 2px;
+  place-items: center;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border-radius: var(--radius-sm);
 }
 /* Without these the button keeps the browser's own face, which in the dark theme is
    a mid gray the inherited tertiary text color disappears into. */
@@ -1735,6 +1893,15 @@
   text-align: right;
   white-space: nowrap;
 }
+/* One quiet line under the composer when the session's provider is nearly out (composer-limit-note.tsx). */
+.composer-limit-note {
+  margin: 0;
+  padding: 7px 12px 0;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 
 .header-avatar img,
 .inspector-avatar img {
@@ -1931,6 +2098,8 @@
   display: none !important;
 }
 .terminal-pane {
+  /* the box the notices over a conversation's terminal are placed against (.app-toasts--pane) */
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -2219,6 +2388,11 @@
      window re-wraps the text and the block being read jumps. */
   scrollbar-gutter: stable;
 }
+/* Focused by code when the way back to the newest content is used, so a ring around the whole
+   conversation would only be noise: the arrow keys scroll it, and nothing else is selected. */
+.transcript:focus {
+  outline: none;
+}
 .transcript-column {
   width: min(760px, calc(100% - 48px));
   min-width: 0;
@@ -2236,22 +2410,85 @@
   min-width: 0;
   max-width: 100%;
 }
+/* The way back to the newest content: a round arrow that rises into place and sinks away, and,
+   while it is there, a fade at the scroller's foot so words do not run under it. It sits in the
+   pane (not in the scroller), 12px above the scroller's bottom edge, and is always drawn so that it
+   can leave with a transition; while away it is hidden and cannot be reached (inert). */
 .scroll-to-latest {
-  position: sticky;
+  position: absolute;
   z-index: 5;
   bottom: 12px;
-  display: block;
-  margin: -36px auto 10px;
-  padding: 7px 11px;
+  left: 50%;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  padding: 0;
+  place-items: center;
   color: var(--text-primary);
-  font-size: 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: 50%;
   box-shadow: var(--shadow-lg);
+  transition:
+    translate 200ms var(--ease-out),
+    scale 200ms var(--ease-out),
+    opacity 200ms var(--ease-out),
+    background-color 150ms,
+    visibility 0s;
 }
 .scroll-to-latest:hover {
   background: var(--bg-hover);
+}
+.scroll-to-latest[data-active="false"] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  /* Rises from one button-height below, and grows to full size on the way. */
+  translate: 0 100%;
+  scale: 0.95;
+  /* Hidden only once it has sunk away, not at the start of leaving. */
+  transition:
+    translate 200ms var(--ease-out),
+    scale 200ms var(--ease-out),
+    opacity 200ms var(--ease-out),
+    background-color 150ms,
+    visibility 0s linear 200ms;
+}
+/* While the view is off the newest content, its foot fades out, so the button has clear room. The
+   mask is only here while away: a mask on the scroller would clip anything fixed inside it. */
+@property --transcript-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes transcript-fade-in {
+  from {
+    --transcript-fade: 0px;
+  }
+}
+.transcript[data-away="true"] {
+  --transcript-fade: 56px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--transcript-fade)), transparent);
+  animation: transcript-fade-in 200ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Fade only: nothing travels or changes size. */
+  .scroll-to-latest,
+  .scroll-to-latest[data-active="false"] {
+    translate: none;
+    scale: 1;
+    transition:
+      opacity 200ms linear,
+      background-color 150ms,
+      visibility 0s;
+  }
+  .scroll-to-latest[data-active="false"] {
+    transition-delay: 0s, 0s, 200ms;
+  }
+  .transcript[data-away="true"] {
+    animation: none;
+  }
 }
 
 /* Turn rail: a tick per turn in the margin beside the conversation (transcript-rail.tsx). It is
@@ -2375,6 +2612,24 @@
 }
 .message-meta .user-time {
   margin: 0;
+}
+/* Everything but the newest answer keeps its copy button and time out of sight until the pointer
+   or the keyboard is on the message. Only where there is a pointer to bring them out: on a touch
+   screen they stay drawn, since nothing there can hover. */
+@media (hover: hover) {
+  .message-meta--on-hover {
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .message:hover .message-meta--on-hover,
+  .message:focus-within .message-meta--on-hover {
+    opacity: 1;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: reduce) {
+  .message-meta--on-hover {
+    transition: none;
+  }
 }
 .message-copy {
   display: inline-flex;
@@ -3017,9 +3272,12 @@
 .tool-status--approval-required {
   color: var(--warning);
 }
-.tool-status--denied,
 .tool-status--failed {
   color: var(--danger);
+}
+/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
+.tool-status--denied {
+  color: var(--text-secondary);
 }
 .tool-status--cancelled {
   color: var(--text-tertiary);
@@ -4162,6 +4420,10 @@ button.diff-line-number:hover {
 .turn-fold-failed {
   color: var(--danger);
 }
+/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
+.turn-fold-denied {
+  color: var(--text-secondary);
+}
 .turn-fold-usage {
   font-variant-numeric: tabular-nums;
 }
@@ -4623,6 +4885,8 @@ button.diff-line-number:hover {
 }
 
 .composer-wrap {
+  /* the box the notices over the composer are placed against (.app-toasts--composer) */
+  position: relative;
   width: min(820px, calc(100% - 40px));
   margin: 0 auto;
   padding: 0 0 13px;
@@ -6441,9 +6705,12 @@ button.diff-line-number:hover {
 .subagent-state--approved {
   background: #6f92d8;
 }
-.subagent-state--failed,
-.subagent-state--denied {
+.subagent-state--failed {
   background: var(--danger);
+}
+/* A refusal is a decision, not a breakage: a calm dot, so only real failures read as red. */
+.subagent-state--denied {
+  background: var(--text-tertiary);
 }
 
 .modal-backdrop {
@@ -6455,6 +6722,38 @@ button.diff-line-number:hover {
   place-items: center;
   background: rgba(0, 0, 0, 0.68);
   backdrop-filter: blur(5px);
+  animation: modal-backdrop-in 150ms ease-out;
+}
+/* A modal arrives rather than appears: the veil fades in over 150ms, and the window (the backdrop's
+   one child, whichever dialog it is) fades and grows from 0.98 in the same time. The veil fades by
+   its color and blur, not its opacity: an opacity on the backdrop would fade the window with it, on
+   top of its own fade. `scale` is the individual property, so a dialog's own `transform` is not
+   touched. Only the way in: a modal is taken down at once. */
+@keyframes modal-backdrop-in {
+  from {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@keyframes modal-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.modal-backdrop > * {
+  animation: modal-in 150ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The window fades and no more: it does not grow. */
+  .modal-backdrop > * {
+    animation-name: modal-fade-in;
+  }
 }
 .settings-dialog {
   display: grid;
@@ -7139,39 +7438,116 @@ button.diff-line-number:hover {
   word-break: break-word;
 }
 
-.app-error {
-  position: fixed;
-  left: 50%;
-  bottom: 22px;
+/* The notices along the bottom of the window (src/app/app-toasts.tsx). They have classes of their own:
+   the crash screen's `.app-error` (above) once shared this name, and with it a fixed position, a red
+   pill and 20px buttons that the crash screen had no use for. */
+.app-toasts {
+  position: absolute;
   z-index: 30;
   display: flex;
-  max-width: min(620px, calc(100vw - 48px));
+  box-sizing: border-box;
+  flex-direction: column;
   align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  /* the gap between two of them, and the room beside them, are not theirs to catch a click */
+  pointer-events: none;
+}
+/* Over the composer, inside the conversation's column: `.composer-wrap` is the box it is placed against.
+   Two things share this strip and are not the notice's to cover. The composer's menus (the command
+   palette, the folder, mode and model pickers, the settings and todo menus) open upward from it at
+   z-index 12 and above, so the notice sits below them; and the transcript's scroll-to-latest button
+   floats centered 12px above the composer, about 32px tall, so the notice starts above that. */
+.app-toasts--composer {
+  right: 0;
+  bottom: calc(100% + 52px);
+  left: 0;
+  z-index: 11;
+}
+/* At the bottom of a terminal (`.terminal-split-container`, or the `.terminal-pane` of a conversation's
+   terminal view), which has no composer. */
+.app-toasts--pane {
+  right: 0;
+  bottom: 16px;
+  left: 0;
+}
+/* In the empty screen's column, under its button, with the browser beside it when one is open. */
+.app-toasts--inline {
+  position: static;
+  padding: 0;
+}
+/* At the bottom of the main column of the screens with no composer and no side panel: from the
+   sidebar's edge to the window's. */
+.app-toasts--column {
+  right: 0;
+  bottom: 22px;
+  left: var(--sidebar-column);
+}
+@media (max-width: 720px) {
+  /* the sidebar is a 76px rail here, and a drawer over the screen below 561px */
+  .app-toasts--column {
+    left: 76px;
+  }
+}
+.app-toast {
+  display: flex;
+  width: fit-content;
+  min-width: 0;
+  max-width: min(620px, 100%);
+  align-items: flex-start;
   gap: 10px;
   padding: 9px 10px 9px 12px;
-  color: #ffd8d8;
-  font-size: 10.5px;
-  background: rgba(84, 31, 36, 0.96);
-  border: 1px solid rgba(238, 123, 123, 0.35);
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid transparent;
   border-radius: 8px;
   box-shadow: var(--shadow-lg);
-  transform: translateX(-50%);
+  pointer-events: auto;
 }
-.app-error span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.app-toast--error {
+  color: #ffd8d8;
+  background: rgba(84, 31, 36, 0.96);
+  border-color: rgba(238, 123, 123, 0.35);
 }
-.app-error button {
+.app-toast--info {
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+}
+/* An error stays until it is read, so it is shown whole: wrapped, and scrolled once it is taller than
+   a handful of lines, which is as much of the conversation as a notice may take from its column. */
+.app-toast__message {
+  min-width: 0;
+  max-height: min(144px, 20vh);
+  flex: 1;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.app-toast__close {
   display: grid;
   width: 20px;
   height: 20px;
+  flex: none;
+  margin-top: 1px;
   padding: 0;
   place-items: center;
   color: inherit;
   background: transparent;
   border: 0;
   border-radius: 4px;
+  opacity: 0.8;
+}
+.app-toast__close:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  opacity: 1;
+}
+.app-toast__close:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+  opacity: 1;
 }
 .toggle {
   width: 28px;
@@ -7533,7 +7909,7 @@ button.diff-line-number:hover {
 
 @media (max-width: 980px) {
   .app-shell {
-    grid-template-columns: 250px minmax(0, 1fr);
+    --sidebar-width: 250px;
   }
   /* Below this width there is no room for a third column, so the panel floats. It is
      opaque rather than translucent: it is covering the conversation here, and text
@@ -8337,6 +8713,10 @@ button.diff-line-number:hover {
     padding-right: env(safe-area-inset-right, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
+  }
+  /* The sidebar is a drawer over the screen here, so there is no column for a notice to keep out of. */
+  .app-toasts--column {
+    left: 0;
   }
   /* The session list covers the conversation instead of holding a column open;
      the toggle above it is the only way back to it. */
@@ -12514,6 +12894,8 @@ button.diff-line-number:hover {
 
 /* Terminal split panes */
 .terminal-split-container {
+  /* the box the notices over the terminals are placed against (.app-toasts--pane) */
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

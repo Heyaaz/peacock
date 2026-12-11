@@ -247,6 +247,7 @@ listing, and `@` stays plain text there.
 | `⌘1`–`⌘9`   | Select a session in sidebar order |
 | `⌘K`        | Search every session and message |
 | `⌘/`        | List every shortcut (from anywhere, terminal included; Settings > General has the same table) |
+| `⌘B`        | Collapse or expand the sidebar, terminal included. Drag the sidebar's edge to resize it (180–480 px, at most 40% of the window; double-click puts it back); the width and the open state are remembered |
 | `⌘F`        | Find in this conversation (not in a terminal) |
 | `⌥⌘U`       | Inbox |
 | `⌃⌥Space`   | Quick input from any app (the default; see [Quick input](#quick-input)) |

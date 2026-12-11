@@ -410,6 +410,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   시스템: "System",
   실패: "Failed",
   "실패 {0}개": "{0} failed",
+  "거절 {0}개": "{0} declined",
   "같은 호출을 반복 중": "Repeating the same call",
   "{0} {1}회 연속": "{0} · {1} times in a row",
   "중단": "Stop",
@@ -1023,6 +1024,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "GJC 받는 중": "Downloading GJC",
   "설치를 확인하는 중…": "Checking the installation…",
   "받는 중 {0}MB / {1}MB": "Downloading {0} MB of {1} MB",
+  "받는 중 {0}MB": "Downloading {0} MB",
+  "1분 미만 남음": "Less than a minute left",
+  "약 {0}분 남음": "About {0} min left",
+  "약 {0}시간 남음": "About {0} h left",
   "받는 중…": "Downloading…",
   "설치하지 못했습니다. {0}": "Couldn't install GJC. {0}",
   "GJC 설치": "Install GJC",
@@ -1496,7 +1501,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "뒤로": "Back",
   "앞으로": "Forward",
   "새로고침": "Reload",
-  "https:// 또는 localhost:5173": "https:// or localhost:5173",
+  "검색하거나 주소 입력": "Search or type an address",
+  "https 보안 연결": "Secure connection (https)",
   "브라우저 주소": "Browser address",
   "에이전트 제어 권한 회수 (Take back)": "Revoke agent control (Take back)",
   "에이전트 브라우저 제어 허용 (Scoped CDP)": "Allow agent browser control (Scoped CDP)",
@@ -1557,6 +1563,11 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "마지막 메시지": "Last message",
   "세션 결과": "Sessions",
   "대화 내용": "Conversation content",
+  "결과 1개": "1 result",
+  "결과 {0}개": "{0} results",
+  "검색어 지우기": "Clear search",
+  "{0} {1} 한도 {2}% 남음": "{0} {1} limit {2}% left",
+  "{0} 뒤 초기화": "Resets in {0}",
 
   "실행할 명령": "Command to run",
   "실행 위치": "Runs in",
@@ -1588,6 +1599,14 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "패널 폭 조절": "Resize panel",
   "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the panel. Double-click to restore the default width.",
+
+  // Sidebar collapse and width (#282)
+  "사이드바 접기·펼치기": "Collapse or expand sidebar",
+  "사이드바 접기": "Collapse sidebar",
+  "사이드바 펼치기": "Expand sidebar",
+  "사이드바 폭 조절": "Resize sidebar",
+  "드래그해서 사이드바 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
+    "Drag to resize the sidebar. Double-click to restore the default width.",
 
   // Pull request watches (#256)
   "CI 실패: {check}": "CI failed: {check}",

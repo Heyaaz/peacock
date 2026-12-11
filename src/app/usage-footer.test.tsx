@@ -3,7 +3,7 @@
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelUsageReport } from "../../shared/model-usage";
 import { setLanguageMode } from "../i18n";
 import { UsageFooter, liveWindow, resetCountdown, ringWindows, usageLevel } from "./usage-footer";
@@ -252,6 +252,71 @@ describe("usage rings", () => {
       ],
     });
     expect(container.querySelector(".usage-footer")).toBeNull();
+  });
+});
+
+describe("usage reads while the window is hidden", () => {
+  let hidden = false;
+  const setHidden = (next: boolean) => {
+    hidden = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    delete (document as { hidden?: boolean }).hidden;
+  });
+
+  function mountCounting(startHidden: boolean) {
+    hidden = startHidden;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const read = vi.fn(async () => REPORT);
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    return { read, container, render: () => act(async () => root!.render(createElement(UsageFooter, { bridge: { read } }))) };
+  }
+
+  const minute = () => act(async () => void vi.advanceTimersByTime(60_000));
+
+  it("skips the minute's read while hidden, and reads at once when it is shown again", async () => {
+    const { read, render } = mountCounting(false);
+    await render();
+    expect(read).toHaveBeenCalledTimes(1);
+    await minute();
+    expect(read).toHaveBeenCalledTimes(2);
+
+    await act(async () => setHidden(true));
+    await minute();
+    await minute();
+    expect(read).toHaveBeenCalledTimes(2);
+
+    await act(async () => setHidden(false));
+    expect(read).toHaveBeenCalledTimes(3);
+    await minute();
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not read at all when it opens hidden, until it is shown", async () => {
+    const { read, container, render } = mountCounting(true);
+    await render();
+    expect(read).not.toHaveBeenCalled();
+    expect(container.querySelector(".usage-footer")).toBeNull();
+
+    await act(async () => setHidden(false));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll(".usage-ring").length).toBe(2);
+  });
+
+  it("stops listening when it unmounts", async () => {
+    const { read, render } = mountCounting(false);
+    await render();
+    act(() => root?.unmount());
+    root = undefined;
+    await act(async () => setHidden(true));
+    await act(async () => setHidden(false));
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -48,6 +48,9 @@ export const TurnFoldRow = memo(function TurnFoldRow({
         {fold.failedCount > 0 && (
           <span className="turn-fold-failed">{t`실패 ${fold.failedCount}개`}</span>
         )}
+        {fold.deniedCount > 0 && (
+          <span className="turn-fold-denied">{t`거절 ${fold.deniedCount}개`}</span>
+        )}
         {usage && <span className="turn-fold-usage">{usage}</span>}
       </button>
     </div>

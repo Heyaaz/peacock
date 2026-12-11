@@ -124,7 +124,7 @@ describe("a reveal while the reply streams", () => {
     const clickedAt = performance.now();
     await stream(40);
     expect(scrolls.filter((at) => at > clickedAt + 500)).toEqual([]);
-    expect(host?.querySelector(".scroll-to-latest")).not.toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).not.toBeNull();
   });
 
   it("lets a wheel up take the view back from a rail jump for good", async () => {

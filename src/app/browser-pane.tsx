@@ -8,12 +8,14 @@ import {
   ExternalLink,
   Globe,
   Hand,
+  Lock,
   RotateCw,
   Search,
   ShieldOff,
   X,
 } from "lucide-react";
-import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
+import { addressFromTyped, isSecureAddress } from "../../shared/browser-address";
+import type { BrowserPaneCommand, BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
 import { t, useLanguage } from "../i18n";
 import { BrowserHandoffCard } from "./browser-handoff";
 import { PanelListButton } from "./panel-launcher";
@@ -96,7 +98,18 @@ export function BrowserPane({
   const meshBridge = window.agentControlDesktop?.mesh;
   const hostRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
-  const [urlDraft, setUrlDraft] = useState(initialUrl);
+  const addressInputRef = useRef<HTMLInputElement>(null);
+  // The address the bar shows, and what the person has typed over it. The draft is theirs until they
+  // press Enter or Escape: the page's own state arrives every time it loads or retitles itself, and
+  // used to overwrite a half-typed address (#278).
+  const [address, setAddress] = useState(initialUrl);
+  const [draft, setDraft] = useState<string | null>(null);
+  // Whether the person's keys are in the bar, kept apart from `draft` so the state listener reads it as it is now.
+  const addressFocused = useRef(false);
+  // The page's address as last reported, to tell the page going somewhere from it only reporting again.
+  const seenUrl = useRef(initialUrl);
+  // Whether the mouse button now held down is the one that focuses the bar (see its onMouseUp).
+  const clickFocusing = useRef(false);
   const [resolvedUrl, setResolvedUrl] = useState(initialUrl);
   const [remoteBadge, setRemoteBadge] = useState<string | undefined>(undefined);
   const [issuedGrant, setIssuedGrant] = useState<BrowserPaneIssuedGrant | null>(null);
@@ -145,7 +158,14 @@ export function BrowserPane({
     return bridge.onState((next) => {
       if (next.id !== paneId) return;
       setState(next);
-      if (next.url && !remoteBadge) setUrlDraft(next.url);
+      if (next.url && !remoteBadge) setAddress(next.url);
+      if (next.url !== seenUrl.current) {
+        seenUrl.current = next.url;
+        // The page went somewhere (a link, a redirect, the agent): a draft the person has left the bar
+        // with belongs to the page before, and would sit beside the new page's lock. One still being
+        // typed is theirs, as is one that only gets a new title or load state, which leaves the address.
+        if (!addressFocused.current) setDraft(null);
+      }
       if (!next.agentControl) {
         setIssuedGrant(null);
       }
@@ -265,23 +285,42 @@ export function BrowserPane({
     void bridge.command(paneId, { kind: "find", text: findQuery, forward, next: true });
   };
 
+  /** Back, forward, reload and stop leave what was being typed: the bar goes back to following the page. */
+  const runPaneCommand = (command: BrowserPaneCommand): void => {
+    setDraft(null);
+    void bridge?.command(paneId, command);
+  };
+
   const handleNavigate = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!bridge || !urlDraft.trim()) return;
-    const raw = urlDraft.trim();
-    if (machineId && meshBridge) {
-      try {
-        const res = await meshBridge.resolveBrowserUrl({ url: raw, machineId });
-        setRemoteBadge(res.remoteLabel);
-        setResolvedUrl(res.url);
-        await bridge.command(paneId, { kind: "navigate", url: res.url });
-        return;
-      } catch {
-        // fall through to direct navigation
+    // Words that are not an address become a search here, before the remote tunnel looks at the host:
+    // `localhost:5173` only names this machine's port once it has its scheme.
+    const raw = addressFromTyped(draft ?? address);
+    if (!bridge || raw === null) return;
+    // The bar shows where it is going until the page reports where it is, instead of falling back to
+    // the old address in between.
+    setDraft(null);
+    setAddress(raw);
+    const go = async (): Promise<void> => {
+      if (machineId && meshBridge) {
+        try {
+          const res = await meshBridge.resolveBrowserUrl({ url: raw, machineId });
+          setRemoteBadge(res.remoteLabel);
+          setResolvedUrl(res.url);
+          await bridge.command(paneId, { kind: "navigate", url: res.url });
+          return;
+        } catch {
+          // fall through to direct navigation
+        }
       }
-    }
-    setRemoteBadge(undefined);
-    await bridge.command(paneId, { kind: "navigate", url: raw });
+      setRemoteBadge(undefined);
+      await bridge.command(paneId, { kind: "navigate", url: raw });
+    };
+    await go();
+    // Typed to read the page, so the keys go to the page now, and the next click in the bar
+    // selects the address again to type over (as Chrome's address bar does).
+    addressInputRef.current?.blur();
+    void bridge.command(paneId, { kind: "focus", on: "page" });
   };
 
   const activeControl = state.agentControl ?? issuedGrant ?? undefined;
@@ -341,7 +380,7 @@ export function BrowserPane({
             title={t("뒤로")}
             aria-label={t("뒤로")}
             disabled={!state.canGoBack}
-            onClick={() => void bridge?.command(paneId, { kind: "back" })}
+            onClick={() => runPaneCommand({ kind: "back" })}
           >
             <ArrowLeft size={15} />
           </button>
@@ -351,7 +390,7 @@ export function BrowserPane({
             title={t("앞으로")}
             aria-label={t("앞으로")}
             disabled={!state.canGoForward}
-            onClick={() => void bridge?.command(paneId, { kind: "forward" })}
+            onClick={() => runPaneCommand({ kind: "forward" })}
           >
             <ArrowRight size={15} />
           </button>
@@ -361,7 +400,7 @@ export function BrowserPane({
             title={t("새로고침")}
             aria-label={t("새로고침")}
             onClick={(e) =>
-              void bridge?.command(paneId, {
+              runPaneCommand({
                 kind: state.loading ? "stop" : e.shiftKey ? "hard-reload" : "reload",
               })
             }
@@ -371,14 +410,44 @@ export function BrowserPane({
         </div>
 
         <form className="browser-pane__address" onSubmit={(e) => void handleNavigate(e)}>
-          <Globe size={13} aria-hidden="true" />
+          {isSecureAddress(address) ? (
+            <Lock size={13} role="img" aria-label={t("https 보안 연결")} />
+          ) : (
+            <Globe size={13} aria-hidden="true" />
+          )}
           {remoteBadge && <span className="browser-pane__remote-badge">{remoteBadge}</span>}
           <input
+            ref={addressInputRef}
             type="text"
-            value={urlDraft}
-            onChange={(e) => setUrlDraft(e.target.value)}
-            placeholder={t("https:// 또는 localhost:5173")}
+            value={draft ?? address}
+            onChange={(e) => setDraft(e.target.value)}
+            // Focused by a click or Tab, the whole address is selected to be typed over, as in Chrome.
+            onMouseDown={(e) => {
+              clickFocusing.current = document.activeElement !== e.currentTarget;
+            }}
+            onFocus={(e) => {
+              addressFocused.current = true;
+              e.target.select();
+            }}
+            onBlur={() => {
+              addressFocused.current = false;
+            }}
+            // A click that focuses the bar ends in a mouseup, which puts the caret where the pointer is
+            // and drops the selection the focus just made. Stopping that one mouseup keeps the address
+            // selected; a click in the bar once it has focus is left alone, to place the caret.
+            onMouseUp={(e) => {
+              if (clickFocusing.current) e.preventDefault();
+              clickFocusing.current = false;
+            }}
+            onKeyDown={(e) => {
+              // Escape while an input method is composing belongs to the composition, not to the bar.
+              if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              setDraft(null);
+            }}
+            placeholder={t("검색하거나 주소 입력")}
             aria-label={t("브라우저 주소")}
+            spellCheck={false}
           />
         </form>
 

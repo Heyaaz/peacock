@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { REMOTE_API, type RemotePermission } from "../../shared/remote-protocol";
+import { isAdvisoryMessage } from "../app/app-notices";
+import { humanErrorMessage } from "../app/format";
 import { RemoteAgentBackend } from "./remote-agent-backend";
 import { TOKEN_STORAGE_KEY } from "../remote/client";
 
@@ -423,6 +425,15 @@ describe("remote agent backend", () => {
       () => instance.refreshRuntimeState("s-1"),
     ];
     for (const attempt of desktopOnly) await expect(attempt()).rejects.toThrow("데스크톱 앱");
+    // Said as an announcement, not a red error that stays: nothing failed, it is just not offered
+    // here. The shell tells the two apart by these words (app/app-notices.ts).
+    for (const attempt of desktopOnly) {
+      const error = await attempt().then(
+        () => undefined,
+        (rejected: unknown) => rejected,
+      );
+      expect(isAdvisoryMessage(humanErrorMessage(error))).toBe(true);
+    }
     expect(calls.filter((call) => call.method === "POST")).toEqual([]);
     instance.dispose();
   });

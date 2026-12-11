@@ -50,6 +50,17 @@ describe("tool card status", () => {
     expect(markup).toContain("완료");
     expect(markup).not.toContain("mini-spinner");
   });
+
+  it("shows a refused call as declined, not as a failure, in its own tone", () => {
+    const denied = render("denied");
+    expect(denied).toContain("거절함");
+    expect(denied).not.toContain("실패");
+    expect(denied).toContain("tool-status--denied");
+    expect(denied).not.toContain("tool-status--failed");
+    const failed = render("failed");
+    expect(failed).toContain("실패");
+    expect(failed).toContain("tool-status--failed");
+  });
 });
 
 describe("tool card auto-deny hint", () => {

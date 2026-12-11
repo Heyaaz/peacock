@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, ChevronRight, CircleHelp, ExternalLink, Globe, KeyRound, SquareTerminal } from "lucide-react";
 import type { AgentKindId } from "../../shared/agent-contract";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
@@ -11,6 +11,7 @@ import {
   type SignInProvider,
 } from "../../shared/onboarding";
 import { t } from "../i18n";
+import { bytesPerSecond, timeLeftText, trackSpeed, type SpeedSample } from "./install-progress";
 import { PeacockMark, PeacockWordmark } from "./peacock-mark";
 
 type Stage =
@@ -19,7 +20,10 @@ type Stage =
       stage: "install";
       running: boolean;
       receivedBytes?: number;
+      /** Absent when the server did not say how large the download is. */
       totalBytes?: number;
+      /** Worked out from how the bytes came in; absent until it is steady (install-progress.ts). */
+      bytesPerSecond?: number;
       error?: string;
     }
   | { stage: "choose" }
@@ -51,6 +55,23 @@ const RECOMMENDED_PROVIDER =
 
 const megabytes = (bytes: number): string => (bytes / 1_000_000).toFixed(0);
 
+/** What the install step says under the bar: the bytes so far, and the time left once the size and speed are known. */
+function installProgressLine({
+  receivedBytes = 0,
+  totalBytes,
+  bytesPerSecond: speed,
+}: {
+  receivedBytes?: number;
+  totalBytes?: number;
+  bytesPerSecond?: number;
+}): string {
+  if (!totalBytes) return receivedBytes > 0 ? t`받는 중 ${megabytes(receivedBytes)}MB` : t("받는 중…");
+  if (receivedBytes === totalBytes) return t("설치를 확인하는 중…");
+  const line = t`받는 중 ${megabytes(receivedBytes)}MB / ${megabytes(totalBytes)}MB`;
+  const left = timeLeftText(receivedBytes, totalBytes, speed);
+  return left ? `${line} · ${left}` : line;
+}
+
 /**
  * First-run setup: choose the agent new sessions open from the ones found on this
  * Mac (P5: GJC is one choice, not a requirement). For GJC, install it and sign in to
@@ -76,6 +97,7 @@ export function OnboardingView({
 }) {
   const [stage, setStage] = useState<Stage>(() => initialStage(step));
   const [answer, setAnswer] = useState("");
+  const speedSamples = useRef<SpeedSample[]>([]);
 
   useEffect(() => {
     if (stage.stage !== "agent" || stage.agents !== null) return;
@@ -110,21 +132,33 @@ export function OnboardingView({
 
   useEffect(
     () =>
-      bridge.onEvent((event) =>
+      bridge.onEvent((event) => {
+        // Read here, not in the updater, which React may run twice for one event.
+        let speed: number | undefined;
+        if (event.type === "install-progress") {
+          speedSamples.current = trackSpeed(speedSamples.current, { at: Date.now(), bytes: event.receivedBytes });
+          speed = bytesPerSecond(speedSamples.current);
+        }
         setStage((current) => {
           if (event.type === "install-progress" && current.stage === "install")
-            return { ...current, receivedBytes: event.receivedBytes, totalBytes: event.totalBytes };
+            return {
+              ...current,
+              receivedBytes: event.receivedBytes,
+              totalBytes: event.totalBytes,
+              bytesPerSecond: speed,
+            };
           if (event.type === "open-url" && current.stage === "sign-in")
             return { ...current, url: event.url, instructions: event.instructions };
           if (event.type === "prompt" && current.stage === "sign-in")
             return { ...current, prompt: event.message, answering: false };
           return current;
-        }),
-      ),
+        });
+      }),
     [bridge],
   );
 
   function install(): void {
+    speedSamples.current = [];
     setStage({ stage: "install", running: true });
     bridge.installGjc().then(
       () => setStage({ stage: "choose" }),
@@ -242,18 +276,14 @@ export function OnboardingView({
             </p>
             {stage.running ? (
               <div className="onboarding-progress" role="status">
+                {/* Without the size there is no fraction to draw: a bar with no value is the
+                    indeterminate one, where `max` of 1 made it read as full (#279). */}
                 <progress
-                  value={stage.receivedBytes ?? 0}
-                  max={stage.totalBytes ?? 1}
+                  value={stage.totalBytes ? (stage.receivedBytes ?? 0) : undefined}
+                  max={stage.totalBytes || undefined}
                   aria-label={t("GJC 받는 중")}
                 />
-                <small>
-                  {stage.totalBytes && stage.receivedBytes === stage.totalBytes
-                    ? t("설치를 확인하는 중…")
-                    : stage.totalBytes
-                      ? t`받는 중 ${megabytes(stage.receivedBytes ?? 0)}MB / ${megabytes(stage.totalBytes)}MB`
-                      : t("받는 중…")}
-                </small>
+                <small>{installProgressLine(stage)}</small>
               </div>
             ) : (
               <>

@@ -18,3 +18,17 @@ export function focusComposerInput(root: ParentNode | null): boolean {
   input.setSelectionRange(end, end);
   return true;
 }
+
+/**
+ * Whether the message box may be given the focus after a pick from a menu (a model, a reasoning
+ * level). Not where that raises the on-screen keyboard: a touch screen, whose pointer cannot hover,
+ * and the remote client (a phone's PWA, or any browser reaching the host through its remote access
+ * server), where choosing a model every time would put the keyboard up over the conversation.
+ *
+ * The remote client is what `selectBackend` (main.tsx) makes of a window with no desktop bridge.
+ */
+export function mayFocusAfterPick(): boolean {
+  if (typeof window === "undefined") return false;
+  if (!window.agentControlDesktop?.gjc) return false;
+  return !(window.matchMedia?.("(hover: none)")?.matches ?? false);
+}

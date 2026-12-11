@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptPageRequest } from "../../shared/agent-contract";
@@ -20,6 +20,9 @@ const probe = vi.hoisted(() => ({
   sidebar: null as null | Record<string, unknown>,
   composer: null as null | Record<string, unknown>,
   transcript: null as null | Record<string, unknown>,
+  /** What the stand-ins draw, for a test that needs a real element to hold the focus; nothing by default. */
+  drawSidebar: null as null | ((props: Record<string, unknown>) => ReactNode),
+  drawComposer: null as null | ((props: Record<string, unknown>) => ReactNode),
   renders: 0,
   listeners: new Set<(event: AgentEvent) => void>(),
   sessions: [] as AgentSession[],
@@ -114,13 +117,13 @@ vi.mock("./sidebar", () => ({
   Sidebar: (props: Record<string, unknown>) => {
     probe.sidebar = props;
     probe.renders += 1;
-    return null;
+    return probe.drawSidebar?.(props) ?? null;
   },
 }));
 vi.mock("./composer", () => ({
   Composer: (props: Record<string, unknown>) => {
     probe.composer = props;
-    return null;
+    return probe.drawComposer?.(props) ?? null;
   },
   subscribeComposerReleaseRetry: () => () => undefined,
   releaseQueuedSession: async () => undefined,
@@ -365,6 +368,8 @@ describe("session shortcuts from the main process", () => {
     shortcut = undefined;
     probe.sidebar = null;
     probe.composer = null;
+    probe.drawSidebar = null;
+    probe.drawComposer = null;
     probe.newSessionDialog = null;
     probe.createSession.mockClear();
     probe.prefillComposerDraft.mockClear();
@@ -386,7 +391,7 @@ describe("session shortcuts from the main process", () => {
   // A function read, so the null written below does not narrow the probe for the checks after it.
   const shownSession = () => probe.composer?.sessionId;
 
-  const notice = () => host?.querySelector(".app-error span")?.textContent ?? null;
+  const notice = () => host?.querySelector(".app-toast__message")?.textContent ?? null;
 
   it("opens a known session from another screen and reports an unknown id", async () => {
     await mountApp();
@@ -432,12 +437,188 @@ describe("session shortcuts from the main process", () => {
     expect(shownSession()).toBe("s-1");
   });
 
+  it("keeps the reason a link was refused until it is closed, and closes it from its labelled button", async () => {
+    await mountApp();
+    // the clock is the test's from before the error appears, so a timer set for it would be run here
+    vi.useFakeTimers();
+    try {
+      await act(async () =>
+        shortcut!({ type: "invalidLink", reason: { kind: "path", path: "/no/such/folder" } }),
+      );
+      expect(host!.querySelector(".app-toast--error")?.getAttribute("role")).toBe("alert");
+      expect(notice()).toContain("/no/such/folder");
+
+      // long past the 4.5 seconds an announcement gets
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(notice()).toContain("/no/such/folder");
+
+    const close = host!.querySelector<HTMLButtonElement>(".app-toast__close")!;
+    expect(close.getAttribute("aria-label")).toBe("이 알림 닫기");
+    await act(async () => close.click());
+    expect(notice()).toBeNull();
+    expect(host!.querySelector(".app-toasts")).toBeNull();
+  });
+
   it("opens the inbox for a watch notification, and a second one leaves it open", async () => {
     await mountApp();
     await act(async () => shortcut!({ type: "inbox" }));
     await vi.waitFor(() => expect(host!.querySelector(".inbox-view")).not.toBeNull());
     await act(async () => shortcut!({ type: "inbox" }));
     expect(host!.querySelector(".inbox-view")).not.toBeNull();
+  });
+
+  it("lets what only says something is not offered here go by itself, as an announcement", async () => {
+    // a remote client asking to delete: only the desktop app does that
+    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+    await mountApp();
+    // the clock is the test's from before the message appears, so the timer set for it is run here
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        (probe.sidebar!.onDelete as (session: AgentSession) => void)(probe.initialSession!);
+      });
+      for (let turn = 0; turn < 10 && !notice(); turn += 1) await act(async () => undefined);
+      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
+      expect(host!.querySelector(".app-toast--error")).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(4_499);
+      });
+      expect(notice()).not.toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(notice()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an error that only says something is not offered here in full, after the announcement ahead of it", async () => {
+    // Both arrive together: the announcement holds the one place such a message has, and the error
+    // used to run its 4.5 seconds out behind it, so it was never on screen at all.
+    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+    await mountApp();
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        (probe.composer!.onCycleThinking as (sessionId: string) => void)("s-1");
+        (probe.sidebar!.onDelete as (session: AgentSession) => void)(probe.initialSession!);
+      });
+      for (let turn = 0; turn < 10 && !notice(); turn += 1) await act(async () => undefined);
+      expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
+      // the error has been raised by now, behind it
+      for (let turn = 0; turn < 10; turn += 1) await act(async () => undefined);
+      expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
+
+      await act(async () => {
+        vi.advanceTimersByTime(4_500);
+      });
+      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
+
+      // and it gets the whole of its own time, from the moment it is shown
+      await act(async () => {
+        vi.advanceTimersByTime(4_499);
+      });
+      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(notice()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("folds the sidebar away with ⌘B, keeps that, and brings it back from the button", async () => {
+    window.localStorage.removeItem("peacock.sidebarOpen");
+    try {
+      await mountApp();
+      const shell = () => host!.querySelector(".app-shell")!;
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
+      expect(host!.querySelector(".sidebar-reveal")).toBeNull();
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(host!.querySelector(".sidebar-grip")).toBeNull();
+      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("collapsed");
+
+      // the button next to the window buttons is the way back with the mouse
+      await act(async () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!.click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
+      expect(host!.querySelector(".sidebar-reveal")).toBeNull();
+      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("expanded");
+    } finally {
+      window.localStorage.removeItem("peacock.sidebarOpen");
+    }
+  });
+
+  it("hands the focus on when the sidebar closes or opens, so it never falls to the page", async () => {
+    window.localStorage.removeItem("peacock.sidebarOpen");
+    probe.drawSidebar = (props) =>
+      createElement(
+        "aside",
+        { className: "sidebar" },
+        createElement(
+          "div",
+          { className: "sidebar-titlebar" },
+          createElement("button", { className: "icon-button sidebar-collapse", onClick: props.onToggleSidebar as () => void }),
+        ),
+        createElement("input", { className: "sidebar-field" }),
+      );
+    probe.drawComposer = () => createElement("div", { className: "composer" }, createElement("textarea"));
+    const pressKey = () =>
+      act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true }));
+      });
+    const shell = () => host!.querySelector(".app-shell")!;
+    const collapse = () => host!.querySelector<HTMLButtonElement>(".sidebar-collapse")!;
+    const reveal = () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!;
+    const field = () => host!.querySelector<HTMLInputElement>(".sidebar-field")!;
+    const composerInput = () => host!.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    try {
+      await mountApp();
+
+      // closed with its button: the button that opens it again has the focus, and gives it back
+      collapse().focus();
+      await act(async () => collapse().click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(document.activeElement).toBe(reveal());
+      await act(async () => reveal().click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(document.activeElement).toBe(collapse());
+
+      // closed with the key from inside the sidebar: what the person types into next
+      field().focus();
+      await pressKey();
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(document.activeElement).toBe(composerInput());
+
+      // opened with the key from the button that opens it: that button goes away, so the focus moves on
+      reveal().focus();
+      await pressKey();
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(document.activeElement).toBe(collapse());
+
+      // closed with the key from the composer: the person keeps typing where they were
+      composerInput().focus();
+      await pressKey();
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(document.activeElement).toBe(composerInput());
+    } finally {
+      window.localStorage.removeItem("peacock.sidebarOpen");
+    }
   });
 
   it("gives back the screenshots of a quick input request that a newer one replaces", async () => {

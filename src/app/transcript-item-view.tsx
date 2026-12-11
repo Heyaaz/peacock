@@ -77,6 +77,12 @@ export function ThoughtCard({
 
 type TranscriptItemViewProps = {
   item: TranscriptItem;
+  /**
+   * This is the newest answer, so its copy button stays on view. Every other message keeps its
+   * copy button and time out of sight until the pointer or the keyboard reaches it (a screen with
+   * no hover shows them all), so a long conversation has no column of icons down its side.
+   */
+  newestReply?: boolean;
   thoughtsExpanded?: boolean;
   skillArgsView?: SkillArgsView;
   onToggleThoughtsExpanded?: () => void;
@@ -107,6 +113,7 @@ export const TranscriptItemView = memo(function TranscriptItemView(props: Transc
 
 function TranscriptItemBody({
   item,
+  newestReply = false,
   thoughtsExpanded = false,
   skillArgsView = "line",
   onToggleThoughtsExpanded,
@@ -182,13 +189,15 @@ function TranscriptItemBody({
             <LinkPreviewCard key={url} url={url} />
           ))}
         {item.role === "user" && (
-          <div className="message-meta">
+          <div className="message-meta message-meta--on-hover">
             <time className="user-time">{item.createdAt}</time>
             {copyText ? <MessageCopyButton text={copyText} /> : null}
           </div>
         )}
         {item.role === "assistant" && !item.streaming && copyText ? (
-          <div className="message-meta message-meta--assistant">
+          <div
+            className={`message-meta message-meta--assistant${newestReply ? "" : " message-meta--on-hover"}`}
+          >
             {/* Copying an answer is a moment the person got something: a one-time nudge may follow. */}
             <MessageCopyButton
               text={copyText}
