@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ModelUsageReport } from "../../shared/model-usage";
 import { setLanguageMode } from "../i18n";
-import { UsageFooter, liveWindow, resetCountdown, ringPercent, usageLevel } from "./usage-footer";
+import { UsageFooter, liveWindow, resetCountdown, ringWindows, usageLevel } from "./usage-footer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -86,12 +86,20 @@ describe("usage rings", () => {
       "claude",
       "codex",
     ]);
-    // Claude's weekly 5% decides its ring; Codex's weekly 32%
-    expect(ringOf(container, "claude")?.className).toContain("usage-ring--low");
-    expect(ringOf(container, "codex")?.className).toContain("usage-ring--high");
+    // two rings each: five-hour outside, weekly inside, each colored by its own window
+    const arcs = (id: string) =>
+      [...ringOf(container, id)!.querySelectorAll(".usage-ring__arc")].map((arc) => arc.getAttribute("class"));
+    expect(arcs("claude")).toEqual([
+      "usage-ring__arc usage-ring__arc--high usage-ring__outer",
+      "usage-ring__arc usage-ring__arc--low usage-ring__inner",
+    ]);
+    expect(arcs("codex")).toEqual([
+      "usage-ring__arc usage-ring__arc--high usage-ring__outer",
+      "usage-ring__arc usage-ring__arc--mid usage-ring__inner",
+    ]);
     expect([...container.querySelectorAll(".usage-footer__trigger")].map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Claude 5% 남음",
-      "Codex 32% 남음",
+      "Claude, 5시간 54% 남음, 주간 5% 남음",
+      "Codex, 5시간 78% 남음, 주간 32% 남음",
     ]);
     // no words beside the rings
     expect(container.querySelector(".usage-footer")?.textContent).toBe("");
@@ -212,8 +220,12 @@ describe("usage rings", () => {
         },
       ],
     });
-    // the ring follows the signed-in account, not the one closest to a limit
-    expect(ringOf(container, "claude")?.className).toContain("usage-ring--high");
+    // the rings follow the signed-in account, not the one closest to a limit
+    expect(ringOf(container, "claude")?.className).not.toContain("usage-ring--low");
+    expect(ringWindows({ id: "claude", label: "Claude", rowKind: "account", rows: [
+      { label: "a", active: true, windows: [{ kind: "five_hour", remainingPercent: 98 }, { kind: "weekly", remainingPercent: 50 }] },
+      { label: "b", windows: [{ kind: "five_hour", remainingPercent: 3 }, { kind: "weekly", remainingPercent: 2 }] },
+    ] })).toEqual({ outer: { kind: "five_hour", percent: 98 }, inner: { kind: "weekly", percent: 50 } });
     const card = await openCard(container);
     expect([...card.querySelectorAll(".usage-card__row-name")].map((name) => name.textContent)).toEqual([
       "signed-in@example.com사용 중",
@@ -257,10 +269,18 @@ describe("usage helpers", () => {
     expect(resetCountdown(undefined, now)).toBe("");
   });
 
-  it("colors a ring by what is left", () => {
-    expect(usageLevel(57)).toBe("high");
-    expect(usageLevel(30)).toBe("mid");
-    expect(usageLevel(10)).toBe("low");
+  it("colors a ring yellow at half or less left and red at a fifth or less", () => {
+    expect(usageLevel(51)).toBe("high");
+    expect(usageLevel(50)).toBe("mid");
+    expect(usageLevel(21)).toBe("mid");
+    expect(usageLevel(20)).toBe("low");
+    expect(usageLevel(0)).toBe("low");
+  });
+
+  it("gives one ring to a provider that meters only a named limit", () => {
+    expect(ringWindows({ id: "antigravity", label: "Antigravity", rows: [{ label: "Gemini", windows: [{ kind: "scoped", label: "Gemini", remainingPercent: 40 }] }] }, now)).toEqual({
+      outer: { kind: "scoped", percent: 40 },
+    });
   });
 
   it("reads a window whose reset has passed as full again", () => {
@@ -272,7 +292,7 @@ describe("usage helpers", () => {
     });
     expect(liveWindow({ kind: "weekly", remainingPercent: 15, resetsAt: at(10) }, now).remainingPercent).toBe(15);
     expect(
-      ringPercent(
+      ringWindows(
         {
           id: "codex",
           label: "Codex",
@@ -280,10 +300,10 @@ describe("usage helpers", () => {
         },
         now,
       ),
-    ).toBe(100);
+    ).toEqual({ outer: { kind: "five_hour", percent: 100 }, inner: { kind: "weekly", percent: 100 } });
   });
 
   it("leaves a provider with no number without a ring", () => {
-    expect(ringPercent({ id: "codex", label: "Codex", rows: [] })).toBeUndefined();
+    expect(ringWindows({ id: "codex", label: "Codex", rows: [] })).toBeUndefined();
   });
 });

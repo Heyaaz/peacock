@@ -23,9 +23,10 @@ function windowLabel(window: ModelUsageWindow): string {
   return window.label ?? t("모델");
 }
 
+/** Red at a fifth or less left, yellow at half or less, green above. */
 export function usageLevel(remainingPercent: number): "low" | "mid" | "high" {
-  if (remainingPercent <= 10) return "low";
-  if (remainingPercent <= 30) return "mid";
+  if (remainingPercent <= 20) return "low";
+  if (remainingPercent <= 50) return "mid";
   return "high";
 }
 
@@ -112,19 +113,6 @@ function bindingRow(source: ModelUsageSource): ModelUsageRow | undefined {
   return binding;
 }
 
-/** The rolling windows of that row, five-hour before weekly, or its named limit. */
-function headlineWindows(row: ModelUsageRow): ModelUsageWindow[] {
-  const rolling = ["five_hour", "weekly"].flatMap((kind) => {
-    const window = row.windows.find((candidate) => candidate.kind === kind);
-    return window ? [window] : [];
-  });
-  if (rolling.length > 0) return rolling;
-  const named = [...row.windows].sort(
-    (left, right) => left.remainingPercent - right.remainingPercent,
-  )[0];
-  return named ? [named] : [];
-}
-
 /**
  * The rows a provider leads with. One sign-in at a time, so an account provider shows the
  * signed-in one (or the one closest to a limit). Separate meters each count once they have
@@ -143,37 +131,68 @@ export function shownRows(source: ModelUsageSource): ModelUsageRow[] {
   return row ? [row] : [];
 }
 
-/** What a provider's ring fills to: the least left in any window it leads with. */
-export function ringPercent(source: ModelUsageSource, now: number = Date.now()): number | undefined {
-  const windows = shownRows(source).flatMap(headlineWindows).map((window) => liveWindow(window, now));
-  if (windows.length === 0) return undefined;
-  return Math.max(0, Math.min(100, Math.min(...windows.map((window) => window.remainingPercent))));
+/**
+ * What a provider's two rings fill to: the five-hour window outside, the weekly one inside,
+ * each at the least left across the rows it leads with. A provider that meters neither gets
+ * one ring for its tightest named limit.
+ */
+export function ringWindows(
+  source: ModelUsageSource,
+  now: number = Date.now(),
+): { outer: { kind: ModelUsageWindow["kind"]; percent: number }; inner?: { kind: ModelUsageWindow["kind"]; percent: number } } | undefined {
+  const windows = shownRows(source).flatMap((row) => row.windows).map((window) => liveWindow(window, now));
+  const least = (kind: ModelUsageWindow["kind"]): number | undefined => {
+    const of = windows.filter((window) => window.kind === kind).map((window) => window.remainingPercent);
+    return of.length > 0 ? Math.max(0, Math.min(100, Math.min(...of))) : undefined;
+  };
+  const fiveHour = least("five_hour");
+  const weekly = least("weekly");
+  if (fiveHour !== undefined && weekly !== undefined)
+    return { outer: { kind: "five_hour", percent: fiveHour }, inner: { kind: "weekly", percent: weekly } };
+  if (fiveHour !== undefined) return { outer: { kind: "five_hour", percent: fiveHour } };
+  if (weekly !== undefined) return { outer: { kind: "weekly", percent: weekly } };
+  const scoped = least("scoped");
+  return scoped === undefined ? undefined : { outer: { kind: "scoped", percent: scoped } };
 }
 
-const RING_SIZE = 30;
+const RING_SIZE = 32;
 const RING_STROKE = 2.5;
+const RING_GAP = 1.5;
 
-/** A provider's mark inside a ring that empties as its tightest window runs down. */
-function UsageRing({ source, percent }: { source: ModelUsageSource; percent: number }) {
-  const radius = (RING_SIZE - RING_STROKE) / 2;
+/** One circle of a ring, emptying as its window runs down. */
+function RingArc({ radius, percent, className }: { radius: number; percent: number; className: string }) {
   const circumference = 2 * Math.PI * radius;
+  const center = RING_SIZE / 2;
   return (
-    <span className={`usage-ring usage-ring--${usageLevel(percent)}`} data-source={source.id}>
+    <g className={`usage-ring__arc usage-ring__arc--${usageLevel(percent)} ${className}`}>
+      <circle className="usage-ring__track" cx={center} cy={center} r={radius} strokeWidth={RING_STROKE} />
+      <circle
+        className="usage-ring__fill"
+        cx={center}
+        cy={center}
+        r={radius}
+        strokeWidth={RING_STROKE}
+        strokeDasharray={circumference}
+        strokeDashoffset={circumference * (1 - percent / 100)}
+        transform={`rotate(-90 ${center} ${center})`}
+      />
+    </g>
+  );
+}
+
+/** A provider's mark inside two rings: the five-hour window outside, the weekly one inside. */
+function UsageRing({ source, rings }: { source: ModelUsageSource; rings: NonNullable<ReturnType<typeof ringWindows>> }) {
+  const outer = (RING_SIZE - RING_STROKE) / 2;
+  const inner = outer - RING_STROKE - RING_GAP;
+  const worst = Math.min(rings.outer.percent, rings.inner?.percent ?? 100);
+  return (
+    <span className={`usage-ring usage-ring--${usageLevel(worst)}`} data-source={source.id}>
       <svg width={RING_SIZE} height={RING_SIZE} viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`} aria-hidden="true">
-        <circle className="usage-ring__track" cx={RING_SIZE / 2} cy={RING_SIZE / 2} r={radius} strokeWidth={RING_STROKE} />
-        <circle
-          className="usage-ring__fill"
-          cx={RING_SIZE / 2}
-          cy={RING_SIZE / 2}
-          r={radius}
-          strokeWidth={RING_STROKE}
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - percent / 100)}
-          transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
-        />
+        <RingArc radius={outer} percent={rings.outer.percent} className="usage-ring__outer" />
+        {rings.inner && <RingArc radius={inner} percent={rings.inner.percent} className="usage-ring__inner" />}
       </svg>
       <span className="usage-ring__mark">
-        <AgentMark agentKind={source.id as AgentKindId} size={13} />
+        <AgentMark agentKind={source.id as AgentKindId} size={11} />
       </span>
     </span>
   );
@@ -223,6 +242,12 @@ function SourceCard({ source, now }: { source: ModelUsageSource; now: number }) 
       ))}
     </section>
   );
+}
+
+function ringLabel(source: ModelUsageSource, rings: NonNullable<ReturnType<typeof ringWindows>>): string {
+  const part = (ring: { kind: ModelUsageWindow["kind"]; percent: number }) =>
+    t`${windowLabel({ kind: ring.kind, remainingPercent: ring.percent })} ${Math.round(ring.percent)}% 남음`;
+  return [source.label, part(rings.outer), ...(rings.inner ? [part(rings.inner)] : [])].join(", ");
 }
 
 /**
@@ -315,8 +340,8 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
   }, []);
   if (!host || !report) return null;
   const rings = report.sources.flatMap((source) => {
-    const percent = ringPercent(source, now);
-    return percent === undefined ? [] : [{ source, percent }];
+    const windows = ringWindows(source, now);
+    return windows === undefined ? [] : [{ source, windows }];
   });
   if (rings.length === 0) return null;
   const shown = rings.find(({ source }) => source.id === openId)?.source;
@@ -329,20 +354,20 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
       }}
     >
       <div className="usage-footer__rings">
-        {rings.map(({ source, percent }) => (
+        {rings.map(({ source, windows }) => (
           <button
             key={source.id}
             type="button"
             className="usage-footer__trigger"
             aria-expanded={openId === source.id}
             aria-controls={openId === source.id ? cardId : undefined}
-            aria-label={t`${source.label} ${Math.round(percent)}% 남음`}
+            aria-label={ringLabel(source, windows)}
             onMouseEnter={() => enter(source.id)}
             onMouseLeave={leave}
             onFocus={() => setFocusedId(source.id)}
             onClick={() => setPinnedId((current) => (current === source.id ? null : source.id))}
           >
-            <UsageRing source={source} percent={percent} />
+            <UsageRing source={source} rings={windows} />
           </button>
         ))}
       </div>
