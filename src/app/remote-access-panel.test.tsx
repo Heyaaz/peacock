@@ -2,32 +2,22 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { RemoteAccessState } from "../../shared/remote-protocol";
+import { remoteAddress, remoteReachable, shouldApplyRemoteResponse, writeClipboard } from "./remote-access";
 import {
-  RemoteAccessPanelView,
-  shouldApplyRemoteResponse,
-  writeClipboard,
-  type RemoteAccessPanelActions,
-  type RemoteAccessPanelViewProps,
+  ConnectionSwitch,
+  RemoteAccessAlerts,
+  RemoteAccessStatus,
+  RemotePairingCodes,
+  RemotePortField,
 } from "./remote-access-panel";
 
 /**
- * The panel renders from its props, which is what lets these tests cover the states
+ * Each piece renders from its props, which is what lets these tests cover the states
  * a user actually sees — loading, disabled, enabled, error, paired — without an
  * Electron bridge or a DOM.
  */
 
 function noop(): void {}
-
-const actions: RemoteAccessPanelActions = {
-  toggle: noop,
-  refresh: noop,
-  editPort: noop,
-  applyPort: noop,
-  issueCode: noop,
-  clearCode: noop,
-  setDevicePermission: noop,
-  revokeDevice: noop,
-};
 
 const ADDRESS = "https://mac.tailnet-abcd.ts.net";
 
@@ -50,105 +40,124 @@ function remoteState(overrides: Partial<RemoteAccessState> = {}): RemoteAccessSt
   };
 }
 
-function render(overrides: Partial<RemoteAccessPanelViewProps> = {}): string {
-  return renderToStaticMarkup(
-    createElement(RemoteAccessPanelView, {
-      state: null,
-      busy: null,
-      error: "",
-      qr: "",
-      portDraft: "8791",
-      actions,
-      ...overrides,
-    }),
-  );
-}
+const markup = (element: Parameters<typeof renderToStaticMarkup>[0]): string => renderToStaticMarkup(element);
 
 /** The opening tag of the button whose label is `label`, or an empty string. */
-function buttonElement(markup: string, label: string): string {
+function buttonElement(html: string, label: string): string {
   const pattern = new RegExp(`<button[^>]*>(?:(?!</button>).)*?${label}`, "su");
-  return markup.match(pattern)?.[0] ?? "";
+  return html.match(pattern)?.[0] ?? "";
 }
 
-describe("RemoteAccessPanelView states", () => {
-  it("reports loading on the switch instead of inventing an off state", () => {
-    const markup = render();
-    const toggle = buttonElement(markup, "불러오는 중");
-    expect(markup).toContain('role="status"');
-    expect(markup).toContain("원격 접속 상태를 불러오는 중입니다");
+describe("ConnectionSwitch", () => {
+  it("reports loading instead of inventing an off state", () => {
+    const html = markup(
+      createElement(ConnectionSwitch, { checked: false, loading: true, disabled: false, labelledBy: "h", onToggle: noop }),
+    );
+    const toggle = buttonElement(html, "불러오는 중");
     expect(toggle).toContain('role="switch"');
     expect(toggle).toContain('aria-checked="false"');
     expect(toggle).toContain("disabled");
-    // Loading is not the same as "no devices are paired yet".
-    expect(markup).not.toContain("연결된 기기가 없습니다");
-    // No address has arrived yet, so none is invented for the user to open.
-    expect(markup).not.toContain("https://");
   });
 
-  it("shows an off, disabled switch and the empty device list when remote access is off", () => {
-    const markup = render({ state: remoteState() });
-    const toggle = buttonElement(markup, "꺼짐");
-    expect(toggle).toContain('role="switch"');
-    expect(toggle).toContain('aria-labelledby="remote-enabled-heading"');
-    expect(toggle).toContain('aria-checked="false"');
-    expect(markup).toContain("연결된 기기가 없습니다");
-    expect(markup).toContain("아직 접속 주소가 없습니다");
-    // Codes cannot be minted while the host is off.
-    expect(buttonElement(markup, "보기 전용 코드")).toContain("disabled");
-    expect(buttonElement(markup, "조작 가능 코드")).toContain("disabled");
-  });
-
-  it("marks the switch as on and keeps the address to one field plus its link", () => {
-    const markup = render({
-      state: remoteState({
-        enabled: true,
-        running: true,
-        baseUrl: `${ADDRESS}/`,
-      }),
-    });
-    const toggle = buttonElement(markup, "켜짐");
+  it("reads as off or on, labelled by its heading, with a hook for the smoke", () => {
+    const off = markup(
+      createElement(ConnectionSwitch, { checked: false, disabled: false, labelledBy: "h", onToggle: noop, name: "remote-access" }),
+    );
+    expect(buttonElement(off, "꺼짐")).toContain('aria-labelledby="h"');
+    expect(off).toContain('data-switch="remote-access"');
+    const on = markup(createElement(ConnectionSwitch, { checked: true, disabled: false, labelledBy: "h", onToggle: noop }));
+    const toggle = buttonElement(on, "켜짐");
     expect(toggle).toContain('aria-checked="true"');
     expect(toggle).not.toContain("disabled");
-    // The value and the open link, and nothing repeating it in a paragraph.
-    expect(markup.split(ADDRESS).length - 1).toBe(2);
-    expect(markup).toContain('href="https://mac.tailnet-abcd.ts.net"');
-    expect(markup).toContain('rel="noreferrer"');
-    expect(markup).toContain('aria-label="주소 복사"');
-    expect(markup).toContain('aria-label="주소 열기"');
-    expect(markup).toContain('aria-label="상태 다시 확인"');
-    expect(markup).toContain("같은 Tailscale 계정");
-    expect(markup).toContain("다른 계정·기기");
-    expect(buttonElement(markup, "보기 전용 코드")).not.toContain("disabled");
+  });
+});
+
+describe("RemoteAccessAlerts", () => {
+  it("shows the loading note while nothing has arrived", () => {
+    const html = markup(createElement(RemoteAccessAlerts, { state: null, error: "" }));
+    expect(html).toContain('role="status"');
+    expect(html).toContain("원격 접속 상태를 불러오는 중입니다");
   });
 
   it("surfaces a failed state read as an alert and drops the loading note", () => {
-    const markup = render({ error: "Tailscale 상태를 확인하지 못했습니다." });
-    expect(markup).toContain('role="alert"');
-    expect(markup).toContain("Tailscale 상태를 확인하지 못했습니다.");
-    expect(markup).not.toContain("원격 접속 상태를 불러오는 중입니다");
+    const html = markup(createElement(RemoteAccessAlerts, { state: null, error: "Tailscale 상태를 확인하지 못했습니다." }));
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("Tailscale 상태를 확인하지 못했습니다.");
+    expect(html).not.toContain("원격 접속 상태를 불러오는 중입니다");
   });
 
-  it("surfaces the host's own error without hiding the panel", () => {
-    const markup = render({
-      state: remoteState({
-        enabled: true,
-        error: "원격 웹 클라이언트가 아직 빌드되지 않았습니다.",
+  it("surfaces the host's own error", () => {
+    const html = markup(
+      createElement(RemoteAccessAlerts, {
+        state: remoteState({ enabled: true, error: "원격 웹 클라이언트가 아직 빌드되지 않았습니다." }),
+        error: "",
       }),
-    });
-    expect(markup).toContain('role="alert"');
-    expect(markup).toContain("원격 웹 클라이언트가 아직 빌드되지 않았습니다.");
-    expect(markup).toContain("고급 설정");
+    );
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("원격 웹 클라이언트가 아직 빌드되지 않았습니다.");
+  });
+});
+
+describe("RemoteAccessStatus", () => {
+  it("says there is no address yet while access is off", () => {
+    const html = markup(createElement(RemoteAccessStatus, { state: remoteState(), busy: false, onRefresh: noop }));
+    expect(html).toContain("아직 접속 주소가 없습니다");
+    expect(html).not.toContain("https://");
+  });
+
+  it("keeps the address to one field plus its link", () => {
+    const html = markup(
+      createElement(RemoteAccessStatus, {
+        state: remoteState({ enabled: true, running: true, baseUrl: `${ADDRESS}/` }),
+        busy: false,
+        onRefresh: noop,
+      }),
+    );
+    // The value and the open link, and nothing repeating it in a paragraph.
+    expect(html.split(ADDRESS).length - 1).toBe(2);
+    expect(html).toContain('href="https://mac.tailnet-abcd.ts.net"');
+    expect(html).toContain('rel="noreferrer"');
+    expect(html).toContain('aria-label="주소 복사"');
+    expect(html).toContain('aria-label="주소 열기"');
+    expect(html).toContain('aria-label="상태 다시 확인"');
+    expect(html).toContain("같은 Tailscale 계정");
+    expect(html).toContain("다른 계정·기기");
   });
 
   it("warns when access is on but no server is listening", () => {
-    const markup = render({ state: remoteState({ enabled: true, running: false }) });
-    expect(markup).toContain("원격 접속이 켜져 있지만 서버가 실행되지 않았습니다.");
-    expect(markup).toContain('role="status"');
+    const html = markup(
+      createElement(RemoteAccessStatus, { state: remoteState({ enabled: true, running: false }), busy: false, onRefresh: noop }),
+    );
+    expect(html).toContain("원격 접속이 켜져 있지만 서버가 실행되지 않았습니다.");
+    expect(html).toContain('role="status"');
   });
 
-  it("renders a live pairing code with its permission, expiry, and QR", () => {
-    const markup = render({
-      state: remoteState({
+  it("reports a missing Tailscale", () => {
+    const html = markup(
+      createElement(RemoteAccessStatus, {
+        state: remoteState({ tailscale: { installed: false, connected: false, serveEnabled: false } }),
+        busy: false,
+        onRefresh: noop,
+      }),
+    );
+    expect(html).toContain("Tailscale이 설치되어 있지 않습니다");
+    expect(html).toContain("is-off");
+  });
+});
+
+describe("RemotePairingCodes", () => {
+  const codes = (state: RemoteAccessState, qr = "") =>
+    markup(createElement(RemotePairingCodes, { state, busy: false, qr, onIssue: noop, onClear: noop }));
+
+  it("cannot mint codes while the host is off", () => {
+    const html = codes(remoteState());
+    expect(buttonElement(html, "보기 전용 코드")).toContain("disabled");
+    expect(buttonElement(html, "조작 가능 코드")).toContain("disabled");
+  });
+
+  it("renders a live code with its permission, expiry, and QR", () => {
+    const html = codes(
+      remoteState({
         enabled: true,
         running: true,
         baseUrl: `${ADDRESS}/`,
@@ -159,69 +168,62 @@ describe("RemoteAccessPanelView states", () => {
           // flip between "3분" and "4분" when the render lands on a boundary.
           expiresAt: new Date(Date.now() + 3 * 60_000 + 30_000).toISOString(),
         },
-        devices: [
-          {
-            id: "device-1",
-            name: "iPhone",
-            permission: "view",
-            createdAt: "2026-10-15T01:00:00.000Z",
-            clientAddress: "100.64.0.9",
-          },
-          {
-            id: "device-2",
-            name: "iPad",
-            permission: "control",
-            createdAt: "2026-10-15T01:00:00.000Z",
-            lastSeenAt: "2026-10-15T02:00:00.000Z",
-          },
-        ],
       }),
-      qr: '<svg data-qr="1"></svg>',
-    });
-    expect(markup).toContain("ABCD2345");
-    expect(markup).toContain("조작 가능 · 3분 남음");
-    expect(markup).toContain('aria-label="연결 코드 복사"');
-    expect(markup).toContain('aria-label="연결 코드 취소"');
-    expect(markup).toContain('role="img"');
-    expect(markup).toContain('data-qr="1"');
-    // Both devices are listed with a labelled permission control and a revoke.
-    expect(markup).toContain('aria-label="iPhone 권한"');
-    expect(markup).toContain('aria-label="iPhone 접근 해제"');
-    expect(markup).toContain('aria-label="iPad 권한"');
-    expect(markup).toContain('aria-label="iPad 접근 해제"');
-    expect(markup).toContain("아직 사용되지 않음");
-    expect(markup).toContain("100.64.0.9");
-    expect(markup).not.toContain("연결된 기기가 없습니다");
+      '<svg data-qr="1"></svg>',
+    );
+    expect(buttonElement(html, "보기 전용 코드")).not.toContain("disabled");
+    expect(html).toContain("ABCD2345");
+    expect(html).toContain("조작 가능 · 3분 남음");
+    expect(html).toContain('aria-label="연결 코드 복사"');
+    expect(html).toContain('aria-label="연결 코드 취소"');
+    expect(html).toContain('role="img"');
+    expect(html).toContain('data-qr="1"');
   });
 
   it("shows an expired code as expired and withholds its QR", () => {
-    const markup = render({
-      state: remoteState({
+    const html = codes(
+      remoteState({
         enabled: true,
         running: true,
         baseUrl: `${ADDRESS}/`,
-        pairing: {
-          code: "ABCD2345",
-          permission: "view",
-          expiresAt: new Date(Date.now() - 1_000).toISOString(),
-        },
+        pairing: { code: "ABCD2345", permission: "view", expiresAt: new Date(Date.now() - 1_000).toISOString() },
       }),
-      qr: '<svg data-qr="1"></svg>',
-    });
-    expect(markup).toContain("만료됨");
-    expect(markup).toContain("is-expired");
-    expect(markup).toContain("코드가 만료되었습니다");
-    expect(markup).not.toContain('data-qr="1"');
-    expect(markup).not.toContain('role="img"');
+      '<svg data-qr="1"></svg>',
+    );
+    expect(html).toContain("만료됨");
+    expect(html).toContain("is-expired");
+    expect(html).toContain("코드가 만료되었습니다");
+    expect(html).not.toContain('data-qr="1"');
+    expect(html).not.toContain('role="img"');
+  });
+});
+
+describe("RemotePortField", () => {
+  it("keeps the loopback port reachable, and an unchanged draft cannot be applied", () => {
+    const html = markup(
+      createElement(RemotePortField, { state: remoteState({ port: 8791 }), busy: false, portDraft: "8791", onEdit: noop, onApply: noop }),
+    );
+    expect(html).toContain('aria-label="원격 접속 포트"');
+    expect(buttonElement(html, "적용")).toContain('disabled=""');
+  });
+});
+
+describe("remote access helpers", () => {
+  it("counts a phone as reachable only when access is on, serving, and on Tailscale", () => {
+    expect(remoteReachable(null)).toBe(false);
+    expect(remoteReachable(remoteState())).toBe(false);
+    expect(remoteReachable(remoteState({ enabled: true, running: false }))).toBe(false);
+    expect(remoteReachable(remoteState({ enabled: true, running: true }))).toBe(true);
+    expect(
+      remoteReachable(
+        remoteState({ enabled: true, running: true, tailscale: { installed: true, connected: false, serveEnabled: false } }),
+      ),
+    ).toBe(false);
   });
 
-  it("keeps the loopback port reachable as an advanced setting", () => {
-    const markup = render({ state: remoteState({ port: 8791 }) });
-    expect(markup).toContain("고급 설정");
-    expect(markup).toContain("loopback 포트 8791");
-    expect(markup).toContain('aria-label="원격 접속 포트"');
-    // Unchanged draft: applying it would be a no-op.
-    expect(buttonElement(markup, "적용")).toContain('disabled=""');
+  it("drops the trailing slash Serve publishes", () => {
+    expect(remoteAddress(remoteState({ baseUrl: `${ADDRESS}/` }))).toBe(ADDRESS);
+    expect(remoteAddress(null)).toBe("");
   });
 });
 

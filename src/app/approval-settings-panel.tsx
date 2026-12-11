@@ -101,7 +101,7 @@ export function ApprovalSettingsPanel({
             {controllers.length > 0 && <small>{controllers.map((device) => device.name).join(", ")}</small>}
           </span>
           <button type="button" className="settings-link" onClick={onOpenRemote}>
-            {t("원격·폰 설정")} <ChevronRight size={13} aria-hidden="true" />
+            {t("기기 연결 설정")} <ChevronRight size={13} aria-hidden="true" />
           </button>
         </div>
       </SettingsSection>

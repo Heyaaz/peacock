@@ -14,7 +14,7 @@ import type {
   NotificationPreferences,
 } from "../../shared/agent-contract";
 import type { AgentControlPreferences, BackendConnection } from "../backend/types";
-import { ArrowLeft, Bot, ChevronRight, FolderGit2, FolderOpen, Network, ShieldCheck, SlidersHorizontal, Smartphone, Wrench, X } from "lucide-react";
+import { ArrowLeft, Bot, ChevronRight, FolderGit2, FolderOpen, MonitorSmartphone, ShieldCheck, SlidersHorizontal, Wrench, X } from "lucide-react";
 import {
   DEFAULT_DESKTOP_INTEGRATION,
   type DesktopIntegrationPreferences,
@@ -40,14 +40,13 @@ import { AdvancedSettingsPanel } from "./advanced-settings-panel";
 import { SettingsSection } from "./settings-layout";
 import { ShortcutTable } from "./shortcuts-panel";
 import { formatShortcut, shortcut } from "../../shared/shortcuts";
+import { useTerminalRenderer } from "./terminal-renderer-pref";
 
 import { WatchSettingsSection } from "./watch-section";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
-const RemoteAccessPanel = lazy(() =>
-  import("./remote-access-panel").then((mod) => ({ default: mod.RemoteAccessPanel })),
-);
-const MeshSettingsPanel = lazy(() =>
-  import("./mesh-settings-panel").then((mod) => ({ default: mod.MeshSettingsPanel })),
+// The QR code library and both connection bridges load with this page, not with the dialog.
+const DeviceConnectionsTab = lazy(() =>
+  import("./device-connections-tab").then((mod) => ({ default: mod.DeviceConnectionsTab })),
 );
 
 export interface SettingsDialogProps {
@@ -74,9 +73,9 @@ export interface SettingsDialogProps {
   onLogin?: () => void;
   /** The repositories the window knows, for the project page. */
   projects?: readonly ProjectChoice[];
-  /** Opens a remote terminal session created/selected inside the Mesh tab. */
+  /** Opens a remote terminal session created or picked on 기기 연결. */
   onOpenRemoteSession?: (sessionId: string) => void;
-  /** Opens the remote file viewer for a paired machine from the Mesh tab. */
+  /** Opens the remote file viewer for a connected computer from 기기 연결. */
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
 }
 
@@ -86,8 +85,7 @@ export type SettingsTab =
   | "agents"
   | "approvals"
   | "projects"
-  | "mesh"
-  | "remote"
+  | "devices"
   | "advanced"
   | "gjcSettings"
   | "mcp"
@@ -252,6 +250,7 @@ export function SettingsDialog({
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
   const languageMode = useLanguageMode();
   const [nudgesEnabled, setNudgesEnabled] = useNudgesEnabled();
+  const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
   const [management, setManagement] = useState<ManagementSnapshot | null>(null);
   const [managementError, setManagementError] = useState("");
   const [managementLoading, setManagementLoading] = useState(false);
@@ -310,8 +309,7 @@ export function SettingsDialog({
     agents: t("에이전트"),
     approvals: t("승인 규칙"),
     projects: t("프로젝트"),
-    mesh: "원격 머신 · 메시",
-    remote: t("원격·폰"),
+    devices: t("기기 연결"),
     advanced: t("고급"),
     gjcSettings: t("GJC 세부 설정"),
     mcp: t("MCP 서버"),
@@ -320,12 +318,11 @@ export function SettingsDialog({
     automations: t("자동화"),
   };
   const pageDescription: Record<SettingsTab, string> = {
-    general: t("모양, 새 세션, 알림, 데스크톱 동작"),
+    general: t("모양, 새 세션, 터미널, 알림, 데스크톱 동작"),
     agents: t("이 Mac의 에이전트와, 새 세션이 시작할 때 쓰는 설정"),
     approvals: t("묻지 않고 넘어가는 것과 승인할 수 있는 곳"),
     projects: t("프로젝트별 worktree 기본값, setup 스크립트, 복사할 파일"),
-    mesh: "Windows·Mac 여러 기기를 SSH·VPN 없이 E2EE 릴레이로 연결합니다",
-    remote: t("휴대폰에서 이 Mac의 세션을 보고 조작합니다"),
+    devices: t("휴대폰과 다른 컴퓨터를 이 Mac에 연결합니다"),
     advanced: t("herdr-core, 데이터 폴더, 진단"),
     gjcSettings: t("터미널의 GJC와 함께 쓰는 설정입니다"),
     mcp: t("GJC가 불러오는 MCP 서버"),
@@ -338,8 +335,7 @@ export function SettingsDialog({
     { id: "agents", label: pageTitle.agents, icon: <Bot size={16} aria-hidden="true" /> },
     { id: "approvals", label: pageTitle.approvals, icon: <ShieldCheck size={16} aria-hidden="true" /> },
     { id: "projects", label: pageTitle.projects, icon: <FolderGit2 size={16} aria-hidden="true" /> },
-    { id: "mesh", label: pageTitle.mesh, icon: <Network size={16} aria-hidden="true" /> },
-    { id: "remote", label: pageTitle.remote, icon: <Smartphone size={16} aria-hidden="true" /> },
+    { id: "devices", label: pageTitle.devices, icon: <MonitorSmartphone size={16} aria-hidden="true" /> },
     { id: "advanced", label: pageTitle.advanced, icon: <Wrench size={16} aria-hidden="true" /> },
   ];
 
@@ -930,6 +926,24 @@ export function SettingsDialog({
                 </label>
               </SettingsSection>
 
+              <SettingsSection title={t("터미널")}>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("터미널 렌더러")}</strong>
+                    <small>{t("터미널 화면을 그리는 엔진입니다. 기본은 xterm.js이고, libghostty WASM은 Ghostty 엔진(WebGL2)으로 그립니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 렌더러")}
+                    value={terminalRenderer}
+                    options={[
+                      { value: "xterm", label: t("xterm.js (기본)") },
+                      { value: "ghostty-wasm", label: "libghostty WASM" },
+                    ]}
+                    onChange={setTerminalRenderer}
+                  />
+                </div>
+              </SettingsSection>
+
               <SettingsSection
                 title={t("알림")}
                 description={t("지금 보고 있는 세션은 알리지 않습니다. 원격 PWA는 같은 기준으로 앱 배지를 붙입니다.")}
@@ -1100,27 +1114,19 @@ export function SettingsDialog({
               agents={preferences.agents ?? {}}
               permissionHandling={preferences.permissionHandling}
               onOpenAgent={openAgentCard}
-              onOpenRemote={() => setTab("remote")}
+              onOpenRemote={() => setTab("devices")}
             />
           )}
 
           {tab === "projects" && <ProjectSettingsPanel bridge={settingsBridge} projects={projects} />}
 
-          {tab === "mesh" && (
+          {tab === "devices" && (
             <LazyViewBoundary>
               <Suspense fallback={null}>
-                <MeshSettingsPanel
+                <DeviceConnectionsTab
                   onOpenSession={onOpenRemoteSession}
                   onOpenFiles={onOpenRemoteFiles}
                 />
-              </Suspense>
-            </LazyViewBoundary>
-          )}
-
-          {tab === "remote" && (
-            <LazyViewBoundary>
-              <Suspense fallback={null}>
-                <RemoteAccessPanel />
               </Suspense>
             </LazyViewBoundary>
           )}

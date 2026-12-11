@@ -19,7 +19,7 @@ import type {
   RemoteFileListResult,
 } from "../../shared/mesh-ipc";
 import { PanelListButton } from "./panel-launcher";
-import { writeClipboard } from "./remote-access-panel";
+import { writeClipboard } from "./remote-access";
 import { MarkdownBody } from "./transcript-markdown";
 
 export interface FileViewerPaneProps {
