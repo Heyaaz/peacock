@@ -1,5 +1,6 @@
 import { Gauge } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { AgentKindId } from "../../shared/agent-contract";
 import type {
   ModelUsageDesktopBridge,
   ModelUsageNote,
@@ -8,10 +9,13 @@ import type {
   ModelUsageSource,
   ModelUsageWindow,
 } from "../../shared/model-usage";
-import { locale, t } from "../i18n";
+import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 
 /** The providers' traces move at the speed of a session, not a second. */
 const POLL_MS = 60_000;
+/** Long enough to cross from a ring to the card above it without the card closing. */
+const HOVER_CLOSE_MS = 180;
 
 function windowLabel(window: ModelUsageWindow): string {
   if (window.kind === "five_hour") return t("5시간");
@@ -19,7 +23,7 @@ function windowLabel(window: ModelUsageWindow): string {
   return window.label ?? t("모델");
 }
 
-function level(remainingPercent: number): "low" | "mid" | "high" {
+export function usageLevel(remainingPercent: number): "low" | "mid" | "high" {
   if (remainingPercent <= 10) return "low";
   if (remainingPercent <= 30) return "mid";
   return "high";
@@ -41,11 +45,11 @@ function noteText(note: ModelUsageNote | undefined): string {
 }
 
 /** "12분 전 기록": the numbers are only as new as the session that wrote them. */
-function ageText(recordedAt: string | undefined): string {
+function ageText(recordedAt: string | undefined, now: number): string {
   if (!recordedAt) return "";
   const at = Date.parse(recordedAt);
   if (!Number.isFinite(at)) return "";
-  const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+  const minutes = Math.max(0, Math.round((now - at) / 60_000));
   if (minutes < 1) return t("방금 기록");
   if (minutes < 60) return t`${minutes}분 전 기록`;
   const hours = Math.round(minutes / 60);
@@ -53,17 +57,36 @@ function ageText(recordedAt: string | undefined): string {
   return t("하루 이상 전 기록");
 }
 
-function resetText(resetsAt: string | undefined): string {
+/**
+ * How long until a window resets, as the card reads it: "45분", "3시간 9분", "6일 14시간".
+ * Empty when the provider named no time or the time has passed (the next reading moves it).
+ */
+export function resetCountdown(resetsAt: string | undefined, now: number): string {
   if (!resetsAt) return "";
-  const date = new Date(resetsAt);
-  if (Number.isNaN(date.getTime())) return "";
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return date.toLocaleString(
-    locale(),
-    sameDay
-      ? { hour: "2-digit", minute: "2-digit" }
-      : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" },
-  );
+  const at = Date.parse(resetsAt);
+  if (!Number.isFinite(at) || at <= now) return "";
+  const minutes = Math.max(1, Math.ceil((at - now) / 60_000));
+  if (minutes < 60) return t`${minutes}분`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    const rest = minutes % 60;
+    return rest > 0 ? t`${hours}시간 ${rest}분` : t`${hours}시간`;
+  }
+  const days = Math.floor(hours / 24);
+  const restHours = hours % 24;
+  return restHours > 0 ? t`${days}일 ${restHours}시간` : t`${days}일`;
+}
+
+/**
+ * A window as it stands now. The numbers come from the last session's trace; once the
+ * window's reset time has passed, what that trace said is spent no longer, so the window
+ * reads as full again until a new trace says otherwise.
+ */
+export function liveWindow(window: ModelUsageWindow, now: number): ModelUsageWindow & { lapsed?: boolean } {
+  if (!window.resetsAt) return window;
+  const at = Date.parse(window.resetsAt);
+  if (!Number.isFinite(at) || at > now) return window;
+  return { ...window, remainingPercent: 100, lapsed: true };
 }
 
 /**
@@ -74,7 +97,7 @@ function resetText(resetsAt: string | undefined): string {
  * model groups -- and mixing the smallest of one row's windows with the smallest of
  * another's reported a five-hour number and a weekly number from different accounts,
  * which read as if one window decided the other. The row shows the account or group
- * that will hit a limit first, and the rail's count says more rows are behind it.
+ * that will hit a limit first.
  */
 function bindingRow(source: ModelUsageSource): ModelUsageRow | undefined {
   let binding: ModelUsageRow | undefined;
@@ -103,25 +126,131 @@ function headlineWindows(row: ModelUsageRow): ModelUsageWindow[] {
 }
 
 /**
- * What is left of each subscription, at the foot of the rail.
- *
- * The rail shows the sign-in its provider's CLI is on -- counting the other accounts
- * behind it -- or each meter the provider keeps apart, once that meter has been used.
- * The full breakdown, unused quotas included, sits behind the header.
+ * The rows a provider leads with. One sign-in at a time, so an account provider shows the
+ * signed-in one (or the one closest to a limit). Separate meters each count once they have
+ * been used; a provider's only meter always counts.
+ */
+export function shownRows(source: ModelUsageSource): ModelUsageRow[] {
+  if (source.rowKind === "account") {
+    const row = source.rows.find((candidate) => candidate.active) ?? bindingRow(source);
+    return row ? [row] : [];
+  }
+  const used = source.rows.filter((row) =>
+    row.windows.some((window) => window.remainingPercent < 100),
+  );
+  if (used.length > 0) return used;
+  const row = bindingRow(source);
+  return row ? [row] : [];
+}
+
+/** What a provider's ring fills to: the least left in any window it leads with. */
+export function ringPercent(source: ModelUsageSource, now: number = Date.now()): number | undefined {
+  const windows = shownRows(source).flatMap(headlineWindows).map((window) => liveWindow(window, now));
+  if (windows.length === 0) return undefined;
+  return Math.max(0, Math.min(100, Math.min(...windows.map((window) => window.remainingPercent))));
+}
+
+const RING_SIZE = 30;
+const RING_STROKE = 2.5;
+
+/** A provider's mark inside a ring that empties as its tightest window runs down. */
+function UsageRing({ source, percent }: { source: ModelUsageSource; percent: number }) {
+  const radius = (RING_SIZE - RING_STROKE) / 2;
+  const circumference = 2 * Math.PI * radius;
+  return (
+    <span className={`usage-ring usage-ring--${usageLevel(percent)}`} data-source={source.id}>
+      <svg width={RING_SIZE} height={RING_SIZE} viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`} aria-hidden="true">
+        <circle className="usage-ring__track" cx={RING_SIZE / 2} cy={RING_SIZE / 2} r={radius} strokeWidth={RING_STROKE} />
+        <circle
+          className="usage-ring__fill"
+          cx={RING_SIZE / 2}
+          cy={RING_SIZE / 2}
+          r={radius}
+          strokeWidth={RING_STROKE}
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - percent / 100)}
+          transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
+        />
+      </svg>
+      <span className="usage-ring__mark">
+        <AgentMark agentKind={source.id as AgentKindId} size={13} />
+      </span>
+    </span>
+  );
+}
+
+function WindowLine({ window: recorded, now }: { window: ModelUsageWindow; now: number }) {
+  const window = liveWindow(recorded, now);
+  const percent = Math.max(0, Math.min(100, window.remainingPercent));
+  const reset = window.lapsed ? t("초기화됨") : resetCountdown(window.resetsAt, now);
+  return (
+    <div className={`usage-card__window usage-card__window--${usageLevel(percent)}${window.lapsed ? " is-lapsed" : ""}`}>
+      <span className="usage-card__window-name">{windowLabel(window)}</span>
+      <span className="usage-card__bar" aria-hidden="true">
+        <span style={{ width: `${percent}%` }} />
+      </span>
+      <strong>{t`${Math.round(percent)}% 남음`}</strong>
+      <span className="usage-card__reset" title={window.resetsAt ? new Date(window.resetsAt).toLocaleString() : undefined}>
+        {reset}
+      </span>
+    </div>
+  );
+}
+
+function SourceCard({ source, now }: { source: ModelUsageSource; now: number }) {
+  const age = ageText(source.recordedAt, now);
+  const several = source.rows.length > 1;
+  return (
+    <section className="usage-card__source" data-source={source.id}>
+      <header>
+        <AgentMark agentKind={source.id as AgentKindId} size={14} />
+        <strong>{source.label}</strong>
+        {age && <small>{age}</small>}
+      </header>
+      {source.rows.length === 0 && <p className="usage-card__note">{noteText(source.note)}</p>}
+      {source.rows.map((row) => (
+        <div className="usage-card__row" key={row.label}>
+          {several && (
+            <span className="usage-card__row-name">
+              {row.label}
+              {row.active && <em>{t("사용 중")}</em>}
+            </span>
+          )}
+          {row.windows.map((window) => (
+            <WindowLine key={`${window.kind}-${window.label ?? ""}`} window={window} now={now} />
+          ))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/**
+ * What is left of each subscription, at the foot of the rail: a ring per provider with its
+ * mark inside, emptying as its tightest window runs down. Resting on the rings, reaching them
+ * with Tab, or pressing them opens the card: each window as a bar, what is left, and how long
+ * until it resets.
  */
 export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
   // The desktop rail is the only place this renders; a static render (tests, the
   // web build) has no host to ask.
   const host = bridge ?? (typeof window === "undefined" ? undefined : window.agentControlDesktop?.usage);
   const [report, setReport] = useState<ModelUsageReport | null>(null);
-  const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const closeTimer = useRef(0);
+  const cardId = useId();
   useEffect(() => {
     if (!host) return;
     let active = true;
     const load = () => {
       host.read().then(
         (next) => {
-          if (active) setReport(next);
+          if (!active) return;
+          setReport(next);
+          setNow(Date.now());
         },
         () => undefined,
       );
@@ -135,115 +264,75 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
       window.removeEventListener("focus", load);
     };
   }, [host]);
+  const open = hovered || focused || pinned;
+  // The countdowns are read when the card opens and once a minute while it stays open.
+  useEffect(() => {
+    if (!open) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setPinned(false);
+      setHovered(false);
+      setFocused(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  const enter = useCallback(() => {
+    window.clearTimeout(closeTimer.current);
+    setHovered(true);
+  }, []);
+  const leave = useCallback(() => {
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setHovered(false), HOVER_CLOSE_MS);
+  }, []);
   if (!host || !report) return null;
-  const sources = report.sources.filter((source) => source.rows.length > 0);
-  if (sources.length === 0 && !open) return null;
+  const rings = report.sources.flatMap((source) => {
+    const percent = ringPercent(source, now);
+    return percent === undefined ? [] : [{ source, percent }];
+  });
+  if (rings.length === 0) return null;
+  const summary = rings
+    .map(({ source, percent }) => t`${source.label} ${Math.round(percent)}% 남음`)
+    .join(", ");
   return (
-    <div className="usage-footer">
+    <div
+      className="usage-footer"
+      onMouseEnter={enter}
+      onMouseLeave={leave}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+      }}
+    >
       <button
         type="button"
-        className="usage-footer__head"
+        className="usage-footer__trigger"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        aria-controls={open ? cardId : undefined}
+        aria-label={t`사용량: ${summary}`}
+        onClick={() => setPinned((value) => !value)}
       >
-        <Gauge size={13} aria-hidden="true" />
-        <span>{t("한도")}</span>
-        <small aria-hidden="true">{open ? "▾" : "▸"}</small>
+        {rings.map(({ source, percent }) => (
+          <UsageRing key={source.id} source={source} percent={percent} />
+        ))}
+        <span className="usage-footer__label">{t("사용량")}</span>
       </button>
-      {sources.length > 0 && (
-        <div className="usage-footer__rows">
-          {sources.flatMap((source) => {
-            // One sign-in at a time, so the rail leads with it and counts the rest.
-            // Separate meters each get a line once they have been used: a quota at
-            // 100% is not something the rail has to keep in view, and the breakdown
-            // behind the header still lists it. A provider's only meter always shows.
-            const used = source.rows.filter((row) =>
-              row.windows.some((window) => window.remainingPercent < 100),
-            );
-            const shown = source.rowKind === "account"
-              ? [source.rows.find((row) => row.active) ?? bindingRow(source)].filter(
-                  (row): row is ModelUsageRow => row !== undefined,
-                )
-              : used.length > 0
-                ? used
-                : [bindingRow(source)].filter((row): row is ModelUsageRow => row !== undefined);
-            return shown.map((row) => {
-              const headline = headlineWindows(row);
-              if (headline.length === 0) return null;
-              const worst = Math.min(...headline.map((window) => window.remainingPercent));
-              const hidden = source.rowKind === "account" ? source.rows.length - 1 : 0;
-              return (
-                <div
-                  className="usage-footer__row"
-                  key={`${source.id}-${row.label}`}
-                  title={source.rowKind === "account"
-                    ? source.rows.map((candidate) => candidate.label).join("\n")
-                    : `${source.label} · ${row.label}`}
-                >
-                  <span
-                    className={`usage-footer__dot usage-footer__dot--${level(worst)}`}
-                    aria-hidden="true"
-                  />
-                  <span className="usage-footer__name">
-                    {source.rowKind === "account" ? source.label : row.label}
-                  </span>
-                  <span className="usage-footer__value">
-                    {headline.map((window) => (
-                      <span
-                        className="usage-footer__stat"
-                        key={`${window.kind}-${window.label ?? ""}`}
-                      >
-                        <span className="usage-footer__window-name">{windowLabel(window)}</span>{" "}
-                        <strong>{Math.round(window.remainingPercent)}%</strong>
-                      </span>
-                    ))}
-                    {hidden > 0 && <span className="usage-footer__more">{`+${hidden}`}</span>}
-                  </span>
-                </div>
-              );
-            });
-          })}
-        </div>
-      )}
       {open && (
-        <div className="usage-footer__detail">
-          {report.sources.map((source) => {
-            const age = ageText(source.recordedAt);
-            return (
-              <div className="usage-footer__source" key={source.id}>
-                <strong>
-                  {source.label}
-                  {age && <em>{age}</em>}
-                </strong>
-                {source.rows.length === 0 && <small>{noteText(source.note)}</small>}
-                {source.rows.map((row) => (
-                  <div className="usage-footer__line" key={row.label}>
-                    <span className="usage-footer__line-name">
-                      {row.label}
-                      {row.active && <em>{t("사용 중")}</em>}
-                    </span>
-                    {row.windows.map((window) => {
-                      const reset = resetText(window.resetsAt);
-                      return (
-                        <span
-                          className={`usage-footer__window usage-footer__window--${level(window.remainingPercent)}`}
-                          key={`${window.kind}-${window.label ?? ""}`}
-                        >
-                          {windowLabel(window)} {Math.round(window.remainingPercent)}%
-                          {reset && (
-                            <em>
-                              {" "}
-                              · {t("리셋")} {reset}
-                            </em>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            );
-          })}
+        <div className="usage-card" id={cardId} role="dialog" aria-label={t("사용량")}>
+          <header className="usage-card__head">
+            <Gauge size={14} aria-hidden="true" />
+            <strong>{t("사용량")}</strong>
+          </header>
+          {report.sources.map((source) => (
+            <SourceCard key={source.id} source={source} now={now} />
+          ))}
         </div>
       )}
     </div>
