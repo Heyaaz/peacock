@@ -28,6 +28,11 @@ const LOCAL_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/iu;
 /** A host with no spaces (a name with a dot in it, or a bracketed IPv6 address), perhaps with a port and a path. */
 const LOOKS_LIKE_HOST = /^(?:\[[0-9a-f:.]+\]|[^\s/?#:]+\.[^\s/?#:]+)(?::\d+)?(?:[/?#]\S*)?$/iu;
 
+/** Whether the page at `address` came over https, which the address bar says with a lock. */
+export function isSecureAddress(address: string): boolean {
+  return /^https:\/\//iu.test(address);
+}
+
 /** The address to go to for what was `typed`; null when nothing was typed. */
 export function addressFromTyped(typed: string): string | null {
   const text = typed.trim();

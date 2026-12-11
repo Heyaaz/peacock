@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressFromTyped } from "./browser-address.js";
+import { addressFromTyped, isSecureAddress } from "./browser-address.js";
 
 describe("addressFromTyped", () => {
   it("sends words that are not an address to a search, encoded", () => {
@@ -51,5 +51,16 @@ describe("addressFromTyped", () => {
       const once = addressFromTyped(typed);
       expect(addressFromTyped(once!)).toBe(once);
     }
+  });
+});
+
+describe("isSecureAddress", () => {
+  it("is true only for https", () => {
+    expect(isSecureAddress("https://example.com/")).toBe(true);
+    expect(isSecureAddress("HTTPS://example.com/")).toBe(true);
+    expect(isSecureAddress("http://example.com/")).toBe(false);
+    expect(isSecureAddress("http://localhost:5173/https://x")).toBe(false);
+    expect(isSecureAddress("about:blank")).toBe(false);
+    expect(isSecureAddress("")).toBe(false);
   });
 });

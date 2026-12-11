@@ -1497,6 +1497,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "앞으로": "Forward",
   "새로고침": "Reload",
   "검색하거나 주소 입력": "Search or type an address",
+  "https 보안 연결": "Secure connection (https)",
   "브라우저 주소": "Browser address",
   "에이전트 제어 권한 회수 (Take back)": "Revoke agent control (Take back)",
   "에이전트 브라우저 제어 허용 (Scoped CDP)": "Allow agent browser control (Scoped CDP)",
