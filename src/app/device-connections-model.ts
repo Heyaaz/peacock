@@ -88,7 +88,7 @@ export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState
       ? "error"
       : uplink.status !== "connected"
         ? "connecting"
-        : uplink.activeDeviceIds.includes(device.id)
+        : (uplink.activeDeviceIds ?? []).includes(device.id)
           ? "connected"
           : "idle";
   const state =
