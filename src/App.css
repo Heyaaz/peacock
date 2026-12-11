@@ -2236,22 +2236,85 @@
   min-width: 0;
   max-width: 100%;
 }
+/* The way back to the newest content: a round arrow that rises into place and sinks away, and,
+   while it is there, a fade at the scroller's foot so words do not run under it. It sits in the
+   pane (not in the scroller), 12px above the scroller's bottom edge, and is always drawn so that it
+   can leave with a transition; while away it is hidden and cannot be reached (inert). */
 .scroll-to-latest {
-  position: sticky;
+  position: absolute;
   z-index: 5;
   bottom: 12px;
-  display: block;
-  margin: -36px auto 10px;
-  padding: 7px 11px;
+  left: 50%;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  padding: 0;
+  place-items: center;
   color: var(--text-primary);
-  font-size: 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: 50%;
   box-shadow: var(--shadow-lg);
+  transition:
+    translate 200ms var(--ease-out),
+    scale 200ms var(--ease-out),
+    opacity 200ms var(--ease-out),
+    background-color 150ms,
+    visibility 0s;
 }
 .scroll-to-latest:hover {
   background: var(--bg-hover);
+}
+.scroll-to-latest[data-active="false"] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  /* Rises from one button-height below, and grows to full size on the way. */
+  translate: 0 100%;
+  scale: 0.95;
+  /* Hidden only once it has sunk away, not at the start of leaving. */
+  transition:
+    translate 200ms var(--ease-out),
+    scale 200ms var(--ease-out),
+    opacity 200ms var(--ease-out),
+    background-color 150ms,
+    visibility 0s linear 200ms;
+}
+/* While the view is off the newest content, its foot fades out, so the button has clear room. The
+   mask is only here while away: a mask on the scroller would clip anything fixed inside it. */
+@property --transcript-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes transcript-fade-in {
+  from {
+    --transcript-fade: 0px;
+  }
+}
+.transcript[data-away="true"] {
+  --transcript-fade: 56px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--transcript-fade)), transparent);
+  animation: transcript-fade-in 200ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Fade only: nothing travels or changes size. */
+  .scroll-to-latest,
+  .scroll-to-latest[data-active="false"] {
+    translate: none;
+    scale: 1;
+    transition:
+      opacity 200ms linear,
+      background-color 150ms,
+      visibility 0s;
+  }
+  .scroll-to-latest[data-active="false"] {
+    transition-delay: 0s, 0s, 200ms;
+  }
+  .transcript[data-away="true"] {
+    animation: none;
+  }
 }
 
 /* Turn rail: a tick per turn in the margin beside the conversation (transcript-rail.tsx). It is
@@ -2375,6 +2438,24 @@
 }
 .message-meta .user-time {
   margin: 0;
+}
+/* Everything but the newest answer keeps its copy button and time out of sight until the pointer
+   or the keyboard is on the message. Only where there is a pointer to bring them out: on a touch
+   screen they stay drawn, since nothing there can hover. */
+@media (hover: hover) {
+  .message-meta--on-hover {
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .message:hover .message-meta--on-hover,
+  .message:focus-within .message-meta--on-hover {
+    opacity: 1;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: reduce) {
+  .message-meta--on-hover {
+    transition: none;
+  }
 }
 .message-copy {
   display: inline-flex;
@@ -3017,9 +3098,12 @@
 .tool-status--approval-required {
   color: var(--warning);
 }
-.tool-status--denied,
 .tool-status--failed {
   color: var(--danger);
+}
+/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
+.tool-status--denied {
+  color: var(--text-secondary);
 }
 .tool-status--cancelled {
   color: var(--text-tertiary);
@@ -6455,6 +6539,38 @@ button.diff-line-number:hover {
   place-items: center;
   background: rgba(0, 0, 0, 0.68);
   backdrop-filter: blur(5px);
+  animation: modal-backdrop-in 150ms ease-out;
+}
+/* A modal arrives rather than appears: the veil fades in over 150ms, and the window (the backdrop's
+   one child, whichever dialog it is) fades and grows from 0.98 in the same time. The veil fades by
+   its color and blur, not its opacity: an opacity on the backdrop would fade the window with it, on
+   top of its own fade. `scale` is the individual property, so a dialog's own `transform` is not
+   touched. Only the way in: a modal is taken down at once. */
+@keyframes modal-backdrop-in {
+  from {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@keyframes modal-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.modal-backdrop > * {
+  animation: modal-in 150ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The window fades and no more: it does not grow. */
+  .modal-backdrop > * {
+    animation-name: modal-fade-in;
+  }
 }
 .settings-dialog {
   display: grid;

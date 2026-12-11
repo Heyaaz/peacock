@@ -1164,6 +1164,21 @@ export function copyableMessageText(content: string): string {
     .trim();
 }
 
+/**
+ * The newest answer that has words to copy: the one message whose copy button stays on view.
+ * Every older message shows its own only while the pointer or the keyboard is on it, so a long
+ * conversation does not grow a column of icons down its side. The person's own messages never
+ * count, and neither does an answer with nothing in it to copy (nothing draws a button under it).
+ */
+export function newestReplyId(items: readonly TranscriptItem[]): string | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    if (item.kind === "message" && item.role === "assistant" && copyableMessageText(item.content) !== "")
+      return item.id;
+  }
+  return undefined;
+}
+
 function requestText(content: string): string {
   return copyableMessageText(content).replace(/\s+/gu, " ").trim();
 }

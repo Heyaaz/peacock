@@ -1341,6 +1341,10 @@ export const Composer = memo(function Composer({
   function selectConfig(configId: string, selectedValue: string): void {
     onConfigChange(configId, selectedValue);
     setConfigMenu(null);
+    // The row that was pressed (or the search it was typed in) leaves with the menu and takes the
+    // focus with it, so a pick ended on <body> and the next word needed a click into the box first.
+    // The person goes straight back to writing, so the focus goes there, as after a send.
+    requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
   // Fast is applied by the runtime, not by this component: the buttons render the

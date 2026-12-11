@@ -12,6 +12,7 @@ import {
   foldCoversBlock,
   foldTranscriptBlocks,
   lastTurnSettled,
+  newestReplyId,
   resolveTurnProgress,
   TRANSCRIPT_BOTTOM_EPSILON_PX as BOTTOM_EPSILON_PX,
   transcriptBlockIndexForItem,
@@ -26,7 +27,7 @@ import {
 } from "../transcript-utils";
 import { GajaeProgressRow } from "./gajae-progress";
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
-import { FolderGit2 } from "lucide-react";
+import { ArrowDown, FolderGit2 } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -355,6 +356,8 @@ export function Transcript({
   const turnPhase = turnSession?.phase;
   const turnRetrying = turnSession?.retrying;
   const newestSettled = lastTurnSettled(visibleItems, { status: turnStatus, phase: turnPhase });
+  // The one answer whose copy button stays on view; every other message shows its own on hover.
+  const newestReply = useMemo(() => newestReplyId(visibleItems), [visibleItems]);
   const folds = useMemo(
     () => (toolViewMode === "detailed" ? [] : turnFolds(visibleItems, newestSettled)),
     [newestSettled, toolViewMode, visibleItems],
@@ -1565,6 +1568,7 @@ export function Transcript({
       <div
         className="transcript"
         aria-live="polite"
+        data-away={following ? undefined : "true"}
         ref={transcriptRef}
         onScroll={() => {
           const scrolled = transcriptRef.current;
@@ -1650,7 +1654,7 @@ export function Transcript({
                   />
                 ) : block.kind === "item" ? (
                   <div className="transcript-entry" id={`transcript-${encodeURIComponent(block.item.id)}`}>
-                    <TranscriptItemView item={block.item} thoughtsExpanded={effectiveThoughtsExpanded} skillArgsView={SKILL_ARGS_VIEW[toolViewMode]} onToggleThoughtsExpanded={onToggleThoughtsExpanded} onResolveTool={onResolveTool} onAnswerQuestion={onAnswerQuestion} onReadArtifact={onReadArtifact} autoDenyHint={autoDenyHint} onRetryLastRequest={onRetryLastRequest} onRevealInspector={onRevealInspector} onStopTool={onStopTool} />
+                    <TranscriptItemView item={block.item} newestReply={block.item.id === newestReply} thoughtsExpanded={effectiveThoughtsExpanded} skillArgsView={SKILL_ARGS_VIEW[toolViewMode]} onToggleThoughtsExpanded={onToggleThoughtsExpanded} onResolveTool={onResolveTool} onAnswerQuestion={onAnswerQuestion} onReadArtifact={onReadArtifact} autoDenyHint={autoDenyHint} onRetryLastRequest={onRetryLastRequest} onRevealInspector={onRevealInspector} onStopTool={onStopTool} />
                   </div>
                 ) : block.kind === "fold" ? (
                   <TurnFoldRow fold={block.fold} open={block.open} onToggle={setFoldOpen} />
@@ -1667,18 +1671,24 @@ export function Transcript({
           })}
         </div>
       </div>
-      {!following && (
-        <button
-          className="scroll-to-latest"
-          type="button"
-          onClick={() => {
-            onReturnToLatest?.();
-            scrollToLatest();
-          }}
-        >
-          {t("최신 내용으로")} </button>
-      )}
       </div>
+      {/* Always drawn, so it can come and go with a transition: out of reach (inert, hidden) while
+          the view follows the newest content. It sits beside the scroller, not in it, because the
+          scroller's bottom fade (`data-away`) would fade the button along with the words. */}
+      <button
+        className="scroll-to-latest"
+        type="button"
+        data-active={!following}
+        inert={following}
+        aria-label={t("최신 내용으로")}
+        title={t("최신 내용으로")}
+        onClick={() => {
+          onReturnToLatest?.();
+          scrollToLatest();
+        }}
+      >
+        <ArrowDown size={16} aria-hidden="true" />
+      </button>
       <TranscriptRail turns={railMarks} activeId={readTurnId} onJump={jumpToTurn} />
     </div>
     </LightboxProvider>

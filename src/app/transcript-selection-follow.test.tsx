@@ -253,13 +253,13 @@ describe("selection pauses following", () => {
 
   it("offers the way back to the newest content while the view is held short of it", async () => {
     const { element, scroll, update } = await render([message("m-1", "hello")]);
-    expect(host?.querySelector(".scroll-to-latest")).toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).toBeNull();
     await select(element);
-    expect(host?.querySelector(".scroll-to-latest")).toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).toBeNull();
     scroll.scrollHeight = 1_480;
     await update(next);
     await wait(100);
-    expect(host?.querySelector(".scroll-to-latest")).not.toBeNull();
+    expect(host?.querySelector(".scroll-to-latest[data-active='true']")).not.toBeNull();
   });
 
   it("does not stop following for a selection outside the transcript", async () => {
