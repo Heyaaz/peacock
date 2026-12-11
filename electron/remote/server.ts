@@ -27,6 +27,8 @@ import type {
   RemoteOperationReceipts,
 } from "./operation-receipts.js";
 import { requiredId, requiredString } from "../gjc-input-validation.js";
+import { REMOTE_PUSH_API, REMOTE_PUSH_PREFIX } from "../../shared/remote-push.js";
+import type { RemotePushRegistry } from "./push.js";
 import {
   runRemoteOperation,
   type RemoteOperationParams,
@@ -83,6 +85,8 @@ export interface RemoteServerOptions {
   receipts?: RemoteOperationReceipts;
   /** How long a device stream may stay blocked on a full queue before it is dropped. */
   stalledStreamMs?: number;
+  /** Web Push subscriptions (#305). Absent answers the push routes with 404. */
+  push?: RemotePushRegistry;
 }
 
 export interface RemoteServerAddress {
@@ -472,6 +476,10 @@ export class RemoteServer {
     }
     const access = await this.authorize(request, response);
     if (!access) return;
+    if (url.pathname.startsWith(REMOTE_PUSH_PREFIX)) {
+      await this.handlePush(request, response, method, url.pathname, access);
+      return;
+    }
     if (url.pathname === REMOTE_API.state && (method === "GET" || method === "HEAD")) {
       await this.handleState(response, access);
       return;
@@ -942,6 +950,60 @@ export class RemoteServer {
           `remote operation receipts could not be compacted: ${describeError(error)}`,
         );
       });
+  }
+
+  /**
+   * Web Push registration (#305): the host's public key, and one device's
+   * subscription added or dropped.
+   *
+   * Notices are a read, so a view-only device may subscribe. The owner's tailnet
+   * identity may not: it stands for every device of that login, so it can be
+   * neither revoked nor cleaned up as one, and a phone it let in would keep
+   * receiving after the owner meant to shut it out. Pairing with a code fixes that.
+   */
+  private async handlePush(
+    request: IncomingMessage,
+    response: ServerResponse,
+    method: string,
+    pathname: string,
+    access: RemoteAccess,
+  ): Promise<void> {
+    const push = this.options.push;
+    if (!push || (pathname !== REMOTE_PUSH_API.publicKey && pathname !== REMOTE_PUSH_API.subscribe)) {
+      this.sendError(response, 404, "not-found", "Unknown endpoint");
+      return;
+    }
+    if (access.identity) {
+      this.sendError(response, 403, "forbidden", "Pair this device with a code to receive notifications");
+      return;
+    }
+    if (pathname === REMOTE_PUSH_API.publicKey) {
+      if (method !== "GET" && method !== "HEAD") {
+        this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
+        return;
+      }
+      this.sendJson(response, 200, { publicKey: push.publicKey() });
+      return;
+    }
+    if (method !== "POST" && method !== "DELETE") {
+      this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
+      return;
+    }
+    const body = await this.readJsonBody(request, response);
+    if (body === undefined) return;
+    // The body took time to arrive; a device revoked meanwhile must not leave a subscription behind.
+    if (!this.options.devices.get(access.id)) {
+      this.sendError(response, 401, "revoked", "This device is not authorized; pair it again");
+      return;
+    }
+    try {
+      if (method === "POST") push.subscribe(access.id, body);
+      else push.unsubscribe(access.id, body);
+    } catch (error) {
+      this.sendError(response, 400, "invalid", describeError(error));
+      return;
+    }
+    this.sendJson(response, 204, undefined);
   }
 
   private async readJsonBody(

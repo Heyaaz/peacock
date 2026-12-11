@@ -401,6 +401,9 @@ function broadcastAgentEvent(event: AgentEvent): void {
       event.category === "recovered" ? "message" : event.category
     ];
   if (!preference.enabled) return;
+  // Paired phones hear about the outcomes this Mac announces, on the same terms (#305). The checks
+  // below are about this Mac's own notification center, so they do not hold a phone's push back.
+  remoteAccess?.notifyActivity(event.sessionId, event.category);
   if (!Notification.isSupported()) return;
   const delivery = notificationDelivery(preference);
   // the agent in the title: with several agents at work, who finished matters as much as what
