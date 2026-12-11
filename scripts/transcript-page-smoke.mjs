@@ -217,15 +217,14 @@ window.agentControlDesktop = {
       const assert = (value, message) => { if (!value) throw Error(message); };
       ${expression}
     })()`);
+    // The turn rail beside the conversation lists every request, loaded or not.
     const openTimeline = async () => {
-      await assertRenderer(`assert(document.querySelector('.recent-requests-timeline-toggle'), 'Full request timeline toggle is missing');`);
-      await win.webContents.executeJavaScript(`document.querySelector('.recent-requests-timeline-toggle').click()`);
-      await rendererUntil("document.querySelectorAll('.prompt-timeline li button').length >= 45");
+      await rendererUntil("document.querySelectorAll('.transcript-rail__mark').length >= 45");
     };
     const clickRequest = number => win.webContents.executeJavaScript(`(() => {
       const title = 'USER-BODY-' + String(${number}).padStart(2, '0');
-      const button = [...document.querySelectorAll('.prompt-timeline li button')].find(candidate => candidate.title === title);
-      if (!button) throw Error('Timeline request is missing: ' + title);
+      const button = [...document.querySelectorAll('.transcript-rail__mark')].find(candidate => candidate.getAttribute('aria-label').endsWith(': ' + title));
+      if (!button) throw Error('Rail request is missing: ' + title);
       button.click();
     })()`);
     const transcriptText = () => win.webContents.executeJavaScript("document.querySelector('.transcript')?.textContent ?? ''");
@@ -233,14 +232,13 @@ window.agentControlDesktop = {
     if (pageSnapshot.itemIds.length !== 60 || pageSnapshot.requestIds.length !== 45 || pageSnapshot.itemIds[0] !== 'request-26' || pageSnapshot.itemIds.at(-1) !== 'assistant-45')
       throw new Error('Initial page was not the latest 20 complete request blocks');
     await resolvePage(pageSnapshot);
-    await rendererUntil("document.querySelector('.recent-requests-timeline-toggle')");
     await openTimeline();
     await wait(150);
     const initialPageCalls = await pageCalls();
     if (initialPageCalls.some(call => call.request?.beforeId))
       throw new Error('Transcript opened by fetching earlier pages before explicit user navigation');
-    if (await win.webContents.executeJavaScript("document.querySelectorAll('.prompt-timeline li').length") !== 45)
-      throw new Error('Timeline did not index all 45 user requests');
+    if (await win.webContents.executeJavaScript("document.querySelectorAll('.transcript-rail__mark').length") !== 45)
+      throw new Error('Rail did not index all 45 user requests');
     await clickRequest(45);
     await rendererUntil("document.querySelector('.transcript')?.textContent.includes('USER-BODY-45')");
     await openTimeline();
@@ -274,6 +272,18 @@ window.agentControlDesktop = {
       transcript.dispatchEvent(new Event('scroll', { bubbles: true }));
     `);
     await rendererUntil("document.querySelector('.transcript-load-earlier button')");
+    // The wheel took the view from the reveal: what the reader keeps is where they scrolled to,
+    // not request 25. Loading earlier pages must hold the request at the top of the view.
+    const readingBefore = await win.webContents.executeJavaScript(`(() => {
+      const scroller = document.querySelector('.transcript');
+      const top = scroller.getBoundingClientRect().top;
+      const row = [...scroller.querySelectorAll('[id^="transcript-request-"]')]
+        .find(element => element.getBoundingClientRect().bottom > top + 1);
+      return row ? decodeURIComponent(row.id.slice('transcript-'.length)) : null;
+    })()`);
+    if (!readingBefore) throw new Error('No request row in view before loading earlier pages');
+    const readingBody = 'USER-BODY-' + readingBefore.slice('request-'.length).padStart(2, '0');
+    console.log('Reading before loading earlier: ' + readingBody);
     await assertRenderer(`
       const button = document.querySelector('.transcript-load-earlier button');
       assert(button && ['이전 대화 불러오기', '이전 대화 불러오는 중', 'Load earlier messages', 'Loading earlier messages'].some(label => button.textContent.includes(label)), 'Earlier-page control is missing');
@@ -284,7 +294,7 @@ window.agentControlDesktop = {
     if (overlap.length) throw new Error('Fixture before page overlaps the displayed page: ' + overlap.join(', '));
     await resolvePage(before);
     await rendererUntil("!document.querySelector('.transcript-load-earlier button')");
-    await rendererUntil("document.querySelector('.transcript')?.textContent.includes('USER-BODY-25')");
+    await rendererUntil(`document.querySelector('.transcript')?.textContent.includes('${readingBody}')`);
     const invalidationCallCount = (await pageCalls()).length;
     await win.webContents.executeJavaScript('window.__transcriptPages.invalidate()');
     const refreshedHistory = await waitForPage(
@@ -293,9 +303,9 @@ window.agentControlDesktop = {
       'historical anchor refresh after transcript invalidation',
     );
     await resolvePageAndEarlier(refreshedHistory, 'historical anchor refresh');
-    await rendererUntil("document.querySelector('.transcript')?.textContent.includes('USER-BODY-25')");
+    await rendererUntil(`document.querySelector('.transcript')?.textContent.includes('${readingBody}')`);
     const afterInvalidationText = await transcriptText();
-    if (!afterInvalidationText.includes('USER-BODY-25'))
+    if (!afterInvalidationText.includes(readingBody))
       throw new Error('Historical anchor disappeared after invalidation and expanded-range refresh');
     await openTimeline();
     await clickRequest(1);
