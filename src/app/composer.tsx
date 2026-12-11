@@ -100,6 +100,7 @@ import { CommandList } from "./composer-command-list";
 import { MentionList } from "./composer-mention-list";
 import type { MentionFiles } from "./composer-mention-list";
 import { ModelControls } from "./composer-model-controls";
+import { mayFocusAfterPick } from "./composer-focus";
 import {
   useAppShellFileDrop,
   useClosePopovers,
@@ -1343,8 +1344,9 @@ export const Composer = memo(function Composer({
     setConfigMenu(null);
     // The row that was pressed (or the search it was typed in) leaves with the menu and takes the
     // focus with it, so a pick ended on <body> and the next word needed a click into the box first.
-    // The person goes straight back to writing, so the focus goes there, as after a send.
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    // The person goes straight back to writing, so the focus goes there, as after a send. Not on a
+    // touch screen or the remote client, where it would raise the keyboard on every pick.
+    if (mayFocusAfterPick()) requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
   // Fast is applied by the runtime, not by this component: the buttons render the
