@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences } from "../../shared/agent-contract";
 import {
   NOTIFY_PROMPT_CATEGORIES,
+  notificationsOn,
+  notifyOffer,
   notifyPromptShowing,
   parseNotifyPromptAnswer,
   withNotificationsOn,
@@ -44,6 +46,38 @@ describe("withNotificationsOn", () => {
     expect(after.message.enabled).toBe(false);
     // The input is not changed under its caller.
     expect(before.completed.enabled).toBe(false);
+  });
+});
+
+describe("notificationsOn", () => {
+  it("is about the three categories, not the incidental ping", () => {
+    expect(notificationsOn(DEFAULT_NOTIFICATION_PREFERENCES)).toBe(true);
+    expect(notificationsOn(prefs({ message: false }))).toBe(true);
+    for (const category of NOTIFY_PROMPT_CATEGORIES) expect(notificationsOn(prefs({ [category]: false }))).toBe(false);
+  });
+});
+
+describe("notifyOffer", () => {
+  const on = DEFAULT_NOTIFICATION_PREFERENCES;
+  const someOff = prefs({ failed: false });
+
+  it("offers when something is off, whatever the permission", () => {
+    for (const permission of ["granted", "denied", "default", undefined] as const) {
+      expect(notifyOffer({ preferences: someOff, permission })).toBe("offer");
+    }
+  });
+
+  it("offers when all are on but the window has not been asked", () => {
+    expect(notifyOffer({ preferences: on, permission: "default" })).toBe("offer");
+  });
+
+  it("has nothing left to ask when all are on and permission is granted", () => {
+    expect(notifyOffer({ preferences: on, permission: "granted" })).toBe("already-on");
+  });
+
+  it("leaves a refusal, and a window that cannot tell, alone", () => {
+    expect(notifyOffer({ preferences: on, permission: "denied" })).toBe("none");
+    expect(notifyOffer({ preferences: on, permission: undefined })).toBe("none");
   });
 });
 

@@ -7,6 +7,17 @@ export interface NotificationApi {
   new (title: string, options?: NotificationOptions): unknown;
 }
 
+/** The window's notification permission, or undefined where there is no Notification API. */
+export function notificationPermission(
+  api: Pick<NotificationApi, "permission"> | undefined = typeof Notification === "undefined" ? undefined : Notification,
+): NotificationPermission | undefined {
+  try {
+    return api?.permission;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Shows one notification now, so macOS asks for permission while the person is looking at the card
  * rather than whenever the first real one arrives. Nothing here is the card's business when it
