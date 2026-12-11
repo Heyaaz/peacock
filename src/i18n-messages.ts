@@ -115,6 +115,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "복사하지 못했습니다. 아래 내용을 직접 선택해 복사하세요.": "Couldn't copy. Select the text below and copy it yourself.",
   "폴더를 열지 못했습니다: {0}": "Couldn't open the folder: {0}",
   "세부 정보": "Details",
+  "질문 카드를 그리지 못해 간단한 형태로 보여 드립니다.": "This question card couldn't be drawn, so it is shown in a simpler form.",
   "다시 시도": "Try again",
   "다시 연결": "Reconnect",
   "다시 확인": "Check again",
