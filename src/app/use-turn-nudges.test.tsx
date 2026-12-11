@@ -11,6 +11,7 @@ import {
   getNudgeSnapshot,
   noteNudgeActiveDay,
 } from "./nudge-store";
+import { forgetNotifyPromptState, getNotifyPromptSnapshot } from "./notify-prompt-store";
 import { useTurnNudges } from "./use-turn-nudges";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,6 +26,7 @@ beforeEach(() => {
   vi.setSystemTime(START + 3 * DAY);
   window.localStorage.clear();
   forgetNudgeState();
+  forgetNotifyPromptState();
   // Three days of use already: only the turn decides.
   for (let day = 0; day < 3; day += 1) noteNudgeActiveDay(START + day * DAY);
 });
@@ -36,7 +38,18 @@ afterEach(() => {
   vi.useRealTimers();
   window.localStorage.clear();
   forgetNudgeState();
+  forgetNotifyPromptState();
+  (window as { agentControlDesktop?: unknown }).agentControlDesktop = undefined;
+  vi.unstubAllGlobals();
 });
+
+/** A desktop window; its Notification.permission reads "granted" whatever macOS has been asked. */
+function desktopWindow(): void {
+  (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
+    settings: { setNotificationPreferences: vi.fn() },
+  };
+  vi.stubGlobal("Notification", { permission: "granted" });
+}
 
 function row(status: AgentSession["status"]): AgentSession {
   return { id: "s", status } as AgentSession;
@@ -105,6 +118,24 @@ describe("useTurnNudges", () => {
     await render([row("failed")]);
 
     expect(getNudgeSnapshot().armed).toBeNull();
+  });
+
+  it("brings up the offer to turn notifications on when a turn starts in a desktop window", async () => {
+    desktopWindow();
+    const { render } = await mountHook();
+    await render([row("idle")]);
+    expect(getNotifyPromptSnapshot().armed).toBe(false);
+
+    await render([row("running")]);
+
+    // Notifications on and permission "granted" are the defaults, and not a reason to skip it.
+    expect(getNotifyPromptSnapshot()).toEqual({ answered: null, armed: true });
+  });
+
+  it("does not make the offer in a window with no desktop host", async () => {
+    const { render } = await mountHook();
+    await render([row("running")]);
+    expect(getNotifyPromptSnapshot().armed).toBe(false);
   });
 
   it("counts a turn that ran as a day of use", async () => {

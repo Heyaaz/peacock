@@ -71,7 +71,7 @@ export async function pickerDirectory(candidate: unknown, fallbackDirectory?: st
   return app?.getPath?.('home') ?? homedir()
 }
 
-export async function imageAttachment(filePath: string, store: AttachmentStore, senderId: number, index = 0): Promise<ImageAttachment> {
+export async function imageAttachment(filePath: string, store: AttachmentStore, senderId: number): Promise<ImageAttachment> {
   const extension = path.extname(filePath).toLowerCase()
   if (!IMAGE_EXTENSIONS.has(extension)) throw new Error(`${path.basename(filePath)}은(는) 지원하는 이미지 형식이 아닙니다`)
   const handle = await open(filePath, 'r')
@@ -91,7 +91,8 @@ export async function imageAttachment(filePath: string, store: AttachmentStore, 
           : 'image/jpeg'
     const metadata = { name: path.basename(filePath), mimeType, size: before.size, mtimeMs: before.mtimeMs }
     const record = await store.issue(senderId, 'image', filePath, metadata)
-    return { id: `image-${Date.now()}-${index}`, name: metadata.name, mimeType, token: record.token, data: buffer.toString('base64') }
+    // Unique by itself: a clock reading and a position repeat when images are prepared one at a time.
+    return { id: `image-${randomUUID()}`, name: metadata.name, mimeType, token: record.token, data: buffer.toString('base64') }
   } finally {
     await handle.close()
   }
@@ -101,7 +102,7 @@ export async function imageAttachment(filePath: string, store: AttachmentStore, 
 export async function imageAttachments(filePaths: readonly string[], store: AttachmentStore, senderId: number): Promise<ImageAttachment[]> {
   const prepared: ImageAttachment[] = []
   try {
-    for (const [index, filePath] of filePaths.entries()) prepared.push(await imageAttachment(filePath, store, senderId, index))
+    for (const filePath of filePaths) prepared.push(await imageAttachment(filePath, store, senderId))
     return prepared
   } catch (error) {
     const tokens = prepared.flatMap((attachment) => attachment.token ? [attachment.token] : [])
@@ -176,9 +177,9 @@ export function registerSettingsIpcHandlers(
     if (records.length > MAX_IMAGE_COUNT) throw new Error(`이미지는 메시지당 최대 ${MAX_IMAGE_COUNT}장까지 첨부할 수 있습니다`)
     const prepared: ImageAttachment[] = []
     try {
-      for (let index = 0; index < records.length; index += 1) {
-        const filePath = (records[index] as { path: string }).path
-        try { prepared.push(await imageAttachment(filePath, attachments, event.sender.id, index)) }
+      for (const record of records) {
+        const filePath = (record as { path: string }).path
+        try { prepared.push(await imageAttachment(filePath, attachments, event.sender.id)) }
         catch (error) {
           console.error(`Image attachment preparation failed for ${path.basename(filePath)}`, error)
           throw new Error(`${path.basename(filePath)}: 이미지를 준비하지 못했습니다`)

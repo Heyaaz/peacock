@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import type { AgentBackend } from './backend/agent-backend'
+import { AppErrorBoundary } from './app/app-error-boundary'
 import { BackendProvider } from './backend/backend-provider'
 import { GjcAgentBackend } from './backend/gjc-agent-backend'
 import { RemoteAgentBackend } from './backend/remote-agent-backend'
@@ -45,9 +46,11 @@ if (quickInputBridge) {
 } else {
   createRoot(mount).render(
     <StrictMode>
-      <BackendProvider backend={await selectBackend()}>
-        <App />
-      </BackendProvider>
+      <AppErrorBoundary>
+        <BackendProvider backend={await selectBackend()}>
+          <App />
+        </BackendProvider>
+      </AppErrorBoundary>
     </StrictMode>,
   )
 }

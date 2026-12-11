@@ -1,6 +1,8 @@
 import { Star, X } from "lucide-react";
 import { t, useLanguage } from "../i18n";
 import { dismissNudge, useNudgeSnapshot } from "./nudge-store";
+import { notifyPromptShowing } from "./notify-prompt-rules";
+import { useNotifyPromptSnapshot } from "./notify-prompt-store";
 import { PEACOCK_REPO_URL, STAR_ON_GITHUB } from "./nudge-rules";
 
 /**
@@ -8,12 +10,14 @@ import { PEACOCK_REPO_URL, STAR_ON_GITHUB } from "./nudge-rules";
  *
  * It only exists while a win has armed it (`noteNudgeWin`) and until it is answered: following the link
  * and closing the card are both answers, saved so it is never drawn again. Never a dialog, and never
- * in the way of the composer.
+ * in the way of the composer. While the offer to turn notifications on is up it waits, so two cards
+ * never stack above the message box.
  */
 export function NudgeCard() {
   useLanguage();
   const { armed, enabled } = useNudgeSnapshot();
-  if (!enabled || armed !== STAR_ON_GITHUB) return null;
+  const notifyOfferUp = notifyPromptShowing(useNotifyPromptSnapshot());
+  if (!enabled || armed !== STAR_ON_GITHUB || notifyOfferUp) return null;
   return (
     <aside className="nudge-card" role="note" data-nudge={STAR_ON_GITHUB}>
       <Star size={14} aria-hidden="true" />

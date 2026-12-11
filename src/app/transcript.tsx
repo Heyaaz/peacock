@@ -25,7 +25,7 @@ import {
   type TurnSessionHint,
 } from "../transcript-utils";
 import { GajaeProgressRow } from "./gajae-progress";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { FolderGit2 } from "lucide-react";
 import {
   useCallback,
@@ -43,6 +43,7 @@ import { MessageDeliveryRow } from "./transcript-cards";
 import {
   GESTURE_WINDOW_MS,
   LATEST_SETTLE_MAX_FRAMES,
+  NO_SELECTION_HOLD,
   RESTORE_MAX_FRAMES,
   RESTORE_STABLE_FRAMES,
   layoutTopWithin,
@@ -52,11 +53,25 @@ import {
   transcriptReadingWidth,
   transcriptRestoreSettled,
   transcriptRestoreWidthDecision,
+  sentRequestTakesView,
+  transcriptScrollIsOwn,
+  transcriptScrollMovedUp,
+  transcriptSelectionActive,
+  transcriptSelectionHoldStep,
   transcriptViewportAnchor,
   type TranscriptAnchorRow,
+  type TranscriptSelectionHold,
   type TranscriptViewportAnchor,
 } from "./transcript-scroll";
+import { LightboxProvider } from "./image-lightbox";
 import { SKILL_ARGS_VIEW } from "./skill-activity";
+import { TranscriptRail } from "./transcript-rail";
+import {
+  TRANSCRIPT_RAIL_MIN_TURNS,
+  activeTurnId,
+  transcriptTurns,
+  type TranscriptTurn,
+} from "./transcript-turns";
 import { TranscriptItemView } from "./transcript-item-view";
 import { AssistantAgentKindContext, AssistantNameContext } from "./assistant-name";
 import { ToolRunBlockView } from "./transcript-tool-run";
@@ -245,6 +260,18 @@ export function Transcript({
   const gestureLandingRef = useRef<{ scrollTop: number; remaining: number } | null>(null);
   const gestureReleaseTimerRef = useRef(0);
   const touchYRef = useRef<number | undefined>(undefined);
+  // Text the reader is holding a selection on. While it is held nothing follows the newest
+  // content: every follow write moves the scroll position, and a drag over a streaming reply
+  // loses its selection when the text under it moves. See transcriptSelectionHoldStep.
+  const selectionHoldRef = useRef<TranscriptSelectionHold>(NO_SELECTION_HOLD);
+  const lastScrollTopRef = useRef(0);
+  // Where the virtualizer's own last scroll left the view; see transcriptScrollIsOwn.
+  const ownScrollTopRef = useRef<number | null>(null);
+  // A press is in progress, and the end of a selection that came with it is waiting for the
+  // release: moving the view on the press takes the clicked control out from under the click.
+  const pointerDownRef = useRef(false);
+  const resumePendingRef = useRef(false);
+  const resumeTimerRef = useRef(0);
   const sessionRef = useRef(sessionId);
   // Frames of the in-flight resize restoration, so a gesture, a session switch, or the
   // next resize can take it over instead of a stale correction landing on top of it.
@@ -376,6 +403,21 @@ export function Transcript({
     blocksRef.current = rows;
   }, [rows]);
 
+  // The turn rail beside the conversation. Which turn is being read comes from the
+  // virtualizer's own row positions, not the DOM: the rows around a long turn's start are
+  // usually unmounted. A mark chosen on the rail goes through the same reveal path as a
+  // search hit.
+  const turns = useMemo(() => transcriptTurns(rows), [rows]);
+  const turnsRef = useRef<readonly TranscriptTurn[]>(turns);
+  useLayoutEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
+  const [readTurnId, setReadTurnId] = useState<string | null>(null);
+  const turnReadFrameRef = useRef(0);
+  const [railRevealId, setRailRevealId] = useState<string | null>(null);
+  const jumpToTurn = useCallback((turn: TranscriptTurn) => setRailRevealId(turn.id), []);
+  const revealId = revealItemId ?? railRevealId ?? undefined;
+
   // A turn that settles while the reader is looking at its work keeps that work on
   // screen: the fold appears open, so nothing they were reading is pulled away. A
   // reader above the turn is unaffected by folding it below them, and one following
@@ -385,7 +427,7 @@ export function Transcript({
   useLayoutEffect(() => {
     const previous = foldedTurnsRef.current;
     foldedTurnsRef.current = folds;
-    if (followingRef.current) return;
+    if (followingRef.current && !selectionHoldRef.current.held) return;
     const newest = folds[folds.length - 1];
     if (!newest || previous.some((fold) => fold.id === newest.id)) return;
     const anchor = readAnchorRef.current;
@@ -396,7 +438,7 @@ export function Transcript({
   // commit's fold. Only a reader who is not following needs it.
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
-    if (!scroller || followingRef.current) {
+    if (!scroller || (followingRef.current && !selectionHoldRef.current.held)) {
       readAnchorRef.current = null;
       return;
     }
@@ -431,6 +473,12 @@ export function Transcript({
   const [, forceRender] = useReducer((tick: number) => tick + 1, 0);
   const virtualizer = useVirtualizer({
     useFlushSync: false,
+    // The virtualizer scrolls to hold the view still when rows above it change size. Those
+    // scrolls are its own, and the scroll events they cause must not read as the reader's.
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      ownScrollTopRef.current = transcriptRef.current?.scrollTop ?? null;
+    },
     // A question switching to its multiline editor resizes the viewport and
     // measured rows together. Schedule layout writes outside the observer's
     // current delivery cycle rather than feeding another resize into that cycle.
@@ -534,6 +582,8 @@ export function Transcript({
     foldedTurnsRef.current = [];
     followingRef.current = true;
     scrolledAwayRef.current = false;
+    selectionHoldRef.current = NO_SELECTION_HOLD;
+    resumePendingRef.current = false;
     gestureAtRef.current = 0;
     gestureLandingRef.current = null;
     window.clearTimeout(gestureReleaseTimerRef.current);
@@ -740,6 +790,7 @@ export function Transcript({
     };
     followingRef.current = false;
     scrolledAwayRef.current = true;
+    releaseSelectionClaim();
     setFollowing(false);
     void Promise.resolve(onLoadEarlier(anchor)).catch(() => undefined).finally(() => {
       if (earlierRequestSessionRef.current === request)
@@ -779,6 +830,18 @@ export function Transcript({
     handingBackRef.current = false;
   }
 
+  /**
+   * The reader took the view from a reveal in flight, or asked for the newest content: the
+   * request is over. Stopping its frames is not enough -- the request would still be there for
+   * the next change to the rows to start again -- so it is dropped, and the shell is told so a
+   * search hit can be asked for again.
+   */
+  function abandonReveal(): void {
+    cancelReveal();
+    if (railRevealId !== null) setRailRevealId(null);
+    if (revealItemId !== undefined) onRevealComplete?.(revealItemId);
+  }
+
   function cancelReveal(): void {
     revealGenerationRef.current += 1;
     if (revealFrameRef.current !== 0) {
@@ -814,7 +877,9 @@ export function Transcript({
     // the reset causes are not the user scrolling away, so they must not change which
     // position is being restored.
     const saved = stableViewportRef.current;
-    const follow = saved?.follow ?? followingRef.current;
+    // A reader holding a selection stays where they are: following the bottom through a
+    // re-wrap would move the text under it.
+    const follow = (saved?.follow ?? followingRef.current) && !selectionHoldRef.current.held;
     const anchor = follow ? null : saved?.anchor ?? currentViewportAnchor(scroller, windowTop);
     followingRef.current = follow;
     setFollowing(follow);
@@ -982,13 +1047,28 @@ export function Transcript({
     [],
   );
 
+  // What a reveal reads while it runs. The rows are rebuilt on every streamed chunk, and a
+  // reveal that started over for each one would never finish: its frames would be spent before
+  // it got anywhere, and every chunk would pull the view back to the target.
+  const revealInputsRef = useRef({ grouped, folds, visibleItems, onRevealComplete, revealItemId });
+  useLayoutEffect(() => {
+    revealInputsRef.current = { grouped, folds, visibleItems, onRevealComplete, revealItemId };
+  });
+  // Whether the target has a row yet. A hit inside a closed fold has none until the fold opens.
+  const revealMounted =
+    revealId !== undefined && transcriptBlockIndexForItem(grouped, revealId) >= 0;
+
+  // A reveal is a request carried out once, so this runs for the request (and for its row
+  // appearing) and for nothing else.
   useEffect(() => {
-    if (!revealItemId) return;
-    const index = transcriptBlockIndexForItem(grouped, revealItemId);
-    if (index < 0) {
-      // A hit inside a closed fold has no row yet. Opening it runs this again.
-      const fold = turnFoldContaining(visibleItems, folds, revealItemId);
+    if (!revealId) return;
+    if (!revealMounted) {
+      const { folds: current, visibleItems: items } = revealInputsRef.current;
+      const fold = turnFoldContaining(items, current, revealId);
+      // Opening the fold gives the row, which runs this again.
       if (fold) setFoldOpen(fold.id, true);
+      // A rail request for a row that is nowhere has nothing to wait for.
+      else if (revealInputsRef.current.revealItemId === undefined) setRailRevealId(null);
       return;
     }
     // A search hit is usually not mounted, so it has to be scrolled to by index before
@@ -1000,16 +1080,34 @@ export function Transcript({
     gestureLandingRef.current = null;
     followingRef.current = false;
     scrolledAwayRef.current = true;
+    releaseSelectionClaim();
     gestureAtRef.current = performance.now();
     setFollowing(false);
     selfScrollingRef.current = true;
     const generation = ++revealGenerationRef.current;
     let attempts = 0;
+    const finish = (target: HTMLElement | null): void => {
+      selfScrollingRef.current = false;
+      rememberViewport();
+      if (target) {
+        target.classList.add("is-search-reveal");
+        window.setTimeout(() => target.classList.remove("is-search-reveal"), 2200);
+      }
+      const { revealItemId: asked, onRevealComplete: done } = revealInputsRef.current;
+      if (asked === revealId) done?.(revealId);
+      setRailRevealId(null);
+    };
     const reveal = (): void => {
       revealFrameRef.current = 0;
       if (revealGenerationRef.current !== generation) return;
+      // Read again each frame: a row above the target can fold away while it streams.
+      const index = transcriptBlockIndexForItem(revealInputsRef.current.grouped, revealId);
+      if (index < 0) {
+        finish(null);
+        return;
+      }
       virtualizer.scrollToIndex(index, { align: "center" });
-      const target = document.getElementById(`transcript-${encodeURIComponent(revealItemId)}`);
+      const target = document.getElementById(`transcript-${encodeURIComponent(revealId)}`);
       const scroller = transcriptRef.current;
       if (target && scroller) {
         const targetBox = target.getBoundingClientRect();
@@ -1019,23 +1117,41 @@ export function Transcript({
       // A newly selected page initially carries estimated heights from the previous
       // window. Keep the target anchored while mounted rows acquire real heights.
       attempts += 1;
-      if (attempts < 12) {
-        revealFrameRef.current = requestAnimationFrame(reveal);
-      } else {
-        selfScrollingRef.current = false;
-        rememberViewport();
-        if (target) {
-          target.classList.add("is-search-reveal");
-          window.setTimeout(() => target.classList.remove("is-search-reveal"), 2200);
-        }
-        onRevealComplete?.(revealItemId);
-      }
+      if (attempts < 12) revealFrameRef.current = requestAnimationFrame(reveal);
+      else finish(target);
     };
     revealFrameRef.current = requestAnimationFrame(reveal);
     return () => {
       if (revealGenerationRef.current === generation) cancelReveal();
     };
-  }, [folds, grouped, onRevealComplete, revealItemId, setFoldOpen, virtualizer, visibleItems]);
+  }, [revealId, revealMounted, setFoldOpen, virtualizer]);
+
+  // Which turn is being read, when the view moves or the rows do. One read per frame.
+  function scheduleTurnRead(): void {
+    if (turnReadFrameRef.current !== 0) return;
+    turnReadFrameRef.current = requestAnimationFrame(() => {
+      turnReadFrameRef.current = 0;
+      const scroller = transcriptRef.current;
+      const content = scroller?.querySelector<HTMLElement>(".transcript-window");
+      const current = turnsRef.current;
+      if (!scroller || !content || current.length < TRANSCRIPT_RAIL_MIN_TURNS) return;
+      const windowTop = layoutTopWithin(content, scroller);
+      if (windowTop === null) return;
+      const starts = current.map((turn) => ({
+        id: turn.id,
+        start: virtualizer.measurementsCache[turn.blockIndex]?.start ?? 0,
+      }));
+      const atEnd =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_EPSILON_PX;
+      setReadTurnId(
+        activeTurnId(starts, scroller.scrollTop - windowTop + scroller.clientHeight / 3, atEnd),
+      );
+    });
+  }
+  useEffect(() => {
+    scheduleTurnRead();
+  }, [turns, totalSize]);
+  useEffect(() => () => cancelAnimationFrame(turnReadFrameRef.current), []);
 
   // A wheel, a trackpad swipe, or a touch drag over the transcript. Direction decides who
   // owns the view, never the distance to the bottom -- see transcriptGestureClaimsView.
@@ -1045,11 +1161,12 @@ export function Transcript({
       ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
       : 0;
     if (!transcriptGestureClaimsView(deltaY, remaining)) return;
-    cancelReveal();
+    abandonReveal();
     // A gesture that takes the view ends a hand-back: the position this is heading for
     // is the one the reader is leaving.
     cancelHandBack();
     scrolledAwayRef.current = true;
+    releaseSelectionClaim();
     // Only the upward claim needs the window; see gestureAtRef.
     if (deltaY < 0) {
       gestureAtRef.current = performance.now();
@@ -1092,7 +1209,9 @@ export function Transcript({
             ? GESTURE_WINDOW_MS
             : performance.now() - gestureAtRef.current,
         });
-    scrolledAwayRef.current = decision.reading;
+    // Arriving at the bottom ends the reading intent, but not a selection the reader is
+    // still holding: the corrections stay stood down until it ends.
+    scrolledAwayRef.current = decision.reading || selectionHoldRef.current.held;
     followingRef.current = decision.following;
     setFollowing(decision.following);
     rememberViewport();
@@ -1126,11 +1245,102 @@ export function Transcript({
   useEffect(() => {
     if (answeredSendRef.current === sentRequestToken) return;
     answeredSendRef.current = sentRequestToken;
+    const focused = document.activeElement;
+    if (
+      !sentRequestTakesView({
+        selectionHeld: selectionHoldRef.current.held,
+        composerFocused: focused instanceof Element && focused.closest(".composer") !== null,
+      })
+    )
+      return;
     scrollToLatest();
   }, [sentRequestToken]);
 
+  /** The view belongs to the reader from here on, not to the selection that paused it. */
+  function releaseSelectionClaim(): void {
+    const hold = selectionHoldRef.current;
+    if (hold.claimedView) selectionHoldRef.current = { ...hold, claimedView: false };
+    // The view is theirs now: a resume that was waiting for a release is no longer owed.
+    resumePendingRef.current = false;
+  }
+
+  // Selecting text in the transcript pauses following until the selection ends, then gives
+  // the view back. The listener is attached once, so it calls the latest scrollToLatest
+  // (it reads the current rows) through a ref.
+  const scrollToLatestRef = useRef(scrollToLatest);
+  useLayoutEffect(() => {
+    scrollToLatestRef.current = scrollToLatest;
+  });
+  useEffect(() => {
+    const selectionChanged = (): void => {
+      const active = transcriptSelectionActive(document.getSelection(), transcriptRef.current);
+      const was = selectionHoldRef.current;
+      const step = transcriptSelectionHoldStep(was, {
+        active,
+        // A resume still waiting for a release is the view the last hold took and has not given
+        // back: a selection that starts on that press (a drag) keeps the claim, though the last
+        // hold left the reading latch set.
+        following: resumePendingRef.current || (followingRef.current && !scrolledAwayRef.current),
+      });
+      selectionHoldRef.current = step.hold;
+      if (step.hold.held) scrolledAwayRef.current = true;
+      // Where the view stood when the hold began, for the scroll that takes it from there.
+      if (step.hold.held && !was.held && transcriptRef.current)
+        lastScrollTopRef.current = transcriptRef.current.scrollTop;
+      // Held again: the claim now sits on the new hold, which gives the view back when it ends.
+      if (step.hold.held) resumePendingRef.current = false;
+      if (step.resume) {
+        // A click on a control in the transcript ends the selection on its press. Resuming
+        // then scrolls the control away before it is released; wait for the release.
+        if (pointerDownRef.current) resumePendingRef.current = true;
+        else scrollToLatestRef.current();
+      }
+    };
+    const pressed = (): void => {
+      pointerDownRef.current = true;
+    };
+    const released = (): void => {
+      pointerDownRef.current = false;
+      if (!resumePendingRef.current) return;
+      // The click is dispatched right after the release; a task later, moving the view can no
+      // longer take its target away.
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = window.setTimeout(() => {
+        if (!resumePendingRef.current) return;
+        resumePendingRef.current = false;
+        if (!selectionHoldRef.current.held) scrollToLatestRef.current();
+      }, 0);
+    };
+    document.addEventListener("selectionchange", selectionChanged);
+    window.addEventListener("pointerdown", pressed, true);
+    window.addEventListener("pointerup", released, true);
+    window.addEventListener("pointercancel", released, true);
+    window.addEventListener("blur", released);
+    return () => {
+      document.removeEventListener("selectionchange", selectionChanged);
+      window.removeEventListener("pointerdown", pressed, true);
+      window.removeEventListener("pointerup", released, true);
+      window.removeEventListener("pointercancel", released, true);
+      window.removeEventListener("blur", released);
+      window.clearTimeout(resumeTimerRef.current);
+    };
+  }, []);
+  // Rows arrive under a held view without any scroll event: read the position again so the
+  // button that goes back to the newest content shows up.
+  useEffect(() => {
+    if (!selectionHoldRef.current.held) return;
+    const frame = requestAnimationFrame(() => updateScrollFollowing());
+    return () => cancelAnimationFrame(frame);
+  }, [rows, totalSize]);
+
   function scrollToLatest(): void {
-    cancelReveal();
+    abandonReveal();
+    resumePendingRef.current = false;
+    // Asking for the newest content outranks a held selection. The selection goes with it:
+    // left in place, the next change to it would hold the view again under the reply.
+    selectionHoldRef.current = NO_SELECTION_HOLD;
+    const selection = document.getSelection();
+    if (transcriptSelectionActive(selection, transcriptRef.current)) selection?.removeAllRanges();
     earlierRequestSessionRef.current = null;
     pendingPrependRef.current = null;
     cancelResizeRestore();
@@ -1307,7 +1517,8 @@ export function Transcript({
   return (
     <AssistantNameContext.Provider value={assistantName ?? ""}>
     <AssistantAgentKindContext.Provider value={assistantKind ?? null}>
-    <div style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+    <LightboxProvider resetKey={sessionId}>
+    <div style={{ position: "relative", display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
       {loadingPage && items.length > 0 && (
         <div role="status" style={{ flex: "none", padding: "4px 12px", textAlign: "center" }}>
           {t("대화 페이지 불러오는 중…")}
@@ -1341,7 +1552,23 @@ export function Transcript({
         aria-live="polite"
         ref={transcriptRef}
         onScroll={() => {
+          const scrolled = transcriptRef.current;
+          if (scrolled) {
+            // A scroll neither this view nor the virtualizer wrote, going up, while a selection
+            // is held: the browser's drag-to-select scroll took the reader into older content.
+            const own = transcriptScrollIsOwn(scrolled.scrollTop, ownScrollTopRef.current);
+            if (own) ownScrollTopRef.current = null;
+            if (
+              !own &&
+              !selfScrollingRef.current &&
+              !handingBackRef.current &&
+              transcriptScrollMovedUp(lastScrollTopRef.current, scrolled.scrollTop)
+            )
+              releaseSelectionClaim();
+            lastScrollTopRef.current = scrolled.scrollTop;
+          }
           updateScrollFollowing();
+          scheduleTurnRead();
           const scroller = transcriptRef.current;
           setAtHistoryStart(Boolean(scroller && scroller.scrollTop <= 24));
           if (scroller && gestureLandingRef.current && !followingRef.current && scroller.scrollTop <= 24 && hasMoreBefore && !loadingEarlier && !loadEarlierError)
@@ -1437,7 +1664,9 @@ export function Transcript({
           {t("최신 내용으로")} </button>
       )}
       </div>
+      <TranscriptRail turns={turns} activeId={readTurnId} onJump={jumpToTurn} />
     </div>
+    </LightboxProvider>
     </AssistantAgentKindContext.Provider>
     </AssistantNameContext.Provider>
   );

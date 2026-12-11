@@ -4,7 +4,10 @@ import { MARKDOWN_REMARK_PLUGINS } from "./markdown-plugins";
 import { isValidElement, memo, useRef } from "react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { CodeCopyButton } from "./code-copy-button";
+import { DiffBlock } from "./diff-block";
 import { MermaidBlock } from "./mermaid-diagram";
+import { CardBoundary, PlainTextFallback } from "./render-boundary";
+import { isDiffLanguage, parseUnifiedDiff } from "./unified-diff";
 
 /**
  * A fenced code block's own text, read back out of its single text-node child.
@@ -44,6 +47,12 @@ function codeBlockView(
       : null;
   const language = codeChild?.props.className?.match(/language-(\S+)/u)?.[1];
   const text = codeBlockText(codeChild?.props.children ?? children);
+  // A diff is drawn from whatever has arrived, so it needs no streaming exception; text that
+  // reads as no diff at all stays the plain block.
+  if (isDiffLanguage(language)) {
+    const diff = parseUnifiedDiff(text);
+    if (diff.rowCount > 0) return <DiffBlock text={text} diff={diff} />;
+  }
   const pre = <pre {...rest}>{children}</pre>;
   const block = (
     <div className="code-block">
@@ -55,7 +64,12 @@ function codeBlockView(
     </div>
   );
   if (diagrams && language === "mermaid")
-    return <MermaidBlock source={text} fallback={block} sourcePre={pre} />;
+    return (
+      // A diagram that throws while drawing leaves the code block it was built from.
+      <CardBoundary name="mermaid" resetKeys={[text]} fallback={block}>
+        <MermaidBlock source={text} fallback={block} sourcePre={pre} />
+      </CardBoundary>
+    );
   return block;
 }
 
@@ -80,12 +94,15 @@ export const MarkdownBody = memo(function MarkdownBody({
   streaming?: boolean;
 }) {
   return (
-    <ReactMarkdown
-      remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-      components={streaming ? STREAMING_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
-    >
-      {children}
-    </ReactMarkdown>
+    // A document the renderer cannot draw is shown as the text it was written in.
+    <CardBoundary name="markdown" resetKeys={[children]} fallback={<PlainTextFallback text={children} />}>
+      <ReactMarkdown
+        remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+        components={streaming ? STREAMING_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
+      >
+        {children}
+      </ReactMarkdown>
+    </CardBoundary>
   );
 });
 

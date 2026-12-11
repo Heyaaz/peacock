@@ -8,6 +8,7 @@ import {
 import { Brain, Check, ListChecks, Paperclip } from "lucide-react";
 import { memo, useContext } from "react";
 import { httpUrls } from "./format";
+import { LightboxImage } from "./image-lightbox";
 import { noteNudgeWin } from "./nudge-store";
 import { LinkPreviewCard, MessageCopyButton } from "./primitives";
 import { SkillInvocation, SkillPromptCard, type SkillArgsView } from "./skill-activity";
@@ -19,6 +20,8 @@ import { ToolCard } from "./transcript-tool-card";
 import type { TranscriptProps } from "./transcript";
 import { AssistantAgentKindContext, AssistantNameContext } from "./assistant-name";
 import { AgentMark } from "./agent-mark";
+import { CardBoundary } from "./render-boundary";
+import { ItemFailureLine } from "./transcript-failure";
 
 /**
  * A reasoning card. Whether it is open is not the card's own business: the transcript
@@ -72,19 +75,7 @@ export function ThoughtCard({
 }
 
 
-export const TranscriptItemView = memo(function TranscriptItemView({
-  item,
-  thoughtsExpanded = false,
-  skillArgsView = "line",
-  onToggleThoughtsExpanded,
-  onResolveTool,
-  onAnswerQuestion,
-  onReadArtifact,
-  autoDenyHint,
-  onRetryLastRequest,
-  onRevealInspector,
-  onStopTool,
-}: {
+type TranscriptItemViewProps = {
   item: TranscriptItem;
   thoughtsExpanded?: boolean;
   skillArgsView?: SkillArgsView;
@@ -96,7 +87,37 @@ export const TranscriptItemView = memo(function TranscriptItemView({
   onRetryLastRequest?: TranscriptProps["onRetryLastRequest"];
   onRevealInspector?: TranscriptProps["onRevealInspector"];
   onStopTool?: TranscriptProps["onStopTool"];
-}) {
+};
+
+/**
+ * One transcript row. A row that throws while drawing is replaced by a line of its own and the rest
+ * of the conversation stays; it is drawn again whenever its data changes.
+ */
+export const TranscriptItemView = memo(function TranscriptItemView(props: TranscriptItemViewProps) {
+  return (
+    <CardBoundary
+      name={`transcript ${props.item.kind}`}
+      resetKeys={[props.item, props.thoughtsExpanded, props.skillArgsView]}
+      fallback={<ItemFailureLine item={props.item} onResolveTool={props.onResolveTool} />}
+    >
+      <TranscriptItemBody {...props} />
+    </CardBoundary>
+  );
+});
+
+function TranscriptItemBody({
+  item,
+  thoughtsExpanded = false,
+  skillArgsView = "line",
+  onToggleThoughtsExpanded,
+  onResolveTool,
+  onAnswerQuestion,
+  onReadArtifact,
+  autoDenyHint,
+  onRetryLastRequest,
+  onRevealInspector,
+  onStopTool,
+}: TranscriptItemViewProps) {
   useLanguage();
   const assistant = useContext(AssistantNameContext) || t("에이전트");
   const assistantKind = useContext(AssistantAgentKindContext);
@@ -137,7 +158,7 @@ export const TranscriptItemView = memo(function TranscriptItemView({
         {item.images && item.images.length > 0 && (
           <div className="message-images">
             {item.images.map((image) => (
-              <img
+              <LightboxImage
                 key={image.id}
                 src={`data:${image.mimeType};base64,${image.data}`}
                 alt={image.name}
@@ -292,4 +313,4 @@ export const TranscriptItemView = memo(function TranscriptItemView({
       onStop={onStopTool}
     />
   );
-});
+}

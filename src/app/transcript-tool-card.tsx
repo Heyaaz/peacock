@@ -5,6 +5,7 @@ import { compactToolCommand, compactToolText } from "../composer-utils";
 import { Check, ChevronDown, ShieldCheck, Square, TerminalSquare, X } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { humanRuntimeText, toolDisplayName, toolStatusLabel } from "./format";
+import { LightboxImage } from "./image-lightbox";
 import { DiffView } from "./primitives";
 import { summarizeTool } from "./tool-summary";
 import { t } from "../i18n";
@@ -15,7 +16,7 @@ import { clickMayAnswer, pickedChoice } from "./approval-choice";
 import { ActiveApprovalContext, useApprovalKeys, useSettledClick } from "./use-approval-choice";
 
 /** A choice's label in the window's language; a grant names the folder it covers. */
-function permissionChoiceLabel(option: PermissionOption): string {
+export function permissionChoiceLabel(option: PermissionOption): string {
   const grant = option.grant;
   if (grant && (option.kind === "allow_session" || option.kind === "allow_always")) {
     const always = option.kind === "allow_always";
@@ -389,7 +390,7 @@ export function ToolCard({
         )}
         {tool.diff && <DiffView diff={tool.diff} path={tool.targetPath ?? summary.diffPath} />}
         {tool.images?.map((image, index) => (
-          <img
+          <LightboxImage
             key={`${tool.id}-image-${index}`}
             className="tool-image"
             src={image.dataUrl}

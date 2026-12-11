@@ -208,3 +208,105 @@ export function layoutTopWithin(
   if (!scale) return null;
   return (element.getBoundingClientRect().top - box.top) / scale + container.scrollTop;
 }
+
+/**
+ * Whether a selection is text the reader picked out of this transcript.
+ *
+ * A collapsed selection is a caret, not a selection. Either end inside the scroller counts:
+ * a drag that starts in the transcript and runs out of it (or the reverse) is still the
+ * reader holding transcript text. A selection in the composer reports its anchor outside
+ * the transcript, so typing a reply is not reading.
+ */
+export function transcriptSelectionActive(
+  selection: Pick<Selection, "isCollapsed" | "anchorNode" | "focusNode"> | null,
+  scroller: Node | null,
+): boolean {
+  if (!selection || !scroller || selection.isCollapsed) return false;
+  return (
+    (selection.anchorNode !== null && scroller.contains(selection.anchorNode)) ||
+    (selection.focusNode !== null && scroller.contains(selection.focusNode))
+  );
+}
+
+/**
+ * Whether the follow corrections stand down because the reader is holding a selection.
+ *
+ * Every write that follows the newest content moves the scroll position, and a selection
+ * made by dragging over a streaming reply is lost the moment the text under it moves.
+ * `held` is the pause itself; `claimedView` records that the pause is what took the view
+ * from following, so ending the selection is what gives it back. A reader who was already
+ * off the newest content, or who scrolls away while holding the selection, owns the view
+ * on their own account: ending the selection must not pull them to the bottom.
+ */
+export interface TranscriptSelectionHold {
+  held: boolean;
+  claimedView: boolean;
+}
+
+export const NO_SELECTION_HOLD: TranscriptSelectionHold = {
+  held: false,
+  claimedView: false,
+};
+
+/**
+ * The hold after a selection change, and whether the end of one gives the view back.
+ *
+ * Only the edges act: a selection that keeps changing while held (a drag extending it)
+ * changes nothing, so the view is claimed once and handed back once.
+ */
+export function transcriptSelectionHoldStep(
+  hold: TranscriptSelectionHold,
+  frame: {
+    active: boolean;
+    /** Following the newest content right now, with no reading intent against it. */
+    following: boolean;
+  },
+): { hold: TranscriptSelectionHold; resume: boolean } {
+  if (frame.active) {
+    if (hold.held) return { hold, resume: false };
+    return {
+      hold: { held: true, claimedView: frame.following },
+      resume: false,
+    };
+  }
+  if (!hold.held) return { hold, resume: false };
+  return { hold: NO_SELECTION_HOLD, resume: hold.claimedView };
+}
+
+/**
+ * Whether a scroll the transcript did not write itself is the reader moving up.
+ *
+ * Holding a selection, a drag past the top edge scrolls the page up under the pointer. The
+ * reader is then in older content, and ending the selection must not snap them back down.
+ */
+export function transcriptScrollMovedUp(previousTop: number, top: number): boolean {
+  return top < previousTop - 1;
+}
+
+/**
+ * Whether a request that was just sent takes the view to the newest content.
+ *
+ * The reader pressing send does: the request and its reply should appear where they are
+ * looking. A request the reader did not just send does not take it from a selection they hold:
+ * the queue hands a held request over the moment a turn ends, with the reader mid-selection
+ * in the transcript, and neither the view nor the selection is theirs to lose then.
+ * What tells the two apart is where the reader is: acting on the composer (its field or one of
+ * its buttons has focus) is sending; selecting text in the transcript is not.
+ */
+export function sentRequestTakesView(frame: {
+  selectionHeld: boolean;
+  composerFocused: boolean;
+}): boolean {
+  return !frame.selectionHeld || frame.composerFocused;
+}
+
+/**
+ * Whether a scroll event is the echo of a scroll the virtualizer issued itself.
+ *
+ * The virtualizer holds the view still when rows above it change size, by scrolling, and a
+ * correction toward the top reads exactly like the reader scrolling up. `ownTop` is where its
+ * last scroll left the view: an event that finds the view there is the correction arriving.
+ */
+export function transcriptScrollIsOwn(top: number, ownTop: number | null): boolean {
+  return ownTop !== null && Math.abs(top - ownTop) < 1;
+}
