@@ -14,6 +14,9 @@ import type { AgentEvent } from "../backend/types";
 vi.mock("../backend/use-agent-backend", () => {
   const backend = new Proxy(
     {
+      // the actions a phone still cannot reach; the Proxy below would answer this with a function
+      usage: undefined,
+      unsupportedActions: new Set(["removeSession", "forkSession", "resumeSession", "compactSession", "cycleThinking", "goalControl", "gitWrite"]),
       remoteAccess: {
         getStatus: async () => ({ state: "connected" as const, permission: "control" as const, deviceName: "iPhone" }),
         subscribe: () => () => undefined,

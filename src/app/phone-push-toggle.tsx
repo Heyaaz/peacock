@@ -1,8 +1,8 @@
 import { Wifi } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { RemoteAccessBridge } from "../../shared/remote-protocol";
 import { RemoteAgentBackend } from "../backend/remote-agent-backend";
-import { useAgentBackend } from "../backend/use-agent-backend";
+import { BackendContext } from "../backend/backend-context";
 import { t, useLanguage } from "../i18n";
 import { RemoteRequestError } from "../remote/client";
 import {
@@ -231,7 +231,8 @@ function PushPairing({ bridge, onPaired }: { bridge: Pick<RemoteAccessBridge, "p
  * client, nothing on the desktop, where macOS notifications have their own settings.
  */
 export function PhonePushSetting() {
-  const backend = useAgentBackend();
+  // read without the hook's throw: a sheet drawn outside a backend (its own tests) has no phone to notify
+  const backend = useContext(BackendContext);
   if (!(backend instanceof RemoteAgentBackend)) return null;
   return <PhonePushToggle client={backend.client} bridge={backend.remoteAccess} />;
 }

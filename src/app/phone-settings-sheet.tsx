@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { ToolViewMode } from "../../shared/agent-contract";
 import { setLanguageMode, t, useLanguageMode, type LanguageMode } from "../i18n";
 import { readStoredTheme, setThemeMode, type ThemeMode } from "../theme";
+import { PhonePushSetting } from "./phone-push-toggle";
 import "./phone-sheets.css";
 
 interface ChoiceOption<T extends string> {
@@ -130,7 +131,7 @@ export function PhoneSettingsSheet({
           ]}
           onChange={onToolViewModeChange}
         />
-        {/* M8: the phone's notification switch takes the next row here, as a setting of this device. */}
+        <PhonePushSetting />
       </section>
     </div>
   );

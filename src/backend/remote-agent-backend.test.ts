@@ -461,21 +461,10 @@ describe("remote agent backend", () => {
     // Every action the window can leave out is left out here. Offering one again (a later phase gives the
     // host its operation) means deleting its name from the set and from this list, and nothing else.
     expect([...instance.unsupportedActions].sort()).toEqual(
-      [
-        "createSession",
-        "renameSession",
-        "removeSession",
-        "forkSession",
-        "resumeSession",
-        "compactSession",
-        "sessionConfig",
-        "cycleThinking",
-        "goalControl",
-        "gitWrite",
-        "settings",
-      ].sort(),
+      ["removeSession", "forkSession", "resumeSession", "compactSession", "cycleThinking", "goalControl", "gitWrite"].sort(),
     );
-    expect(REMOTE_UNSUPPORTED_ACTIONS.size).toBe(BACKEND_ACTIONS.length);
+    // new sessions, titles, model and effort (M5) and the phone's own settings sheet (M7) are offered
+    expect(REMOTE_UNSUPPORTED_ACTIONS.size).toBe(BACKEND_ACTIONS.length - 4);
     instance.dispose();
   });
 
@@ -557,6 +546,23 @@ describe("session management from a phone (design M5)", () => {
     });
     await instance.refreshSessionContext("s-1");
     await vi.waitFor(() => expect(events).toEqual([{ type: "session.config", sessionId: "s-1", options }]));
+    instance.dispose();
+  });
+
+  it("keeps a session's mode out of the composer, since the host refuses a mode change from a phone", async () => {
+    const model = { id: "model", name: "모델", category: "model", type: "select", currentValue: "a", options: [{ value: "a", name: "A" }] };
+    const mode = { id: "mode", name: "모드", category: "mode", type: "select", currentValue: "ask", options: [{ value: "ask", name: "Ask" }] };
+    const { instance } = backend((call) => {
+      if (call.url === REMOTE_API.context("s-1")) return json({ result: { ok: true } });
+      if (call.url === REMOTE_API.sessionConfigOptions("s-1")) return json({ result: [model, mode] });
+      return undefined;
+    });
+    const events: unknown[] = [];
+    instance.subscribe((event) => {
+      if (event.type === "session.config") events.push(event);
+    });
+    await instance.refreshSessionContext("s-1");
+    await vi.waitFor(() => expect(events).toEqual([{ type: "session.config", sessionId: "s-1", options: [model] }]));
     instance.dispose();
   });
 });

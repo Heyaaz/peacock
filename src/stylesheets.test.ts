@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
  * of App.css still built (esbuild only warns), but nested every rule after it under the unclosed one,
  * so none of them applied, and no DOM test could see it.
  */
-const SHEETS = ["src/App.css", "src/index.css", "src/app/quick-input.css", "src/app/phone-sheets.css"];
+const SHEETS = ["src/App.css", "src/index.css", "src/app/quick-input.css", "src/app/phone-sheets.css", "src/app/phone-push.css"];
 
 describe("stylesheets", () => {
   it.each(SHEETS)("%s parses without warnings", async (path) => {
