@@ -39,6 +39,8 @@ export interface ShellShortcutsContext {
   selectSession: (sessionId: string) => void;
   resolveToolCall: (toolId: string, optionId: string, comment?: string) => void;
   toggleInbox: () => void;
+  /** Folds the sidebar away or brings it back; `instant` is for the key, which must not animate. */
+  toggleSidebar: (options?: { instant?: boolean }) => void;
   /** Opens the inbox without toggling it; absent where nothing can ask for it. */
   openInbox?: () => void;
   /** Opens the in-app browser, for an agent's request for help the person pressed (#242). */
@@ -76,6 +78,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    toggleSidebar,
     openInbox,
     openBrowser,
     setAppError,
@@ -277,6 +280,19 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
     window.addEventListener("keydown", onInboxShortcut);
     return () => window.removeEventListener("keydown", onInboxShortcut);
   }, [surfaceRef, toggleInbox]);
+
+  // ⌘B: fold the sidebar away or bring it back. Like ⌘/ it also works over the terminal, which has
+  // no use for the chord on a Mac, and it does not repeat while the key is held: a held key would
+  // flicker the sidebar open and shut. A key press lands at once; only the button's click eases.
+  useEffect(() => {
+    function onSidebarShortcut(event: globalThis.KeyboardEvent): void {
+      if (!matchesShortcut("toggleSidebar", event) || event.repeat) return;
+      event.preventDefault();
+      toggleSidebar({ instant: true });
+    }
+    window.addEventListener("keydown", onSidebarShortcut);
+    return () => window.removeEventListener("keydown", onSidebarShortcut);
+  }, [toggleSidebar]);
 
   // ⌘/: the shortcut list. Unlike the rest it also works over the terminal, which has no
   // use for the chord, and over any other dialog, because a list you cannot reach from

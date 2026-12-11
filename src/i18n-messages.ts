@@ -1594,6 +1594,14 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the panel. Double-click to restore the default width.",
 
+  // Sidebar collapse and width (#282)
+  "사이드바 접기·펼치기": "Collapse or expand sidebar",
+  "사이드바 접기": "Collapse sidebar",
+  "사이드바 펼치기": "Expand sidebar",
+  "사이드바 폭 조절": "Resize sidebar",
+  "드래그해서 사이드바 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
+    "Drag to resize the sidebar. Double-click to restore the default width.",
+
   // Pull request watches (#256)
   "CI 실패: {check}": "CI failed: {check}",
   "{reviewer}님이 승인했습니다": "{reviewer} approved",

@@ -247,6 +247,7 @@ keeps opening GJC.
 | `⌘T` | New session |
 | `⌘1`–`⌘9` | Select a session in sidebar order |
 | `⌘K` | Search sessions and messages |
+| `⌘B` | Collapse or expand the sidebar (drag its edge to resize it) |
 | `⌘F` | Find in the conversation |
 | `⌥⌘U` | Inbox |
 | `⌃⌥Space` | Quick input from any app |

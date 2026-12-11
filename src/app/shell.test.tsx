@@ -702,7 +702,7 @@ describe("session delete optimism", () => {
     await settle();
     const settled = renderApp();
     expect(actionProbe.sidebar!.sessions).toEqual([]);
-    expect(settled).not.toContain("app-error");
+    expect(settled).not.toContain("app-toast");
   });
 
   it("leaves the row and deletes nothing when the user declines", async () => {
@@ -715,7 +715,7 @@ describe("session delete optimism", () => {
     const markup = renderApp();
     expect(actionProbe.sidebar!.sessions.map((item) => item.id)).toEqual([row.id]);
     expect(actionProbe.deleteSession).not.toHaveBeenCalled();
-    expect(markup).not.toContain("app-error");
+    expect(markup).not.toContain("app-toast");
   });
 
   it("puts the row and the selection back when the backend delete fails", async () => {
@@ -741,9 +741,74 @@ describe("session delete optimism", () => {
     expect(actionProbe.stateChanges).toHaveBeenCalledWith(
       "세션을 지우지 못했습니다",
     );
-    // The error is what the app-error bar renders, and the detail pane is back.
+    // The error is what the bottom notice renders, as an alert that stays until it is closed,
+    // and the detail pane is back.
     expect(markup).toContain("세션을 지우지 못했습니다");
+    expect(markup).toMatch(/role="alert"[^>]*><span class="app-toast__message">세션을 지우지 못했습니다/u);
     expect(markup).toContain(row.title);
+  });
+});
+
+describe("the sidebar's layout", () => {
+  beforeEach(() => {
+    actionProbe.reset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** A window whose storage holds these values, as a restart finds them. */
+  function stubStorage(values: Record<string, string>): void {
+    vi.stubGlobal("window", {
+      localStorage: { getItem: (key: string) => values[key] ?? null, setItem: () => undefined, removeItem: () => undefined },
+    });
+  }
+
+  it("is open at the default width, with a grip on its edge and no button to bring it back", () => {
+    vi.stubGlobal("window", {});
+    const markup = renderApp();
+    expect(markup).toContain("sidebar-grip");
+    expect(markup).not.toContain("sidebar-reveal");
+    expect(markup).not.toContain("is-sidebar-collapsed");
+    expect(markup).not.toContain("--sidebar-width");
+  });
+
+  it("comes back the way it was left: collapsed and at the width that was kept", () => {
+    stubStorage({ "peacock.sidebarOpen": "collapsed", "peacock.sidebarWidth": "344" });
+    const markup = renderApp();
+    expect(markup).toContain("is-sidebar-collapsed");
+    expect(markup).toContain("sidebar-reveal");
+    expect(markup).not.toContain("sidebar-grip");
+    expect(markup).toContain("--sidebar-width:344px");
+  });
+
+  /** A conversation on screen, so the conversation's header is drawn. */
+  async function openConversation(): Promise<string> {
+    const row = session("row-1");
+    actionProbe.forkSession.mockResolvedValueOnce(row);
+    renderApp();
+    actionProbe.sidebar!.onFork(session("source-1"));
+    await settle();
+    renderApp();
+    actionProbe.sidebar!.onSelect(row.id);
+    return renderApp();
+  }
+
+  // The window's drag regions are laid in document order, and a later drag region covers an earlier
+  // no-drag one: a grip or a button drawn before the header would not take a click where they meet.
+  it("draws the grip after the conversation's header, so its window-drag region cannot cover it", async () => {
+    stubStorage({});
+    const markup = await openConversation();
+    expect(markup).toContain("chat-header");
+    expect(markup.indexOf("sidebar-grip")).toBeGreaterThan(markup.lastIndexOf("chat-header"));
+  });
+
+  it("draws the button that brings the sidebar back after the header too", async () => {
+    stubStorage({ "peacock.sidebarOpen": "collapsed" });
+    const markup = await openConversation();
+    expect(markup).toContain("chat-header");
+    expect(markup.indexOf("sidebar-reveal")).toBeGreaterThan(markup.lastIndexOf("chat-header"));
   });
 });
 

@@ -386,7 +386,7 @@ describe("session shortcuts from the main process", () => {
   // A function read, so the null written below does not narrow the probe for the checks after it.
   const shownSession = () => probe.composer?.sessionId;
 
-  const notice = () => host?.querySelector(".app-error span")?.textContent ?? null;
+  const notice = () => host?.querySelector(".app-toast__message")?.textContent ?? null;
 
   it("opens a known session from another screen and reports an unknown id", async () => {
     await mountApp();
@@ -432,12 +432,66 @@ describe("session shortcuts from the main process", () => {
     expect(shownSession()).toBe("s-1");
   });
 
+  it("keeps the reason a link was refused until it is closed, and closes it from its labelled button", async () => {
+    await mountApp();
+    // the clock is the test's from before the error appears, so a timer set for it would be run here
+    vi.useFakeTimers();
+    try {
+      await act(async () =>
+        shortcut!({ type: "invalidLink", reason: { kind: "path", path: "/no/such/folder" } }),
+      );
+      expect(host!.querySelector(".app-toast--error")?.getAttribute("role")).toBe("alert");
+      expect(notice()).toContain("/no/such/folder");
+
+      // long past the 4.5 seconds an announcement gets
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(notice()).toContain("/no/such/folder");
+
+    const close = host!.querySelector<HTMLButtonElement>(".app-toast__close")!;
+    expect(close.getAttribute("aria-label")).toBe("이 알림 닫기");
+    await act(async () => close.click());
+    expect(notice()).toBeNull();
+    expect(host!.querySelector(".app-toasts")).toBeNull();
+  });
+
   it("opens the inbox for a watch notification, and a second one leaves it open", async () => {
     await mountApp();
     await act(async () => shortcut!({ type: "inbox" }));
     await vi.waitFor(() => expect(host!.querySelector(".inbox-view")).not.toBeNull());
     await act(async () => shortcut!({ type: "inbox" }));
     expect(host!.querySelector(".inbox-view")).not.toBeNull();
+  });
+
+  it("folds the sidebar away with ⌘B, keeps that, and brings it back from the button", async () => {
+    window.localStorage.removeItem("peacock.sidebarOpen");
+    try {
+      await mountApp();
+      const shell = () => host!.querySelector(".app-shell")!;
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
+      expect(host!.querySelector(".sidebar-reveal")).toBeNull();
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(host!.querySelector(".sidebar-grip")).toBeNull();
+      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("collapsed");
+
+      // the button next to the window buttons is the way back with the mouse
+      await act(async () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!.click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
+      expect(host!.querySelector(".sidebar-reveal")).toBeNull();
+      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("expanded");
+    } finally {
+      window.localStorage.removeItem("peacock.sidebarOpen");
+    }
   });
 
   it("gives back the screenshots of a quick input request that a newer one replaces", async () => {

@@ -74,6 +74,19 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut("showShortcuts", press("/"))).toBe(false);
   });
 
+  it("reads ⌘B from the physical key, apart from ⌘⇧B, which is the side chat", () => {
+    // a Korean layout writes another letter for the B key, so the letter is not what is asked
+    expect(matchesShortcut("toggleSidebar", press("ㅠ", { code: "KeyB", metaKey: true }))).toBe(true);
+    expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB", metaKey: true }))).toBe(true);
+    expect(matchesShortcut("toggleSidebar", press("B", { code: "KeyB", metaKey: true, shiftKey: true }))).toBe(false);
+    expect(matchesShortcut("sideChat", press("b", { code: "KeyB", metaKey: true }))).toBe(false);
+    expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB" }))).toBe(false);
+    expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB", ctrlKey: true }))).toBe(false);
+    expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB", metaKey: true, altKey: true }))).toBe(false);
+    // no `code` on the event (the main process has none) never matches a code chord
+    expect(matchesShortcut("toggleSidebar", press("b", { metaKey: true }))).toBe(false);
+  });
+
   it("still answers the chords that worked before matching was exact, without listing them", () => {
     // finding: ⌘⇧F and ⌃⇧F by letter, ⌥⌘F by position (Option makes the letter "ƒ")
     expect(matchesShortcut("findInConversation", press("f", { metaKey: true, shiftKey: true }))).toBe(true);
@@ -130,6 +143,7 @@ describe("how shortcuts are printed", () => {
       openSearch: "⌘K",
       toggleInbox: "⌥⌘U",
       showShortcuts: "⌘/",
+      toggleSidebar: "⌘B",
       findInConversation: "⌘F",
       sideChat: "⌘⇧B",
       cycleThinking: "⇧⇥",
@@ -203,6 +217,8 @@ describe("registry", () => {
       press("Tab", { shiftKey: true }),
       press("Escape"),
       press("/", { metaKey: true }),
+      { ...press("b", { metaKey: true }), code: "KeyB" },
+      { ...press("B", { metaKey: true, shiftKey: true }), code: "KeyB" },
       press("5", { metaKey: true }),
       press("f", { metaKey: true, shiftKey: true }),
       press("Enter", { metaKey: true, altKey: true }),

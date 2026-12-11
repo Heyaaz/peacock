@@ -13,6 +13,8 @@ export interface SessionActionsContext {
   configOptions: Record<string, AgentConfigOption[]>;
   resolveSessionId: (sessionId: string) => Promise<string>;
   setAppError: (message: string) => void;
+  /** Mentions something that is not a failure; it goes by itself, where an error stays. */
+  setAppNotice: (message: string) => void;
   setConfigOptions: Dispatch<SetStateAction<Record<string, AgentConfigOption[]>>>;
   setSessions: Dispatch<SetStateAction<AgentSession[]>>;
   setResumeOpen: Dispatch<SetStateAction<boolean>>;
@@ -28,6 +30,7 @@ export function createSessionActions(context: SessionActionsContext) {
     configOptions,
     resolveSessionId,
     setAppError,
+    setAppNotice,
     setConfigOptions,
     setSessions,
     setResumeOpen,
@@ -77,7 +80,8 @@ export function createSessionActions(context: SessionActionsContext) {
         await resolveSessionId(sessionId),
       );
       if (!level) {
-        setAppError(t("현재 모델은 추론 effort 전환을 지원하지 않습니다."));
+        // The model cannot do it: nothing went wrong, so this is said and let go.
+        setAppNotice(t("현재 모델은 추론 effort 전환을 지원하지 않습니다."));
       }
     } catch (error) {
       setAppError(humanErrorMessage(error));

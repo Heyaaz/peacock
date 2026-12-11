@@ -21,7 +21,7 @@ import {
   pendingToolApprovals,
 } from "../transcript-utils";
 import { getLanguage, t, useLanguage } from "../i18n";
-import { Menu, Plus, X } from "lucide-react";
+import { Menu, Plus } from "lucide-react";
 import { TerminalView } from "./terminal-view";
 import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalChatComposer } from "./terminal-chat-composer";
@@ -108,6 +108,11 @@ import { useShellShortcuts } from "./use-shell-shortcuts";
 import { ShortcutsDialog } from "./shortcuts-panel";
 import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
+import { AppToasts } from "./app-toasts";
+import { SidebarGrip, SidebarReveal } from "./sidebar-chrome";
+import { sidebarShellClasses, sidebarShellStyle } from "./sidebar-layout";
+import { useNoticeLifetime } from "./use-notice-lifetime";
+import { useSidebarLayout } from "./use-sidebar-layout";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
 import {
   ALL_PROJECTS_ID,
@@ -183,6 +188,10 @@ export default function App() {
   >({});
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const sidebarLayout = useSidebarLayout();
+  const { toggle: toggleSidebar } = sidebarLayout;
+  // The buttons' click must not hand the event to `toggle`, whose argument is the key's `instant`.
+  const toggleSidebarByClick = useCallback(() => toggleSidebar(), [toggleSidebar]);
   const [revealTarget, setRevealTarget] = useState<{
     sessionId: string;
     itemId: string;
@@ -261,7 +270,12 @@ export default function App() {
   const [historySessions, setHistorySessions] = useState<HistorySession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  // What went wrong stays until it is closed; what the app only mentions goes by itself.
   const [appError, setAppError] = useState("");
+  const [appNotice, setAppNotice] = useState("");
+  const dismissAppError = useCallback(() => setAppError(""), []);
+  const dismissAppNotice = useCallback(() => setAppNotice(""), []);
+  useNoticeLifetime(appNotice, dismissAppNotice);
   const exportSessionHtml = useCallback(
     (session: AgentSession) => {
       if (!backend.exportSessionHtml) return;
@@ -355,11 +369,6 @@ export default function App() {
   } = useTranscriptStore(backend);
 
 
-  useEffect(() => {
-    if (!appError) return;
-    const timer = window.setTimeout(() => setAppError(""), 4_500);
-    return () => window.clearTimeout(timer);
-  }, [appError]);
   const settingsBridge = window.agentControlDesktop?.settings;
   const remoteBridge = backend.remoteAccess;
   const remoteStatus = useRemoteStatus(backend);
@@ -1227,6 +1236,7 @@ export default function App() {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    toggleSidebar,
     openInbox,
     ...(browserBridge ? { openBrowser: openBrowserForHandoff } : {}),
     setAppError,
@@ -1285,6 +1295,7 @@ export default function App() {
     configOptions,
     resolveSessionId,
     setAppError,
+    setAppNotice,
     setConfigOptions,
     setSessions,
     setResumeOpen,
@@ -1420,7 +1431,7 @@ export default function App() {
     // Remote clients do not edit host preferences; the panel that does lives in
     // the desktop app, where the runtime and workspace it changes also live.
     if (backend.remoteAccess) {
-      setAppError(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
+      setAppNotice(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
       return;
     }
     setSettingsOpen(true);
@@ -1430,6 +1441,7 @@ export default function App() {
     preferencesRef,
     setPreferences,
     setAppError,
+    setAppNotice,
   );
   const startFork = useCallback((session: AgentSession) => {
     void handlersRef.current.forkSession(session);
@@ -1484,7 +1496,7 @@ export default function App() {
       .then((snapshot) => {
         const url = snapshot.remote?.webUrl;
         if (!url) {
-          setAppError(t("GitHub remote가 없어서 열 수 있는 페이지가 없습니다."));
+          setAppNotice(t("GitHub remote가 없어서 열 수 있는 페이지가 없습니다."));
           return;
         }
         return repoBridge.openExternal(url);
@@ -1733,7 +1745,10 @@ export default function App() {
 
   return (
     <LoginHintContext.Provider value={loginHint}>
-    <div className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}`}>
+    <div
+      className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}${sidebarShellClasses({ open: sidebarLayout.open, still: sidebarLayout.still })}`}
+      style={sidebarShellStyle(sidebarLayout.width)}
+    >
       <button
         className="nav-toggle"
         type="button"
@@ -1798,6 +1813,7 @@ export default function App() {
         onConnectMachine={meshBridge ? handleConnectMachine : undefined}
         onDisconnectMachine={meshBridge ? handleDisconnectMachine : undefined}
         onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
+        onToggleSidebar={toggleSidebarByClick}
       />
 
       {connectionNotice && (
@@ -2406,14 +2422,25 @@ export default function App() {
           onHandBack={() => void browserBridge.handBack(browserHandoff.paneId)}
         />
       )}
-      {appError && (
-        <div className="app-error">
-          <span>{appError}</span>
-          <button type="button" onClick={() => setAppError("")}>
-            <X size={14} />
-          </button>
-        </div>
+      {/* After every header: the window's drag regions are laid in document order, so the grip and the
+          button, which are no-drag, are only clickable where no later header drags over them. */}
+      {sidebarLayout.open ? (
+        <SidebarGrip
+          width={sidebarLayout.width}
+          onWidthChange={sidebarLayout.changeWidth}
+          onWidthCommit={sidebarLayout.commitWidth}
+          onWidthReset={sidebarLayout.resetWidth}
+          onResizingChange={sidebarLayout.setResizing}
+        />
+      ) : (
+        <SidebarReveal onToggle={toggleSidebarByClick} />
       )}
+      <AppToasts
+        error={appError}
+        notice={appNotice}
+        onDismissError={dismissAppError}
+        onDismissNotice={dismissAppNotice}
+      />
       {searchOpen && (
         <GlobalSearchDialog
           query={searchQuery}

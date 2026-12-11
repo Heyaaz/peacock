@@ -19,8 +19,9 @@ import {
   Inbox,
   Laptop,
   Layers,
-  MoreHorizontal,
+  MessageSquare,
   Pencil,
+  PanelLeftClose,
   Plug,
   PlugZap,
   Plus,
@@ -43,6 +44,7 @@ import { Dropdown } from "./primitives";
 import { UsageFooter } from "./usage-footer";
 import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
+import { sidebarToggleLabel } from "./sidebar-layout";
 import { sessionListModel } from "./sidebar-model";
 import type {
   SessionFamilySummary,
@@ -431,6 +433,8 @@ export interface SidebarProps {
   onDisconnectMachine?: (machineId: string) => void;
   /** Opens the remote file viewer scoped to a paired machine. */
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
+  /** Folds the sidebar away; the button for it sits in the row the macOS window buttons are in. */
+  onToggleSidebar?: () => void;
 }
 
 /**
@@ -481,6 +485,7 @@ function SidebarView({
   onConnectMachine,
   onDisconnectMachine,
   onOpenRemoteFiles,
+  onToggleSidebar,
 }: SidebarProps) {
   useLanguage();
   const [contextMenu, setContextMenu] = useState<
@@ -796,7 +801,20 @@ function SidebarView({
 
   return (
     <aside className="sidebar">
-      <div className="window-drag-region" aria-hidden="true" />
+      <div className="sidebar-titlebar">
+        <div className="window-drag-region" aria-hidden="true" />
+        {onToggleSidebar && (
+          <button
+            type="button"
+            className="icon-button sidebar-collapse"
+            title={sidebarToggleLabel(true)}
+            aria-label={sidebarToggleLabel(true)}
+            onClick={onToggleSidebar}
+          >
+            <PanelLeftClose size={16} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       <div className="sidebar-actions">
         <label className="search-field">
@@ -915,7 +933,6 @@ function SidebarView({
           <section className="session-section">
             <header>
               <span>{t("고정됨")}</span>
-              <MoreHorizontal size={15} />
             </header>
             {model.pinned.map(renderNode)}
           </section>
@@ -1049,7 +1066,13 @@ function SidebarView({
 
         {sessions.length === 0 && remoteMachines.length === 0 && (
           <div className="sidebar-empty">
-            <Search size={18} />
+            {/* The icon says what is missing, not what to do about it: an empty rail has no
+                conversation, an empty project has no folder's worth of them. The magnifier is the
+                search field's, and nothing here was searched for (the rail is filtered by project,
+                never by the query). */}
+            <span className="sidebar-empty__icon" aria-hidden="true">
+              {projectId === ALL_PROJECTS_ID ? <MessageSquare size={16} /> : <FolderOpen size={16} />}
+            </span>
             <span>
               {projectId === ALL_PROJECTS_ID
                 ? t("세션이 없습니다")

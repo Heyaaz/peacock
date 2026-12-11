@@ -62,6 +62,7 @@ function context(overrides: Partial<ShellShortcutsContext> = {}): ShellShortcuts
     selectSession: vi.fn(),
     resolveToolCall: vi.fn(),
     toggleInbox: vi.fn(),
+    toggleSidebar: vi.fn(),
     setAppError: vi.fn(),
     setSearchOpen: vi.fn(),
     setFindOpen: vi.fn(),
@@ -165,5 +166,57 @@ describe("chords that worked before matching was exact", () => {
     await press({ key: "Backspace", metaKey: true, shiftKey: true });
     expect(ctx.resolveToolCall).toHaveBeenNthCalledWith(3, "a", "a:reject_once");
     expect(ctx.resolveToolCall).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("⌘B folds the sidebar", () => {
+  it("toggles it at once, so the key does not animate", async () => {
+    const ctx = context();
+    await mount(ctx);
+    await press({ key: "b", code: "KeyB", metaKey: true });
+    expect(ctx.toggleSidebar).toHaveBeenCalledTimes(1);
+    expect(ctx.toggleSidebar).toHaveBeenCalledWith({ instant: true });
+  });
+
+  it("finds the key by position, so a Korean layout still reaches it", async () => {
+    const ctx = context();
+    await mount(ctx);
+    await press({ key: "ㅠ", code: "KeyB", metaKey: true });
+    expect(ctx.toggleSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the key from the page, so nothing else in it sees a bold command", async () => {
+    const ctx = context();
+    await mount(ctx);
+    const event = new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true });
+    await act(async () => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it("works over the terminal, which has no use for the chord", async () => {
+    const ctx = context({ surfaceRef: { current: "terminal" } });
+    await mount(ctx);
+    await press({ key: "b", code: "KeyB", metaKey: true });
+    expect(ctx.toggleSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not repeat while the key is held", async () => {
+    const ctx = context();
+    await mount(ctx);
+    await press({ key: "b", code: "KeyB", metaKey: true });
+    await press({ key: "b", code: "KeyB", metaKey: true, repeat: true });
+    await press({ key: "b", code: "KeyB", metaKey: true, repeat: true });
+    expect(ctx.toggleSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves ⌘⇧B for the side chat and a plain B for typing", async () => {
+    const ctx = context();
+    await mount(ctx);
+    await press({ key: "B", code: "KeyB", metaKey: true, shiftKey: true });
+    await press({ key: "b", code: "KeyB" });
+    await press({ key: "b", code: "KeyB", ctrlKey: true });
+    expect(ctx.toggleSidebar).not.toHaveBeenCalled();
   });
 });
