@@ -145,7 +145,7 @@ describe("how shortcuts are printed", () => {
       showShortcuts: "⌘/",
       toggleSidebar: "⌘B",
       findInConversation: "⌘F",
-      sideChat: "⌘⇧B",
+      sideChat: "⇧⌘B",
       cycleThinking: "⇧⇥",
       abortRun: "Esc",
       approveTool: "⌘↵",
@@ -161,7 +161,7 @@ describe("how shortcuts are printed", () => {
 
   it("formats a single chord", () => {
     expect(formatCombo({ meta: true, key: "t" })).toBe("⌘T");
-    expect(formatCombo({ meta: true, alt: true, shift: true, key: "x" })).toBe("⌥⌘⇧X");
+    expect(formatCombo({ meta: true, alt: true, shift: true, key: "x" })).toBe("⌥⇧⌘X");
   });
 
   it("turns chords into Electron accelerators for the native menu", () => {

@@ -226,8 +226,8 @@ describe("settings dialog language", () => {
     );
     expect(markup).toContain("키보드 단축키");
     expect(markup).toContain("⌘/로 어디서든 이 목록을 엽니다.");
-    expect(markup).toContain("<kbd>⌘K</kbd>");
-    expect(markup).toContain("<kbd>⌘1–⌘9</kbd>");
+    expect(markup).toContain("<kbd>⌘</kbd><kbd>K</kbd>");
+    expect(markup).toContain('aria-label="⌘1–⌘9"');
   });
 });
 

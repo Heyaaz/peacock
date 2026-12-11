@@ -14051,51 +14051,87 @@ details[open] > summary .device-advanced__chevron {
 }
 
 /* Keyboard shortcut list: the ⌘/ dialog and Settings › 일반 (shortcuts-panel.tsx) */
-.shortcut-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
+.shortcut-list {
+  display: grid;
+  gap: 16px;
+  font-size: 12.5px;
 }
-.shortcut-table th[scope="rowgroup"] {
-  padding: 14px 0 6px;
+.shortcut-list--cards {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  align-items: start;
+  gap: 18px 16px;
+}
+.shortcut-group {
+  min-width: 0;
+}
+.shortcut-group > h4 {
+  margin: 0 0 6px;
   color: var(--text-tertiary);
   font-size: 11px;
   font-weight: 600;
-  text-align: left;
+  letter-spacing: 0.02em;
 }
-.shortcut-table tbody:first-child th[scope="rowgroup"] {
-  padding-top: 2px;
+.shortcut-group > dl {
+  margin: 0;
 }
-.shortcut-table th[scope="row"] {
-  padding: 7px 0;
-  color: var(--text-secondary);
-  font-weight: 450;
-  text-align: left;
-  border-top: 1px solid var(--border);
+.shortcut-list--cards .shortcut-group > h4 {
+  margin-left: 2px;
 }
-.shortcut-table td {
-  padding: 7px 0 7px 18px;
-  text-align: right;
-  white-space: nowrap;
-  border-top: 1px solid var(--border);
-}
-.shortcut-table kbd {
-  padding: 1px 6px;
-  color: var(--text-primary);
-  font:
-    11px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-  background: color-mix(in srgb, var(--overlay) 4%, transparent);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-.shortcut-table--card {
-  padding: 4px 14px 8px;
+.shortcut-list--cards .shortcut-group > dl {
+  padding: 2px 14px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+}
+.shortcut-row {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.shortcut-row + .shortcut-row {
+  border-top: 1px solid var(--border);
+}
+.shortcut-row > dt {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-weight: 450;
+}
+.shortcut-row > dd {
+  flex: none;
+  margin: 0;
+}
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.shortcut-keys__chord {
+  display: inline-flex;
+  gap: 3px;
+}
+.shortcut-keys__between {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+.shortcut-keys kbd {
+  display: inline-grid;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  place-items: center;
+  color: var(--text-primary);
+  font:
+    500 11.5px/1 -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    system-ui,
+    sans-serif;
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
 }
 .shortcuts-dialog {
   display: grid;

@@ -94,7 +94,7 @@ describe("the panels the list offers", () => {
   it("names the shortcut of the side chat, and of no other entry", async () => {
     await mount(callbacks());
     const hints = items().map((button) => button.querySelector(".panel-launcher__hint")?.textContent ?? null);
-    expect(hints).toEqual([null, null, null, null, null, "⌘⇧B", null, null]);
+    expect(hints).toEqual([null, null, null, null, null, "⇧⌘B", null, null]);
   });
 
   it("carries the attributes that other code and the smoke scripts find the entries by", async () => {

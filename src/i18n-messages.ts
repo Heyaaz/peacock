@@ -1125,7 +1125,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "사이드 채팅 지우기": "Clear side chat",
   "작업을 멈추지 않고 이 세션에 대해 따로 물어볼 수 있습니다.":
     "Ask about this session on the side without stopping its work.",
-  "/btw 질문 · ⌘⇧B": "/btw question · ⌘⇧B",
+  "/btw 질문 · ⇧⌘B": "/btw question · ⇧⌘B",
+  "또는": "or",
   "답을 생각하는 중": "Thinking of an answer",
   "답이 길어지고 있습니다. 최대 2분까지 기다립니다.":
     "This answer is taking a while. It can take up to 2 minutes.",
@@ -1138,7 +1139,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "사이드 채팅에는 GJC의 btw.ask 기능이 필요합니다. 이 기능이 들어간 GJC로 업데이트하면 쓸 수 있습니다.":
     "Side chat needs GJC's btw.ask. It works once GJC is updated to a version that has it.",
   묻기: "Ask",
-  "사이드 채팅 (⌘⇧B)": "Side chat (⌘⇧B)",
+  "사이드 채팅 (⇧⌘B)": "Side chat (⇧⌘B)",
   "앞선 질문의 답을 기다리는 중입니다. 답이 온 뒤에 다시 물어보세요.":
     "Still waiting for the previous answer. Ask again once it arrives.",
   되돌리기: "Revert",
