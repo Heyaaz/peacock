@@ -435,6 +435,30 @@ describe("GlobalSearchDialog clearing", () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it("leaves the × alone while a word is being composed, and clears once it is committed or the box is left", async () => {
+    bridge([], []);
+    await open("로그");
+    const fire = (type: string) => act(async () => void input().dispatchEvent(new Event(type, { bubbles: true })));
+
+    await fire("compositionstart");
+    await act(async () => clear()!.click());
+    expect(input().value).toBe("로그");
+
+    await fire("compositionend");
+    await act(async () => clear()!.click());
+    expect(input().value).toBe("");
+
+    // leaving the box also ends the word, so a stale "composing" cannot lock the × for good
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "로");
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await fire("compositionstart");
+    await fire("focusout");
+    await act(async () => clear()!.click());
+    expect(input().value).toBe("");
+  });
+
   it("names the × in English", async () => {
     setLanguageMode("en");
     bridge([], []);

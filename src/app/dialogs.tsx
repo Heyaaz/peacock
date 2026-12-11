@@ -702,6 +702,9 @@ export function GlobalSearchDialog({
   const listId = useId();
   const resultsRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // A word an input method has not committed yet. Its text is already in the box, but the input
+  // method still holds it: emptying the box now would bring its last syllable back with the next key.
+  const composingRef = useRef(false);
 
   useEffect(() => {
     const bridge = window.agentControlDesktop?.productivity;
@@ -839,6 +842,16 @@ export function GlobalSearchDialog({
             value={query}
             placeholder={t("메시지, 파일, 도구 실행 검색")}
             onChange={(event) => onQueryChange(event.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            // Leaving the box commits or drops the word either way.
+            onBlur={() => {
+              composingRef.current = false;
+            }}
             onKeyDown={onKeyDown}
           />
           {query !== "" && (
@@ -850,6 +863,9 @@ export function GlobalSearchDialog({
               tabIndex={-1}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
+                // The × keeps focus in the box (mousedown is held back), so a word being composed
+                // would stay open under the cleared box; it is committed or cancelled first.
+                if (composingRef.current) return;
                 onQueryChange("");
                 inputRef.current?.focus();
               }}
