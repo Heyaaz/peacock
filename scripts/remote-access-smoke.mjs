@@ -374,17 +374,23 @@ async function main() {
 
   const pairingPanel = await window.webContents.executeJavaScript(`(async () => {
     const until = async predicate => {
-      for (let i = 0; i < 100; i++) {
+      // The page is loaded lazily and reads two bridges, so give it more than the 3 s it once needed.
+      for (let i = 0; i < 400; i++) {
         const value = predicate();
         if (value) return value;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
       throw Error('Remote settings condition timed out');
     };
-    const settingsButton = Array.from(document.querySelectorAll('.sidebar-footer button')).find(
-      (button) => /설정|Settings/.test(button.textContent ?? ''),
-    )
-    settingsButton?.click()
+    // A click that lands before the shell has wired its handlers opens nothing, so keep pressing
+    // the settings button until the dialog is up rather than pressing it once and waiting.
+    await until(() => {
+      if (document.querySelector('.settings-dialog')) return true
+      Array.from(document.querySelectorAll('.sidebar-footer button')).find(
+        (button) => /설정|Settings/.test(button.textContent ?? ''),
+      )?.click()
+      return false
+    })
     // Phones and other computers share one page, 기기 연결; a paired phone is a node on its map.
     const tab = await until(() => Array.from(document.querySelectorAll('.settings-dialog nav button')).find(
       (button) => /기기 연결|Devices/i.test(button.textContent ?? ''),
