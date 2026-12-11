@@ -1765,6 +1765,43 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "상대 컴퓨터의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.": "On the other computer, open Peacock › Settings › Devices › + Add device › Other computers › Connect to another computer, then enter this code or paste the connection link.",
   "기기 연결 설정": "Devices settings",
   "기기 연결은 데스크톱 앱에서만 설정할 수 있습니다.": "Devices can only be set up in the desktop app.",
+  // another computer's terminals on a phone (mobile M3/M4)
+  "휴대폰에서 이 컴퓨터 터미널 허용":
+    "Allow this computer's terminals on phones",
+  "터미널 권한을 켠 휴대폰이 이 컴퓨터에서 데스크톱으로 연 터미널을 볼 수 있습니다.":
+    "Phones with terminal access can see the terminals of this computer that were opened on the desktop.",
+  "켜면 터미널 권한을 켠 휴대폰이 이 컴퓨터의 터미널을 볼 수 있습니다. 이 Mac 자신의 터미널은 열리지 않습니다.":
+    "When on, phones with terminal access can see this computer's terminals. This Mac's own terminals never open.",
+  "터미널 권한":
+    "Terminal access",
+  "터미널 권한은 조작 가능 기기만 켤 수 있습니다.":
+    "Only a device that can control can be given terminal access.",
+  "이 기기는 허용한 다른 컴퓨터의 터미널 화면을 볼 수 있습니다. 이미 본 화면은 권한을 거둬도 지워지지 않습니다.":
+    "This device can see the terminals of the other computers you allowed. A screen it already saw is not erased when you take access away.",
+  "켜면 이 기기가 허용한 다른 컴퓨터의 터미널을 볼 수 있습니다.":
+    "When on, this device can see the terminals of the other computers you allowed.",
+  "데스크톱에서 먼저 이 터미널을 여세요.":
+    "Open this terminal on the desktop first.",
+  "이 터미널은 종료되었습니다.":
+    "This terminal has ended.",
+  "이 기기에서는 이 터미널을 볼 수 없습니다. 데스크톱에서 터미널 권한을 확인하세요.":
+    "This device cannot see this terminal. Check its terminal access on the desktop.",
+  "화면을 읽는 중입니다. 잠시 후 다시 시도하세요.":
+    "The screen is being read. Try again in a moment.",
+  "다른 컴퓨터가 응답하지 않습니다.":
+    "The other computer is not answering.",
+  "터미널 화면을 읽지 못했습니다.":
+    "Could not read the terminal screen.",
+  "화면 새로고침":
+    "Refresh screen",
+  "터미널 화면":
+    "Terminal screen",
+  "터미널 화면을 읽는 중…":
+    "Reading the terminal screen…",
+  "{0}에 읽은 화면입니다. 이 화면에서는 입력할 수 없습니다.":
+    "Screen read at {0}. You cannot type here.",
+  "이 화면에서는 입력할 수 없습니다.":
+    "You cannot type here.",
   "연결 지도": "Connection map",
   "기기를 누르면 상태와 할 수 있는 일이 열립니다.": "Press a device to see its state and what you can do with it.",
   "고급 › 기기 신뢰 목록": "Advanced › Trusted devices",

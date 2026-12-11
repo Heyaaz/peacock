@@ -441,8 +441,10 @@ a folder as broad as home, Documents or Desktop is warned about before the sessi
   you select it, when one of its turns ends and when the window gets focus back, not on every
   status change, and an open panel is read again at the same moments.
 - **Remote access** lists Claude Code, omp and Codex sessions; a shell never
-  leaves the desktop. A phone reaches no terminal, so there a Claude Code or omp
-  terminal session opens as a chat built from the agent's transcript file.
+  leaves the desktop with them. A phone reaches no terminal, so there a Claude Code or omp
+  terminal session opens as a chat built from the agent's transcript file. The one exception
+  is opt-in: a phone the owner gave terminal access can open the shells of another computer
+  the owner allowed (see [remote access](remote-access.md)).
 - **Search** (⌘K) covers Claude Code and omp sessions too: their rows are read
   from the agents' own transcript files, and a file that grew while no window
   followed it is noticed before the next search answers. A shell or Codex

@@ -11,8 +11,9 @@ import { DeviceStore } from "./devices.js";
 import { OperationReceiptFile } from "./operation-receipts.js";
 import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteServer } from "./server.js";
-import { RemoteSettingsStore } from "./settings.js";
+import { RemoteSettingsStore, isTerminalMachineId } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
+import type { RemoteTerminalRelay } from "./terminal-relay.js";
 
 /**
  * Owns the lifetime of the remote access server: settings, the device registry,
@@ -34,6 +35,8 @@ export interface RemoteAccessServiceOptions {
   log?: (message: string) => void;
   /** The clock a Tailscale summary's age is read on; tests pass their own. */
   now?: () => number;
+  /** Another computer's terminals, once the mesh exists (mobile design M3/M4); read per request. */
+  terminals?: () => RemoteTerminalRelay | undefined;
 }
 
 const UNKNOWN_TAILSCALE: TailscaleSummary = {
@@ -122,6 +125,7 @@ export class RemoteAccessService {
       tailscale: this.lastTailscale,
       devices: this.devices.list(),
       pairing: this.devices.currentPairing(),
+      terminalMachines: settings.terminalMachines,
       ...(error ? { error } : {}),
     };
   }
@@ -212,6 +216,29 @@ export class RemoteAccessService {
     return this.state();
   }
 
+  /** Terminal access for one device: the device store refuses it for a view-only device. */
+  async setDeviceTerminal(deviceId: string, enabled: boolean): Promise<RemoteAccessState> {
+    this.devices.setTerminal(deviceId, enabled);
+    this.log(`remote device terminal access ${enabled ? "granted" : "removed"}: ${deviceId}`);
+    return this.state();
+  }
+
+  /** Whether phones with terminal access may open this other computer's shells; kept with the other settings. */
+  async setTerminalMachine(machineId: string, allowed: boolean): Promise<RemoteAccessState> {
+    if (!isTerminalMachineId(machineId)) throw new Error("Machine ID is invalid");
+    const previous = this.settings.get();
+    const others = previous.terminalMachines.filter((id) => id !== machineId);
+    this.settings.save({ ...previous, terminalMachines: allowed ? [...others, machineId] : others });
+    this.log(`remote terminals ${allowed ? "allowed" : "refused"} for machine ${machineId}`);
+    this.server?.notifyTerminalsChanged();
+    return this.state();
+  }
+
+  /** The stored terminal sessions changed (a phone with access rereads its list). */
+  notifyTerminalsChanged(): void {
+    this.server?.notifyTerminalsChanged();
+  }
+
   publish(event: AgentEvent): void {
     this.server?.publish(event);
   }
@@ -299,6 +326,8 @@ export class RemoteAccessService {
       allowedHosts: () => this.allowedHosts(),
       allowedOrigins: () => this.allowedOrigins(port),
       identity: () => this.ownerIdentity(),
+      terminals: () => this.options.terminals?.(),
+      terminalMachines: () => this.settings.get().terminalMachines,
       receipts: new OperationReceiptFile(
         path.join(
           this.options.userDataDirectory,

@@ -11,6 +11,7 @@ import { eventSessionId, type AgentEvent, type TranscriptItem } from "../../shar
 import {
   REMOTE_API,
   REMOTE_PROTOCOL_VERSION,
+  REMOTE_TERMINAL_SCREEN_MAX_LINES,
   isRemoteOperationId,
   toRemoteEvent,
   permissionAllows,
@@ -33,6 +34,18 @@ import {
   type RemoteOperationsHost,
   type RemoteTranscriptContext,
 } from "./operations.js";
+import {
+  isTerminalRouteId,
+  remoteTerminalRow,
+  terminalAccessAllowed,
+  terminalDeviceAllowed,
+} from "./terminal-access.js";
+import {
+  TerminalGoneError,
+  TerminalNotOpenError,
+  type RemoteTerminalRelay,
+} from "./terminal-relay.js";
+import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
 
 /**
  * The host-side remote access server.
@@ -83,6 +96,13 @@ export interface RemoteServerOptions {
   receipts?: RemoteOperationReceipts;
   /** How long a device stream may stay blocked on a full queue before it is dropped. */
   stalledStreamMs?: number;
+  /**
+   * Another computer's terminals (mobile design M3/M4), read per request: the mesh is created after this
+   * server, and absent means the routes answer as if no device had terminal access.
+   */
+  terminals?: () => RemoteTerminalRelay | undefined;
+  /** The other computers the owner allowed terminals from, read per request so turning one off applies at once. */
+  terminalMachines?: () => readonly string[];
 }
 
 export interface RemoteServerAddress {
@@ -254,6 +274,9 @@ export class RemoteServer {
     this.unsubscribeDevices = options.devices.subscribe((change) => {
       if (change.type === "revoked" || change.type === "removed")
         this.closeDeviceStreams(change.deviceId);
+      // a device's terminal access moved: it rereads its terminal list now rather than at its next poll
+      if (change.type === "terminal" || change.type === "permission")
+        this.notifyTerminalsChanged(change.deviceId);
     });
   }
 
@@ -472,6 +495,10 @@ export class RemoteServer {
     }
     const access = await this.authorize(request, response);
     if (!access) return;
+    if (url.pathname === REMOTE_API.terminals || url.pathname.startsWith(`${REMOTE_API.terminals}/`)) {
+      await this.handleTerminal(request, response, method, url, access);
+      return;
+    }
     if (url.pathname === REMOTE_API.state && (method === "GET" || method === "HEAD")) {
       await this.handleState(response, access);
       return;
@@ -513,6 +540,133 @@ export class RemoteServer {
       return;
     }
     await this.runControl(request, response, access, route.operation, params);
+  }
+
+  // ---- Another computer's terminals (mobile design M3/M4) -------------------------------------------------
+  //
+  // Their own route family, behind one gate: nothing here goes through the operation table, the shared state
+  // snapshot or the shared event buffer, which keep every shell off remote devices as before.
+
+  /** Tells devices with terminal access to reread their terminal list; the frame says nothing of what changed. */
+  notifyTerminalsChanged(deviceId?: string): void {
+    for (const client of [...this.streams.values()]) {
+      // Named, the device hears it whatever its access now is: one that just lost access drops its rows at
+      // once instead of at its next poll. Unnamed, only devices that may list terminals are told.
+      if (deviceId !== undefined ? client.deviceId !== deviceId : !this.terminalDevice(client.deviceId)) continue;
+      this.writeFrame(client.response, "terminals", { changed: true });
+    }
+  }
+
+  /** The device may use terminals at all: a paired control device the owner gave terminal access. */
+  private terminalDevice(deviceId: string, identity = false): boolean {
+    return terminalDeviceAllowed({
+      identity,
+      device: this.options.devices.get(deviceId),
+      allowedMachines: this.options.terminalMachines?.() ?? [],
+    });
+  }
+
+  /** The record behind `sessionId` when this device may open it, else undefined; every terminal route asks this. */
+  private terminalAccess(access: RemoteAccess, sessionId: string): TerminalSessionRecord | undefined {
+    const record = this.options.terminals?.()?.get(sessionId);
+    const allowed = terminalAccessAllowed({
+      identity: access.identity,
+      device: access.identity ? undefined : this.options.devices.get(access.id),
+      ...(record ? { record } : {}),
+      allowedMachines: this.options.terminalMachines?.() ?? [],
+    });
+    return allowed ? record : undefined;
+  }
+
+  private async handleTerminal(
+    _request: IncomingMessage,
+    response: ServerResponse,
+    method: string,
+    url: URL,
+    access: RemoteAccess,
+  ): Promise<void> {
+    const readOnly = method === "GET" || method === "HEAD";
+    const relay = this.options.terminals?.();
+    const allowedMachines = this.options.terminalMachines?.() ?? [];
+    if (url.pathname === REMOTE_API.terminals) {
+      if (!readOnly) {
+        this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
+        return;
+      }
+      if (!relay || !this.terminalDevice(access.id, access.identity)) {
+        this.sendError(response, 403, "forbidden", "This device has no terminal access");
+        return;
+      }
+      const device = this.options.devices.get(access.id);
+      const sessions = relay
+        .list()
+        .filter((record) => terminalAccessAllowed({ identity: false, device, record, allowedMachines }))
+        .map(remoteTerminalRow);
+      this.sendJson(response, 200, { sessions });
+      return;
+    }
+    const match = /^\/api\/terminals\/([^/]+)\/(screen)$/u.exec(url.pathname);
+    const sessionId = match ? safeDecode(match[1]) : undefined;
+    // Only an ID as the store mints it reaches the store: an encoded slash or dot stops here.
+    if (!match || sessionId === undefined || !isTerminalRouteId(sessionId)) {
+      this.sendError(response, 404, "not-found", "Unknown endpoint");
+      return;
+    }
+    // One answer for "not yours" and "not there", so a device cannot probe which sessions exist.
+    const record = this.terminalAccess(access, sessionId);
+    if (!record || !relay) {
+      this.sendError(response, 403, "forbidden", "This terminal is not available on this device");
+      return;
+    }
+    if (!readOnly) {
+      this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
+      return;
+    }
+    await this.handleTerminalScreen(response, url, access, relay, record);
+  }
+
+  /** One screen read at a time per device: a refresh button held down must not queue reads on the mesh link. */
+  private readonly terminalReads = new Set<string>();
+
+  private async handleTerminalScreen(
+    response: ServerResponse,
+    url: URL,
+    access: RemoteAccess,
+    relay: RemoteTerminalRelay,
+    record: TerminalSessionRecord,
+  ): Promise<void> {
+    let lines = REMOTE_TERMINAL_SCREEN_DEFAULT_LINES;
+    for (const [key, value] of url.searchParams) {
+      const parsed = /^\d{1,4}$/u.test(value) ? Number(value) : Number.NaN;
+      if (key !== "lines" || !Number.isInteger(parsed) || parsed < 0 || parsed > REMOTE_TERMINAL_SCREEN_MAX_LINES) {
+        this.sendError(response, 400, "invalid", `lines must be 0 to ${REMOTE_TERMINAL_SCREEN_MAX_LINES}`);
+        return;
+      }
+      lines = parsed;
+    }
+    if (this.terminalReads.has(access.id)) {
+      this.sendError(response, 429, "rate-limited", "A screen read is already running");
+      return;
+    }
+    this.terminalReads.add(access.id);
+    try {
+      const screen = await relay.readScreen(record, lines);
+      this.log(
+        `remote terminal screen read: ${access.name} (${access.id}) session ${record.id} on ${record.machineId ?? "?"}, ${screen.text.length} chars`,
+      );
+      this.sendJson(response, 200, {
+        screen: { text: screen.text, complete: screen.complete, at: new Date(this.now()).toISOString() },
+      });
+    } catch (error) {
+      if (error instanceof TerminalNotOpenError) this.sendError(response, 409, "conflict", error.message);
+      else if (error instanceof TerminalGoneError) this.sendError(response, 410, "gone", error.message);
+      else {
+        this.log(`remote terminal read failed (${access.name}): ${describeError(error)}`);
+        this.sendError(response, 502, "unavailable", "The other computer did not answer");
+      }
+    } finally {
+      this.terminalReads.delete(access.id);
+    }
   }
 
   private applySecurityHeaders(response: ServerResponse): void {
@@ -1074,6 +1228,8 @@ const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
 const STALLED_STREAM_MS = 30_000;
 /** A device only safety-nets the conversation it is showing; older baselines are dead weight. */
 const MAX_TRANSCRIPT_BASELINES = 16;
+/** The history a screen read brings when the phone names no length. */
+const REMOTE_TERMINAL_SCREEN_DEFAULT_LINES = 200;
 
 const READ_OPERATIONS = new Set<RemoteOperationName>([
   "state",

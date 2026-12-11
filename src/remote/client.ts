@@ -1,5 +1,6 @@
 import type {
   AgentEvent,
+  AgentSession,
   MessageDelivery,
   TranscriptChange,
   TranscriptPage,
@@ -18,6 +19,7 @@ import {
   type RemotePermission,
   type RemoteSnapshot,
   type RemoteStreamFrame,
+  type RemoteTerminalScreen,
 } from "../../shared/remote-protocol.js";
 import { t } from "../i18n";
 
@@ -174,6 +176,8 @@ export interface RemoteClientOptions {
   deviceName?: () => string;
   onResync?: () => void;
   onEvent?: (event: AgentEvent) => void;
+  /** The host says this device's list of another computer's terminals changed; it says nothing of how. */
+  onTerminalsChanged?: () => void;
   now?: () => number;
   /** Backoff bounds for the event stream; tests shrink these. */
   reconnect?: ReconnectOptions;
@@ -726,6 +730,27 @@ export class RemoteClient {
     });
   }
 
+  /**
+   * Another computer's terminals this device may open (mobile M3): an empty list when it has no terminal
+   * access (403) or the host predates them (404), undefined when the host could not be asked, so a caller keeps
+   * what it last knew instead of dropping rows on a dropped connection.
+   */
+  async terminals(): Promise<AgentSession[] | undefined> {
+    try {
+      const body = await this.request<{ sessions?: unknown }>(REMOTE_API.terminals);
+      return Array.isArray(body.sessions) ? (body.sessions as AgentSession[]) : [];
+    } catch (error) {
+      if (error instanceof RemoteRequestError && (error.status === 403 || error.status === 404)) return [];
+      return undefined;
+    }
+  }
+
+  async terminalScreen(sessionId: string, lines?: number): Promise<RemoteTerminalScreen> {
+    const query = lines === undefined ? "" : `?lines=${Math.max(0, Math.floor(lines))}`;
+    const body = await this.request<{ screen: RemoteTerminalScreen }>(`${REMOTE_API.terminalScreen(sessionId)}${query}`);
+    return body.screen;
+  }
+
   /** Can this client reach the host at all: a device token, or an identity grant. */
   private hasAccess(): boolean {
     return this.token !== null || this.via === "tailscale";
@@ -856,6 +881,10 @@ export class RemoteClient {
         detail: t("이 기기의 접근이 해제되었습니다. 데스크톱에서 다시 연결해 주세요."),
       });
       this.closeRealtime();
+      return;
+    }
+    if (frame.event === "terminals") {
+      this.options.onTerminalsChanged?.();
       return;
     }
     if (frame.event === "resync") {

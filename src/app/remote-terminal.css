@@ -1,0 +1,47 @@
+/* Another computer's terminal on a phone (remote-terminal-pane.tsx). */
+.remote-terminal__body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--terminal-bg, #16181d);
+}
+
+.remote-terminal__screen {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  color: var(--terminal-fg, #d5d9df);
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre;
+  -webkit-overflow-scrolling: touch;
+}
+
+.remote-terminal__empty,
+.remote-terminal__problem {
+  margin: 12px;
+  color: var(--text-secondary, #a9afb8);
+  font-size: 13px;
+}
+
+.remote-terminal__problem {
+  color: var(--danger, #f28b82);
+}
+
+.remote-terminal__bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 12px;
+  color: var(--text-tertiary, #8a919b);
+  font-size: 11px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}

@@ -64,6 +64,7 @@ import {
   DeferredInboxView,
   DeferredParallelView,
   DeferredProjectList,
+  DeferredRemoteTerminalPane,
   DeferredRepoView,
   DeferredSettingsDialog,
 } from "./deferred-views";
@@ -1919,6 +1920,14 @@ export default function App() {
           onClose={openConversation}
           onError={setAppError}
           onSubmitReview={remoteViewOnly ? undefined : submitReview}
+        />
+      ) : terminalSession && backend.remoteTerminals && (terminalSession.agentKind ?? "shell") === "shell" ? (
+        // another computer's shell on a phone (mobile M3/M4): the desktop's terminal bridge is not there
+        <DeferredRemoteTerminalPane
+          key={terminalSession.id}
+          session={terminalSession}
+          bridge={backend.remoteTerminals}
+          toasts={renderToasts("pane")}
         />
       ) : terminalSession ? (
         <TerminalSessionPane

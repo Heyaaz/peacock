@@ -16,7 +16,7 @@ import {
 } from "../../shared/agent-contract";
 import type { ForkSessionInput } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
-import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
+import type { RemoteAccessBridge, RemoteClientStatus, RemoteTerminalBridge } from "../../shared/remote-protocol";
 import type { AgentBackend } from "./agent-backend";
 import type {
   AgentEvent,
@@ -50,6 +50,14 @@ function desktopOnlyError(): string {
 export class RemoteAgentBackend implements AgentBackend {
   readonly client: RemoteClient;
   readonly remoteAccess: RemoteAccessBridge;
+  readonly remoteTerminals: RemoteTerminalBridge;
+  /**
+   * Another computer's terminal rows this device last reported, by id (mobile M3). They come from their own
+   * route rather than the snapshot, so a change to them is told to the shell as session events here.
+   */
+  private terminalRows = new Map<string, AgentSession>();
+  private terminalRefresh?: Promise<void>;
+  private terminalRefreshAgain = false;
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   /** Same 16ms join the desktop uses, so a remote chunk does not parse on its own. */
   private readonly coalescer = new StreamDeltaCoalescer((event) => {
@@ -72,7 +80,11 @@ export class RemoteAgentBackend implements AgentBackend {
       ...options,
       onEvent: (event) => this.ingest(event),
       onResync: () => this.requestReplayRepair(),
+      onTerminalsChanged: () => this.refreshTerminalRows(),
     });
+    this.remoteTerminals = {
+      readScreen: (sessionId, lines) => this.client.terminalScreen(sessionId, lines),
+    };
     this.remoteAccess = {
       getStatus: async () => this.client.getStatus(),
       subscribe: (listener: (status: RemoteClientStatus) => void) =>
@@ -180,9 +192,36 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   async listSessions(): Promise<AgentSession[]> {
-    const snapshot = await this.client.snapshot();
+    const [snapshot, terminals] = await Promise.all([this.client.snapshot(), this.client.terminals()]);
     this.lastConnection = snapshot.connection;
-    return snapshot.sessions;
+    // an unreadable terminal list keeps the rows already shown: a dropped request is not a revoked one
+    if (terminals) this.terminalRows = new Map(terminals.map((row) => [row.id, row]));
+    const listed = new Set(snapshot.sessions.map((session) => session.id));
+    return [...snapshot.sessions, ...[...this.terminalRows.values()].filter((row) => !listed.has(row.id))];
+  }
+
+  /** Rereads the terminal rows and tells the shell which came, changed or went. One read at a time. */
+  private refreshTerminalRows(): void {
+    this.terminalRefreshAgain = true;
+    if (this.terminalRefresh) return;
+    this.terminalRefresh = (async () => {
+      while (this.terminalRefreshAgain) {
+        this.terminalRefreshAgain = false;
+        const terminals = await this.client.terminals();
+        if (!terminals) continue;
+        const previous = this.terminalRows;
+        this.terminalRows = new Map(terminals.map((row) => [row.id, row]));
+        for (const row of terminals) {
+          const before = previous.get(row.id);
+          if (!before) this.ingest({ type: "session.created", session: row });
+          else if (JSON.stringify(before) !== JSON.stringify(row)) this.ingest({ type: "session.updated", session: row });
+        }
+        for (const id of previous.keys())
+          if (!this.terminalRows.has(id)) this.ingest({ type: "session.deleted", sessionId: id });
+      }
+    })().finally(() => {
+      this.terminalRefresh = undefined;
+    });
   }
 
   getTranscript(sessionId: string): Promise<TranscriptItem[]> {

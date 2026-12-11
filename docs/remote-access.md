@@ -31,7 +31,28 @@ What a paired device may do:
 | 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read                                   | create/delete/rename/compact sessions, git commit/push, file preview, host settings |
 
 Host-destructive work keeps its host confirmation dialog, which a remote
-device cannot answer, so it is not exposed at all. The permission is enforced in
+device cannot answer, so it is not exposed at all.
+
+Another computer's terminals (opt-in, off by default):
+
+- A shell never travels with the session list or the event stream. A phone can
+  still open the shells of another computer (a mesh machine such as an Air) once
+  the owner turns on two switches in 기기 연결: `터미널 권한` on the phone's
+  detail (control devices only; a pairing code never carries it, and turning the
+  device view-only drops it), and `휴대폰에서 이 컴퓨터 터미널 허용` on that
+  computer's detail. This Mac's own shells never open on a phone: from one, a phone
+  could edit the files that grant it access. The owner's Tailscale identity gets no
+  terminal access either; pair the phone with a code.
+- These terminals have their own routes, `/api/terminals` (the list) and
+  `/api/terminals/<id>/screen` (the screen as text, at most 500 lines of
+  history), behind one gate checked on every request. A device that may not open a
+  terminal, and a terminal that does not exist, get the same `403`.
+- A phone only reads what the desktop opened. A session whose terminal the desktop
+  has not opened answers `409` (open it on the desktop first), an ended one `410`;
+  the host never starts, restarts or ends a terminal for a phone.
+- When a computer's terminal is added, or a device's terminal access changes, the
+  host sends a frame named `terminals` on the event stream that says only that the
+  list changed; the phone reads the list again. The permission is enforced in
 the host: a view-only device that calls the control endpoints directly gets
 `403`.
 
