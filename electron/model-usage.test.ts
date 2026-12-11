@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -209,6 +209,24 @@ describe("the combined report", () => {
       id: "antigravity",
       rows: [{ label: "Gemini Models", windows: [{ kind: "weekly", remainingPercent: 97 }] }],
     });
+  });
+
+  it("runs the Antigravity CLI once for reads that arrive while it is still running", async () => {
+    const directory = temporaryDirectory();
+    const binary = path.join(directory, "agy");
+    const runs = path.join(directory, "runs");
+    writeFileSync(
+      binary,
+      `#!/bin/sh\necho run >> '${runs}'\nsleep 0.4\nprintf 'Gemini Models\\tWeekly Limit Remaining\\t97%%\\t2026-12-08T23:40:29Z\\n'\n`,
+    );
+    chmodSync(binary, 0o755);
+    const options = { home: temporaryDirectory(), resolveAntigravity: async () => binary };
+    const reports = await Promise.all([readModelUsage(options), readModelUsage(options), readModelUsage(options)]);
+    expect(readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
+    for (const report of reports) expect(report.sources[2]?.rows[0]).toMatchObject({ label: "Gemini Models" });
+    // and what it answered is kept, as before: a later read runs nothing
+    await readModelUsage(options);
+    expect(readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
   });
 
   it("reports a CLI that cannot answer instead of failing the whole read", async () => {

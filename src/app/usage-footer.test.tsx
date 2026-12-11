@@ -270,7 +270,7 @@ describe("usage reads while the window is hidden", () => {
   function mountCounting(startHidden: boolean) {
     hidden = startHidden;
     Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const read = vi.fn(async () => REPORT);
     const container = document.createElement("div");
     document.body.append(container);
