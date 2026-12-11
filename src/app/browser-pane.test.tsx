@@ -136,6 +136,33 @@ describe("the browser pane's address bar", () => {
     expect(address(container).value).toBe("한");
   });
 
+  it("keeps a draft being typed when the page goes somewhere else", async () => {
+    const container = await render();
+    pageState({ url: "https://a.test/one" });
+    const input = address(container);
+    await act(async () => input.focus());
+    await type(input, "abc");
+    pageState({ url: "https://a.test/two" });
+    expect(input.value).toBe("abc");
+  });
+
+  it("drops a draft the person has left once the page goes somewhere else, not before", async () => {
+    const container = await render();
+    pageState({ url: "https://a.test/one" });
+    const input = address(container);
+    await act(async () => input.focus());
+    await type(input, "abc");
+    // the keys go to the page, where a link is pressed
+    await act(async () => input.blur());
+    pageState({ url: "https://a.test/one", title: "One", loading: true });
+    expect(input.value).toBe("abc");
+
+    pageState({ url: "http://b.test/" });
+    expect(input.value).toBe("http://b.test/");
+    // the lock follows the same address the bar now shows
+    expect(container.querySelector('.browser-pane__address [role="img"]')).toBeNull();
+  });
+
   it("selects the whole address when the bar is focused, to be typed over", async () => {
     const container = await render();
     pageState({ url: "https://a.test/one" });
@@ -143,6 +170,29 @@ describe("the browser pane's address bar", () => {
     await act(async () => input.focus());
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe("https://a.test/one".length);
+  });
+
+  it("keeps the whole address selected when the bar is focused by a click, which ends in a mouseup", async () => {
+    const container = await render();
+    pageState({ url: "https://a.test/one" });
+    const input = address(container);
+    const mouse = (type: "mousedown" | "mouseup"): MouseEvent => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+      act(() => {
+        input.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    mouse("mousedown");
+    await act(async () => input.focus());
+    // the mouseup that would put the caret under the pointer is stopped, once
+    expect(mouse("mouseup").defaultPrevented).toBe(true);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("https://a.test/one".length);
+    // a click in the bar that has the focus already places the caret as usual
+    mouse("mousedown");
+    expect(mouse("mouseup").defaultPrevented).toBe(false);
   });
 
   it("goes to what was typed on Enter, shows it, and hands the keys to the page", async () => {
