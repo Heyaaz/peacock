@@ -385,18 +385,19 @@ async function main() {
       (button) => /설정|Settings/.test(button.textContent ?? ''),
     )
     settingsButton?.click()
+    // Phones and other computers share one page, 기기 연결; a paired phone is a node on its map.
     const tab = await until(() => Array.from(document.querySelectorAll('.settings-dialog nav button')).find(
-      (button) => /원격·폰|Remote & phone/i.test(button.textContent ?? ''),
+      (button) => /기기 연결|Devices/i.test(button.textContent ?? ''),
     ))
     tab?.click()
-    await until(() => document.querySelector('.remote-panel')?.textContent?.includes('Smoke iPhone'))
+    await until(() => document.querySelector('.device-connections .devices-map')?.textContent?.includes('Smoke iPhone'))
     const body = document.querySelector('.settings-content')?.textContent ?? ''
-    const panel = document.querySelector('.remote-panel')
-    const toggle = panel?.querySelector('[role="switch"]')
+    const panel = document.querySelector('.device-connections')
+    const toggle = panel?.querySelector('[role="switch"][data-switch="remote-access"]')
     return {
       dialogOpen: Boolean(document.querySelector('.settings-dialog')),
       tabFound: Boolean(tab),
-      panelMounted: Boolean(document.querySelector('.remote-panel')),
+      panelMounted: Boolean(panel?.querySelector('.devices-map')),
       mentionsTailscale: body.includes('Tailscale'),
       listsDevice: body.includes('Smoke iPhone'),
       showsPermission: /보기 전용|View only|View-only/i.test(body),
@@ -407,12 +408,12 @@ async function main() {
     }
   })()`)
   require_(pairingPanel.dialogOpen, 'Settings dialog did not open')
-  require_(pairingPanel.tabFound, 'Remote access tab is missing from settings')
-  require_(pairingPanel.panelMounted, 'Remote access panel did not render')
+  require_(pairingPanel.tabFound, 'Devices tab is missing from settings')
+  require_(pairingPanel.panelMounted, 'Devices page did not render its connection map')
   require_(pairingPanel.mentionsTailscale, 'Panel did not report Tailscale state')
-  require_(pairingPanel.listsDevice, 'Panel did not list the paired device')
+  require_(pairingPanel.listsDevice, 'Connection map did not show the paired phone')
   require_(pairingPanel.showsPermission, 'Panel did not show the device permission')
-  require_(pairingPanel.noHorizontalOverflow, 'Remote panel overflows horizontally')
+  require_(pairingPanel.noHorizontalOverflow, 'Devices page overflows horizontally')
   require_(pairingPanel.switchLabelFits, 'Remote switch label is clipped')
   require_(pairingPanel.hasAccessibleSwitch, 'Remote enabled switch is not labelled')
   require_(pairingPanel.noUnrelatedSaveFooter, 'Remote settings shows an unrelated Save footer')

@@ -693,3 +693,51 @@ describe("settings terminal renderer", () => {
     }
   });
 });
+
+describe("settings devices page", () => {
+  const props = {
+    connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+    thoughtsExpanded: false,
+    onToggleThoughtsExpanded: () => undefined,
+    onClose: () => undefined,
+    onSaved: () => undefined,
+    updateStatus: null,
+    updateBusy: null,
+    updateError: "",
+    onCheckUpdate: () => undefined,
+    onInstallUpdate: () => undefined,
+  } as const;
+
+  it("lists one 기기 연결 page where 원격·폰 and 원격 머신 · 메시 were", () => {
+    vi.stubGlobal("window", { agentControlDesktop: undefined });
+    const markup = renderToStaticMarkup(createElement(SettingsDialog, props));
+    const nav = /<nav aria-label="설정">[\s\S]*?<\/nav>/u.exec(markup)?.[0] ?? "";
+    expect(nav.match(/기기 연결/gu)).toHaveLength(1);
+    expect(nav).not.toContain("원격·폰");
+    expect(nav).not.toContain("원격 머신");
+    expect(nav).not.toContain("메시");
+  });
+
+  it("opens 기기 연결 from the approval page's phone link", async () => {
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      settings: { getPreferences: async () => loaded, listCommandRules: async () => [], removeCommandRule: async () => [] },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(SettingsDialog, { ...props, initialTab: "approvals" })));
+      const link = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("기기 연결 설정"));
+      expect(link).toBeDefined();
+      await act(async () => link!.click());
+      expect(host.querySelector(".settings-content > header h2")?.textContent).toBe("기기 연결");
+      expect(host.querySelector(".settings-content > header p")?.textContent).toBe("휴대폰과 다른 컴퓨터를 이 Mac에 연결합니다");
+      expect(host.querySelector('.settings-dialog > nav button[aria-current="page"]')?.textContent).toContain("기기 연결");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+    }
+  });
+});
