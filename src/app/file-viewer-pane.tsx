@@ -18,6 +18,7 @@ import type {
   RemoteFileEntry,
   RemoteFileListResult,
 } from "../../shared/mesh-ipc";
+import { PanelListButton } from "./panel-launcher";
 import { writeClipboard } from "./remote-access-panel";
 import { MarkdownBody } from "./transcript-markdown";
 
@@ -34,6 +35,8 @@ export interface FileViewerPaneProps {
    */
   connectionLost?: boolean;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
 }
 
 type MarkdownViewMode = "source" | "split" | "preview";
@@ -45,6 +48,7 @@ export function FileViewerPane({
   initialFilePath,
   connectionLost = false,
   onClose,
+  onBack,
 }: FileViewerPaneProps) {
   const bridge = window.agentControlDesktop?.mesh;
   const [listing, setListing] = useState<RemoteFileListResult | null>(null);
@@ -188,6 +192,7 @@ export function FileViewerPane({
           >
             <RefreshCw size={14} className={loading ? "is-spinning" : ""} />
           </button>
+          {onBack && <PanelListButton onClick={onBack} />}
           <button
             type="button"
             className="icon-button"

@@ -147,7 +147,7 @@ describe("closing the panel that covers the conversation", () => {
 
 describe("the side panels that cover the conversation, with a card arriving", () => {
   let root: Root | undefined;
-  let controls: { openBrowser(): void; openInspector(): void };
+  let controls: { openBrowser(): void; openInspector(): void; openLauncher(): void };
   let clientWidth: PropertyDescriptor | undefined;
 
   beforeEach(() => {
@@ -166,15 +166,22 @@ describe("the side panels that cover the conversation, with a card arriving", ()
   function Shell({ waiting, held = false }: { waiting: string[]; held?: boolean }) {
     const [browser, setBrowser] = useState(true);
     const [inspector, setInspector] = useState(true);
-    const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
+    // the list of panels takes the slot when none is open: it starts closed here
+    const [launcher, setLauncher] = useState(false);
+    const { onBrowserCovers, onInspectorCovers, onLauncherCovers } = useCoveringPanels({
       sessionId: "s",
       waiting,
       closeBrowser: () => setBrowser(false),
       closeInspector: () => setInspector(false),
+      closeLauncher: () => setLauncher(false),
       browserHeld: held,
     });
     useEffect(() => {
-      controls = { openBrowser: () => setBrowser(true), openInspector: () => setInspector(true) };
+      controls = {
+        openBrowser: () => setBrowser(true),
+        openInspector: () => setInspector(true),
+        openLauncher: () => setLauncher(true),
+      };
     });
     return (
       <div className="row">
@@ -186,6 +193,11 @@ describe("the side panels that cover the conversation, with a card arriving", ()
         {inspector && (
           <ResizableSidePanel kind="inspector" onOverlayChange={onInspectorCovers}>
             <i className="inspector" />
+          </ResizableSidePanel>
+        )}
+        {launcher && (
+          <ResizableSidePanel kind="launcher" onOverlayChange={onLauncherCovers}>
+            <i className="launcher" />
           </ResizableSidePanel>
         )}
       </div>
@@ -272,6 +284,26 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     const { render, open } = await mount(1400);
     await render(["approval:a"]);
     expect(open()).toEqual(["browser", "inspector"]);
+  });
+
+  it("closes the list of panels like any other panel that covers the conversation", async () => {
+    const { render, open } = await mount(700);
+    await render(["approval:a"]);
+    expect(open()).toEqual([]);
+    await act(async () => controls.openLauncher());
+    expect(open()).toEqual(["launcher"]);
+    // the card is still waiting, and the list stays where the person put it
+    await render(["approval:a"]);
+    expect(open()).toEqual(["launcher"]);
+    await render(["approval:a", "question:q"]);
+    expect(open()).toEqual([]);
+  });
+
+  it("leaves the list of panels alone when there is room for the conversation beside it", async () => {
+    const { render, open } = await mount(1400);
+    await act(async () => controls.openLauncher());
+    await render(["approval:a"]);
+    expect(open()).toEqual(["browser", "inspector", "launcher"]);
   });
 
   it("closes a panel that is opened later and covers when the next card arrives", async () => {

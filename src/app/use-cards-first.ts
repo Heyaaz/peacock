@@ -14,6 +14,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *
  * Beside the conversation the cards are already in view, and nothing here does anything.
  *
+ * The panel list (the launcher) is such a panel too, and is closed the same way.
+ *
  * The browser is not closed while it is held (#242): the agent waits on the person there, or the
  * person drives it. A card that arrives meanwhile is seen without closing it; when the hold lets go
  * with such a card still waiting, the covering browser is closed then, once. A card that was already
@@ -90,20 +92,24 @@ export function useCoveringPanels({
   waiting,
   closeBrowser,
   closeInspector,
+  closeLauncher,
   browserHeld = false,
 }: {
   sessionId: string | undefined;
   waiting: readonly string[];
   closeBrowser: () => void;
   closeInspector: () => void;
+  /** Closes the list of panels, where one is kept (the shell's side-panel launcher). */
+  closeLauncher?: () => void;
   /** The browser may not be closed for a card now: the agent waits on the person in it, or they drive it. */
   browserHeld?: boolean;
 }): {
   onBrowserCovers: (covers: boolean) => void;
   onInspectorCovers: (covers: boolean) => void;
+  onLauncherCovers: (covers: boolean) => void;
   cardWaiting: boolean;
 } {
-  const [covering, setCovering] = useState({ browser: false, inspector: false });
+  const [covering, setCovering] = useState({ browser: false, inspector: false, launcher: false });
   const onBrowserCovers = useCallback(
     (covers: boolean) =>
       setCovering((current) => (current.browser === covers ? current : { ...current, browser: covers })),
@@ -114,13 +120,19 @@ export function useCoveringPanels({
       setCovering((current) => (current.inspector === covers ? current : { ...current, inspector: covers })),
     [],
   );
+  const onLauncherCovers = useCallback(
+    (covers: boolean) =>
+      setCovering((current) => (current.launcher === covers ? current : { ...current, launcher: covers })),
+    [],
+  );
   const { cardWaiting } = useCardsFirst({
     sessionId,
     waiting,
-    covers: covering.browser || covering.inspector,
+    covers: covering.browser || covering.inspector || covering.launcher,
     close: () => {
       if (covering.browser && !browserHeld) closeBrowser();
       if (covering.inspector) closeInspector();
+      if (covering.launcher) closeLauncher?.();
     },
   });
   // The close a hold put off: the cards that start waiting while the browser is held are noted, and
@@ -148,5 +160,5 @@ export function useCoveringPanels({
     const { waiting: now, covers, closeBrowser: close } = latest.current;
     if (arrived && covers && now.some((card) => arrived.has(card))) close();
   }, [browserHeld]);
-  return { onBrowserCovers, onInspectorCovers, cardWaiting };
+  return { onBrowserCovers, onInspectorCovers, onLauncherCovers, cardWaiting };
 }

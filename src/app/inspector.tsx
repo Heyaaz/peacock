@@ -10,6 +10,7 @@ import type { AgentBackend } from "../backend/agent-backend";
 import type { AgentSession, ToolActivity, TranscriptItem } from "../backend/types";
 import { Bot, ChevronRight, Copy, RotateCcw, Target, X } from "lucide-react";
 import { todoStatusView } from "./todo-status";
+import { PanelListButton } from "./panel-launcher";
 import { PullRequestSection } from "./pull-request-section";
 import { turnDiffReasonText, turnStartLabel } from "./turn-diff-text";
 import type { DiffScope } from "../../shared/turn-diff";
@@ -61,6 +62,8 @@ export interface InspectorProps {
   resuming?: boolean;
   onResume?: () => void;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
   revealToolId?: string;
 }
 
@@ -109,6 +112,7 @@ function InspectorView({
   resuming = false,
   onResume,
   onClose,
+  onBack,
   revealToolId,
 }: InspectorProps) {
   useLanguage();
@@ -143,6 +147,7 @@ function InspectorView({
     <aside className="inspector">
       <header>
         <strong>{t("세션 정보")}</strong>
+        {onBack && <PanelListButton onClick={onBack} />}
         <button className="icon-button" type="button" onClick={onClose}>
           <X size={17} />
         </button>
@@ -441,6 +446,7 @@ export function DiffPanel({
   refreshKey,
   scope = "all",
   onScopeChange,
+  onBack,
 }: {
   session: AgentSession;
   backend: AgentBackend;
@@ -448,6 +454,8 @@ export function DiffPanel({
   loading: boolean;
   onRefresh: () => void;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
   /** What the diff is of; the choice is offered only where `onScopeChange` is given and the host says a turn can be read alone. */
   scope?: DiffScope;
   onScopeChange?: (scope: DiffScope) => void;
@@ -704,6 +712,7 @@ export function DiffPanel({
     <aside className="diff-panel">
       <header>
         <strong>{t("변경된 파일")}</strong>
+        {onBack && <PanelListButton onClick={onBack} />}
         <button className="icon-button" type="button" onClick={onClose}>
           <X size={16} />
         </button>
