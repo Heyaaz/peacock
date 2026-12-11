@@ -104,6 +104,12 @@ export function BrowserPane({
   // used to overwrite a half-typed address (#278).
   const [address, setAddress] = useState(initialUrl);
   const [draft, setDraft] = useState<string | null>(null);
+  // Whether the person's keys are in the bar, kept apart from `draft` so the state listener reads it as it is now.
+  const addressFocused = useRef(false);
+  // The page's address as last reported, to tell the page going somewhere from it only reporting again.
+  const seenUrl = useRef(initialUrl);
+  // Whether the mouse button now held down is the one that focuses the bar (see its onMouseUp).
+  const clickFocusing = useRef(false);
   const [resolvedUrl, setResolvedUrl] = useState(initialUrl);
   const [remoteBadge, setRemoteBadge] = useState<string | undefined>(undefined);
   const [issuedGrant, setIssuedGrant] = useState<BrowserPaneIssuedGrant | null>(null);
@@ -153,6 +159,13 @@ export function BrowserPane({
       if (next.id !== paneId) return;
       setState(next);
       if (next.url && !remoteBadge) setAddress(next.url);
+      if (next.url !== seenUrl.current) {
+        seenUrl.current = next.url;
+        // The page went somewhere (a link, a redirect, the agent): a draft the person has left the bar
+        // with belongs to the page before, and would sit beside the new page's lock. One still being
+        // typed is theirs, as is one that only gets a new title or load state, which leaves the address.
+        if (!addressFocused.current) setDraft(null);
+      }
       if (!next.agentControl) {
         setIssuedGrant(null);
       }
@@ -409,7 +422,23 @@ export function BrowserPane({
             value={draft ?? address}
             onChange={(e) => setDraft(e.target.value)}
             // Focused by a click or Tab, the whole address is selected to be typed over, as in Chrome.
-            onFocus={(e) => e.target.select()}
+            onMouseDown={(e) => {
+              clickFocusing.current = document.activeElement !== e.currentTarget;
+            }}
+            onFocus={(e) => {
+              addressFocused.current = true;
+              e.target.select();
+            }}
+            onBlur={() => {
+              addressFocused.current = false;
+            }}
+            // A click that focuses the bar ends in a mouseup, which puts the caret where the pointer is
+            // and drops the selection the focus just made. Stopping that one mouseup keeps the address
+            // selected; a click in the bar once it has focus is left alone, to place the caret.
+            onMouseUp={(e) => {
+              if (clickFocusing.current) e.preventDefault();
+              clickFocusing.current = false;
+            }}
             onKeyDown={(e) => {
               // Escape while an input method is composing belongs to the composition, not to the bar.
               if (e.key !== "Escape" || e.nativeEvent.isComposing) return;

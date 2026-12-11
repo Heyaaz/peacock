@@ -195,6 +195,7 @@ describe("BrowserPane URL guard", () => {
     expect(browsableAddressFromTyped("react hooks")).toBe("https://www.google.com/search?q=react%20hooks");
     expect(browsableAddressFromTyped("example.com")).toBe("https://example.com/");
     expect(browsableAddressFromTyped("localhost:5173")).toBe("http://localhost:5173/");
+    expect(browsableAddressFromTyped("devbox:3000")).toBe("https://devbox:3000/");
     expect(browsableAddressFromTyped("https://terminal.dori.bot/#top")).toBe("https://terminal.dori.bot/#top");
     expect(browsableAddressFromTyped("file:///etc/passwd")).toBeNull();
     expect(browsableAddressFromTyped("javascript:alert(1)")).toBeNull();
