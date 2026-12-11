@@ -7,7 +7,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import path from "node:path";
-import { eventSessionId, type AgentEvent, type TranscriptItem } from "../../shared/agent-contract.js";
+import { eventSessionId, type AgentConfigOption, type AgentEvent, type TranscriptItem } from "../../shared/agent-contract.js";
 import {
   REMOTE_API,
   REMOTE_PROTOCOL_VERSION,
@@ -29,10 +29,12 @@ import type {
 import { requiredId, requiredString } from "../gjc-input-validation.js";
 import {
   runRemoteOperation,
+  type RemoteOperationContext,
   type RemoteOperationParams,
   type RemoteOperationsHost,
   type RemoteTranscriptContext,
 } from "./operations.js";
+import { RemoteCreationLimiter } from "./session-control.js";
 
 /**
  * The host-side remote access server.
@@ -83,6 +85,11 @@ export interface RemoteServerOptions {
   receipts?: RemoteOperationReceipts;
   /** How long a device stream may stay blocked on a full queue before it is dropped. */
   stalledStreamMs?: number;
+  /**
+   * The project root a local workspace belongs to, for the folders a phone may start a session in
+   * (design M5). Absent keeps each session's own folder as its root.
+   */
+  projectRoot?: (workspace: string) => Promise<string>;
 }
 
 export interface RemoteServerAddress {
@@ -241,6 +248,14 @@ export class RemoteServer {
   private heartbeat?: ReturnType<typeof setInterval>;
   private starting?: Promise<RemoteServerAddress>;
   private readonly unsubscribeDevices: () => void;
+  /**
+   * Each session's last configuration as the host published it to remote devices (design M5).
+   * A phone's model or effort change must pick from it, and a phone that connected after it was
+   * published reads it from here instead of waiting for the next one.
+   */
+  private readonly sessionConfigs = new Map<string, AgentConfigOption[]>();
+  private readonly creationLimiter: RemoteCreationLimiter;
+  private readonly operationContext: RemoteOperationContext;
 
   constructor(options: RemoteServerOptions) {
     this.options = options;
@@ -248,6 +263,11 @@ export class RemoteServer {
     this.now = options.now ?? (() => Date.now());
     this.stalledStreamMs = options.stalledStreamMs ?? STALLED_STREAM_MS;
     this.log = options.log ?? (() => undefined);
+    this.creationLimiter = new RemoteCreationLimiter(undefined, undefined, this.now);
+    this.operationContext = {
+      ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}),
+      configOptions: (sessionId) => this.sessionConfigs.get(sessionId),
+    };
     // Streams belong to this server, so revocation closes them here: a device
     // whose access was removed must lose the live connection, not just the
     // ability to make new requests.
@@ -354,6 +374,7 @@ export class RemoteServer {
     // a shell's events stay on the desktop, as its row does
     const sessionId = eventSessionId(event);
     if (sessionId !== undefined && this.options.host.hiddenFromRemote?.(sessionId)) return;
+    this.rememberSessionConfig(event);
     this.sequence += 1;
     const seq = this.sequence;
     this.buffer.push({ seq, data: JSON.stringify({ seq, event: toRemoteEvent(event) }) });
@@ -410,6 +431,22 @@ export class RemoteServer {
         this.dropStream(client);
         return;
       }
+    }
+  }
+
+  /** Keeps a session's published configuration, bounded, for the M5 operations. */
+  private rememberSessionConfig(event: AgentEvent): void {
+    if (event.type === "session.deleted") {
+      this.sessionConfigs.delete(event.sessionId);
+      return;
+    }
+    if (event.type !== "session.config") return;
+    this.sessionConfigs.delete(event.sessionId);
+    this.sessionConfigs.set(event.sessionId, event.options);
+    while (this.sessionConfigs.size > MAX_SESSION_CONFIGS) {
+      const oldest = this.sessionConfigs.keys().next();
+      if (oldest.done) break;
+      this.sessionConfigs.delete(oldest.value);
     }
   }
 
@@ -822,6 +859,7 @@ export class RemoteServer {
         params,
         undefined,
         transcript,
+        this.operationContext,
       );
       this.sendJson(response, 200, { result });
     } catch (error) {
@@ -868,6 +906,12 @@ export class RemoteServer {
       this.sendError(response, 503, "unavailable", "Too many control operations are in flight");
       return;
     }
+    // A new session costs a process and model time: one device starts only so many a minute
+    // (design M5). A repeat of an ID already booked was answered above and is not counted again.
+    if (operation === "create-session" && !this.creationLimiter.book(access.id)) {
+      this.sendError(response, 429, "rate-limited", "Too many new sessions; wait a minute");
+      return;
+    }
     const running = this.executeControl(key, operationId, operation, params, body);
     this.inFlightOperations.set(key, running);
     try {
@@ -887,7 +931,14 @@ export class RemoteServer {
   ): Promise<RemoteOperationOutcome> {
     let outcome: RemoteOperationOutcome;
     try {
-      const result = await runRemoteOperation(this.options.host, operation, params, body);
+      const result = await runRemoteOperation(
+        this.options.host,
+        operation,
+        params,
+        body,
+        undefined,
+        this.operationContext,
+      );
       outcome = {
         operationId,
         state: "completed",
@@ -1074,6 +1125,8 @@ const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
 const STALLED_STREAM_MS = 30_000;
 /** A device only safety-nets the conversation it is showing; older baselines are dead weight. */
 const MAX_TRANSCRIPT_BASELINES = 16;
+/** Session configurations kept for remote model and effort changes; the least recently published go first. */
+const MAX_SESSION_CONFIGS = 512;
 
 const READ_OPERATIONS = new Set<RemoteOperationName>([
   "state",
@@ -1090,6 +1143,9 @@ const READ_OPERATIONS = new Set<RemoteOperationName>([
   "diff",
   "artifact",
   "pending-questions",
+  // Session management (design M5)
+  "session-roots",
+  "session-config",
 ]);
 
 function isReadOperation(operation: RemoteOperationName): boolean {
@@ -1119,10 +1175,17 @@ const SESSION_ROUTES: Record<string, RemoteOperationName> = {
   suggestion: "suggest-next-input",
   cancel: "cancel-run",
   read: "mark-read",
+  // Session management (design M5)
+  rename: "rename-session",
+  "config-options": "session-config",
+  config: "set-session-config",
 };
 
 function matchOperationRoute(pathname: string): MatchedRoute | undefined {
   if (pathname === REMOTE_API.historySessions) return { operation: "history-sessions", params: {} };
+  // Session management (design M5): a new session is a POST to the session collection.
+  if (pathname === REMOTE_API.sessions) return { operation: "create-session", params: {} };
+  if (pathname === REMOTE_API.sessionRoots) return { operation: "session-roots", params: {} };
   const questionList = /^\/api\/sessions\/([^/]+)\/questions$/u.exec(pathname);
   if (questionList)
     return {

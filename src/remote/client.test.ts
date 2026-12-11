@@ -1096,3 +1096,36 @@ describe("pairing while a request is in flight", () => {
     client.dispose();
   });
 });
+
+describe("starting a session from a phone (design M5)", () => {
+  it("waits longer for a new session than for an ordinary request, under one operation ID", async () => {
+    const { fetchImpl, calls } = recorder(async (call) => {
+      if (call.url.endsWith(REMOTE_API.sessions)) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return jsonResponse(200, { operationId: "op-x", state: "completed", result: { id: "new-1" }, at: "now" });
+      }
+      return undefined;
+    });
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl, requestTimeoutMs: 20 });
+    await expect(client.createSession({ workspace: "/tmp/ws", runtime: "gjc" })).resolves.toEqual({ id: "new-1" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toMatchObject({ input: { workspace: "/tmp/ws", runtime: "gjc" }, operationId: expect.stringMatching(/^op-/u) });
+    client.dispose();
+  });
+
+  it("keeps the ordinary deadline for a rename", async () => {
+    const { fetchImpl } = recorder(async (call) => {
+      if (call.url.endsWith("/rename")) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return jsonResponse(200, { operationId: "op-x", state: "completed", result: null, at: "now" });
+      }
+      if (call.url.includes("/api/operations/")) return jsonResponse(404, { error: { code: "not-found", message: "none" } });
+      return undefined;
+    });
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl, requestTimeoutMs: 20 });
+    const failure = await client.renameSession("s-1", "새 이름").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RemoteRequestError);
+    expect((failure as RemoteRequestError).code).toBe("unknown-outcome");
+    client.dispose();
+  });
+});

@@ -416,7 +416,7 @@ describe("remote agent backend", () => {
   it("refuses desktop-only work with a reason instead of an empty success", async () => {
     const { instance, calls } = backend(() => undefined);
     const desktopOnly = [
-      () => instance.createSession({ runtime: "gjc", workspace: "/tmp/ws", isolation: "workspace" }),
+      () => instance.hideSession("s-1"),
       () => instance.deleteSession("s-1"),
       () => instance.compactSession("s-1"),
       () => instance.commitChanges("s-1", "message"),
@@ -454,5 +454,68 @@ describe("remote agent backend", () => {
 
   it("uses the documented storage key for the device token", () => {
     expect(TOKEN_STORAGE_KEY).toBe("gajae.remote.token");
+  });
+});
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+}
+
+describe("session management from a phone (design M5)", () => {
+  it("starts a session at the host with only the fields the host reads, under one operation ID", async () => {
+    const created = { id: "new-1", title: "폰", workspace: "/tmp/ws", runtime: "gjc" };
+    const { instance, calls } = backend((call) => (call.url.endsWith(REMOTE_API.sessions) ? completed(created) : undefined));
+    await expect(
+      instance.createSession({
+        runtime: "gjc",
+        title: "폰",
+        workspace: "/tmp/ws",
+        isolation: "worktree",
+        worktreeBranch: "feature",
+        launch: { model: "opus" },
+        surface: "terminal",
+      }),
+    ).resolves.toMatchObject({ id: "new-1" });
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.url).toBe(REMOTE_API.sessions);
+    const body = posts[0]!.body as { operationId: string; input: unknown };
+    expect(body.operationId).toMatch(/^op-/u);
+    expect(body.input).toEqual({ workspace: "/tmp/ws", runtime: "gjc", title: "폰" });
+    instance.dispose();
+  });
+
+  it("renames, changes a setting, and lists the folders through the host", async () => {
+    const { instance, calls } = backend((call) => {
+      if (call.url === REMOTE_API.sessionRoots) return json({ result: [{ root: "/tmp/ws", name: "ws" }] });
+      if (call.method === "POST") return completed(null);
+      return undefined;
+    });
+    await instance.renameSession("s-1", "새 이름");
+    await instance.setSessionConfig("s-1", "model", "b");
+    await expect(instance.listSessionRoots()).resolves.toEqual([{ root: "/tmp/ws", name: "ws" }]);
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts.map((call) => call.url)).toEqual([REMOTE_API.rename("s-1"), REMOTE_API.sessionConfig("s-1")]);
+    expect(posts[0]!.body).toMatchObject({ title: "새 이름" });
+    expect(posts[1]!.body).toMatchObject({ configId: "model", value: "b" });
+    instance.dispose();
+  });
+
+  it("fills the composer's model menu from the host's last list when a session opens", async () => {
+    const options = [
+      { id: "model", name: "모델", category: "model", type: "select", currentValue: "a", options: [{ value: "a", name: "A" }] },
+    ];
+    const { instance } = backend((call) => {
+      if (call.url === REMOTE_API.context("s-1")) return json({ result: { ok: true } });
+      if (call.url === REMOTE_API.sessionConfigOptions("s-1")) return json({ result: options });
+      return undefined;
+    });
+    const events: unknown[] = [];
+    instance.subscribe((event) => {
+      if (event.type === "session.config") events.push(event);
+    });
+    await instance.refreshSessionContext("s-1");
+    await vi.waitFor(() => expect(events).toEqual([{ type: "session.config", sessionId: "s-1", options }]));
+    instance.dispose();
   });
 });

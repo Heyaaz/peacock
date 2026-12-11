@@ -1151,6 +1151,12 @@ export default function App() {
     [backend],
   );
 
+  // a phone starts sessions only in the folders the host lists (design M5)
+  const listSessionRoots = useMemo(
+    () => (backend.listSessionRoots ? () => backend.listSessionRoots!() : undefined),
+    [backend],
+  );
+
   const openParallelGroup = useCallback((groupId: string): void => {
     setParallelGroupId(groupId);
     setNavOpen(false);
@@ -2514,6 +2520,7 @@ export default function App() {
           {...((newSessionRequest.choice ?? preferences.newSession) ? { choice: newSessionRequest.choice ?? preferences.newSession } : {})}
           agentDefaults={preferences.agents}
           terminalSessions={backend.terminalSessions === true}
+          {...(listSessionRoots ? { loadWorkspaceChoices: listSessionRoots } : {})}
           onCancel={() => setNewSessionRequest(null)}
           onCreate={createSession}
         />

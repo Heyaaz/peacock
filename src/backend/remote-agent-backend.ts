@@ -17,6 +17,7 @@ import {
 import type { ForkSessionInput } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
+import type { RemoteSessionRoot } from "../../shared/remote-mobile";
 import type { AgentBackend } from "./agent-backend";
 import type {
   AgentEvent,
@@ -38,9 +39,10 @@ import { t } from "../i18n";
  *
  * It speaks to the host over the remote API instead of faking a runtime, which
  * is what the browser used to do. Everything the remote surface does not expose
- * (creating sessions, deletion, compaction, git writes, file previews) fails
- * with a reason instead of an empty result, so a phone never looks like it did
- * something the host never did.
+ * (deletion, compaction, git writes, file previews) fails with a reason instead
+ * of an empty result, so a phone never looks like it did something the host
+ * never did. New sessions, titles, model and effort go to the host, which
+ * decides what a phone may start and change (design M5).
  */
 
 function desktopOnlyError(): string {
@@ -66,6 +68,8 @@ export class RemoteAgentBackend implements AgentBackend {
    */
   private watchedTranscriptIds?: ReadonlySet<string>;
   private watchedTranscriptKey?: string;
+  /** How many configurations the stream has delivered per session; a read answered after a newer one is dropped. */
+  private readonly configVersions = new Map<string, number>();
 
   constructor(options: RemoteClientOptions = {}) {
     this.client = new RemoteClient({
@@ -95,6 +99,8 @@ export class RemoteAgentBackend implements AgentBackend {
 
   /** Publishes text on the frame clock while keeping other events immediate. */
   private ingest(event: AgentEvent): void {
+    if (event.type === "session.config")
+      this.configVersions.set(event.sessionId, (this.configVersions.get(event.sessionId) ?? 0) + 1);
     this.coalescer.receive(event);
   }
 
@@ -212,7 +218,23 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   async refreshSessionContext(sessionId: string): Promise<void> {
+    const config = this.loadSessionConfig(sessionId);
     await this.client.context(sessionId);
+    await config;
+  }
+
+  /**
+   * The model and effort lists the host last published for a session.
+   *
+   * GJC publishes them when a session attaches, which is usually before this phone connected, and a
+   * stream starts at the present, so the composer's menus would hold only the current model. The
+   * host keeps the last list; it is used unless the stream delivered a newer one meanwhile.
+   */
+  private async loadSessionConfig(sessionId: string): Promise<void> {
+    const seen = this.configVersions.get(sessionId) ?? 0;
+    const options = await this.client.sessionConfigOptions(sessionId).catch(() => undefined);
+    if (!options?.length || (this.configVersions.get(sessionId) ?? 0) !== seen) return;
+    this.ingest({ type: "session.config", sessionId, options });
   }
 
   async listHistorySessions(): Promise<HistorySession[]> {
@@ -304,8 +326,28 @@ export class RemoteAgentBackend implements AgentBackend {
     throw new Error(desktopOnlyError());
   }
 
-  createSession(_input: CreateSessionInput): Promise<AgentSession> {
-    return this.desktopOnly();
+  // Session management (design M5): what a phone names, and nothing the host would drop anyway.
+
+  listSessionRoots(): Promise<RemoteSessionRoot[]> {
+    return this.client.sessionRoots();
+  }
+
+  createSession(input: CreateSessionInput): Promise<AgentSession> {
+    return this.client.createSession({
+      workspace: input.workspace,
+      runtime: input.runtime,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.agentKind !== undefined ? { agentKind: input.agentKind } : {}),
+      ...(input.modelPreset !== undefined ? { modelPreset: input.modelPreset } : {}),
+    });
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    await this.client.renameSession(sessionId, title);
+  }
+
+  async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
+    await this.client.setSessionConfig(sessionId, configId, value);
   }
 
   handoffSession(_input: HandoffSessionInput): Promise<HandoffResult> {
@@ -324,10 +366,6 @@ export class RemoteAgentBackend implements AgentBackend {
     return this.desktopOnly();
   }
 
-  renameSession(_sessionId: string, _title: string): Promise<void> {
-    return this.desktopOnly();
-  }
-
   confirmSessionRemoval(_sessionId: string, _action: "delete" | "hide"): Promise<boolean> {
     return this.desktopOnly();
   }
@@ -337,10 +375,6 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   hideSession(_sessionId: string): Promise<void> {
-    return this.desktopOnly();
-  }
-
-  setSessionConfig(_sessionId: string, _configId: string, _value: string): Promise<void> {
     return this.desktopOnly();
   }
 

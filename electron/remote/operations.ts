@@ -1,6 +1,8 @@
 import type {
+  AgentConfigOption,
   AgentSession,
   BackendConnection,
+  CreateSessionInput,
   HistorySession,
   MessageDelivery,
   TranscriptPage,
@@ -14,6 +16,7 @@ import type {
 import { transcriptDelivery } from "../../shared/transcript-item-equal.js";
 import { transcriptSyncWindow } from "../../shared/transcript-page.js";
 import { toRemoteSession, type RemoteOperationName } from "../../shared/remote-protocol.js";
+import { remoteConfigOptions } from "../../shared/remote-mobile.js";
 import type { ResolvedMessageInput } from "../gjc-sdk-controller.js";
 import { projectTranscriptItemForDelivery } from "../transcript-body-preview.js";
 import {
@@ -23,15 +26,21 @@ import {
   requiredId,
   toolDecision,
 } from "../gjc-input-validation.js";
+import {
+  allowedSessionRoots,
+  createRemoteSession,
+  remoteConfigChange,
+  remoteRenameTitle,
+} from "./session-control.js";
 
 /**
  * The operations a remote device may run, expressed once for every transport.
  *
  * The host passes the same `AgentRouter` the Electron IPC layer uses, so a
  * phone and the desktop drive one runtime instead of two views of it. What is
- * deliberately *not* here is as important as what is: session creation, deletion,
- * compaction, git commits and pushes keep their native confirmation dialog and
- * stay desktop-only.
+ * deliberately *not* here is as important as what is: deletion, compaction, git
+ * commits and pushes keep their native confirmation dialog and stay desktop-only.
+ * Session creation is here only in the narrow form session-control.ts rebuilds.
  */
 
 export interface RemoteOperationsHost {
@@ -70,6 +79,22 @@ export interface RemoteOperationsHost {
   hiddenFromRemote?(sessionId: string): boolean;
   /** The session a tool id names, when its runtime puts it there (design §5.7). */
   sessionOfTool?(toolId: string): string | undefined;
+  // Session management a control device may ask for (design M5); absent on a host that does not
+  // offer it. The calls only ever receive what session-control.ts rebuilt and checked.
+  createSession?(input: CreateSessionInput): Promise<AgentSession>;
+  renameSession?(sessionId: string, title: string): Promise<void>;
+  setSessionConfig?(sessionId: string, configId: string, value: string): Promise<void>;
+}
+
+/**
+ * What some operations read besides the host: records the server keeps and helpers main.ts
+ * hands it. Each is optional, and an operation that needs a missing one is refused.
+ */
+export interface RemoteOperationContext {
+  /** The project root a local workspace belongs to (the repository's main working tree). */
+  projectRoot?: (workspace: string) => Promise<string>;
+  /** The model and effort choices the host last published for a session (`session.config`). */
+  configOptions?: (sessionId: string) => readonly AgentConfigOption[] | undefined;
 }
 
 export interface RemoteOperationParams {
@@ -128,6 +153,7 @@ export async function runRemoteOperation(
   params: RemoteOperationParams,
   body: unknown,
   transcript?: RemoteTranscriptContext,
+  context: RemoteOperationContext = {},
 ): Promise<unknown> {
   const sessionId =
     params.sessionId === undefined ? undefined : remoteSessionId(params.sessionId);
@@ -221,6 +247,22 @@ export async function runRemoteOperation(
     }
     case "mark-read":
       return host.markSessionRead(sessionId!);
+    // Session management (design M5)
+    case "session-roots":
+      return allowedSessionRoots(host, context.projectRoot);
+    case "create-session":
+      return createRemoteSession(host, body, context.projectRoot);
+    case "rename-session": {
+      if (!host.renameSession) throw new Error("This host does not rename sessions for remote devices");
+      return host.renameSession(sessionId!, remoteRenameTitle(body));
+    }
+    case "session-config":
+      return remoteConfigOptions(context.configOptions?.(sessionId!) ?? []);
+    case "set-session-config": {
+      if (!host.setSessionConfig) throw new Error("This host does not change session settings for remote devices");
+      const change = remoteConfigChange(body, context.configOptions?.(sessionId!));
+      return host.setSessionConfig(sessionId!, change.configId, change.value);
+    }
     default: {
       const exhaustive: never = operation;
       throw new Error(`Unsupported remote operation: ${String(exhaustive)}`);

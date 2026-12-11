@@ -34,6 +34,8 @@ export interface RemoteAccessServiceOptions {
   log?: (message: string) => void;
   /** The clock a Tailscale summary's age is read on; tests pass their own. */
   now?: () => number;
+  /** The project root a local workspace belongs to, for a phone's new sessions (design M5). */
+  projectRoot?: (workspace: string) => Promise<string>;
 }
 
 const UNKNOWN_TAILSCALE: TailscaleSummary = {
@@ -299,6 +301,7 @@ export class RemoteAccessService {
       allowedHosts: () => this.allowedHosts(),
       allowedOrigins: () => this.allowedOrigins(port),
       identity: () => this.ownerIdentity(),
+      ...(this.options.projectRoot ? { projectRoot: this.options.projectRoot } : {}),
       receipts: new OperationReceiptFile(
         path.join(
           this.options.userDataDirectory,

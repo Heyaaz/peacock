@@ -829,6 +829,8 @@ remoteAccess = new RemoteAccessService({
   workspace: () => workspace,
   host: agentRouter,
   log: (message) => console.log(`remote access: ${message}`),
+  // a phone's new session starts at a project root, as the rail groups this Mac's sessions (design M5)
+  projectRoot: projectRootOf,
 });
 const unregisterRemoteIpc = registerRemoteIpcHandlers(remoteAccess, ipcSecurity);
 const unregisterRepoIpc = registerRepoIpcHandlers(repoService, ipcSecurity);

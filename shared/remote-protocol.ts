@@ -220,7 +220,13 @@ export type RemoteOperationName =
   | "resolve-tool-call"
   | "pending-questions"
   | "answer-question"
-  | "mark-read";
+  | "mark-read"
+  // Session management (design M5): the host rebuilds and checks every request itself.
+  | "session-roots"
+  | "create-session"
+  | "rename-session"
+  | "session-config"
+  | "set-session-config";
 
 export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermission> = {
   state: "view",
@@ -246,6 +252,12 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "pending-questions": "view",
   "answer-question": "control",
   "mark-read": "control",
+  // Only a device that may create sessions needs the folders they may start in.
+  "session-roots": "control",
+  "create-session": "control",
+  "rename-session": "control",
+  "session-config": "view",
+  "set-session-config": "control",
 };
 
 export function remoteOperationRequiresControl(operation: RemoteOperationName): boolean {
@@ -298,6 +310,11 @@ export const REMOTE_API = {
     `${REMOTE_API.session(sessionId)}/questions`,
   answerQuestion: (sessionId: string, gateId: string) =>
     `${REMOTE_API.session(sessionId)}/questions/${encodeURIComponent(gateId)}/answer`,
+  // Session management (design M5); a new session is a POST to `sessions`.
+  sessionRoots: "/api/session-roots",
+  rename: (sessionId: string) => `${REMOTE_API.session(sessionId)}/rename`,
+  sessionConfigOptions: (sessionId: string) => `${REMOTE_API.session(sessionId)}/config-options`,
+  sessionConfig: (sessionId: string) => `${REMOTE_API.session(sessionId)}/config`,
 } as const;
 
 const OPERATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u;

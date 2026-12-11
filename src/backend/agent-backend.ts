@@ -42,6 +42,7 @@ import type {
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import type { DiffScope } from "../../shared/turn-diff";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
+import type { RemoteSessionRoot } from "../../shared/remote-mobile";
 
 export interface AgentBackend {
   /**
@@ -54,6 +55,13 @@ export interface AgentBackend {
   readonly terminalSessions?: boolean;
   /** Whether this backend can hand a conversation to another chat agent (desktop only). */
   readonly handoffSessions?: boolean;
+  /**
+   * The folders a new session may start in, when the host decides them: a remote device starts
+   * sessions only at this Mac's local project roots (design M5). Its presence also says that the
+   * backend creates, renames and sets the model and effort of sessions for real, so a phone's
+   * buttons for those can be offered; the desktop backend, which picks any folder, has none.
+   */
+  listSessionRoots?(): Promise<RemoteSessionRoot[]>;
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;

@@ -78,3 +78,23 @@ Reconnection and duplicate safety:
 
 The remote client installs as a PWA. Its service worker caches static app assets
 only — `/api/` responses and the device token are always fetched live.
+
+Sessions from a phone (design M5). A 조작 가능 device may start, rename and
+re-model sessions, in a narrower form than the desktop's dialog; everything else in
+the table above stays desktop-only.
+
+- `POST /api/sessions` starts a session. The host rebuilds the request from the
+  title, folder, runtime, agent and (GJC only) model profile, and drops the rest:
+  no worktree, branch, launch options or work link. The folder must be one of
+  `GET /api/session-roots`, the project roots of this Mac's own sessions a phone can
+  see, matched exactly after resolving symlinks (not a folder inside one). Home,
+  Documents, Desktop, Downloads and `/` are never offered. A shell is never started:
+  a herdr session must name a non-shell agent. The operation ID keeps a retried
+  request to one session; one device may start five a minute, and none while
+  sixteen sessions are already working.
+- `POST /api/sessions/<id>/rename` takes a title cleaned to one line, without
+  control or text-direction characters, cut to 120 characters.
+- `POST /api/sessions/<id>/config` changes the model or the effort only, to a value
+  from the list the host last published for that session (`session.config`); a mode
+  is refused. `GET /api/sessions/<id>/config-options` hands a phone that list, which
+  it would otherwise only hear when it next changes.

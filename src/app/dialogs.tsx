@@ -21,6 +21,7 @@ import { initialAgent } from "./agent-choice";
 import { ANTIGRAVITY_MODES, CLAUDE_PERMISSION_MODES, OMP_APPROVAL_MODES, type AgentLaunchOptions } from "../../shared/agent-launch";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
+import type { RemoteSessionRoot } from "../../shared/remote-mobile";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import {
   FileSearch,
@@ -36,6 +37,7 @@ import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { directoryName, sessionTitleText } from "./format";
 import { Dropdown } from "./primitives";
+import "./phone-sheets.css";
 
 
 /** What a new session opens: GJC in the app, or a terminal for any other agent. */
@@ -76,6 +78,12 @@ export interface NewSessionDialogProps {
   agentDefaults?: AgentPreferencesMap;
   /** Whether the backend runs terminal sessions (the desktop's GJC backend); otherwise only GJC is offered. */
   terminalSessions?: boolean;
+  /**
+   * The only folders a session may start in, when the host decides them (a phone, design M5).
+   * The folder is then picked from this list, in place of the system picker, and the session
+   * always works in the folder itself: a phone does not make worktrees.
+   */
+  loadWorkspaceChoices?: () => Promise<RemoteSessionRoot[]>;
   onCancel: () => void;
   /** A promise keeps the dialog open until it settles; a rejection is shown in it. */
   onCreate: (input: NewSessionInput) => void | Promise<void>;
@@ -95,6 +103,7 @@ export function NewSessionDialog({
   choice,
   agentDefaults = {},
   terminalSessions = false,
+  loadWorkspaceChoices,
   onCancel,
   onCreate,
 }: NewSessionDialogProps) {
@@ -141,6 +150,34 @@ export function NewSessionDialog({
   >(undefined);
   const settingsBridge = window.agentControlDesktop?.settings;
   const images = prefill?.images ?? [];
+  // The host's list of folders, for a phone; null while it loads.
+  const [workspaceChoices, setWorkspaceChoices] = useState<RemoteSessionRoot[] | null>(null);
+  const [workspaceChoicesError, setWorkspaceChoicesError] = useState("");
+  const hostChoosesFolder = loadWorkspaceChoices !== undefined;
+
+  useEffect(() => {
+    if (!loadWorkspaceChoices) return;
+    let current = true;
+    loadWorkspaceChoices().then(
+      (roots) => {
+        if (!current) return;
+        setWorkspaceChoices(roots);
+        // what the dialog opened on stays when the host offers it; otherwise the first offered folder
+        setWorkspace((chosen) =>
+          roots.some((root) => root.root === chosen) ? chosen : (roots[0]?.root ?? ""),
+        );
+      },
+      (error: unknown) => {
+        if (!current) return;
+        setWorkspaceChoices([]);
+        setWorkspaceChoicesError(error instanceof Error ? error.message : String(error));
+        setWorkspace("");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [loadWorkspaceChoices]);
 
   useEffect(() => {
     if (!workspace || !settingsBridge) return;
@@ -185,10 +222,13 @@ export function NewSessionDialog({
   // An answer for a folder the user has since left must not decide anything.
   const info = inspection?.workspace === workspace ? inspection.info : undefined;
   // a project that starts new sessions in a worktree by default opens the dialog on it
-  const isolation = pickedIsolation ?? (info?.newSessionWorktreeRoot ? "worktree" : "workspace");
+  const isolation = hostChoosesFolder
+    ? "workspace"
+    : (pickedIsolation ?? (info?.newSessionWorktreeRoot ? "worktree" : "workspace"));
   const broad = !terminal && info?.broad === true;
   const showIsolation =
-    info?.git === true || isolation === "worktree" || prefill?.mainCheckout === true;
+    !hostChoosesFolder &&
+    (info?.git === true || isolation === "worktree" || prefill?.mainCheckout === true);
   const agentEntry = agentCatalogEntry(agentKind);
   const modes = permissionModes(agentKind);
 
@@ -411,6 +451,32 @@ export function NewSessionDialog({
               )}
           </fieldset>
         )}
+        {hostChoosesFolder ? (
+          <div className="new-session-field">
+            <span>{t("폴더")}</span>
+            {workspaceChoices === null ? (
+              <p className="new-session-field__note">{t("호스트에서 프로젝트 폴더를 불러오는 중…")}</p>
+            ) : workspaceChoices.length > 0 ? (
+              <Dropdown
+                ariaLabel={t("폴더")}
+                value={workspace}
+                options={workspaceChoices.map((root) => ({
+                  value: root.root,
+                  label: root.name,
+                  description: root.root,
+                }))}
+                onChange={setWorkspace}
+              />
+            ) : (
+              <p className="new-session-field__note" role="alert">
+                {workspaceChoicesError || t("휴대폰에서 시작할 수 있는 프로젝트 폴더가 없습니다. 이 Mac에서 먼저 그 폴더의 세션을 열어 주세요.")}
+              </p>
+            )}
+            <small className="new-session-field__note">
+              {t("휴대폰에서는 이 Mac이 이미 쓰고 있는 프로젝트 폴더에서만 새 세션을 시작할 수 있습니다.")}
+            </small>
+          </div>
+        ) : (
         <label>
           <span>{t("폴더")}</span>
           <div className="project-location-field">
@@ -428,6 +494,7 @@ export function NewSessionDialog({
             </button>
           </div>
         </label>
+        )}
         {broad && (
           <p className="broad-workspace-warning" role="alert">
             {t("홈·문서·바탕화면처럼 넓은 폴더입니다. 에이전트가 이 폴더 안의 모든 파일을 읽고 바꿀 수 있습니다. 작업할 프로젝트 폴더를 따로 고르는 것을 권장합니다.")}
