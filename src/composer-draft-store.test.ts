@@ -2,19 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DRAFT_KEPT_MS,
   DRAFT_KEY_PREFIX,
+  DRAFT_PASTES_MAX_CHARS,
   DRAFT_SAVE_DELAY_MS,
+  DRAFT_STORE_MAX_CHARS,
   attachmentRefs,
   claimStoredDraft,
   contentIsEmpty,
   createDraftSaver,
+  discardDraft,
   draftKey,
   forgetDraftClaims,
+  holdUnrestoredAttachments,
   isExpired,
   parseStoredDraft,
   readStoredDraft,
   removeStoredDraft,
   sameContent,
   sweepStoredDrafts,
+  withUnrestoredAttachments,
   writeStoredDraft,
 } from "./composer-draft-store";
 import type { DraftContent, DraftStorage } from "./composer-draft-store";
@@ -214,6 +219,125 @@ describe("the stored draft", () => {
     storage.setItem("peacock.nudges.enabled", "1");
     expect(sweepStoredDrafts(storage, NOW)).toBe(2);
     expect([...storage.data.keys()].sort()).toEqual(["peacock.nudges.enabled", draftKey("new")].sort());
+  });
+});
+
+describe("how much of a draft is kept", () => {
+  let storage: FakeStorage;
+  beforeEach(() => {
+    storage = new FakeStorage();
+  });
+
+  /** A kept draft of `chars` characters, written as a page that kept it would have. */
+  function seedOther(sessionId: string, chars: number): void {
+    storage.setItem(
+      draftKey(sessionId),
+      JSON.stringify({ version: 1, text: "x".repeat(chars), pastes: [], attachments: [], savedAt: NOW }),
+    );
+  }
+
+  it("keeps the pastes of a draft up to the limit and drops them past it, keeping the rest", () => {
+    const attachments = [{ kind: "image" as const, name: "a.png" }];
+    writeStoredDraft("fits", content({ pastes: ["p".repeat(DRAFT_PASTES_MAX_CHARS)], attachments }), storage, NOW);
+    expect(readStoredDraft("fits", storage, NOW)?.pastes).toEqual(["p".repeat(DRAFT_PASTES_MAX_CHARS)]);
+    writeStoredDraft("over", content({ pastes: ["p".repeat(DRAFT_PASTES_MAX_CHARS + 1)], attachments }), storage, NOW);
+    expect(readStoredDraft("over", storage, NOW)).toMatchObject({ text: "half written", pastes: [], attachments });
+  });
+
+  it("counts all the pastes of one draft together, not each on its own", () => {
+    const half = "p".repeat(DRAFT_PASTES_MAX_CHARS / 2);
+    writeStoredDraft("s1", content({ pastes: [half, half] }), storage, NOW);
+    expect(readStoredDraft("s1", storage, NOW)?.pastes).toHaveLength(2);
+    writeStoredDraft("s2", content({ pastes: [half, half, "p"] }), storage, NOW);
+    expect(readStoredDraft("s2", storage, NOW)?.pastes).toEqual([]);
+  });
+
+  it("drops the pastes when the drafts together would pass the limit, and keeps the words", () => {
+    seedOther("a", DRAFT_STORE_MAX_CHARS - 50_000);
+    writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
+    expect(readStoredDraft("b", storage, NOW)).toMatchObject({ text: "half written", pastes: [] });
+    // Room enough for the same pastes in a store with less in it.
+    storage.removeItem(draftKey("a"));
+    seedOther("a", 100_000);
+    writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
+    expect(readStoredDraft("b", storage, NOW)?.pastes).toHaveLength(1);
+  });
+
+  it("does not count its own earlier version, nor what is not a draft", () => {
+    storage.setItem("peacock.remote.pairing", "t".repeat(2_000_000));
+    writeStoredDraft("s1", content({ pastes: ["p".repeat(150_000)] }), storage, NOW);
+    writeStoredDraft("s1", content({ pastes: ["p".repeat(150_001)] }), storage, NOW);
+    expect(readStoredDraft("s1", storage, NOW)?.pastes).toHaveLength(1);
+  });
+
+  it("keeps nothing, and forgets the earlier version, when even the words would pass the limit", () => {
+    writeStoredDraft("s1", content({ text: "earlier" }), storage, NOW);
+    seedOther("a", DRAFT_STORE_MAX_CHARS - 100);
+    writeStoredDraft("s1", content({ text: "t".repeat(5_000) }), storage, NOW);
+    expect(storage.getItem(draftKey("s1"))).toBeNull();
+    // The other draft is left as it was.
+    expect(storage.getItem(draftKey("a"))).not.toBeNull();
+  });
+
+  it("is not rewritten when only the pastes that never fit change", () => {
+    const big = (ch: string) => content({ pastes: [ch.repeat(DRAFT_PASTES_MAX_CHARS + 1)] });
+    writeStoredDraft("s1", big("a"), storage, NOW);
+    const writes = storage.sets;
+    writeStoredDraft("s1", big("b"), storage, NOW + DAY);
+    expect(storage.sets).toBe(writes);
+  });
+});
+
+describe("attachments a kept draft names that are not back", () => {
+  const image = { kind: "image" as const, name: "shot.png" };
+  const log = { kind: "file" as const, name: "dropped.log" };
+  const mention = { kind: "file" as const, name: "a.ts", label: "src/a.ts" };
+
+  beforeEach(() => forgetDraftClaims());
+
+  it("adds them to the names of what is attached", () => {
+    holdUnrestoredAttachments("s1", [image, log]);
+    expect(withUnrestoredAttachments("s1", content({ attachments: [mention] })).attachments).toEqual([
+      mention,
+      image,
+      log,
+    ]);
+  });
+
+  it("leaves a session with none as it is", () => {
+    const draft = content();
+    expect(withUnrestoredAttachments("s1", draft)).toBe(draft);
+  });
+
+  it("stops naming one the draft now has, and does not bring it back", () => {
+    holdUnrestoredAttachments("s1", [image, log]);
+    expect(withUnrestoredAttachments("s1", content({ attachments: [log] })).attachments).toEqual([log, image]);
+    expect(withUnrestoredAttachments("s1", content()).attachments).toEqual([image]);
+  });
+
+  it("lets one attachment answer for one name, so two of one name are not both met by one file", () => {
+    holdUnrestoredAttachments("s1", [image, image]);
+    expect(withUnrestoredAttachments("s1", content({ attachments: [image] })).attachments).toEqual([image, image]);
+  });
+
+  it("matches an @ file by its path, and anything else by kind and name", () => {
+    holdUnrestoredAttachments("s1", [mention]);
+    // Another file of the same name, from another folder, is not the one asked for.
+    const other = { kind: "file" as const, name: "a.ts", label: "lib/a.ts" };
+    expect(withUnrestoredAttachments("s1", content({ attachments: [other] })).attachments).toEqual([other, mention]);
+    expect(withUnrestoredAttachments("s1", content({ attachments: [mention] })).attachments).toEqual([mention]);
+    holdUnrestoredAttachments("s2", [log]);
+    // The same name as another kind is not it either.
+    expect(
+      withUnrestoredAttachments("s2", content({ attachments: [{ kind: "image", name: "dropped.log" }] })).attachments,
+    ).toHaveLength(2);
+  });
+
+  it("keeps each session's to itself, and forgets them when the draft is discarded", () => {
+    holdUnrestoredAttachments("s1", [image]);
+    expect(withUnrestoredAttachments("s2", content()).attachments).toEqual([]);
+    discardDraft("s1");
+    expect(withUnrestoredAttachments("s1", content()).attachments).toEqual([]);
   });
 });
 

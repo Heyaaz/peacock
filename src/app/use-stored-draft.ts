@@ -6,6 +6,8 @@ import {
   claimStoredDraft,
   draftClaimed,
   draftSaver,
+  holdUnrestoredAttachments,
+  withUnrestoredAttachments,
 } from "../composer-draft-store";
 import type { DraftAttachmentRef, DraftContent } from "../composer-draft-store";
 import { pastedTextsOf, setPastedTexts } from "./composer-pastes";
@@ -53,6 +55,9 @@ export function useStoredDraft(env: StoredDraftEnv): void {
       setPastedTexts(owner, [...restored, ...pastedTextsOf(owner)]);
     }
     if (stored.attachments.length === 0) return;
+    // Until each is back, what is written still names it: the draft is written in this same commit,
+    // before any lease has been asked for again.
+    holdUnrestoredAttachments(owner, stored.attachments);
     void (async () => {
       const missing: Array<{ name: string; reason: string }> = [];
       for (const ref of stored.attachments as readonly DraftAttachmentRef[]) {
@@ -77,7 +82,7 @@ export function useStoredDraft(env: StoredDraftEnv): void {
   useEffect(() => {
     const owner = latest.current.ownerRef.current;
     if (!draftClaimed(owner)) return;
-    draftSaver.save(owner, latest.current.snapshot());
+    draftSaver.save(owner, withUnrestoredAttachments(owner, latest.current.snapshot()));
   }, [value, images, files, pastes]);
 
   // Leaving the screen writes what is waiting, so a move between screens never loses the last words.
