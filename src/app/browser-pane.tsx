@@ -13,6 +13,7 @@ import {
   ShieldOff,
   X,
 } from "lucide-react";
+import { addressFromTyped } from "../../shared/browser-address";
 import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
 import { t, useLanguage } from "../i18n";
 import { BrowserHandoffCard } from "./browser-handoff";
@@ -267,8 +268,10 @@ export function BrowserPane({
 
   const handleNavigate = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!bridge || !urlDraft.trim()) return;
-    const raw = urlDraft.trim();
+    // Words that are not an address become a search here, before the remote tunnel looks at the host:
+    // `localhost:5173` only names this machine's port once it has its scheme.
+    const raw = addressFromTyped(urlDraft);
+    if (!bridge || raw === null) return;
     if (machineId && meshBridge) {
       try {
         const res = await meshBridge.resolveBrowserUrl({ url: raw, machineId });
@@ -377,7 +380,7 @@ export function BrowserPane({
             type="text"
             value={urlDraft}
             onChange={(e) => setUrlDraft(e.target.value)}
-            placeholder={t("https:// 또는 localhost:5173")}
+            placeholder={t("검색하거나 주소 입력")}
             aria-label={t("브라우저 주소")}
           />
         </form>

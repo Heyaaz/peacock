@@ -1496,7 +1496,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "뒤로": "Back",
   "앞으로": "Forward",
   "새로고침": "Reload",
-  "https:// 또는 localhost:5173": "https:// or localhost:5173",
+  "검색하거나 주소 입력": "Search or type an address",
   "브라우저 주소": "Browser address",
   "에이전트 제어 권한 회수 (Take back)": "Revoke agent control (Take back)",
   "에이전트 브라우저 제어 허용 (Scoped CDP)": "Allow agent browser control (Scoped CDP)",

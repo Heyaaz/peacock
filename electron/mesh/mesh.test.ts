@@ -12,7 +12,7 @@ import {
   type ByteLink,
   type Unsubscribe,
 } from "../doriterm/crypto/index.js";
-import { normalizeBrowsableUrl } from "./browser-pane-views.js";
+import { browsableAddressFromTyped, normalizeBrowsableUrl } from "./browser-pane-views.js";
 import { byteLinkToHcTransport } from "./byte-link-transport.js";
 import { MeshLedgerService } from "./mesh-ledger.js";
 import { MeshStore } from "./mesh-store.js";
@@ -184,6 +184,22 @@ describe("BrowserPane URL guard", () => {
     expect(normalizeBrowsableUrl("file:///etc/passwd")).toBeNull();
     expect(normalizeBrowsableUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeBrowsableUrl("data:text/html,hi")).toBeNull();
+  });
+
+  it("refuses text that is not an address where a page navigates on its own, rather than searching it", () => {
+    expect(normalizeBrowsableUrl("react hooks")).toBeNull();
+    expect(normalizeBrowsableUrl("blob:https://example.com/1234")).toBeNull();
+  });
+
+  it("sends typed words to a search and still refuses the schemes the pane may not load (#274)", () => {
+    expect(browsableAddressFromTyped("react hooks")).toBe("https://www.google.com/search?q=react%20hooks");
+    expect(browsableAddressFromTyped("example.com")).toBe("https://example.com/");
+    expect(browsableAddressFromTyped("localhost:5173")).toBe("http://localhost:5173/");
+    expect(browsableAddressFromTyped("https://terminal.dori.bot/#top")).toBe("https://terminal.dori.bot/#top");
+    expect(browsableAddressFromTyped("file:///etc/passwd")).toBeNull();
+    expect(browsableAddressFromTyped("javascript:alert(1)")).toBeNull();
+    expect(browsableAddressFromTyped("data:text/html,hi")).toBeNull();
+    expect(browsableAddressFromTyped("   ")).toBeNull();
   });
 });
 
