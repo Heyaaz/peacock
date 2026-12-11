@@ -90,10 +90,10 @@ import {
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { Collapse } from "./collapse";
-import { insideModalDialog } from "./composer-focus";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
 import { attachmentRefs, discardDraft, draftSaver } from "../composer-draft-store";
+import { modalDialogOpen } from "./shell-model";
 import { useStoredDraft } from "./use-stored-draft";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
 import { CommandList } from "./composer-command-list";
@@ -765,7 +765,7 @@ export const Composer = memo(function Composer({
   // The draft survives a reload or a restart: it is kept in storage as it changes, and the one the
   // last page kept for this session is put back the first time the session is shown. It sits after
   // the effects above because those settle which session the state belongs to.
-  useStoredDraft({
+  const releaseMissingAttachments = useStoredDraft({
     sessionId,
     ownerRef: draftSessionRef,
     changes: [value, images, files, pastes],
@@ -825,8 +825,9 @@ export const Composer = memo(function Composer({
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
       if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
-      // Shift+Tab inside a dialog moves its focus; it is not the effort shortcut there.
-      if (insideModalDialog(event.target)) return;
+      // Shift+Tab with a dialog open moves its focus; it is not the effort shortcut. The dialog,
+      // not the key's target, decides: a click on its picture leaves the focus on the page behind.
+      if (modalDialogOpen(document)) return;
       event.preventDefault();
       event.stopPropagation();
       applyEffortCycle();
@@ -1598,7 +1599,13 @@ export const Composer = memo(function Composer({
             );
           }}
         />
-        <RejectedFiles rejected={rejected} onDismiss={() => setRejected([])} />
+        <RejectedFiles
+          rejected={rejected}
+          onDismiss={() => {
+            setRejected([]);
+            releaseMissingAttachments();
+          }}
+        />
       </Collapse>
       {readOnly && (
         <small className="composer-readonly">

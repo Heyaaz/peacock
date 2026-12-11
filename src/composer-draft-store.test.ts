@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DRAFT_ALL_PASTES_MAX_CHARS,
   DRAFT_KEPT_MS,
   DRAFT_KEY_PREFIX,
   DRAFT_PASTES_MAX_CHARS,
   DRAFT_SAVE_DELAY_MS,
-  DRAFT_STORE_MAX_CHARS,
   attachmentRefs,
   claimStoredDraft,
   contentIsEmpty,
@@ -16,6 +16,7 @@ import {
   isExpired,
   parseStoredDraft,
   readStoredDraft,
+  releaseUnrestoredAttachments,
   removeStoredDraft,
   sameContent,
   sweepStoredDrafts,
@@ -201,7 +202,8 @@ describe("the stored draft", () => {
     });
   });
 
-  it("keeps nothing, and does not throw, when even the words do not fit", () => {
+  it("keeps nothing, forgetting the earlier version, and does not throw, when the storage refuses even the words", () => {
+    writeStoredDraft("s1", content({ text: "earlier" }), storage, NOW);
     storage.quota = 10;
     expect(() => writeStoredDraft("s1", content(), storage, NOW)).not.toThrow();
     expect(storage.data.size).toBe(0);
@@ -228,11 +230,17 @@ describe("how much of a draft is kept", () => {
     storage = new FakeStorage();
   });
 
-  /** A kept draft of `chars` characters, written as a page that kept it would have. */
-  function seedOther(sessionId: string, chars: number): void {
+  /** A kept draft with `text` characters of words and `pasted` of paste, written as a page that kept it would have. */
+  function seedOther(sessionId: string, { text = 0, pasted = 0 }: { text?: number; pasted?: number }): void {
     storage.setItem(
       draftKey(sessionId),
-      JSON.stringify({ version: 1, text: "x".repeat(chars), pastes: [], attachments: [], savedAt: NOW }),
+      JSON.stringify({
+        version: 1,
+        text: "x".repeat(text),
+        pastes: pasted > 0 ? ["p".repeat(pasted)] : [],
+        attachments: [],
+        savedAt: NOW,
+      }),
     );
   }
 
@@ -252,13 +260,19 @@ describe("how much of a draft is kept", () => {
     expect(readStoredDraft("s2", storage, NOW)?.pastes).toEqual([]);
   });
 
-  it("drops the pastes when the drafts together would pass the limit, and keeps the words", () => {
-    seedOther("a", DRAFT_STORE_MAX_CHARS - 50_000);
+  it("drops the pastes when the pastes of all the drafts together would pass the limit, and keeps the words", () => {
+    seedOther("a", { pasted: DRAFT_ALL_PASTES_MAX_CHARS - 50_000 });
     writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
     expect(readStoredDraft("b", storage, NOW)).toMatchObject({ text: "half written", pastes: [] });
     // Room enough for the same pastes in a store with less in it.
     storage.removeItem(draftKey("a"));
-    seedOther("a", 100_000);
+    seedOther("a", { pasted: 100_000 });
+    writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
+    expect(readStoredDraft("b", storage, NOW)?.pastes).toHaveLength(1);
+  });
+
+  it("does not count the words of other drafts against the pastes", () => {
+    seedOther("a", { text: DRAFT_ALL_PASTES_MAX_CHARS });
     writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
     expect(readStoredDraft("b", storage, NOW)?.pastes).toHaveLength(1);
   });
@@ -270,13 +284,17 @@ describe("how much of a draft is kept", () => {
     expect(readStoredDraft("s1", storage, NOW)?.pastes).toHaveLength(1);
   });
 
-  it("keeps nothing, and forgets the earlier version, when even the words would pass the limit", () => {
+  it("keeps the words, in place of the earlier version, however much the other drafts hold", () => {
     writeStoredDraft("s1", content({ text: "earlier" }), storage, NOW);
-    seedOther("a", DRAFT_STORE_MAX_CHARS - 100);
-    writeStoredDraft("s1", content({ text: "t".repeat(5_000) }), storage, NOW);
-    expect(storage.getItem(draftKey("s1"))).toBeNull();
+    seedOther("a", { text: DRAFT_ALL_PASTES_MAX_CHARS, pasted: DRAFT_ALL_PASTES_MAX_CHARS });
+    const attachments = [{ kind: "image" as const, name: "a.png" }];
+    writeStoredDraft("s1", content({ text: "t".repeat(5_000), attachments }), storage, NOW);
+    expect(readStoredDraft("s1", storage, NOW)).toMatchObject({ text: "t".repeat(5_000), pastes: [], attachments });
+    // A draft with pastes of its own does not lose its words to them either.
+    writeStoredDraft("s1", content({ text: "t".repeat(5_000), pastes: ["p".repeat(5_000)] }), storage, NOW);
+    expect(readStoredDraft("s1", storage, NOW)).toMatchObject({ text: "t".repeat(5_000), pastes: [] });
     // The other draft is left as it was.
-    expect(storage.getItem(draftKey("a"))).not.toBeNull();
+    expect(readStoredDraft("a", storage, NOW)?.pastes).toHaveLength(1);
   });
 
   it("is not rewritten when only the pastes that never fit change", () => {
@@ -331,6 +349,16 @@ describe("attachments a kept draft names that are not back", () => {
     expect(
       withUnrestoredAttachments("s2", content({ attachments: [{ kind: "image", name: "dropped.log" }] })).attachments,
     ).toHaveLength(2);
+  });
+
+  it("stops naming them once released, and says whether there were any", () => {
+    holdUnrestoredAttachments("s1", [image, log]);
+    holdUnrestoredAttachments("s2", [log]);
+    expect(releaseUnrestoredAttachments("s1")).toBe(true);
+    expect(withUnrestoredAttachments("s1", content({ attachments: [mention] })).attachments).toEqual([mention]);
+    expect(releaseUnrestoredAttachments("s1")).toBe(false);
+    // Another session's are still waiting.
+    expect(withUnrestoredAttachments("s2", content()).attachments).toEqual([log]);
   });
 
   it("keeps each session's to itself, and forgets them when the draft is discarded", () => {
