@@ -316,6 +316,26 @@ function installWorkspace(present: string[]) {
   return attachWorkspaceFiles;
 }
 
+/** The desktop bridge for files dropped on the composer: every file has a path and is accepted. */
+function installBridge() {
+  installWorkspace([]);
+  const settings = (window as unknown as { agentControlDesktop: { settings: Record<string, unknown> } }).agentControlDesktop.settings;
+  settings.isNativeFile = () => true;
+  settings.prepareFiles = async (files: File[]) =>
+    files.map((file) => ({ id: `file-${file.name}`, name: file.name, mimeType: "text/plain", size: 1, token: "t".repeat(43) }));
+  settings.prepareImages = async (files: File[]) =>
+    files.map((file) => ({ id: `image-${file.name}`, name: file.name, mimeType: file.type, token: "t".repeat(43), data: "AAAA" }));
+}
+
+async function dropFiles(shell: HTMLElement, files: File[]): Promise<void> {
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files } });
+  await act(async () => {
+    shell.dispatchEvent(event);
+    await Promise.resolve();
+  });
+}
+
 describe("attachments in a kept draft", () => {
   const attachments: DraftAttachmentRef[] = [
     { kind: "file", name: "a.ts", label: "src/a.ts" },
@@ -343,9 +363,10 @@ describe("attachments in a kept draft", () => {
         "dropped.log: 앱을 다시 시작하거나 새로 고친 뒤에는 되살릴 수 없습니다. 다시 첨부하세요.",
       ]);
       expect(test.textarea().value).toBe("see these");
-      // What is back is kept; what is not is no longer claimed by the stored draft.
+      // What is back is kept, and so is what is still to be attached again: the stored draft goes on
+      // naming it, in the draft written as it was restored and after.
       await advance(DRAFT_SAVE_DELAY_MS);
-      expect(stored(id)?.attachments).toEqual([{ kind: "file", name: "a.ts", label: "src/a.ts" }]);
+      expect(stored(id)).toMatchObject({ savedAt: NOW, attachments });
     } finally {
       await test.close();
     }
@@ -360,6 +381,74 @@ describe("attachments in a kept draft", () => {
       expect(lines(test.node)).toEqual([
         expect.stringMatching(/^src\/a\.ts: 앱을 다시 시작하거나/u),
       ]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("names what is not back in the draft written as it is restored, before anything is asked for again", async () => {
+    const id = crypto.randomUUID();
+    const refs: DraftAttachmentRef[] = [
+      { kind: "image", name: "shot.png" },
+      { kind: "file", name: "dropped.log" },
+    ];
+    seed(id, { text: "", attachments: refs });
+    const test = await mount({ sessionId: id });
+    try {
+      // The write that follows the restore, and every later one, still names both.
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(stored(id)?.attachments).toEqual(refs);
+      await type(test.textarea(), "typing meanwhile");
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(stored(id)).toMatchObject({ text: "typing meanwhile", attachments: refs });
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("stops naming a file once it is attached again, and does not bring the name back when it is removed", async () => {
+    installBridge();
+    const id = crypto.randomUUID();
+    seed(id, {
+      text: "",
+      attachments: [
+        { kind: "image", name: "shot.png" },
+        { kind: "file", name: "dropped.log" },
+      ],
+    });
+    const test = await mount({ sessionId: id });
+    try {
+      await advance(DRAFT_SAVE_DELAY_MS);
+      await dropFiles(test.node, [new File(["x"], "dropped.log", { type: "text/plain" })]);
+      await advance(DRAFT_SAVE_DELAY_MS);
+      // The new attachment answers for the old name: one entry for it, and the image still to come.
+      expect(stored(id)?.attachments).toEqual([
+        { kind: "file", name: "dropped.log" },
+        { kind: "image", name: "shot.png" },
+      ]);
+      await act(async () =>
+        test.node.querySelector<HTMLButtonElement>('.attachment-chip button[aria-label="Remove dropped.log"]')!.click(),
+      );
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(stored(id)?.attachments).toEqual([{ kind: "image", name: "shot.png" }]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("forgets what was still to be attached once the message is sent", async () => {
+    const id = crypto.randomUUID();
+    seed(id, { text: "words", attachments: [{ kind: "image", name: "shot.png" }] });
+    const test = await mount({ sessionId: id });
+    try {
+      await advance(DRAFT_SAVE_DELAY_MS);
+      await act(async () => {
+        test.textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(window.localStorage.getItem(draftKey(id))).toBeNull();
+      await type(test.textarea(), "the next message");
+      await advance(DRAFT_SAVE_DELAY_MS);
+      expect(stored(id)).toMatchObject({ text: "the next message", attachments: [] });
     } finally {
       await test.close();
     }

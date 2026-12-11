@@ -90,9 +90,10 @@ import {
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { Collapse } from "./collapse";
+import { insideModalDialog } from "./composer-focus";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
-import { attachmentRefs, draftSaver } from "../composer-draft-store";
+import { attachmentRefs, discardDraft, draftSaver } from "../composer-draft-store";
 import { useStoredDraft } from "./use-stored-draft";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
 import { CommandList } from "./composer-command-list";
@@ -824,6 +825,8 @@ export const Composer = memo(function Composer({
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
       if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
+      // Shift+Tab inside a dialog moves its focus; it is not the effort shortcut there.
+      if (insideModalDialog(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       applyEffortCycle();
@@ -1177,7 +1180,7 @@ export const Composer = memo(function Composer({
     setPasteNotice("");
     setRejected([]);
     // The message is on its way: the draft that was kept for it must not come back after a restart.
-    draftSaver.discard(sessionId);
+    discardDraft(sessionId);
     // Clicking the send arrow removes that focused button when the draft clears and
     // leaves focus on <body>. The advertised second Enter can only reach handleKeyDown
     // when the textarea owns focus, so restore it after every submission.

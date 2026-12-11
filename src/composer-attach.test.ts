@@ -13,6 +13,7 @@ import {
   unreadableReason,
 } from "./composer-attach";
 import type { AttachmentBridge } from "./composer-attach";
+import { inlineImageAttachment } from "./composer-utils";
 
 function file(name: string, type: string, size = 10): File {
   const made = new File(["x"], name, { type });
@@ -210,6 +211,23 @@ describe("prepareIntake", () => {
     });
     expect(result.files.map((entry) => entry.name)).toEqual(["pic.png"]);
     expect(result.images).toEqual([]);
+  });
+
+  it("gives every image read in its own id, even when they are read in the same millisecond", async () => {
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const pictures = ["a.png", "b.png", "c.png"].map((name) => new File([png], name, { type: "image/png" }));
+    // Prepared one after the other, so a clock reading and a position in the batch used to repeat.
+    for (let run = 0; run < 20; run += 1) {
+      const result = await prepareIntake({
+        files: pictures,
+        room,
+        bridge: undefined,
+        inlineImage: inlineImageAttachment,
+      });
+      const ids = result.images.map((entry) => entry.id);
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(3);
+    }
   });
 
   it("is empty for nothing", async () => {

@@ -281,6 +281,19 @@ describe("composer refusals", () => {
     }
   });
 
+  it("removes only the image whose button was pressed, among several read in together", async () => {
+    // No desktop bridge: every image is read into the message, one after the other.
+    const test = await mount();
+    try {
+      await drop(test.shell, [file("a.png", "image/png"), file("b.png", "image/png"), file("c.png", "image/png")]);
+      expect(imageNames(test.shell)).toEqual(["a.png", "b.png", "c.png"]);
+      await act(async () => test.shell.querySelector<HTMLButtonElement>('.composer-images button[aria-label="Remove a.png"]')!.click());
+      expect(imageNames(test.shell)).toEqual(["b.png", "c.png"]);
+    } finally {
+      await test.close();
+    }
+  });
+
   it("reads images in and refuses files on a device without the desktop bridge", async () => {
     const test = await mount();
     try {

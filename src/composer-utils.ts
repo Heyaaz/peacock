@@ -147,13 +147,19 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** One image read straight into the message, for a file with no native path to lease. */
-export async function inlineImageAttachment(file: File, index = 0): Promise<ImageAttachment> {
+/**
+ * One image read straight into the message, for a file with no native path to lease.
+ *
+ * The id is what removing, keying and discarding the attachment go by, so it is unique on its own:
+ * a clock reading with a position in the batch repeated whenever two images were read in the same
+ * millisecond, which is every batch whose files are prepared one after the other.
+ */
+export async function inlineImageAttachment(file: File): Promise<ImageAttachment> {
   if (!IMAGE_MIME_TYPES.has(file.type))
     throw new Error(`${file.name} is not a supported PNG, JPEG, WebP, or GIF image`);
   if (file.size > MAX_IMAGE_BYTES) throw new Error(`${file.name} exceeds the 10 MB image limit`);
   return {
-    id: `drop-${Date.now()}-${index}`,
+    id: `drop-${crypto.randomUUID()}`,
     name: file.name,
     mimeType: file.type,
     data: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
@@ -167,7 +173,7 @@ export async function droppedImageAttachments(
   if (files.length === 0) return [];
   if (existingCount + files.length > MAX_MESSAGE_IMAGES)
     throw new Error("Attach at most 6 images per message");
-  return Promise.all(files.map((file, index) => inlineImageAttachment(file, index)));
+  return Promise.all(files.map((file) => inlineImageAttachment(file)));
 }
 
 export function resolveModelPreset(

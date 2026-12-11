@@ -18,3 +18,15 @@ export function focusComposerInput(root: ParentNode | null): boolean {
   input.setSelectionRange(end, end);
   return true;
 }
+
+/**
+ * Whether `target` sits inside a modal dialog (`aria-modal="true"`).
+ *
+ * A window-wide shortcut must stay out of a dialog's keys: the dialog traps focus with Tab and
+ * Shift+Tab, and a shortcut that listens on the window ahead of it would take the key and leave the
+ * focus where it was. That goes for any dialog -- the image viewer, the shortcut list, a settings
+ * panel -- so the test is the attribute they share, as `modalDialogOpen` reads it.
+ */
+export function insideModalDialog(target: EventTarget | null | undefined): boolean {
+  return target instanceof Element && target.closest('[aria-modal="true"]') !== null;
+}

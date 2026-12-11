@@ -7,7 +7,7 @@ import { SETTINGS_IPC } from "../shared/settings-ipc.js";
 import { hostText, setHostLanguage } from "./host-text.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import { AttachmentStore } from "./attachment-store.js";
-import { imageAttachments, registerSettingsIpcHandlers } from "./settings-ipc-handlers.js";
+import { imageAttachment, imageAttachments, registerSettingsIpcHandlers } from "./settings-ipc-handlers.js";
 import { SettingsStore } from "./settings-store.js";
 import { ProjectSettingsStore } from "./project-settings-store.js";
 
@@ -366,6 +366,28 @@ describe("workspace inspection with project settings", () => {
 });
 
 describe("imageAttachments", () => {
+  it("gives every image its own id, whether prepared as a batch or one call at a time", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "gajae-images-"));
+    try {
+      const pictures = ["a.png", "b.png", "c.png"].map((name) => {
+        const file = path.join(directory, name);
+        writeFileSync(file, "png");
+        return file;
+      });
+      const store = new AttachmentStore();
+      store.activateSender(7);
+      // The picker calls once per file, so the position in a batch is always the same.
+      const oneByOne = [];
+      for (const picture of pictures) oneByOne.push(await imageAttachment(picture, store, 7));
+      const batch = await imageAttachments(pictures, store, 7);
+      const ids = [...oneByOne, ...batch].map((image) => image.id);
+      expect(ids).toHaveLength(6);
+      expect(new Set(ids).size).toBe(6);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("revokes the tokens already issued when a later image fails", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "gajae-images-"));
     try {

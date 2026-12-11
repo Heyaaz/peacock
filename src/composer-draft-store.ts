@@ -18,6 +18,17 @@ export const DRAFT_KEY_PREFIX = "peacock.composer.draft.";
 export const DRAFT_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 /** Typing is written out this long after the last key, so a burst is one write. */
 export const DRAFT_SAVE_DELAY_MS = 400;
+/**
+ * The characters of long pastes one draft keeps. A paste is kept in plain text for 30 days, so how
+ * much of it is held is bounded: past this the draft is kept without its pastes.
+ */
+export const DRAFT_PASTES_MAX_CHARS = 200_000;
+/**
+ * The characters all kept drafts take together. The window's storage is small and shared with
+ * what the app keeps there for other things (a remote pairing among them), and those must still
+ * fit when someone has left many long drafts behind.
+ */
+export const DRAFT_STORE_MAX_CHARS = 1_000_000;
 
 /** What is remembered of an attachment: enough to name it, and to ask for it again if it was an `@` file. */
 export interface DraftAttachmentRef {
@@ -168,13 +179,26 @@ export function removeStoredDraft(
   }
 }
 
+/** What the other kept drafts take, read without parsing them. */
+function otherDraftChars(storage: DraftStorage, exceptKey: string): number {
+  let total = 0;
+  for (let index = storage.length - 1; index >= 0; index -= 1) {
+    const key = storage.key(index);
+    if (!key || key === exceptKey || !key.startsWith(DRAFT_KEY_PREFIX)) continue;
+    total += storage.getItem(key)?.length ?? 0;
+  }
+  return total;
+}
+
 /**
  * Keep a draft, or forget the session's when there is nothing in it. Unchanged contents leave the
  * stored draft as it is, so opening the app does not make an old draft look new.
  *
- * Storage is small and a paste is not: when the whole draft does not fit, what is kept is the words
- * and the attachment names without the pastes, and failing that nothing -- a draft that cannot be kept
- * must never stop a message from being typed or sent.
+ * Storage is small and a paste is not. The pastes are kept only while they are within
+ * `DRAFT_PASTES_MAX_CHARS` and the drafts together within `DRAFT_STORE_MAX_CHARS`; otherwise what is kept
+ * is the words and the attachment names without them, and when even that does not fit, or the
+ * storage refuses it, nothing -- the draft of an earlier edit is not left to come back in its place.
+ * A draft that cannot be kept must never stop a message from being typed or sent.
  */
 export function writeStoredDraft(
   sessionId: string,
@@ -190,18 +214,25 @@ export function writeStoredDraft(
       return;
     }
     const existing = parseStoredDraft(storage.getItem(key), now);
-    if (existing && sameContent(existing, content)) return;
-    const attempts: DraftContent[] = [content, { ...content, pastes: [] }];
+    const withoutPastes: DraftContent = { ...content, pastes: [] };
+    const pasteChars = content.pastes.reduce((sum, paste) => sum + paste.length, 0);
+    const attempts: DraftContent[] =
+      content.pastes.length > 0 && pasteChars <= DRAFT_PASTES_MAX_CHARS ? [content, withoutPastes] : [withoutPastes];
+    const others = otherDraftChars(storage, key);
     for (const attempt of attempts) {
-      const stored: StoredDraft = {
+      // What would be kept is compared, not what was typed: a draft whose pastes never fit is
+      // unchanged when only they differ.
+      if (existing && sameContent(existing, attempt)) return;
+      const json = JSON.stringify({
         version: 1,
         text: attempt.text,
         pastes: [...attempt.pastes],
         attachments: [...attempt.attachments],
         savedAt: now,
-      };
+      } satisfies StoredDraft);
+      if (others + json.length > DRAFT_STORE_MAX_CHARS) continue;
       try {
-        storage.setItem(key, JSON.stringify(stored));
+        storage.setItem(key, json);
         return;
       } catch {
         // Over the quota: try again with less.
@@ -292,6 +323,48 @@ if (typeof window !== "undefined") {
   });
 }
 
+/**
+ * Attachments a kept draft names that this page has not got back: the ones that could not be leased
+ * again, and the ones still being asked for. They stay in what is written, so a draft saved before
+ * they are attached again (or before the page is closed) still names them, until the person attaches
+ * the file again or sends the message.
+ */
+const unrestored = new Map<string, DraftAttachmentRef[]>();
+
+/** Whether `present` is the attachment a kept ref asked for: the same kind, and the same @ path or name. */
+function covers(present: DraftAttachmentRef, ref: DraftAttachmentRef): boolean {
+  if (present.kind !== ref.kind) return false;
+  return present.label && ref.label ? present.label === ref.label : present.name === ref.name;
+}
+
+export function holdUnrestoredAttachments(sessionId: string, refs: readonly DraftAttachmentRef[]): void {
+  if (refs.length > 0) unrestored.set(sessionId, [...refs]);
+  else unrestored.delete(sessionId);
+}
+
+/**
+ * The draft with the attachments still missing added to its names. One that is attached now (the
+ * file attached again, or leased again by the restore) no longer counts as missing and is not
+ * brought back by being removed; each attachment answers for one name.
+ */
+export function withUnrestoredAttachments(sessionId: string, content: DraftContent): DraftContent {
+  const missing = unrestored.get(sessionId);
+  if (!missing) return content;
+  const remaining = [...missing];
+  for (const present of content.attachments) {
+    const index = remaining.findIndex((ref) => covers(present, ref));
+    if (index >= 0) remaining.splice(index, 1);
+  }
+  holdUnrestoredAttachments(sessionId, remaining);
+  return remaining.length === 0 ? content : { ...content, attachments: [...content.attachments, ...remaining] };
+}
+
+/** The message was sent: nothing the draft named is waiting to be attached any more, and the draft goes. */
+export function discardDraft(sessionId: string): void {
+  unrestored.delete(sessionId);
+  draftSaver.discard(sessionId);
+}
+
 const claimed = new Set<string>();
 let swept = false;
 
@@ -321,5 +394,6 @@ export function draftClaimed(sessionId: string): boolean {
 /** For a test: a new page has claimed nothing yet. */
 export function forgetDraftClaims(): void {
   claimed.clear();
+  unrestored.clear();
   swept = false;
 }
