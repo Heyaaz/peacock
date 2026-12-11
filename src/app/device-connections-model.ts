@@ -84,7 +84,7 @@ export function phoneNode(device: RemoteDeviceSummary, remote: RemoteAccessState
 export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState | undefined, now: number): MapNode {
   const tone: LinkTone = !uplink?.enabled
     ? "off"
-    : uplink.status === "error"
+    : uplink.status === "error" || waitsForAddress(uplink)
       ? "error"
       : uplink.status !== "connected"
         ? "connecting"
@@ -95,7 +95,9 @@ export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState
     tone === "off"
       ? t("접속 허용 꺼짐")
       : tone === "error"
-        ? t("중계 서버 연결 오류")
+        ? waitsForAddress(uplink)
+          ? t("중계 서버 주소 없음")
+          : t("중계 서버 연결 오류")
         : tone === "connecting"
           ? t("중계 서버에 연결 중")
           : tone === "connected"
@@ -112,6 +114,14 @@ export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState
     tone,
     status: `${t("중계 서버")} · ${state}`,
   };
+}
+
+/**
+ * On with no relay address (a hand-edited file, or one from before #293): the host does not start, it waits for one,
+ * so neither the switch nor a device's line may read as on its way.
+ */
+function waitsForAddress(uplink: HostUplinkState | undefined): boolean {
+  return uplink?.enabled === true && uplink.status === "stopped" && !uplink.relayUrl.trim();
 }
 
 /** Another computer this Mac connects to, always through the relay server. */
@@ -281,7 +291,7 @@ export function uplinkStatusLabel(uplink: HostUplinkState | undefined): string {
     case "error":
       return t`오류: ${uplink.lastError ? t(uplink.lastError) : t("연결 실패")}`;
     default:
-      return t("켜는 중…");
+      return waitsForAddress(uplink) ? t("켜짐 · 중계 서버 주소가 없어 기다리는 중") : t("켜는 중…");
   }
 }
 

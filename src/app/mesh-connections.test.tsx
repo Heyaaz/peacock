@@ -100,6 +100,10 @@ describe("useMesh", () => {
       // Saving the address keeps the switch where the host last left it (on, here).
       await act(async () => void (await mesh.current().saveRelay()));
       expect(setHostUplink).toHaveBeenLastCalledWith({ enabled: true, relayUrl: "wss://typed.example" });
+      // Switching off leaves the saved address alone, whatever is typed in the field.
+      await act(async () => mesh.current().setRelayDraft("wss://half.typ"));
+      await act(async () => void (await mesh.current().setAllowed(false)));
+      expect(setHostUplink.mock.lastCall).toEqual([{ enabled: false }]);
     } finally {
       mesh.unmount();
     }

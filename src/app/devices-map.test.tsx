@@ -23,6 +23,7 @@ import {
   NODE_HEIGHT,
   phoneNode,
   recentlySeen,
+  uplinkStatusLabel,
   type MapNode,
 } from "./device-connections-model";
 import { DevicesMap } from "./devices-map";
@@ -109,6 +110,15 @@ describe("map nodes", () => {
     expect(idle.tone).toBe("idle");
     expect(idle.path).toBe("relay");
     expect(idle.status).toBe("중계 서버 · 접속 가능");
+  });
+
+  it("does not call an uplink left on with no address on its way, and says what it waits for", () => {
+    const waiting = uplink({ status: "stopped", relayUrl: "" });
+    expect(uplinkStatusLabel(waiting)).toBe("켜짐 · 중계 서버 주소가 없어 기다리는 중");
+    expect(clientNode(client(), waiting, NOW)).toMatchObject({ tone: "error", status: "중계 서버 · 중계 서버 주소 없음" });
+    // With an address, a stopped uplink that is on is only between switching on and starting.
+    expect(uplinkStatusLabel(uplink({ status: "stopped" }))).toBe("켜는 중…");
+    expect(clientNode(client(), uplink({ status: "stopped" }), NOW).tone).toBe("connecting");
   });
 
   it("calls a relay device 접속 중 only while the host has a session open for it", () => {

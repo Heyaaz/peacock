@@ -194,7 +194,8 @@ function JoinComputer({ mesh, onConnected }: { mesh: MeshConnections; onConnecte
   // A link carries its own relay; a code is looked up on one, so it needs an address.
   const relayForCode = relayInput.trim() || mesh.relay;
   const relayMissing = joinMode === "code" && !relayForCode;
-  const showRelay = moreOpen || relayMissing;
+  // Once something is typed the field stays, or the first character would hide it again.
+  const showRelay = moreOpen || relayMissing || relayInput !== "";
   const optional = {
     ...(name.trim() ? { name: name.trim() } : {}),
     ...(relayInput.trim() ? { relayUrl: relayInput.trim() } : {}),
@@ -319,7 +320,11 @@ function JoinComputer({ mesh, onConnected }: { mesh: MeshConnections; onConnecte
             placeholder="wss://relay.example.com"
             value={relayInput}
             spellCheck={false}
-            onChange={(event) => setRelayInput(event.target.value)}
+            onChange={(event) => {
+              setRelayInput(event.target.value);
+              // A code looked up on one relay says nothing about the same code on another: look it up again.
+              setLookup(null);
+            }}
           />
           <small>{t("비워 두면 연결 링크에 든 주소나 이 Mac의 중계 서버를 씁니다.")}</small>
         </label>

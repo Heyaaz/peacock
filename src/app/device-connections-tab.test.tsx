@@ -340,10 +340,14 @@ describe("+ 기기 추가", () => {
       const relay = flow.querySelector<HTMLInputElement>('input[placeholder="wss://relay.example.com"]')!;
       await act(async () => type(relay, "wss://relay.example"));
       expect(lookup.disabled).toBe(false);
+      expect(relay.isConnected).toBe(true);
       await act(async () => lookup.click());
       expect(mesh.bridge.lookupCode).toHaveBeenCalledWith({ code: "ABCD 2345", relayUrl: "wss://relay.example" });
       // The looked-up security code is there to compare before connecting.
       expect(flow.querySelector<HTMLInputElement>('input[value="XXXX YYYY"]')).not.toBeNull();
+      // Another relay: what was looked up on the first one is put away.
+      await act(async () => type(relay, "wss://other.example"));
+      expect(flow.querySelector<HTMLInputElement>('input[value="XXXX YYYY"]')).toBeNull();
     } finally {
       page.unmount();
     }

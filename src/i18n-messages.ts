@@ -1826,6 +1826,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "접속 중": "Connected now",
   "접속 가능": "Can connect",
   "최근 접속": "Recently connected",
+  "중계 서버 주소 없음": "No relay server address",
+  "켜짐 · 중계 서버 주소가 없어 기다리는 중": "On · waiting for a relay server address",
   "예전 기본 중계 서버(공용)를 더 쓰지 않아 접속 허용을 껐습니다. 중계 서버 주소를 넣고 다시 켜 주세요.":
     "Peacock no longer uses the old default relay server (shared), so it turned off access to this Mac. Enter a relay server address and turn it back on.",
   "접속 허용 꺼짐": "Access off",

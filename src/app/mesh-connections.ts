@@ -184,8 +184,9 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
     hostQr,
     relayNotice,
     closeRelayNotice: () => setRelayNotice(false),
+    // Switching off sends no address: what is half-typed in the field is not saved by the way.
     setAllowed: (enabled) =>
-      run("uplink", () => bridge.setHostUplink({ enabled, relayUrl: relayToSend() })),
+      run("uplink", () => bridge.setHostUplink(enabled ? { enabled, relayUrl: relayToSend() } : { enabled })),
     saveRelay: () =>
       run("relay-save", () =>
         bridge.setHostUplink({
