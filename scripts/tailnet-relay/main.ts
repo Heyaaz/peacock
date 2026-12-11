@@ -1,7 +1,7 @@
 /**
  * CLI for the tailnet relay (relay.ts). Built into one dependency-free file by `npm run relay:build`:
  *
- *   node tailnet-relay.mjs --host 100.109.60.67 --port 8787
+ *   node tailnet-relay.mjs --host 100.x.y.z --port 8787
  *
  * Options (each also read from the environment):
  *   --host <addr>      RELAY_HOST     address to bind (default 127.0.0.1)
@@ -18,7 +18,7 @@ const USAGE = [
   "",
   "  --host <addr>    address to bind (env RELAY_HOST, default 127.0.0.1)",
   "  --port <n>       port to bind (env RELAY_PORT, default 8787)",
-  "  --origin <url>   relay URL hosts dial, e.g. http://100.109.60.67:8787; repeatable",
+  "  --origin <url>   relay URL hosts dial, e.g. http://100.x.y.z:8787; repeatable",
   "                   (env RELAY_ORIGINS, comma-separated; default http://<host>:<port>)",
 ].join("\n");
 
