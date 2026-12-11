@@ -25,6 +25,7 @@ import { Menu, Plus, X } from "lucide-react";
 import { TerminalView } from "./terminal-view";
 import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalChatComposer } from "./terminal-chat-composer";
+import { ComposerLimitNote } from "./composer-limit-note";
 import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionAllowance, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
 import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
 import { canHandoffFrom } from "../../shared/provider-handoff";
@@ -2233,6 +2234,7 @@ export default function App() {
                 />
                 </>
                 )}
+                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} />
               </div>
             </section>
             {agentChat ? (

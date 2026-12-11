@@ -1764,6 +1764,15 @@
   text-align: right;
   white-space: nowrap;
 }
+/* One quiet line under the composer when the session's provider is nearly out (composer-limit-note.tsx). */
+.composer-limit-note {
+  margin: 0;
+  padding: 7px 12px 0;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 
 .header-avatar img,
 .inspector-avatar img {
