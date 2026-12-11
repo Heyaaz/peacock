@@ -11,7 +11,6 @@ import type {
 } from "../../shared/mesh-ipc.js";
 import {
   base64urlDecode,
-  DEFAULT_RELAY_URL,
   fingerprintOf,
   normalizePairingCode,
   parsePairingLink,
@@ -29,6 +28,7 @@ import {
 import { HcConnection, type HelloInfo } from "../herdr-core/connection.js";
 import { byteLinkToHcTransport } from "./byte-link-transport.js";
 import type { MeshStore, StoredRemoteMachine } from "./mesh-store.js";
+import { requireRelayUrl } from "./relay-required.js";
 
 const MAX_READ_BYTES = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES = 512 * 1024;
@@ -84,15 +84,16 @@ export class RemoteMachineManager {
   /**
    * The relay a typed code is looked up on when the user names none: the relay this Peacock's own host uplink uses.
    * Someone who moved their host to a private relay pairs on that relay too, so an empty field must not send the
-   * lookup to the shared default. Without a configured uplink this is the shared default anyway.
+   * lookup anywhere else. With neither there is no relay to ask (#293), and the person has to enter one.
    */
   private codeRelayUrl(relayUrl?: string): string {
-    return relayUrl?.trim() || this.store.hostUplinkConfig.relayUrl.trim() || DEFAULT_RELAY_URL;
+    return requireRelayUrl(relayUrl?.trim() || this.store.hostUplinkConfig.relayUrl);
   }
 
   async lookupCode(codeInput: string, relayUrl?: string): Promise<PairCodeLookupResult> {
-    const code = normalizePairingCode(codeInput);
+    // The relay is checked first: a missing address is the thing the person has to fix before the code matters.
     const relay = this.codeRelayUrl(relayUrl);
+    const code = normalizePairingCode(codeInput);
     const record = await lookupPairSlot({ relayUrl: relay, code });
     if (!record) {
       throw new Error("No host is currently pairing with that code on the relay (it may have expired).");
@@ -148,8 +149,8 @@ export class RemoteMachineManager {
     relayUrl?: string;
     replace?: boolean;
   }): Promise<StoredRemoteMachine> {
-    const code = normalizePairingCode(input.code);
     const relayUrl = this.codeRelayUrl(input.relayUrl);
+    const code = normalizePairingCode(input.code);
     const record = await lookupPairSlot({ relayUrl, code });
     if (!record) {
       throw new Error("No host is currently pairing with that code on the relay (it may have expired).");

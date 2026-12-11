@@ -124,6 +124,7 @@ export interface MeshLedgerSummary {
 
 export interface MeshState {
   deviceName: string;
+  /** Always "" for now: Peacock has no shared default relay, so every relay address is one the user entered (#293). */
   defaultRelayUrl: string;
   machines: RemoteMachineSummary[];
   hostUplink: HostUplinkState;

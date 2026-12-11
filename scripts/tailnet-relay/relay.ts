@@ -1,5 +1,5 @@
 /**
- * A self-hosted stand-in for the Doriterm E2EE relay (relay-doriface.omo.dev), meant for one tailnet: it implements the
+ * A self-hosted stand-in for the Doriterm E2EE relay, meant for one tailnet: it implements the
  * relay side of the contract exactly as far as Peacock's host uplink (electron/mesh/host-uplink.ts) and its remote
  * machine client (electron/mesh/remote-machine-manager.ts) use it.
  *

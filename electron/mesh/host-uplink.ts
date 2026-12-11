@@ -25,6 +25,7 @@ import {
 import type { HcTransport } from "../herdr-core/connection.js";
 import { bridgeSecureLinkToHcTransport } from "./byte-link-transport.js";
 import type { MeshStore } from "./mesh-store.js";
+import { requireRelayUrl } from "./relay-required.js";
 
 export interface PeacockHostUplinkOptions {
   store: MeshStore;
@@ -64,10 +65,16 @@ export class PeacockHostUplink {
 
   startIfEnabled(): void {
     const cfg = this.store.hostUplinkConfig;
-    if (cfg.enabled) void this.start(cfg.relayUrl);
+    // An enabled uplink with no address (a hand-edited file) has nowhere to connect; it waits for one.
+    if (cfg.enabled && cfg.relayUrl !== "") void this.start(cfg.relayUrl);
   }
 
+  /**
+   * Turning the uplink on needs a relay, the one given or the one already stored, and throws before it changes
+   * anything when there is none. Turning it off, or only saving an address, does not.
+   */
   setConfig(enabled: boolean, relayUrl?: string): HostUplinkState {
+    if (enabled) requireRelayUrl(relayUrl ?? this.store.hostUplinkConfig.relayUrl);
     const next = this.store.setHostUplinkConfig({
       enabled,
       ...(relayUrl !== undefined ? { relayUrl } : {}),
@@ -81,6 +88,8 @@ export class PeacockHostUplink {
 
   async issuePairing(): Promise<HostUplinkState> {
     const cfg = this.store.hostUplinkConfig;
+    // Checked before the uplink is switched on below, so a missing address leaves it off.
+    requireRelayUrl(cfg.relayUrl);
     if (!cfg.enabled) {
       this.store.setHostUplinkConfig({ enabled: true });
       await this.start(cfg.relayUrl);

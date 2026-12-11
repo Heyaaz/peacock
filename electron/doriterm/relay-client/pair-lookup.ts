@@ -34,7 +34,7 @@ export class PairLookupError extends Error {
 }
 
 export interface PairLookupOptions {
-  /** e.g. `https://relay-doriface.omo.dev`. */
+  /** e.g. `https://relay.example.com`. */
   readonly relayUrl: string;
   /** The code as typed, e.g. `ab3k 9xqz`; only its slot is sent. */
   readonly code: string;

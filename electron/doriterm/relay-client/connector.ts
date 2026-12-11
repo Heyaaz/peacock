@@ -17,7 +17,7 @@ import {
 } from "./wire/index.js";
 
 export interface ClientConnectOptions {
-  /** e.g. `https://relay-doriface.omo.dev`. */
+  /** e.g. `https://relay.example.com`. */
   readonly relayUrl: string;
   readonly hostId: string;
   /**

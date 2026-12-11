@@ -1,7 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
-import { MESH_IPC } from "../shared/mesh-ipc.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MESH_IPC, type MeshState } from "../shared/mesh-ipc.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import { registerMeshIpcHandlers, type MeshIpcDeps } from "./mesh-ipc-handlers.js";
+import { PeacockHostUplink } from "./mesh/host-uplink.js";
+import { MeshStore } from "./mesh/mesh-store.js";
+import { RemoteMachineManager } from "./mesh/remote-machine-manager.js";
 
 const handled = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
 
@@ -66,5 +72,57 @@ describe("mesh IPC payloads", () => {
     await expect(handled.get(MESH_IPC.pairByLink)!({ sender: { id: 1 } }, {})).rejects.toThrow(
       "Missing link",
     );
+  });
+});
+
+
+// #293: no shared default relay, so the window starts with an empty address and the handlers refuse the actions that
+// need one until the user enters it.
+describe("mesh IPC without a relay address", () => {
+  const MESSAGE = "중계 서버 주소를 먼저 입력해 주세요.";
+  const directories: string[] = [];
+
+  afterEach(() => {
+    for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+  });
+
+  function realFixture() {
+    handled.clear();
+    const directory = mkdtempSync(path.join(tmpdir(), "peacock-mesh-ipc-"));
+    directories.push(directory);
+    const store = new MeshStore(directory);
+    const uplink = new PeacockHostUplink({
+      store,
+      openLocalHc: () => Promise.reject(new Error("no local herdr-core in this test")),
+      log: () => {},
+    });
+    const deps = {
+      store,
+      uplink,
+      machines: new RemoteMachineManager(store, { log: () => {} }),
+      ledger: { summary: () => ({}) },
+    } as unknown as MeshIpcDeps;
+    registerMeshIpcHandlers(security, deps);
+    const call = async (channel: string, payload?: unknown) => handled.get(channel)!({ sender: { id: 1 } }, payload);
+    return { store, call };
+  }
+
+  it("reports no default relay", async () => {
+    const { call } = realFixture();
+    expect(((await call(MESH_IPC.getState)) as MeshState).defaultRelayUrl).toBe("");
+  });
+
+  it("rejects switching the host uplink on and issuing a pairing offer", async () => {
+    const { call, store } = realFixture();
+    await expect(call(MESH_IPC.setHostUplink, { enabled: true })).rejects.toThrow(MESSAGE);
+    await expect(call(MESH_IPC.setHostUplink, { enabled: true, relayUrl: "  " })).rejects.toThrow(MESSAGE);
+    await expect(call(MESH_IPC.issueHostPairing)).rejects.toThrow(MESSAGE);
+    expect(store.hostUplinkConfig.enabled).toBe(false);
+  });
+
+  it("rejects looking a code up and pairing by it", async () => {
+    const { call } = realFixture();
+    await expect(call(MESH_IPC.lookupCode, { code: "XVH2-ABCD" })).rejects.toThrow(MESSAGE);
+    await expect(call(MESH_IPC.pairByCode, { code: "XVH2-ABCD", fingerprint: "x" })).rejects.toThrow(MESSAGE);
   });
 });
