@@ -1,7 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../i18n";
-import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
+import type {
+  TerminalAttentionEvent,
+  TerminalExitEvent,
+  TerminalOutputEvent,
+  TerminalViewBridge,
+} from "../../shared/terminal-ipc";
 import { useTerminalRenderer } from "./terminal-renderer-pref";
 import {
   TERMINAL_THEME_PRESETS,
@@ -61,7 +66,15 @@ export interface TerminalViewProps {
   onSplitHorizontal?: () => void;
   onSplitVertical?: () => void;
   onCloseSplit?: () => void;
+  /**
+   * The bridge the view talks to instead of the desktop's (a phone's to another computer's terminal, mobile
+   * M4). Such a view always uses xterm: the web build's CSP allows no WebAssembly, which ghostty needs.
+   */
+  bridge?: TerminalViewBridge;
 }
+
+/** The smallest font a fixed grid shrinks to before it scrolls sideways instead. */
+const GRID_MIN_FONT_SIZE = 7;
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
 
@@ -75,6 +88,7 @@ export function TerminalView(props: TerminalViewProps) {
     if (renderer === "ghostty-wasm") setGhosttyFailed(false);
   }, [renderer]);
 
+  if (props.bridge) return <XtermTerminalView {...props} />;
   if (renderer === "ghostty-wasm" && !ghosttyFailed) {
     return (
       <Suspense fallback={null}>
@@ -100,6 +114,7 @@ function XtermTerminalView({
   onSplitHorizontal,
   onSplitVertical,
   onCloseSplit,
+  bridge: bridgeProp,
 }: TerminalViewProps) {
   const [appearance] = useTerminalAppearance();
   const resolvedTheme = useResolvedTerminalTheme(appearance.themePreset);
@@ -125,6 +140,8 @@ function XtermTerminalView({
   const [shellId, setShellId] = useState("");
   const [notice, setNotice] = useState("");
   const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
+  /** The terminal's computer fixes its size (a phone's view): drawn as is, never resized from here. */
+  const [fixedGrid, setFixedGrid] = useState(false);
 
   // Search state (Cmd+F)
   const [searchOpen, setSearchOpen] = useState(false);
@@ -207,7 +224,7 @@ function XtermTerminalView({
 
   useLayoutEffect(() => {
     const host = hostRef.current;
-    const bridge = window.agentControlDesktop?.terminal;
+    const bridge = bridgeProp ?? window.agentControlDesktop?.terminal;
     if (!host || !bridge) {
       setPhase("error");
       setDetail(t("터미널은 데스크톱 앱에서만 사용할 수 있습니다"));
@@ -231,6 +248,8 @@ function XtermTerminalView({
     let removeKeySender = (): void => undefined;
     /** The shell runs on a remote machine, where a path from this computer means nothing. */
     let remote = false;
+    /** The size the terminal's computer gave it; set, this view never fits the terminal to its box. */
+    let grid: { cols: number; rows: number } | undefined;
     let resizeObserver: ResizeObserver | undefined;
     const gate = createOutputGate({
       highWater: TERMINAL_OUTPUT_HIGH_WATER,
@@ -243,7 +262,24 @@ function XtermTerminalView({
     let fitAddon: { fit(): void } | null = null;
     let fontsReady = document.fonts.status === "loaded";
     let fontsLoaded: Promise<FontFaceSet>;
+    /** Draws a fixed grid in the box: the font shrinks to fit its width, down to a floor, then it scrolls. */
+    const fitGrid = (): void => {
+      const term = termRef.current;
+      if (!term || !grid) return;
+      const base = appearanceRef.current.fontSize;
+      const current = term.options.fontSize ?? base;
+      const width = host.querySelector<HTMLElement>(".xterm-screen")?.getBoundingClientRect().width ?? 0;
+      const room = host.clientWidth - 2 * appearanceRef.current.padding;
+      if (width <= 0 || room <= 0) return;
+      // in proportion to the size the width was measured at, never above the person's own size
+      const next = Math.max(GRID_MIN_FONT_SIZE, Math.min(base, Math.floor(((current * room) / width) * 10) / 10));
+      if (next !== current) term.options.fontSize = next;
+    };
     const applySize = (): void => {
+      if (grid) {
+        fitGrid();
+        return;
+      }
       const term = termRef.current;
       if (!term || !fitAddon || !activeRef.current || !fontsReady) return;
       if (host.clientWidth < 8 || host.clientHeight < 8) return;
@@ -364,6 +400,16 @@ function XtermTerminalView({
         if (disposed) return;
         liveId = started.id;
         remote = started.remote === true;
+        if (started.grid) {
+          grid = { cols: started.grid.cols, rows: started.grid.rows };
+          term.resize(grid.cols, grid.rows);
+          setFixedGrid(true);
+          fitGrid();
+          // the screen's new width may only be drawn on the next frame
+          requestAnimationFrame(() => {
+            if (!disposed) fitGrid();
+          });
+        }
         setShellId(started.id);
         setNotice(started.notice ?? "");
         if (started.replay) term.write(started.replay);
@@ -431,7 +477,7 @@ function XtermTerminalView({
       // hear about a view it was told about. The chat surface's shell ends here.
       if (!session || startRequested) void bridge.dispose(token);
     };
-  }, [cwd, epoch, session]);
+  }, [cwd, epoch, session, bridgeProp]);
 
   // Apply appearance & theme changes live without recreating the PTY session
   useEffect(() => {
@@ -498,7 +544,7 @@ function XtermTerminalView({
 
   return (
     <section
-      className="terminal-pane"
+      className={fixedGrid ? "terminal-pane terminal-pane--grid" : "terminal-pane"}
       style={paneStyle}
       hidden={hidden}
       data-terminal-state={phase}
@@ -573,16 +619,19 @@ function XtermTerminalView({
             {status}
             {phase === "exited" && detail ? ` (${detail})` : ""}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              // reconnecting attaches to the same shell; restarting ends it and starts a new one
-              restartRef.current = phase !== "disconnected";
-              setEpoch((value) => value + 1);
-            }}
-          >
-            {phase === "disconnected" ? t("다시 연결") : t("터미널 다시 시작")}
-          </button>
+          {/* a view through another bridge (a phone's) only ever attaches: it has no shell to start again */}
+          {bridgeProp && phase === "exited" ? null : (
+            <button
+              type="button"
+              onClick={() => {
+                // reconnecting attaches to the same shell; restarting ends it and starts a new one
+                restartRef.current = phase !== "disconnected" && !bridgeProp;
+                setEpoch((value) => value + 1);
+              }}
+            >
+              {phase === "disconnected" || bridgeProp ? t("다시 연결") : t("터미널 다시 시작")}
+            </button>
+          )}
         </footer>
       ) : null}
       {toasts}

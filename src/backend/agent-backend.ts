@@ -36,7 +36,7 @@ import type {
 } from "../../shared/agent-contract";
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type { BackendAction } from "./backend-actions";
-import type { RemoteAccessBridge } from "../../shared/remote-protocol";
+import type { RemoteAccessBridge, RemoteTerminalBridge } from "../../shared/remote-protocol";
 import type {
   PullRequestInput,
   PullRequestQuery,
@@ -91,6 +91,11 @@ export interface AgentBackend {
   listMentionFiles?(sessionId: string): Promise<WorkspaceFileIndex>;
   searchTranscripts?(query: string, limit?: number): Promise<GlobalSearchResult[]>;
   searchSessions?(query: string, limit?: number): Promise<SessionSearchHit[]>;
+  /**
+   * Another computer's terminals a phone was allowed to open (mobile M3/M4); present only on the remote
+   * backend. A terminal row there opens through this instead of the desktop's terminal bridge.
+   */
+  readonly remoteTerminals?: RemoteTerminalBridge;
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;

@@ -64,6 +64,7 @@ import {
 } from "./ipc-security.js";
 import { AttachmentStore } from "./attachment-store.js";
 import { RemoteAccessService } from "./remote/service.js";
+import { MeshTerminalRelay, type RemoteTerminalRelay } from "./remote/terminal-relay.js";
 import { registerRemoteIpcHandlers } from "./remote-ipc-handlers.js";
 import { PullRequestService } from "./pull-request-service.js";
 import { TurnBaselines } from "./turn-baselines.js";
@@ -257,6 +258,9 @@ let productivityService: ProductivityService | undefined;
 // Declared before the controller so the event fan-out below can reach it; the
 // instance itself is created once the controller exists.
 let remoteAccess: RemoteAccessService | undefined;
+// Another computer's terminals for the remote server (mobile M3/M4): the mesh is created further down, so the
+// server reaches it through a thunk, as it does the workspace.
+let remoteTerminalRelay: RemoteTerminalRelay | undefined;
 // Declared here because the event fan-out and window lookups below run before it exists.
 let quickInput: QuickInputWindow | undefined;
 // Best-of-N groups learn that an attempt finished from the same events.
@@ -840,6 +844,7 @@ remoteAccess = new RemoteAccessService({
   // a phone has no traces of its own to read: the host reads them, kept for half a minute so the
   // devices that poll share one read of the files
   host: withModelUsage(agentRouter, cachedModelUsage(readHostModelUsage)),
+  terminals: () => remoteTerminalRelay,
   log: (message) => console.log(`remote access: ${message}`),
   // a phone's new session starts at a project root, as the rail groups this Mac's sessions (design M5)
   projectRoot: projectRootOf,
@@ -1121,6 +1126,12 @@ function announceBrowserHelp(id: string, requestId: string, reason: string): voi
   notification.show();
 }
 const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);
+remoteTerminalRelay = new MeshTerminalRelay({
+  store: terminalSessions,
+  connect: (machineId) => remoteMachines.connect(machineId),
+  // a phone's live view attaches to what runs there and never starts or ends a terminal (mobile M4)
+  provider: routedTerminals,
+});
 const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   store: meshStore,
   machines: remoteMachines,
@@ -1130,6 +1141,8 @@ const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   terminalSessions,
   browserViews: browserPaneViews,
   browserCdp: browserCdpGateway,
+  // a phone with terminal access rereads its list when a computer's terminal is added here
+  onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
 });
 const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,

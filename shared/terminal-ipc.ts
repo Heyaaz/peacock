@@ -145,6 +145,11 @@ export interface TerminalSessionInfo {
   remote?: boolean;
   /** Why the shell runs in the app although it should have run in herdr-core. */
   notice?: string;
+  /**
+   * The terminal's size belongs to its computer (a phone watching another computer's shell): the view draws
+   * exactly this grid, shrinking its font or scrolling sideways to fit, and never resizes the terminal.
+   */
+  grid?: { cols: number; rows: number };
 }
 
 export interface TerminalOutputEvent {
@@ -171,6 +176,12 @@ export interface TerminalAttentionEvent {
   title?: string;
   app?: string;
 }
+
+/** What a terminal view needs of a bridge: the desktop's own, or a phone's to another computer's terminal. */
+export type TerminalViewBridge = Pick<
+  TerminalDesktopBridge,
+  "start" | "write" | "resize" | "setPaused" | "dispose" | "onOutput" | "onExit" | "onAttention" | "pathForFile" | "savePastedImage"
+>;
 
 export interface TerminalDesktopBridge {
   start(request: TerminalStartRequest): Promise<TerminalSessionInfo>;
