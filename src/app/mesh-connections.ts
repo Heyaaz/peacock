@@ -52,6 +52,9 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
   const busyRef = useRef<string | null>(null);
   // The draft is seeded once: the poll must not put back an address the user is clearing.
   const draftSeeded = useRef(false);
+  // Whether the error on screen is a failed read of the state rather than a failed action: a later
+  // poll may take back its own kind, never the reason an action did not happen.
+  const readFailed = useRef(false);
 
   const adopt = useCallback((next: MeshState) => {
     setState(next);
@@ -62,24 +65,39 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
     }
   }, []);
 
-  const refresh = useCallback(async (): Promise<void> => {
-    if (!bridge) return;
-    const mine = ++generation.current;
-    try {
-      const next = await bridge.getState();
-      if (mine !== generation.current) return;
-      adopt(next);
-      setError("");
-    } catch (failure) {
-      if (mine === generation.current) setError(remoteMessage(failure));
-    }
-  }, [adopt, bridge]);
+  /**
+   * Rereads the state. Asked for (the first load, 새로고침), it reports the outcome; on the timer it
+   * only adopts what it reads and clears an earlier failed read, since an action's error must stay
+   * until the next action or a read the user asked for.
+   */
+  const read = useCallback(
+    async (asked: boolean): Promise<void> => {
+      if (!bridge) return;
+      const mine = ++generation.current;
+      try {
+        const next = await bridge.getState();
+        if (mine !== generation.current) return;
+        adopt(next);
+        if (asked || readFailed.current) {
+          readFailed.current = false;
+          setError("");
+        }
+      } catch (failure) {
+        if (!asked || mine !== generation.current) return;
+        readFailed.current = true;
+        setError(remoteMessage(failure));
+      }
+    },
+    [adopt, bridge],
+  );
+  const refresh = useCallback(() => read(true), [read]);
 
   const run = useCallback(
     async (label: string, action: () => Promise<MeshState | void>): Promise<boolean> => {
       const mine = ++generation.current;
       busyRef.current = label;
       setBusy(label);
+      readFailed.current = false;
       setError("");
       try {
         const next = await action();
@@ -103,10 +121,10 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
     if (!bridge) return;
     const timer = window.setInterval(() => {
       if (busyRef.current !== null || document.visibilityState === "hidden") return;
-      void refresh();
+      void read(false);
     }, MESH_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [bridge, refresh]);
+  }, [bridge, read, refresh]);
 
   const qrLink = state?.hostUplink.pairing?.qrLink ?? "";
   useEffect(() => {

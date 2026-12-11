@@ -141,4 +141,52 @@ describe("useMesh", () => {
       mesh.unmount();
     }
   });
+
+  it("keeps an action's error through the rereads, until the next action", async () => {
+    vi.useFakeTimers();
+    const getState = vi.fn(async () => state("", ""));
+    const setHostUplink = vi
+      .fn<MeshDesktopBridge["setHostUplink"]>()
+      .mockRejectedValueOnce(new Error("중계 서버 주소를 먼저 입력해 주세요."))
+      .mockResolvedValue(state("", "", true));
+    const mesh = await hook({ getState, setHostUplink });
+    try {
+      await act(async () => void (await mesh.current().setAllowed(true)));
+      expect(mesh.current().error).toBe("중계 서버 주소를 먼저 입력해 주세요.");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(getState).toHaveBeenCalledTimes(2);
+      expect(mesh.current().error).toBe("중계 서버 주소를 먼저 입력해 주세요.");
+      await act(async () => void (await mesh.current().setAllowed(true)));
+      expect(mesh.current().error).toBe("");
+    } finally {
+      mesh.unmount();
+    }
+  });
+
+  it("does not report a failed reread on the timer, and takes back a failed first read once one works", async () => {
+    vi.useFakeTimers();
+    const getState = vi
+      .fn<() => Promise<MeshState>>()
+      .mockRejectedValueOnce(new Error("호스트에 닿지 않습니다"))
+      .mockRejectedValueOnce(new Error("다른 오류"))
+      .mockResolvedValue(state("", ""));
+    const mesh = await hook({ getState });
+    try {
+      expect(mesh.current().error).toBe("호스트에 닿지 않습니다");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mesh.current().error).toBe("호스트에 닿지 않습니다");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(getState).toHaveBeenCalledTimes(3);
+      expect(mesh.current().error).toBe("");
+      expect(mesh.current().state?.deviceName).toBe("Studio Mac");
+    } finally {
+      mesh.unmount();
+    }
+  });
 });
