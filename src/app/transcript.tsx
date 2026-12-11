@@ -567,7 +567,9 @@ export function Transcript({
     const prepare = (event: Event): void => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (!target.closest('[data-session-info], .inspector header button')) return;
+      // the controls that open or close the inspector, or the side slot it stands in (the panel button
+      // and the list of panels), which narrow or widen the reading column when they are used
+      if (!target.closest('[data-session-info], [data-panel-toggle], .panel-launcher button, .inspector header button')) return;
       rememberViewport();
       resizePreparedRef.current = true;
       requestAnimationFrame(() => {

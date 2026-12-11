@@ -3,6 +3,7 @@ import { Check, ChevronRight, Circle, CircleDot, ListChecks, MessageSquarePlus, 
 import type { SessionLiveStatus, SubagentMessage, SubagentSnapshot, TodoSnapshotTask } from "../../shared/agent-contract";
 import { t } from "../i18n";
 import { isCompactingLabel } from "./format";
+import { PanelListButton } from "./panel-launcher";
 
 const DONE = new Set(["completed", "done", "complete"]);
 const ACTIVE = new Set(["in_progress", "in-progress", "active", "running"]);
@@ -297,10 +298,13 @@ function SubagentRow({ agent, control }: { agent: SubagentSnapshot; control?: Su
 export function SubagentsPanel({
   subagents,
   onClose,
+  onBack,
   control,
 }: {
   subagents: readonly SubagentSnapshot[];
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
   control?: SubagentControl;
 }) {
   const order: SubagentSnapshot["status"][] = ["running", "waiting", "completed", "failed"];
@@ -310,6 +314,7 @@ export function SubagentsPanel({
       <header>
         <strong>{t("서브에이전트")}</strong>
         <small>{subagents.length}</small>
+        {onBack && <PanelListButton onClick={onBack} />}
         <button type="button" className="icon-button" aria-label={t("닫기")} onClick={onClose}>
           <X size={14} />
         </button>

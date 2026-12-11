@@ -9,8 +9,11 @@
  * position is not one: `widthFromPointer` divides the movement by the zoom.
  */
 
-/** The panels that keep a width of their own: widening the browser leaves the inspector alone. */
-export type SidePanelKind = "browser" | "inspector";
+/**
+ * The panels that keep a width of their own: widening the browser leaves the inspector alone. The
+ * launcher is the list of panels that takes the slot while none is open.
+ */
+export type SidePanelKind = "browser" | "inspector" | "launcher";
 
 /** The narrowest the conversation is left, so its text stays readable. */
 export const MIN_MAIN_WIDTH = 400;
@@ -25,6 +28,7 @@ export const KEY_STEP = 16;
 export const DEFAULT_PANEL_WIDTH: Readonly<Record<SidePanelKind, number>> = {
   browser: 440,
   inspector: MIN_PANEL_WIDTH,
+  launcher: 360,
 };
 
 /**

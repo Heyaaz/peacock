@@ -1714,4 +1714,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "첨부하지 못한 파일 알림 {0}개 닫기": "Dismiss these {0} notices about files that were not attached",
   "파일을 찾지 못했습니다. 다시 첨부하세요.": "The file could not be found. Attach it again.",
   "앱을 다시 시작하거나 새로 고친 뒤에는 되살릴 수 없습니다. 다시 첨부하세요.": "It cannot be restored after the app restarts or reloads. Attach it again.",
+  "패널": "Panels",
+  "패널 목록": "Panel list",
+  "패널 열기·닫기": "Open or close panels",
+  "브라우저 열기": "Open browser",
+  "파일 열기": "Open files",
+  "대화 트리 열기": "Open conversation tree",
 };

@@ -178,7 +178,7 @@ at least one completed turn for the history/search journeys; no modal is open;
 - **SESSION-RESUME — retry attachment.**
   Action: open the read-only session's inspector or context menu and press resume.
   ```bash
-  cu "In the open MAP-SESSION history view, click the header button titled '세션 정보'. In the inspector, click '세션 이어서 진행'. Save $MAP_ROOT/evidence/SESSION-RESUME-01.png and report the button label while busy, the resulting attachment state, and any error text. Then close the inspector."
+  cu "In the open MAP-SESSION history view, click the header button labeled '패널 열기·닫기', then the '세션 정보' entry of the panel list that opens. In the inspector, click '세션 이어서 진행'. Save $MAP_ROOT/evidence/SESSION-RESUME-01.png and report the button label while busy, the resulting attachment state, and any error text. Then close the inspector."
   ```
   Observable: the button shows `이어서 진행 중…`; a non-live session is re-hosted and the
   composer becomes usable, while a live external session is attached without being

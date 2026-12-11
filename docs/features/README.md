@@ -122,8 +122,10 @@ cu() {
 | `title="작업 중단 (Esc)"` | Stop slot when the draft is empty and a turn runs |
 | `title="Model: /model · Effort: ⇧⇥"` | model/effort summary button |
 | `title="이미지 첨부"` / `title="파일 첨부"` | attachment buttons |
-| `title="세션 정보"` | inspector |
-| `title="변경 파일 보기"` | diff panel |
+| `data-panel-toggle` (`aria-label="패널 열기·닫기"`) | the chat header's one panel button; `aria-pressed` while a panel or the panel list is open |
+| `.panel-launcher [data-session-info]` (`세션 정보`) | panel list entry that opens the inspector |
+| `.panel-launcher [data-launcher-item="diff"]` (`변경 파일 보기`) | panel list entry that opens the diff panel |
+| `.panel-launcher [data-handoff]` (`다른 에이전트로 이어가기`) | panel list entry that opens the hand-off dialog |
 
 - Use `⌘K` for global search, `⌘F` for find-in-conversation, `⌘T` for a new session,
   and `⌘1`–`⌘9` for rail sessions. `⌘1`–`⌘9` follow the filtered rail order after

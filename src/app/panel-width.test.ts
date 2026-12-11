@@ -66,6 +66,7 @@ describe("the width a panel is drawn at", () => {
   it("is the width the person chose, else the panel's own default", () => {
     expect(resolvePanelWidth(undefined, "browser", 1400)).toBe(DEFAULT_PANEL_WIDTH.browser);
     expect(resolvePanelWidth(undefined, "inspector", 1400)).toBe(DEFAULT_PANEL_WIDTH.inspector);
+    expect(resolvePanelWidth(undefined, "launcher", 1400)).toBe(DEFAULT_PANEL_WIDTH.launcher);
     expect(resolvePanelWidth(555, "browser", 1400)).toBe(555);
   });
 
@@ -145,6 +146,17 @@ describe("the width kept across restarts", () => {
     writeStoredPanelWidth("inspector", 380);
     expect(readStoredPanelWidth("browser")).toBe(612);
     expect(readStoredPanelWidth("inspector")).toBe(380);
+  });
+
+  it("keeps the list of panels' width apart from the panels it opens", () => {
+    writeStoredPanelWidth("browser", 612);
+    writeStoredPanelWidth("launcher", 400);
+    expect(readStoredPanelWidth("launcher")).toBe(400);
+    expect(readStoredPanelWidth("browser")).toBe(612);
+    expect(readStoredPanelWidth("inspector")).toBeUndefined();
+    clearStoredPanelWidth("launcher");
+    expect(readStoredPanelWidth("launcher")).toBeUndefined();
+    expect(readStoredPanelWidth("browser")).toBe(612);
   });
 
   it("is forgotten by a reset", () => {

@@ -13138,7 +13138,8 @@ button.diff-line-number:hover {
   flex: 0 0 auto;
 }
 .side-panel-slot > .inspector,
-.side-panel-slot > .side-tool-pane {
+.side-panel-slot > .side-tool-pane,
+.side-panel-slot > .panel-launcher {
   position: static;
   width: 100%;
   min-width: 0;
@@ -13158,8 +13159,128 @@ button.diff-line-number:hover {
   max-width: 100%;
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
 }
-.side-panel-slot--overlay > .inspector {
+.side-panel-slot--overlay > .inspector,
+.side-panel-slot--overlay > .panel-launcher {
   background: var(--bg-code);
+}
+
+/* The list of panels (src/app/panel-launcher.tsx): the side slot's content while no panel is open.
+   Wide rows, an icon and a name each, in the middle of the column's height. The panels it lists
+   have a small button in their header to come back to it. */
+.panel-launcher {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  background: var(--bg-inspector);
+  border-left: 1px solid var(--border);
+  animation: reveal-inspector 0.16s ease-out;
+}
+.panel-launcher > header {
+  display: flex;
+  height: 46px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-launcher > header strong {
+  font-size: 11px;
+  font-weight: 600;
+}
+.panel-launcher__body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  /* a little more room below than above: the list reads as centred, not as sunk */
+  padding: 20px 16px 64px;
+  overflow-y: auto;
+}
+.panel-launcher__list {
+  display: grid;
+  gap: 6px;
+  margin: auto 0;
+  padding: 0;
+  list-style: none;
+}
+.panel-launcher__item {
+  display: flex;
+  width: 100%;
+  min-height: 46px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+  background: color-mix(in srgb, var(--overlay) 4%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.panel-launcher__item:hover,
+.panel-launcher__item:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.panel-launcher__item:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+.panel-launcher__icon {
+  display: grid;
+  flex: none;
+  width: 20px;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+.panel-launcher__item:hover .panel-launcher__icon,
+.panel-launcher__item:focus-visible .panel-launcher__icon {
+  color: var(--accent);
+}
+.panel-launcher__label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel-launcher__hint {
+  flex: none;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: 11px;
+}
+/* "패널 목록": in the header of a panel the list can open, beside its close button */
+.panel-list-button {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  place-items: center;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.panel-list-button:hover,
+.panel-list-button:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+/* headers that space their two ends apart: this one and the close button go to the end together */
+.inspector > header .panel-list-button,
+.diff-panel > header .panel-list-button {
+  margin-left: auto;
+}
+.subagents-panel > header > .panel-list-button + button {
+  margin-left: 0;
 }
 
 /* Pull request watches (#256): the diff panel's button, the inbox's "찾아온 것" with its thumbs,

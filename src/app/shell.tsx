@@ -66,6 +66,7 @@ import {
   DeferredRepoView,
   DeferredSettingsDialog,
 } from "./deferred-views";
+import { PanelLauncher, panelLauncherItems, type PanelLauncherProps } from "./panel-launcher";
 import { ResizableSidePanel } from "./resizable-split";
 import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
 import { BrowserHandoffBanner } from "./browser-handoff";
@@ -216,6 +217,8 @@ export default function App() {
     filePath?: string;
   }>({ open: false });
   const [subagentsOpen, setSubagentsOpen] = useState(false);
+  // The list of panels (panel-launcher.tsx): in the side slot while no panel is, until one is chosen
+  const [launcherOpen, setLauncherOpen] = useState(false);
   // the session whose "컨텍스트" dialog is open (omp's chat)
   const [contextDialogFor, setContextDialogFor] = useState<string | null>(null);
   const loadContextBreakdown = useCallback(
@@ -1034,11 +1037,12 @@ export default function App() {
     () => waitingCardIds(pendingApprovals, pendingQuestionCards),
     [pendingApprovals, pendingQuestionCards],
   );
-  const { onBrowserCovers, onInspectorCovers } = useCoveringPanels({
+  const { onBrowserCovers, onInspectorCovers, onLauncherCovers } = useCoveringPanels({
     sessionId: chatId ?? undefined,
     waiting: waitingCards,
     closeBrowser: () => setBrowserOpen(false),
     closeInspector: () => setInspectorOpen(false),
+    closeLauncher: () => setLauncherOpen(false),
     // the agent waits on the person in the browser, or the person drives it: a card does not close it
     browserHeld: handoffHoldsBrowser(browserHandoff),
   });
@@ -1596,6 +1600,104 @@ export default function App() {
 
   const remoteViewOnly = remoteStatus?.permission === "view";
 
+  // The panels on the right of the conversation. The header holds one button for them all; it opens
+  // the list of panels (panel-launcher.tsx), which stands in the side slot while no panel is open and
+  // is replaced by the one chosen. Which panels a session can open, and when each is drawn, is what
+  // each header button and panel condition said before the list: the two are kept here, side by side.
+  const chatShown = viewSurface === "chat";
+  const sideChatOffered = Boolean(askSideBackend && !agentChat && selectedCapabilities?.sideQuestion);
+  const diffOffered = !agentChat && (!rpcChat || Boolean(selectedCapabilities?.git));
+  const inspectorOffered = !agentChat && !rpcChat;
+  const sidePanelShown = chatShown && sideChatOffered && sideOpen;
+  const subagentsPanelShown = chatShown && ompChat !== null && subagentsOpen;
+  const inspectorShown = chatShown && inspectorOffered && inspectorOpen;
+  const diffShown = chatShown && diffOffered && diffOpen;
+  const filesShown = !browserOpen && filesPane.open;
+  const sidePanelsShown =
+    sidePanelShown || subagentsPanelShown || inspectorShown || diffShown || browserOpen || filesShown;
+  const openBrowserPanel = useCallback((): void => {
+    setLauncherOpen(false);
+    setFilesPane((current) => ({ ...current, open: false }));
+    setBrowserOpen(true);
+  }, []);
+  const openFilesPanel = useCallback((directory: string): void => {
+    setLauncherOpen(false);
+    setBrowserOpen(false);
+    setFilesPane({ open: true, directory });
+  }, []);
+  const openDiffPanel = useCallback((): void => {
+    setLauncherOpen(false);
+    setDiffOpen(true);
+  }, []);
+  const openInspectorPanel = useCallback((): void => {
+    setLauncherOpen(false);
+    setInspectorOpen(true);
+  }, []);
+  const openSubagentsPanel = useCallback((): void => {
+    setLauncherOpen(false);
+    setSubagentsOpen(true);
+  }, []);
+  const openSideChatPanel = useCallback((): void => {
+    setLauncherOpen(false);
+    setSideOpen(true);
+  }, [setSideOpen]);
+  const closeLauncher = useCallback((): void => setLauncherOpen(false), []);
+  const closeSidePanels = useCallback((): void => {
+    setDiffOpen(false);
+    setInspectorOpen(false);
+    setSideOpen(false);
+    setSubagentsOpen(false);
+    setBrowserOpen(false);
+    setFilesPane((current) => (current.open ? { open: false } : current));
+  }, [setSideOpen]);
+  // a panel's way back to the list: it, and any other open, give way to it
+  const showPanelList = useCallback((): void => {
+    closeSidePanels();
+    setLauncherOpen(true);
+  }, [closeSidePanels]);
+  // what the list offers this session: a panel only where its own button used to be, and a panel that
+  // is drawn on the conversation's screen only while that screen is up
+  const launcherActions: Omit<PanelLauncherProps, "onClose"> =
+    selectedSession && !terminalSession
+      ? {
+          ...(window.agentControlDesktop?.browserPane ? { onOpenBrowser: openBrowserPanel } : {}),
+          ...(window.agentControlDesktop?.mesh
+            ? { onOpenFiles: () => openFilesPanel(selectedSession.workspace) }
+            : {}),
+          ...(chatShown && diffOffered ? { onOpenDiff: openDiffPanel } : {}),
+          ...(chatShown && inspectorOffered ? { onOpenInspector: openInspectorPanel } : {}),
+          ...(chatShown && ompChat ? { onOpenSubagents: openSubagentsPanel } : {}),
+          ...(chatShown && sideChatOffered ? { onOpenSideChat: openSideChatPanel } : {}),
+          ...(selectedCapabilities?.sessionTree && backend.getSessionTree
+            ? {
+                onOpenTree: () => {
+                  setLauncherOpen(false);
+                  setTreeDialogFor(selectedSession.id);
+                },
+              }
+            : {}),
+          ...(backend.handoffSessions && !remoteViewOnly && canHandoffFrom(selectedSession)
+            ? {
+                onHandoff: () => {
+                  setLauncherOpen(false);
+                  setHandoffSource(selectedSession);
+                },
+              }
+            : {}),
+        }
+      : {};
+  const panelListOffered = panelLauncherItems(launcherActions).length > 0;
+  const launcherShown = launcherOpen && panelListOffered && !sidePanelsShown;
+  // A panel opened some other way (a link, a tool row, ⌘⇧B), or nothing left to list: the list is done,
+  // and does not come back when that panel is closed again.
+  if (launcherOpen && (sidePanelsShown || !panelListOffered)) setLauncherOpen(false);
+  const togglePanels = (): void => {
+    if (launcherShown || sidePanelsShown) {
+      closeSidePanels();
+      setLauncherOpen(false);
+    } else setLauncherOpen(true);
+  };
+
   // A repeat is only worth a word while its turn runs. Peacock never ends the turn on its own:
   // stopping and steering stay the user's, and only where the session offers them.
   const repeatChip = (() => {
@@ -1857,29 +1959,10 @@ export default function App() {
             setTerminalMounted={setTerminalMounted}
             toolViewMode={preferences.toolViewMode}
             changeToolViewMode={changeToolViewMode}
-            diffOpen={diffOpen}
-            setDiffOpen={setDiffOpen}
-            inspectorOpen={inspectorOpen}
-            setInspectorOpen={setInspectorOpen}
-            {...(askSideBackend && !agentChat && selectedCapabilities?.sideQuestion ? { sideOpen, setSideOpen } : {})}
             terminalAgent={agentChat !== null || rpcChat !== null}
-            {...(ompChat ? { subagentsOpen, setSubagentsOpen } : {})}
-            {...(selectedCapabilities?.sessionTree && backend.getSessionTree
-              ? { onOpenTree: () => setTreeDialogFor(selectedSession.id) }
-              : {})}
-            {...(backend.handoffSessions && !remoteViewOnly && canHandoffFrom(selectedSession)
-              ? { onHandoff: () => setHandoffSource(selectedSession) }
-              : {})}
             surfaceToggle={!rpcChat && (!agentChat || agentTerminalReachable)}
-            {...(rpcChat ? { changedFiles: Boolean(selectedCapabilities?.git) } : {})}
-            browserOpen={browserOpen}
-            onToggleBrowser={window.agentControlDesktop?.browserPane ? toggleBrowserPane : undefined}
-            filesOpen={filesPane.open}
-            onToggleFiles={
-              window.agentControlDesktop?.mesh
-                ? () => toggleFilesPane(selectedSession.workspace)
-                : undefined
-            }
+            panelsOpen={launcherShown || sidePanelsShown}
+            {...(panelListOffered || launcherShown || sidePanelsShown ? { onTogglePanels: togglePanels } : {})}
           />
           {treeDialogFor === selectedSession.id && (
             <SessionTreeDialog
@@ -2178,7 +2261,7 @@ export default function App() {
                 />
               )
             )}
-            {viewSurface === "chat" && !agentChat && sideOpen && askSideBackend && selectedCapabilities?.sideQuestion && (
+            {sidePanelShown && (
               <SideQuestionPanel
                 key={selectedSession.id}
                 exchanges={sideThreads[selectedSession.id] ?? NO_SIDE_EXCHANGES}
@@ -2187,12 +2270,14 @@ export default function App() {
                 onRetry={(id) => retrySide(selectedSession.id, id)}
                 onClear={() => clearSide(selectedSession.id)}
                 onClose={() => setSideOpen(false)}
+                {...(panelListOffered ? { onBack: showPanelList } : {})}
               />
             )}
-            {viewSurface === "chat" && ompChat && subagentsOpen && (
+            {subagentsPanelShown && (
               <SubagentsPanel
                 subagents={ompSubagents}
                 onClose={() => setSubagentsOpen(false)}
+                {...(panelListOffered ? { onBack: showPanelList } : {})}
                 control={
                   selectedCapabilities?.subagentControl &&
                   !remoteViewOnly &&
@@ -2208,7 +2293,7 @@ export default function App() {
                 }
               />
             )}
-            {viewSurface === "chat" && !agentChat && !rpcChat && inspectorOpen && (
+            {inspectorShown && (
               <ResizableSidePanel kind="inspector" onOverlayChange={onInspectorCovers}>
                 <Inspector
                   session={selectedSession}
@@ -2218,10 +2303,11 @@ export default function App() {
                   onResume={resumeSelectedSession}
                   revealToolId={inspectorToolId}
                   onClose={closeInspector}
+                  {...(panelListOffered ? { onBack: showPanelList } : {})}
                 />
               </ResizableSidePanel>
             )}
-            {viewSurface === "chat" && !agentChat && (!rpcChat || selectedCapabilities?.git) && diffOpen && (
+            {diffShown && (
               <DiffPanel
                 session={selectedSession}
                 backend={backend}
@@ -2232,6 +2318,7 @@ export default function App() {
                 scope={diffScope}
                 onScopeChange={setDiffScope}
                 onSubmitReview={remoteViewOnly ? undefined : submitReview}
+                {...(panelListOffered ? { onBack: showPanelList } : {})}
               />
             )}
             {browserOpen && (
@@ -2240,13 +2327,14 @@ export default function App() {
                   initialUrl={browserUrl}
                   machineId={selectedSession.machineId}
                   onClose={() => setBrowserOpen(false)}
+                  {...(panelListOffered ? { onBack: showPanelList } : {})}
                   onMountedChange={setBrowserMounted}
                   dismissedResult={dismissedHelpResult}
                   onDismissResult={dismissHelpResult}
                 />
               </ResizableSidePanel>
             )}
-            {!browserOpen && filesPane.open && (
+            {filesShown && (
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
@@ -2254,7 +2342,13 @@ export default function App() {
                 initialFilePath={filesPane.filePath}
                 connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
+                {...(panelListOffered ? { onBack: showPanelList } : {})}
               />
+            )}
+            {launcherShown && (
+              <ResizableSidePanel kind="launcher" onOverlayChange={onLauncherCovers}>
+                <PanelLauncher {...launcherActions} onClose={closeLauncher} />
+              </ResizableSidePanel>
             )}
           </div>
         </main>

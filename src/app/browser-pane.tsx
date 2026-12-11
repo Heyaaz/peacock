@@ -16,6 +16,7 @@ import {
 import type { BrowserPaneIssuedGrant, BrowserPaneState } from "../../shared/mesh-ipc";
 import { t, useLanguage } from "../i18n";
 import { BrowserHandoffCard } from "./browser-handoff";
+import { PanelListButton } from "./panel-launcher";
 import { showsResult } from "./use-browser-handoff";
 
 export interface BrowserPaneProps {
@@ -24,6 +25,8 @@ export interface BrowserPaneProps {
   /** When set, `localhost` URLs are automatically tunneled to this paired remote machine via E2EE. */
   machineId?: string;
   onClose: () => void;
+  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
+  onBack?: () => void;
   /** Told when the pane is mounted and when it goes away, for the shell's banner (#242). */
   onMountedChange?: (mounted: boolean) => void;
   /** The request whose ending line was closed, kept by the shell so it stays closed across reopening. */
@@ -83,6 +86,7 @@ export function BrowserPane({
   initialUrl,
   machineId,
   onClose,
+  onBack,
   onMountedChange,
   dismissedResult,
   onDismissResult,
@@ -422,6 +426,7 @@ export function BrowserPane({
               <ExternalLink size={14} />
             </button>
           )}
+          {onBack && <PanelListButton onClick={onBack} />}
           <button
             type="button"
             className="icon-button"

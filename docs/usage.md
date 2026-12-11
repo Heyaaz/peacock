@@ -164,9 +164,21 @@ An authoritative command update replaces that provisional skill list. TUI-only
 commands and commands without a public SDK equivalent are not claimed as supported;
 desktop slash commands are not a complete copy of the CLI command surface.
 
+## Panels beside the conversation
+
+A chat's header holds one panel button (the right-panel icon) instead of a button for each panel.
+It opens a list in the right-hand slot: Open browser, Open files, View changed files, Session info,
+Subagents, Side chat (`⌘⇧B`), Open conversation tree and Continue with another agent. A session is
+offered only the ones it can use, and the button is left out where it has none. Choosing a panel opens it
+in the list's place; the conversation tree and the hand-off open their dialogs. The arrow keys, Home
+and End move through the list, and Esc closes it. While any panel (or the list) is open the button reads
+as pressed and closes them; a small list icon beside an open panel's close button goes back to the list.
+Each panel keeps its own width. On a window too narrow for the conversation beside it, the list is laid over
+the conversation like the other panels, and closes when a card waits on you.
+
 ## Side chat (`/btw`)
 
-`/btw <question>`, the header's Side chat button, or `⌘⇧B` opens a panel beside the
+`/btw <question>`, the Side chat entry of the header's panel button, or `⌘⇧B` opens a panel beside the
 conversation. The agent answers from the session's context and saves nothing, so
 the conversation gains no row: GJC answers through `btw.ask`, omp over RPC with its
 own `btw`. It works while a turn runs and does not affect that turn. Follow-ups
@@ -542,7 +554,7 @@ session (the dialog's Terminal choice) stays terminal-only.
 - **Queue.** The messages omp holds for the running turn (steering first, then
   follow-ups) are listed above the composer. A follow-up can be sent now, and any
   item removed. This is separate from the composer's own held requests.
-- **Subagents.** The header's Subagents button opens a panel of running, waiting and
+- **Subagents.** The Subagents entry of the header's panel button opens a panel of running, waiting and
   finished subagents with their task, model, cost, time, tool count, context use and
   latest activity. A running or waiting one can be stopped or told more; Show
   conversation reads its messages.
@@ -550,7 +562,7 @@ session (the dialog's Terminal choice) stays terminal-only.
   `/goal show` drive omp's goal mode, which uses the same goal row as GJC. omp has no
   Complete operation, so the row has none; a goal does not start the next turn by
   itself over RPC.
-- **Conversation tree.** The header's Conversation tree button lists the messages
+- **Conversation tree.** The Open conversation tree entry of the header's panel button lists the messages
   in reading order, the current branch first and others indented. Move here goes to
   any entry within the same session file; your own messages also offer Rewrite from
   here (back to that message, its text returned to the composer) and Fork up to
@@ -560,7 +572,7 @@ session (the dialog's Terminal choice) stays terminal-only.
 - **Shell commands.** `!command` runs in omp's shell and `!!command` runs it without
   adding the output to the model's context; the card says "Run by you" and has a
   Stop button. One runs at a time.
-- **Changed files.** The header's changed-files button opens the same panel as a GJC
+- **Changed files.** The View changed files entry of the header's panel button opens the same panel as a GJC
   chat, read from the chat's folder with `git diff HEAD`; Stage, Unstage, Commit
   and Push work only in a managed worktree, as in GJC: a chat started in a
   [separate copy](#sessions-in-their-own-worktree) is in one, a chat in its folder as it is is not.
@@ -873,7 +885,7 @@ before anything is created.
 
 ## In-app browser: agent control and handing over
 
-The in-app browser (the globe button in a session's header) can be handed to a coding agent and
+The in-app browser (the Open browser entry of a chat's panel button, or the globe button in a terminal session's header) can be handed to a coding agent and
 back. The robot button in the browser's toolbar grants scoped CDP control of that one pane: the agent
 sees one page, opens only http and https pages, and cannot read cookies or upload files. "CDP 정보
 복사" copies the port, a one-time secret and the protocol notes. "권한 회수" (Take back), opening

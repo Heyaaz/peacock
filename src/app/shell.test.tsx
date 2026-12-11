@@ -8,6 +8,7 @@ import type {
   SessionStatus,
   TranscriptItem,
 } from "../backend/types";
+import type { PanelLauncherProps } from "./panel-launcher";
 import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
 import App, {
@@ -74,6 +75,16 @@ const actionProbe = vi.hoisted(() => {
     stateChanges,
     store,
     onRename: null as null | ((id: string, title: string) => void),
+    /** What the header's one panel button was given in the last pass. */
+    header: null as null | {
+      panelsOpen?: boolean;
+      onTogglePanels?: () => void;
+      setSurface: (surface: "chat" | "terminal") => void;
+    },
+    /** What the list of side panels was given in the last pass; null while it is not drawn. */
+    launcher: null as null | PanelLauncherProps,
+    /** More of the backend, for the tests that need a feature the stand-in does not have. */
+    backend: {} as Record<string, unknown>,
     sidebar: null as null | {
       sessions: AgentSession[];
       selectedId: string | null;
@@ -99,6 +110,9 @@ const actionProbe = vi.hoisted(() => {
       this.terminalSessions = true;
       stateChanges.mockReset();
       this.onRename = null;
+      this.header = null;
+      this.launcher = null;
+      this.backend = {};
       this.sidebar = null;
       this.repo = null;
       this.projectsView = null;
@@ -123,8 +137,33 @@ vi.mock("../backend/use-agent-backend", () => ({
     forkSession: actionProbe.forkSession,
     deleteSession: actionProbe.deleteSession,
     confirmSessionRemoval: actionProbe.confirmSessionRemoval,
+    ...actionProbe.backend,
   }),
 }));
+
+// The header and the list of panels are the real ones; these only note what the shell gives them.
+vi.mock("./chat-header", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chat-header")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    ChatHeader: (props: Parameters<typeof actual.ChatHeader>[0]) => {
+      actionProbe.header = props;
+      return createElement(actual.ChatHeader, props);
+    },
+  };
+});
+vi.mock("./panel-launcher", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./panel-launcher")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    PanelLauncher: (props: PanelLauncherProps) => {
+      actionProbe.launcher = props;
+      return createElement(actual.PanelLauncher, props);
+    },
+  };
+});
 
 // The children are shallow stand-ins so the shell's own props and the store above
 // stay the only state in the tree; the sidebar holds the props the delete tests
@@ -177,11 +216,17 @@ vi.mock("./deferred-views", async () => {
       import("./settings"),
       import("./inbox-view"),
     ]);
+  const { createElement } = await import("react");
   return {
     DeferredInboxView: InboxView,
     DeferredProjectList: ProjectList,
     DeferredRepoView: RepoView,
     DeferredSettingsDialog: SettingsDialog,
+    // the side tools only note whether they were given a way back to the list of panels
+    DeferredBrowserPane: (props: { onBack?: () => void }) =>
+      createElement("aside", { className: "browser-stand-in", "data-back": props.onBack ? "yes" : "no" }),
+    DeferredFileViewerPane: (props: { onBack?: () => void }) =>
+      createElement("aside", { className: "files-stand-in", "data-back": props.onBack ? "yes" : "no" }),
   };
 });
 vi.mock("./repo-view", () => ({
@@ -557,6 +602,8 @@ function renderApp(): string {
   // for every pass instead of reporting the last view that happened to render.
   actionProbe.repo = null;
   actionProbe.projectsView = null;
+  actionProbe.header = null;
+  actionProbe.launcher = null;
   actionProbe.store.beginPass();
   return renderToStaticMarkup(createElement(App));
 }
@@ -784,6 +831,8 @@ describe("terminal sessions", () => {
     expect(markup).toContain("Claude Code에 지금은 채팅으로 보낼 수 없습니다");
     expect(markup).not.toContain("세션 정보");
     expect(markup).not.toContain("변경 파일 보기");
+    // nothing here to open on the right (no browser, no files on this device), so no panel button
+    expect(markup).not.toContain("data-panel-toggle");
   });
 
   it("shows an omp RPC chat as a conversation with GJC's composer and none of GJC's own panels (design §10)", async () => {
@@ -833,6 +882,211 @@ describe("terminal sessions", () => {
     expect(markup).not.toContain("surface-mode-toggle");
     expect(markup).not.toContain("터미널 열기");
     expect(markup).toContain("composer--terminal-agent");
+  });
+});
+
+describe("the list of side panels", () => {
+  beforeEach(() => {
+    vi.stubGlobal("window", {});
+    actionProbe.reset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** An omp chat, selected: the chat screen with the changed files and the subagents to open. */
+  async function selectOmpChat(capabilities: AgentSession["capabilities"] = { send: true, cancel: true, git: true }) {
+    const row = session("omp-0f8fad5b-d9cb-469f-a165-70867728950e", {
+      title: "omp 채팅",
+      subtitle: "Oh My Pi · gajae-bot",
+      runtime: "omp-rpc",
+      agentKind: "omp",
+      surfaces: ["chat"],
+      capabilities,
+    });
+    actionProbe.forkSession.mockResolvedValueOnce(row);
+    renderApp();
+    actionProbe.sidebar!.onFork(session("source-1"));
+    await settle();
+    renderApp();
+    actionProbe.sidebar!.onSelect(row.id);
+    return renderApp();
+  }
+
+  /** The header's panel button as the markup has it. */
+  const panelButton = (markup: string): string => markup.match(/<button[^>]*data-panel-toggle[^>]*>/u)?.[0] ?? "";
+  const listed = (): (string | undefined)[] => Object.keys(actionProbe.launcher ?? {}).filter((key) => key !== "onClose");
+
+  it("keeps every panel's button out of the header, and gives it the one panel button", async () => {
+    const markup = await selectOmpChat();
+    expect(panelButton(markup)).toContain('aria-pressed="false"');
+    expect(markup).not.toContain("panel-launcher");
+    expect(markup).not.toContain('title="변경 파일 보기"');
+    expect(markup).not.toContain('title="서브에이전트"');
+    expect(markup).not.toContain("data-session-info");
+    expect(actionProbe.launcher).toBeNull();
+  });
+
+  it("opens the list in the side slot from the panel button, and closes it with the same button", async () => {
+    await selectOmpChat();
+    actionProbe.header!.onTogglePanels!();
+    const open = renderApp();
+    expect(open).toContain("panel-launcher");
+    expect(open).toContain('data-launcher-item="diff"');
+    expect(open).toContain('data-launcher-item="subagents"');
+    expect(panelButton(open)).toContain('aria-pressed="true"');
+    // in the side slot, which is where the panels' width, overlay and cards-first rules apply
+    expect(open).toContain('data-panel="launcher"');
+    actionProbe.header!.onTogglePanels!();
+    const closed = renderApp();
+    expect(closed).not.toContain("panel-launcher");
+    expect(panelButton(closed)).toContain('aria-pressed="false"');
+  });
+
+  it("closes the list when it asks to be closed, as Escape does", async () => {
+    await selectOmpChat();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onClose();
+    const markup = renderApp();
+    expect(markup).not.toContain("panel-launcher");
+    expect(panelButton(markup)).toContain('aria-pressed="false"');
+  });
+
+  it("offers an omp chat its changed files and subagents, and the changed files only where it reads git", async () => {
+    await selectOmpChat();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenDiff", "onOpenSubagents"]);
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    // another omp chat, one that does not read git
+    const noGit = session("omp-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", {
+      title: "git 없는 omp 채팅",
+      runtime: "omp-rpc",
+      agentKind: "omp",
+      surfaces: ["chat"],
+      capabilities: { send: true, git: false },
+    });
+    actionProbe.forkSession.mockResolvedValueOnce(noGit);
+    actionProbe.sidebar!.onFork(session("source-2"));
+    await settle();
+    renderApp();
+    actionProbe.sidebar!.onSelect(noGit.id);
+    expect(renderApp()).toContain("git 없는 omp 채팅");
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenSubagents"]);
+  });
+
+  it("offers the conversation tree and the hand-off where the backend has them", async () => {
+    actionProbe.backend = { getSessionTree: vi.fn(), handoffSessions: vi.fn() };
+    await selectOmpChat({ send: true, git: true, sessionTree: true });
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenDiff", "onOpenSubagents", "onOpenTree", "onHandoff"]);
+  });
+
+  it("opens the panel that is chosen in the list's place, and the panel button then closes it", async () => {
+    await selectOmpChat();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenSubagents!();
+    const open = renderApp();
+    expect(open).toContain("subagents-panel");
+    expect(open).not.toContain("panel-launcher");
+    // the panel has its way back to the list
+    expect(open).toContain("panel-list-button");
+    expect(panelButton(open)).toContain('aria-pressed="true"');
+    actionProbe.header!.onTogglePanels!();
+    const closed = renderApp();
+    expect(closed).not.toContain("subagents-panel");
+    expect(closed).not.toContain("panel-launcher");
+    expect(panelButton(closed)).toContain('aria-pressed="false"');
+    // and the next press opens the list again
+    actionProbe.header!.onTogglePanels!();
+    expect(renderApp()).toContain("panel-launcher");
+  });
+
+  it("offers the browser and the files where this device has them, and opens one in the list's place", async () => {
+    vi.stubGlobal("window", { agentControlDesktop: { browserPane: {}, mesh: {} } });
+    await selectOmpChat();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenBrowser", "onOpenFiles", "onOpenDiff", "onOpenSubagents"]);
+    actionProbe.launcher!.onOpenFiles!();
+    const files = renderApp();
+    expect(files).not.toContain("panel-launcher");
+    expect(files).toContain('class="files-stand-in" data-back="yes"');
+    expect(panelButton(files)).toContain('aria-pressed="true"');
+    // the panel button closes it, and the list comes back with the next press
+    actionProbe.header!.onTogglePanels!();
+    expect(panelButton(renderApp())).toContain('aria-pressed="false"');
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenBrowser!();
+    const browser = renderApp();
+    expect(browser).toContain('data-panel="browser"');
+    expect(browser).toContain('class="browser-stand-in" data-back="yes"');
+    expect(browser).not.toContain("panel-launcher");
+  });
+
+  it("offers a GJC chat its session info, changed files and side chat", async () => {
+    actionProbe.backend = { askSideQuestion: vi.fn() };
+    const row = session("gjc-1", { title: "GJC 채팅" });
+    actionProbe.forkSession.mockResolvedValueOnce(row);
+    renderApp();
+    actionProbe.sidebar!.onFork(session("source-1"));
+    await settle();
+    renderApp();
+    actionProbe.sidebar!.onSelect(row.id);
+    expect(renderApp()).toContain("GJC 채팅");
+    actionProbe.header!.onTogglePanels!();
+    const open = renderApp();
+    expect(listed()).toEqual(["onOpenDiff", "onOpenInspector", "onOpenSideChat"]);
+    // the entries keep the marks the header's buttons had
+    expect(open).toContain("data-session-info");
+    actionProbe.launcher!.onOpenInspector!();
+    const inspector = renderApp();
+    expect(inspector).not.toContain("panel-launcher");
+    expect(panelButton(inspector)).toContain('aria-pressed="true"');
+  });
+
+  it("lists only what is drawn on the terminal screen of a GJC chat: the browser and the files", async () => {
+    vi.stubGlobal("window", { agentControlDesktop: { browserPane: {}, mesh: {} } });
+    actionProbe.backend = { askSideQuestion: vi.fn() };
+    const row = session("gjc-1", { title: "GJC 채팅" });
+    actionProbe.forkSession.mockResolvedValueOnce(row);
+    renderApp();
+    actionProbe.sidebar!.onFork(session("source-1"));
+    await settle();
+    renderApp();
+    actionProbe.sidebar!.onSelect(row.id);
+    renderApp();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenBrowser", "onOpenFiles", "onOpenDiff", "onOpenInspector", "onOpenSideChat"]);
+    actionProbe.launcher!.onClose();
+    renderApp();
+    // the conversation is not on screen, and nor are the panels that sit beside it
+    actionProbe.header!.setSurface("terminal");
+    renderApp();
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    expect(listed()).toEqual(["onOpenBrowser", "onOpenFiles"]);
+  });
+
+  it("opens a dialog, not a panel, for the conversation tree, and puts the list away", async () => {
+    actionProbe.backend = { getSessionTree: vi.fn(() => new Promise(() => undefined)), handoffSessions: vi.fn() };
+    await selectOmpChat({ send: true, git: true, sessionTree: true });
+    actionProbe.header!.onTogglePanels!();
+    renderApp();
+    actionProbe.launcher!.onOpenTree!();
+    const markup = renderApp();
+    expect(markup).toContain("session-tree-dialog");
+    expect(markup).not.toContain("panel-launcher");
+    expect(panelButton(markup)).toContain('aria-pressed="false"');
   });
 });
 

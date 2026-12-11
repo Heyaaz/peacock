@@ -1367,7 +1367,7 @@ function createWindow(): BrowserWindow {
                     connected: !offline,
                     sessions: sessions.length,
                     headerLabelsRemoved: !document.querySelector('.runtime-badge, .model-badge'),
-                    inspectorControl: Boolean(document.querySelector('button[title="세션 정보"]')),
+                    panelControl: Boolean(document.querySelector('[data-panel-toggle]')),
                     connectionChipRemoved: !document.querySelector('.connection-pill'),
                     composer: true,
                     customProfiles,
@@ -1430,6 +1430,22 @@ function createWindow(): BrowserWindow {
             };
             const buttonWithText = (text) => Array.from(document.querySelectorAll('button'))
               .find((button) => button.textContent?.trim().includes(text));
+            // A panel is one entry of the list of panels: the header's panel button opens the list,
+            // and the entry (data-launcher-item) opens the panel in its place.
+            const openPanel = async (entry) => {
+              const panelButton = document.querySelector('[data-panel-toggle]');
+              assert(panelButton, 'Panel button did not render in the chat header');
+              if (!document.querySelector('.panel-launcher')) {
+                panelButton.click();
+                await wait(50);
+              }
+              assert(document.querySelector('.panel-launcher'), 'Panel list did not open from the panel button');
+              const item = document.querySelector('.panel-launcher [data-launcher-item="' + entry + '"]');
+              assert(item, 'Panel list has no ' + entry + ' entry');
+              item.click();
+              await wait(50);
+              assert(!document.querySelector('.panel-launcher'), 'Panel list stayed after an entry was chosen');
+            };
             // Settings tabs follow the system language, so the smoke accepts either.
             const settingsTab = (korean, english) => buttonWithText(korean) || buttonWithText(english);
 
@@ -1467,11 +1483,23 @@ function createWindow(): BrowserWindow {
             assert(document.querySelector('.message-author strong')?.textContent?.trim() === 'GJC', 'The assistant is not labelled with the session agent');
             assert(document.querySelector('.assistant-mark svg, .assistant-mark img'), 'The assistant avatar did not render');
             assert(!document.querySelector('.runtime-badge, .model-badge'), 'Removed header labels still render');
-            const inspectorControl = document.querySelector('button[title="세션 정보"]');
-            assert(inspectorControl, 'Session inspector control did not render');
+            // The header holds one button for every panel; none of them has a button of its own.
+            const panelToggle = document.querySelector('[data-panel-toggle]');
+            assert(panelToggle, 'Panel button did not render in the chat header');
+            assert(panelToggle.getAttribute('aria-pressed') === 'false', 'Panel button reads as pressed with no panel open');
+            assert(!document.querySelector('.chat-header [data-session-info], .chat-header [data-handoff]'), 'Single-panel buttons are still in the chat header');
+            assert(!document.querySelector('.panel-launcher'), 'Panel list is open before the panel button was pressed');
+            panelToggle.click();
+            await wait(50);
+            assert(document.querySelector('.panel-launcher'), 'Panel list did not open from the panel button');
+            assert(panelToggle.getAttribute('aria-pressed') === 'true', 'Panel button does not read as pressed with the panel list open');
+            const inspectorControl = document.querySelector('.panel-launcher [data-session-info]');
+            assert(inspectorControl, 'Session info entry did not render in the panel list');
             inspectorControl.click();
             await wait(50);
             assert(document.querySelector('.inspector'), 'Session inspector did not open');
+            assert(!document.querySelector('.panel-launcher'), 'Panel list stayed beside the inspector it opened');
+            assert(panelToggle.getAttribute('aria-pressed') === 'true', 'Panel button does not read as pressed with the inspector open');
             assert(document.querySelector('.subagent-card')?.textContent?.includes('executor'), 'Sub-agent status did not render in the inspector');
             const sessionIdChip = document.querySelector('.inspector-session-id code');
             assert(sessionIdChip?.textContent?.trim(), 'Inspector did not render the session id');
@@ -1664,7 +1692,7 @@ function createWindow(): BrowserWindow {
             await wait(50);
             assert(!document.querySelector('.workspace-menu'), 'Workspace switcher did not close on outside click');
 
-            document.querySelector('button[title="변경 파일 보기"]')?.click();
+            await openPanel('diff');
             await wait(100);
             assert(document.querySelector('.diff-panel'), 'Changed-files review panel did not render');
             assert(document.querySelector('.diff-panel')?.textContent?.includes('README.md'), 'Changed file did not render');
@@ -1943,7 +1971,7 @@ function createWindow(): BrowserWindow {
               compactWorkspaceControl: true,
               sessionWideImageDrop: true,
               directNativeImagePicker: true,
-              inspectorControl: true,
+              panelControl: true,
               subagentStatus: true,
               connectionChipRemoved: true,
               cleanEmptyState: true,
