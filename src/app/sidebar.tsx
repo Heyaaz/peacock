@@ -21,6 +21,7 @@ import {
   Layers,
   MoreHorizontal,
   Pencil,
+  PanelLeftClose,
   Plug,
   PlugZap,
   Plus,
@@ -43,6 +44,7 @@ import { Dropdown } from "./primitives";
 import { UsageFooter } from "./usage-footer";
 import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
+import { sidebarToggleLabel } from "./sidebar-layout";
 import { sessionListModel } from "./sidebar-model";
 import type {
   SessionFamilySummary,
@@ -431,6 +433,8 @@ export interface SidebarProps {
   onDisconnectMachine?: (machineId: string) => void;
   /** Opens the remote file viewer scoped to a paired machine. */
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
+  /** Folds the sidebar away; the button for it sits in the row the macOS window buttons are in. */
+  onToggleSidebar?: () => void;
 }
 
 /**
@@ -481,6 +485,7 @@ function SidebarView({
   onConnectMachine,
   onDisconnectMachine,
   onOpenRemoteFiles,
+  onToggleSidebar,
 }: SidebarProps) {
   useLanguage();
   const [contextMenu, setContextMenu] = useState<
@@ -796,7 +801,20 @@ function SidebarView({
 
   return (
     <aside className="sidebar">
-      <div className="window-drag-region" aria-hidden="true" />
+      <div className="sidebar-titlebar">
+        <div className="window-drag-region" aria-hidden="true" />
+        {onToggleSidebar && (
+          <button
+            type="button"
+            className="icon-button sidebar-collapse"
+            title={sidebarToggleLabel(true)}
+            aria-label={sidebarToggleLabel(true)}
+            onClick={onToggleSidebar}
+          >
+            <PanelLeftClose size={16} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       <div className="sidebar-actions">
         <label className="search-field">

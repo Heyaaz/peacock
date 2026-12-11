@@ -440,6 +440,33 @@ describe("session shortcuts from the main process", () => {
     expect(host!.querySelector(".inbox-view")).not.toBeNull();
   });
 
+  it("folds the sidebar away with ⌘B, keeps that, and brings it back from the button", async () => {
+    window.localStorage.removeItem("peacock.sidebarOpen");
+    try {
+      await mountApp();
+      const shell = () => host!.querySelector(".app-shell")!;
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
+      expect(host!.querySelector(".sidebar-reveal")).toBeNull();
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
+      expect(host!.querySelector(".sidebar-grip")).toBeNull();
+      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("collapsed");
+
+      // the button next to the window buttons is the way back with the mouse
+      await act(async () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!.click());
+      expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
+      expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
+      expect(host!.querySelector(".sidebar-reveal")).toBeNull();
+      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("expanded");
+    } finally {
+      window.localStorage.removeItem("peacock.sidebarOpen");
+    }
+  });
+
   it("gives back the screenshots of a quick input request that a newer one replaces", async () => {
     const discardAttachments = vi.fn(async () => undefined);
     (window as unknown as { agentControlDesktop: { settings: unknown } }).agentControlDesktop.settings =

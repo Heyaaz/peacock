@@ -82,6 +82,13 @@ export const SHORTCUTS = [
   },
   { id: "showShortcuts", group: "navigate", label: "단축키 목록", combos: [{ meta: true, key: "/" }] },
   {
+    id: "toggleSidebar",
+    group: "navigate",
+    label: "사이드바 접기·펼치기",
+    // By position: a Korean or other non-Latin layout writes another letter for the B key
+    combos: [{ meta: true, code: "KeyB" }],
+  },
+  {
     id: "findInConversation",
     group: "conversation",
     label: "이 대화에서 찾기",

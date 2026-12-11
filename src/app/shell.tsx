@@ -108,6 +108,9 @@ import { useShellShortcuts } from "./use-shell-shortcuts";
 import { ShortcutsDialog } from "./shortcuts-panel";
 import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
+import { SidebarGrip, SidebarReveal } from "./sidebar-chrome";
+import { sidebarShellClasses, sidebarShellStyle } from "./sidebar-layout";
+import { useSidebarLayout } from "./use-sidebar-layout";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
 import {
   ALL_PROJECTS_ID,
@@ -183,6 +186,10 @@ export default function App() {
   >({});
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const sidebarLayout = useSidebarLayout();
+  const { toggle: toggleSidebar } = sidebarLayout;
+  // The buttons' click must not hand the event to `toggle`, whose argument is the key's `instant`.
+  const toggleSidebarByClick = useCallback(() => toggleSidebar(), [toggleSidebar]);
   const [revealTarget, setRevealTarget] = useState<{
     sessionId: string;
     itemId: string;
@@ -1227,6 +1234,7 @@ export default function App() {
     selectSession,
     resolveToolCall,
     toggleInbox,
+    toggleSidebar,
     openInbox,
     ...(browserBridge ? { openBrowser: openBrowserForHandoff } : {}),
     setAppError,
@@ -1733,7 +1741,10 @@ export default function App() {
 
   return (
     <LoginHintContext.Provider value={loginHint}>
-    <div className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}`}>
+    <div
+      className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}${sidebarShellClasses({ open: sidebarLayout.open, still: sidebarLayout.still })}`}
+      style={sidebarShellStyle(sidebarLayout.width)}
+    >
       <button
         className="nav-toggle"
         type="button"
@@ -1798,6 +1809,7 @@ export default function App() {
         onConnectMachine={meshBridge ? handleConnectMachine : undefined}
         onDisconnectMachine={meshBridge ? handleDisconnectMachine : undefined}
         onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
+        onToggleSidebar={toggleSidebarByClick}
       />
 
       {connectionNotice && (
@@ -2405,6 +2417,19 @@ export default function App() {
           onOpen={openBrowserForHandoff}
           onHandBack={() => void browserBridge.handBack(browserHandoff.paneId)}
         />
+      )}
+      {/* After every header: the window's drag regions are laid in document order, so the grip and the
+          button, which are no-drag, are only clickable where no later header drags over them. */}
+      {sidebarLayout.open ? (
+        <SidebarGrip
+          width={sidebarLayout.width}
+          onWidthChange={sidebarLayout.changeWidth}
+          onWidthCommit={sidebarLayout.commitWidth}
+          onWidthReset={sidebarLayout.resetWidth}
+          onResizingChange={sidebarLayout.setResizing}
+        />
+      ) : (
+        <SidebarReveal onToggle={toggleSidebarByClick} />
       )}
       {appError && (
         <div className="app-error">

@@ -81,6 +81,33 @@ function props(
   } as unknown as Parameters<typeof Sidebar>[0];
 }
 
+describe("the button that folds the sidebar away", () => {
+  it("sits in the row the window buttons are in, named with its key", () => {
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([session(0)], { onToggleSidebar: noop })),
+    );
+    const titlebar = markup.match(/<div class="sidebar-titlebar">([\s\S]*?)<div class="sidebar-actions">/u)?.[1];
+    expect(titlebar).toContain("window-drag-region");
+    expect(titlebar).toContain("sidebar-collapse");
+    expect(titlebar).toContain('aria-label="사이드바 접기 (⌘B)"');
+    expect(titlebar).toContain('title="사이드바 접기 (⌘B)"');
+  });
+
+  it("is not drawn where nothing can fold the sidebar", () => {
+    const markup = renderToStaticMarkup(createElement(Sidebar, props([session(0)])));
+    expect(markup).toContain("window-drag-region");
+    expect(markup).not.toContain("sidebar-collapse");
+  });
+
+  it("says what it does in English when English is selected", () => {
+    setLanguageMode("en");
+    const markup = renderToStaticMarkup(
+      createElement(Sidebar, props([session(0)], { onToggleSidebar: noop })),
+    );
+    expect(markup).toContain('aria-label="Collapse sidebar (⌘B)"');
+  });
+});
+
 describe("Sidebar memoization", () => {
   it("is wrapped so a transcript chunk cannot re-render the session list", () => {
     // A streamed reply changes state the shell owns, which re-runs every child.
