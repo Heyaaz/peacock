@@ -115,6 +115,11 @@ export interface RemoteOperationContext {
   configOptions?: (sessionId: string) => readonly AgentConfigOption[] | undefined;
   /** The desktop's conversation search, read when a phone searches (design M6). */
   search?: () => RemoteSearchSource | undefined;
+  /**
+   * Books a new session against the asking device's rate, after the host has checked the request;
+   * false when the device has started its share this minute (design M5).
+   */
+  admitCreation?: () => boolean;
 }
 
 export interface RemoteOperationParams {
@@ -281,7 +286,7 @@ export async function runRemoteOperation(
     case "session-roots":
       return allowedSessionRoots(host, context.projectRoot);
     case "create-session":
-      return createRemoteSession(host, body, context.projectRoot);
+      return createRemoteSession(host, body, context.projectRoot, context.admitCreation);
     case "rename-session": {
       if (!host.renameSession) throw new Error("This host does not rename sessions for remote devices");
       return host.renameSession(sessionId!, remoteRenameTitle(body));

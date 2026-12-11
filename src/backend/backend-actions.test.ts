@@ -19,4 +19,13 @@ describe("backend actions", () => {
     expect(backendSupports({ unsupportedActions: unsupported }, "gitWrite")).toBe(false);
     expect(backendSupports({ unsupportedActions: unsupported }, "forkSession")).toBe(true);
   });
+
+  it("leaves a view-only device only its own settings, whatever its backend could do", () => {
+    const support = backendActionSupport({}, { viewOnly: true });
+    expect(BACKEND_ACTIONS.filter((action) => support[action])).toEqual(["settings"]);
+    // and settings still go when the backend names them
+    const none = backendActionSupport({ unsupportedActions: new Set<BackendAction>(["settings"]) }, { viewOnly: true });
+    expect(Object.values(none).some(Boolean)).toBe(false);
+    expect(backendActionSupport({}, { viewOnly: false })).toEqual(backendActionSupport({}));
+  });
 });

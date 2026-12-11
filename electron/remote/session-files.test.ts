@@ -82,6 +82,42 @@ describe("sessionRelativePath", () => {
 });
 
 describe("blocked names", () => {
+  it("keeps every .env-like name, cloud and container credentials, and key and variable files", () => {
+    for (const name of [
+      ".envrc",
+      ".env-local",
+      ".env_local",
+      ".ENVRC",
+      ".dev.vars",
+      ".yarnrc.yml",
+      "credentials.json",
+      "AuthKey_ABC123XYZ.p8",
+      "signing.p8",
+      "prod.tfvars",
+      "prod.auto.tfvars.json",
+      ".kube",
+      ".docker",
+    ])
+      expect(blockedName(name), name).toBe(true);
+    for (const name of ["env.ts", "credentials.ts", "yarnrc.md", "kube.yaml", "docker-compose.yml", "main.tf"])
+      expect(blockedName(name), name).toBe(false);
+  });
+
+  it("neither lists nor reads them, nor anything in those folders", async () => {
+    const { root } = fixture();
+    mkdirSync(path.join(root, ".kube"));
+    writeFileSync(path.join(root, ".kube", "config"), "token");
+    mkdirSync(path.join(root, "infra"));
+    for (const name of [".envrc", ".dev.vars", "credentials.json", "AuthKey_X.p8", "infra/prod.tfvars"])
+      writeFileSync(path.join(root, name), "secret");
+    const top = (await listSessionDirectory(root, "")).entries.map((entry) => entry.name);
+    for (const name of [".envrc", ".dev.vars", "credentials.json", "AuthKey_X.p8", ".kube"]) expect(top).not.toContain(name);
+    expect((await listSessionDirectory(root, "infra")).entries).toEqual([]);
+    for (const name of [".envrc", "credentials.json", "AuthKey_X.p8", "infra/prod.tfvars", ".kube/config"])
+      await expect(readSessionFile(root, name)).rejects.toThrow("not available");
+    await expect(listSessionDirectory(root, ".kube")).rejects.toThrow("not available");
+  });
+
   it("keeps secrets and repository internals from a phone, examples included", () => {
     for (const name of [".git", ".env", ".env.example", ".ENV.local", "id_rsa", "x.pem", "x.key", "x.p12", ".npmrc", ".ssh"])
       expect(blockedName(name)).toBe(true);

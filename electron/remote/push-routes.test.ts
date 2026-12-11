@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { REMOTE_PUSH_API } from "../../shared/remote-push.js";
 import { DeviceStore } from "./devices.js";
 import type { RemoteOperationsHost } from "./operations.js";
@@ -178,6 +178,26 @@ describe("push routes", () => {
     const response = await call(base, "POST", REMOTE_PUSH_API.subscribe, { token, body: subscription(endpoint) });
     expect(response.status).toBe(400);
     expect(base.push.list()).toEqual([]);
+  });
+
+  it("answers a refusal in fixed words, never the store's own, which can name its file", async () => {
+    const base = await serve();
+    const { token } = base.pair();
+    vi.spyOn(base.push, "subscribe").mockImplementation(() => {
+      throw new Error("EACCES: permission denied, open '/Users/me/Library/Application Support/Peacock/remote-push.json'");
+    });
+    const refused = await call(base, "POST", REMOTE_PUSH_API.subscribe, { token, body: subscription() });
+    expect(refused.status).toBe(400);
+    const refusedText = await refused.text();
+    expect(refusedText).not.toContain("/Users/me");
+    expect((JSON.parse(refusedText) as { error: { message: string } }).error.message).toBe(
+      "This notification subscription was not accepted",
+    );
+    const unknown = await call(base, "DELETE", REMOTE_PUSH_API.subscribe, { token, body: {} });
+    expect(unknown.status).toBe(400);
+    expect(((await unknown.json()) as { error: { message: string } }).error.message).toBe(
+      "This notification subscription could not be removed",
+    );
   });
 
   it("refuses the owner's tailnet identity on every push route", async () => {

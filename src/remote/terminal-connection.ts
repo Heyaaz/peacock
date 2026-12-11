@@ -16,6 +16,17 @@ import type { RemoteClient, RemoteRequestError, SseFrame } from "./client";
 
 /** One request's text at most: well under the host's 64 KB body even when every character is escaped in JSON. */
 const INPUT_CHUNK = 8 * 1024;
+
+/**
+ * The first request's worth of `pending`. A cut between the two halves of a surrogate pair (an emoji, a rare
+ * Han character) would send each half on its own, which the host types as two broken characters, so the cut
+ * moves one place earlier and the pair goes whole in the next request.
+ */
+export function inputChunk(pending: string, size = INPUT_CHUNK): string {
+  if (pending.length <= size) return pending;
+  const last = pending.charCodeAt(size - 1);
+  return pending.slice(0, last >= 0xd800 && last <= 0xdbff ? size - 1 : size);
+}
 /** How long typing refused for going too fast waits before it is tried again (it was not typed). */
 const BUSY_RETRY_MS = 300;
 /**
@@ -90,7 +101,7 @@ export function openRemoteTerminal(
   const pump = async (): Promise<void> => {
     if (sending || ended || refused || attachId === undefined || !pending) return;
     sending = true;
-    const data = pending.slice(0, INPUT_CHUNK);
+    const data = inputChunk(pending);
     pending = pending.slice(data.length);
     seq += 1;
     const sent = seq;

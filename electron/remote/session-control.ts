@@ -5,6 +5,7 @@ import {
   isAgentKindId,
   projectPathOf,
   type AgentConfigOption,
+  type AgentEvent,
   type AgentKindId,
   type AgentSession,
   type CreateSessionInput,
@@ -145,11 +146,20 @@ export async function remoteCreateSessionInput(
   };
 }
 
-/** Starts a session a phone asked for, once the host has room for it. */
+/** Why a phone's new session was not started: its device has started its share this minute. */
+export const REMOTE_CREATION_RATE_MESSAGE = "Too many new sessions; wait a minute";
+
+/**
+ * Starts a session a phone asked for, once the host has room for it.
+ *
+ * `admit` books the start against the device's rate. It is asked last, once the folder, the agent
+ * and the host's room have passed, so a request the host refuses anyway costs the device nothing.
+ */
 export async function createRemoteSession(
   host: RemoteOperationsHost,
   body: unknown,
   projectRoot?: (workspace: string) => Promise<string>,
+  admit?: () => boolean,
 ): Promise<AgentSession> {
   if (!host.createSession) throw new Error("This host does not create sessions for remote devices");
   const sessions = (await host.listSessions()).filter((session) => !host.hiddenFromRemote?.(session.id));
@@ -159,6 +169,7 @@ export async function createRemoteSession(
   if (working >= REMOTE_ACTIVE_SESSION_LIMIT)
     throw new Error("Too many sessions are working on the host; wait for one to finish");
   const input = await remoteCreateSessionInput(body, await allowedSessionRoots(host, projectRoot));
+  if (admit && !admit()) throw new Error(REMOTE_CREATION_RATE_MESSAGE);
   const created = await host.createSession(input);
   // Nothing above can start a shell; should a runtime make one anyway, its row stays on the desktop.
   if (host.hiddenFromRemote?.(created.id))
@@ -195,6 +206,41 @@ export function remoteConfigChange(
   if (!option.options?.some((choice) => choice.value === value))
     throw new Error("The host did not offer that value");
   return { configId, value };
+}
+
+/** Session configurations kept for remote model and effort changes; the least recently published go first. */
+const MAX_SESSION_CONFIGS = 512;
+
+/**
+ * Each session's last configuration as the host published it (design M5). A phone's model or effort
+ * change must pick from it, and a phone that connected after it was published reads it from here.
+ *
+ * It belongs to what outlives the listener (RemoteAccessService): GJC publishes a session's
+ * configuration when the session opens and not again on a context refresh, so a listener started, or
+ * moved to another port, after that would otherwise know none and refuse every change.
+ */
+export class RemoteSessionConfigs {
+  private readonly configs = new Map<string, AgentConfigOption[]>();
+
+  /** Keeps a published configuration, bounded, and forgets a deleted session's. */
+  remember(event: AgentEvent): void {
+    if (event.type === "session.deleted") {
+      this.configs.delete(event.sessionId);
+      return;
+    }
+    if (event.type !== "session.config") return;
+    this.configs.delete(event.sessionId);
+    this.configs.set(event.sessionId, event.options);
+    while (this.configs.size > MAX_SESSION_CONFIGS) {
+      const oldest = this.configs.keys().next();
+      if (oldest.done) break;
+      this.configs.delete(oldest.value);
+    }
+  }
+
+  get(sessionId: string): readonly AgentConfigOption[] | undefined {
+    return this.configs.get(sessionId);
+  }
 }
 
 /**

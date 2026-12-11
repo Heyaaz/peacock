@@ -187,7 +187,7 @@ interface Harness {
   call(method: string, endpoint: string, headers: Record<string, string>): Promise<{ status: number; body: any }>;
 }
 
-async function harness(options: { identity?: boolean; stalledStreamMs?: number } = {}): Promise<Harness> {
+async function harness(options: { identity?: boolean; stalledStreamMs?: number; now?: () => number } = {}): Promise<Harness> {
   const directory = mkdtempSync(path.join(tmpdir(), "gajae-remote-terminal-stream-"));
   directories.push(directory);
   const webRoot = path.join(directory, "web");
@@ -213,6 +213,7 @@ async function harness(options: { identity?: boolean; stalledStreamMs?: number }
     allowedOrigins: () => [`http://127.0.0.1:${port}`],
     ...(options.identity ? { identity: async () => ({ login: OWNER }) } : {}),
     ...(options.stalledStreamMs !== undefined ? { stalledStreamMs: options.stalledStreamMs } : {}),
+    ...(options.now ? { now: options.now } : {}),
     terminals: () => relay,
     terminalMachines: () => machines,
     log: (message) => logs.push(message),
@@ -700,6 +701,18 @@ describe("typing into a live view (POST /api/terminals/:id/input)", () => {
     expect(fast.status).toBe(429);
     expect(attachment.writes).toHaveLength(1);
     await wait(1_050);
+    expect((await base.input(device.token, { attachId, seq: 2, data: "y".repeat(30_000) })).status).toBe(200);
+    expect(attachment.writes).toHaveLength(2);
+  });
+
+  it("measures that second on the server's own clock", async () => {
+    let clock = 5_000_000;
+    const base = await harness({ now: () => clock });
+    const { device, attachId, attachment } = await attached(base);
+    expect((await base.input(device.token, { attachId, seq: 1, data: "x".repeat(40_000) })).status).toBe(200);
+    expect((await base.input(device.token, { attachId, seq: 2, data: "y".repeat(30_000) })).status).toBe(429);
+    // no real time passes: only the clock the server was given moves on
+    clock += 1_000;
     expect((await base.input(device.token, { attachId, seq: 2, data: "y".repeat(30_000) })).status).toBe(200);
     expect(attachment.writes).toHaveLength(2);
   });

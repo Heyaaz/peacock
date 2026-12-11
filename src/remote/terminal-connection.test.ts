@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { REMOTE_API, type RemoteTerminalViewEnd } from "../../shared/remote-protocol";
 import { RemoteClient, RemoteRequestError, type SseFrame, type TokenStorage } from "./client";
-import { isAutomaticReply, openRemoteTerminal } from "./terminal-connection";
+import { inputChunk, isAutomaticReply, openRemoteTerminal } from "./terminal-connection";
 
 /**
  * A phone's live view of another computer's terminal (mobile M4), on the phone's side: typing goes one request
@@ -139,6 +139,28 @@ describe("openRemoteTerminal", () => {
       [2, 8192],
       [3, 3616],
     ]);
+  });
+
+  it("never splits a surrogate pair between two requests", async () => {
+    const live = view();
+    live.frame("hello", { attachId: ATTACH, cols: 80, rows: 24 });
+    // the 8192nd code unit is the first half of an emoji
+    const paste = `${"x".repeat(8191)}😀${"y".repeat(10)}`;
+    live.connection.send(paste);
+    live.posts[0]!.resolve({ applied: true, seq: 1 });
+    await settle();
+    const sent = live.posts.map((post) => post.input.data);
+    expect(sent).toEqual(["x".repeat(8191), `😀${"y".repeat(10)}`]);
+    expect(sent.join("")).toBe(paste);
+    // no request ends on a first half or starts on a second
+    expect(sent.some((part) => /[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/u.test(part))).toBe(false);
+  });
+
+  it("cuts a chunk at the size, one place earlier only before a pair", () => {
+    expect(inputChunk("abcd", 4)).toBe("abcd");
+    expect(inputChunk("abcdef", 4)).toBe("abcd");
+    expect(inputChunk("abc😀d", 4)).toBe("abc");
+    expect(inputChunk("ab😀cd", 4)).toBe("ab😀");
   });
 
   it("sends none of a viewer's own answers to the program's queries", () => {

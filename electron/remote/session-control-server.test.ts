@@ -167,13 +167,28 @@ describe("session management from a phone", () => {
     const token = await base.pair("control");
     for (let index = 0; index < 5; index += 1) {
       const response = await base.post(token, REMOTE_API.sessions, { operationId: `op-rate000${index}`, input: { workspace: base.project } });
-      expect(response.status).toBe(200);
+      expect(response.body.state).toBe("completed");
     }
     const sixth = await base.post(token, REMOTE_API.sessions, { operationId: "op-rate0005", input: { workspace: base.project } });
-    expect(sixth.status).toBe(429);
-    expect(sixth.body.error.code).toBe("rate-limited");
+    expect(sixth.body).toMatchObject({ state: "failed", message: "Too many new sessions; wait a minute" });
     const repeat = await base.post(token, REMOTE_API.sessions, { operationId: "op-rate0000", input: { workspace: base.project } });
-    expect(repeat.status).toBe(200);
+    expect(repeat.body).toMatchObject({ state: "completed", result: { id: "new-1" } });
+    expect(base.createSession).toHaveBeenCalledTimes(5);
+  });
+
+  it("counts only the new sessions the host would start against a device's rate", async () => {
+    const base = await harness();
+    const token = await base.pair("control");
+    // refused for the folder before any booking: five of them leave the device's minute untouched
+    for (let index = 0; index < 5; index += 1) {
+      const refused = await base.post(token, REMOTE_API.sessions, { operationId: `op-wrong00${index}`, input: { workspace: "/" } });
+      expect(refused.body.state).toBe("failed");
+      expect(refused.body.message).not.toContain("wait a minute");
+    }
+    for (let index = 0; index < 5; index += 1) {
+      const started = await base.post(token, REMOTE_API.sessions, { operationId: `op-right00${index}`, input: { workspace: base.project } });
+      expect(started.body.state).toBe("completed");
+    }
     expect(base.createSession).toHaveBeenCalledTimes(5);
   });
 

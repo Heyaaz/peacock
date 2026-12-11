@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../shared/agent-contract.js";
 import { REMOTE_API } from "../../shared/remote-protocol.js";
 import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
@@ -372,6 +372,37 @@ describe("terminal screen (GET /api/terminals/:id/screen)", () => {
     expect((await base.get(token, `${screen}?cols=10`)).status).toBe(400);
     expect((await base.get(token, `${screen}?lines=500`)).status).toBe(200);
     expect(base.hc.calls).toHaveLength(1);
+  });
+
+  it("reads a screen only with GET: a HEAD neither reads over the mesh nor answers", async () => {
+    const base = await harness();
+    const token = await base.pair("control", true);
+    const response = await rawGet(
+      Number(new URL(base.origin).port),
+      REMOTE_API.terminalScreen("terminal-air"),
+      { Authorization: `Bearer ${token}` },
+      "HEAD",
+    );
+    expect(response.status).toBe(405);
+    expect(base.hc.calls).toEqual([]);
+  });
+
+  it("keeps a screen that arrives after the device's access went", async () => {
+    const base = await harness();
+    let release!: () => void;
+    base.hc.read = () =>
+      new Promise((resolve) => {
+        release = () => resolve({ text: "secret output", complete: true, how: "screen" });
+      });
+    const token = await base.pair("control", true);
+    const reading = base.get(token, REMOTE_API.terminalScreen("terminal-air"));
+    await vi.waitFor(() => expect(base.hc.calls).toHaveLength(1));
+    base.devices.setTerminal(base.devices.list()[0]!.id, false);
+    release();
+    const response = await reading;
+    expect(response.status).toBe(403);
+    expect(JSON.stringify(response.body)).not.toContain("secret output");
+    expect(base.logs.some((line) => line.includes("remote terminal screen read"))).toBe(false);
   });
 
   it("reads one screen at a time per device", async () => {

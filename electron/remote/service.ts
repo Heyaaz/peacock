@@ -14,6 +14,7 @@ import { remotePushKind } from "../../shared/remote-push.js";
 import type { RemoteOperationsHost } from "./operations.js";
 import type { RemoteSearchSource } from "./remote-search.js";
 import { RemoteServer } from "./server.js";
+import { RemoteSessionConfigs } from "./session-control.js";
 import { RemoteSettingsStore, isTerminalMachineId } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
 import type { RemoteTerminalRelay } from "./terminal-relay.js";
@@ -74,6 +75,12 @@ export class RemoteAccessService {
   private readonly webRoot: string;
   private readonly push: RemotePush;
   private server?: RemoteServer;
+  /**
+   * Each session's last published configuration, kept here rather than in a listener: a session's
+   * configuration is published once when it opens, and access switched on (or moved to another port)
+   * after that must still let a phone change its model or effort (design M5).
+   */
+  private readonly sessionConfigs = new RemoteSessionConfigs();
   /** The port whose Serve mapping this app created and still owns. */
   private serveManagedPort?: number;
   private lastError = "";
@@ -258,6 +265,7 @@ export class RemoteAccessService {
   }
 
   publish(event: AgentEvent): void {
+    this.sessionConfigs.remember(event);
     this.server?.publish(event);
   }
 
@@ -362,6 +370,7 @@ export class RemoteAccessService {
       identity: () => this.ownerIdentity(),
       ...(this.options.projectRoot ? { projectRoot: this.options.projectRoot } : {}),
       ...(this.options.search ? { search: this.options.search } : {}),
+      sessionConfigs: this.sessionConfigs,
       push: this.push,
       terminals: () => this.options.terminals?.(),
       terminalMachines: () => this.settings.get().terminalMachines,

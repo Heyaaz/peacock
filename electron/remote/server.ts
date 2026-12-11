@@ -7,7 +7,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import path from "node:path";
-import { eventSessionId, type AgentConfigOption, type AgentEvent, type TranscriptItem } from "../../shared/agent-contract.js";
+import { eventSessionId, type AgentEvent, type TranscriptItem } from "../../shared/agent-contract.js";
 import {
   REMOTE_API,
   REMOTE_PROTOCOL_VERSION,
@@ -37,7 +37,7 @@ import {
   type RemoteOperationsHost,
   type RemoteTranscriptContext,
 } from "./operations.js";
-import { RemoteCreationLimiter } from "./session-control.js";
+import { RemoteCreationLimiter, RemoteSessionConfigs } from "./session-control.js";
 import { readQueryParams, takesReadQuery, type RemoteSearchSource } from "./remote-search.js";
 import {
   isTerminalRouteId,
@@ -112,6 +112,11 @@ export interface RemoteServerOptions {
   projectRoot?: (workspace: string) => Promise<string>;
   /** The desktop's conversation search, which a phone's search reads through (design M6). */
   search?: () => RemoteSearchSource | undefined;
+  /**
+   * Each session's last published configuration, kept by whoever outlives this listener (design M5).
+   * Absent, the server keeps its own from what it publishes, which a listener started later misses.
+   */
+  sessionConfigs?: RemoteSessionConfigs;
   /** Web Push subscriptions (#305). Absent answers the push routes with 404. */
   push?: RemotePushRegistry;
   /**
@@ -279,12 +284,10 @@ export class RemoteServer {
   private heartbeat?: ReturnType<typeof setInterval>;
   private starting?: Promise<RemoteServerAddress>;
   private readonly unsubscribeDevices: () => void;
-  /**
-   * Each session's last configuration as the host published it to remote devices (design M5).
-   * A phone's model or effort change must pick from it, and a phone that connected after it was
-   * published reads it from here instead of waiting for the next one.
-   */
-  private readonly sessionConfigs = new Map<string, AgentConfigOption[]>();
+  /** Each session's last published configuration (design M5); see `RemoteServerOptions.sessionConfigs`. */
+  private readonly sessionConfigs: RemoteSessionConfigs;
+  /** Whether this server keeps `sessionConfigs` itself, from what it publishes. */
+  private readonly ownsSessionConfigs: boolean;
   private readonly creationLimiter: RemoteCreationLimiter;
   private readonly operationContext: RemoteOperationContext;
 
@@ -295,6 +298,8 @@ export class RemoteServer {
     this.stalledStreamMs = options.stalledStreamMs ?? STALLED_STREAM_MS;
     this.log = options.log ?? (() => undefined);
     this.creationLimiter = new RemoteCreationLimiter(undefined, undefined, this.now);
+    this.ownsSessionConfigs = !options.sessionConfigs;
+    this.sessionConfigs = options.sessionConfigs ?? new RemoteSessionConfigs();
     this.operationContext = {
       ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}),
       configOptions: (sessionId) => this.sessionConfigs.get(sessionId),
@@ -413,7 +418,7 @@ export class RemoteServer {
     // a shell's events stay on the desktop, as its row does
     const sessionId = eventSessionId(event);
     if (sessionId !== undefined && this.options.host.hiddenFromRemote?.(sessionId)) return;
-    this.rememberSessionConfig(event);
+    if (this.ownsSessionConfigs) this.sessionConfigs.remember(event);
     this.sequence += 1;
     const seq = this.sequence;
     this.buffer.push({ seq, data: JSON.stringify({ seq, event: toRemoteEvent(event) }) });
@@ -434,7 +439,7 @@ export class RemoteServer {
   private pump(client: StreamClient): void {
     const { response } = client;
     if (client.blockedSince !== undefined) {
-      if (Date.now() - client.blockedSince <= this.stalledStreamMs) return;
+      if (this.now() - client.blockedSince <= this.stalledStreamMs) return;
       this.dropStream(client);
       return;
     }
@@ -444,7 +449,7 @@ export class RemoteServer {
         return;
       }
       if (response.writableLength > MAX_STREAM_BUFFER_BYTES) {
-        client.blockedSince = Date.now();
+        client.blockedSince = this.now();
         response.once("drain", () => {
           client.blockedSince = undefined;
           if (this.streams.get(client.id) === client) this.pump(client);
@@ -470,22 +475,6 @@ export class RemoteServer {
         this.dropStream(client);
         return;
       }
-    }
-  }
-
-  /** Keeps a session's published configuration, bounded, for the M5 operations. */
-  private rememberSessionConfig(event: AgentEvent): void {
-    if (event.type === "session.deleted") {
-      this.sessionConfigs.delete(event.sessionId);
-      return;
-    }
-    if (event.type !== "session.config") return;
-    this.sessionConfigs.delete(event.sessionId);
-    this.sessionConfigs.set(event.sessionId, event.options);
-    while (this.sessionConfigs.size > MAX_SESSION_CONFIGS) {
-      const oldest = this.sessionConfigs.keys().next();
-      if (oldest.done) break;
-      this.sessionConfigs.delete(oldest.value);
     }
   }
 
@@ -688,8 +677,9 @@ export class RemoteServer {
       return;
     }
     const leaf = match[2];
-    // a HEAD must not open an attach: the stream is GET only, the input POST only
-    const methodFits = leaf === "input" ? method === "POST" : leaf === "stream" ? method === "GET" : readOnly;
+    // a HEAD must neither open an attach nor read a screen over the mesh: the stream and the screen are GET
+    // only, the input POST only
+    const methodFits = leaf === "input" ? method === "POST" : method === "GET";
     if (!methodFits) {
       this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
       return;
@@ -809,7 +799,7 @@ export class RemoteServer {
     // credit back until the socket drains, and a phone that stays blocked is let go by the heartbeat.
     const { response } = stream;
     if (stream.blockedSince === undefined && response.writableLength > MAX_STREAM_BUFFER_BYTES) {
-      stream.blockedSince = Date.now();
+      stream.blockedSince = this.now();
       stream.attachment?.pause();
       response.once("drain", () => {
         if (stream.closed) return;
@@ -865,7 +855,7 @@ export class RemoteServer {
     for (const stream of [...this.terminalStreams.values()]) {
       if (!stream.ready) continue;
       if (stream.blockedSince !== undefined) {
-        if (Date.now() - stream.blockedSince > this.stalledStreamMs) this.closeTerminalStream(stream, "stalled");
+        if (this.now() - stream.blockedSince > this.stalledStreamMs) this.closeTerminalStream(stream, "stalled");
         continue;
       }
       try {
@@ -958,7 +948,7 @@ export class RemoteServer {
   /** Counts one input against what this device may type into this terminal per second; false when over. */
   private takeInputBudget(stream: TerminalStream, length: number): boolean {
     const key = `${stream.deviceId}\n${stream.sessionId}`;
-    const now = Date.now();
+    const now = this.now();
     let window = this.terminalInputRates.get(key);
     if (!window || now - window.windowStart >= 1000) {
       window = { windowStart: now, bytes: 0, requests: 0 };
@@ -1000,6 +990,12 @@ export class RemoteServer {
     this.terminalReads.add(access.id);
     try {
       const screen = await relay.readScreen(record, lines);
+      // the read took a trip to the other computer; access taken away meanwhile (the device's terminal flag, its
+      // permission, the computer's switch) must not still hand the screen over
+      if (!this.terminalAccess(access, record.id)) {
+        this.sendError(response, 403, "forbidden", "This terminal is not available on this device");
+        return;
+      }
       this.log(
         `remote terminal screen read: ${access.name} (${access.id}) session ${record.id} on ${record.machineId ?? "?"}, ${screen.text.length} chars`,
       );
@@ -1372,13 +1368,7 @@ export class RemoteServer {
       this.sendError(response, 503, "unavailable", "Too many control operations are in flight");
       return;
     }
-    // A new session costs a process and model time: one device starts only so many a minute
-    // (design M5). A repeat of an ID already booked was answered above and is not counted again.
-    if (operation === "create-session" && !this.creationLimiter.book(access.id)) {
-      this.sendError(response, 429, "rate-limited", "Too many new sessions; wait a minute");
-      return;
-    }
-    const running = this.executeControl(key, operationId, operation, params, body);
+    const running = this.executeControl(key, operationId, operation, params, body, access);
     this.inFlightOperations.set(key, running);
     try {
       this.sendJson(response, 200, await running);
@@ -1394,7 +1384,15 @@ export class RemoteServer {
     operation: RemoteOperationName,
     params: RemoteOperationParams,
     body: unknown,
+    access: RemoteAccess,
   ): Promise<RemoteOperationOutcome> {
+    // A new session costs a process and model time: one device starts only so many a minute (design
+    // M5). The start is booked once the host has checked the request, so a refused folder or a full
+    // host costs nothing; a repeat of an ID already run was answered above and is not counted again.
+    const context: RemoteOperationContext =
+      operation === "create-session"
+        ? { ...this.operationContext, admitCreation: () => this.creationLimiter.book(access.id) }
+        : this.operationContext;
     let outcome: RemoteOperationOutcome;
     try {
       const result = await runRemoteOperation(
@@ -1403,7 +1401,7 @@ export class RemoteServer {
         params,
         body,
         undefined,
-        this.operationContext,
+        context,
       );
       outcome = {
         operationId,
@@ -1509,7 +1507,14 @@ export class RemoteServer {
       if (method === "POST") push.subscribe(access.id, body);
       else push.unsubscribe(access.id, body);
     } catch (error) {
-      this.sendError(response, 400, "invalid", describeError(error));
+      // the store's own failure can name its file on this Mac: the reason goes to the log, a fixed answer to the phone
+      this.log(`remote push ${method === "POST" ? "subscription" : "unsubscription"} refused (${access.name}): ${describeError(error)}`);
+      this.sendError(
+        response,
+        400,
+        "invalid",
+        method === "POST" ? "This notification subscription was not accepted" : "This notification subscription could not be removed",
+      );
       return;
     }
     this.sendJson(response, 204, undefined);
@@ -1646,8 +1651,6 @@ const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
 const STALLED_STREAM_MS = 30_000;
 /** A device only safety-nets the conversation it is showing; older baselines are dead weight. */
 const MAX_TRANSCRIPT_BASELINES = 16;
-/** Session configurations kept for remote model and effort changes; the least recently published go first. */
-const MAX_SESSION_CONFIGS = 512;
 /** The history a screen read brings when the phone names no length. */
 const REMOTE_TERMINAL_SCREEN_DEFAULT_LINES = 200;
 /** Live terminal views (mobile M4) one device may hold at once, and the host in all. */

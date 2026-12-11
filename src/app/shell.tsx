@@ -176,9 +176,12 @@ const NO_ALLOWANCES: readonly SessionAllowance[] = [];
 export default function App() {
   const language = useLanguage();
   const backend = useAgentBackend();
-  // What this backend leaves out (a phone cannot start, rename or delete a session, or change its model): the
-  // controls for it are not drawn, rather than drawn to answer "desktop only".
-  const can = useMemo(() => backendActionSupport(backend), [backend]);
+  const remoteStatus = useRemoteStatus(backend);
+  // What this backend leaves out (a phone cannot delete a session or fork it), and on a view-only device
+  // everything that would change the host: the controls for it are not drawn, rather than drawn to answer
+  // "desktop only" or "view only".
+  const viewOnlyDevice = remoteStatus?.permission === "view";
+  const can = useMemo(() => backendActionSupport(backend, { viewOnly: viewOnlyDevice }), [backend, viewOnlyDevice]);
   const [connection, setConnection] = useState<BackendConnection>({
     state: "connecting",
     backend: "mock",
@@ -396,7 +399,6 @@ export default function App() {
 
   const settingsBridge = window.agentControlDesktop?.settings;
   const remoteBridge = backend.remoteAccess;
-  const remoteStatus = useRemoteStatus(backend);
 
   const onboardingBridge = window.agentControlDesktop?.onboarding;
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(null);

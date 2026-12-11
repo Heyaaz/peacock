@@ -48,9 +48,17 @@ export function backendSupports(backend: ActionBackend, action: BackendAction): 
   return !backend.unsupportedActions?.has(action);
 }
 
-/** The answer for every action, for the shell, which decides a great many controls at once. */
-export function backendActionSupport(backend: ActionBackend): BackendActionSupport {
+/**
+ * The answer for every action, for the shell, which decides a great many controls at once.
+ *
+ * A view-only device (a phone paired to watch) changes nothing on the host, whatever its backend could
+ * do: every action is off but `settings`, which on a phone is that phone's own sheet, not the host's.
+ */
+export function backendActionSupport(backend: ActionBackend, options: { viewOnly?: boolean } = {}): BackendActionSupport {
   return Object.fromEntries(
-    BACKEND_ACTIONS.map((action) => [action, backendSupports(backend, action)]),
+    BACKEND_ACTIONS.map((action) => [
+      action,
+      backendSupports(backend, action) && (!options.viewOnly || action === "settings"),
+    ]),
   ) as Record<BackendAction, boolean>;
 }

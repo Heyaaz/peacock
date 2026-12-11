@@ -29,7 +29,7 @@ export const REMOTE_DIRECTORY_ENTRY_LIMIT = 2000;
 const RELATIVE_PATH_LIMIT = 1024;
 
 /** Folders whose whole contents are secrets or a version control system's internals. */
-const BLOCKED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws"]);
+const BLOCKED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".kube", ".docker"]);
 /** Files that usually hold credentials. */
 const BLOCKED_FILES = new Set([
   ".npmrc",
@@ -42,9 +42,13 @@ const BLOCKED_FILES = new Set([
   "id_dsa",
   "id_ecdsa",
   "id_ed25519",
+  // Cloudflare Workers' local secrets, Yarn Berry's registry tokens, a service account's key
+  ".dev.vars",
+  ".yarnrc.yml",
+  "credentials.json",
 ]);
-/** Keys and certificates. */
-const BLOCKED_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".ppk"]);
+/** Keys and certificates (an App Store Connect `AuthKey_*.p8` among them), and Terraform's variable files. */
+const BLOCKED_EXTENSIONS = new Set([".pem", ".key", ".p12", ".p8", ".pfx", ".keystore", ".jks", ".ppk", ".tfvars"]);
 
 const IMAGE_TYPES: Readonly<Record<string, string>> = {
   ".png": "image/png",
@@ -59,11 +63,14 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
 };
 const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown", ".mdx"]);
 
-/** Whether one file or folder name is kept from a phone. Every `.env` variant is, examples included. */
+/**
+ * Whether one file or folder name is kept from a phone. Every name that starts with `.env` is (`.env.local`,
+ * `.envrc`, `.env-local`, `.env_local`, examples included): a safe-looking one is not worth a leaked one.
+ */
 export function blockedName(name: string): boolean {
   const lower = name.toLowerCase();
   if (BLOCKED_DIRECTORIES.has(lower) || BLOCKED_FILES.has(lower)) return true;
-  if (lower === ".env" || lower.startsWith(".env.")) return true;
+  if (lower.startsWith(".env") || lower.endsWith(".tfvars.json")) return true;
   return BLOCKED_EXTENSIONS.has(path.extname(lower));
 }
 
@@ -142,9 +149,17 @@ export async function listSessionDirectory(root: string, relative: string): Prom
   const target = await realpath(path.join(root, relative)).catch(() => undefined);
   if (!target) throw new Error("Folder not found");
   if (!inside(root, target) || blockedPath(relativeTo(root, target))) throw new Error(NOT_AVAILABLE);
-  if (!(await plainly(stat(target), "Folder not found")).isDirectory()) throw new Error("Not a folder");
+  const folder = await plainly(stat(target), "Folder not found");
+  if (!folder.isDirectory()) throw new Error("Not a folder");
+  const dirents = await plainly(readdir(target, { withFileTypes: true }), "This folder cannot be read");
+  // checked again once read, as a file is once open: a folder on the way swapped for a link between the
+  // check and the read would otherwise have listed wherever the link points
+  const again = await realpath(path.join(root, relative)).catch(() => undefined);
+  const current = again === undefined ? undefined : await stat(again).catch(() => undefined);
+  if (again !== target || current?.dev !== folder.dev || current?.ino !== folder.ino)
+    throw new Error("The folder changed while it was being read");
   const entries: SessionFileEntry[] = [];
-  for (const dirent of await plainly(readdir(target, { withFileTypes: true }), "This folder cannot be read")) {
+  for (const dirent of dirents) {
     if (blockedName(dirent.name)) continue;
     let kind: SessionFileEntry["kind"] | undefined;
     if (dirent.isDirectory()) kind = "directory";

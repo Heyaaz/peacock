@@ -43,7 +43,9 @@ model and effort pickers (the model stays on screen as text), ⇧⇥ effort cycl
 goal controls, git stage/commit/push, and the settings entry. A call that still
 arrives (a stale tab) is refused with the "desktop only" reason as before. Offering
 one again is a host operation plus deleting its name from
-`REMOTE_UNSUPPORTED_ACTIONS`; the window needs no change.
+`REMOTE_UNSUPPORTED_ACTIONS`; the window needs no change. A view-only phone draws
+none of the session controls at all (new session, rename, the model and effort
+pickers and the rest), whatever its backend offers; only its own settings sheet stays.
 
 Another computer's terminals (opt-in, off by default):
 
@@ -57,13 +59,14 @@ Another computer's terminals (opt-in, off by default):
   terminal access either; pair the phone with a code.
 - These terminals have their own routes, `/api/terminals` (the list) and
   `/api/terminals/<id>/screen` (the screen as text, at most 500 lines of
-  history), behind one gate checked on every request. A device that may not open a
+  history, `GET` only), behind one gate checked on every request, and once more
+  when a screen comes back from the other computer. A device that may not open a
   terminal, and a terminal that does not exist, get the same `403`.
 - A phone only reads what the desktop opened. A session whose terminal the desktop
   has not opened answers `409` (open it on the desktop first), an ended one `410`;
   the host never starts, restarts or ends a terminal for a phone.
-- When a computer's terminal is added, or a device's terminal access changes, the
-  host sends a frame named `terminals` on the event stream that says only that the
+- When a computer's terminal is added or deleted, or a device's terminal access
+  changes, the host sends a frame named `terminals` on the event stream that says only that the
   list changed; the phone reads the list again.
 - The live view is `GET /api/terminals/<id>/stream`, an event stream of one
   passive attach. Its first frame, `hello`, carries the attach ID and the size the
@@ -154,13 +157,17 @@ the table above stays desktop-only.
   Documents, Desktop, Downloads and `/` are never offered. A shell is never started:
   a herdr session must name a non-shell agent. The operation ID keeps a retried
   request to one session; one device may start five a minute, and none while
-  sixteen sessions are already working.
+  sixteen sessions are already working. Only a start the host would make counts
+  toward the five: a refused folder or agent does not. The sixth is answered as a
+  failed operation ("Too many new sessions; wait a minute").
 - `POST /api/sessions/<id>/rename` takes a title cleaned to one line, without
   control or text-direction characters, cut to 120 characters.
 - `POST /api/sessions/<id>/config` changes the model or the effort only, to a value
   from the list the host last published for that session (`session.config`); a mode
   is refused. `GET /api/sessions/<id>/config-options` hands a phone that list, which
-  it would otherwise only hear when it next changes.
+  it would otherwise only hear when it next changes. The list is kept by the remote
+  access service, not the listener, so access switched on (or moved to another
+  port) after a session opened still knows its model and effort.
 
 Files and search from a phone (design M6). These are reads; nothing here changes
 a file on the Mac, and nothing of another machine's is read.
@@ -172,8 +179,11 @@ a file on the Mac, and nothing of another machine's is read.
   character is refused. The folder and the target are resolved through symlinks and
   must stay inside the folder (with the separator, so `/proj` never admits
   `/proj-secret`); a link is listed only while it points inside. Sockets, FIFOs and
-  devices are refused, and `.git`, `.ssh`, `.env*`, keys and certificates are
-  neither listed nor read. A file over 8 MB is refused; an image (SVG included) comes
+  devices are refused, and `.git`, `.ssh`, `.aws`, `.kube`, `.docker`, every
+  name starting with `.env` (`.envrc` included), `.dev.vars`, `.yarnrc.yml`,
+  `credentials.json`, keys and certificates (`.p8` and `AuthKey_*.p8` among them)
+  and Terraform's `*.tfvars` are neither listed nor read. A folder is checked
+  again once read, as a file is once open. A file over 8 MB is refused; an image (SVG included) comes
   back as a data URL shown in an `<img>`, a PDF or binary file as its size only. No
   answer carries an absolute path. A session on another machine, a hidden session and
   a session working in home, Documents, Desktop, Downloads or `/` are refused.

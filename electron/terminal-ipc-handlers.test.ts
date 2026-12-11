@@ -139,7 +139,7 @@ describe("terminal sessions", () => {
     dispose: ReturnType<typeof vi.fn>;
   };
 
-  function setup(options: { confirm?: boolean } = {}) {
+  function setup(options: { confirm?: boolean; onSessionsChanged?: () => void } = {}) {
     const directory = mkdtempSync(path.join(tmpdir(), "terminal-sessions-"));
     const store = new TerminalSessionStore(directory);
     const opened: Opened[] = [];
@@ -162,7 +162,11 @@ describe("terminal sessions", () => {
         if (!(await confirm())) throw new Error("Operation cancelled");
       }),
     } as unknown as IpcSecurity;
-    const registration = registerTerminalIpcHandlers(ipcSecurity, { store, open });
+    const registration = registerTerminalIpcHandlers(ipcSecurity, {
+      store,
+      open,
+      ...(options.onSessionsChanged ? { onSessionsChanged: options.onSessionsChanged } : {}),
+    });
     const sender = { id: 21, isDestroyed: () => false, send: vi.fn() };
     const event = { sender } as unknown as IpcMainInvokeEvent;
     const call = (channel: string, ...args: unknown[]) => handled.get(channel)!(event, ...args);
@@ -293,6 +297,19 @@ describe("terminal sessions", () => {
     expect(opened[0]!.dispose).toHaveBeenCalled();
     expect(store.get(session.id)).toBeUndefined();
     expect(await call(TERMINAL_IPC.listSessions)).toEqual([]);
+  });
+
+  it("tells the phones' terminal list once a session is deleted, and not when the delete is declined", async () => {
+    const onSessionsChanged = vi.fn();
+    const kept = setup({ confirm: false, onSessionsChanged });
+    const first = (await kept.call(TERMINAL_IPC.createSession, { title: "a", workspace: kept.directory })) as AgentSession;
+    await expect(kept.call(TERMINAL_IPC.deleteSession, first.id)).rejects.toThrow(/cancelled/);
+    expect(onSessionsChanged).not.toHaveBeenCalled();
+    const gone = setup({ onSessionsChanged });
+    const second = (await gone.call(TERMINAL_IPC.createSession, { title: "b", workspace: gone.directory })) as AgentSession;
+    await gone.call(TERMINAL_IPC.deleteSession, second.id);
+    expect(gone.store.get(second.id)).toBeUndefined();
+    expect(onSessionsChanged).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the session when the user declines the delete", async () => {

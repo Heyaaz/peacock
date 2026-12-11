@@ -1017,6 +1017,8 @@ herdrAgents =
         emit: (event) => broadcastAgentEvent(event),
         claim: (sessionId) => agentRouter.claimSession(sessionId, "herdr"),
         home: homedir(),
+        // a phone with terminal access rereads its list when a terminal session goes (mobile M4)
+        onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
       })
     : undefined;
 if (herdrAgents) agentRouter.registerRuntime("herdr", herdrAgents);
@@ -1148,6 +1150,8 @@ const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,
   provider: routedTerminals,
   worktrees: sessionWorktrees,
+  // a phone with terminal access rereads its list when a terminal goes from here
+  onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
   ...(herdrAgents
     ? {
         agents: {
