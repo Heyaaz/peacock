@@ -1248,6 +1248,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "{0}에게 맡길 일을 적으세요.": "Tell {0} what you need.",
   "맡길 일을 적으세요.": "Tell it what you need.",
   "에이전트를 고르면 새 세션 창이 열립니다.": "Pick an agent to open a new session.",
+  "목록에서 세션을 골라 대화를 확인하세요.": "Pick a session from the list to read its conversation.",
   "에이전트로 새 세션 시작": "Start a new session with an agent",
   "명령어 (예: {0})": "Commands, e.g. {0}",
   "터미널 세션이 도는 곳입니다. 앱을 닫아도 셸과 에이전트는 여기서 계속 실행됩니다.": "Where terminal sessions run. Shells and agents keep running here after you quit the app.",

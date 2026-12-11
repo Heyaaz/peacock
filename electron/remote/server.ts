@@ -1089,6 +1089,7 @@ const READ_OPERATIONS = new Set<RemoteOperationName>([
   "git-status",
   "diff",
   "artifact",
+  "usage",
   "pending-questions",
 ]);
 
@@ -1123,6 +1124,7 @@ const SESSION_ROUTES: Record<string, RemoteOperationName> = {
 
 function matchOperationRoute(pathname: string): MatchedRoute | undefined {
   if (pathname === REMOTE_API.historySessions) return { operation: "history-sessions", params: {} };
+  if (pathname === REMOTE_API.usage) return { operation: "usage", params: {} };
   const questionList = /^\/api\/sessions\/([^/]+)\/questions$/u.exec(pathname);
   if (questionList)
     return {

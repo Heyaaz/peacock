@@ -248,6 +248,22 @@ describe("GoalProgressRow", () => {
     }
   });
 
+  it("draws no controls where the backend cannot operate a goal, and still reports it", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(createElement(GoalProgressRow, { goal: ultragoalGoal(), busy: false }));
+      });
+      expect(host.querySelector(".goal-progress-actions")).toBeNull();
+      expect(host.querySelector(".goal-progress-copy strong")?.textContent).toBe("Ship workflow cards");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it("keeps pause and resume beside the story toggle", async () => {
     const active = await mount(ultragoalGoal());
     try {

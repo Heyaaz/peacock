@@ -13,9 +13,11 @@ import type {
 } from "../../shared/agent-contract.js";
 import { transcriptDelivery } from "../../shared/transcript-item-equal.js";
 import { transcriptSyncWindow } from "../../shared/transcript-page.js";
+import type { ModelUsageReport } from "../../shared/model-usage.js";
 import { toRemoteSession, type RemoteOperationName } from "../../shared/remote-protocol.js";
 import type { ResolvedMessageInput } from "../gjc-sdk-controller.js";
 import { projectTranscriptItemForDelivery } from "../transcript-body-preview.js";
+import { redactModelUsageForRemote } from "./usage.js";
 import {
   messageInput,
   questionIdempotencyKey,
@@ -51,6 +53,11 @@ export interface RemoteOperationsHost {
   getGitStatus(sessionId: string): Promise<unknown>;
   getDiff(sessionId: string): Promise<unknown>;
   readArtifact(sessionId: string, artifactId: string): Promise<unknown>;
+  /**
+   * What each provider's subscription has left, as the desktop reads it. Absent on a host that cannot read the
+   * providers' traces; the answer goes through `redactModelUsageForRemote` before a device sees it.
+   */
+  readModelUsage?(): Promise<ModelUsageReport>;
   sendMessage(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery>;
   steerSession(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery>;
   queueFollowUp(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery>;
@@ -188,6 +195,11 @@ export async function runRemoteOperation(
       return host.getDiff(sessionId!);
     case "artifact":
       return host.readArtifact(sessionId!, requiredId(params.artifactId, "Artifact ID"));
+    case "usage": {
+      if (!host.readModelUsage) throw new Error("Model usage is not available on this host");
+      // redacted here, where the answer is made, so no host can hand a device an account name
+      return redactModelUsageForRemote(await host.readModelUsage());
+    }
     case "send-message":
       return host.sendMessage(sessionId!, remoteMessageInput(messageBody(body)));
     case "steer":

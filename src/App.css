@@ -183,6 +183,10 @@
   gap: 7px;
   padding: 3px 12px 10px;
 }
+/* a device that cannot start a session (a phone) has no + button: one column fewer */
+.sidebar-actions--no-create {
+  grid-template-columns: minmax(0, 1fr) 32px;
+}
 
 .search-field {
   display: flex;
@@ -5937,7 +5941,8 @@ button.diff-line-number:hover {
 .workspace-menu .is-current {
   color: var(--accent-bright);
 }
-.composer-model > button {
+.composer-model > button,
+.composer-model > .composer-model__label {
   display: flex;
   max-width: 230px;
   height: 30px;
@@ -5955,7 +5960,8 @@ button.diff-line-number:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
 }
-.composer-model > button > span {
+.composer-model > button > span,
+.composer-model > .composer-model__label > span {
   color: var(--accent-bright);
   font:
     10px ui-monospace,
@@ -5963,7 +5969,8 @@ button.diff-line-number:hover {
     Menlo,
     monospace;
 }
-.composer-model > button > .composer-fast-mode {
+.composer-model > button > .composer-fast-mode,
+.composer-model > .composer-model__label > .composer-fast-mode {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -5974,7 +5981,8 @@ button.diff-line-number:hover {
 .composer-fast-mode svg {
   flex: 0 0 auto;
 }
-.composer-model > button > strong {
+.composer-model > button > strong,
+.composer-model > .composer-model__label > strong {
   overflow: hidden;
   color: var(--accent-bright);
   font:
@@ -5986,7 +5994,8 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-model > button > i {
+.composer-model > button > i,
+.composer-model > .composer-model__label > i {
   width: 3px;
   height: 3px;
   flex: 0 0 auto;
@@ -8705,7 +8714,8 @@ button.diff-line-number:hover {
     min-width: 0;
     flex: 1 1 0;
   }
-  .composer-model > button {
+  .composer-model > button,
+  .composer-model > .composer-model__label {
     width: 100%;
     min-width: 0;
     overflow: hidden;

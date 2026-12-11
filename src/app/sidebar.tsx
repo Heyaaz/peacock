@@ -1,5 +1,6 @@
 import { capabilitiesOf, runsInTerminal } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
+import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type {
   MachineConnectionStatus,
   RemoteMachineSummary,
@@ -396,16 +397,24 @@ export interface SidebarProps {
   onSearchChange: (query: string) => void;
   onSearchOpen: () => void;
   onSelect: (sessionId: string) => void;
+  /**
+   * What the rail offers is what it is given: a callback a backend cannot honour (a phone cannot start,
+   * rename, fork, resume, delete or hide a session) is left out, and the button or menu item for it is not
+   * drawn, instead of being drawn to answer "desktop only".
+   */
   /** Opens the new-session dialog, in the given project root when one is named. */
-  onCreate: (workspace?: string) => void;
-  onFork: (session: AgentSession) => void;
-  onResume: (session: AgentSession) => void;
-  onRename: (sessionId: string, title: string) => void;
-  onDelete: (session: AgentSession) => void;
-  onHide: (session: AgentSession) => void;
+  onCreate?: (workspace?: string) => void;
+  onFork?: (session: AgentSession) => void;
+  onResume?: (session: AgentSession) => void;
+  onRename?: (sessionId: string, title: string) => void;
+  onDelete?: (session: AgentSession) => void;
+  onHide?: (session: AgentSession) => void;
   /** Saves a session as an HTML page, where its runtime can (omp's chat). */
   onExportHtml?: (session: AgentSession) => void;
-  onSettings: () => void;
+  /** Opens the settings window; absent where the window has none to open (a phone). */
+  onSettings?: () => void;
+  /** Where the rings read the limits when the window has no desktop bridge of its own (a phone). */
+  usage?: ModelUsageDesktopBridge;
   /** A newer Peacock release; the footer offers to install it beside Settings. */
   appUpdate?: AppUpdateStatus;
   onInstallAppUpdate?: () => void;
@@ -468,6 +477,7 @@ function SidebarView({
   onHide,
   onExportHtml,
   onSettings,
+  usage,
   appUpdate,
   onInstallAppUpdate,
   installingAppUpdate,
@@ -629,8 +639,34 @@ function SidebarView({
     const sessionId = renamingId;
     const value = renameValue.trim();
     setRenamingId(null);
-    if (value) onRename(sessionId, value);
+    if (value) onRename?.(sessionId, value);
   }
+
+  // What a session's context menu holds, decided once so the menu is never opened empty and never
+  // draws an entry the rail was given no way to honour.
+  const offersFork = (session: AgentSession): boolean => Boolean(onFork) && capabilitiesOf(session).fork;
+  const offersResume = (session: AgentSession): boolean => Boolean(onResume) && session.attachment !== "attached";
+  const offersExport = (session: AgentSession): boolean => Boolean(onExportHtml) && capabilitiesOf(session).exportHtml;
+  const offersHide = (session: AgentSession): boolean =>
+    Boolean(onHide) &&
+    !runsInTerminal(session) &&
+    session.runtime !== "omp-rpc" &&
+    session.runtime !== "antigravity-acp";
+  const offersMachineActions = (session: AgentSession): boolean =>
+    Boolean(session.machineId) &&
+    Boolean(
+      onOpenRemoteTerminal ||
+        onOpenRemoteFiles ||
+        (machinesById.get(session.machineId!)?.status === "connected" ? onDisconnectMachine : onConnectMachine),
+    );
+  const offersSessionMenu = (session: AgentSession): boolean =>
+    offersMachineActions(session) ||
+    offersFork(session) ||
+    offersResume(session) ||
+    Boolean(onRename) ||
+    offersExport(session) ||
+    Boolean(onDelete) ||
+    offersHide(session);
 
   function renderNode(node: SessionRowNode) {
     const { session, parallelGroup } = node;
@@ -670,6 +706,8 @@ function SidebarView({
         }
         onSelect={() => onSelect(session.id)}
         onContextMenu={(event) => {
+          // nothing to offer: the browser's own menu is not ours to take away
+          if (!offersSessionMenu(session)) return;
           event.preventDefault();
           onSelect(session.id);
           setContextMenu({
@@ -816,7 +854,8 @@ function SidebarView({
         )}
       </div>
 
-      <div className="sidebar-actions">
+      {/* without the + button the grid has one column fewer, or the search field stops short of the edge */}
+      <div className={onCreate ? "sidebar-actions" : "sidebar-actions sidebar-actions--no-create"}>
         <label className="search-field">
           <Search size={15} />
           <input
@@ -843,14 +882,16 @@ function SidebarView({
             </span>
           )}
         </button>
-        <button
-          className="icon-button"
-          type="button"
-          title={t("새 세션")}
-          onClick={() => onCreate()}
-        >
-          <Plus size={18} />
-        </button>
+        {onCreate && (
+          <button
+            className="icon-button"
+            type="button"
+            title={t("새 세션")}
+            onClick={() => onCreate()}
+          >
+            <Plus size={18} />
+          </button>
+        )}
       </div>
 
       <div className="project-bar">
@@ -979,7 +1020,7 @@ function SidebarView({
                       {t`작업 중 ${group.project.working}`}
                     </small>
                   )}
-                  {!machineId && group.project.kind !== "local-machine" && (
+                  {onCreate && !machineId && group.project.kind !== "local-machine" && (
                     <button
                       type="button"
                       className="session-project-add"
@@ -1079,9 +1120,11 @@ function SidebarView({
                 : t("이 프로젝트에 세션이 없습니다")}
             </span>
             {projectId === ALL_PROJECTS_ID ? (
-              <button type="button" className="sidebar-empty__new" onClick={() => onCreate()}>
-                <Plus size={14} aria-hidden="true" /> {t("새 세션")}
-              </button>
+              onCreate && (
+                <button type="button" className="sidebar-empty__new" onClick={() => onCreate()}>
+                  <Plus size={14} aria-hidden="true" /> {t("새 세션")}
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -1095,7 +1138,7 @@ function SidebarView({
       </div>
 
       <div className="sidebar-footer">
-        <UsageFooter />
+        <UsageFooter {...(usage ? { bridge: usage } : {})} />
         {appUpdate?.state === "available" && onInstallAppUpdate && (
           <button
             type="button"
@@ -1108,10 +1151,12 @@ function SidebarView({
             <span>{installingAppUpdate ? t("업데이트 중…") : t("업데이트")}</span>
           </button>
         )}
-        <button type="button" title={t("설정")} onClick={onSettings}>
-          <Settings size={16} />
-          <span>{t("설정")}</span>
-        </button>
+        {onSettings && (
+          <button type="button" title={t("설정")} onClick={onSettings}>
+            <Settings size={16} />
+            <span>{t("설정")}</span>
+          </button>
+        )}
       </div>
       {contextMenu && (
         <div
@@ -1198,70 +1243,72 @@ function SidebarView({
                       )}
                 </>
               )}
-              {capabilitiesOf(contextMenu.session).fork && (
+              {offersFork(contextMenu.session) && (
                 <button
                   type="button"
                   onClick={() => {
                     setContextMenu(null);
-                    onFork(contextMenu.session);
+                    onFork?.(contextMenu.session);
                   }}
                 >
                   <GitFork size={14} /> {t("현재 상태에서 포크")}{" "}
                 </button>
               )}
-              {contextMenu.session.attachment !== "attached" && (
+              {offersResume(contextMenu.session) && (
                 <button
                   type="button"
                   onClick={() => {
                     const session = contextMenu.session;
                     setContextMenu(null);
-                    onResume(session);
+                    onResume?.(session);
                   }}
                 >
                   <RotateCcw size={14} /> {t("세션 이어서 진행")}{" "}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => beginRename(contextMenu.session)}
-              >
-                <Pencil size={14} /> {t("이름 변경")}{" "}
-              </button>
-              {onExportHtml && capabilitiesOf(contextMenu.session).exportHtml && (
+              {onRename && (
+                <button
+                  type="button"
+                  onClick={() => beginRename(contextMenu.session)}
+                >
+                  <Pencil size={14} /> {t("이름 변경")}{" "}
+                </button>
+              )}
+              {offersExport(contextMenu.session) && (
                 <button
                   type="button"
                   onClick={() => {
                     const session = contextMenu.session;
                     setContextMenu(null);
-                    onExportHtml(session);
+                    onExportHtml?.(session);
                   }}
                 >
                   <FileDown size={14} /> {t("HTML로 내보내기")}{" "}
                 </button>
               )}
-              <button
-                type="button"
-                className="is-danger"
-                onClick={() => {
-                  setContextMenu(null);
-                  onDelete(contextMenu.session);
-                }}
-              >
-                <Trash2 size={14} /> {t("삭제")}{" "}
-              </button>
-              {!runsInTerminal(contextMenu.session) &&
-                contextMenu.session.runtime !== "omp-rpc" &&
-                contextMenu.session.runtime !== "antigravity-acp" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContextMenu(null);
-                      onHide(contextMenu.session);
-                    }}
-                  >
-                    <EyeOff size={14} /> {t("목록에서 숨기기")}{" "}
-                  </button>
-                )}
+              {onDelete && (
+                <button
+                  type="button"
+                  className="is-danger"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onDelete(contextMenu.session);
+                  }}
+                >
+                  <Trash2 size={14} /> {t("삭제")}{" "}
+                </button>
+              )}
+              {offersHide(contextMenu.session) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onHide?.(contextMenu.session);
+                  }}
+                >
+                  <EyeOff size={14} /> {t("목록에서 숨기기")}{" "}
+                </button>
+              )}
             </>
           )}
         </div>

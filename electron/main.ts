@@ -108,6 +108,7 @@ import { OmpRpcSessionStore } from "./omp-rpc/session-store.js";
 import { AntigravityAcpController } from "./antigravity-acp/controller.js";
 import { AntigravityAcpSessionStore } from "./antigravity-acp/session-store.js";
 import { readModelUsage } from "./model-usage.js";
+import { cachedModelUsage, withModelUsage } from "./remote/usage.js";
 import { MODEL_USAGE_IPC } from "../shared/model-usage.js";
 import { HC_BUNDLE, HC_VERSION } from "./herdr-core/version.js";
 import {
@@ -822,12 +823,20 @@ const watchService = new WatchService({
   log: (message) => console.log(`watch: ${message}`),
 });
 const unregisterWatchIpc = registerWatchIpcHandlers(watchService, ipcSecurity);
+// What each subscription has left, read from local traces (Codex rollouts, Claude's status line,
+// `agy -p /usage`). The window's rings and a paired phone's read the same thing.
+const readHostModelUsage = () =>
+  readModelUsage({
+    resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
+  });
 remoteAccess = new RemoteAccessService({
   userDataDirectory,
   webRoot: path.join(app.getAppPath(), "dist/web"),
   version: app.getVersion(),
   workspace: () => workspace,
-  host: agentRouter,
+  // a phone has no traces of its own to read: the host reads them, kept for half a minute so the
+  // devices that poll share one read of the files
+  host: withModelUsage(agentRouter, cachedModelUsage(readHostModelUsage)),
   log: (message) => console.log(`remote access: ${message}`),
 });
 const unregisterRemoteIpc = registerRemoteIpcHandlers(remoteAccess, ipcSecurity);
@@ -1026,18 +1035,10 @@ const antigravityAcp = new AntigravityAcpController({
   claim: (sessionId) => agentRouter.claimSession(sessionId, "antigravity-acp"),
 });
 agentRouter.registerRuntime("antigravity-acp", antigravityAcp);
-// What each subscription has left, read from local traces (Codex rollouts, Claude's
-// status line, `agy -p /usage`). A window may read it at any time; the Antigravity
-// answer is cached in the reader because running its CLI is the only expensive part.
+// A window may read it at any time; the Antigravity answer is cached in the reader because
+// running its CLI is the only expensive part.
 const unregisterModelUsageIpc = (() => {
-  ipcMain.handle(
-    MODEL_USAGE_IPC.read,
-    ipcSecurity.guarded(async () =>
-      readModelUsage({
-        resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
-      }),
-    ),
-  );
+  ipcMain.handle(MODEL_USAGE_IPC.read, ipcSecurity.guarded(readHostModelUsage));
   return () => ipcMain.removeHandler(MODEL_USAGE_IPC.read);
 })();
 // omp's sign-in in the settings: an omp of its own with no session, started when asked

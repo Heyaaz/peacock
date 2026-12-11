@@ -15,6 +15,7 @@ import type {
   QuestionSubmission,
 } from "../backend/types";
 import { useAgentBackend } from "../backend/use-agent-backend";
+import { backendActionSupport } from "../backend/backend-actions";
 import {
   cacheTranscript,
   pendingQuestions,
@@ -169,6 +170,9 @@ const NO_ALLOWANCES: readonly SessionAllowance[] = [];
 export default function App() {
   const language = useLanguage();
   const backend = useAgentBackend();
+  // What this backend leaves out (a phone cannot start, rename or delete a session, or change its model): the
+  // controls for it are not drawn, rather than drawn to answer "desktop only".
+  const can = useMemo(() => backendActionSupport(backend), [backend]);
   const [connection, setConnection] = useState<BackendConnection>({
     state: "connecting",
     backend: "mock",
@@ -1593,11 +1597,23 @@ export default function App() {
       return undefined;
     return {
       message: t("현재 권한 모드 때문에 자동 거부됨"),
-      onOpenSettings: openSettings,
+      ...(can.settings ? { onOpenSettings: openSettings } : {}),
     };
-  }, [approvalChannel, language, openSettings, preferences.permissionHandling]);
+  }, [approvalChannel, can.settings, language, openSettings, preferences.permissionHandling]);
 
   const remoteViewOnly = remoteStatus?.permission === "view";
+
+  // The commands the empty conversation names as examples: only those this backend can run, so a phone is
+  // not pointed at `/compact`, `/resume` or `/model` and told "desktop only" when it tries.
+  const emptyCommandExamples = (
+    ompChat
+      ? [can.compactSession && "/compact", can.sessionConfig && "/model"]
+      : rpcChat
+        ? [can.sessionConfig && "/model"]
+        : [can.compactSession && "/compact", can.resumeSession && "/resume"]
+  )
+    .filter(Boolean)
+    .join(", ");
 
   // The panels on the right of the conversation, or of a terminal session's terminal. The header holds
   // one button for them all; it opens the list of panels (panel-launcher.tsx), which stands in the side
@@ -1820,14 +1836,15 @@ export default function App() {
         onSearchChange={setSearchQuery}
         onSearchOpen={openSearch}
         onSelect={selectSession}
-        onCreate={openNewSession}
-        onFork={startFork}
-        onResume={startResume}
-        onRename={startRename}
-        onDelete={onDeleteSession}
-        onHide={onHideSession}
+        onCreate={can.createSession ? openNewSession : undefined}
+        onFork={can.forkSession ? startFork : undefined}
+        onResume={can.resumeSession ? startResume : undefined}
+        onRename={can.renameSession ? startRename : undefined}
+        onDelete={can.removeSession ? onDeleteSession : undefined}
+        onHide={can.removeSession ? onHideSession : undefined}
         onExportHtml={backend.exportSessionHtml ? exportSessionHtml : undefined}
-        onSettings={openSettings}
+        onSettings={can.settings ? openSettings : undefined}
+        usage={backend.usage}
         {...(appUpdate ? { appUpdate } : {})}
         onInstallAppUpdate={installAppUpdate}
         installingAppUpdate={installingAppUpdate}
@@ -1870,12 +1887,16 @@ export default function App() {
               {reconnecting ? <span className="mini-spinner" /> : null}
               {reconnecting ? t("다시 연결하는 중") : t("다시 연결")}
             </button>
-            <button className="button-secondary" type="button" onClick={() => openNewSession()}>
-              <Plus size={15} aria-hidden="true" /> {t("새 세션")}
-            </button>
-            <button className="button-secondary" type="button" onClick={openSettings}>
-              {t("설정")}
-            </button>
+            {can.createSession && (
+              <button className="button-secondary" type="button" onClick={() => openNewSession()}>
+                <Plus size={15} aria-hidden="true" /> {t("새 세션")}
+              </button>
+            )}
+            {can.settings && (
+              <button className="button-secondary" type="button" onClick={openSettings}>
+                {t("설정")}
+              </button>
+            )}
           </div>
         </main>
       ) : centerView === "inbox" ? (
@@ -1915,7 +1936,7 @@ export default function App() {
           backend={backend}
           bridge={repoBridge}
           onOpenSession={selectSession}
-          onStartSession={openNewSessionDialog}
+          onStartSession={can.createSession ? openNewSessionDialog : undefined}
           onClose={openConversation}
           onError={setAppError}
           onSubmitReview={remoteViewOnly ? undefined : submitReview}
@@ -2107,10 +2128,11 @@ export default function App() {
                               (model?.currentValue !== undefined ? String(model.currentValue) : undefined);
                           })(),
                         modelPending: true,
-                        commandExamples: ompChat ? "/compact, /model" : rpcChat ? "/model" : "/compact, /resume",
+                        ...(emptyCommandExamples ? { commandExamples: emptyCommandExamples } : {}),
                         // an RPC chat's folder is its process's: another folder is another session, from 새 세션
-                        recentWorkspaces: rpcChat ? [selectedSession.workspace] : recentWorkspaces,
-                        ...(rpcChat
+                        // (and a device that cannot start one has no other folder to offer)
+                        recentWorkspaces: rpcChat || !can.createSession ? [selectedSession.workspace] : recentWorkspaces,
+                        ...(rpcChat || !can.createSession
                           ? {}
                           : {
                               onWorkspaceChange: (workspace: string) =>
@@ -2174,7 +2196,7 @@ export default function App() {
                 <>
                 <WorkflowStatusCards
                   progress={goal.progress}
-                  onEnd={(skill) => void endWorkflow(skill)}
+                  onEnd={can.goalControl ? (skill) => void endWorkflow(skill) : undefined}
                   endingSkill={
                     endingWorkflow?.sessionId === selectedSession.id
                       ? endingWorkflow.skill
@@ -2184,7 +2206,7 @@ export default function App() {
                 <GoalProgressRow
                   goal={goal}
                   busy={goalBusySessionId === selectedSession.id}
-                  onOperate={(operation) => void operateGoal(operation)}
+                  onOperate={can.goalControl ? (operation) => void operateGoal(operation) : undefined}
                 />
                 </>
                 )}
@@ -2212,9 +2234,9 @@ export default function App() {
                   <ContextBar
                     status={selectedSession.liveStatus}
                     onOpen={() => setContextDialogFor(selectedSession.id)}
-                    onCompact={selectedCapabilities.compact && !remoteViewOnly ? onComposerCompact : undefined}
+                    onCompact={selectedCapabilities.compact && !remoteViewOnly && can.compactSession ? onComposerCompact : undefined}
                     onSetMode={
-                      selectedCapabilities.runtimeModes && !remoteViewOnly && backend.setRuntimeMode
+                      selectedCapabilities.runtimeModes && !remoteViewOnly && can.sessionConfig && backend.setRuntimeMode
                         ? (mode, enabled) => {
                             void backend.setRuntimeMode!(selectedSession.id, mode, enabled).catch((error: unknown) =>
                               setAppError(humanErrorMessage(error)),
@@ -2229,7 +2251,7 @@ export default function App() {
                     load={loadContextBreakdown}
                     loadStats={backend.getSessionStats ? loadSessionStats : undefined}
                     onClose={closeContextDialog}
-                    onCompact={selectedCapabilities?.compact && !remoteViewOnly ? onComposerCompact : undefined}
+                    onCompact={selectedCapabilities?.compact && !remoteViewOnly && can.compactSession ? onComposerCompact : undefined}
                   />
                 )}
                 <NotifyPromptCard
@@ -2260,13 +2282,13 @@ export default function App() {
                   onSend={onComposerSend}
                   onCancel={onComposerCancel}
                   onFlushQueued={onComposerFlushQueued}
-                  onCompact={onComposerCompact}
-                  onNewSession={onComposerNewSession}
+                  onCompact={can.compactSession ? onComposerCompact : undefined}
+                  onNewSession={can.createSession ? onComposerNewSession : undefined}
                   onLogin={onboardingBridge && !rpcChat ? openLogin : undefined}
-                  onResumePicker={!rpcChat && !remoteViewOnly ? openResumePickerStable : undefined}
-                  onWorkspaceChange={onComposerWorkspaceChange}
-                  onConfigChange={onComposerConfigChange}
-                  onCycleThinking={onComposerCycleThinking}
+                  onResumePicker={!rpcChat && !remoteViewOnly && can.resumeSession ? openResumePickerStable : undefined}
+                  onWorkspaceChange={can.createSession ? onComposerWorkspaceChange : undefined}
+                  onConfigChange={can.sessionConfig ? onComposerConfigChange : undefined}
+                  onCycleThinking={can.cycleThinking ? onComposerCycleThinking : undefined}
                   onCommandPaletteOpen={onCommandPaletteOpen}
                   readOnly={remoteViewOnly}
                   onSuggestNextInput={selectedCapabilities?.suggestion ? suggestNextInput : undefined}
@@ -2274,7 +2296,7 @@ export default function App() {
                 />
                 </>
                 )}
-                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} />
+                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} bridge={backend.usage} />
               </div>
             </section>
             {agentChat ? (
@@ -2344,7 +2366,7 @@ export default function App() {
                   transcript={selectedTranscript}
                   liveSubagents={liveSubagents}
                   resuming={resumingId === selectedSession.id}
-                  onResume={resumeSelectedSession}
+                  onResume={can.resumeSession ? resumeSelectedSession : undefined}
                   revealToolId={inspectorToolId}
                   onClose={closeInspector}
                   {...(panelListOffered ? { onBack: showPanelList } : {})}
@@ -2408,8 +2430,10 @@ export default function App() {
             </span>
             <PeacockWordmark className="workspace-empty__wordmark" />
             <h1>{t("무엇부터 할까요?")}</h1>
-            <p className="workspace-empty__lede">{t("에이전트를 고르면 새 세션 창이 열립니다.")}</p>
-            {backend.terminalSessions === true && (
+            <p className="workspace-empty__lede">
+              {can.createSession ? t("에이전트를 고르면 새 세션 창이 열립니다.") : t("목록에서 세션을 골라 대화를 확인하세요.")}
+            </p>
+            {backend.terminalSessions === true && can.createSession && (
               <EmptyWorkspaceAgents
                 onPick={(agentKind) => {
                   const remembered = preferences.newSession;
@@ -2424,12 +2448,14 @@ export default function App() {
                 }}
               />
             )}
-            <button
-              className="button-primary"
-              type="button"
-              onClick={() => openNewSession()}
-            >
-              <Plus size={16} /> {t("새 세션")} </button>
+            {can.createSession && (
+              <button
+                className="button-primary"
+                type="button"
+                onClick={() => openNewSession()}
+              >
+                <Plus size={16} /> {t("새 세션")} </button>
+            )}
             {renderToasts("inline")}
           </div>
           {browserOpen && browserBridge && (

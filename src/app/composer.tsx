@@ -185,15 +185,20 @@ export interface ComposerProps {
   onSend: (input: MessageInput) => Promise<MessageDelivery | undefined>;
   onCancel: () => Promise<void>;
   onFlushQueued: () => Promise<void>;
-  onCompact: () => void;
-  onNewSession: () => void;
+  /**
+   * What a composer can start or change is what it is given: a backend that cannot (a phone) leaves out
+   * compacting, a new session, another folder, the model and effort, and the composer neither draws the
+   * control nor lists the command (the model stays on screen as text).
+   */
+  onCompact?: () => void;
+  onNewSession?: () => void;
   /** Opens the AI sign-in flow for `/login`; without it `/login` is not offered. */
   onLogin?: () => void;
   /** Opens GJC's past-session picker for `/resume`; only a GJC chat has it, and only it offers `/resume`. */
   onResumePicker?: () => void;
-  onWorkspaceChange: (workspace: string) => void;
-  onConfigChange: (configId: string, value: string) => void;
-  onCycleThinking: () => void;
+  onWorkspaceChange?: (workspace: string) => void;
+  onConfigChange?: (configId: string, value: string) => void;
+  onCycleThinking?: () => void;
   /** Called once each time the slash palette opens, to load skills on demand. */
   onCommandPaletteOpen?: () => void;
   /** Set on a view-only remote device: the host would refuse every control. */
@@ -365,6 +370,9 @@ export const Composer = memo(function Composer({
           (command) =>
             (onLogin || command.name !== "login") &&
             (onResumePicker || command.name !== "resume") &&
+            (onCompact || command.name !== "compact") &&
+            (onNewSession || command.name !== "new") &&
+            (onConfigChange || (command.name !== "model" && command.name !== "effort")) &&
             // "!" marks a runtime that runs `!command`; it is typed as is, not picked as "/!"
             command.name !== "!" &&
             command.name.toLowerCase().includes(commandQuery),
@@ -819,9 +827,11 @@ export const Composer = memo(function Composer({
         (activeElement instanceof Element && activeElement.closest(".terminal-pane")),
       );
     }
+    // a backend that cannot step the effort (a phone) leaves the key to the browser
+    if (!onCycleThinking) return;
     function applyEffortCycle(): void {
       setConfigMenu(null);
-      onCycleThinking();
+      onCycleThinking?.();
     }
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
       if (!matchesShortcut("cycleThinking", event)) return;
@@ -1100,6 +1110,12 @@ export const Composer = memo(function Composer({
     }
     const modelCommand = typed.match(/^\/(?:model|models)(?:\s+(.+))?$/iu);
     if (modelCommand && !attached) {
+      // sent on, `/model` would print the runtime's profile into the conversation; a device that cannot
+      // change the model says so instead
+      if (!onConfigChange) {
+        setAttachmentError(t("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+        return;
+      }
       const query = modelCommand[1]?.trim();
       if (!query) {
         if (modelOption) {
@@ -1220,7 +1236,7 @@ export const Composer = memo(function Composer({
     setWorkspaceOpen(false);
     try {
       const selected = await settingsBridge.chooseWorkspace(workspace);
-      if (selected && selected !== workspace) onWorkspaceChange(selected);
+      if (selected && selected !== workspace) onWorkspaceChange?.(selected);
     } catch (error) {
       setAttachmentError(
         error instanceof Error ? error.message : String(error),
@@ -1243,12 +1259,12 @@ export const Composer = memo(function Composer({
     }
     if (command.name === "compact") {
       setValue("");
-      onCompact();
+      onCompact?.();
       return;
     }
     if (command.name === "new") {
       setValue("");
-      onNewSession();
+      onNewSession?.();
       return;
     }
     if (command.name === "login" && onLogin) {
@@ -1340,7 +1356,7 @@ export const Composer = memo(function Composer({
   }
 
   function selectConfig(configId: string, selectedValue: string): void {
-    onConfigChange(configId, selectedValue);
+    onConfigChange?.(configId, selectedValue);
     setConfigMenu(null);
     // The row that was pressed (or the search it was typed in) leaves with the menu and takes the
     // focus with it, so a pick ended on <body> and the next word needed a click into the box first.
@@ -1745,15 +1761,17 @@ export const Composer = memo(function Composer({
           >
             <FolderOpen size={16} />
           </button>
-          <WorkspaceSwitcher
-            workspace={workspace}
-            workspaces={workspaces}
-            open={workspaceOpen}
-            onToggle={() => setWorkspaceOpen((open) => !open)}
-            onClose={() => setWorkspaceOpen(false)}
-            onChange={onWorkspaceChange}
-            onBrowse={browseWorkspace}
-          />
+          {onWorkspaceChange && (
+            <WorkspaceSwitcher
+              workspace={workspace}
+              workspaces={workspaces}
+              open={workspaceOpen}
+              onToggle={() => setWorkspaceOpen((open) => !open)}
+              onClose={() => setWorkspaceOpen(false)}
+              onChange={onWorkspaceChange}
+              onBrowse={browseWorkspace}
+            />
+          )}
           {modelOption && (
             <ModelControls
               modelOption={modelOption}
@@ -1764,6 +1782,7 @@ export const Composer = memo(function Composer({
               fastMode={fastMode}
               fastBusy={fastBusy}
               readOnly={readOnly}
+              selectable={Boolean(onConfigChange)}
               commands={commands}
               configMenu={configMenu}
               onToggleMenu={(id) =>
