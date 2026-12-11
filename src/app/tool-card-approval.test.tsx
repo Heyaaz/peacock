@@ -174,6 +174,26 @@ describe("approval card choices", () => {
     expect(onResolve).not.toHaveBeenCalled();
   });
 
+  it("takes the number keys while the conversation's own scroller has the focus", () => {
+    // It holds the focus after the way back to the newest content is used from the keyboard, and
+    // holds no control: it is the page as far as these keys go, not another control's.
+    const scroller = document.createElement("div");
+    scroller.className = "transcript";
+    document.body.append(scroller);
+    const { container } = render(mail(), { activeId: "call-1" });
+    key(scroller, "2");
+    expect(pickedLabel(container)).toBe("이 세션 동안 허용");
+  });
+
+  it("still leaves the number keys alone on any other part of the conversation", () => {
+    const column = document.createElement("div");
+    column.className = "transcript-column";
+    document.body.append(column);
+    const { container } = render(mail(), { activeId: "call-1" });
+    key(column, "2");
+    expect(pickedLabel(container)).toBe("이번만 허용");
+  });
+
   it("leaves the number keys alone while another card is the one pointed at", () => {
     const { container } = render(mail(), { activeId: "call-2" });
     key(document.body, "2");
