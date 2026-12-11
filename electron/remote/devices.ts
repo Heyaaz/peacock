@@ -58,12 +58,18 @@ export interface DeviceRecord {
   lastSeenAt?: string;
   clientAddress?: string;
   tokenHash: string;
+  /**
+   * Terminal access (another computer's shells), turned on afterwards on the Mac. A pairing code never
+   * carries it, and a device that is not `control` never holds it.
+   */
+  terminal?: boolean;
 }
 
 export interface DeviceChange {
-  type: "added" | "permission" | "revoked" | "removed" | "seen";
+  type: "added" | "permission" | "revoked" | "removed" | "seen" | "terminal";
   deviceId: string;
   permission?: RemotePermission;
+  terminal?: boolean;
 }
 
 interface DeviceFile {
@@ -123,6 +129,7 @@ export class DeviceStore {
       createdAt: device.createdAt,
       ...(device.lastSeenAt ? { lastSeenAt: device.lastSeenAt } : {}),
       ...(device.clientAddress ? { clientAddress: device.clientAddress } : {}),
+      ...(device.terminal === true ? { terminal: true } : {}),
     }));
   }
 
@@ -174,8 +181,24 @@ export class DeviceStore {
     const device = this.devices.find((value) => value.id === deviceId);
     if (!device) throw new Error("Unknown device");
     device.permission = permission;
+    // Terminal access rides on control: a device turned view-only loses it for good, so moving it
+    // back to control later does not quietly hand the terminal back.
+    if (permission !== "control") delete device.terminal;
     this.persist();
     this.notify({ type: "permission", deviceId, permission });
+    return this.list().find((value) => value.id === deviceId)!;
+  }
+
+  /** Turns terminal access on or off for one device; only a control device may have it. */
+  setTerminal(deviceId: string, enabled: boolean): RemoteDeviceSummary {
+    const device = this.devices.find((value) => value.id === deviceId);
+    if (!device) throw new Error("Unknown device");
+    if (enabled && device.permission !== "control")
+      throw new Error("Only a control device can be given terminal access");
+    if (enabled) device.terminal = true;
+    else delete device.terminal;
+    this.persist();
+    this.notify({ type: "terminal", deviceId, terminal: enabled });
     return this.list().find((value) => value.id === deviceId)!;
   }
 
@@ -299,16 +322,22 @@ export class DeviceStore {
       if (typeof parsed.secret === "string" && /^[0-9a-f]{64}$/u.test(parsed.secret))
         this.secret = parsed.secret;
       if (Array.isArray(parsed.devices)) {
-        this.devices = parsed.devices.filter(
-          (device): device is DeviceRecord =>
-            Boolean(device) &&
-            typeof device.id === "string" &&
-            typeof device.name === "string" &&
-            (device.permission === "view" || device.permission === "control") &&
-            typeof device.createdAt === "string" &&
-            typeof device.tokenHash === "string" &&
-            /^[0-9a-f]{64}$/u.test(device.tokenHash),
-        );
+        this.devices = parsed.devices
+          .filter(
+            (device): device is DeviceRecord =>
+              Boolean(device) &&
+              typeof device.id === "string" &&
+              typeof device.name === "string" &&
+              (device.permission === "view" || device.permission === "control") &&
+              typeof device.createdAt === "string" &&
+              typeof device.tokenHash === "string" &&
+              /^[0-9a-f]{64}$/u.test(device.tokenHash),
+          )
+          .map((device) => {
+            // only an explicit true on a control device is terminal access; anything else read back is none
+            const { terminal, ...rest } = device;
+            return terminal === true && device.permission === "control" ? { ...rest, terminal: true } : rest;
+          });
       }
     } catch {
       // A missing or unreadable file is a fresh host, not a failure to start.

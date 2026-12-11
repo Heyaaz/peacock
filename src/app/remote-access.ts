@@ -70,6 +70,10 @@ export interface RemoteAccessActions {
   clearCode(): Promise<boolean>;
   setDevicePermission(deviceId: string, permission: RemotePermission): Promise<boolean>;
   revokeDevice(deviceId: string): Promise<boolean>;
+  /** Terminal access for one control device; absent where the host has no terminal switches. */
+  setDeviceTerminal?(deviceId: string, enabled: boolean): Promise<boolean>;
+  /** Whether phones with terminal access may open this other computer's shells; absent as above. */
+  setTerminalMachine?(machineId: string, allowed: boolean): Promise<boolean>;
 }
 
 /** What `useRemoteAccess` hands the page: the host's state and what can be done with it. */
@@ -234,6 +238,18 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
       setDevicePermission: (deviceId, permission) =>
         run("permission", () => bridge.setDevicePermission(deviceId, permission)),
       revokeDevice: (deviceId) => run("revoke", () => bridge.revokeDevice(deviceId)),
+      ...(bridge.setDeviceTerminal
+        ? {
+            setDeviceTerminal: (deviceId: string, enabled: boolean) =>
+              run("terminal", () => bridge.setDeviceTerminal!(deviceId, enabled)),
+          }
+        : {}),
+      ...(bridge.setTerminalMachine
+        ? {
+            setTerminalMachine: (machineId: string, allowed: boolean) =>
+              run("terminal-machine", () => bridge.setTerminalMachine!(machineId, allowed)),
+          }
+        : {}),
     },
   };
 }

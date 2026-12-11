@@ -32,8 +32,11 @@ import type {
   SessionTreeEntry,
   SessionUsageStats,
   SubagentMessage,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract";
-import type { RemoteAccessBridge } from "../../shared/remote-protocol";
+import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
+import type { BackendAction } from "./backend-actions";
+import type { RemoteAccessBridge, RemoteTerminalBridge } from "../../shared/remote-protocol";
 import type {
   PullRequestInput,
   PullRequestQuery,
@@ -42,6 +45,13 @@ import type {
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import type { DiffScope } from "../../shared/turn-diff";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
+import type {
+  RemoteSessionRoot,
+  SessionDirectoryListing,
+  SessionFileContent,
+} from "../../shared/remote-mobile";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import type { SessionSearchHit } from "../../shared/session-search";
 
 export interface AgentBackend {
   /**
@@ -50,10 +60,42 @@ export interface AgentBackend {
    * view-only device may not use.
    */
   readonly remoteAccess?: RemoteAccessBridge;
+  /**
+   * Where this backend reads what each subscription has left. Set by a backend whose host reads the providers'
+   * traces for it (the remote client); the desktop leaves it unset and its window asks its own main process.
+   */
+  readonly usage?: ModelUsageDesktopBridge;
+  /**
+   * What this backend cannot do, which the window leaves out instead of drawing a control that only fails
+   * (see backend-actions.ts). Unset: everything is supported, as on the desktop.
+   */
+  readonly unsupportedActions?: ReadonlySet<BackendAction>;
   /** Whether this backend can create terminal sessions, which only the desktop app runs. */
   readonly terminalSessions?: boolean;
   /** Whether this backend can hand a conversation to another chat agent (desktop only). */
   readonly handoffSessions?: boolean;
+  /**
+   * The folders a new session may start in, when the host decides them: a remote device starts
+   * sessions only at this Mac's local project roots (design M5). Its presence also says that the
+   * backend creates, renames and sets the model and effort of sessions for real, so a phone's
+   * buttons for those can be offered; the desktop backend, which picks any folder, has none.
+   */
+  listSessionRoots?(): Promise<RemoteSessionRoot[]>;
+  // A remote device's files and search (design M6). The desktop reads these through its own
+  // bridges (mesh, gjc, productivity); a backend that has them is the one a phone speaks through.
+  /** One folder of a local session's folder, by a path relative to it (`""` is the folder itself). */
+  listSessionFiles?(sessionId: string, directory: string): Promise<SessionDirectoryListing>;
+  /** One file of a local session's folder, read-only; a view-only device is refused. */
+  readSessionFile?(sessionId: string, path: string): Promise<SessionFileContent>;
+  /** The file names an `@` mention suggests; the chosen name goes into the message as text. */
+  listMentionFiles?(sessionId: string): Promise<WorkspaceFileIndex>;
+  searchTranscripts?(query: string, limit?: number): Promise<GlobalSearchResult[]>;
+  searchSessions?(query: string, limit?: number): Promise<SessionSearchHit[]>;
+  /**
+   * Another computer's terminals a phone was allowed to open (mobile M3/M4); present only on the remote
+   * backend. A terminal row there opens through this instead of the desktop's terminal bridge.
+   */
+  readonly remoteTerminals?: RemoteTerminalBridge;
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;

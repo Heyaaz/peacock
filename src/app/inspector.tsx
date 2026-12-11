@@ -7,6 +7,7 @@ import type {
   SubagentSnapshot,
 } from "../../shared/agent-contract";
 import type { AgentBackend } from "../backend/agent-backend";
+import { backendSupports } from "../backend/backend-actions";
 import type { AgentSession, ToolActivity, TranscriptItem } from "../backend/types";
 import { Bot, ChevronRight, Copy, RotateCcw, Target, X } from "lucide-react";
 import { todoStatusView } from "./todo-status";
@@ -230,7 +231,8 @@ export function GoalProgressRow({
 }: {
   goal: GoalSnapshot;
   busy: boolean;
-  onOperate: (operation: GoalOperation) => void;
+  /** Pauses, resumes, completes or drops the goal; absent where the backend cannot (a phone), and the row only reports. */
+  onOperate?: (operation: GoalOperation) => void;
 }) {
   const [listOpen, setListOpen] = useState(false);
   const listId = useId();
@@ -280,6 +282,7 @@ export function GoalProgressRow({
       ) : (
         <span className="goal-progress-copy">{copy}</span>
       )}
+      {onOperate && (
       <span className="goal-progress-actions">
         {goal.mode === "paused" ? (
           offers("resume") && (
@@ -313,6 +316,7 @@ export function GoalProgressRow({
           {t("해제")} </button>
         )}
       </span>
+      )}
       {hasList && listOpen && (
         <div className="goal-progress-list" id={listId}>
           {tasks.length > 0 && (
@@ -778,7 +782,7 @@ export function DiffPanel({
         <p className="diff-scope__reason">{turnStartLabel(diff.turn.startedAt)}</p>
       )}
       {gitError && <p className="diff-error">{gitError}</p>}
-      {session.worktree?.managed ? (
+      {!backendSupports(backend, "gitWrite") ? null : session.worktree?.managed ? (
         <section className="git-actions">
           <div className="git-file-list">
             {git?.files.map((file) => (

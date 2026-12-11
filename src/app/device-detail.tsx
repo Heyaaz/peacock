@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   Check,
   CircleAlert,
@@ -29,6 +29,7 @@ import type { MeshConnections } from "./mesh-connections";
 import { Dropdown } from "./primitives";
 import { relayLabel } from "./relay-label";
 import { remoteAddress, useCopyFeedback, type RemoteAccess } from "./remote-access";
+import { ConnectionSwitch } from "./remote-access-panel";
 
 /**
  * What opens under the connection map when a node is pressed: the node's state, when it
@@ -63,6 +64,7 @@ export function DeviceDetail({ target, mesh, remote, onOpenSession, onOpenFiles,
         <MachineDetail
           machine={target.machine}
           mesh={mesh}
+          remote={remote}
           onOpenSession={onOpenSession}
           onOpenFiles={onOpenFiles}
         />
@@ -93,6 +95,31 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
     <div className="device-detail__row">
       <dt>{label}</dt>
       <dd>{children}</dd>
+    </div>
+  );
+}
+
+/** One on/off row of the detail (a terminal switch), its label naming the switch for a screen reader. */
+function SwitchRow({
+  label,
+  checked,
+  disabled,
+  name,
+  onToggle,
+}: {
+  label: string;
+  checked: boolean;
+  disabled: boolean;
+  name: string;
+  onToggle: () => void;
+}) {
+  const id = useId();
+  return (
+    <div className="device-detail__row">
+      <dt id={id}>{label}</dt>
+      <dd>
+        <ConnectionSwitch checked={checked} disabled={disabled} labelledBy={id} name={name} onToggle={onToggle} />
+      </dd>
     </div>
   );
 }
@@ -170,11 +197,13 @@ function SelfDetail({ mesh, remote }: { mesh: MeshConnections | null; remote: Re
 function MachineDetail({
   machine,
   mesh,
+  remote,
   onOpenSession,
   onOpenFiles,
 }: {
   machine: RemoteMachineSummary;
   mesh: MeshConnections;
+  remote: RemoteAccess | null;
   onOpenSession?: (sessionId: string) => void;
   onOpenFiles?: (machineId: string, machineName: string) => void;
 }) {
@@ -182,6 +211,9 @@ function MachineDetail({
   const pending = busy !== null;
   const [terminals, setTerminals] = useState<RemoteTerminalSummary[] | null>(null);
   const node = machineNode(machine);
+  // The host's switch for this computer's shells on phones; only where the host has terminal switches.
+  const setTerminalMachine = remote?.state ? remote.actions.setTerminalMachine : undefined;
+  const terminalAllowed = (remote?.state?.terminalMachines ?? []).includes(machine.id);
 
   const openTerminal = (terminal?: RemoteTerminalSummary): void =>
     void run(`open:${machine.id}`, async () => {
@@ -219,7 +251,23 @@ function MachineDetail({
         <DetailRow label={t("보안 확인 코드")}>
           <SecurityCode value={machine.fingerprint} />
         </DetailRow>
+        {setTerminalMachine && (
+          <SwitchRow
+            label={t("휴대폰에서 이 컴퓨터 터미널 허용")}
+            checked={terminalAllowed}
+            disabled={remote?.busy != null}
+            name="machine-terminal"
+            onToggle={() => void setTerminalMachine(machine.id, !terminalAllowed)}
+          />
+        )}
       </dl>
+      {setTerminalMachine && (
+        <p className="device-detail__hint">
+          {terminalAllowed
+            ? t("터미널 권한을 켠 휴대폰이 이 컴퓨터에서 데스크톱으로 연 터미널을 보고 입력할 수 있습니다.")
+            : t("켜면 터미널 권한을 켠 휴대폰이 이 컴퓨터의 터미널을 보고 입력할 수 있습니다. 이 Mac 자신의 터미널은 열리지 않습니다.")}
+        </p>
+      )}
       {machine.lastError && (
         <p className="remote-alert" role="alert">
           <CircleAlert size={14} />
@@ -332,9 +380,27 @@ function PhoneDetail({
             }}
           />
         </DetailRow>
+        {remote.actions.setDeviceTerminal && (
+          <SwitchRow
+            label={t("터미널 권한")}
+            checked={device.terminal === true}
+            disabled={pending || (device.permission !== "control" && device.terminal !== true)}
+            name="device-terminal"
+            onToggle={() => void remote.actions.setDeviceTerminal!(device.id, device.terminal !== true)}
+          />
+        )}
         <DetailRow label={t("마지막 사용")}>{device.lastSeenAt ? when(device.lastSeenAt) : t("아직 사용되지 않음")}</DetailRow>
         <DetailRow label={t("연결한 날")}>{when(device.createdAt)}</DetailRow>
       </dl>
+      {remote.actions.setDeviceTerminal && (
+        <p className="device-detail__hint">
+          {device.permission !== "control"
+            ? t("터미널 권한은 조작 가능 기기만 켤 수 있습니다.")
+            : device.terminal === true
+              ? t("이 기기는 허용한 다른 컴퓨터의 터미널을 보고 입력할 수 있습니다. 이미 본 화면은 권한을 거둬도 지워지지 않습니다.")
+              : t("켜면 이 기기가 허용한 다른 컴퓨터의 터미널을 보고 입력할 수 있습니다. 입력 전송이 실패하면 실행됐는지 확정할 수 없습니다.")}
+        </p>
+      )}
       <div className="device-detail__actions">
         <button
           type="button"

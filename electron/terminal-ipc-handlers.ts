@@ -518,6 +518,8 @@ export function registerTerminalIpcHandlers(
     worktrees?: SessionWorktreeRemoval;
     /** Where pasted clipboard images are saved; `peacock-paste` in the temporary folder when unset. */
     pasteImageDirectory?: string;
+    /** Told when a terminal session is deleted, so a phone with terminal access rereads its list (mobile M4). */
+    onSessionsChanged?: () => void;
   },
 ): {
   unregister(): void;
@@ -601,6 +603,7 @@ export function registerTerminalIpcHandlers(
       await host.closeSession(id, record);
       sessions.delete(id);
       agents?.forget(id);
+      options?.onSessionsChanged?.();
       // the terminal has ended, so nothing writes in the worktree any more
       if (decision) return { worktree: await worktrees!.run(decision) };
     }),

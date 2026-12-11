@@ -387,6 +387,22 @@ describe("authenticated requests", () => {
     client.dispose();
   });
 
+  it("reads what each subscription has left from the usage endpoint", async () => {
+    const report = { readAt: new Date(0).toISOString(), sources: [] };
+    const { fetchImpl, calls } = recorder((call) =>
+      call.url.endsWith(REMOTE_API.usage) ? jsonResponse(200, { result: report }) : undefined,
+    );
+    const client = new RemoteClient({
+      baseUrl: "https://host",
+      storage: memoryStorage(TOKEN),
+      fetchImpl,
+    });
+    await expect(client.usage()).resolves.toEqual(report);
+    expect(calls.map((call) => call.url)).toEqual([`https://host${REMOTE_API.usage}`]);
+    expect(calls[0]!.method).toBe("GET");
+    client.dispose();
+  });
+
   it("URL-encodes before and around transcript page cursors", async () => {
     const page = {
       items: [],
@@ -1093,6 +1109,80 @@ describe("pairing while a request is in flight", () => {
     await boot;
     expect(client.getStatus()).toMatchObject({ state: "connected", permission: "control" });
     expect(storage.value).toBe(TOKEN);
+    client.dispose();
+  });
+});
+
+describe("starting a session from a phone (design M5)", () => {
+  it("waits longer for a new session than for an ordinary request, under one operation ID", async () => {
+    const { fetchImpl, calls } = recorder(async (call) => {
+      if (call.url.endsWith(REMOTE_API.sessions)) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return jsonResponse(200, { operationId: "op-x", state: "completed", result: { id: "new-1" }, at: "now" });
+      }
+      return undefined;
+    });
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl, requestTimeoutMs: 20 });
+    await expect(client.createSession({ workspace: "/tmp/ws", runtime: "gjc" })).resolves.toEqual({ id: "new-1" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toMatchObject({ input: { workspace: "/tmp/ws", runtime: "gjc" }, operationId: expect.stringMatching(/^op-/u) });
+    client.dispose();
+  });
+
+  it("keeps the ordinary deadline for a rename", async () => {
+    const { fetchImpl } = recorder(async (call) => {
+      if (call.url.endsWith("/rename")) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return jsonResponse(200, { operationId: "op-x", state: "completed", result: null, at: "now" });
+      }
+      if (call.url.includes("/api/operations/")) return jsonResponse(404, { error: { code: "not-found", message: "none" } });
+      return undefined;
+    });
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl, requestTimeoutMs: 20 });
+    const failure = await client.renameSession("s-1", "새 이름").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RemoteRequestError);
+    expect((failure as RemoteRequestError).code).toBe("unknown-outcome");
+    client.dispose();
+  });
+});
+
+describe("files and search from a phone (design M6)", () => {
+  it("names folders and files by relative path in the query string", async () => {
+    const { fetchImpl, calls } = recorder(async () => jsonResponse(200, { result: { directory: "", entries: [] } }));
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl });
+    await client.sessionFiles("s 1");
+    await client.sessionFiles("s 1", "src/app");
+    await client.sessionFile("s 1", "src/a b.ts");
+    await client.workspaceFiles("s 1");
+    expect(calls.map((call) => `${call.method} ${call.url.replace("https://host", "")}`)).toEqual([
+      `GET ${REMOTE_API.sessionFiles("s 1")}`,
+      `GET ${REMOTE_API.sessionFiles("s 1")}?path=src%2Fapp`,
+      `GET ${REMOTE_API.sessionFile("s 1")}?path=src%2Fa+b.ts`,
+      `GET ${REMOTE_API.workspaceFiles("s 1")}`,
+    ]);
+    client.dispose();
+  });
+
+  it("waits longer for a file than for an ordinary read", async () => {
+    const { fetchImpl } = recorder(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return jsonResponse(200, { result: { path: "a.ts", name: "a.ts", kind: "text", size: 1, text: "a" } });
+    });
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl, requestTimeoutMs: 20 });
+    await expect(client.sessionFile("s-1", "a.ts")).resolves.toMatchObject({ text: "a" });
+    await expect(client.sessionFiles("s-1")).rejects.toBeInstanceOf(Error);
+    client.dispose();
+  });
+
+  it("asks one scope per search, with its words and limit", async () => {
+    const { fetchImpl, calls } = recorder(async () => jsonResponse(200, { result: [] }));
+    const client = new RemoteClient({ baseUrl: "https://host", storage: memoryStorage(TOKEN), fetchImpl });
+    await client.searchTranscripts("배포 로그", 40);
+    await client.searchSessions("배포");
+    const queries = calls.map((call) => new URL(call.url).searchParams);
+    expect(calls.every((call) => new URL(call.url).pathname === REMOTE_API.search)).toBe(true);
+    expect(Object.fromEntries(queries[0]!)).toEqual({ q: "배포 로그", scope: "transcripts", limit: "40" });
+    expect(Object.fromEntries(queries[1]!)).toEqual({ q: "배포", scope: "sessions" });
     client.dispose();
   });
 });

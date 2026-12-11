@@ -9,10 +9,15 @@ import {
 } from "../../shared/remote-protocol.js";
 import { DeviceStore } from "./devices.js";
 import { OperationReceiptFile } from "./operation-receipts.js";
+import { RemotePush } from "./push.js";
+import { remotePushKind } from "../../shared/remote-push.js";
 import type { RemoteOperationsHost } from "./operations.js";
+import type { RemoteSearchSource } from "./remote-search.js";
 import { RemoteServer } from "./server.js";
-import { RemoteSettingsStore } from "./settings.js";
+import { RemoteSessionConfigs } from "./session-control.js";
+import { RemoteSettingsStore, isTerminalMachineId } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
+import type { RemoteTerminalRelay } from "./terminal-relay.js";
 
 /**
  * Owns the lifetime of the remote access server: settings, the device registry,
@@ -34,6 +39,14 @@ export interface RemoteAccessServiceOptions {
   log?: (message: string) => void;
   /** The clock a Tailscale summary's age is read on; tests pass their own. */
   now?: () => number;
+  /** The project root a local workspace belongs to, for a phone's new sessions (design M5). */
+  projectRoot?: (workspace: string) => Promise<string>;
+  /** The desktop's conversation search, for a phone's search (design M6). */
+  search?: () => RemoteSearchSource | undefined;
+  /** Web Push subscriptions and delivery (#305); tests pass one with a fake transport. */
+  push?: RemotePush;
+  /** Another computer's terminals, once the mesh exists (mobile design M3/M4); read per request. */
+  terminals?: () => RemoteTerminalRelay | undefined;
 }
 
 const UNKNOWN_TAILSCALE: TailscaleSummary = {
@@ -60,7 +73,14 @@ export class RemoteAccessService {
   private readonly tailscale: TailscaleClient;
   private readonly log: (message: string) => void;
   private readonly webRoot: string;
+  private readonly push: RemotePush;
   private server?: RemoteServer;
+  /**
+   * Each session's last published configuration, kept here rather than in a listener: a session's
+   * configuration is published once when it opens, and access switched on (or moved to another port)
+   * after that must still let a phone change its model or effort (design M5).
+   */
+  private readonly sessionConfigs = new RemoteSessionConfigs();
   /** The port whose Serve mapping this app created and still owns. */
   private serveManagedPort?: number;
   private lastError = "";
@@ -84,6 +104,14 @@ export class RemoteAccessService {
       if (change.type === "revoked") this.server?.closeDeviceStreams(change.deviceId);
       if (change.type === "revoked" || change.type === "removed")
         this.log(`remote device access removed: ${change.deviceId}`);
+    });
+    // A phone's push subscription lives exactly as long as its pairing (#305).
+    this.push =
+      options.push ??
+      new RemotePush({ filePath: path.join(options.userDataDirectory, "remote-push.json"), log: this.log });
+    this.push.retainDevices((deviceId) => this.devices.get(deviceId) !== undefined);
+    this.devices.subscribe((change) => {
+      if (change.type === "revoked" || change.type === "removed") this.push.removeDevice(change.deviceId);
     });
   }
 
@@ -122,6 +150,7 @@ export class RemoteAccessService {
       tailscale: this.lastTailscale,
       devices: this.devices.list(),
       pairing: this.devices.currentPairing(),
+      terminalMachines: settings.terminalMachines,
       ...(error ? { error } : {}),
     };
   }
@@ -212,8 +241,48 @@ export class RemoteAccessService {
     return this.state();
   }
 
+  /** Terminal access for one device: the device store refuses it for a view-only device. */
+  async setDeviceTerminal(deviceId: string, enabled: boolean): Promise<RemoteAccessState> {
+    this.devices.setTerminal(deviceId, enabled);
+    this.log(`remote device terminal access ${enabled ? "granted" : "removed"}: ${deviceId}`);
+    return this.state();
+  }
+
+  /** Whether phones with terminal access may open this other computer's shells; kept with the other settings. */
+  async setTerminalMachine(machineId: string, allowed: boolean): Promise<RemoteAccessState> {
+    if (!isTerminalMachineId(machineId)) throw new Error("Machine ID is invalid");
+    const previous = this.settings.get();
+    const others = previous.terminalMachines.filter((id) => id !== machineId);
+    this.settings.save({ ...previous, terminalMachines: allowed ? [...others, machineId] : others });
+    this.log(`remote terminals ${allowed ? "allowed" : "refused"} for machine ${machineId}`);
+    this.server?.notifyTerminalsChanged();
+    return this.state();
+  }
+
+  /** The stored terminal sessions changed (a phone with access rereads its list). */
+  notifyTerminalsChanged(): void {
+    this.server?.notifyTerminalsChanged();
+  }
+
   publish(event: AgentEvent): void {
+    this.sessionConfigs.remember(event);
     this.server?.publish(event);
+  }
+
+  /**
+   * Wakes the paired phones for a session activity the desktop announces (#305).
+   *
+   * Nothing is sent while remote access is off: the phone could not open the
+   * session anyway, and the user has closed the remote surface. A session hidden
+   * from remote devices is not even named to them.
+   */
+  notifyActivity(sessionId: string, category: string): void {
+    const kind = remotePushKind(category);
+    if (!kind || !this.settings.get().enabled) return;
+    if (this.options.host.hiddenFromRemote?.(sessionId)) return;
+    void this.push.send({ kind, sessionId }).catch((error: unknown) => {
+      this.log(`remote push failed: ${describe(error)}`);
+    });
   }
 
   async dispose(): Promise<void> {
@@ -299,6 +368,12 @@ export class RemoteAccessService {
       allowedHosts: () => this.allowedHosts(),
       allowedOrigins: () => this.allowedOrigins(port),
       identity: () => this.ownerIdentity(),
+      ...(this.options.projectRoot ? { projectRoot: this.options.projectRoot } : {}),
+      ...(this.options.search ? { search: this.options.search } : {}),
+      sessionConfigs: this.sessionConfigs,
+      push: this.push,
+      terminals: () => this.options.terminals?.(),
+      terminalMachines: () => this.settings.get().terminalMachines,
       receipts: new OperationReceiptFile(
         path.join(
           this.options.userDataDirectory,

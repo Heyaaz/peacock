@@ -44,6 +44,8 @@ vi.mock("../backend/use-agent-backend", () => {
   const backend = new Proxy(
     {
       remoteAccess: undefined,
+      usage: undefined,
+      unsupportedActions: undefined,
       getConnection: async () => ({
         state: "connected" as const,
         backend: "gjc" as const,

@@ -15,6 +15,11 @@ interface ModelControlsProps {
   fastMode: boolean;
   fastBusy: boolean;
   readOnly: boolean;
+  /**
+   * Whether the model and effort can be changed from here. A device that cannot (a phone: the host takes no
+   * such request) still shows what the session runs on, as text, and draws no picker to open.
+   */
+  selectable?: boolean;
   commands: AgentCommand[];
   configMenu: string | null;
   onToggleMenu: (id: string) => void;
@@ -67,6 +72,7 @@ export function ModelControls({
   fastMode,
   fastBusy,
   readOnly,
+  selectable = true,
   commands,
   configMenu,
   onToggleMenu,
@@ -76,50 +82,61 @@ export function ModelControls({
 }: ModelControlsProps) {
   // a catalog-backed menu is omp's, whose switches sit off the context bar; GJC's keeps its Fast pair here
   const catalogBacked = modelOption.options?.some((choice) => choice.catalog) ?? false;
+
+  // what the session runs on: the model, how hard it thinks, how much of its context is used
+  const summary = (
+    <>
+      <strong>
+        {modelOption.options?.find(
+          (choice) => choice.value === modelOption.currentValue,
+        )?.name ??
+          modelDisplay ??
+          String(modelOption.currentValue)}
+      </strong>
+      <i />
+      <span title={t("사고 수준")}>{currentEffort}</span>
+      {usagePercent !== null && (
+        <>
+          <i />
+          <span title={t("이 대화가 쓴 컨텍스트 비율")}>
+            {usagePercent === undefined
+              ? "—"
+              : t`컨텍스트 ${usagePercent.toFixed(1)}%`}
+          </span>
+        </>
+      )}
+      {fastMode && (
+        <>
+          <i />
+          <span
+            className="composer-fast-mode"
+            title={t("Fast 모드 켜짐")}
+            aria-label={t("Fast 모드 켜짐")}
+          >
+            <Zap size={10} aria-hidden="true" />
+            Fast
+          </span>
+        </>
+      )}
+    </>
+  );
   return (
             <span className="composer-model">
               {/* Left enabled during a run: this popover is where the Fast tier is
                   switched, and the runtime applies a tier to the open session. A
                   model change mid-turn is refused by the runtime and surfaced by the
                   shell, which is better than hiding both controls until the turn ends. */}
-              <button
-                type="button"
-                title={t("모델 바꾸기: /model · 사고 수준 바꾸기: ⇧⇥")}
-                onClick={() => onToggleMenu(modelOption.id)}
-              >
-                <strong>
-                  {modelOption.options?.find(
-                    (choice) => choice.value === modelOption.currentValue,
-                  )?.name ??
-                    modelDisplay ??
-                    String(modelOption.currentValue)}
-                </strong>
-                <i />
-                <span title={t("사고 수준")}>{currentEffort}</span>
-                {usagePercent !== null && (
-                  <>
-                    <i />
-                    <span title={t("이 대화가 쓴 컨텍스트 비율")}>
-                      {usagePercent === undefined
-                        ? "—"
-                        : t`컨텍스트 ${usagePercent.toFixed(1)}%`}
-                    </span>
-                  </>
-                )}
-                {fastMode && (
-                  <>
-                    <i />
-                    <span
-                      className="composer-fast-mode"
-                      title={t("Fast 모드 켜짐")}
-                      aria-label={t("Fast 모드 켜짐")}
-                    >
-                      <Zap size={10} aria-hidden="true" />
-                      Fast
-                    </span>
-                  </>
-                )}
-              </button>
+              {selectable ? (
+                <button
+                  type="button"
+                  title={t("모델 바꾸기: /model · 사고 수준 바꾸기: ⇧⇥")}
+                  onClick={() => onToggleMenu(modelOption.id)}
+                >
+                  {summary}
+                </button>
+              ) : (
+                <span className="composer-model__label">{summary}</span>
+              )}
               {configMenu === modelOption.id && (
                 <ModelCatalogPicker
                   option={modelOption}

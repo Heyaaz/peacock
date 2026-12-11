@@ -755,6 +755,10 @@ const remote: RemoteDesktopBridge = Object.freeze({
   forgetDevice: (deviceId: string) =>
     ipcRenderer.invoke(REMOTE_IPC.forgetDevice, deviceId),
   refresh: () => ipcRenderer.invoke(REMOTE_IPC.refresh),
+  setDeviceTerminal: (deviceId: string, enabled: boolean) =>
+    ipcRenderer.invoke(REMOTE_IPC.setDeviceTerminal, deviceId, enabled),
+  setTerminalMachine: (machineId: string, allowed: boolean) =>
+    ipcRenderer.invoke(REMOTE_IPC.setTerminalMachine, machineId, allowed),
 });
 const parallel: ParallelDesktopBridge = Object.freeze({
   list: () => ipcRenderer.invoke(PARALLEL_IPC.list),

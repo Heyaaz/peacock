@@ -42,6 +42,7 @@ function setup(
     startTerminal?: (record: { id: string }) => Promise<void>;
     readiness?: { timeoutMs?: number; pollMs?: number };
     prepareWorktree?: PrepareWorktree;
+    onSessionsChanged?: () => void;
   } = {},
 ) {
   const directory = mkdtempSync(path.join(tmpdir(), "gajae-agents-"));
@@ -86,6 +87,7 @@ function setup(
     ...(options.startTerminal ? { startTerminal: options.startTerminal } : {}),
     ...(options.readiness ? { readiness: options.readiness } : {}),
     ...(options.prepareWorktree ? { prepareWorktree: options.prepareWorktree } : {}),
+    ...(options.onSessionsChanged ? { onSessionsChanged: options.onSessionsChanged } : {}),
   });
   const push = (type: string, terminal: string, data: Record<string, unknown>) =>
     stream!.onData(new TextEncoder().encode(`${JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type, terminal, data, seq: 1 } })}\n`));
@@ -130,6 +132,17 @@ describe("HerdrAgentController sessions", () => {
     expect(endTerminal).toHaveBeenCalledWith(expect.objectContaining({ id: session.id }));
     expect(store.get(session.id)).toBeUndefined();
     expect(events.at(-1)).toEqual({ type: "session.deleted", sessionId: session.id });
+  });
+
+  it("tells the phones' terminal list when a session is deleted, even if its terminal would not end", async () => {
+    const onSessionsChanged = vi.fn();
+    const { controller, store, endTerminal, directory } = setup({ onSessionsChanged });
+    const session = await controller.createTerminalSession({ title: "a", workspace: directory, agentKind: "shell" });
+    expect(onSessionsChanged).not.toHaveBeenCalled();
+    endTerminal.mockRejectedValueOnce(new Error("hc is gone"));
+    await expect(controller.deleteSession(session.id)).rejects.toThrow("hc is gone");
+    expect(store.get(session.id)).toBeUndefined();
+    expect(onSessionsChanged).toHaveBeenCalledTimes(1);
   });
 
   it("hides shells from remote devices, not agents", async () => {

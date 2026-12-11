@@ -9,6 +9,7 @@ import type {
   TranscriptPage,
   TranscriptPageRequest,
 } from "../../shared/agent-contract.js";
+import type { ModelUsageReport } from "../../shared/model-usage.js";
 import { REMOTE_API, REMOTE_PROTOCOL_VERSION } from "../../shared/remote-protocol.js";
 import { DeviceStore } from "./devices.js";
 import { OperationReceiptFile } from "./operation-receipts.js";
@@ -22,6 +23,24 @@ afterEach(async () => {
   for (const server of running.splice(0)) await server.stop();
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
+
+const CLAUDE_EMAIL = "owner@example.com";
+
+/** What the desktop reads, account name and all: nothing of it may reach a device as it is. */
+function rawUsage(): ModelUsageReport {
+  return {
+    readAt: new Date(0).toISOString(),
+    sources: [
+      {
+        id: "claude",
+        label: "Claude",
+        rowKind: "account",
+        rows: [{ label: CLAUDE_EMAIL, active: true, windows: [{ kind: "five_hour", remainingPercent: 42 }] }],
+      },
+      { id: "codex", label: "Codex", rows: [{ label: "Codex", windows: [{ kind: "weekly", remainingPercent: 90 }] }] },
+    ],
+  };
+}
 
 interface FakeHost extends RemoteOperationsHost {
   calls: string[];
@@ -120,6 +139,10 @@ function fakeHost(): FakeHost {
     async readArtifact(sessionId: string, artifactId: string) {
       calls.push(`artifact:${sessionId}:${artifactId}`);
       return { artifactId, text: "output", complete: true, totalBytes: 6 };
+    },
+    async readModelUsage() {
+      calls.push("usage");
+      return rawUsage();
     },
     async sendMessage(sessionId: string) {
       calls.push(`send:${sessionId}`);
@@ -710,6 +733,34 @@ describe("remote server permissions", () => {
       expect(response.status, endpoint).toBe(403);
       expect(response.body.error.code).toBe("forbidden");
     }
+    expect(base.host.calls).toEqual([]);
+  });
+
+  it("shows a view-only device what is left of each subscription without the account's e-mail", async () => {
+    const base = await harness();
+    const device = await base.pair("view");
+    const response = await fetch(base.url(REMOTE_API.usage), { headers: bearer(device.token) });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain(CLAUDE_EMAIL);
+    expect(text).not.toContain("@");
+    const { result } = JSON.parse(text) as { result: ModelUsageReport };
+    expect(result.sources[0]).toMatchObject({
+      id: "claude",
+      rows: [{ label: "#1", active: true, windows: [{ kind: "five_hour", remainingPercent: 42 }] }],
+    });
+    expect(result.sources[1]).toMatchObject({ id: "codex", rows: [{ label: "Codex" }] });
+    expect(base.host.calls).toEqual(["usage"]);
+  });
+
+  it("keeps the usage reading behind authentication and out of writes", async () => {
+    const base = await harness();
+    const anonymous = await fetch(base.url(REMOTE_API.usage));
+    expect(anonymous.status).toBe(401);
+    expect(await anonymous.text()).not.toContain(CLAUDE_EMAIL);
+    const device = await base.pair("control");
+    const write = await post(base, device.token, REMOTE_API.usage, { operationId: "op-usage0001" });
+    expect(write.status).toBe(405);
     expect(base.host.calls).toEqual([]);
   });
 

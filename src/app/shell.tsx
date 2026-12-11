@@ -15,6 +15,7 @@ import type {
   QuestionSubmission,
 } from "../backend/types";
 import { useAgentBackend } from "../backend/use-agent-backend";
+import { backendActionSupport } from "../backend/backend-actions";
 import {
   cacheTranscript,
   pendingQuestions,
@@ -44,10 +45,12 @@ import {
 } from "./dialogs";
 import {
   EMPTY_TRANSCRIPT,
+  directoryName,
   humanErrorMessage,
   isDeclinedConfirmation,
   sessionTitleText,
 } from "./format";
+import type { FileViewerSource } from "./file-viewer-pane";
 import { initialChoice } from "./agent-choice";
 import { DiffPanel, GoalProgressRow, Inspector } from "./inspector";
 import { reviewSendResult, type ReviewSendResult } from "./review-model";
@@ -58,12 +61,14 @@ import { useLiveSubagents } from "./use-live-subagents";
 import { useParallelGroups } from "./use-parallel-groups";
 import { WorkflowStatusCards } from "./workflow-status";
 import { RemoteGate, RemoteStrip, remoteGateNeeded } from "./remote";
+import { useRemotePushNavigation } from "../remote/push-navigation";
 import {
   DeferredBrowserPane,
   DeferredFileViewerPane,
   DeferredInboxView,
   DeferredParallelView,
   DeferredProjectList,
+  DeferredRemoteTerminalPane,
   DeferredRepoView,
   DeferredSettingsDialog,
 } from "./deferred-views";
@@ -84,6 +89,8 @@ import { OnboardingView } from "./onboarding-view";
 import type { OnboardingStep } from "../../shared/onboarding";
 import { useComposerCallbacks } from "./use-composer-callbacks";
 import { usePreferenceToggles } from "./use-preference-toggles";
+import { PhoneSettingsSheet } from "./phone-settings-sheet";
+import { readPhoneToolViewMode } from "./phone-settings";
 import { useComposerModel } from "./use-composer-model";
 import { defaultSessionInput } from "./default-new-session";
 import { useCreateSession } from "./use-create-session";
@@ -169,6 +176,12 @@ const NO_ALLOWANCES: readonly SessionAllowance[] = [];
 export default function App() {
   const language = useLanguage();
   const backend = useAgentBackend();
+  const remoteStatus = useRemoteStatus(backend);
+  // What this backend leaves out (a phone cannot delete a session or fork it), and on a view-only device
+  // everything that would change the host: the controls for it are not drawn, rather than drawn to answer
+  // "desktop only" or "view only".
+  const viewOnlyDevice = remoteStatus?.permission === "view";
+  const can = useMemo(() => backendActionSupport(backend, { viewOnly: viewOnlyDevice }), [backend, viewOnlyDevice]);
   const [connection, setConnection] = useState<BackendConnection>({
     state: "connecting",
     backend: "mock",
@@ -202,6 +215,8 @@ export default function App() {
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"general" | "agents" | "advanced">("general");
+  // A remote client's own small settings sheet (design M7), opened where the desktop opens Settings.
+  const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorToolId, setInspectorToolId] = useState<string>();
   const [resumingId, setResumingId] = useState<string | null>(null);
@@ -228,6 +243,9 @@ export default function App() {
     machineLabel?: string;
     directory?: string;
     filePath?: string;
+    /** A phone's pane: this session's folder, read through the host (design M6). */
+    sessionId?: string;
+    rootLabel?: string;
   }>({ open: false });
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   // The list of panels (panel-launcher.tsx): in the side slot while no panel is, until one is chosen
@@ -329,7 +347,8 @@ export default function App() {
     permissionHandling: "prompt",
     agents: {},
     thoughtsExpanded: false,
-    toolViewMode: DEFAULT_TOOL_VIEW_MODE,
+    // a browser has no host preferences to load: its density is the one it kept itself (M7)
+    toolViewMode: window.agentControlDesktop?.settings ? DEFAULT_TOOL_VIEW_MODE : readPhoneToolViewMode(),
     notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
     desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
     language: getLanguage(),
@@ -380,7 +399,6 @@ export default function App() {
 
   const settingsBridge = window.agentControlDesktop?.settings;
   const remoteBridge = backend.remoteAccess;
-  const remoteStatus = useRemoteStatus(backend);
 
   const onboardingBridge = window.agentControlDesktop?.onboarding;
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(null);
@@ -578,6 +596,8 @@ export default function App() {
     },
     [backend, selectSession],
   );
+  // A tapped phone notification opens its session (#305), reading the list again first.
+  useRemotePushNavigation(remoteBridge ? openRemoteSession : undefined);
 
   const openRemoteFiles = useCallback((machineId: string, machineName: string): void => {
     setSettingsOpen(false);
@@ -1146,6 +1166,38 @@ export default function App() {
     [backend],
   );
 
+  // a phone starts sessions only in the folders the host lists (design M5)
+  const listSessionRoots = useMemo(
+    () => (backend.listSessionRoots ? () => backend.listSessionRoots!() : undefined),
+    [backend],
+  );
+
+  // Files and search (design M6): a phone reads a local session's folder, its `@` names and the
+  // conversation search through the host, which checks each path and keeps hidden sessions out.
+  const globalSearch = useMemo(
+    () =>
+      backend.searchTranscripts && backend.searchSessions
+        ? {
+            searchTranscripts: (query: string, limit?: number) => backend.searchTranscripts!(query, limit),
+            searchSessions: (query: string, limit?: number) => backend.searchSessions!(query, limit),
+          }
+        : undefined,
+    [backend],
+  );
+  const listMentionFiles = useMemo(
+    () => (backend.listMentionFiles ? (sessionId: string) => backend.listMentionFiles!(sessionId) : undefined),
+    [backend],
+  );
+  const sessionFileSource = useMemo<FileViewerSource | undefined>(() => {
+    const sessionId = filesPane.sessionId;
+    if (!sessionId || !backend.listSessionFiles || !backend.readSessionFile) return undefined;
+    return {
+      rootLabel: filesPane.rootLabel ?? "",
+      listFiles: (directory) => backend.listSessionFiles!(sessionId, directory),
+      readFile: (filePath) => backend.readSessionFile!(sessionId, filePath),
+    };
+  }, [backend, filesPane.sessionId, filesPane.rootLabel]);
+
   const openParallelGroup = useCallback((groupId: string): void => {
     setParallelGroupId(groupId);
     setNavOpen(false);
@@ -1396,6 +1448,7 @@ export default function App() {
   handlersRef.current = handlers;
 
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const closePhoneSettings = useCallback(() => setPhoneSettingsOpen(false), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
     (workspace?: string) => {
@@ -1416,7 +1469,17 @@ export default function App() {
   );
   const openSettings = useCallback(() => {
     // Remote clients do not edit host preferences; the panel that does lives in
-    // the desktop app, where the runtime and workspace it changes also live.
+    // the desktop app, where the runtime and workspace it changes also live. A
+    // phone gets its own sheet for what it keeps itself (design M7).
+    if (backend.remoteAccess) {
+      setPhoneSettingsOpen(true);
+      return;
+    }
+    setSettingsOpen(true);
+  }, [backend]);
+  // What only the host's settings answer, such as the permission mode behind an
+  // auto-denied tool: the phone's sheet has none of it, so a phone is told where it is.
+  const openHostSettings = useCallback(() => {
     if (backend.remoteAccess) {
       setAppNotice(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
       return;
@@ -1593,11 +1656,23 @@ export default function App() {
       return undefined;
     return {
       message: t("현재 권한 모드 때문에 자동 거부됨"),
-      onOpenSettings: openSettings,
+      onOpenSettings: openHostSettings,
     };
-  }, [approvalChannel, language, openSettings, preferences.permissionHandling]);
+  }, [approvalChannel, language, openHostSettings, preferences.permissionHandling]);
 
   const remoteViewOnly = remoteStatus?.permission === "view";
+
+  // The commands the empty conversation names as examples: only those this backend can run, so a phone is
+  // not pointed at `/compact`, `/resume` or `/model` and told "desktop only" when it tries.
+  const emptyCommandExamples = (
+    ompChat
+      ? [can.compactSession && "/compact", can.sessionConfig && "/model"]
+      : rpcChat
+        ? [can.sessionConfig && "/model"]
+        : [can.compactSession && "/compact", can.resumeSession && "/resume"]
+  )
+    .filter(Boolean)
+    .join(", ");
 
   // The panels on the right of the conversation, or of a terminal session's terminal. The header holds
   // one button for them all; it opens the list of panels (panel-launcher.tsx), which stands in the side
@@ -1636,6 +1711,12 @@ export default function App() {
       ...(machineId ? { machineId } : {}),
       ...(machineLabel ? { machineLabel } : {}),
     });
+  }, []);
+  // a phone lists a local session's folder by paths inside it (design M6)
+  const openSessionFilesPanel = useCallback((session: { id: string; workspace: string }): void => {
+    setLauncherOpen(false);
+    setBrowserOpen(false);
+    setFilesPane({ open: true, sessionId: session.id, rootLabel: directoryName(session.workspace) });
   }, []);
   const openDiffPanel = useCallback((): void => {
     setLauncherOpen(false);
@@ -1679,7 +1760,10 @@ export default function App() {
                 onOpenFiles: () =>
                   openFilesPanel(selectedSession.workspace, terminalSession?.machineId, terminalSession?.machineName),
               }
-            : {}),
+            : // a phone browses only this Mac's folders; another machine's stay on the desktop (design M6)
+              backend.listSessionFiles && !selectedSession.machineId
+              ? { onOpenFiles: () => openSessionFilesPanel(selectedSession) }
+              : {}),
           ...(diffScreenShown && diffOffered ? { onOpenDiff: openDiffPanel } : {}),
           ...(chatShown && inspectorOffered ? { onOpenInspector: openInspectorPanel } : {}),
           ...(chatShown && ompChat ? { onOpenSubagents: openSubagentsPanel } : {}),
@@ -1820,14 +1904,15 @@ export default function App() {
         onSearchChange={setSearchQuery}
         onSearchOpen={openSearch}
         onSelect={selectSession}
-        onCreate={openNewSession}
-        onFork={startFork}
-        onResume={startResume}
-        onRename={startRename}
-        onDelete={onDeleteSession}
-        onHide={onHideSession}
+        onCreate={can.createSession ? openNewSession : undefined}
+        onFork={can.forkSession ? startFork : undefined}
+        onResume={can.resumeSession ? startResume : undefined}
+        onRename={can.renameSession ? startRename : undefined}
+        onDelete={can.removeSession ? onDeleteSession : undefined}
+        onHide={can.removeSession ? onHideSession : undefined}
         onExportHtml={backend.exportSessionHtml ? exportSessionHtml : undefined}
-        onSettings={openSettings}
+        onSettings={can.settings ? openSettings : undefined}
+        usage={backend.usage}
         {...(appUpdate ? { appUpdate } : {})}
         onInstallAppUpdate={installAppUpdate}
         installingAppUpdate={installingAppUpdate}
@@ -1870,12 +1955,16 @@ export default function App() {
               {reconnecting ? <span className="mini-spinner" /> : null}
               {reconnecting ? t("다시 연결하는 중") : t("다시 연결")}
             </button>
-            <button className="button-secondary" type="button" onClick={() => openNewSession()}>
-              <Plus size={15} aria-hidden="true" /> {t("새 세션")}
-            </button>
-            <button className="button-secondary" type="button" onClick={openSettings}>
-              {t("설정")}
-            </button>
+            {can.createSession && (
+              <button className="button-secondary" type="button" onClick={() => openNewSession()}>
+                <Plus size={15} aria-hidden="true" /> {t("새 세션")}
+              </button>
+            )}
+            {can.settings && (
+              <button className="button-secondary" type="button" onClick={openSettings}>
+                {t("설정")}
+              </button>
+            )}
           </div>
         </main>
       ) : centerView === "inbox" ? (
@@ -1915,10 +2004,18 @@ export default function App() {
           backend={backend}
           bridge={repoBridge}
           onOpenSession={selectSession}
-          onStartSession={openNewSessionDialog}
+          onStartSession={can.createSession ? openNewSessionDialog : undefined}
           onClose={openConversation}
           onError={setAppError}
           onSubmitReview={remoteViewOnly ? undefined : submitReview}
+        />
+      ) : terminalSession && backend.remoteTerminals && (terminalSession.agentKind ?? "shell") === "shell" ? (
+        // another computer's shell on a phone (mobile M3/M4): the desktop's terminal bridge is not there
+        <DeferredRemoteTerminalPane
+          key={terminalSession.id}
+          session={terminalSession}
+          bridge={backend.remoteTerminals}
+          toasts={renderToasts("pane")}
         />
       ) : terminalSession ? (
         <TerminalSessionPane
@@ -1959,7 +2056,8 @@ export default function App() {
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
-                initialDirectory={filesPaneDirectory(filesPane, terminalSession)}
+                {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, terminalSession)}
                 initialFilePath={filesPane.filePath}
                 connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
@@ -2107,10 +2205,11 @@ export default function App() {
                               (model?.currentValue !== undefined ? String(model.currentValue) : undefined);
                           })(),
                         modelPending: true,
-                        commandExamples: ompChat ? "/compact, /model" : rpcChat ? "/model" : "/compact, /resume",
+                        ...(emptyCommandExamples ? { commandExamples: emptyCommandExamples } : {}),
                         // an RPC chat's folder is its process's: another folder is another session, from 새 세션
-                        recentWorkspaces: rpcChat ? [selectedSession.workspace] : recentWorkspaces,
-                        ...(rpcChat
+                        // (and a device that cannot start one has no other folder to offer)
+                        recentWorkspaces: rpcChat || !can.createSession ? [selectedSession.workspace] : recentWorkspaces,
+                        ...(rpcChat || !can.createSession
                           ? {}
                           : {
                               onWorkspaceChange: (workspace: string) =>
@@ -2174,7 +2273,7 @@ export default function App() {
                 <>
                 <WorkflowStatusCards
                   progress={goal.progress}
-                  onEnd={(skill) => void endWorkflow(skill)}
+                  onEnd={can.goalControl ? (skill) => void endWorkflow(skill) : undefined}
                   endingSkill={
                     endingWorkflow?.sessionId === selectedSession.id
                       ? endingWorkflow.skill
@@ -2184,7 +2283,7 @@ export default function App() {
                 <GoalProgressRow
                   goal={goal}
                   busy={goalBusySessionId === selectedSession.id}
-                  onOperate={(operation) => void operateGoal(operation)}
+                  onOperate={can.goalControl ? (operation) => void operateGoal(operation) : undefined}
                 />
                 </>
                 )}
@@ -2212,9 +2311,9 @@ export default function App() {
                   <ContextBar
                     status={selectedSession.liveStatus}
                     onOpen={() => setContextDialogFor(selectedSession.id)}
-                    onCompact={selectedCapabilities.compact && !remoteViewOnly ? onComposerCompact : undefined}
+                    onCompact={selectedCapabilities.compact && !remoteViewOnly && can.compactSession ? onComposerCompact : undefined}
                     onSetMode={
-                      selectedCapabilities.runtimeModes && !remoteViewOnly && backend.setRuntimeMode
+                      selectedCapabilities.runtimeModes && !remoteViewOnly && can.sessionConfig && backend.setRuntimeMode
                         ? (mode, enabled) => {
                             void backend.setRuntimeMode!(selectedSession.id, mode, enabled).catch((error: unknown) =>
                               setAppError(humanErrorMessage(error)),
@@ -2229,7 +2328,7 @@ export default function App() {
                     load={loadContextBreakdown}
                     loadStats={backend.getSessionStats ? loadSessionStats : undefined}
                     onClose={closeContextDialog}
-                    onCompact={selectedCapabilities?.compact && !remoteViewOnly ? onComposerCompact : undefined}
+                    onCompact={selectedCapabilities?.compact && !remoteViewOnly && can.compactSession ? onComposerCompact : undefined}
                   />
                 )}
                 <NotifyPromptCard
@@ -2260,21 +2359,22 @@ export default function App() {
                   onSend={onComposerSend}
                   onCancel={onComposerCancel}
                   onFlushQueued={onComposerFlushQueued}
-                  onCompact={onComposerCompact}
-                  onNewSession={onComposerNewSession}
+                  onCompact={can.compactSession ? onComposerCompact : undefined}
+                  onNewSession={can.createSession ? onComposerNewSession : undefined}
                   onLogin={onboardingBridge && !rpcChat ? openLogin : undefined}
-                  onResumePicker={!rpcChat && !remoteViewOnly ? openResumePickerStable : undefined}
-                  onWorkspaceChange={onComposerWorkspaceChange}
-                  onConfigChange={onComposerConfigChange}
-                  onCycleThinking={onComposerCycleThinking}
+                  onResumePicker={!rpcChat && !remoteViewOnly && can.resumeSession ? openResumePickerStable : undefined}
+                  onWorkspaceChange={can.createSession ? onComposerWorkspaceChange : undefined}
+                  onConfigChange={can.sessionConfig ? onComposerConfigChange : undefined}
+                  onCycleThinking={can.cycleThinking ? onComposerCycleThinking : undefined}
                   onCommandPaletteOpen={onCommandPaletteOpen}
                   readOnly={remoteViewOnly}
                   onSuggestNextInput={selectedCapabilities?.suggestion ? suggestNextInput : undefined}
                   turnCompletion={turnCompletion}
+                  {...(listMentionFiles && !selectedSession.machineId ? { listMentionFiles } : {})}
                 />
                 </>
                 )}
-                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} />
+                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} bridge={backend.usage} />
               </div>
             </section>
             {agentChat ? (
@@ -2344,7 +2444,7 @@ export default function App() {
                   transcript={selectedTranscript}
                   liveSubagents={liveSubagents}
                   resuming={resumingId === selectedSession.id}
-                  onResume={resumeSelectedSession}
+                  onResume={can.resumeSession ? resumeSelectedSession : undefined}
                   revealToolId={inspectorToolId}
                   onClose={closeInspector}
                   {...(panelListOffered ? { onBack: showPanelList } : {})}
@@ -2382,7 +2482,8 @@ export default function App() {
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
-                initialDirectory={filesPaneDirectory(filesPane, selectedSession)}
+                {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, selectedSession)}
                 initialFilePath={filesPane.filePath}
                 connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
@@ -2408,8 +2509,10 @@ export default function App() {
             </span>
             <PeacockWordmark className="workspace-empty__wordmark" />
             <h1>{t("무엇부터 할까요?")}</h1>
-            <p className="workspace-empty__lede">{t("에이전트를 고르면 새 세션 창이 열립니다.")}</p>
-            {backend.terminalSessions === true && (
+            <p className="workspace-empty__lede">
+              {can.createSession ? t("에이전트를 고르면 새 세션 창이 열립니다.") : t("목록에서 세션을 골라 대화를 확인하세요.")}
+            </p>
+            {backend.terminalSessions === true && can.createSession && (
               <EmptyWorkspaceAgents
                 onPick={(agentKind) => {
                   const remembered = preferences.newSession;
@@ -2424,12 +2527,14 @@ export default function App() {
                 }}
               />
             )}
-            <button
-              className="button-primary"
-              type="button"
-              onClick={() => openNewSession()}
-            >
-              <Plus size={16} /> {t("새 세션")} </button>
+            {can.createSession && (
+              <button
+                className="button-primary"
+                type="button"
+                onClick={() => openNewSession()}
+              >
+                <Plus size={16} /> {t("새 세션")} </button>
+            )}
             {renderToasts("inline")}
           </div>
           {browserOpen && browserBridge && (
@@ -2469,6 +2574,7 @@ export default function App() {
         <GlobalSearchDialog
           query={searchQuery}
           onQueryChange={setSearchQuery}
+          {...(globalSearch ? { search: globalSearch } : {})}
           onClose={() => setSearchOpen(false)}
           onPick={(target) => {
             // a terminal agent's hit is a row of its chat view: open that, not its terminal
@@ -2498,6 +2604,7 @@ export default function App() {
           {...((newSessionRequest.choice ?? preferences.newSession) ? { choice: newSessionRequest.choice ?? preferences.newSession } : {})}
           agentDefaults={preferences.agents}
           terminalSessions={backend.terminalSessions === true}
+          {...(listSessionRoots ? { loadWorkspaceChoices: listSessionRoots } : {})}
           onCancel={() => setNewSessionRequest(null)}
           onCreate={createSession}
         />
@@ -2553,6 +2660,13 @@ export default function App() {
           projects={projectGroups.filter((group) => group.repository)}
           onOpenRemoteSession={openRemoteSession}
           onOpenRemoteFiles={openRemoteFiles}
+        />
+      )}
+      {phoneSettingsOpen && (
+        <PhoneSettingsSheet
+          toolViewMode={preferences.toolViewMode}
+          onToolViewModeChange={changeToolViewMode}
+          onClose={closePhoneSettings}
         />
       )}
       {(onboardingStep || loginOpen) && onboardingBridge && (

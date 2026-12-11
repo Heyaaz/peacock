@@ -279,6 +279,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "설정 열기": "Open settings",
   "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.":
     "Settings are available in the Peacock desktop app.",
+  // The phone's own settings sheet (design M7)
+  "이 기기 설정": "This device's settings",
+  "이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.":
+    "Saved on this phone only. The Mac's settings do not change.",
   "설정을 불러오지 못했습니다:": "Could not load settings:",
   "설정을 불러온 뒤 저장할 수 있습니다.":
     "Settings can be saved after they load.",
@@ -489,6 +493,14 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "이 대화의 셸 실행 기록입니다.": "Shell activity for this conversation.",
   "이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.":
     "This can only be done in the Peacock desktop app.",
+  // A phone's new session (design M5)
+  "호스트에서 프로젝트 폴더를 불러오는 중…": "Loading project folders from the host…",
+  "휴대폰에서 시작할 수 있는 프로젝트 폴더가 없습니다. 이 Mac에서 먼저 그 폴더의 세션을 열어 주세요.":
+    "No project folder can be started from this phone. Open a session in that folder on the Mac first.",
+  "휴대폰에서는 이 Mac이 이미 쓰고 있는 프로젝트 폴더에서만 새 세션을 시작할 수 있습니다.":
+    "On a phone, new sessions start only in project folders this Mac already uses.",
+  // A phone's file panel (design M6)
+  "항목이 많아 앞부분만 보여 줍니다.": "This folder has too many entries; only the first are shown.",
   "이 프로젝트에 세션이 없습니다": "No sessions in this project",
   "이름 변경": "Rename",
   "이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 입력창으로 꺼내세요.":
@@ -851,6 +863,27 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "나중에": "Not now",
   "알림을 켜지 못했습니다: {0}": "Couldn't turn on notifications: {0}",
   "알림이 켜졌습니다. 작업이 끝나면 이렇게 알려 드립니다.": "Notifications are on. This is how you'll hear when a task is done.",
+  // The phone's Web Push switch and the notices it shows (#305).
+  "응답이 끝났습니다": "Response finished",
+  "오류로 멈췄습니다": "Stopped with an error",
+  "새 활동이 있습니다": "New activity",
+  "눌러서 세션을 엽니다.": "Tap to open the session.",
+  "눌러서 Peacock을 엽니다.": "Tap to open Peacock.",
+  "알림을 받을 서비스 워커를 준비하지 못했습니다.": "Could not get the service worker ready for notifications.",
+  "호스트가 알림 키를 보내지 않았습니다.": "The host did not send a notification key.",
+  "알림이 차단되어 있습니다. 기기 설정에서 Peacock 알림을 허용해 주세요.":
+    "Notifications are blocked. Allow notifications for Peacock in the device settings.",
+  "알림을 허용하지 않아 켜지 않았습니다.": "Notifications were not allowed, so they stay off.",
+  "알림을 끄지 못했습니다: {0}": "Couldn't turn off notifications: {0}",
+  "Safari나 Chrome의 공유 메뉴에서 홈 화면에 추가한 뒤 그 아이콘으로 열면 알림을 받을 수 있습니다. 홈 화면 앱에서는 연결 코드로 한 번 더 연결해야 합니다.":
+    "To get notifications, choose Add to Home Screen from the Share menu in Safari or Chrome, then open Peacock from that icon. The home-screen app needs to be connected once more with a connection code.",
+  "이 iOS 버전에서는 알림을 받을 수 없습니다. iOS 16.4 이상이 필요합니다.":
+    "This iOS version cannot receive notifications. iOS 16.4 or later is required.",
+  "이 브라우저에서는 알림을 받을 수 없습니다.": "This browser cannot receive notifications.",
+  "Tailscale 로그인만으로 들어온 기기는 알림을 받을 수 없습니다. Mac의 기기 연결에서 연결 코드를 만들어 이 기기를 한 번 연결해 주세요.":
+    "A device let in by its Tailscale login alone cannot receive notifications. Create a connection code in Devices on the Mac and connect this device once.",
+  "승인이 필요하거나 응답이 끝나면 알립니다. 알림은 브라우저 회사의 푸시 서버를 거치며, 세션 이름이나 내용은 담기지 않습니다.":
+    "Get notified when a session needs approval or finishes. Notifications pass through your browser maker's push servers and never include session names or content.",
   "한 번만 보여 주는 안내": "One-time tips",
   "답을 복사하거나 자동화·긴 작업이 잘 끝난 직후에만, GitHub 별 요청 같은 안내를 한 번씩 보여 줍니다.":
     "Only right after you copy an answer or an automation or long task finishes well, shows a tip such as a GitHub star request, once each.",
@@ -1248,6 +1281,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "{0}에게 맡길 일을 적으세요.": "Tell {0} what you need.",
   "맡길 일을 적으세요.": "Tell it what you need.",
   "에이전트를 고르면 새 세션 창이 열립니다.": "Pick an agent to open a new session.",
+  "목록에서 세션을 골라 대화를 확인하세요.": "Pick a session from the list to read its conversation.",
   "에이전트로 새 세션 시작": "Start a new session with an agent",
   "명령어 (예: {0})": "Commands, e.g. {0}",
   "터미널 세션이 도는 곳입니다. 앱을 닫아도 셸과 에이전트는 여기서 계속 실행됩니다.": "Where terminal sessions run. Shells and agents keep running here after you quit the app.",
@@ -1765,6 +1799,59 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "상대 컴퓨터의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.": "On the other computer, open Peacock › Settings › Devices › + Add device › Other computers › Connect to another computer, then enter this code or paste the connection link.",
   "기기 연결 설정": "Devices settings",
   "기기 연결은 데스크톱 앱에서만 설정할 수 있습니다.": "Devices can only be set up in the desktop app.",
+  // another computer's terminals on a phone (mobile M3/M4)
+  "휴대폰에서 이 컴퓨터 터미널 허용":
+    "Allow this computer's terminals on phones",
+  "터미널 권한을 켠 휴대폰이 이 컴퓨터에서 데스크톱으로 연 터미널을 보고 입력할 수 있습니다.":
+    "Phones with terminal access can see and type into the terminals of this computer that were opened on the desktop.",
+  "켜면 터미널 권한을 켠 휴대폰이 이 컴퓨터의 터미널을 보고 입력할 수 있습니다. 이 Mac 자신의 터미널은 열리지 않습니다.":
+    "When on, phones with terminal access can see and type into this computer's terminals. This Mac's own terminals never open.",
+  "터미널 권한":
+    "Terminal access",
+  "터미널 권한은 조작 가능 기기만 켤 수 있습니다.":
+    "Only a device that can control can be given terminal access.",
+  "이 기기는 허용한 다른 컴퓨터의 터미널을 보고 입력할 수 있습니다. 이미 본 화면은 권한을 거둬도 지워지지 않습니다.":
+    "This device can see and type into the terminals of the other computers you allowed. A screen it already saw is not erased when you take access away.",
+  "켜면 이 기기가 허용한 다른 컴퓨터의 터미널을 보고 입력할 수 있습니다. 입력 전송이 실패하면 실행됐는지 확정할 수 없습니다.":
+    "When on, this device can see and type into the terminals of the other computers you allowed. When sending an input fails, whether it ran cannot be known.",
+  "데스크톱에서 먼저 이 터미널을 여세요.":
+    "Open this terminal on the desktop first.",
+  "이 터미널은 종료되었습니다.":
+    "This terminal has ended.",
+  "이 기기에서는 이 터미널을 볼 수 없습니다. 데스크톱에서 터미널 권한을 확인하세요.":
+    "This device cannot see this terminal. Check its terminal access on the desktop.",
+  "화면을 읽는 중입니다. 잠시 후 다시 시도하세요.":
+    "The screen is being read. Try again in a moment.",
+  "다른 컴퓨터가 응답하지 않습니다.":
+    "The other computer is not answering.",
+  "터미널 화면을 읽지 못했습니다.":
+    "Could not read the terminal screen.",
+  "화면 새로고침":
+    "Refresh screen",
+  "터미널 화면":
+    "Terminal screen",
+  "터미널 화면을 읽는 중…":
+    "Reading the terminal screen…",
+  "{0}에 읽은 화면입니다. 이 화면에서는 입력할 수 없습니다.":
+    "Screen read at {0}. You cannot type here.",
+  "이 화면에서는 입력할 수 없습니다.":
+    "You cannot type here.",
+  "이 기기에서 열 수 있는 터미널 수를 넘었습니다. 다른 터미널 화면을 닫고 다시 시도하세요.":
+    "This device has as many terminals open as it may. Close another terminal view and try again.",
+  "터미널 권한이 바뀌어 연결을 닫았습니다.":
+    "Terminal access changed, so the connection was closed.",
+  "데스크톱에서 터미널 크기가 바뀌어 연결을 닫았습니다. 마지막 입력은 보내지 않았습니다. 다시 연결하세요.":
+    "The terminal was resized on the desktop, so the connection was closed. The last input was not sent. Connect again.",
+  "전송 결과를 확인하지 못한 입력이 있어 연결을 닫았습니다. 다시 연결하세요.":
+    "An input whose delivery could not be confirmed closed the connection. Connect again.",
+  "화면을 받는 속도가 너무 느려 연결을 닫았습니다. 다시 연결하세요.":
+    "The screen arrived too slowly, so the connection was closed. Connect again.",
+  "휴대폰에서는 이미지를 터미널에 붙여 넣을 수 없습니다.":
+    "Images cannot be pasted into a terminal from a phone.",
+  "보낸 입력 하나가 전달됐는지 확인하지 못했습니다. 실행됐는지 화면에서 확인한 뒤 다시 입력하세요.":
+    "Delivery of an input could not be confirmed. Check on the screen whether it ran before typing it again.",
+  "입력 전송이 실패하면 실행됐는지 확정할 수 없습니다. 이미 본 화면은 권한을 거둬도 이 기기에서 지워지지 않습니다.":
+    "When sending an input fails, whether it ran cannot be known. A screen already seen stays on this device when access is taken away.",
   "연결 지도": "Connection map",
   "기기를 누르면 상태와 할 수 있는 일이 열립니다.": "Press a device to see its state and what you can do with it.",
   "고급 › 기기 신뢰 목록": "Advanced › Trusted devices",

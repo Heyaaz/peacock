@@ -601,3 +601,61 @@ describe("diff panel refresh key", () => {
     host.remove();
   });
 });
+
+describe("diff panel on a backend that cannot write to git", () => {
+  const backendWith = (unsupportedActions?: ReadonlySet<"gitWrite">) =>
+    ({
+      getGitStatus: vi.fn(async () => status("/tmp/a", ["changed.txt"])),
+      stageFiles: vi.fn(),
+      unstageFiles: vi.fn(),
+      commitChanges: vi.fn(),
+      pushChanges: vi.fn(),
+      ...(unsupportedActions ? { unsupportedActions } : {}),
+    }) as unknown as AgentBackend;
+  let root: Root;
+  let host: HTMLDivElement;
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    host?.remove();
+  });
+
+  async function mount(backend: AgentBackend): Promise<void> {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(DiffPanel, {
+          session: session("a", "/tmp/a"),
+          backend,
+          diff: emptyDiff,
+          loading: false,
+          onRefresh: () => undefined,
+          onClose: () => undefined,
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  const labels = () => [...host.querySelectorAll("button")].map((button) => button.textContent?.trim());
+
+  it("offers Stage, Unstage, Commit and Push where the host can write", async () => {
+    await mount(backendWith());
+    expect(labels()).toEqual(expect.arrayContaining(["Stage", "Unstage", "Commit", "Push"]));
+  });
+
+  it("draws none of them, and not the note about managed worktrees either, where it cannot", async () => {
+    await mount(backendWith(new Set(["gitWrite"])));
+    expect(host.querySelector(".git-actions")).toBeNull();
+    expect(host.querySelector(".commit-row")).toBeNull();
+    expect(labels()).not.toEqual(expect.arrayContaining(["Stage"]));
+    expect(labels().some((label) => label === "Commit" || label === "Push" || label === "Unstage")).toBe(false);
+    expect(host.textContent).not.toContain("Git 변경 작업은");
+    // what changed is still read: the toolbar keeps the branch
+    expect(host.querySelector(".diff-toolbar")?.textContent).toContain("main");
+  });
+});

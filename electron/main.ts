@@ -64,6 +64,7 @@ import {
 } from "./ipc-security.js";
 import { AttachmentStore } from "./attachment-store.js";
 import { RemoteAccessService } from "./remote/service.js";
+import { MeshTerminalRelay, type RemoteTerminalRelay } from "./remote/terminal-relay.js";
 import { registerRemoteIpcHandlers } from "./remote-ipc-handlers.js";
 import { PullRequestService } from "./pull-request-service.js";
 import { TurnBaselines } from "./turn-baselines.js";
@@ -108,6 +109,7 @@ import { OmpRpcSessionStore } from "./omp-rpc/session-store.js";
 import { AntigravityAcpController } from "./antigravity-acp/controller.js";
 import { AntigravityAcpSessionStore } from "./antigravity-acp/session-store.js";
 import { readModelUsage } from "./model-usage.js";
+import { cachedModelUsage, withModelUsage } from "./remote/usage.js";
 import { MODEL_USAGE_IPC } from "../shared/model-usage.js";
 import { HC_BUNDLE, HC_VERSION } from "./herdr-core/version.js";
 import {
@@ -256,6 +258,9 @@ let productivityService: ProductivityService | undefined;
 // Declared before the controller so the event fan-out below can reach it; the
 // instance itself is created once the controller exists.
 let remoteAccess: RemoteAccessService | undefined;
+// Another computer's terminals for the remote server (mobile M3/M4): the mesh is created further down, so the
+// server reaches it through a thunk, as it does the workspace.
+let remoteTerminalRelay: RemoteTerminalRelay | undefined;
 // Declared here because the event fan-out and window lookups below run before it exists.
 let quickInput: QuickInputWindow | undefined;
 // Best-of-N groups learn that an attempt finished from the same events.
@@ -401,6 +406,9 @@ function broadcastAgentEvent(event: AgentEvent): void {
       event.category === "recovered" ? "message" : event.category
     ];
   if (!preference.enabled) return;
+  // Paired phones hear about the outcomes this Mac announces, on the same terms (#305). The checks
+  // below are about this Mac's own notification center, so they do not hold a phone's push back.
+  remoteAccess?.notifyActivity(event.sessionId, event.category);
   if (!Notification.isSupported()) return;
   const delivery = notificationDelivery(preference);
   // the agent in the title: with several agents at work, who finished matters as much as what
@@ -822,13 +830,26 @@ const watchService = new WatchService({
   log: (message) => console.log(`watch: ${message}`),
 });
 const unregisterWatchIpc = registerWatchIpcHandlers(watchService, ipcSecurity);
+// What each subscription has left, read from local traces (Codex rollouts, Claude's status line,
+// `agy -p /usage`). The window's rings and a paired phone's read the same thing.
+const readHostModelUsage = () =>
+  readModelUsage({
+    resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
+  });
 remoteAccess = new RemoteAccessService({
   userDataDirectory,
   webRoot: path.join(app.getAppPath(), "dist/web"),
   version: app.getVersion(),
   workspace: () => workspace,
-  host: agentRouter,
+  // a phone has no traces of its own to read: the host reads them, kept for half a minute so the
+  // devices that poll share one read of the files
+  host: withModelUsage(agentRouter, cachedModelUsage(readHostModelUsage)),
+  terminals: () => remoteTerminalRelay,
   log: (message) => console.log(`remote access: ${message}`),
+  // a phone's new session starts at a project root, as the rail groups this Mac's sessions (design M5)
+  projectRoot: projectRootOf,
+  // a phone searches through the desktop's own index; the server keeps rows of hidden sessions back (design M6)
+  search: () => productivityService,
 });
 const unregisterRemoteIpc = registerRemoteIpcHandlers(remoteAccess, ipcSecurity);
 const unregisterRepoIpc = registerRepoIpcHandlers(repoService, ipcSecurity);
@@ -996,6 +1017,8 @@ herdrAgents =
         emit: (event) => broadcastAgentEvent(event),
         claim: (sessionId) => agentRouter.claimSession(sessionId, "herdr"),
         home: homedir(),
+        // a phone with terminal access rereads its list when a terminal session goes (mobile M4)
+        onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
       })
     : undefined;
 if (herdrAgents) agentRouter.registerRuntime("herdr", herdrAgents);
@@ -1026,18 +1049,10 @@ const antigravityAcp = new AntigravityAcpController({
   claim: (sessionId) => agentRouter.claimSession(sessionId, "antigravity-acp"),
 });
 agentRouter.registerRuntime("antigravity-acp", antigravityAcp);
-// What each subscription has left, read from local traces (Codex rollouts, Claude's
-// status line, `agy -p /usage`). A window may read it at any time; the Antigravity
-// answer is cached in the reader because running its CLI is the only expensive part.
+// A window may read it at any time; the Antigravity answer is cached in the reader because
+// running its CLI is the only expensive part.
 const unregisterModelUsageIpc = (() => {
-  ipcMain.handle(
-    MODEL_USAGE_IPC.read,
-    ipcSecurity.guarded(async () =>
-      readModelUsage({
-        resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
-      }),
-    ),
-  );
+  ipcMain.handle(MODEL_USAGE_IPC.read, ipcSecurity.guarded(readHostModelUsage));
   return () => ipcMain.removeHandler(MODEL_USAGE_IPC.read);
 })();
 // omp's sign-in in the settings: an omp of its own with no session, started when asked
@@ -1113,6 +1128,12 @@ function announceBrowserHelp(id: string, requestId: string, reason: string): voi
   notification.show();
 }
 const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, terminalSessions);
+remoteTerminalRelay = new MeshTerminalRelay({
+  store: terminalSessions,
+  connect: (machineId) => remoteMachines.connect(machineId),
+  // a phone's live view attaches to what runs there and never starts or ends a terminal (mobile M4)
+  provider: routedTerminals,
+});
 const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   store: meshStore,
   machines: remoteMachines,
@@ -1122,11 +1143,15 @@ const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   terminalSessions,
   browserViews: browserPaneViews,
   browserCdp: browserCdpGateway,
+  // a phone with terminal access rereads its list when a computer's terminal is added here
+  onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
 });
 const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,
   provider: routedTerminals,
   worktrees: sessionWorktrees,
+  // a phone with terminal access rereads its list when a terminal goes from here
+  onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
   ...(herdrAgents
     ? {
         agents: {
