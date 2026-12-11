@@ -57,15 +57,19 @@ export function useCopyFeedback(): {
   return { copied, copyError, copy };
 }
 
+/**
+ * What the page can ask of the host. Each call but `editPort` resolves whether the host did it; when it did not,
+ * its reason is in `error`, so a caller only decides what to do next (close a detail, say, only on success).
+ */
 export interface RemoteAccessActions {
-  toggle(): void;
-  refresh(): void;
+  toggle(): Promise<boolean>;
+  refresh(): Promise<boolean>;
   editPort(value: string): void;
-  applyPort(): void;
-  issueCode(permission: RemotePermission): void;
-  clearCode(): void;
-  setDevicePermission(deviceId: string, permission: RemotePermission): void;
-  revokeDevice(deviceId: string): void;
+  applyPort(): Promise<boolean>;
+  issueCode(permission: RemotePermission): Promise<boolean>;
+  clearCode(): Promise<boolean>;
+  setDevicePermission(deviceId: string, permission: RemotePermission): Promise<boolean>;
+  revokeDevice(deviceId: string): Promise<boolean>;
 }
 
 /** What `useRemoteAccess` hands the page: the host's state and what can be done with it. */
@@ -115,7 +119,7 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
   }, []);
 
   const run = useCallback(
-    async (label: string, action: () => Promise<RemoteAccessState>): Promise<void> => {
+    async (label: string, action: () => Promise<RemoteAccessState>): Promise<boolean> => {
       const generation = ++requestGeneration.current;
       busyRef.current = label;
       setBusy(label);
@@ -123,11 +127,13 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
       setError("");
       try {
         const next = await action();
-        if (!shouldApplyRemoteResponse(generation, requestGeneration.current)) return;
-        apply(next);
+        // Done even when a newer call's answer is the one shown.
+        if (shouldApplyRemoteResponse(generation, requestGeneration.current)) apply(next);
+        return true;
       } catch (failure) {
         if (shouldApplyRemoteResponse(generation, requestGeneration.current))
           setError(remoteMessage(failure));
+        return false;
       } finally {
         if (shouldApplyRemoteResponse(generation, requestGeneration.current)) {
           busyRef.current = null;
@@ -213,15 +219,15 @@ export function useRemoteAccess(bridge: RemoteDesktopBridge | undefined): Remote
     qr,
     portDraft,
     actions: {
-      toggle: () => void run("toggle", () => bridge.setEnabled(!(state?.enabled ?? false))),
-      refresh: () => void run("refresh", () => bridge.refresh()),
+      toggle: () => run("toggle", () => bridge.setEnabled(!(state?.enabled ?? false))),
+      refresh: () => run("refresh", () => bridge.refresh()),
       editPort: (value) => setPortDraft(value),
-      applyPort: () => void run("port", () => bridge.setPort(Number(portDraft))),
-      issueCode: (permission) => void run("pairing", () => bridge.issuePairingCode(permission)),
-      clearCode: () => void run("clear-pairing", () => bridge.clearPairingCode()),
+      applyPort: () => run("port", () => bridge.setPort(Number(portDraft))),
+      issueCode: (permission) => run("pairing", () => bridge.issuePairingCode(permission)),
+      clearCode: () => run("clear-pairing", () => bridge.clearPairingCode()),
       setDevicePermission: (deviceId, permission) =>
-        void run("permission", () => bridge.setDevicePermission(deviceId, permission)),
-      revokeDevice: (deviceId) => void run("revoke", () => bridge.revokeDevice(deviceId)),
+        run("permission", () => bridge.setDevicePermission(deviceId, permission)),
+      revokeDevice: (deviceId) => run("revoke", () => bridge.revokeDevice(deviceId)),
     },
   };
 }

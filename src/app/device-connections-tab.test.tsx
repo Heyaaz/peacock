@@ -133,14 +133,14 @@ function fakeRemote(state: RemoteAccessState | null): RemoteAccess {
     qr: "",
     portDraft: String(state?.port ?? ""),
     actions: {
-      toggle: vi.fn(),
-      refresh: vi.fn(),
+      toggle: vi.fn(async () => true),
+      refresh: vi.fn(async () => true),
       editPort: vi.fn(),
-      applyPort: vi.fn(),
-      issueCode: vi.fn(),
-      clearCode: vi.fn(),
-      setDevicePermission: vi.fn(),
-      revokeDevice: vi.fn(),
+      applyPort: vi.fn(async () => true),
+      issueCode: vi.fn(async () => true),
+      clearCode: vi.fn(async () => true),
+      setDevicePermission: vi.fn(async () => true),
+      revokeDevice: vi.fn(async () => true),
     },
   };
 }
@@ -265,6 +265,23 @@ describe("기기 연결 page", () => {
       expect(page.host.querySelector('[aria-label="iPhone 권한"]')).not.toBeNull();
       await page.click('[aria-label="iPhone 접근 해제"]');
       expect(remote.actions.revokeDevice).toHaveBeenCalledWith("p1");
+      expect(page.host.querySelector('[aria-label="iPhone 권한"]')).toBeNull();
+    } finally {
+      page.unmount();
+    }
+  });
+
+  it("keeps a phone's detail open when the host refuses to revoke it", async () => {
+    const remote = fakeRemote(
+      remoteState({ devices: [{ id: "p1", name: "iPhone", permission: "view", createdAt: SECONDS_AGO(60) }] }),
+    );
+    vi.mocked(remote.actions.revokeDevice).mockResolvedValueOnce(false);
+    const page = await mount(fakeMesh(meshState()), remote);
+    try {
+      await page.click('[data-node="phone:p1"]');
+      await page.click('[aria-label="iPhone 접근 해제"]');
+      expect(remote.actions.revokeDevice).toHaveBeenCalledWith("p1");
+      expect(page.host.querySelector('[aria-label="iPhone 권한"]')).not.toBeNull();
     } finally {
       page.unmount();
     }

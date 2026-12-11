@@ -111,7 +111,7 @@ export function DeviceConnectionsView({ mesh, remote, onOpenSession, onOpenFiles
               disabled={busy}
               onClick={() => {
                 void mesh?.refresh();
-                remote?.actions.refresh();
+                void remote?.actions.refresh();
               }}
             >
               <RefreshCw size={13} aria-hidden="true" /> {t("새로고침")}

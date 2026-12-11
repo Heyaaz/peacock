@@ -328,7 +328,7 @@ function PhoneDetail({
               { value: "control", label: t("조작 가능") },
             ]}
             onChange={(permission) => {
-              if (!pending) remote.actions.setDevicePermission(device.id, permission);
+              if (!pending) void remote.actions.setDevicePermission(device.id, permission);
             }}
           />
         </DetailRow>
@@ -341,10 +341,12 @@ function PhoneDetail({
           className="button-danger"
           aria-label={t`${device.name} 접근 해제`}
           disabled={pending}
-          onClick={() => {
-            remote.actions.revokeDevice(device.id);
-            onRevoked();
-          }}
+          onClick={() =>
+            // Closed only once the host has let it go: a refusal keeps the detail, with the reason above the map.
+            void remote.actions.revokeDevice(device.id).then((done) => {
+              if (done) onRevoked();
+            })
+          }
         >
           {t("접근 해제")}
         </button>

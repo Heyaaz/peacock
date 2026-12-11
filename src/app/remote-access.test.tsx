@@ -152,6 +152,29 @@ describe("useRemoteAccess", () => {
     }
   });
 
+  it("says whether the host did what it was asked", async () => {
+    const revokeDevice = vi
+      .fn<RemoteDesktopBridge["revokeDevice"]>()
+      .mockRejectedValueOnce(new Error("기기를 찾지 못했습니다"))
+      .mockResolvedValue(state());
+    const remote = await hook({ getState: vi.fn(async () => state()), revokeDevice });
+    try {
+      let done = true;
+      await act(async () => {
+        done = await remote.current().actions.revokeDevice("p1");
+      });
+      expect(done).toBe(false);
+      expect(remote.current().error).toBe("기기를 찾지 못했습니다");
+      await act(async () => {
+        done = await remote.current().actions.revokeDevice("p1");
+      });
+      expect(done).toBe(true);
+      expect(remote.current().error).toBe("");
+    } finally {
+      remote.unmount();
+    }
+  });
+
   it("stops rereading once the page is gone", async () => {
     vi.useFakeTimers();
     const getState = vi.fn(async () => state());
