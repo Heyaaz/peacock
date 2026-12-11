@@ -1,33 +1,66 @@
 import { X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { formatShortcut, shortcutGroups } from "../../shared/shortcuts";
+import { Fragment, useEffect, useId, useState } from "react";
+import {
+  comboKeys,
+  formatShortcut,
+  listedCombos,
+  shortcutGroups,
+  type ShortcutDefinition,
+} from "../../shared/shortcuts";
 import { t } from "../i18n";
 
 /**
+ * A shortcut's keys, each its own cap: ⇧⌘B is three. A range prints its first and last chord
+ * (⌘1 – ⌘9); the line `formatShortcut` makes is the label a screen reader hears instead of
+ * the glyphs one by one.
+ */
+export function ShortcutKeys({ definition }: { definition: ShortcutDefinition }) {
+  const combos = listedCombos(definition);
+  return (
+    <span className="shortcut-keys" role="img" aria-label={formatShortcut(definition)}>
+      {combos.map((combo, index) => (
+        <Fragment key={index}>
+          {index > 0 && (
+            <span className="shortcut-keys__between" aria-hidden="true">
+              {definition.range ? "–" : t("또는")}
+            </span>
+          )}
+          <span className="shortcut-keys__chord" aria-hidden="true">
+            {comboKeys(combo).map((key, keyIndex) => (
+              <kbd key={keyIndex}>{key}</kbd>
+            ))}
+          </span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/**
  * Every shortcut the registry declares, by group. The shortcut dialog (⌘/) and Settings › 일반
- * both show this, so the two cannot disagree with each other or with the handlers.
+ * both show this, so the two cannot disagree with each other or with the handlers. In Settings
+ * (`card`) each group is a card of its own, two side by side where the page is wide.
  */
 export function ShortcutTable({ card = false }: { card?: boolean }) {
+  const idBase = useId();
   return (
-    <table className={`shortcut-table${card ? " shortcut-table--card" : ""}`}>
+    <div className={`shortcut-list${card ? " shortcut-list--cards" : ""}`}>
       {shortcutGroups().map((group) => (
-        <tbody key={group.id}>
-          <tr>
-            <th scope="rowgroup" colSpan={2}>
-              {t(group.label)}
-            </th>
-          </tr>
-          {group.shortcuts.map((definition) => (
-            <tr key={definition.id}>
-              <th scope="row">{t(definition.label)}</th>
-              <td>
-                <kbd>{formatShortcut(definition)}</kbd>
-              </td>
-            </tr>
-          ))}
-        </tbody>
+        <section key={group.id} className="shortcut-group" aria-labelledby={`${idBase}-${group.id}`}>
+          <h4 id={`${idBase}-${group.id}`}>{t(group.label)}</h4>
+          <dl>
+            {group.shortcuts.map((definition) => (
+              <div className="shortcut-row" key={definition.id}>
+                <dt>{t(definition.label)}</dt>
+                <dd>
+                  <ShortcutKeys definition={definition} />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       ))}
-    </table>
+    </div>
   );
 }
 

@@ -190,16 +190,30 @@ function keyLabel(combo: ShortcutCombo): string {
   }
 }
 
-/** A chord as the app prints it elsewhere: ⌥⌘U, ⌘⇧B, ⇧⇥. */
+/**
+ * The keys of a chord one by one, modifiers first in the order macOS menus print them (⌃⌥⇧⌘):
+ * ⇧⌘B is ["⇧", "⌘", "B"]. The shortcut list draws each as its own key cap.
+ */
+export function comboKeys(combo: ShortcutCombo): string[] {
+  return [combo.alt ? "⌥" : "", combo.shift ? "⇧" : "", combo.meta ? "⌘" : "", keyLabel(combo)].filter(Boolean);
+}
+
+/** A chord as the app prints it elsewhere, modifiers in macOS order: ⌥⌘U, ⇧⌘B, ⇧⇥. */
 export function formatCombo(combo: ShortcutCombo): string {
-  return `${combo.alt ? "⌥" : ""}${combo.meta ? "⌘" : ""}${combo.shift ? "⇧" : ""}${keyLabel(combo)}`;
+  return comboKeys(combo).join("");
+}
+
+/**
+ * The chords a shortcut is listed by: the first and last of a range (⌘1 and ⌘9), else every one.
+ * `formatShortcut` prints the same chords as one line.
+ */
+export function listedCombos(definition: ShortcutDefinition): readonly ShortcutCombo[] {
+  const { combos } = definition;
+  return definition.range && combos.length > 1 ? [combos[0]!, combos[combos.length - 1]!] : combos;
 }
 
 export function formatShortcut(definition: ShortcutDefinition): string {
-  const { combos } = definition;
-  if (definition.range && combos.length > 1)
-    return `${formatCombo(combos[0]!)}–${formatCombo(combos[combos.length - 1]!)}`;
-  return combos.map(formatCombo).join(" · ");
+  return listedCombos(definition).map(formatCombo).join(definition.range ? "–" : " · ");
 }
 
 const ACCELERATOR_KEYS: Readonly<Record<string, string>> = {

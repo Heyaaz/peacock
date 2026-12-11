@@ -37,13 +37,35 @@ describe("ShortcutTable", () => {
     const markup = renderToStaticMarkup(createElement(ShortcutTable));
     for (const shortcut of SHORTCUTS) {
       expect(markup).toContain(shortcut.label);
-      expect(markup).toContain(`<kbd>${formatShortcut(shortcut)}</kbd>`);
+      // one line for a screen reader, one cap per key on screen
+      expect(markup).toContain(`aria-label="${formatShortcut(shortcut)}"`);
     }
     for (const group of ["세션 관리", "이동·검색", "대화", "작업 실행"]) expect(markup).toContain(group);
     // the keys the handlers react to, as the user reads them
-    expect(markup).toContain("<kbd>⌘K</kbd>");
-    expect(markup).toContain("<kbd>⌘/</kbd>");
-    expect(markup).toContain("<kbd>⌘1–⌘9</kbd>");
+    expect(markup).toContain("<kbd>⌘</kbd><kbd>K</kbd>");
+    expect(markup).toContain("<kbd>⌘</kbd><kbd>/</kbd>");
+    // modifiers in the order macOS menus print them
+    expect(markup).toContain("<kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd>");
+    expect(markup).toContain("<kbd>⌥</kbd><kbd>⌘</kbd><kbd>U</kbd>");
+  });
+
+  it("prints a range as its first and last chord, each in caps", async () => {
+    await mount(createElement(ShortcutTable));
+    const range = document.querySelector('[aria-label="⌘1–⌘9"]');
+    expect(range?.querySelectorAll("kbd")).toHaveLength(4);
+    expect(range?.textContent).toBe("⌘1–⌘9");
+  });
+
+  it("gives each group a heading that names its list, and a card in Settings", async () => {
+    await mount(createElement(ShortcutTable, { card: true }));
+    expect(document.querySelector(".shortcut-list--cards")).not.toBeNull();
+    const groups = [...document.querySelectorAll<HTMLElement>(".shortcut-group")];
+    expect(groups).toHaveLength(SHORTCUT_GROUPS.length);
+    for (const group of groups) {
+      const heading = document.getElementById(group.getAttribute("aria-labelledby")!);
+      expect(heading?.tagName).toBe("H4");
+      expect(group.contains(heading)).toBe(true);
+    }
   });
 
   it("has an English line for every label and group, since the list is translated at render time", () => {

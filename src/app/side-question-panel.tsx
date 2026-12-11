@@ -119,7 +119,7 @@ export function SideQuestionPanel({
           <div className="side-panel-empty">
             <MessageCircleQuestion size={22} aria-hidden="true" />
             <p>{t("작업을 멈추지 않고 이 세션에 대해 따로 물어볼 수 있습니다.")}</p>
-            <small>{t("/btw 질문 · ⌘⇧B")}</small>
+            <small>{t("/btw 질문 · ⇧⌘B")}</small>
           </div>
         ) : (
           exchanges.map((exchange) => (
