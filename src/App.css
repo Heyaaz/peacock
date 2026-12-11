@@ -1584,8 +1584,8 @@
   position: relative;
   display: inline-grid;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   place-items: center;
 }
 .usage-ring > svg {
@@ -1596,17 +1596,27 @@
   fill: none;
   stroke: color-mix(in srgb, var(--overlay) 10%, transparent);
 }
+/* Each window's own ring: green with more than half left, yellow at half or less, red at a
+   fifth or less. The yellow is the ring's own; the theme's warning reads brown in light. */
+.usage-ring {
+  --usage-ring-high: var(--success);
+  --usage-ring-mid: #f2c94c;
+  --usage-ring-low: var(--danger);
+}
+:root[data-theme="light"] .usage-ring {
+  --usage-ring-mid: #d9a400;
+}
 .usage-ring__fill {
   fill: none;
-  stroke: var(--success);
+  stroke: var(--usage-ring-high);
   stroke-linecap: round;
   transition: stroke-dashoffset 300ms ease;
 }
-.usage-ring--mid .usage-ring__fill {
-  stroke: var(--warning);
+.usage-ring__arc--mid .usage-ring__fill {
+  stroke: var(--usage-ring-mid);
 }
-.usage-ring--low .usage-ring__fill {
-  stroke: var(--danger);
+.usage-ring__arc--low .usage-ring__fill {
+  stroke: var(--usage-ring-low);
 }
 .usage-ring__mark {
   display: inline-grid;
@@ -1699,7 +1709,10 @@
   border-radius: inherit;
 }
 .usage-card__window--mid .usage-card__bar > span {
-  background: var(--warning);
+  background: #f2c94c;
+}
+:root[data-theme="light"] .usage-card__window--mid .usage-card__bar > span {
+  background: #d9a400;
 }
 .usage-card__window--low .usage-card__bar > span {
   background: var(--danger);
