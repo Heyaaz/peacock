@@ -1569,6 +1569,9 @@ export function Transcript({
         className="transcript"
         aria-live="polite"
         data-away={following ? undefined : "true"}
+        // Focusable by code (not by Tab), so the way back to the newest content has somewhere to
+        // leave the focus: see the button below.
+        tabIndex={-1}
         ref={transcriptRef}
         onScroll={() => {
           const scrolled = transcriptRef.current;
@@ -1682,9 +1685,14 @@ export function Transcript({
         inert={following}
         aria-label={t("최신 내용으로")}
         title={t("최신 내용으로")}
-        onClick={() => {
+        onClick={(event) => {
           onReturnToLatest?.();
           scrollToLatest();
+          // The button is out of reach (inert) once the view follows again, and a focus left on it
+          // fell to <body>: the next key went nowhere. The conversation takes it instead, where
+          // the arrow keys and Page Down scroll. Not the message box: on a touch screen focusing it
+          // raises the keyboard for a person who only meant to jump down.
+          if (document.activeElement === event.currentTarget) transcriptRef.current?.focus({ preventScroll: true });
         }}
       >
         <ArrowDown size={16} aria-hidden="true" />

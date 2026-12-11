@@ -2219,6 +2219,11 @@
      window re-wraps the text and the block being read jumps. */
   scrollbar-gutter: stable;
 }
+/* Focused by code when the way back to the newest content is used, so a ring around the whole
+   conversation would only be noise: the arrow keys scroll it, and nothing else is selected. */
+.transcript:focus {
+  outline: none;
+}
 .transcript-column {
   width: min(760px, calc(100% - 48px));
   min-width: 0;

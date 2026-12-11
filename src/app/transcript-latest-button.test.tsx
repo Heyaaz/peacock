@@ -114,6 +114,40 @@ describe("the way back to the newest content", () => {
     expect(button()?.dataset.active).toBe("false");
     expect(host?.querySelector(".transcript")?.hasAttribute("data-away")).toBe(false);
   });
+
+  it("keeps the focus in the conversation when the button is pressed, since it is out of reach afterwards", async () => {
+    // Pressed from the keyboard (or clicked), the button holds the focus. It goes inert once the view
+    // follows again, and a focus left on it fell to <body>: the next key went nowhere.
+    await render();
+    await act(async () => host?.querySelector<HTMLButtonElement>(".transcript-rail__mark")?.click());
+    await wait(50);
+    await act(async () => button()?.focus());
+    expect(document.activeElement).toBe(button());
+    await act(async () => button()?.click());
+    await wait(300);
+    expect(button()?.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(host?.querySelector(".transcript"));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("does not take the focus from somewhere else when it is used", async () => {
+    await render();
+    await act(async () => host?.querySelector<HTMLButtonElement>(".transcript-rail__mark")?.click());
+    await wait(50);
+    const elsewhere = document.createElement("input");
+    document.body.append(elsewhere);
+    await act(async () => elsewhere.focus());
+    await act(async () => button()?.click());
+    await wait(100);
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("is a scroller code can focus but Tab does not stop at, with no ring around the whole conversation", async () => {
+    await render();
+    expect(host?.querySelector(".transcript")?.getAttribute("tabindex")).toBe("-1");
+    expect(readFileSync("src/App.css", "utf8")).toMatch(/\.transcript:focus \{\s*outline: none;/u);
+  });
 });
 
 describe("the way back to the newest content, stylesheet", () => {
