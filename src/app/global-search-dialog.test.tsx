@@ -361,3 +361,84 @@ describe("GlobalSearchDialog keyboard", () => {
     expect(document.querySelector(".global-search-status")!.textContent).toBe("4 results");
   });
 });
+
+describe("GlobalSearchDialog clearing", () => {
+  const input = (): HTMLInputElement => document.querySelector<HTMLInputElement>(".global-search-dialog input")!;
+  const clear = (): HTMLButtonElement | null => document.querySelector<HTMLButtonElement>(".global-search-clear");
+
+  async function press(key: string, init: KeyboardEventInit = {}): Promise<KeyboardEvent> {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      input().dispatchEvent(event);
+    });
+    return event;
+  }
+
+  it("shows the × only while there is something to clear", async () => {
+    bridge([], []);
+    await open("");
+    expect(clear()).toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "로");
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(clear()).not.toBeNull();
+    expect(clear()!.getAttribute("aria-label")).toBe("검색어 지우기");
+  });
+
+  it("takes Escape one layer at a time: the words first, the dialog on the next press", async () => {
+    bridge([row("s2", "x1", "로그인")], []);
+    let closed = 0;
+    await open("로그인", undefined, () => (closed += 1));
+    await settled();
+    expect(rows()).toHaveLength(1);
+
+    const first = await press("Escape");
+    expect(first.defaultPrevented).toBe(true);
+    expect(input().value).toBe("");
+    expect(closed).toBe(0);
+    expect(clear()).toBeNull();
+    expect(rows()).toHaveLength(0);
+    expect(document.querySelector(".global-search-empty strong")?.textContent).toBe("모든 Peacock 대화를 검색합니다");
+
+    await press("Escape");
+    expect(closed).toBe(1);
+  });
+
+  it("treats Escape as a cancelled word, not a clear or a close, while an input method is composing", async () => {
+    bridge([], []);
+    let closed = 0;
+    await open("로그인", undefined, () => (closed += 1));
+    await press("Escape", { isComposing: true });
+    expect(input().value).toBe("로그인");
+    expect(closed).toBe(0);
+  });
+
+  it("clears with the ×, keeping the cursor in the box", async () => {
+    bridge([row("s2", "x1", "로그인")], []);
+    await open("로그인");
+    await settled();
+    input().blur();
+    expect(document.activeElement).not.toBe(input());
+
+    // pressed, it must not take the focus from the box
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    await act(async () => {
+      clear()!.dispatchEvent(down);
+    });
+    expect(down.defaultPrevented).toBe(true);
+
+    await act(async () => clear()!.click());
+    expect(input().value).toBe("");
+    expect(document.activeElement).toBe(input());
+    expect(clear()).toBeNull();
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("names the × in English", async () => {
+    setLanguageMode("en");
+    bridge([], []);
+    await open("login");
+    expect(clear()!.getAttribute("aria-label")).toBe("Clear search");
+  });
+});

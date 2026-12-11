@@ -701,6 +701,7 @@ export function GlobalSearchDialog({
   const [cursor, setCursor] = useState({ query, index: 0 });
   const listId = useId();
   const resultsRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const bridge = window.agentControlDesktop?.productivity;
@@ -775,7 +776,15 @@ export function GlobalSearchDialog({
     // An input method's Enter picks a character, and its arrows pick a candidate: not the list's.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
-      onClose();
+      // One layer at a time, as a search field takes it everywhere: the words go first, the
+      // dialog on the next press.
+      if (query !== "") {
+        event.preventDefault();
+        event.stopPropagation();
+        onQueryChange("");
+      } else {
+        onClose();
+      }
       return;
     }
     // Shift+Home selects the box's text, Cmd+Down moves its caret: those stay the box's.
@@ -817,6 +826,7 @@ export function GlobalSearchDialog({
         <header>
           <Search size={18} />
           <input
+            ref={inputRef}
             autoFocus
             role="combobox"
             aria-label={t("메시지, 파일, 도구 실행 검색")}
@@ -831,6 +841,22 @@ export function GlobalSearchDialog({
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={onKeyDown}
           />
+          {query !== "" && (
+            <button
+              type="button"
+              className="global-search-clear"
+              aria-label={t("검색어 지우기")}
+              // Focus stays in the box, so the next key still types or moves the highlight.
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                onQueryChange("");
+                inputRef.current?.focus();
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
           <kbd>ESC</kbd>
         </header>
         <p className="global-search-status" role="status" aria-live="polite">

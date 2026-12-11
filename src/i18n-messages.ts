@@ -1559,6 +1559,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "대화 내용": "Conversation content",
   "결과 1개": "1 result",
   "결과 {0}개": "{0} results",
+  "검색어 지우기": "Clear search",
 
   "실행할 명령": "Command to run",
   "실행 위치": "Runs in",

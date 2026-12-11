@@ -240,6 +240,22 @@
   border: 0;
   outline: 0;
 }
+.global-search-clear {
+  display: inline-grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+.global-search-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
 .global-search-dialog > header kbd {
   padding: 2px 5px;
   color: var(--text-tertiary);
