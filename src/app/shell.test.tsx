@@ -812,6 +812,87 @@ describe("the sidebar's layout", () => {
   });
 });
 
+describe("where the notices are drawn", () => {
+  beforeEach(() => {
+    vi.stubGlobal("window", {});
+    actionProbe.reset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** One live row, on screen: the conversation, with the composer under it. */
+  async function openConversation(): Promise<AgentSession> {
+    const row = session("session-1");
+    actionProbe.forkSession.mockResolvedValueOnce(row);
+    renderApp();
+    actionProbe.sidebar!.onFork(session("source-1"));
+    await settle();
+    renderApp();
+    return row;
+  }
+
+  /** The empty screen's fork fails: an error with no conversation on screen. */
+  async function failFork(message: string): Promise<string> {
+    actionProbe.forkSession.mockRejectedValueOnce(new Error(message));
+    renderApp();
+    actionProbe.sidebar!.onFork(session("source-1"));
+    await settle();
+    return renderApp();
+  }
+
+  const toastBoxes = (markup: string): number => markup.split('class="app-toasts ').length - 1;
+
+  it("puts an error over the composer, inside the conversation's column, and nowhere else", async () => {
+    // The in-app browser is a native view drawn over the page: a notice at the window's middle had
+    // the button that closes it under the browser. The conversation's column is beside the panel.
+    const row = await openConversation();
+    const removal = deferred<void>();
+    actionProbe.deleteSession.mockReturnValueOnce(removal.promise);
+    actionProbe.sidebar!.onDelete(row);
+    await settle();
+    renderApp();
+    removal.reject(new Error("세션을 지우지 못했습니다"));
+    await settle();
+    const markup = renderApp();
+    expect(markup).toContain("chat-header");
+    expect(markup).toMatch(/<div class="composer-wrap"><div class="app-toasts app-toasts--composer">[\s\S]*?세션을 지우지 못했습니다/u);
+    expect(toastBoxes(markup)).toBe(1);
+    expect(markup).not.toContain("app-toasts--column");
+  });
+
+  it("puts it in the empty screen's own column when no conversation is on screen", async () => {
+    const markup = await failFork("분기하지 못했습니다");
+    expect(markup).toMatch(/<div class="workspace-empty__room">[\s\S]*<div class="app-toasts app-toasts--inline">[\s\S]*분기하지 못했습니다[\s\S]*<\/div><\/main>/u);
+    expect(toastBoxes(markup)).toBe(1);
+  });
+
+  it("puts it at the bottom of the main column on a screen with no composer", async () => {
+    await failFork("분기하지 못했습니다");
+    (actionProbe.sidebar as unknown as { onToggleInbox: () => void }).onToggleInbox();
+    const markup = renderApp();
+    expect(markup).toContain('class="app-toasts app-toasts--column"');
+    expect(markup).not.toContain("app-toasts--inline");
+    expect(toastBoxes(markup)).toBe(1);
+  });
+
+  it("shows what only says something is not offered here as an announcement, not a red error", async () => {
+    // A remote client asking for what only the desktop does: nothing failed, and it goes by itself.
+    const markup = await failFork("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain("app-toast--info");
+    expect(markup).not.toContain('role="alert"');
+    expect(markup).not.toContain("app-toast--error");
+  });
+
+  it("keeps any other error as one that stays", async () => {
+    const markup = await failFork("분기하지 못했습니다");
+    expect(markup).toContain('role="alert"');
+    expect(markup).not.toContain("app-toast--info");
+  });
+});
+
 describe("terminal sessions", () => {
   beforeEach(() => {
     vi.stubGlobal("window", {});

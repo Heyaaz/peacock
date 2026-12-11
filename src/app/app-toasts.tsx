@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { t } from "../i18n";
-import { noticeRole, type AppNoticeKind } from "./app-notices";
+import { noticeRole, type AppNoticeKind, type ToastPlacement } from "./app-notices";
 
 function AppToast({ kind, message, onDismiss }: { kind: AppNoticeKind; message: string; onDismiss: () => void }) {
   return (
@@ -14,18 +14,21 @@ function AppToast({ kind, message, onDismiss }: { kind: AppNoticeKind; message: 
 }
 
 /**
- * The notices along the bottom of the window: the error that is waiting to be read, over the
- * announcement that is about to go. Each has the button that closes it.
+ * The notices in the column the person is working in: the error that is waiting to be read, over
+ * the announcement that is about to go. Each has the button that closes it.
  *
  * Its classes are `app-toast…`, apart from the crash screen's `app-error…` (app-error-boundary.tsx):
  * two screens sharing one class name had each other's styles.
  */
 export function AppToasts({
+  placement,
   error,
   notice,
   onDismissError,
   onDismissNotice,
 }: {
+  /** Where in the window they are drawn; see `ToastPlacement`. */
+  placement: ToastPlacement;
   /** What went wrong; stays until it is closed. Empty for none. */
   error: string;
   /** What the app wants to mention; goes by itself. Empty for none. */
@@ -35,7 +38,7 @@ export function AppToasts({
 }) {
   if (!error && !notice) return null;
   return (
-    <div className="app-toasts">
+    <div className={`app-toasts app-toasts--${placement}`}>
       {error && <AppToast kind="error" message={error} onDismiss={onDismissError} />}
       {notice && <AppToast kind="info" message={notice} onDismiss={onDismissNotice} />}
     </div>

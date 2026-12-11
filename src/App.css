@@ -154,11 +154,13 @@
     border-right-width: 0;
     transition: visibility 0s linear var(--sidebar-motion);
   }
-  /* The window buttons are over the top left corner now, so each header starts after them. */
+  /* The window buttons are over the top left corner now, so each header starts after them. With the
+     connection line showing, that line is what sits beside the buttons (it takes the inset as its
+     own margin, below) and the headers are on the row under it, clear of them: no inset there. */
   .app-shell :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
     transition: padding-left var(--sidebar-motion) var(--sidebar-ease);
   }
-  .app-shell.is-sidebar-collapsed
+  .app-shell.is-sidebar-collapsed:not(.has-connection-banner)
     :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
     padding-left: var(--sidebar-collapsed-inset);
   }
@@ -4881,6 +4883,8 @@ button.diff-line-number:hover {
 }
 
 .composer-wrap {
+  /* the box the notices over the composer are placed against (.app-toasts--composer) */
+  position: relative;
   width: min(820px, calc(100% - 40px));
   margin: 0 auto;
   padding: 0 0 13px;
@@ -7436,23 +7440,52 @@ button.diff-line-number:hover {
    the crash screen's `.app-error` (above) once shared this name, and with it a fixed position, a red
    pill and 20px buttons that the crash screen had no use for. */
 .app-toasts {
-  position: fixed;
-  left: 50%;
-  bottom: 22px;
+  position: absolute;
   z-index: 30;
   display: flex;
-  width: max-content;
-  max-width: min(620px, calc(100vw - 48px));
+  box-sizing: border-box;
   flex-direction: column;
-  align-items: stretch;
+  align-items: center;
   gap: 8px;
-  transform: translateX(-50%);
-  /* the gap between two of them is not theirs to catch a click */
+  padding: 0 16px;
+  /* the gap between two of them, and the room beside them, are not theirs to catch a click */
   pointer-events: none;
+}
+/* Over the composer, inside the conversation's column: `.composer-wrap` is the box it is placed against. */
+.app-toasts--composer {
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+}
+/* At the bottom of a terminal pane (`.terminal-split-container`), which has no composer. */
+.app-toasts--pane {
+  right: 0;
+  bottom: 16px;
+  left: 0;
+}
+/* In the empty screen's column, under its button, with the browser beside it when one is open. */
+.app-toasts--inline {
+  position: static;
+  padding: 0;
+}
+/* At the bottom of the main column of the screens with no composer and no side panel: from the
+   sidebar's edge to the window's. */
+.app-toasts--column {
+  right: 0;
+  bottom: 22px;
+  left: var(--sidebar-column);
+}
+@media (max-width: 720px) {
+  /* the sidebar is a 76px rail here, and a drawer over the screen below 561px */
+  .app-toasts--column {
+    left: 76px;
+  }
 }
 .app-toast {
   display: flex;
+  width: fit-content;
   min-width: 0;
+  max-width: min(620px, 100%);
   align-items: flex-start;
   gap: 10px;
   padding: 9px 10px 9px 12px;
@@ -7473,10 +7506,11 @@ button.diff-line-number:hover {
   background: var(--bg-panel);
   border-color: var(--border-strong);
 }
-/* An error stays until it is read, so it is shown whole: wrapped, and scrolled when it is long. */
+/* An error stays until it is read, so it is shown whole: wrapped, and scrolled once it is taller than
+   a handful of lines, which is as much of the conversation as a notice may take from its column. */
 .app-toast__message {
   min-width: 0;
-  max-height: 40vh;
+  max-height: min(144px, 20vh);
   flex: 1;
   overflow-y: auto;
   overflow-wrap: anywhere;
@@ -8671,6 +8705,10 @@ button.diff-line-number:hover {
     padding-right: env(safe-area-inset-right, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
+  }
+  /* The sidebar is a drawer over the screen here, so there is no column for a notice to keep out of. */
+  .app-toasts--column {
+    left: 0;
   }
   /* The session list covers the conversation instead of holding a column open;
      the toggle above it is the only way back to it. */
@@ -12848,6 +12886,8 @@ button.diff-line-number:hover {
 
 /* Terminal split panes */
 .terminal-split-container {
+  /* the box the notices over the terminals are placed against (.app-toasts--pane) */
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

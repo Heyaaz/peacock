@@ -104,6 +104,31 @@ describe("TerminalSessionPane", () => {
     expect(body.querySelector(".terminal-split-pane > .terminal-pane")).not.toBeNull();
   });
 
+  it("draws the notices it is given inside the terminals' box, and not beside it, where a panel could cover them", async () => {
+    const toasts = createElement("div", { className: "app-toasts app-toasts--pane" }, "알림");
+    const panel = createElement("aside", { className: "diff-panel" });
+    const container = await render({ toasts, changedFiles: true, diffOpen: true, panel, onToggleDiff: () => undefined });
+    const box = container.querySelector(".terminal-split-container")!;
+    expect(box.querySelector(":scope > .app-toasts--pane")?.textContent).toBe("알림");
+    const body = container.querySelector(".workspace-body")!;
+    expect([...body.children].map((child) => child.className)).toEqual([
+      "terminal-split-container terminal-split-container--none",
+      "diff-panel",
+    ]);
+  });
+
+  it("keeps the first terminal where it is when notices come and go", async () => {
+    // Only the second pane may come and go: a terminal that moved in the tree would be unmounted.
+    const toasts = createElement("div", { className: "app-toasts" }, "알림");
+    const container = await render({});
+    const first = container.querySelector(".terminal-split-pane")!;
+    await act(async () => {
+      root!.render(createElement(TerminalSessionPane, { session: row(), toasts }));
+    });
+    expect(container.querySelector(".terminal-split-pane")).toBe(first);
+    expect(lifecycle.unmounted).toEqual([]);
+  });
+
   it("shows no panel for a session that offers none, even when one is open for the window", async () => {
     const container = await render({ changedFiles: false, diffOpen: true, panel: createElement("aside", { className: "diff-panel" }) });
     expect(container.querySelector(".diff-panel")).toBeNull();

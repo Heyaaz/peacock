@@ -13,6 +13,7 @@ import { AppToasts } from "./app-toasts";
 afterEach(() => setLanguageMode("ko"));
 
 const props = (overrides: Partial<Parameters<typeof AppToasts>[0]> = {}) => ({
+  placement: "column" as const,
   error: "",
   notice: "",
   onDismissError: () => undefined,
@@ -57,6 +58,13 @@ describe("the notices along the bottom of the window", () => {
     setLanguageMode("en");
     const markup = renderToStaticMarkup(createElement(AppToasts, props({ notice: "안내" })));
     expect(markup).toContain('aria-label="Dismiss this notice"');
+  });
+
+  it("names where it is drawn, so the stylesheet can place it against that column", () => {
+    for (const placement of ["composer", "pane", "inline", "column"] as const) {
+      const markup = renderToStaticMarkup(createElement(AppToasts, props({ placement, error: "실패" })));
+      expect(markup).toContain(`class="app-toasts app-toasts--${placement}"`);
+    }
   });
 
   it("has classes of its own, apart from the crash screen's", () => {
