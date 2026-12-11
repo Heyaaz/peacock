@@ -1121,6 +1121,8 @@ const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, 
 remoteTerminalRelay = new MeshTerminalRelay({
   store: terminalSessions,
   connect: (machineId) => remoteMachines.connect(machineId),
+  // a phone's live view attaches to what runs there and never starts or ends a terminal (mobile M4)
+  provider: routedTerminals,
 });
 const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   store: meshStore,

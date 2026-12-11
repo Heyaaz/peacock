@@ -1,5 +1,18 @@
 import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
 import type { HcConnection } from "../herdr-core/connection.js";
+import type { PassiveTerminalHandle } from "../mesh/routed-terminal-provider.js";
+
+export { TerminalResizedError } from "../mesh/routed-terminal-provider.js";
+
+/** How a phone's attach ended on the computer's side: the program exited, or the line to it dropped. */
+export interface RemoteTerminalEnd {
+  exitCode: number;
+  signal?: number;
+  disconnected?: boolean;
+}
+
+/** A phone's live view of a terminal (mobile M4): type, pause, let go. No resize, no kill. */
+export type RemoteTerminalAttachment = PassiveTerminalHandle;
 
 /**
  * What the remote server reaches another computer's terminals through (mobile design M3/M4).
@@ -14,6 +27,14 @@ export interface RemoteTerminalRelay {
   get(sessionId: string): TerminalSessionRecord | undefined;
   /** The terminal's screen and `lines` of history, as text. Throws {@link TerminalNotOpenError} when it has none. */
   readScreen(record: TerminalSessionRecord, lines: number): Promise<{ text: string; complete: boolean }>;
+  /**
+   * Attaches a passive viewer at the terminal's current size (mobile M4). Throws {@link TerminalNotOpenError}
+   * or {@link TerminalGoneError} instead of making a terminal.
+   */
+  attach(
+    record: TerminalSessionRecord,
+    handlers: { onData: (data: string) => void; onExit: (end: RemoteTerminalEnd) => void },
+  ): Promise<RemoteTerminalAttachment>;
 }
 
 /** The session has no terminal on its computer yet: the desktop opens one, a phone never does. */
@@ -36,6 +57,13 @@ export interface TerminalRelayDeps {
   store: { get(sessionId: string): TerminalSessionRecord | undefined; list(): TerminalSessionRecord[] };
   /** The connection to the computer the terminal runs on (`RemoteMachineManager.connect`). */
   connect(machineId: string): Promise<Pick<HcConnection, "call">>;
+  /** Passive attaches to a running terminal (`RoutedTerminalProvider.attachExisting`); none, no live view. */
+  provider?: {
+    attachExisting(
+      record: TerminalSessionRecord,
+      handlers: { onData: (data: string) => void; onExit: (end: RemoteTerminalEnd) => void },
+    ): Promise<PassiveTerminalHandle>;
+  };
 }
 
 export class MeshTerminalRelay implements RemoteTerminalRelay {
@@ -55,6 +83,20 @@ export class MeshTerminalRelay implements RemoteTerminalRelay {
     try {
       const read = await hc.call("terminal.read", { terminal: address, lines });
       return { text: read.text, complete: read.complete };
+    } catch (error) {
+      throw goneOr(error);
+    }
+  }
+
+  async attach(
+    record: TerminalSessionRecord,
+    handlers: { onData: (data: string) => void; onExit: (end: RemoteTerminalEnd) => void },
+  ): Promise<RemoteTerminalAttachment> {
+    const provider = this.deps.provider;
+    if (!provider) throw new Error("Live terminals are not available on this host");
+    const { machineId, address } = this.located(record);
+    try {
+      return await provider.attachExisting({ ...record, machineId, terminalAddress: address }, handlers);
     } catch (error) {
       throw goneOr(error);
     }

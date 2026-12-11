@@ -31,7 +31,9 @@ What a paired device may do:
 | 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read                                   | create/delete/rename/compact sessions, git commit/push, file preview, host settings |
 
 Host-destructive work keeps its host confirmation dialog, which a remote
-device cannot answer, so it is not exposed at all.
+device cannot answer, so it is not exposed at all. The permission is enforced in
+the host: a view-only device that calls the control endpoints directly gets
+`403`.
 
 Another computer's terminals (opt-in, off by default):
 
@@ -52,9 +54,32 @@ Another computer's terminals (opt-in, off by default):
   the host never starts, restarts or ends a terminal for a phone.
 - When a computer's terminal is added, or a device's terminal access changes, the
   host sends a frame named `terminals` on the event stream that says only that the
-  list changed; the phone reads the list again. The permission is enforced in
-the host: a view-only device that calls the control endpoints directly gets
-`403`.
+  list changed; the phone reads the list again.
+- The live view is `GET /api/terminals/<id>/stream`, an event stream of one
+  passive attach. Its first frame, `hello`, carries the attach ID and the size the
+  terminal has on its computer; the phone draws that grid with xterm (the web
+  build allows no WebAssembly, which the ghostty renderer needs), shrinking the
+  font to its width and then scrolling sideways. The attach never resizes the
+  terminal, never asks the phone's display or reports its focus, and drops the
+  replies a viewer's terminal makes to queries, so the desktop keeps the terminal
+  as it was. It attaches as hc's `resumed` viewer, which takes the size only once
+  it types, and that size is the terminal's own.
+- Typing is `POST /api/terminals/<id>/input` with `{attachId, seq, data}`: the
+  page's `Origin` is required, a body is at most 64 KB, and a device may type at
+  most 64K characters and 40 requests a second into one terminal. `seq` one past
+  the last typed is typed, an older one is answered as already done, and one that
+  skips ahead closes the view (`409`). The phone sends one request at a time and
+  never sends an unanswered one again; it says the outcome is unknown instead.
+  Before each input the host asks the terminal's size, and when the desktop
+  resized it the view closes (`409`) with nothing typed.
+- A device may hold two live views and the host eight. The host keeps no replay
+  buffer: a phone that stops reading holds the terminal's output back (it is
+  never dropped) and is let go after 30 seconds.
+- Turning either switch off, making the device view-only, revoking it, or the
+  desktop closing the session closes its live views at once. A screen the phone
+  already showed stays on the phone.
+- The host log records each live view's opening and closing (device, session,
+  computer, time, characters in and out), never what was typed or shown.
 
 The host confirmation is drawn in the app's style but owned by the main
 process (`electron/confirm-overlay.ts`): a separate window over Peacock with

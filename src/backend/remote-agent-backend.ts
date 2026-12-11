@@ -29,6 +29,7 @@ import type {
   TranscriptItem,
 } from "./types";
 import { RemoteClient, type RemoteClientOptions } from "../remote/client";
+import { openRemoteTerminal } from "../remote/terminal-connection";
 import { StreamDeltaCoalescer } from "./stream-delta-coalescer";
 import { t } from "../i18n";
 
@@ -84,6 +85,7 @@ export class RemoteAgentBackend implements AgentBackend {
     });
     this.remoteTerminals = {
       readScreen: (sessionId, lines) => this.client.terminalScreen(sessionId, lines),
+      open: (sessionId, handlers) => openRemoteTerminal(this.client, sessionId, handlers),
     };
     this.remoteAccess = {
       getStatus: async () => this.client.getStatus(),

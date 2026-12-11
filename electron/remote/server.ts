@@ -43,6 +43,10 @@ import {
 import {
   TerminalGoneError,
   TerminalNotOpenError,
+  TerminalResizedError,
+  goneOr,
+  type RemoteTerminalAttachment,
+  type RemoteTerminalEnd,
   type RemoteTerminalRelay,
 } from "./terminal-relay.js";
 import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
@@ -274,7 +278,10 @@ export class RemoteServer {
     this.unsubscribeDevices = options.devices.subscribe((change) => {
       if (change.type === "revoked" || change.type === "removed")
         this.closeDeviceStreams(change.deviceId);
-      // a device's terminal access moved: it rereads its terminal list now rather than at its next poll
+      // a device's terminal access moved: its live terminal views close at once if they no longer pass the
+      // gate, and it rereads its terminal list now rather than at its next poll
+      if (change.type === "terminal" || change.type === "permission" || change.type === "revoked" || change.type === "removed")
+        this.revalidateTerminalStreams(change.deviceId);
       if (change.type === "terminal" || change.type === "permission")
         this.notifyTerminalsChanged(change.deviceId);
     });
@@ -343,6 +350,7 @@ export class RemoteServer {
 
   async stop(): Promise<void> {
     this.unsubscribeDevices();
+    for (const stream of [...this.terminalStreams.values()]) this.closeTerminalStream(stream, "server-stopped");
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = undefined;
     for (const client of this.streams.values()) client.response.end();
@@ -442,6 +450,7 @@ export class RemoteServer {
   }
 
   private beat(): void {
+    this.beatTerminalStreams();
     for (const client of [...this.streams.values()]) {
       try {
         // A blocked stream is not pinged: the pump decides when it is stalled.
@@ -549,6 +558,8 @@ export class RemoteServer {
 
   /** Tells devices with terminal access to reread their terminal list; the frame says nothing of what changed. */
   notifyTerminalsChanged(deviceId?: string): void {
+    // a session that went (deleted on the desktop) takes its live views with it
+    if (deviceId === undefined) this.revalidateTerminalStreams();
     for (const client of [...this.streams.values()]) {
       // Named, the device hears it whatever its access now is: one that just lost access drops its rows at
       // once instead of at its next poll. Unnamed, only devices that may list terminals are told.
@@ -579,7 +590,7 @@ export class RemoteServer {
   }
 
   private async handleTerminal(
-    _request: IncomingMessage,
+    request: IncomingMessage,
     response: ServerResponse,
     method: string,
     url: URL,
@@ -605,7 +616,7 @@ export class RemoteServer {
       this.sendJson(response, 200, { sessions });
       return;
     }
-    const match = /^\/api\/terminals\/([^/]+)\/(screen)$/u.exec(url.pathname);
+    const match = /^\/api\/terminals\/([^/]+)\/(screen|stream|input)$/u.exec(url.pathname);
     const sessionId = match ? safeDecode(match[1]) : undefined;
     // Only an ID as the store mints it reaches the store: an encoded slash or dot stops here.
     if (!match || sessionId === undefined || !isTerminalRouteId(sessionId)) {
@@ -618,11 +629,291 @@ export class RemoteServer {
       this.sendError(response, 403, "forbidden", "This terminal is not available on this device");
       return;
     }
-    if (!readOnly) {
+    const leaf = match[2];
+    // a HEAD must not open an attach: the stream is GET only, the input POST only
+    const methodFits = leaf === "input" ? method === "POST" : leaf === "stream" ? method === "GET" : readOnly;
+    if (!methodFits) {
       this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
       return;
     }
-    await this.handleTerminalScreen(response, url, access, relay, record);
+    if (leaf === "screen") await this.handleTerminalScreen(response, url, access, relay, record);
+    else if (leaf === "stream") await this.handleTerminalStream(request, response, access, relay, record);
+    else await this.handleTerminalInput(request, response, access, record);
+  }
+
+  /** Live terminal views (mobile M4), by attach ID. Each is one passive attach and one SSE response. */
+  private readonly terminalStreams = new Map<string, TerminalStream>();
+  /** What each device typed into each terminal in the current second: `deviceId\nsessionId` → window. */
+  private readonly terminalInputRates = new Map<string, { windowStart: number; bytes: number; requests: number }>();
+
+  /** Closes every live view whose device, session or computer no longer passes the gate. */
+  revalidateTerminalStreams(deviceId?: string): void {
+    for (const stream of [...this.terminalStreams.values()]) {
+      if (deviceId !== undefined && stream.deviceId !== deviceId) continue;
+      const access: RemoteAccess = { id: stream.deviceId, name: stream.deviceName, permission: "control", identity: false };
+      if (!this.terminalAccess(access, stream.sessionId)) this.closeTerminalStream(stream, "access-removed");
+    }
+  }
+
+  /** Live terminal views open now; exposed so tests can see one close. */
+  get terminalStreamCount(): number {
+    return this.terminalStreams.size;
+  }
+
+  /**
+   * GET /api/terminals/:id/stream: one passive attach as an event stream. The first frame is `hello` with the
+   * attach ID and the terminal's size; then `output`, and `exit` or `closed` at the end. Nothing is kept for a
+   * reconnect: attaching again is a new attach, and hc replays the history itself.
+   */
+  private async handleTerminalStream(
+    request: IncomingMessage,
+    response: ServerResponse,
+    access: RemoteAccess,
+    relay: RemoteTerminalRelay,
+    record: TerminalSessionRecord,
+  ): Promise<void> {
+    const mine = [...this.terminalStreams.values()].filter((stream) => stream.deviceId === access.id).length;
+    if (mine >= TERMINAL_STREAMS_PER_DEVICE || this.terminalStreams.size >= TERMINAL_STREAMS_TOTAL) {
+      this.sendError(response, 429, "rate-limited", "Too many live terminal views are open");
+      return;
+    }
+    const stream: TerminalStream = {
+      attachId: randomUUID(),
+      deviceId: access.id,
+      deviceName: access.name,
+      sessionId: record.id,
+      machineId: record.machineId ?? "",
+      response,
+      early: [],
+      ready: false,
+      lastSeq: 0,
+      bytesIn: 0,
+      bytesOut: 0,
+      openedAt: this.now(),
+      closed: false,
+    };
+    // the slot is taken before the attach is awaited, so two requests at once cannot both pass the limit
+    this.terminalStreams.set(stream.attachId, stream);
+    const leave = (): void => this.closeTerminalStream(stream, "client-closed");
+    request.on("close", leave);
+    response.on("close", leave);
+    response.on("error", leave);
+    let attachment: RemoteTerminalAttachment;
+    try {
+      attachment = await relay.attach(record, {
+        onData: (data) => this.terminalOutput(stream, data),
+        onExit: (end) => this.terminalExit(stream, end),
+      });
+    } catch (error) {
+      stream.closed = true;
+      this.terminalStreams.delete(stream.attachId);
+      if (error instanceof TerminalNotOpenError) this.sendError(response, 409, "conflict", error.message);
+      else if (error instanceof TerminalGoneError) this.sendError(response, 410, "gone", error.message);
+      else {
+        this.log(`remote terminal attach failed (${access.name}): ${describeError(error)}`);
+        this.sendError(response, 502, "unavailable", "The other computer did not answer");
+      }
+      return;
+    }
+    // the phone left, or lost access, while the attach was being made
+    if (stream.closed) {
+      attachment.detach();
+      return;
+    }
+    stream.attachment = attachment;
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    this.writeTerminalFrame(stream, "hello", { attachId: stream.attachId, cols: attachment.cols, rows: attachment.rows });
+    stream.ready = true;
+    this.log(
+      `remote terminal attach opened: ${stream.deviceName} (${stream.deviceId}) session ${stream.sessionId} on ${stream.machineId} at ${new Date(stream.openedAt).toISOString()}`,
+    );
+    for (const data of stream.early.splice(0)) this.terminalOutput(stream, data);
+    if (stream.pendingExit) this.terminalExit(stream, stream.pendingExit);
+  }
+
+  private terminalOutput(stream: TerminalStream, data: string): void {
+    if (stream.closed) return;
+    if (!stream.ready) {
+      stream.early.push(data);
+      return;
+    }
+    stream.bytesOut += data.length;
+    if (!this.writeTerminalFrame(stream, "output", { d: data })) {
+      this.closeTerminalStream(stream, "write-failed");
+      return;
+    }
+    // A terminal's bytes are never dropped (the screen would be wrong from then on): a full queue holds hc's
+    // credit back until the socket drains, and a phone that stays blocked is let go by the heartbeat.
+    const { response } = stream;
+    if (stream.blockedSince === undefined && response.writableLength > MAX_STREAM_BUFFER_BYTES) {
+      stream.blockedSince = Date.now();
+      stream.attachment?.pause();
+      response.once("drain", () => {
+        if (stream.closed) return;
+        stream.blockedSince = undefined;
+        stream.attachment?.resume();
+      });
+    }
+  }
+
+  private terminalExit(stream: TerminalStream, end: RemoteTerminalEnd): void {
+    if (stream.closed) return;
+    if (!stream.ready) {
+      stream.pendingExit = end;
+      return;
+    }
+    this.writeTerminalFrame(stream, "exit", end);
+    this.closeTerminalStream(stream, end.disconnected ? "disconnected" : "exited");
+  }
+
+  private writeTerminalFrame(stream: TerminalStream, name: string, payload: unknown): boolean {
+    const { response } = stream;
+    try {
+      if (response.writableEnded || response.destroyed) return false;
+      response.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private closeTerminalStream(stream: TerminalStream, reason: string): void {
+    if (stream.closed) return;
+    stream.closed = true;
+    this.terminalStreams.delete(stream.attachId);
+    stream.attachment?.detach();
+    const { response } = stream;
+    if (response.headersSent) {
+      this.writeTerminalFrame(stream, "closed", { reason });
+      if (!response.writableEnded && !response.destroyed) response.end();
+    } else if (reason === "access-removed") {
+      this.sendError(response, 403, "forbidden", "This terminal is not available on this device");
+    } else if (reason === "server-stopped") {
+      this.sendError(response, 503, "unavailable", "The host is stopping");
+    }
+    // the audit trail: who watched which terminal, when and how much, never what was typed or shown
+    if (stream.ready)
+      this.log(
+        `remote terminal attach closed: ${stream.deviceName} (${stream.deviceId}) session ${stream.sessionId} on ${stream.machineId}, ${reason}, in ${stream.bytesIn} chars, out ${stream.bytesOut} chars, ${Math.round((this.now() - stream.openedAt) / 1000)}s`,
+      );
+  }
+
+  private beatTerminalStreams(): void {
+    for (const stream of [...this.terminalStreams.values()]) {
+      if (!stream.ready) continue;
+      if (stream.blockedSince !== undefined) {
+        if (Date.now() - stream.blockedSince > this.stalledStreamMs) this.closeTerminalStream(stream, "stalled");
+        continue;
+      }
+      try {
+        stream.response.write(": ping\n\n");
+      } catch {
+        this.closeTerminalStream(stream, "write-failed");
+      }
+    }
+  }
+
+  /**
+   * POST /api/terminals/:id/input `{attachId, seq, data}`: typing into a live view.
+   *
+   * No operation receipt (a key a second is not an instruction to replay); the attach's own sequence instead:
+   * `seq` one past the last applied is typed, an older or equal one is answered as already done, and one that
+   * skips ahead means something went missing, so the view closes and the phone attaches again. Nothing here
+   * ever types a request twice, and the phone never sends an unanswered one again.
+   */
+  private async handleTerminalInput(
+    request: IncomingMessage,
+    response: ServerResponse,
+    access: RemoteAccess,
+    record: TerminalSessionRecord,
+  ): Promise<void> {
+    // handle() already refuses a write without an allowed Origin; said again where typing is at stake
+    if (typeof request.headers.origin !== "string" || !request.headers.origin) {
+      this.sendError(response, 403, "forbidden", "Unexpected origin");
+      return;
+    }
+    const body = await this.readJsonBody(request, response, TERMINAL_INPUT_MAX_BODY_BYTES);
+    if (body === undefined) return;
+    const input = terminalInputBody(body);
+    if (!input) {
+      this.sendError(response, 400, "invalid", "An input needs attachId, seq and data");
+      return;
+    }
+    const stream = this.terminalStreams.get(input.attachId);
+    if (!stream || stream.closed || !stream.attachment || stream.deviceId !== access.id || stream.sessionId !== record.id) {
+      this.sendError(response, 409, "conflict", "This live view has closed; attach again");
+      return;
+    }
+    if (input.seq <= stream.lastSeq) {
+      this.sendJson(response, 200, { applied: false, seq: stream.lastSeq });
+      return;
+    }
+    if (stream.applying) {
+      if (stream.applying.seq === input.seq) {
+        const outcome = await stream.applying.done;
+        this.sendJson(response, outcome.status, outcome.body);
+      } else this.sendError(response, 429, "rate-limited", "One input at a time");
+      return;
+    }
+    if (input.seq !== stream.lastSeq + 1) {
+      this.closeTerminalStream(stream, "sequence-gap");
+      this.sendError(response, 409, "conflict", "Input arrived out of order; attach again");
+      return;
+    }
+    if (!this.takeInputBudget(stream, input.data.length)) {
+      this.sendError(response, 429, "rate-limited", "Typing too fast for this terminal");
+      return;
+    }
+    const attachment = stream.attachment;
+    const done = (async (): Promise<{ status: number; body: unknown }> => {
+      try {
+        await attachment.write(input.data);
+        stream.lastSeq = input.seq;
+        stream.bytesIn += input.data.length;
+        return { status: 200, body: { applied: true, seq: input.seq } };
+      } catch (raw) {
+        const error = goneOr(raw);
+        if (error instanceof TerminalResizedError) {
+          this.closeTerminalStream(stream, "resized");
+          return { status: 409, body: { error: { code: "conflict", message: error.message } } };
+        }
+        if (error instanceof TerminalGoneError) {
+          this.closeTerminalStream(stream, "exited");
+          return { status: 410, body: { error: { code: "gone", message: error.message } } };
+        }
+        this.log(`remote terminal input failed (${access.name}): ${describeError(error)}`);
+        this.closeTerminalStream(stream, "input-failed");
+        return { status: 502, body: { error: { code: "unavailable", message: "The other computer did not answer" } } };
+      }
+    })();
+    stream.applying = { seq: input.seq, done };
+    const outcome = await done;
+    stream.applying = undefined;
+    this.sendJson(response, outcome.status, outcome.body);
+  }
+
+  /** Counts one input against what this device may type into this terminal per second; false when over. */
+  private takeInputBudget(stream: TerminalStream, length: number): boolean {
+    const key = `${stream.deviceId}\n${stream.sessionId}`;
+    const now = Date.now();
+    let window = this.terminalInputRates.get(key);
+    if (!window || now - window.windowStart >= 1000) {
+      window = { windowStart: now, bytes: 0, requests: 0 };
+      this.terminalInputRates.set(key, window);
+      // windows of devices that stopped typing go with the next new one
+      for (const [other, value] of this.terminalInputRates)
+        if (now - value.windowStart >= 1000 && other !== key) this.terminalInputRates.delete(other);
+    }
+    if (window.requests + 1 > TERMINAL_INPUT_REQUESTS_PER_SECOND || window.bytes + length > TERMINAL_INPUT_CHARS_PER_SECOND)
+      return false;
+    window.requests += 1;
+    window.bytes += length;
+    return true;
   }
 
   /** One screen read at a time per device: a refresh button held down must not queue reads on the mesh link. */
@@ -1101,9 +1392,10 @@ export class RemoteServer {
   private async readJsonBody(
     request: IncomingMessage,
     response: ServerResponse,
+    limit = MAX_BODY_BYTES,
   ): Promise<unknown | undefined> {
     const declared = Number.parseInt(String(request.headers["content-length"] ?? ""), 10);
-    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    if (Number.isFinite(declared) && declared > limit) {
       this.sendError(response, 413, "invalid", "Request body is too large");
       return undefined;
     }
@@ -1113,7 +1405,7 @@ export class RemoteServer {
       for await (const chunk of request) {
         const buffer = chunk as Buffer;
         size += buffer.byteLength;
-        if (size > MAX_BODY_BYTES) {
+        if (size > limit) {
           this.sendError(response, 413, "invalid", "Request body is too large");
           request.destroy();
           return undefined;
@@ -1230,6 +1522,49 @@ const STALLED_STREAM_MS = 30_000;
 const MAX_TRANSCRIPT_BASELINES = 16;
 /** The history a screen read brings when the phone names no length. */
 const REMOTE_TERMINAL_SCREEN_DEFAULT_LINES = 200;
+/** Live terminal views (mobile M4) one device may hold at once, and the host in all. */
+const TERMINAL_STREAMS_PER_DEVICE = 2;
+const TERMINAL_STREAMS_TOTAL = 8;
+/** One input request's body; a paste larger than this is refused rather than split by the host. */
+const TERMINAL_INPUT_MAX_BODY_BYTES = 64 * 1024;
+/** What one device may type into one terminal per second. */
+const TERMINAL_INPUT_CHARS_PER_SECOND = 64 * 1024;
+const TERMINAL_INPUT_REQUESTS_PER_SECOND = 40;
+const ATTACH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** One live terminal view: a passive attach and the phone's event stream for it. */
+interface TerminalStream {
+  attachId: string;
+  deviceId: string;
+  deviceName: string;
+  sessionId: string;
+  machineId: string;
+  response: ServerResponse;
+  attachment?: RemoteTerminalAttachment;
+  /** Output that came before the hello went out; written right after it. */
+  early: string[];
+  /** An end that came before the hello went out. */
+  pendingExit?: RemoteTerminalEnd;
+  ready: boolean;
+  /** The last input sequence typed. */
+  lastSeq: number;
+  /** The input being typed now, so its repeat waits for the same answer. */
+  applying?: { seq: number; done: Promise<{ status: number; body: unknown }> };
+  bytesIn: number;
+  bytesOut: number;
+  openedAt: number;
+  blockedSince?: number;
+  closed: boolean;
+}
+
+function terminalInputBody(body: unknown): { attachId: string; seq: number; data: string } | undefined {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
+  const { attachId, seq, data } = body as { attachId?: unknown; seq?: unknown; data?: unknown };
+  if (typeof attachId !== "string" || !ATTACH_ID.test(attachId)) return undefined;
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) return undefined;
+  if (typeof data !== "string" || data.length === 0 || data.length > TERMINAL_INPUT_MAX_BODY_BYTES) return undefined;
+  return { attachId, seq, data };
+}
 
 const READ_OPERATIONS = new Set<RemoteOperationName>([
   "state",

@@ -212,6 +212,9 @@ const STABLE_STREAM_MS = 30_000;
  */
 const FRESH_STREAM_MS = 35_000;
 
+/** A live terminal view that heard nothing, not even the 15-second ping, for this long has lost its line. */
+const TERMINAL_STREAM_SILENCE_MS = 45_000;
+
 class RemoteRequestTimeout extends Error {}
 
 const DEVICE_NAME_KEY = "gajae.remote.deviceName";
@@ -743,6 +746,79 @@ export class RemoteClient {
       if (error instanceof RemoteRequestError && (error.status === 403 || error.status === 404)) return [];
       return undefined;
     }
+  }
+
+  /**
+   * Opens one live terminal view's event stream (mobile M4). Frames go to `onFrame` until the stream ends,
+   * then `onEnd` hears the host's refusal when the stream never opened. Closing it from here says nothing.
+   */
+  openTerminalStream(
+    sessionId: string,
+    onFrame: (frame: SseFrame) => void,
+    onEnd: (refusal?: RemoteRequestError) => void,
+  ): () => void {
+    const controller = new AbortController();
+    let closed = false;
+    // A line that died without a word (a phone that changed networks) never ends the read; the host's
+    // heartbeat is how a quiet terminal is told apart from a dead line.
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    const heard = (): void => {
+      if (silence !== undefined) clearTimeout(silence);
+      silence = setTimeout(() => {
+        finish();
+        controller.abort();
+      }, TERMINAL_STREAM_SILENCE_MS);
+    };
+    const finish = (refusal?: RemoteRequestError): void => {
+      if (silence !== undefined) clearTimeout(silence);
+      if (closed) return;
+      closed = true;
+      onEnd(refusal);
+    };
+    heard();
+    void (async () => {
+      try {
+        const response = await this.fetchImpl(this.url(REMOTE_API.terminalStream(sessionId)), {
+          headers: { ...this.authorized(), Accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) {
+          const body = await readErrorBody(response);
+          finish(new RemoteRequestError(body.message, { status: response.status, ...(body.code ? { code: body.code } : {}) }));
+          return;
+        }
+        const parser = new SseParser();
+        const reader = response.body.getReader();
+        controller.signal.addEventListener("abort", () => void reader.cancel().catch(() => undefined), { once: true });
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done || closed) break;
+          heard();
+          for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
+            if (closed) return;
+            onFrame(frame);
+          }
+        }
+      } catch {
+        // a dropped line, or this side closing it
+      }
+      finish();
+    })();
+    return () => {
+      if (silence !== undefined) clearTimeout(silence);
+      closed = true;
+      controller.abort();
+    };
+  }
+
+  /** Types into a live view; the host answers whether this `seq` was typed now or before. */
+  terminalInput(sessionId: string, input: { attachId: string; seq: number; data: string }) {
+    return this.request<{ applied: boolean; seq: number }>(REMOTE_API.terminalInput(sessionId), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
   }
 
   async terminalScreen(sessionId: string, lines?: number): Promise<RemoteTerminalScreen> {

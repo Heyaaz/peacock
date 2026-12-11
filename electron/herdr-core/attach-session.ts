@@ -86,6 +86,28 @@ export interface CoreAttachOptions {
   onData: (data: string) => void;
   /** `reason` is hc's CLOSE payload when it sent one (`reason`, `signal`, `finished_ms`). */
   onExit: (code: number | null, reason?: Record<string, unknown> | null) => void;
+  /**
+   * A viewer that must not take the terminal from whoever works in it (a phone, mobile M4). It attaches as
+   * hc's `resumed` viewer, which takes the size only once it becomes the active one; it never asks the
+   * viewer's display, turns focus reports on, reports focus or display facts, or resizes; and of what it is
+   * sent it passes on typing only, dropping the replies a viewer's own terminal makes to queries.
+   * The caller attaches at the terminal's current size, so even becoming active by typing changes nothing.
+   */
+  passive?: boolean;
+  /** Scrollback the attach starts with; TERMINAL_HISTORY_LINES unless said. */
+  history?: number;
+}
+
+/**
+ * Whole reply sequences a viewer's terminal makes on its own, beyond the ones `takeReplies` reads: cursor
+ * position (CPR), secondary and tertiary device attributes, mode reports (DECRPM), window reports, and any
+ * OSC or DCS answer. Typing makes none of them, except a modified F3 that also reads as a CPR.
+ */
+const AUTOMATIC_REPLY = /\x1b\[\d+;\d+R|\x1b\[[>=][\d;]*c|\x1b\[\??[\d;]*\$y|\x1b\[\d+(?:;\d+){1,2}t|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g;
+
+/** What a passive viewer may pass on: what was typed, with every automatic reply taken out. */
+export function typedOnly(data: string): string {
+  return takeReplies(data, {}).rest.replace(AUTOMATIC_REPLY, "");
 }
 
 /**
@@ -124,11 +146,16 @@ export class CoreAttachSession {
   /** where hc's stream stands in a sequence that may change the cursor mode, carried from frame to frame */
   private modeParse: "ground" | "escape" | "csi" | "private" | "bang" = "ground";
   private modeParams = "";
+  /** See {@link CoreAttachOptions.passive}. */
+  private readonly passive: boolean;
 
   constructor(options: CoreAttachOptions) {
     this.cols = options.cols;
     this.rows = options.rows;
-    this.ask = (focusOn = false) => options.onData((focusOn ? FOCUS_ON : "") + ASK_DISPLAY);
+    this.passive = options.passive === true;
+    this.ask = (focusOn = false) => {
+      if (!this.passive) options.onData((focusOn ? FOCUS_ON : "") + ASK_DISPLAY);
+    };
     let resolve!: () => void;
     this.exited = new Promise<void>((done) => {
       resolve = done;
@@ -145,7 +172,14 @@ export class CoreAttachSession {
       options.onExit(code, reason);
       resolve();
     };
-    options.hc.open("terminal.attach", { terminal: options.terminal, cols: options.cols, rows: options.rows, history: TERMINAL_HISTORY_LINES }, {
+    const passive = this.passive;
+    options.hc.open("terminal.attach", {
+      terminal: options.terminal,
+      cols: options.cols,
+      rows: options.rows,
+      history: options.history ?? TERMINAL_HISTORY_LINES,
+      ...(passive ? { resumed: true } : {}),
+    }, {
       credit: "manual",
       onData: (payload) => {
         this.owed += payload.length;
@@ -156,8 +190,9 @@ export class CoreAttachSession {
           first = false;
           text = CLEAR_HISTORY + text;
         }
-        // a program turning focus reports off would leave hc without this viewer's focus
-        if (text) options.onData(text.includes(FOCUS_OFF) ? text + FOCUS_ON : text);
+        // a program turning focus reports off would leave hc without this viewer's focus; a passive viewer
+        // never had it
+        if (text) options.onData(!passive && text.includes(FOCUS_OFF) ? text + FOCUS_ON : text);
       },
       onClose: (reason) => this.end(typeof reason?.["exit_code"] === "number" ? reason["exit_code"] : null, reason),
     }).then(({ channel }) => {
@@ -187,6 +222,17 @@ export class CoreAttachSession {
    */
   write(data: string, automatic = false): boolean {
     if (this.closed) return false;
+    if (this.passive) {
+      // typing only: no focus, no display facts, no replies, so this viewer never becomes active by itself
+      if (automatic) return true;
+      const typed = typedOnly(data);
+      if (!typed) return true;
+      const key = CURSOR_KEY.exec(typed);
+      const keyed = key ? `${this.applicationCursor ? "\x1bO" : "\x1b["}${key[1]}` : typed;
+      if (this.channel) this.send(keyed, false);
+      else this.typed.push({ data: keyed, automatic: false });
+      return true;
+    }
     automatic &&= /^\x1b[^\r\n]*$/.test(data);
     const { rest, focus } = takeReplies(data, this.display);
     this.report();
@@ -250,6 +296,8 @@ export class CoreAttachSession {
   }
 
   resize(cols: number, rows: number): void {
+    // a passive viewer never sizes the terminal: whoever works in it does
+    if (this.passive) return;
     this.cols = cols;
     this.rows = rows;
     this.channel?.resize(cols, rows);
@@ -294,6 +342,7 @@ export class CoreAttachSession {
   }
 
   private report(): void {
+    if (this.passive) return;
     const json = JSON.stringify(this.display);
     if (!this.channel || json === this.sentDisplay) return;
     this.sentDisplay = json;

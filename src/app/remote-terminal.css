@@ -1,4 +1,17 @@
 /* Another computer's terminal on a phone (remote-terminal-pane.tsx). */
+/* The live view keeps the size the terminal's computer gave it: the font shrinks to the phone's width down to a
+   floor (terminal-view.tsx), and past that the grid scrolls sideways instead of wrapping. */
+.terminal-pane--grid .terminal-pane__host {
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.terminal-pane--grid .terminal-pane__host .xterm {
+  width: max-content;
+  height: auto;
+  min-height: 100%;
+}
+
 .remote-terminal__body {
   position: relative;
   display: flex;
