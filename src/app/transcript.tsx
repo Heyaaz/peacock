@@ -25,7 +25,7 @@ import {
   type TurnSessionHint,
 } from "../transcript-utils";
 import { GajaeProgressRow } from "./gajae-progress";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { FolderGit2 } from "lucide-react";
 import {
   useCallback,
@@ -54,6 +54,7 @@ import {
   transcriptRestoreSettled,
   transcriptRestoreWidthDecision,
   sentRequestTakesView,
+  transcriptScrollIsOwn,
   transcriptScrollMovedUp,
   transcriptSelectionActive,
   transcriptSelectionHoldStep,
@@ -263,6 +264,13 @@ export function Transcript({
   // loses its selection when the text under it moves. See transcriptSelectionHoldStep.
   const selectionHoldRef = useRef<TranscriptSelectionHold>(NO_SELECTION_HOLD);
   const lastScrollTopRef = useRef(0);
+  // Where the virtualizer's own last scroll left the view; see transcriptScrollIsOwn.
+  const ownScrollTopRef = useRef<number | null>(null);
+  // A press is in progress, and the end of a selection that came with it is waiting for the
+  // release: moving the view on the press takes the clicked control out from under the click.
+  const pointerDownRef = useRef(false);
+  const resumePendingRef = useRef(false);
+  const resumeTimerRef = useRef(0);
   const sessionRef = useRef(sessionId);
   // Frames of the in-flight resize restoration, so a gesture, a session switch, or the
   // next resize can take it over instead of a stale correction landing on top of it.
@@ -464,6 +472,12 @@ export function Transcript({
   const [, forceRender] = useReducer((tick: number) => tick + 1, 0);
   const virtualizer = useVirtualizer({
     useFlushSync: false,
+    // The virtualizer scrolls to hold the view still when rows above it change size. Those
+    // scrolls are its own, and the scroll events they cause must not read as the reader's.
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      ownScrollTopRef.current = transcriptRef.current?.scrollTop ?? null;
+    },
     // A question switching to its multiline editor resizes the viewport and
     // measured rows together. Schedule layout writes outside the observer's
     // current delivery cycle rather than feeding another resize into that cycle.
@@ -568,6 +582,7 @@ export function Transcript({
     followingRef.current = true;
     scrolledAwayRef.current = false;
     selectionHoldRef.current = NO_SELECTION_HOLD;
+    resumePendingRef.current = false;
     gestureAtRef.current = 0;
     gestureLandingRef.current = null;
     window.clearTimeout(gestureReleaseTimerRef.current);
@@ -1244,6 +1259,8 @@ export function Transcript({
   function releaseSelectionClaim(): void {
     const hold = selectionHoldRef.current;
     if (hold.claimedView) selectionHoldRef.current = { ...hold, claimedView: false };
+    // The view is theirs now: a resume that was waiting for a release is no longer owed.
+    resumePendingRef.current = false;
   }
 
   // Selecting text in the transcript pauses following until the selection ends, then gives
@@ -1266,10 +1283,44 @@ export function Transcript({
       // Where the view stood when the hold began, for the scroll that takes it from there.
       if (step.hold.held && !was.held && transcriptRef.current)
         lastScrollTopRef.current = transcriptRef.current.scrollTop;
-      if (step.resume) scrollToLatestRef.current();
+      // A selection held again (a drag that started on the press that ended the last one)
+      // owes nothing.
+      if (step.hold.held) resumePendingRef.current = false;
+      if (step.resume) {
+        // A click on a control in the transcript ends the selection on its press. Resuming
+        // then scrolls the control away before it is released; wait for the release.
+        if (pointerDownRef.current) resumePendingRef.current = true;
+        else scrollToLatestRef.current();
+      }
+    };
+    const pressed = (): void => {
+      pointerDownRef.current = true;
+    };
+    const released = (): void => {
+      pointerDownRef.current = false;
+      if (!resumePendingRef.current) return;
+      // The click is dispatched right after the release; a task later, moving the view can no
+      // longer take its target away.
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = window.setTimeout(() => {
+        if (!resumePendingRef.current) return;
+        resumePendingRef.current = false;
+        if (!selectionHoldRef.current.held) scrollToLatestRef.current();
+      }, 0);
     };
     document.addEventListener("selectionchange", selectionChanged);
-    return () => document.removeEventListener("selectionchange", selectionChanged);
+    window.addEventListener("pointerdown", pressed, true);
+    window.addEventListener("pointerup", released, true);
+    window.addEventListener("pointercancel", released, true);
+    window.addEventListener("blur", released);
+    return () => {
+      document.removeEventListener("selectionchange", selectionChanged);
+      window.removeEventListener("pointerdown", pressed, true);
+      window.removeEventListener("pointerup", released, true);
+      window.removeEventListener("pointercancel", released, true);
+      window.removeEventListener("blur", released);
+      window.clearTimeout(resumeTimerRef.current);
+    };
   }, []);
   // Rows arrive under a held view without any scroll event: read the position again so the
   // button that goes back to the newest content shows up.
@@ -1281,6 +1332,7 @@ export function Transcript({
 
   function scrollToLatest(): void {
     abandonReveal();
+    resumePendingRef.current = false;
     // Asking for the newest content outranks a held selection. The selection goes with it:
     // left in place, the next change to it would hold the view again under the reply.
     selectionHoldRef.current = NO_SELECTION_HOLD;
@@ -1498,9 +1550,12 @@ export function Transcript({
         onScroll={() => {
           const scrolled = transcriptRef.current;
           if (scrolled) {
-            // A scroll this view did not write, going up, while a selection is held: the
-            // browser's drag-to-select scroll took the reader into older content.
+            // A scroll neither this view nor the virtualizer wrote, going up, while a selection
+            // is held: the browser's drag-to-select scroll took the reader into older content.
+            const own = transcriptScrollIsOwn(scrolled.scrollTop, ownScrollTopRef.current);
+            if (own) ownScrollTopRef.current = null;
             if (
+              !own &&
               !selfScrollingRef.current &&
               !handingBackRef.current &&
               transcriptScrollMovedUp(lastScrollTopRef.current, scrolled.scrollTop)

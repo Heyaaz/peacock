@@ -299,3 +299,14 @@ export function sentRequestTakesView(frame: {
 }): boolean {
   return !frame.selectionHeld || frame.composerFocused;
 }
+
+/**
+ * Whether a scroll event is the echo of a scroll the virtualizer issued itself.
+ *
+ * The virtualizer holds the view still when rows above it change size, by scrolling, and a
+ * correction toward the top reads exactly like the reader scrolling up. `ownTop` is where its
+ * last scroll left the view: an event that finds the view there is the correction arriving.
+ */
+export function transcriptScrollIsOwn(top: number, ownTop: number | null): boolean {
+  return ownTop !== null && Math.abs(top - ownTop) < 1;
+}
