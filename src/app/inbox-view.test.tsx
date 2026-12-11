@@ -47,6 +47,7 @@ vi.mock("../backend/use-agent-backend", () => {
     {
       remoteAccess: undefined,
       usage: undefined,
+      unsupportedActions: undefined,
       getConnection: async () => ({
         state: "connected" as const,
         backend: "gjc" as const,

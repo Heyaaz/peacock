@@ -35,6 +35,16 @@ device cannot answer, so it is not exposed at all. The permission is enforced in
 the host: a view-only device that calls the control endpoints directly gets
 `403`.
 
+The phone does not draw a control it cannot use. Its backend lists what the host
+does not expose in `unsupportedActions` (`src/backend/backend-actions.ts`), and the
+window leaves out the button, menu entry or slash command behind each name: new
+session, rename, delete and hide, fork, resume and past sessions, compact, the
+model and effort pickers (the model stays on screen as text), ⇧⇥ effort cycling,
+goal controls, git stage/commit/push, and the settings entry. A call that still
+arrives (a stale tab) is refused with the "desktop only" reason as before. Offering
+one again is a host operation plus deleting its name from
+`REMOTE_UNSUPPORTED_ACTIONS`; the window needs no change.
+
 The host confirmation is drawn in the app's style but owned by the main
 process (`electron/confirm-overlay.ts`): a separate window over Peacock with
 JavaScript off, whose two buttons submit to a URL that never loads; the main

@@ -34,6 +34,7 @@ import type {
   SubagentMessage,
 } from "../../shared/agent-contract";
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
+import type { BackendAction } from "./backend-actions";
 import type { RemoteAccessBridge } from "../../shared/remote-protocol";
 import type {
   PullRequestInput,
@@ -56,6 +57,11 @@ export interface AgentBackend {
    * traces for it (the remote client); the desktop leaves it unset and its window asks its own main process.
    */
   readonly usage?: ModelUsageDesktopBridge;
+  /**
+   * What this backend cannot do, which the window leaves out instead of drawing a control that only fails
+   * (see backend-actions.ts). Unset: everything is supported, as on the desktop.
+   */
+  readonly unsupportedActions?: ReadonlySet<BackendAction>;
   /** Whether this backend can create terminal sessions, which only the desktop app runs. */
   readonly terminalSessions?: boolean;
   /** Whether this backend can hand a conversation to another chat agent (desktop only). */

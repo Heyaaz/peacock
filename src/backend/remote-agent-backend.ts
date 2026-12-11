@@ -19,6 +19,7 @@ import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-h
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
 import type { AgentBackend } from "./agent-backend";
+import type { BackendAction } from "./backend-actions";
 import type {
   AgentEvent,
   AgentSession,
@@ -35,13 +36,34 @@ import { t } from "../i18n";
 
 
 /**
+ * What the remote surface does not expose, which the window leaves out (backend-actions.ts) instead of
+ * drawing a control that can only answer "desktop only". Each name is the one its controls are hidden by.
+ * Offering one on the phone again means giving the host its operation, implementing the method below that
+ * now throws, and deleting its name here; nothing in the window changes.
+ */
+export const REMOTE_UNSUPPORTED_ACTIONS: ReadonlySet<BackendAction> = new Set<BackendAction>([
+  "createSession",
+  "renameSession",
+  "removeSession",
+  "forkSession",
+  "resumeSession",
+  "compactSession",
+  "sessionConfig",
+  "cycleThinking",
+  "goalControl",
+  "gitWrite",
+  "settings",
+]);
+
+/**
  * The browser's real backend.
  *
  * It speaks to the host over the remote API instead of faking a runtime, which
  * is what the browser used to do. Everything the remote surface does not expose
- * (creating sessions, deletion, compaction, git writes, file previews) fails
- * with a reason instead of an empty result, so a phone never looks like it did
- * something the host never did.
+ * (creating sessions, deletion, compaction, git writes, file previews) is named
+ * in `unsupportedActions`, so the window draws no control for it; a call that
+ * still gets here (a stale tab, a link) fails with a reason instead of an empty
+ * result, so a phone never looks like it did something the host never did.
  */
 
 function desktopOnlyError(): string {
@@ -51,6 +73,7 @@ function desktopOnlyError(): string {
 export class RemoteAgentBackend implements AgentBackend {
   readonly client: RemoteClient;
   readonly remoteAccess: RemoteAccessBridge;
+  readonly unsupportedActions = REMOTE_UNSUPPORTED_ACTIONS;
   /**
    * The host reads the providers' traces; a phone has none of its own. One object for the backend's life, because
    * the usage poller shares one reading per bridge.
