@@ -109,7 +109,10 @@ export function RemoteAccessStatus({
           <span className={`remote-status__dot ${statusTone}`} aria-hidden="true" />
           <span className="remote-status__text">
             <strong>{statusTitle}</strong>
-            <small>{tailscale.detail ?? t("Tailscale 상태를 확인하지 못했습니다.")}</small>
+            {/* The fallback says the check failed, which a connected Tailscale plainly did not. */}
+            {(tailscale.detail || !tailscale.connected) && (
+              <small>{tailscale.detail || t("Tailscale 상태를 확인하지 못했습니다.")}</small>
+            )}
           </span>
         </div>
         <button
