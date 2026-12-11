@@ -3017,9 +3017,12 @@
 .tool-status--approval-required {
   color: var(--warning);
 }
-.tool-status--denied,
 .tool-status--failed {
   color: var(--danger);
+}
+/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
+.tool-status--denied {
+  color: var(--text-secondary);
 }
 .tool-status--cancelled {
   color: var(--text-tertiary);

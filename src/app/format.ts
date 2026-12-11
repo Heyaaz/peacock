@@ -200,7 +200,10 @@ export function toolStatusLabel(status: ToolActivity["status"]): string {
   if (status === "pending") return t("대기 중");
   if (status === "running") return t("작업 중");
   if (status === "completed" || status === "approved") return t("완료");
-  if (status === "failed" || status === "denied") return t("실패");
+  if (status === "failed") return t("실패");
+  // A call the person (or a rule) refused did not break: it was not run. Calling it 실패 sent
+  // someone looking for an error that was never there, so it gets its own word.
+  if (status === "denied") return t("거절함");
   if (status === "cancelled") return t("취소됨");
   return t("승인 대기");
 }
