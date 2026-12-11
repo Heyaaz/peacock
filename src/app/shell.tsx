@@ -61,6 +61,7 @@ import { useLiveSubagents } from "./use-live-subagents";
 import { useParallelGroups } from "./use-parallel-groups";
 import { WorkflowStatusCards } from "./workflow-status";
 import { RemoteGate, RemoteStrip, remoteGateNeeded } from "./remote";
+import { useRemotePushNavigation } from "../remote/push-navigation";
 import {
   DeferredBrowserPane,
   DeferredFileViewerPane,
@@ -592,6 +593,8 @@ export default function App() {
     },
     [backend, selectSession],
   );
+  // A tapped phone notification opens its session (#305), reading the list again first.
+  useRemotePushNavigation(remoteBridge ? openRemoteSession : undefined);
 
   const openRemoteFiles = useCallback((machineId: string, machineName: string): void => {
     setSettingsOpen(false);

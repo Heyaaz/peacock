@@ -863,6 +863,27 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "나중에": "Not now",
   "알림을 켜지 못했습니다: {0}": "Couldn't turn on notifications: {0}",
   "알림이 켜졌습니다. 작업이 끝나면 이렇게 알려 드립니다.": "Notifications are on. This is how you'll hear when a task is done.",
+  // The phone's Web Push switch and the notices it shows (#305).
+  "응답이 끝났습니다": "Response finished",
+  "오류로 멈췄습니다": "Stopped with an error",
+  "새 활동이 있습니다": "New activity",
+  "눌러서 세션을 엽니다.": "Tap to open the session.",
+  "눌러서 Peacock을 엽니다.": "Tap to open Peacock.",
+  "알림을 받을 서비스 워커를 준비하지 못했습니다.": "Could not get the service worker ready for notifications.",
+  "호스트가 알림 키를 보내지 않았습니다.": "The host did not send a notification key.",
+  "알림이 차단되어 있습니다. 기기 설정에서 Peacock 알림을 허용해 주세요.":
+    "Notifications are blocked. Allow notifications for Peacock in the device settings.",
+  "알림을 허용하지 않아 켜지 않았습니다.": "Notifications were not allowed, so they stay off.",
+  "알림을 끄지 못했습니다: {0}": "Couldn't turn off notifications: {0}",
+  "Safari나 Chrome의 공유 메뉴에서 홈 화면에 추가한 뒤 그 아이콘으로 열면 알림을 받을 수 있습니다. 홈 화면 앱에서는 연결 코드로 한 번 더 연결해야 합니다.":
+    "To get notifications, choose Add to Home Screen from the Share menu in Safari or Chrome, then open Peacock from that icon. The home-screen app needs to be connected once more with a connection code.",
+  "이 iOS 버전에서는 알림을 받을 수 없습니다. iOS 16.4 이상이 필요합니다.":
+    "This iOS version cannot receive notifications. iOS 16.4 or later is required.",
+  "이 브라우저에서는 알림을 받을 수 없습니다.": "This browser cannot receive notifications.",
+  "Tailscale 로그인만으로 들어온 기기는 알림을 받을 수 없습니다. Mac의 기기 연결에서 연결 코드를 만들어 이 기기를 한 번 연결해 주세요.":
+    "A device let in by its Tailscale login alone cannot receive notifications. Create a connection code in Devices on the Mac and connect this device once.",
+  "승인이 필요하거나 응답이 끝나면 알립니다. 알림은 브라우저 회사의 푸시 서버를 거치며, 세션 이름이나 내용은 담기지 않습니다.":
+    "Get notified when a session needs approval or finishes. Notifications pass through your browser maker's push servers and never include session names or content.",
   "한 번만 보여 주는 안내": "One-time tips",
   "답을 복사하거나 자동화·긴 작업이 잘 끝난 직후에만, GitHub 별 요청 같은 안내를 한 번씩 보여 줍니다.":
     "Only right after you copy an answer or an automation or long task finishes well, shows a tip such as a GitHub star request, once each.",
