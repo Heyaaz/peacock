@@ -6,6 +6,7 @@ import type {
   BrowserPaneFoundState,
   BrowserPaneState,
 } from "../../shared/mesh-ipc.js";
+import { addressFromTyped } from "../../shared/browser-address.js";
 import type { PaneContents } from "./pane-cdp.js";
 import { isPersonInput } from "./pane-cdp-handoff.js";
 
@@ -30,6 +31,18 @@ export function normalizeBrowsableUrl(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Where the text typed in the address bar goes: the address it names, or a search for it (#274),
+ * and null when that is not something the pane may load.
+ *
+ * `normalizeBrowsableUrl` is not this. It is the guard for what a page navigates to or opens on its
+ * own, where text that is not an address has to be refused, not searched.
+ */
+export function browsableAddressFromTyped(typed: string): string | null {
+  const address = addressFromTyped(typed);
+  return address === null ? null : normalizeBrowsableUrl(address);
 }
 
 export interface BrowserPaneViewsOptions {
@@ -76,7 +89,7 @@ export class BrowserPaneViews {
         this.locked = true;
       }
       view = this.createView(id);
-      const target = normalizeBrowsableUrl(url);
+      const target = browsableAddressFromTyped(url);
       if (target) void view.webContents.loadURL(target).catch(() => undefined);
     } else {
       this.report(id);
@@ -144,7 +157,7 @@ export class BrowserPaneViews {
     const contents = view.webContents;
     const history = contents.navigationHistory;
     if (cmd.kind === "navigate") {
-      const target = normalizeBrowsableUrl(cmd.url);
+      const target = browsableAddressFromTyped(cmd.url);
       if (target) void contents.loadURL(target).catch(() => undefined);
     } else if (cmd.kind === "back" && history.canGoBack()) {
       history.goBack();

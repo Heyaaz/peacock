@@ -73,6 +73,7 @@ import { WatchService } from "./watch-service.js";
 import { registerWatchIpcHandlers } from "./watch-ipc-handlers.js";
 import { noticeText } from "./watch-delivery.js";
 import { NotificationHolder } from "./notification-holder.js";
+import { openSessionOnClick } from "./session-notice.js";
 import { HelpNotices, helpNoticeText } from "./browser-help-notice.js";
 import { WATCH_IPC } from "../shared/watch-ipc.js";
 import { ParallelRunService } from "./parallel-run-service.js";
@@ -271,6 +272,9 @@ const desktopEvents = new DesktopEventStream((message) =>
 let lastNotification: { body: string; at: number } | undefined;
 /** The last few announcements handed to macOS, for the smokes that check one was. */
 const shownNotifications: ShownNotification[] = [];
+// The session notices on screen. A press opens the session through the deep-link queue, so each is
+// kept until it is answered (session-notice.ts).
+const sessionNotifications = new NotificationHolder<Notification>();
 // Each window names the session it is showing. Main uses it to suppress the
 // notification for a turn the user is already watching, which window focus
 // alone cannot tell: a focused window may be showing a different session.
@@ -408,12 +412,10 @@ function broadcastAgentEvent(event: AgentEvent): void {
     silent: delivery.silent,
     ...(delivery.sound ? { sound: delivery.sound } : {}),
   });
-  notification.on("click", () => {
-    const window = appWindows()[0];
-    if (!window || window.isDestroyed()) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+  // A press opens the session the notice is about, as a menu bar row does, not just the window (#275).
+  openSessionOnClick(notification, event.sessionId, {
+    holder: sessionNotifications,
+    open: openSessionInWindow,
   });
   // A notification that macOS refuses to deliver is invisible to the user and
   // was previously invisible here too. Recording the outcome is what makes the
@@ -507,9 +509,9 @@ function sendSessionShortcut(shortcut: SessionShortcut): void {
   window.webContents.send(DESKTOP_IPC.sessionShortcut, shortcut);
 }
 
-// A menu bar click takes the deep-link queue: it may have to create the window,
-// and the queue already waits for that window to load before sending.
-function openSessionFromMenuBar(sessionId: string): void {
+// A menu bar click or a press on a session notice takes the deep-link queue: it may have to create
+// the window, and the queue already waits for that window to load before sending.
+function openSessionInWindow(sessionId: string): void {
   pendingDeepLinks.push({ type: "open", sessionId });
   deliverDeepLinks();
 }
@@ -2090,7 +2092,7 @@ app.whenReady().then(() => {
   renderDesktopStatus = desktopStatusRenderer(
     electronStatusSurface({
       iconPath: menuBarIconPath,
-      openSession: openSessionFromMenuBar,
+      openSession: openSessionInWindow,
       openApp: () => revealWindow(sessionWindow()),
     }),
   );
