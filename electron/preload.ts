@@ -839,6 +839,7 @@ const mesh: MeshDesktopBridge = Object.freeze({
   issueHostPairing: () => ipcRenderer.invoke(MESH_IPC.issueHostPairing),
   clearHostPairing: () => ipcRenderer.invoke(MESH_IPC.clearHostPairing),
   revokePairedDevice: (deviceId: string) => ipcRenderer.invoke(MESH_IPC.revokePairedDevice, deviceId),
+  dismissRelayNotice: () => ipcRenderer.invoke(MESH_IPC.dismissRelayNotice),
   foundMesh: (name?: string) => ipcRenderer.invoke(MESH_IPC.foundMesh, name),
   revokeMeshMember: (input: { signPub: string; reason: "revoke" | "compromised" | "leave" }) =>
     ipcRenderer.invoke(MESH_IPC.revokeMeshMember, input),

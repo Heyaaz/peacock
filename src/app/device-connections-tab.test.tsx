@@ -90,6 +90,7 @@ function fakeBridge(state: MeshState): MeshDesktopBridge {
     issueHostPairing: vi.fn(async () => state),
     clearHostPairing: answer,
     revokePairedDevice: vi.fn(async () => state),
+    dismissRelayNotice: vi.fn(async () => state),
     foundMesh: vi.fn(async () => state),
     revokeMeshMember: vi.fn(async () => state),
     renameMeshMember: answer,
@@ -118,6 +119,8 @@ function fakeMesh(state: MeshState | null, overrides: Partial<MeshConnections> =
     setAllowed: vi.fn(async () => true),
     saveRelay: vi.fn(async () => true),
     hostQr: "",
+    relayNotice: false,
+    closeRelayNotice: vi.fn(),
     ...overrides,
   };
 }
@@ -432,6 +435,26 @@ describe("이 Mac 설정", () => {
       }),
     );
     expect(fallback).toContain("지금: 기본 중계 서버");
+  });
+
+  it("says why an update switched this Mac off the old shared relay, until it is closed or switched back on", async () => {
+    const notice = '[data-relay-notice="legacy-default-off"]';
+    const closeRelayNotice = vi.fn();
+    const page = await mount(fakeMesh(meshState(), { relayNotice: true, closeRelayNotice }), null);
+    try {
+      expect(page.host.querySelector(notice)?.textContent).toContain(
+        "예전 기본 중계 서버(공용)를 더 쓰지 않아 접속 허용을 껐습니다. 중계 서버 주소를 넣고 다시 켜 주세요.",
+      );
+      await page.click(`${notice} button[aria-label="닫기"]`);
+      expect(closeRelayNotice).toHaveBeenCalledOnce();
+      const on = meshState({ hostUplink: { ...meshState().hostUplink, enabled: true, relayUrl: "wss://mine.example" } });
+      await page.render(fakeMesh(on, { relayNotice: true }), null);
+      expect(page.host.querySelector(notice)).toBeNull();
+      await page.render(fakeMesh(meshState()), null);
+      expect(page.host.querySelector(notice)).toBeNull();
+    } finally {
+      page.unmount();
+    }
   });
 
   it("flips Tailscale remote access from its row", async () => {

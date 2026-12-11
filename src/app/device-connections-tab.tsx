@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { ChevronDown, CircleAlert, Lock, Monitor, Plus, RefreshCw, Server, Smartphone } from "lucide-react";
+import { ChevronDown, CircleAlert, Lock, Monitor, Plus, RefreshCw, Server, Smartphone, X } from "lucide-react";
 import { t } from "../i18n";
 import { AddDeviceFlow, type AddKind } from "./add-device-flow";
 import { Collapse } from "./collapse";
@@ -86,6 +86,17 @@ export function DeviceConnectionsView({ mesh, remote, onOpenSession, onOpenFiles
         </p>
       )}
       {remote && adding?.kind !== "phone" && <RemoteAccessAlerts state={remoteState} error={remote.error} />}
+      {mesh?.relayNotice && !meshState?.hostUplink.enabled && (
+        <p className="remote-alert remote-alert--warning" role="status" data-relay-notice="legacy-default-off">
+          <CircleAlert size={15} />
+          <span>
+            {t("예전 기본 중계 서버(공용)를 더 쓰지 않아 접속 허용을 껐습니다. 중계 서버 주소를 넣고 다시 켜 주세요.")}
+          </span>
+          <button type="button" className="icon-button remote-alert__close" aria-label={t("닫기")} onClick={mesh.closeRelayNotice}>
+            <X size={13} aria-hidden="true" />
+          </button>
+        </p>
+      )}
 
       <SettingsSection
         title={t("연결 지도")}

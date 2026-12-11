@@ -8525,6 +8525,15 @@ button.diff-line-number:hover {
   border-color: rgba(227, 179, 106, 0.34);
 }
 
+/* A notice the person may put away. */
+.device-connections .remote-alert__close {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin: -3px -5px -3px auto;
+  color: inherit;
+}
+
 .device-connections .remote-alert--pending {
   color: var(--text-tertiary);
   background: color-mix(in srgb, var(--overlay) 3%, transparent);

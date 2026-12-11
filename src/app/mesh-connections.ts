@@ -38,6 +38,12 @@ export interface MeshConnections {
   saveRelay: () => Promise<boolean>;
   /** SVG markup of the QR for the code this Mac issued, or "". */
   hostQr: string;
+  /**
+   * Whether to say that an update switched the uplink off for using the old shared relay (`MeshState.relayNotice`).
+   * The host is told at once that it was said, so it shows on this visit only, until closed.
+   */
+  relayNotice: boolean;
+  closeRelayNotice: () => void;
 }
 
 /** The mesh as React state, or `null` where there is no desktop bridge. */
@@ -47,6 +53,7 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
   const [error, setError] = useState("");
   const [relayDraft, setRelayDraft] = useState("");
   const [hostQr, setHostQr] = useState("");
+  const [relayNotice, setRelayNotice] = useState(false);
   // Bumped by every call; a poll that started before an action must not undo it.
   const generation = useRef(0);
   const busyRef = useRef<string | null>(null);
@@ -55,15 +62,25 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
   // Whether the error on screen is a failed read of the state rather than a failed action: a later
   // poll may take back its own kind, never the reason an action did not happen.
   const readFailed = useRef(false);
+  const noticeTaken = useRef(false);
 
-  const adopt = useCallback((next: MeshState) => {
-    setState(next);
-    if (!draftSeeded.current) {
-      draftSeeded.current = true;
-      const stored = next.hostUplink.relayUrl;
-      setRelayDraft(isDefaultRelay(stored, next.defaultRelayUrl) ? "" : stored.trim());
-    }
-  }, []);
+  const adopt = useCallback(
+    (next: MeshState) => {
+      setState(next);
+      if (!draftSeeded.current) {
+        draftSeeded.current = true;
+        const stored = next.hostUplink.relayUrl;
+        setRelayDraft(isDefaultRelay(stored, next.defaultRelayUrl) ? "" : stored.trim());
+      }
+      if (next.relayNotice && !noticeTaken.current) {
+        noticeTaken.current = true;
+        setRelayNotice(true);
+        // A notice that fails to clear on the host comes back next visit, which is better than never showing it.
+        void bridge?.dismissRelayNotice().catch(() => undefined);
+      }
+    },
+    [bridge],
+  );
 
   /**
    * Rereads the state. Asked for (the first load, 새로고침), it reports the outcome; on the timer it
@@ -165,6 +182,8 @@ export function useMesh(bridge: MeshDesktopBridge | undefined): MeshConnections 
     setRelayDraft,
     relay: savedRelay(state?.hostUplink.relayUrl, defaultRelay),
     hostQr,
+    relayNotice,
+    closeRelayNotice: () => setRelayNotice(false),
     setAllowed: (enabled) =>
       run("uplink", () => bridge.setHostUplink({ enabled, relayUrl: relayToSend() })),
     saveRelay: () =>

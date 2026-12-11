@@ -22,6 +22,7 @@ export const MESH_IPC = {
   issueHostPairing: "agent-control:mesh:issue-host-pairing",
   clearHostPairing: "agent-control:mesh:clear-host-pairing",
   revokePairedDevice: "agent-control:mesh:revoke-paired-device",
+  dismissRelayNotice: "agent-control:mesh:dismiss-relay-notice",
   foundMesh: "agent-control:mesh:found-mesh",
   revokeMeshMember: "agent-control:mesh:revoke-mesh-member",
   renameMeshMember: "agent-control:mesh:rename-mesh-member",
@@ -134,6 +135,11 @@ export interface MeshState {
   machines: RemoteMachineSummary[];
   hostUplink: HostUplinkState;
   ledger?: MeshLedgerSummary;
+  /**
+   * "legacy-default-off": an update switched the host uplink off because it was on with the old shared relay, which
+   * Peacock no longer reaches (#293). The 기기 연결 page says so once, then calls `dismissRelayNotice`.
+   */
+  relayNotice?: "legacy-default-off";
 }
 
 export interface PairCodeLookupResult {
@@ -281,6 +287,8 @@ export interface MeshDesktopBridge {
   issueHostPairing(): Promise<MeshState>;
   clearHostPairing(): Promise<MeshState>;
   revokePairedDevice(deviceId: string): Promise<MeshState>;
+  /** The page has shown `relayNotice`: it is not reported again. */
+  dismissRelayNotice(): Promise<MeshState>;
   foundMesh(name?: string): Promise<MeshState>;
   revokeMeshMember(input: { signPub: string; reason: "revoke" | "compromised" | "leave" }): Promise<MeshState>;
   renameMeshMember(input: { signPub: string; name: string }): Promise<MeshState>;

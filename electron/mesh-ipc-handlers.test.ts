@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -86,10 +86,11 @@ describe("mesh IPC without a relay address", () => {
     for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
   });
 
-  function realFixture() {
+  function realFixture(prepare?: (directory: string) => void) {
     handled.clear();
     const directory = mkdtempSync(path.join(tmpdir(), "peacock-mesh-ipc-"));
     directories.push(directory);
+    prepare?.(directory);
     const store = new MeshStore(directory);
     const uplink = new PeacockHostUplink({
       store,
@@ -118,6 +119,24 @@ describe("mesh IPC without a relay address", () => {
     await expect(call(MESH_IPC.setHostUplink, { enabled: true, relayUrl: "  " })).rejects.toThrow(MESSAGE);
     await expect(call(MESH_IPC.issueHostPairing)).rejects.toThrow(MESSAGE);
     expect(store.hostUplinkConfig.enabled).toBe(false);
+  });
+
+  it("says once that an update switched the uplink off for the old shared relay", async () => {
+    const { call } = realFixture((directory) => {
+      // An older build's file: the uplink on with the old default, and no clearing done yet.
+      new MeshStore(directory);
+      const file = path.join(directory, "doriterm-mesh.json");
+      const state = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      delete state.legacyDefaultRelayCleared;
+      state.hostUplink = { enabled: true, relayUrl: "https://relay-doriface.omo.dev" };
+      writeFileSync(file, JSON.stringify(state));
+    });
+    const first = (await call(MESH_IPC.getState)) as MeshState;
+    expect(first.relayNotice).toBe("legacy-default-off");
+    expect(first.hostUplink).toMatchObject({ enabled: false, relayUrl: "" });
+    expect(((await call(MESH_IPC.getState)) as MeshState).relayNotice).toBe("legacy-default-off");
+    expect(((await call(MESH_IPC.dismissRelayNotice)) as MeshState).relayNotice).toBeUndefined();
+    expect(((await call(MESH_IPC.getState)) as MeshState).relayNotice).toBeUndefined();
   });
 
   it("rejects looking a code up and pairing by it", async () => {

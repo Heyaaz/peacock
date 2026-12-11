@@ -143,6 +143,30 @@ describe("useMesh", () => {
     }
   });
 
+  it("says once why an update switched the uplink off, and tells the host it was said", async () => {
+    vi.useFakeTimers();
+    const dismissRelayNotice = vi.fn(async () => state("", ""));
+    const getState = vi
+      .fn<() => Promise<MeshState>>()
+      .mockResolvedValueOnce({ ...state("", ""), relayNotice: "legacy-default-off" })
+      .mockResolvedValue(state("", ""));
+    const mesh = await hook({ getState, dismissRelayNotice });
+    try {
+      expect(mesh.current().relayNotice).toBe(true);
+      expect(dismissRelayNotice).toHaveBeenCalledOnce();
+      // The host no longer reports it, but this visit keeps showing it until it is closed.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mesh.current().relayNotice).toBe(true);
+      await act(async () => mesh.current().closeRelayNotice());
+      expect(mesh.current().relayNotice).toBe(false);
+      expect(dismissRelayNotice).toHaveBeenCalledOnce();
+    } finally {
+      mesh.unmount();
+    }
+  });
+
   it("keeps an action's error through the rereads, until the next action", async () => {
     vi.useFakeTimers();
     const getState = vi.fn(async () => state("", ""));

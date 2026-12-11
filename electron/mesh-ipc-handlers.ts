@@ -40,6 +40,7 @@ export function registerMeshIpcHandlers(
     machines: deps.machines.listSummaries(),
     hostUplink: deps.uplink.state(),
     ledger: deps.ledger.summary(),
+    ...(deps.store.legacyRelaySwitchedOff ? { relayNotice: "legacy-default-off" as const } : {}),
   });
 
   const channels: string[] = [];
@@ -187,6 +188,11 @@ export function registerMeshIpcHandlers(
   handle(MESH_IPC.revokePairedDevice, (raw: unknown) => {
     const deviceId = asString(raw, "deviceId");
     deps.uplink.revokeDevice(deviceId);
+    return buildState();
+  });
+
+  handle(MESH_IPC.dismissRelayNotice, () => {
+    deps.store.dismissLegacyRelayNotice();
     return buildState();
   });
 

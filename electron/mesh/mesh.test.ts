@@ -171,16 +171,48 @@ describe("MeshStore relay address (#293)", () => {
     }
   });
 
-  it("keeps an address that may have been chosen: one the uplink is on with, or any other", () => {
+  it("clears the old default from an uplink that is on too, switches it off, and keeps that to say once", () => {
+    const dir = makeTempDir();
+    new MeshStore(dir);
+    writeLegacyState(dir, { enabled: true, relayUrl: `${LEGACY}/` });
+    const migrated = new MeshStore(dir);
+    expect(migrated.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(migrated.legacyRelaySwitchedOff).toBe(true);
+    // Not seen yet: still there after a restart, and nothing starts the uplink.
+    const restarted = new MeshStore(dir);
+    expect(restarted.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(restarted.legacyRelaySwitchedOff).toBe(true);
+    restarted.dismissLegacyRelayNotice();
+    expect(restarted.legacyRelaySwitchedOff).toBe(false);
+    expect(new MeshStore(dir).legacyRelaySwitchedOff).toBe(false);
+  });
+
+  it("has nothing to say for an uplink that was off, or once it is switched back on", () => {
+    const off = makeTempDir();
+    new MeshStore(off);
+    writeLegacyState(off, { enabled: false, relayUrl: LEGACY });
+    expect(new MeshStore(off).legacyRelaySwitchedOff).toBe(false);
+
     const on = makeTempDir();
     new MeshStore(on);
     writeLegacyState(on, { enabled: true, relayUrl: LEGACY });
-    expect(new MeshStore(on).hostUplinkConfig).toEqual({ enabled: true, relayUrl: LEGACY });
+    const store = new MeshStore(on);
+    store.setHostUplinkConfig({ relayUrl: "http://100.64.0.1:8787" });
+    expect(store.legacyRelaySwitchedOff).toBe(true);
+    store.setHostUplinkConfig({ enabled: true });
+    expect(store.legacyRelaySwitchedOff).toBe(false);
+    expect(new MeshStore(on).legacyRelaySwitchedOff).toBe(false);
+  });
 
-    const own = makeTempDir();
-    new MeshStore(own);
-    writeLegacyState(own, { enabled: false, relayUrl: "http://100.64.0.1:8787" });
-    expect(new MeshStore(own).hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+  it("keeps any other address, on or off", () => {
+    for (const enabled of [true, false]) {
+      const own = makeTempDir();
+      new MeshStore(own);
+      writeLegacyState(own, { enabled, relayUrl: "http://100.64.0.1:8787" });
+      const store = new MeshStore(own);
+      expect(store.hostUplinkConfig).toEqual({ enabled, relayUrl: "http://100.64.0.1:8787" });
+      expect(store.legacyRelaySwitchedOff).toBe(false);
+    }
   });
 
   it("clears the old default once, so the same address typed in later is kept", () => {
@@ -204,9 +236,9 @@ describe("MeshStore relay address (#293)", () => {
       noiseStaticPub: remote.noise.publicKey,
       relayUrl: LEGACY,
     });
-    writeLegacyState(dir, { enabled: false, relayUrl: LEGACY });
+    writeLegacyState(dir, { enabled: true, relayUrl: LEGACY });
     const reloaded = new MeshStore(dir);
-    expect(reloaded.hostUplinkConfig.relayUrl).toBe("");
+    expect(reloaded.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
     expect(reloaded.getMachine(saved.id)?.relayUrl).toBe(LEGACY);
   });
 });
