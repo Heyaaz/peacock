@@ -31,7 +31,8 @@ export function registerRemoteIpcHandlers(
     ipcMain.handle(channel, security.guarded((_event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => handler(...args)));
   };
   handle(REMOTE_IPC.getState, () => service.state());
-  handle(REMOTE_IPC.refresh, () => service.state());
+  // 상태 다시 확인 asks Tailscale again; the plain read may answer from the last few seconds.
+  handle(REMOTE_IPC.refresh, () => service.refresh());
   handle(REMOTE_IPC.setEnabled, (enabled) => {
     if (typeof enabled !== "boolean") throw new Error("Enabled must be a boolean");
     return service.setEnabled(enabled);

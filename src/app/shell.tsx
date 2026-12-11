@@ -565,29 +565,6 @@ export default function App() {
     setBrowserOpen(true);
   }, []);
 
-  const toggleBrowserPane = useCallback((): void => {
-    setBrowserOpen((open) => {
-      if (!open) setFilesPane((current) => ({ ...current, open: false }));
-      return !open;
-    });
-  }, []);
-
-  const toggleFilesPane = useCallback(
-    (workspace?: string, machineId?: string, machineLabel?: string): void => {
-      setFilesPane((current) => {
-        if (current.open && current.machineId === machineId) return { open: false };
-        setBrowserOpen(false);
-        return {
-          open: true,
-          directory: workspace,
-          ...(machineId ? { machineId } : {}),
-          ...(machineLabel ? { machineLabel } : {}),
-        };
-      });
-    },
-    [],
-  );
-
   const openRemoteSession = useCallback(
     (sessionId: string): void => {
       setSettingsOpen(false);
@@ -1622,18 +1599,25 @@ export default function App() {
 
   const remoteViewOnly = remoteStatus?.permission === "view";
 
-  // The panels on the right of the conversation. The header holds one button for them all; it opens
-  // the list of panels (panel-launcher.tsx), which stands in the side slot while no panel is open and
-  // is replaced by the one chosen. Which panels a session can open, and when each is drawn, is what
-  // each header button and panel condition said before the list: the two are kept here, side by side.
-  const chatShown = viewSurface === "chat";
+  // The panels on the right of the conversation, or of a terminal session's terminal. The header holds
+  // one button for them all; it opens the list of panels (panel-launcher.tsx), which stands in the side
+  // slot while no panel is open and is replaced by the one chosen. Which panels a session can open, and
+  // when each is drawn, is what each header button and panel condition said before the list: the two
+  // are kept here, side by side.
+  // A terminal session has one screen and no conversation: of the chat's panels it has the browser, the
+  // files and the changed files, and `viewSurface` (the last choice of some chat) says nothing about it.
+  const chatShown = !terminalSession && viewSurface === "chat";
   const sideChatOffered = Boolean(askSideBackend && !agentChat && selectedCapabilities?.sideQuestion);
-  const diffOffered = !agentChat && (!rpcChat || Boolean(selectedCapabilities?.git));
+  // a terminal session reads the folder's git when its catalog entry says it can (the shell has none)
+  const diffOffered = terminalSession
+    ? Boolean(selectedCapabilities?.git)
+    : !agentChat && (!rpcChat || Boolean(selectedCapabilities?.git));
+  const diffScreenShown = chatShown || Boolean(terminalSession);
   const inspectorOffered = !agentChat && !rpcChat;
   const sidePanelShown = chatShown && sideChatOffered && sideOpen;
   const subagentsPanelShown = chatShown && ompChat !== null && subagentsOpen;
   const inspectorShown = chatShown && inspectorOffered && inspectorOpen;
-  const diffShown = chatShown && diffOffered && diffOpen;
+  const diffShown = diffScreenShown && diffOffered && diffOpen;
   const filesShown = !browserOpen && filesPane.open;
   const sidePanelsShown =
     sidePanelShown || subagentsPanelShown || inspectorShown || diffShown || browserOpen || filesShown;
@@ -1642,10 +1626,16 @@ export default function App() {
     setFilesPane((current) => ({ ...current, open: false }));
     setBrowserOpen(true);
   }, []);
-  const openFilesPanel = useCallback((directory: string): void => {
+  // a terminal session on another machine lists that machine's folder (`filesPaneDirectory`)
+  const openFilesPanel = useCallback((directory: string, machineId?: string, machineLabel?: string): void => {
     setLauncherOpen(false);
     setBrowserOpen(false);
-    setFilesPane({ open: true, directory });
+    setFilesPane({
+      open: true,
+      directory,
+      ...(machineId ? { machineId } : {}),
+      ...(machineLabel ? { machineLabel } : {}),
+    });
   }, []);
   const openDiffPanel = useCallback((): void => {
     setLauncherOpen(false);
@@ -1678,19 +1668,23 @@ export default function App() {
     setLauncherOpen(true);
   }, [closeSidePanels]);
   // what the list offers this session: a panel only where its own button used to be, and a panel that
-  // is drawn on the conversation's screen only while that screen is up
+  // is drawn on the conversation's screen only while that screen is up. A terminal session is offered
+  // the browser, the files and the changed files, and neither the tree nor the hand-off.
   const launcherActions: Omit<PanelLauncherProps, "onClose"> =
-    selectedSession && !terminalSession
+    selectedSession
       ? {
           ...(window.agentControlDesktop?.browserPane ? { onOpenBrowser: openBrowserPanel } : {}),
           ...(window.agentControlDesktop?.mesh
-            ? { onOpenFiles: () => openFilesPanel(selectedSession.workspace) }
+            ? {
+                onOpenFiles: () =>
+                  openFilesPanel(selectedSession.workspace, terminalSession?.machineId, terminalSession?.machineName),
+              }
             : {}),
-          ...(chatShown && diffOffered ? { onOpenDiff: openDiffPanel } : {}),
+          ...(diffScreenShown && diffOffered ? { onOpenDiff: openDiffPanel } : {}),
           ...(chatShown && inspectorOffered ? { onOpenInspector: openInspectorPanel } : {}),
           ...(chatShown && ompChat ? { onOpenSubagents: openSubagentsPanel } : {}),
           ...(chatShown && sideChatOffered ? { onOpenSideChat: openSideChatPanel } : {}),
-          ...(selectedCapabilities?.sessionTree && backend.getSessionTree
+          ...(!terminalSession && selectedCapabilities?.sessionTree && backend.getSessionTree
             ? {
                 onOpenTree: () => {
                   setLauncherOpen(false);
@@ -1698,7 +1692,7 @@ export default function App() {
                 },
               }
             : {}),
-          ...(backend.handoffSessions && !remoteViewOnly && canHandoffFrom(selectedSession)
+          ...(!terminalSession && backend.handoffSessions && !remoteViewOnly && canHandoffFrom(selectedSession)
             ? {
                 onHandoff: () => {
                   setLauncherOpen(false);
@@ -1933,21 +1927,9 @@ export default function App() {
           git={selectedGit}
           changedFiles={Boolean(selectedCapabilities?.git)}
           diffOpen={diffOpen}
-          onToggleDiff={() => setDiffOpen((open) => !open)}
           splitEnabled={Boolean(window.agentControlDesktop?.terminal)}
-          browserOpen={browserOpen}
-          onToggleBrowser={window.agentControlDesktop?.browserPane ? toggleBrowserPane : undefined}
-          filesOpen={filesPane.open}
-          onToggleFiles={
-            window.agentControlDesktop?.mesh
-              ? () =>
-                  toggleFilesPane(
-                    terminalSession.workspace,
-                    terminalSession.machineId,
-                    terminalSession.machineName,
-                  )
-              : undefined
-          }
+          panelsOpen={launcherShown || sidePanelsShown}
+          {...(panelListOffered || launcherShown || sidePanelsShown ? { onTogglePanels: togglePanels } : {})}
           onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
           onOpenFilePath={
             window.agentControlDesktop?.mesh
@@ -1967,6 +1949,7 @@ export default function App() {
                   initialUrl={browserUrl}
                   machineId={terminalSession.machineId}
                   onClose={() => setBrowserOpen(false)}
+                  {...(panelListOffered ? { onBack: showPanelList } : {})}
                   onMountedChange={setBrowserMounted}
                   dismissedResult={dismissedHelpResult}
                   onDismissResult={dismissHelpResult}
@@ -1980,7 +1963,13 @@ export default function App() {
                 initialFilePath={filesPane.filePath}
                 connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
+                {...(panelListOffered ? { onBack: showPanelList } : {})}
               />
+            ) : launcherShown ? (
+              // in the same slot as in a chat (kind and width), where nothing else is open
+              <ResizableSidePanel kind="launcher">
+                <PanelLauncher {...launcherActions} onClose={closeLauncher} />
+              </ResizableSidePanel>
             ) : undefined
           }
           panel={
@@ -1996,6 +1985,7 @@ export default function App() {
               onScopeChange={setDiffScope}
               // typed into the terminal, so only while the agent reports that it can take it
               onSubmitReview={remoteViewOnly || !selectedCapabilities?.send ? undefined : submitReview}
+              {...(panelListOffered ? { onBack: showPanelList } : {})}
             />
           }
         />

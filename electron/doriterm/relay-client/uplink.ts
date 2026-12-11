@@ -56,7 +56,7 @@ export interface SessionRefusal {
 }
 
 export interface UplinkOptions {
-  /** e.g. `https://relay-doriface.omo.dev`. */
+  /** e.g. `https://relay.example.com`. */
   readonly relayUrl: string;
   readonly signer: HostSigner;
   /** Called for every client session the relay opens; the link ends when the client leaves or the uplink drops. */

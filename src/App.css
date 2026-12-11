@@ -8152,29 +8152,15 @@ button.diff-line-number:hover {
 }
 
 /*
-   Remote settings panel (desktop host)
+   Remote access pieces on 기기 연결 (remote-access-panel.tsx)
 
-   These classes are used only by the panel, and every text block is allowed to
-   wrap inside its own grid track, so a long MagicDNS address cannot widen the
-   dialog or squeeze a control into a vertical stack. Lists and toolbars wrap
-   instead of relying on the window width, because the settings content column is
-   narrower than the window.
+   Every text block is allowed to wrap inside its own grid track, so a long
+   MagicDNS address cannot widen the dialog or squeeze a control into a vertical
+   stack. Lists and toolbars wrap instead of relying on the window width, because
+   the settings content column is narrower than the window.
 */
 
-.remote-panel {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-
-.remote-panel h3 {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 620;
-}
-
-.remote-panel p {
+.device-connections :is(.remote-status, .remote-pairing, .remote-advanced__body) p {
   margin: 0;
   color: var(--text-tertiary);
   font-size: 11px;
@@ -8182,13 +8168,13 @@ button.diff-line-number:hover {
   overflow-wrap: anywhere;
 }
 
-.remote-panel strong {
+.device-connections :is(.remote-status, .remote-pairing, .remote-advanced__body) strong {
   color: var(--text-primary);
   font-size: 11.5px;
   font-weight: 560;
 }
 
-.remote-panel small {
+.device-connections :is(.remote-status, .remote-pairing, .remote-advanced__body) small {
   color: var(--text-tertiary);
   font-size: 10.5px;
   font-weight: 400;
@@ -8196,17 +8182,13 @@ button.diff-line-number:hover {
   overflow-wrap: anywhere;
 }
 
-.remote-panel .remote-card {
+.device-connections .remote-status {
   display: grid;
   gap: 12px;
   min-width: 0;
-  padding: 14px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
 }
 
-.remote-panel .remote-card__head {
+.device-connections .remote-card__head {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -8214,33 +8196,10 @@ button.diff-line-number:hover {
   gap: 10px;
 }
 
-.remote-panel .remote-count {
-  min-width: 21px;
-  padding: 1px 7px;
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 600;
-  text-align: center;
-  background: color-mix(in srgb, var(--overlay) 6%, transparent);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-}
-
-/* The enabled control: a real switch, never a squeezed button label. */
-.remote-panel .remote-toggle {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 18px;
-}
-
-.remote-panel .remote-toggle__text {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-}
-
-.remote-panel .remote-switch {
+/* An on/off control: a real switch, never a squeezed button label. */
+.device-connections .remote-switch {
   display: inline-flex;
+  flex: 0 0 auto;
   height: 30px;
   align-items: center;
   gap: 9px;
@@ -8254,16 +8213,16 @@ button.diff-line-number:hover {
   border-radius: 999px;
 }
 
-.remote-panel .remote-switch:hover {
+.device-connections .remote-switch:hover {
   background: color-mix(in srgb, var(--overlay) 7.5%, transparent);
 }
 
-.remote-panel .remote-switch:disabled {
+.device-connections .remote-switch:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.remote-panel .remote-switch__track {
+.device-connections .remote-switch__track {
   position: relative;
   display: block;
   width: 34px;
@@ -8273,7 +8232,7 @@ button.diff-line-number:hover {
   transition: background 140ms ease;
 }
 
-.remote-panel .remote-switch__thumb {
+.device-connections .remote-switch__thumb {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -8284,36 +8243,37 @@ button.diff-line-number:hover {
   transition: transform 140ms ease, background 140ms ease;
 }
 
-.remote-panel .remote-switch.is-on {
+.device-connections .remote-switch.is-on,
+.device-connections .remote-switch.is-on:hover:not(:disabled) {
   color: var(--text-primary);
   background: rgba(240, 100, 22, 0.16);
   border-color: rgba(240, 100, 22, 0.5);
 }
 
-.remote-panel .remote-switch.is-on .remote-switch__track {
+.device-connections .remote-switch.is-on .remote-switch__track {
   background: rgba(240, 100, 22, 0.9);
 }
 
-.remote-panel .remote-switch.is-on .remote-switch__thumb {
+.device-connections .remote-switch.is-on .remote-switch__thumb {
   background: #fff;
   transform: translateX(14px);
 }
 
-/* Connection status and the address the phone opens. */
-.remote-panel .remote-status__line {
+/* Tailscale's state and the address the phone opens. */
+.device-connections .remote-status__line {
   display: grid;
   grid-template-columns: 10px minmax(0, 1fr);
   align-items: start;
   gap: 10px;
 }
 
-.remote-panel .remote-status__text {
+.device-connections .remote-status__text {
   display: grid;
   gap: 3px;
   min-width: 0;
 }
 
-.remote-panel .remote-status__dot {
+.device-connections .remote-status__dot {
   width: 9px;
   height: 9px;
   margin-top: 3px;
@@ -8321,19 +8281,19 @@ button.diff-line-number:hover {
   border-radius: 999px;
 }
 
-.remote-panel .remote-status__dot.is-on {
+.device-connections .remote-status__dot.is-on {
   background: var(--success);
 }
 
-.remote-panel .remote-status__dot.is-warn {
+.device-connections .remote-status__dot.is-warn {
   background: var(--warning);
 }
 
-.remote-panel .remote-status__dot.is-off {
+.device-connections .remote-status__dot.is-off {
   background: var(--danger);
 }
 
-.remote-panel .remote-address {
+.device-connections .remote-address {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -8344,7 +8304,7 @@ button.diff-line-number:hover {
   border-radius: 9px;
 }
 
-.remote-panel .remote-address__value {
+.device-connections .remote-address__value {
   min-width: 0;
   color: var(--text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -8353,20 +8313,22 @@ button.diff-line-number:hover {
   overflow-wrap: anywhere;
 }
 
-.remote-panel .remote-address__value.is-empty {
+.device-connections .remote-address__value.is-empty {
   color: var(--text-tertiary);
   font-family: inherit;
 }
 
-.remote-panel .remote-address__actions {
+.device-connections .remote-address__actions {
   display: flex;
   gap: 6px;
 }
 
-.remote-panel .remote-icon-button {
+.device-connections .remote-icon-button {
   display: inline-grid;
+  flex: 0 0 auto;
   width: 28px;
   height: 28px;
+  padding: 0;
   place-items: center;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--overlay) 5.5%, transparent);
@@ -8375,28 +8337,28 @@ button.diff-line-number:hover {
   text-decoration: none;
 }
 
-.remote-panel .remote-icon-button:hover {
+.device-connections .remote-icon-button:hover {
   color: var(--text-primary);
   background: color-mix(in srgb, var(--overlay) 9%, transparent);
 }
 
-.remote-panel .remote-icon-button:disabled {
+.device-connections .remote-icon-button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.remote-panel .remote-icon-button.is-done {
+.device-connections .remote-icon-button.is-done {
   color: var(--success);
   border-color: rgba(103, 214, 165, 0.42);
 }
 
-.remote-panel .remote-icon-button--danger:hover {
+.device-connections .remote-icon-button--danger:hover {
   color: #fff;
   background: rgba(169, 71, 79, 0.85);
   border-color: transparent;
 }
 
-.remote-panel .remote-guidance {
+.device-connections .remote-guidance {
   display: grid;
   gap: 5px;
   margin: 0;
@@ -8404,7 +8366,7 @@ button.diff-line-number:hover {
   list-style: none;
 }
 
-.remote-panel .remote-guidance li {
+.device-connections .remote-guidance li {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -8414,34 +8376,30 @@ button.diff-line-number:hover {
   line-height: 1.5;
 }
 
-.remote-panel .remote-guidance strong {
+.device-connections .remote-guidance strong {
   font-size: 11px;
   color: var(--text-secondary);
 }
 
-/* Pairing: same weight for both codes, and one clear live code. */
-.remote-panel .remote-pairing {
-  gap: 13px;
-}
-
-.remote-panel .remote-pairing__text {
+/* Connection codes: same weight for both, and one clear live code. */
+.device-connections .remote-pairing {
   display: grid;
-  gap: 5px;
+  gap: 13px;
   min-width: 0;
 }
 
-.remote-panel .remote-pairing__actions {
+.device-connections .remote-pairing__actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
   gap: 8px;
 }
 
-.remote-panel .remote-pairing__actions button {
+.device-connections .remote-pairing__actions button {
   justify-content: center;
   white-space: nowrap;
 }
 
-.remote-panel .remote-code {
+.device-connections .remote-code {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -8452,33 +8410,35 @@ button.diff-line-number:hover {
   border-radius: 9px;
 }
 
-.remote-panel .remote-code.is-expired {
+.device-connections .remote-code.is-expired {
   border-color: rgba(238, 123, 123, 0.45);
 }
 
-.remote-panel .remote-code__value {
+.device-connections .remote-code__value {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
 
-.remote-panel .remote-code__value code {
+.device-connections .remote-code__value code {
   color: var(--text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 18px;
   letter-spacing: 0.2em;
 }
 
-.remote-panel .remote-code__actions {
+.device-connections .remote-code__actions {
   display: flex;
   gap: 6px;
 }
 
-.remote-panel .remote-hint {
+.device-connections .remote-hint {
+  margin: 0;
   color: var(--text-secondary);
+  font-size: 11px;
 }
 
-.remote-panel .remote-qr {
+.device-connections .remote-qr {
   display: grid;
   width: 176px;
   justify-self: center;
@@ -8488,132 +8448,14 @@ button.diff-line-number:hover {
   border-radius: 9px;
 }
 
-.remote-panel .remote-qr svg {
+.device-connections .remote-qr svg {
   display: block;
   width: 100%;
   height: auto;
 }
 
-/* Paired devices: one row per device, wrapping before it overflows. */
-.remote-panel .remote-devices {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.remote-panel .remote-devices li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-}
-
-.remote-panel .remote-devices__meta {
-  display: grid;
-  flex: 1 1 150px;
-  gap: 3px;
-  min-width: 0;
-}
-
-.remote-panel .remote-devices__actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.remote-panel .remote-devices__actions select {
-  height: 28px;
-  padding: 0 7px;
-  color: var(--text-secondary);
-  font-size: 11px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-strong);
-  border-radius: 7px;
-}
-
-.remote-panel .remote-empty {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  grid-template-areas:
-    "icon title"
-    "icon hint";
-  gap: 2px 10px;
-  padding: 12px;
-  background: color-mix(in srgb, var(--overlay) 2%, transparent);
-  border: 1px dashed var(--border-strong);
-  border-radius: 9px;
-}
-
-.remote-panel .remote-empty svg {
-  grid-area: icon;
-  margin-top: 1px;
-  color: var(--text-tertiary);
-}
-
-.remote-panel .remote-empty strong {
-  grid-area: title;
-  color: var(--text-secondary);
-}
-
-.remote-panel .remote-empty small {
-  grid-area: hint;
-}
-
-/* Advanced: the loopback port stays reachable but out of the way. */
-.remote-panel .remote-advanced {
-  padding: 0;
-  overflow: hidden;
-}
-
-.remote-panel .remote-advanced > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  color: var(--text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-  list-style: none;
-}
-
-.remote-panel .remote-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-
-.remote-panel .remote-advanced > summary:hover {
-  color: var(--text-primary);
-}
-
-.remote-panel .remote-advanced__chevron {
-  flex: 0 0 auto;
-  color: var(--text-tertiary);
-  transition: transform 140ms ease;
-}
-
-.remote-panel .remote-advanced[open] .remote-advanced__chevron {
-  transform: rotate(180deg);
-}
-
-.remote-panel .remote-advanced__title {
-  font-weight: 560;
-}
-
-.remote-panel .remote-advanced__meta {
-  margin-left: auto;
-  color: var(--text-tertiary);
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-
-.remote-panel .remote-advanced__body {
+/* The loopback port, behind 고급. */
+.device-connections .remote-advanced__body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -8623,24 +8465,25 @@ button.diff-line-number:hover {
   border-top: 1px solid var(--border);
 }
 
-.remote-panel .remote-advanced__text {
+.device-connections .remote-advanced__text {
   display: grid;
   flex: 1 1 190px;
   gap: 3px;
   min-width: 0;
 }
 
-.remote-panel .remote-advanced__text strong {
+.device-connections .remote-advanced__text strong {
   font-size: 11px;
 }
 
-.remote-panel .remote-port {
+.device-connections .remote-port {
   display: flex;
   gap: 7px;
 }
 
-.remote-panel .remote-port input {
+.device-connections .remote-port input {
   width: 92px;
+  min-width: 0;
   height: 28px;
   padding: 0 9px;
   color: var(--text-primary);
@@ -8652,15 +8495,16 @@ button.diff-line-number:hover {
   outline: 0;
 }
 
-.remote-panel .remote-port input:focus {
+.device-connections .remote-port input:focus {
   border-color: rgba(240, 100, 22, 0.58);
 }
 
-/* Loading, warning, and error surfaces. */
-.remote-panel .remote-alert {
+/* Loading, warning, and error surfaces, anywhere on the page. */
+.device-connections .remote-alert {
   display: flex;
   align-items: flex-start;
   gap: 9px;
+  margin: 0;
   padding: 9px 11px;
   color: var(--danger);
   font-size: 11px;
@@ -8670,42 +8514,35 @@ button.diff-line-number:hover {
   border-radius: 9px;
 }
 
-.remote-panel .remote-alert svg {
+.device-connections .remote-alert svg {
   flex: 0 0 auto;
   margin-top: 1px;
 }
 
-.remote-panel .remote-alert--warning {
+.device-connections .remote-alert--warning {
   color: var(--warning);
   background: rgba(227, 179, 106, 0.1);
   border-color: rgba(227, 179, 106, 0.34);
 }
 
-.remote-panel .remote-alert--pending {
+/* A notice the person may put away. */
+.device-connections .remote-alert__close {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin: -3px -5px -3px auto;
+  color: inherit;
+}
+
+.device-connections .remote-alert--pending {
   color: var(--text-tertiary);
   background: color-mix(in srgb, var(--overlay) 3%, transparent);
   border-color: var(--border);
 }
 
-.remote-panel .remote-alert--pending .mini-spinner {
+.device-connections .remote-alert--pending .mini-spinner {
   flex: 0 0 auto;
   margin-top: 5px;
-}
-
-.remote-panel .remote-footnote {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 0 2px;
-  color: var(--text-tertiary);
-  font-size: 10.5px;
-  line-height: 1.5;
-}
-
-.remote-panel .remote-footnote svg {
-  flex: 0 0 auto;
-  margin-top: 1px;
-  color: var(--success);
 }
 
 @media (max-width: 560px) {
@@ -12019,252 +11856,7 @@ button.diff-line-number:hover {
   white-space: nowrap;
 }
 
-/* --- Doriterm Mesh, Embedded Browser Pane, and Remote File Viewer --- */
-
-.mesh-pair-box {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.mesh-mode-tabs {
-  display: flex;
-  gap: 8px;
-}
-
-.mesh-mode-tabs .button-secondary.is-active {
-  border-color: var(--accent);
-  color: var(--text);
-}
-
-.mesh-form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.mesh-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mesh-field--wide {
-  grid-column: 1 / -1;
-}
-
-.mesh-field input {
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 12px;
-}
-
-.mesh-inline-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.mesh-form-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.mesh-checkbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mesh-hint {
-  margin: 0;
-  font-size: 11px;
-  color: var(--muted);
-  grid-column: 1 / -1;
-}
-
-.mesh-machine-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-}
-
-.mesh-machine-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-}
-
-.mesh-machine-card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.mesh-machine-card__title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.mesh-machine-card__actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.mesh-machine-card__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.mesh-meta {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.mesh-status-pill {
-  font-size: 10px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--muted);
-}
-
-.mesh-status-pill--connected {
-  border-color: #22c55e66;
-  color: #4ade80;
-}
-
-.mesh-status-pill--connecting {
-  border-color: #eab30866;
-  color: #facc15;
-}
-
-.mesh-status-pill--error {
-  border-color: #ef444466;
-  color: #f87171;
-}
-
-.mesh-error-line {
-  margin: 0;
-  font-size: 11px;
-  color: #f87171;
-}
-
-.mesh-remote-terminals {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.mesh-remote-term-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  background: var(--surface, rgba(255, 255, 255, 0.03));
-}
-
-.mesh-remote-term-row span {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.mesh-remote-term-row strong {
-  font-size: 12px;
-}
-
-.mesh-remote-term-row small {
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mesh-uplink-config {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px;
-}
-
-.mesh-pairing-offer {
-  display: flex;
-  gap: 14px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.mesh-qr-box {
-  background: #ffffff;
-  padding: 8px;
-  border-radius: 8px;
-  line-height: 0;
-}
-
-.mesh-pairing-details {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12px;
-  min-width: 240px;
-  flex: 1;
-}
-
-.mesh-code-large {
-  font-size: 16px;
-  letter-spacing: 0.08em;
-  padding: 2px 6px;
-}
-
-.mesh-paired-devices {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mesh-paired-devices h4 {
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-}
+/* --- Embedded Browser Pane and Remote File Viewer --- */
 
 /* Embedded side browser & file viewer panes */
 .side-tool-pane {
@@ -12737,168 +12329,1201 @@ button.diff-line-number:hover {
   border: none;
 }
 
-/* --- Devices Topology Map, Terminal Splits, OSC 7501 Banner, Markdown Split Viewer --- */
+/* --- Connection Map (기기 연결), Terminal Splits, OSC 7501 Banner, Markdown Split Viewer --- */
 
+/* The connection map (devices-map.tsx). Node and hub heights, the gap between nodes, and
+   the column edges match NODE_HEIGHT, NODE_GAP, HUB_HEIGHT and COLUMNS there: each line's
+   ends are computed from them, not measured, so the two must move together. */
 .devices-map {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.devices-map__summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.devices-map__summary strong {
-  color: var(--text);
-}
-
-.devices-map__relay-tag {
-  margin-left: auto;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 10px;
-}
-
-.devices-map__canvas {
+  container: devices-map / inline-size;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 12px;
-  align-items: center;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-}
-
-.devices-map__col {
-  display: flex;
-  flex-direction: column;
   gap: 8px;
   min-width: 0;
 }
 
+.devices-map__header {
+  display: grid;
+  grid-template-columns: 30% 40% 30%;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 560;
+}
+
+.devices-map__canvas {
+  position: relative;
+  /* The border is outside the area the lines are drawn in. */
+  height: calc(var(--map-height, 110px) + 2px);
+  min-width: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.devices-map__lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.devices-map__col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.devices-map__col--incoming {
+  left: 10px;
+  right: 70%;
+}
+
+.devices-map__col--computers {
+  left: 70%;
+  right: 10px;
+}
+
 .devices-map__col-label {
-  font-size: 10px;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  display: none;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 560;
 }
 
 .devices-map__hub {
-  display: flex;
-  align-items: center;
-  gap: 0;
+  position: absolute;
+  top: 50%;
+  left: 38%;
+  right: 38%;
+  height: 64px;
+  transform: translateY(-50%);
 }
 
-.devices-map__connector {
-  width: 18px;
-  height: 2px;
-  background: var(--border);
-}
-
-.devices-map__node {
+.devices-map__node,
+.devices-map__self {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface, rgba(255, 255, 255, 0.03));
-  color: var(--text);
+  color: var(--text-primary);
   text-align: left;
   cursor: pointer;
 }
 
-.devices-map__node span {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
+.devices-map__node {
+  flex: 0 0 auto;
+  height: 46px;
+  padding: 0 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
 }
 
-.devices-map__node strong {
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.devices-map__node:hover {
+  background: var(--bg-hover);
 }
 
-.devices-map__node small {
-  font-size: 10px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.devices-map__node.is-selected {
-  border-color: var(--accent);
+.devices-map__node > svg {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
 }
 
 .devices-map__node--connected {
-  border-color: #22c55e66;
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border-strong));
 }
 
 .devices-map__node--connecting {
-  border-color: #eab30866;
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
 }
 
 .devices-map__node--error {
-  border-color: #ef444466;
-  border-style: dashed;
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border-strong));
 }
 
-.devices-map__node--self {
-  padding: 10px 14px;
+.devices-map__node--off {
+  opacity: 0.72;
+}
+
+.devices-map__self {
+  width: 100%;
+  height: 100%;
+  justify-content: center;
+  gap: 9px;
+  padding: 0 12px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-raised));
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 12px;
+}
+
+.devices-map__self > svg {
+  flex: 0 0 auto;
+  color: var(--accent-bright);
+}
+
+.devices-map__node.is-selected,
+.devices-map__self.is-selected {
   border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.devices-map__empty-node {
-  padding: 10px;
-  border: 1px dashed var(--border);
-  border-radius: 8px;
+.devices-map__node-text {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+
+.devices-map__node-text strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.devices-map__node-text small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.devices-map__empty {
+  display: flex;
+  flex: 0 0 auto;
+  height: 46px;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  color: var(--text-tertiary);
   font-size: 11px;
-  color: var(--muted);
-  text-align: center;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
 }
 
-.devices-map__inspector {
-  padding: 10px 12px;
+.devices-map__add {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface, rgba(255, 255, 255, 0.02));
+  border-radius: 6px;
 }
 
-.devices-map__inspector-row {
+.devices-map__add:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--overlay) 9%, transparent);
+}
+
+/* A line's color is its state; a relay line is dashed and wears a lock. */
+.devices-link {
+  color: var(--text-tertiary);
+}
+
+.devices-link--connected {
+  color: var(--success);
+}
+
+.devices-link--connecting {
+  color: var(--warning);
+}
+
+.devices-link--error {
+  color: var(--danger);
+}
+
+.devices-link--off {
+  color: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+}
+
+.devices-link__line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.devices-link--relay .devices-link__line {
+  stroke-dasharray: 5 4;
+}
+
+/* Moving dots on a connected line, toward this Mac on the left and away from it on the right. */
+.devices-link__flow {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 14;
+  animation: devices-flow 1.4s linear infinite;
+}
+
+@keyframes devices-flow {
+  to {
+    stroke-dashoffset: -14.1;
+  }
+}
+
+.devices-map__lock {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  background: var(--bg-card);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* A node's own short line: shown only where the map's lines are not (the stacked layout). */
+.devices-glyph {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+}
+
+.devices-glyph--legend {
+  display: inline-flex;
+}
+
+.devices-map__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 0 2px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+
+.devices-map__legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.devices-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  background: var(--text-tertiary);
+  border-radius: 999px;
+}
+
+.devices-dot--connected {
+  background: var(--success);
+}
+
+.devices-dot--connecting {
+  background: var(--warning);
+}
+
+.devices-dot--error {
+  background: var(--danger);
+}
+
+.devices-dot--off {
+  background: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+}
+
+/* A narrow page: the devices, this Mac and the computers stacked, each node with its own line. */
+@container devices-map (max-width: 520px) {
+  .devices-map__header,
+  .devices-map__lines,
+  .devices-map__lock {
+    display: none;
+  }
+  .devices-map__canvas {
+    display: flex;
+    height: auto;
+    flex-direction: column;
+    gap: 18px;
+    padding: 12px;
+  }
+  .devices-map__col,
+  .devices-map__hub {
+    position: static;
+    transform: none;
+  }
+  .devices-map__col {
+    gap: 8px;
+  }
+  .devices-map__col-label {
+    display: block;
+  }
+  .devices-map__hub {
+    position: relative;
+    height: 54px;
+  }
+  .devices-map__hub::before,
+  .devices-map__hub::after {
+    position: absolute;
+    left: 50%;
+    height: 18px;
+    border-left: 1px dashed var(--border-strong);
+    content: "";
+  }
+  .devices-map__hub::before {
+    bottom: 100%;
+  }
+  .devices-map__hub::after {
+    top: 100%;
+  }
+  .devices-glyph {
+    display: inline-flex;
+  }
+}
+
+/* What opens under the map: a node's detail, or the add-device flow. */
+.device-connections__hint {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.device-detail,
+.add-device {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.device-detail__close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+}
+
+.device-detail__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-right: 30px;
+}
+
+.device-detail__head > svg {
+  color: var(--text-secondary);
+}
+
+.device-detail__head > strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.device-detail__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.device-detail__rows,
+.device-detail__more dl {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+
+.device-detail__row {
+  display: grid;
+  grid-template-columns: minmax(96px, 32%) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.device-detail__row dt {
+  color: var(--text-tertiary);
+}
+
+.device-detail__row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.device-detail__row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.device-detail__code {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.device-detail__hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.device-detail__muted {
+  color: var(--text-tertiary);
+}
+
+.device-detail__error {
+  color: var(--danger);
+  font-size: 10.5px;
+}
+
+.device-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.device-detail__danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.device-detail__terminals {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.device-detail__terminal {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: var(--bg-raised);
+  border-radius: 7px;
 }
 
-.devices-map__inspector-row > div {
-  display: flex;
-  flex-direction: column;
+.device-detail__terminal > span {
+  display: grid;
+  min-width: 0;
   gap: 2px;
 }
 
-.devices-map__inspector-row strong {
+.device-detail__terminal strong {
+  color: var(--text-primary);
   font-size: 12px;
 }
 
-.devices-map__inspector-row small {
+.device-detail__terminal small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-detail__more > summary {
+  color: var(--text-secondary);
   font-size: 11px;
-  color: var(--muted);
+  cursor: pointer;
+}
+
+.device-detail__more[open] > summary {
+  margin-bottom: 8px;
+}
+
+/* + 기기 추가 (add-device-flow.tsx). */
+.add-device {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.add-device__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.add-device__head > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.add-device__head > .icon-button {
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+}
+
+.add-device__steps {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  list-style: none;
+}
+
+.add-device__steps .is-current {
+  color: var(--text-primary);
+  font-weight: 560;
+}
+
+.add-device__steps .is-done {
+  color: var(--success);
+}
+
+.add-device__choices,
+.add-device__modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.add-device__choice,
+.add-device__modes > button {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  color: var(--text-primary);
+  text-align: left;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.add-device__choice:hover,
+.add-device__modes > button:hover {
+  background: var(--bg-hover);
+}
+
+.add-device__choice > svg {
+  color: var(--accent-bright);
+}
+
+.add-device__choice strong,
+.add-device__modes strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.add-device__choice small,
+.add-device__modes small {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.add-device__modes > button.is-active {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-raised));
+  border-color: var(--accent);
+}
+
+.add-device__back,
+.add-device__more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.add-device__back:hover,
+.add-device__more:hover {
+  color: var(--text-primary);
+}
+
+.add-device__list {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.add-device__step {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.add-device__step-index {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  color: var(--accent-bright);
+  font-size: 11px;
+  font-weight: 650;
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  border-radius: 999px;
+}
+
+.add-device__step-body {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.add-device__step-body h4 {
+  margin: 2px 0 0;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.add-device__switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.add-device__switch-row p {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.add-device__switch-row small {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.add-device__note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.add-device__form,
+.add-device__relay {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.add-device__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.add-device__tabs .is-active {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.add-device__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.add-device__actions--start {
+  justify-content: flex-start;
+}
+
+.device-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.device-field > small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.device-field input,
+.device-field__row input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  color: var(--text-primary);
+  font-size: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  outline: 0;
+}
+
+.device-field input:focus,
+.device-field__row input:focus {
+  border-color: rgba(240, 100, 22, 0.58);
+}
+
+.device-field__row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.device-field__row input {
+  flex: 1 1 auto;
+}
+
+.device-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+/* The QR, code and security code this Mac issued for another computer. */
+.host-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  background: var(--bg-app);
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+}
+
+.host-offer.is-expired {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.host-offer__qr {
+  flex: 0 0 auto;
+  width: 156px;
+  padding: 8px;
+  line-height: 0;
+  background: #fff;
+  border-radius: 9px;
+}
+
+.host-offer__qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.host-offer__details {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 220px;
+  gap: 10px;
+  margin: 0;
+}
+
+.host-offer__details dt {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+
+.host-offer__details dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 3px 0 0;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.host-offer__details code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.host-offer__details .host-offer__code {
+  font-size: 17px;
+  letter-spacing: 0.18em;
+}
+
+.host-offer__details small {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+}
+
+.host-offer__links {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 어떻게 연결되나요?: three stages through the relay, then the direct path. */
+.device-how {
+  display: grid;
+  min-width: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.device-how__toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.device-how__toggle strong {
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.device-how__chevron,
+.device-advanced__chevron {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  transform: rotate(-90deg);
+  transition: transform 140ms ease;
+}
+
+.device-how__toggle[aria-expanded="true"] .device-how__chevron,
+details[open] > summary .device-advanced__chevron {
+  transform: none;
+}
+
+.device-how__body {
+  display: grid;
+  gap: 14px;
+  padding: 2px 16px 16px;
+}
+
+.device-how__flow {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(28px, 64px) minmax(0, 1fr)
+    minmax(28px, 64px) minmax(0, 1fr);
+  align-items: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-how__stage {
+  display: grid;
+  min-width: 0;
+  justify-items: center;
+  gap: 5px;
+  text-align: center;
+}
+
+.device-how__icon {
+  position: relative;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  color: var(--text-secondary);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+}
+
+.device-how__icon--relay {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+}
+
+.device-how__badge {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  box-sizing: content-box;
+  padding: 2px;
+  color: var(--success);
+  background: var(--bg-card);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+}
+
+.device-how__stage strong {
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.device-how__stage small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.device-how__edge {
+  position: relative;
+  display: grid;
+  height: 38px;
+  place-items: center;
+  color: var(--success);
+}
+
+.device-how__edge::before {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  left: 4px;
+  border-top: 1.5px solid currentColor;
+  content: "";
+}
+
+.device-how__edge--relay::before {
+  border-top-style: dashed;
+}
+
+.device-how__edge > svg {
+  position: relative;
+  box-sizing: content-box;
+  padding: 2px;
+  background: var(--bg-card);
+  border-radius: 999px;
+}
+
+.device-how__direct {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.device-how__mini {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+
+.device-how__mini .device-how__edge {
+  width: 40px;
+  height: 14px;
+}
+
+.device-how__direct p {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* 이 Mac 설정, and the folded parts of the page. */
+.device-connections .settings-toggle-row .device-connections__warn {
+  color: var(--warning);
+}
+
+.device-connections__relay {
+  flex-wrap: wrap;
+}
+
+.device-connections__relay > .device-field__row {
+  flex: 1 1 240px;
+  max-width: 340px;
+}
+
+.device-connections .settings-panel > section.device-connections__block {
+  padding: 12px 14px;
+}
+
+.device-connections .settings-panel > details {
+  border-top: 1px solid var(--border);
+}
+
+.device-connections__more > summary,
+.device-advanced > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.device-connections__more > summary::-webkit-details-marker,
+.device-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.device-connections__more > summary:hover,
+.device-advanced > summary:hover {
+  color: var(--text-primary);
+}
+
+.device-connections__more > summary small,
+.device-advanced > summary small {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.device-advanced {
+  min-width: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.device-advanced > summary > span {
+  color: var(--text-primary);
+  font-weight: 560;
+}
+
+.device-advanced__intro {
+  margin: 0;
+  padding: 0 14px 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.device-trust {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.device-trust__hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.device-trust__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.device-trust__meta code {
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.device-trust__members {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-trust__members li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.device-trust__member {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 180px;
+  gap: 2px;
+}
+
+.device-trust__member strong {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 560;
+}
+
+.device-trust__member small {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.device-trust__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The original term (found, revoke, --compromised), as small print beside the plain name. */
+.device-term {
+  color: var(--text-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 400;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .devices-link__flow {
+    animation: none;
+  }
+  .device-how__chevron,
+  .device-advanced__chevron,
+  .device-connections .remote-switch__track,
+  .device-connections .remote-switch__thumb {
+    transition: none;
+  }
 }
 
 /* Terminal split panes */

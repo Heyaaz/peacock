@@ -22,6 +22,7 @@ export const MESH_IPC = {
   issueHostPairing: "agent-control:mesh:issue-host-pairing",
   clearHostPairing: "agent-control:mesh:clear-host-pairing",
   revokePairedDevice: "agent-control:mesh:revoke-paired-device",
+  dismissRelayNotice: "agent-control:mesh:dismiss-relay-notice",
   foundMesh: "agent-control:mesh:found-mesh",
   revokeMeshMember: "agent-control:mesh:revoke-mesh-member",
   renameMeshMember: "agent-control:mesh:rename-mesh-member",
@@ -100,6 +101,11 @@ export interface HostUplinkState {
   fingerprint: string;
   relayUrl: string;
   activeSessions: number;
+  /**
+   * The paired devices with a session open through the relay right now, by id. The only sure sign
+   * that one is on: a device's `lastSeenAt` moves when a session starts and when it ends, not while it runs.
+   */
+  activeDeviceIds: string[];
   pairing?: MeshPairingOfferView;
   pairedDevices: MeshPairedDeviceView[];
   lastError?: string;
@@ -124,10 +130,16 @@ export interface MeshLedgerSummary {
 
 export interface MeshState {
   deviceName: string;
+  /** Always "" for now: Peacock has no shared default relay, so every relay address is one the user entered (#293). */
   defaultRelayUrl: string;
   machines: RemoteMachineSummary[];
   hostUplink: HostUplinkState;
   ledger?: MeshLedgerSummary;
+  /**
+   * "legacy-default-off": an update switched the host uplink off because it was on with the old shared relay, which
+   * Peacock no longer reaches (#293). The 기기 연결 page says so once, then calls `dismissRelayNotice`.
+   */
+  relayNotice?: "legacy-default-off";
 }
 
 export interface PairCodeLookupResult {
@@ -275,6 +287,8 @@ export interface MeshDesktopBridge {
   issueHostPairing(): Promise<MeshState>;
   clearHostPairing(): Promise<MeshState>;
   revokePairedDevice(deviceId: string): Promise<MeshState>;
+  /** The page has shown `relayNotice`: it is not reported again. */
+  dismissRelayNotice(): Promise<MeshState>;
   foundMesh(name?: string): Promise<MeshState>;
   revokeMeshMember(input: { signPub: string; reason: "revoke" | "compromised" | "leave" }): Promise<MeshState>;
   renameMeshMember(input: { signPub: string; name: string }): Promise<MeshState>;

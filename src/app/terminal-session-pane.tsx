@@ -1,8 +1,9 @@
-import { Columns2, FolderGit2, FolderOpen, GitBranch, Globe, Rows2, SquareTerminal, X } from "lucide-react";
+import { Columns2, GitBranch, Rows2, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
+import { PanelToggleButton } from "./panel-launcher";
 import { TerminalView } from "./terminal-view";
 
 export type SplitDirection = "none" | "horizontal" | "vertical";
@@ -44,21 +45,20 @@ function writeSplitRatio(ratio: number): void {
 
 /**
  * A terminal session in place of a conversation: its title, folder, and terminal.
- * Supports draggable side-by-side / top-bottom split panes (remembered per session),
- * embedded browser pane, read-only file viewer, and git diff panel.
+ * Supports draggable side-by-side / top-bottom split panes (remembered per session), and, beside
+ * the terminal, the embedded browser pane, the read-only file viewer, the git diff panel and the
+ * list of panels that opens them. The header holds one button for those panels (the shell decides
+ * what it does, as in the chat's header); the split buttons stay, because splitting is the terminal's own.
  */
 export function TerminalSessionPane({
   session,
   git = null,
   changedFiles = false,
   diffOpen = false,
-  onToggleDiff,
   panel,
   toasts,
-  browserOpen = false,
-  onToggleBrowser,
-  filesOpen = false,
-  onToggleFiles,
+  panelsOpen = false,
+  onTogglePanels,
   onOpenUrl,
   onOpenFilePath,
   extraPanel,
@@ -70,16 +70,20 @@ export function TerminalSessionPane({
   /** Whether the session offers the changed-files panel at all. */
   changedFiles?: boolean;
   diffOpen?: boolean;
-  onToggleDiff?: () => void;
+  /** The changed-files panel, drawn while the session offers it and `diffOpen`. */
   panel?: ReactNode;
   /** Notices scoped to the terminal pane, drawn inside the terminals' box so side panels cannot cover them. */
   toasts?: ReactNode;
-  browserOpen?: boolean;
-  onToggleBrowser?: () => void;
-  filesOpen?: boolean;
-  onToggleFiles?: () => void;
+  /** Whether a panel or the list of panels is open on the right: the panel button is pressed then. */
+  panelsOpen?: boolean;
+  /**
+   * Opens the list of panels, or closes the panels that are open (panel-launcher.tsx). Absent where
+   * the session has nothing to open, and then the header has no panel button.
+   */
+  onTogglePanels?: () => void;
   onOpenUrl?: (url: string) => void;
   onOpenFilePath?: (filePath: string) => void;
+  /** The browser, the file viewer or the list of panels, whichever the shell has up beside the terminal. */
   extraPanel?: ReactNode;
   splitEnabled?: boolean;
 }) {
@@ -142,9 +146,7 @@ export function TerminalSessionPane({
 
   const branch = git?.branch || session.worktree?.branch;
   const showPanel = changedFiles && diffOpen;
-  const hasActions = Boolean(
-    splitEnabled || (changedFiles && onToggleDiff) || onToggleBrowser || onToggleFiles,
-  );
+  const hasActions = Boolean(splitEnabled || onTogglePanels);
 
   const primaryPaneStyle: CSSProperties | undefined =
     split !== "none" ? { flex: `0 0 calc(${(splitRatio * 100).toFixed(2)}% - 3px)` } : undefined;
@@ -200,42 +202,7 @@ export function TerminalSessionPane({
                 </button>
               </>
             )}
-            {onToggleBrowser && (
-              <button
-                className={`icon-button ${browserOpen ? "is-active" : ""}`}
-                type="button"
-                title={t("내장 브라우저 패널")}
-                aria-label={t("내장 브라우저 패널")}
-                aria-pressed={browserOpen}
-                onClick={onToggleBrowser}
-              >
-                <Globe size={17} />
-              </button>
-            )}
-            {onToggleFiles && (
-              <button
-                className={`icon-button ${filesOpen ? "is-active" : ""}`}
-                type="button"
-                title={t("파일 탐색기")}
-                aria-label={t("파일 탐색기")}
-                aria-pressed={filesOpen}
-                onClick={onToggleFiles}
-              >
-                <FolderOpen size={17} />
-              </button>
-            )}
-            {changedFiles && onToggleDiff && (
-              <button
-                className={`icon-button ${diffOpen ? "is-active" : ""}`}
-                type="button"
-                title={t("변경 파일 보기")}
-                aria-label={t("변경 파일 보기")}
-                aria-pressed={diffOpen}
-                onClick={onToggleDiff}
-              >
-                <FolderGit2 size={18} />
-              </button>
-            )}
+            {onTogglePanels && <PanelToggleButton open={panelsOpen} onClick={onTogglePanels} />}
           </div>
         )}
       </header>

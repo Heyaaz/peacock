@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { setHostLanguage } from "../host-text.js";
 import {
   createPairingOffer,
   generateHostIdentity,
@@ -13,7 +14,9 @@ import {
   type Unsubscribe,
 } from "../doriterm/crypto/index.js";
 import { browsableAddressFromTyped, normalizeBrowsableUrl } from "./browser-pane-views.js";
+import type { HcTransport } from "../herdr-core/connection.js";
 import { byteLinkToHcTransport } from "./byte-link-transport.js";
+import { PeacockHostUplink } from "./host-uplink.js";
 import { MeshLedgerService } from "./mesh-ledger.js";
 import { MeshStore } from "./mesh-store.js";
 import { Osc7501Scanner } from "./osc-7501.js";
@@ -82,6 +85,7 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  setHostLanguage("ko");
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -100,7 +104,7 @@ describe("MeshStore", () => {
       name: "Home Windows PC",
       noiseStaticPub: remoteHost.noise.publicKey,
       signPub: remoteHost.sign.publicKey,
-      relayUrl: "https://relay-doriface.omo.dev",
+      relayUrl: "https://relay.example.com",
     });
 
     // Reload from disk
@@ -115,7 +119,7 @@ describe("MeshStore", () => {
         hostId: remoteHost.hostId,
         name: "Home Windows PC",
         noiseStaticPub: otherKey,
-        relayUrl: "https://relay-doriface.omo.dev",
+        relayUrl: "https://relay.example.com",
       }),
     ).toThrow(/different key/u);
 
@@ -124,10 +128,223 @@ describe("MeshStore", () => {
       hostId: remoteHost.hostId,
       name: "Home Windows PC (repaired)",
       noiseStaticPub: otherKey,
-      relayUrl: "https://relay-doriface.omo.dev",
+      relayUrl: "https://relay.example.com",
       replace: true,
     });
     expect(store2.getMachine(saved.id)?.name).toBe("Home Windows PC (repaired)");
+  });
+});
+
+describe("MeshStore relay address (#293)", () => {
+  const LEGACY = "https://relay-doriface.omo.dev";
+  const stateFile = (dir: string) => path.join(dir, "doriterm-mesh.json");
+
+  /** Rewrites a store's file the way an older build left it: no clearing marker, and this uplink. */
+  function writeLegacyState(dir: string, uplink: { enabled: boolean; relayUrl: string }): void {
+    const state = JSON.parse(readFileSync(stateFile(dir), "utf8")) as Record<string, unknown>;
+    delete state.legacyDefaultRelayCleared;
+    state.hostUplink = uplink;
+    writeFileSync(stateFile(dir), JSON.stringify(state));
+  }
+
+  it("starts without a relay address and keeps an empty one empty", () => {
+    const dir = makeTempDir();
+    const store = new MeshStore(dir);
+    expect(store.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    store.setHostUplinkConfig({ enabled: false, relayUrl: "   " });
+    expect(store.hostUplinkConfig.relayUrl).toBe("");
+    store.setHostUplinkConfig({ relayUrl: " http://100.64.0.1:8787 " });
+    expect(store.hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+    expect(new MeshStore(dir).hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+  });
+
+  it("clears the old default relay from an uplink that is off", () => {
+    for (const stored of [LEGACY, `${LEGACY}/`, LEGACY.toUpperCase()]) {
+      const dir = makeTempDir();
+      new MeshStore(dir);
+      writeLegacyState(dir, { enabled: false, relayUrl: stored });
+      expect(new MeshStore(dir).hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+      expect((JSON.parse(readFileSync(stateFile(dir), "utf8")) as { hostUplink: unknown }).hostUplink).toEqual({
+        enabled: false,
+        relayUrl: "",
+      });
+    }
+  });
+
+  it("clears the old default from an uplink that is on too, switches it off, and keeps that to say once", () => {
+    const dir = makeTempDir();
+    new MeshStore(dir);
+    writeLegacyState(dir, { enabled: true, relayUrl: `${LEGACY}/` });
+    const migrated = new MeshStore(dir);
+    expect(migrated.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(migrated.legacyRelaySwitchedOff).toBe(true);
+    // Not seen yet: still there after a restart, and nothing starts the uplink.
+    const restarted = new MeshStore(dir);
+    expect(restarted.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(restarted.legacyRelaySwitchedOff).toBe(true);
+    restarted.dismissLegacyRelayNotice();
+    expect(restarted.legacyRelaySwitchedOff).toBe(false);
+    expect(new MeshStore(dir).legacyRelaySwitchedOff).toBe(false);
+  });
+
+  it("has nothing to say for an uplink that was off, or once it is switched back on", () => {
+    const off = makeTempDir();
+    new MeshStore(off);
+    writeLegacyState(off, { enabled: false, relayUrl: LEGACY });
+    expect(new MeshStore(off).legacyRelaySwitchedOff).toBe(false);
+
+    const on = makeTempDir();
+    new MeshStore(on);
+    writeLegacyState(on, { enabled: true, relayUrl: LEGACY });
+    const store = new MeshStore(on);
+    store.setHostUplinkConfig({ relayUrl: "http://100.64.0.1:8787" });
+    expect(store.legacyRelaySwitchedOff).toBe(true);
+    store.setHostUplinkConfig({ enabled: true });
+    expect(store.legacyRelaySwitchedOff).toBe(false);
+    expect(new MeshStore(on).legacyRelaySwitchedOff).toBe(false);
+  });
+
+  it("keeps any other address, on or off", () => {
+    for (const enabled of [true, false]) {
+      const own = makeTempDir();
+      new MeshStore(own);
+      writeLegacyState(own, { enabled, relayUrl: "http://100.64.0.1:8787" });
+      const store = new MeshStore(own);
+      expect(store.hostUplinkConfig).toEqual({ enabled, relayUrl: "http://100.64.0.1:8787" });
+      expect(store.legacyRelaySwitchedOff).toBe(false);
+    }
+  });
+
+  it("clears the old default once, so the same address typed in later is kept", () => {
+    const dir = makeTempDir();
+    new MeshStore(dir);
+    writeLegacyState(dir, { enabled: false, relayUrl: LEGACY });
+    const migrated = new MeshStore(dir);
+    expect(migrated.hostUplinkConfig.relayUrl).toBe("");
+
+    migrated.setHostUplinkConfig({ relayUrl: LEGACY });
+    expect(new MeshStore(dir).hostUplinkConfig.relayUrl).toBe(LEGACY);
+  });
+
+  it("leaves a paired machine's own relay alone", () => {
+    const dir = makeTempDir();
+    const store = new MeshStore(dir);
+    const remote = generateHostIdentity();
+    const saved = store.upsertMachine({
+      hostId: remote.hostId,
+      name: "Home",
+      noiseStaticPub: remote.noise.publicKey,
+      relayUrl: LEGACY,
+    });
+    writeLegacyState(dir, { enabled: true, relayUrl: LEGACY });
+    const reloaded = new MeshStore(dir);
+    expect(reloaded.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(reloaded.getMachine(saved.id)?.relayUrl).toBe(LEGACY);
+  });
+});
+
+describe("a missing relay address (#293)", () => {
+  const MESSAGE = "중계 서버 주소를 먼저 입력해 주세요.";
+
+  function emptyUplink(): { store: MeshStore; uplink: PeacockHostUplink; manager: RemoteMachineManager } {
+    const store = new MeshStore(makeTempDir());
+    const uplink = new PeacockHostUplink({
+      store,
+      openLocalHc: () => Promise.reject(new Error("no local herdr-core in this test")),
+      log: () => {},
+    });
+    return { store, uplink, manager: new RemoteMachineManager(store, { log: () => {} }) };
+  }
+
+  it("refuses to switch the host uplink on, and leaves it off", () => {
+    const { store, uplink } = emptyUplink();
+    expect(() => uplink.setConfig(true)).toThrow(MESSAGE);
+    expect(() => uplink.setConfig(true, "  ")).toThrow(MESSAGE);
+    expect(store.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(uplink.state()).toMatchObject({ enabled: false, status: "stopped", relayUrl: "" });
+  });
+
+  it("says so in English when the host language is English", () => {
+    const { uplink } = emptyUplink();
+    setHostLanguage("en");
+    expect(() => uplink.setConfig(true)).toThrow("Enter a relay server address first.");
+  });
+
+  it("lets the uplink be switched off, or an address be saved without switching it on", () => {
+    const { store, uplink } = emptyUplink();
+    expect(uplink.setConfig(false)).toMatchObject({ enabled: false, status: "stopped" });
+    expect(uplink.setConfig(false, "http://100.64.0.1:8787")).toMatchObject({
+      enabled: false,
+      status: "stopped",
+      relayUrl: "http://100.64.0.1:8787",
+    });
+    expect(store.hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+  });
+
+  it("does not start an uplink that was left on with no address", () => {
+    const { store, uplink } = emptyUplink();
+    store.setHostUplinkConfig({ enabled: true });
+    uplink.startIfEnabled();
+    expect(uplink.state().status).toBe("stopped");
+  });
+
+  it("refuses to issue a pairing offer, and does not switch the uplink on to do it", async () => {
+    const { store, uplink } = emptyUplink();
+    await expect(uplink.issuePairing()).rejects.toThrow(MESSAGE);
+    expect(store.hostUplinkConfig.enabled).toBe(false);
+    expect(uplink.state().pairing).toBeUndefined();
+  });
+
+  it("refuses to look a code up or pair by it, before it looks at the code", async () => {
+    const { manager } = emptyUplink();
+    await expect(manager.lookupCode("XVH2-ABCD")).rejects.toThrow(MESSAGE);
+    await expect(manager.lookupCode("not a code")).rejects.toThrow(MESSAGE);
+    await expect(manager.lookupCode("XVH2-ABCD", "   ")).rejects.toThrow(MESSAGE);
+    await expect(manager.pairByCode({ code: "XVH2-ABCD", fingerprint: "x" })).rejects.toThrow(MESSAGE);
+  });
+});
+
+describe("the host's open sessions (#292)", () => {
+  /** A local herdr-core that never answers and never exits: the session stays open until a side closes it. */
+  function quietHc(): HcTransport {
+    return {
+      readable: { [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<Uint8Array>>(() => undefined) }) },
+      write: () => undefined,
+      exited: new Promise(() => undefined),
+      kill: () => undefined,
+    };
+  }
+
+  it("names the paired device behind each open session, and marks it seen when the session ends", async () => {
+    const store = new MeshStore(makeTempDir());
+    const uplink = new PeacockHostUplink({ store, openLocalHc: async () => quietHc(), log: () => {} });
+    const device = generateX25519();
+    const paired = store.addOrUpdatePairedDevice(device.publicKey, "Work browser");
+    const other = store.addOrUpdatePairedDevice(generateX25519().publicKey, "Old phone");
+    expect(uplink.state().activeDeviceIds).toEqual([]);
+
+    const [clientRaw, hostRaw] = createMemoryLinkPair();
+    const host = store.hostIdentity;
+    const handled = (uplink as unknown as { handleSession(link: ByteLink): Promise<void> }).handleSession(hostRaw);
+    const client = await secureLink(clientRaw, {
+      role: "initiator",
+      hostId: host.hostId,
+      staticKey: rawStaticKey(device),
+      remoteStatic: host.noise.publicKey,
+    });
+    await handled;
+    expect(uplink.state()).toMatchObject({ activeSessions: 1, activeDeviceIds: [paired.id] });
+    expect(uplink.state().activeDeviceIds).not.toContain(other.id);
+
+    const seenAtStart = store.listPairedDevices().find((entry) => entry.id === paired.id)?.lastSeenAt;
+    expect(seenAtStart).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    client.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(uplink.state()).toMatchObject({ activeSessions: 0, activeDeviceIds: [] });
+    const seenAtEnd = store.listPairedDevices().find((entry) => entry.id === paired.id)?.lastSeenAt;
+    expect(Date.parse(seenAtEnd!)).toBeGreaterThan(Date.parse(seenAtStart!));
+    uplink.dispose();
   });
 });
 

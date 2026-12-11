@@ -176,6 +176,11 @@ as pressed and closes them; a small list icon beside an open panel's close butto
 Each panel keeps its own width. On a window too narrow for the conversation beside it, the list is laid over
 the conversation like the other panels, and closes when a card waits on you.
 
+A terminal session (a shell, or a CLI agent shown as its terminal) has the same button and the same list,
+holding Open browser, Open files and View changed files, each only where the session offers it; the button is
+left out where there is none. The split buttons (side by side, top and bottom) stay in its header, ahead of the
+panel button.
+
 ## Side chat (`/btw`)
 
 `/btw <question>`, the Side chat entry of the header's panel button, or `⌘⇧B` opens a panel beside the
@@ -886,7 +891,7 @@ before anything is created.
 
 ## In-app browser: agent control and handing over
 
-The in-app browser (the Open browser entry of a chat's panel button, or the globe button in a terminal session's header) can be handed to a coding agent and
+The in-app browser (the Open browser entry of the panel button in a chat's or a terminal session's header) can be handed to a coding agent and
 back. The robot button in the browser's toolbar grants scoped CDP control of that one pane: the agent
 sees one page, opens only http and https pages, and cannot read cookies or upload files. "CDP 정보
 복사" copies the port, a one-time secret and the protocol notes. "권한 회수" (Take back), opening

@@ -263,6 +263,7 @@ describe("remote access service", () => {
       ownerLogin?: string;
       calls?: string[];
       runner?: CommandRunner;
+      now?: () => number;
     } = {},
   ) {
     const directory = mkdtempSync(path.join(tmpdir(), "gajae-remote-service-"));
@@ -297,6 +298,7 @@ describe("remote access service", () => {
           }),
       }),
       log: (message) => logs.push(message),
+      ...(options.now ? { now: options.now } : {}),
     });
     services.push(instance);
     // The default port is the one the owner's own app uses, so a test that took it
@@ -335,6 +337,43 @@ describe("remote access service", () => {
       expect(response.status).toBe(200);
     }
     expect(countStatus() - before).toBe(1);
+  });
+
+  it("answers rereads from one Tailscale read for 30 seconds, sharing a read under way", async () => {
+    const calls: string[] = [];
+    let clock = 1_000_000;
+    const { instance } = await service({ calls, now: () => clock });
+    // Each summary starts with `tailscale version` (and stops there when it is not installed, as here).
+    const reads = () => calls.filter((call) => call === "version").length;
+    const before = reads();
+    await instance.state();
+    await instance.state();
+    expect(reads() - before).toBe(0);
+
+    clock += 30_000;
+    await Promise.all([instance.state(), instance.state(), instance.state()]);
+    expect(reads() - before).toBe(1);
+    clock += 29_000;
+    await instance.state();
+    expect(reads() - before).toBe(1);
+  });
+
+  it("asks Tailscale again for 상태 다시 확인 and for switching access, however recent the last read", async () => {
+    const calls: string[] = [];
+    const { instance } = await service({ calls, now: () => 1_000_000 });
+    const reads = () => calls.filter((call) => call === "version").length;
+    await instance.state();
+    let before = reads();
+    await instance.refresh();
+    expect(reads() - before).toBe(1);
+
+    before = reads();
+    await instance.setEnabled(false);
+    expect(reads() - before).toBe(1);
+    // Switching on reads once to set up Serve, and once more for the state it answers with.
+    before = reads();
+    await instance.setEnabled(true);
+    expect(reads() - before).toBe(2);
   });
 
   it("stays off until it is enabled and then serves the tailnet", async () => {

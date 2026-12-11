@@ -7,7 +7,6 @@ import {
   type MeshState,
   type OpenRemoteTerminalInput,
 } from "../shared/mesh-ipc.js";
-import { DEFAULT_RELAY_URL } from "./doriterm/crypto/index.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import type { BrowserPaneViews } from "./mesh/browser-pane-views.js";
 import type { PaneCdpGateway } from "./mesh/pane-cdp.js";
@@ -36,10 +35,12 @@ export function registerMeshIpcHandlers(
 ): () => void {
   const buildState = (): MeshState => ({
     deviceName: deps.store.deviceName,
-    defaultRelayUrl: DEFAULT_RELAY_URL,
+    // No shared default relay (#293): the window shows an empty field until the user enters their own.
+    defaultRelayUrl: "",
     machines: deps.machines.listSummaries(),
     hostUplink: deps.uplink.state(),
     ledger: deps.ledger.summary(),
+    ...(deps.store.legacyRelaySwitchedOff ? { relayNotice: "legacy-default-off" as const } : {}),
   });
 
   const channels: string[] = [];
@@ -187,6 +188,11 @@ export function registerMeshIpcHandlers(
   handle(MESH_IPC.revokePairedDevice, (raw: unknown) => {
     const deviceId = asString(raw, "deviceId");
     deps.uplink.revokeDevice(deviceId);
+    return buildState();
+  });
+
+  handle(MESH_IPC.dismissRelayNotice, () => {
+    deps.store.dismissLegacyRelayNotice();
     return buildState();
   });
 

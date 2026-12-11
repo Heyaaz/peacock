@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   base64urlDecode,
   base64urlEncode,
-  DEFAULT_RELAY_URL,
   fingerprintOf,
   generateHostIdentity,
   generateX25519,
@@ -42,15 +41,42 @@ export interface StoredHostUplinkConfig {
   relayUrl: string;
 }
 
+/**
+ * The hosted relay older builds filled into the host uplink when its address was empty (#293). It is kept only to
+ * recognise that stored value; nothing dials it any more.
+ */
+const LEGACY_DEFAULT_RELAY_URL = "https://relay-doriface.omo.dev";
+
 interface PersistedMeshState {
   version: 1;
   deviceName: string;
   deviceSecretKey: string;
   hostSignSecret: string;
   hostNoiseSecret: string;
+  /** "" until the person enters a relay address; there is no shared default. */
   hostUplink: StoredHostUplinkConfig;
+  /**
+   * Set once the old default relay has been cleared out of `hostUplink`. Without it the clearing would run on every
+   * start and also wipe the same address when the person later types it in on purpose.
+   */
+  legacyDefaultRelayCleared?: true;
+  /**
+   * Set when that clearing also switched the uplink off, because it was on with the old address. The 기기 연결
+   * page says so once and drops it; switching the uplink back on drops it too, since there is nothing left to say.
+   */
+  legacyRelaySwitchedOff?: true;
   machines: StoredRemoteMachine[];
   pairedDevices: StoredPairedDevice[];
+}
+
+/**
+ * Whether a stored host uplink address is the old default relay. Builds before #293 wrote it on first run and
+ * whenever the field was left empty, and stored it exactly as they would a typed address, so a typed one cannot be
+ * told apart. Peacock no longer reaches that relay at all, so this Mac's own address goes either way, and an uplink
+ * that was on with it is switched off (the page says why). A paired machine's address is that machine's, and stays.
+ */
+function isLegacyDefault(relayUrl: string): boolean {
+  return relayUrl.replace(/\/+$/u, "").toLowerCase() === LEGACY_DEFAULT_RELAY_URL;
 }
 
 export class MeshStore {
@@ -84,10 +110,23 @@ export class MeshStore {
   setHostUplinkConfig(patch: Partial<StoredHostUplinkConfig>): StoredHostUplinkConfig {
     this.state.hostUplink = {
       enabled: patch.enabled ?? this.state.hostUplink.enabled,
-      relayUrl: (patch.relayUrl ?? this.state.hostUplink.relayUrl).trim() || DEFAULT_RELAY_URL,
+      relayUrl: (patch.relayUrl ?? this.state.hostUplink.relayUrl).trim(),
     };
+    if (this.state.hostUplink.enabled) delete this.state.legacyRelaySwitchedOff;
     this.persist();
     return { ...this.state.hostUplink };
+  }
+
+  /** Whether an update switched the uplink off because it was on with the old default relay, and nobody has seen why. */
+  get legacyRelaySwitchedOff(): boolean {
+    return this.state.legacyRelaySwitchedOff === true;
+  }
+
+  /** The 기기 연결 page has said why the uplink went off: it is not said again. */
+  dismissLegacyRelayNotice(): void {
+    if (this.state.legacyRelaySwitchedOff !== true) return;
+    delete this.state.legacyRelaySwitchedOff;
+    this.persist();
   }
 
   listMachines(): StoredRemoteMachine[] {
@@ -234,7 +273,7 @@ export class MeshStore {
         typeof raw.hostSignSecret === "string" &&
         typeof raw.hostNoiseSecret === "string"
       ) {
-        return {
+        const loaded: PersistedMeshState = {
           version: 1,
           deviceName: typeof raw.deviceName === "string" && raw.deviceName.trim() ? raw.deviceName : defaultDeviceName(),
           deviceSecretKey: raw.deviceSecretKey,
@@ -242,13 +281,26 @@ export class MeshStore {
           hostNoiseSecret: raw.hostNoiseSecret,
           hostUplink: {
             enabled: raw.hostUplink?.enabled === true,
-            relayUrl: typeof raw.hostUplink?.relayUrl === "string" && raw.hostUplink.relayUrl.trim()
-              ? raw.hostUplink.relayUrl.trim()
-              : DEFAULT_RELAY_URL,
+            relayUrl: typeof raw.hostUplink?.relayUrl === "string" ? raw.hostUplink.relayUrl.trim() : "",
           },
+          legacyDefaultRelayCleared: true,
+          ...(raw.legacyRelaySwitchedOff === true ? { legacyRelaySwitchedOff: true as const } : {}),
           machines: Array.isArray(raw.machines) ? raw.machines : [],
           pairedDevices: Array.isArray(raw.pairedDevices) ? raw.pairedDevices : [],
         };
+        if (raw.legacyDefaultRelayCleared !== true) {
+          if (isLegacyDefault(loaded.hostUplink.relayUrl)) {
+            if (loaded.hostUplink.enabled) loaded.legacyRelaySwitchedOff = true;
+            loaded.hostUplink = { enabled: false, relayUrl: "" };
+          }
+          this.state = loaded;
+          try {
+            this.persist();
+          } catch {
+            // Still usable this run; the next start repeats the same clearing.
+          }
+        }
+        return loaded;
       }
     } catch {
       // first run or corrupted file; generate fresh identities below
@@ -263,8 +315,9 @@ export class MeshStore {
       hostNoiseSecret: base64urlEncode(host.noise.secretKey),
       hostUplink: {
         enabled: false,
-        relayUrl: DEFAULT_RELAY_URL,
+        relayUrl: "",
       },
+      legacyDefaultRelayCleared: true,
       machines: [],
       pairedDevices: [],
     };

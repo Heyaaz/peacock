@@ -25,6 +25,7 @@ import {
 import type { HcTransport } from "../herdr-core/connection.js";
 import { bridgeSecureLinkToHcTransport } from "./byte-link-transport.js";
 import type { MeshStore } from "./mesh-store.js";
+import { requireRelayUrl } from "./relay-required.js";
 
 export interface PeacockHostUplinkOptions {
   store: MeshStore;
@@ -64,10 +65,16 @@ export class PeacockHostUplink {
 
   startIfEnabled(): void {
     const cfg = this.store.hostUplinkConfig;
-    if (cfg.enabled) void this.start(cfg.relayUrl);
+    // An enabled uplink with no address (a hand-edited file) has nowhere to connect; it waits for one.
+    if (cfg.enabled && cfg.relayUrl !== "") void this.start(cfg.relayUrl);
   }
 
+  /**
+   * Turning the uplink on needs a relay, the one given or the one already stored, and throws before it changes
+   * anything when there is none. Turning it off, or only saving an address, does not.
+   */
   setConfig(enabled: boolean, relayUrl?: string): HostUplinkState {
+    if (enabled) requireRelayUrl(relayUrl ?? this.store.hostUplinkConfig.relayUrl);
     const next = this.store.setHostUplinkConfig({
       enabled,
       ...(relayUrl !== undefined ? { relayUrl } : {}),
@@ -81,6 +88,8 @@ export class PeacockHostUplink {
 
   async issuePairing(): Promise<HostUplinkState> {
     const cfg = this.store.hostUplinkConfig;
+    // Checked before the uplink is switched on below, so a missing address leaves it off.
+    requireRelayUrl(cfg.relayUrl);
     if (!cfg.enabled) {
       this.store.setHostUplinkConfig({ enabled: true });
       await this.start(cfg.relayUrl);
@@ -181,6 +190,7 @@ export class PeacockHostUplink {
       fingerprint: fp,
       relayUrl: cfg.relayUrl,
       activeSessions: this.activeSessions.size,
+      activeDeviceIds: this.activeDeviceIds(),
       ...(pairing ? { pairing } : {}),
       pairedDevices: this.store.listPairedDevices().map((d) => ({
         id: d.id,
@@ -195,6 +205,16 @@ export class PeacockHostUplink {
 
   dispose(): void {
     this.stop();
+  }
+
+  /** The paired devices behind the sessions open now, each once (a device may hold several). */
+  private activeDeviceIds(): string[] {
+    const ids = new Set<string>();
+    for (const session of this.activeSessions) {
+      const device = session.devicePub ? this.store.findPairedDeviceByKey(session.devicePub) : undefined;
+      if (device) ids.add(device.id);
+    }
+    return [...ids];
   }
 
   private async start(relayUrl: string): Promise<void> {
@@ -330,6 +350,8 @@ export class PeacockHostUplink {
       this.activeSessions.add(active);
       secured.onClose(() => {
         this.activeSessions.delete(active);
+        // Last seen when it left, so 최근 접속 counts from the end of a long session, not its start.
+        this.store.touchPairedDevice(secured.remoteStatic);
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
