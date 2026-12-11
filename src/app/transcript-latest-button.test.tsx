@@ -143,9 +143,28 @@ describe("the way back to the newest content", () => {
     elsewhere.remove();
   });
 
-  it("is a scroller code can focus but Tab does not stop at, with no ring around the whole conversation", async () => {
+  it("is focusable only while the button's press has left the focus on it, and not otherwise", async () => {
+    // Focusable at rest, a click in the conversation would take the focus off <body> and the number
+    // keys of an approval card, which read it, would stop answering.
     await render();
-    expect(host?.querySelector(".transcript")?.getAttribute("tabindex")).toBe("-1");
+    const scroller = host?.querySelector(".transcript");
+    expect(scroller?.hasAttribute("tabindex")).toBe(false);
+    await act(async () => host?.querySelector<HTMLButtonElement>(".transcript-rail__mark")?.click());
+    await wait(50);
+    await act(async () => button()?.focus());
+    await act(async () => button()?.click());
+    await wait(100);
+    expect(document.activeElement).toBe(scroller);
+    expect(scroller?.getAttribute("tabindex")).toBe("-1");
+    // And not for longer than the focus is there.
+    const elsewhere = document.createElement("input");
+    document.body.append(elsewhere);
+    await act(async () => elsewhere.focus());
+    expect(scroller?.hasAttribute("tabindex")).toBe(false);
+    elsewhere.remove();
+  });
+
+  it("leaves no ring around the whole conversation when it has the focus", () => {
     expect(readFileSync("src/App.css", "utf8")).toMatch(/\.transcript:focus \{\s*outline: none;/u);
   });
 });

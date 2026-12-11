@@ -1569,9 +1569,6 @@ export function Transcript({
         className="transcript"
         aria-live="polite"
         data-away={following ? undefined : "true"}
-        // Focusable by code (not by Tab), so the way back to the newest content has somewhere to
-        // leave the focus: see the button below.
-        tabIndex={-1}
         ref={transcriptRef}
         onScroll={() => {
           const scrolled = transcriptRef.current;
@@ -1692,7 +1689,17 @@ export function Transcript({
           // fell to <body>: the next key went nowhere. The conversation takes it instead, where
           // the arrow keys and Page Down scroll. Not the message box: on a touch screen focusing it
           // raises the keyboard for a person who only meant to jump down.
-          if (document.activeElement === event.currentTarget) transcriptRef.current?.focus({ preventScroll: true });
+          //
+          // FOCUSABLE ONLY FOR THIS, AND ONLY UNTIL THE FOCUS LEAVES. A scroller that always took the
+          // focus would take it on every click in the conversation, off <body>, and the number keys
+          // that answer an approval card (use-approval-choice.ts) read the focus: a click on the text
+          // beside the card, and they stopped answering.
+          const scroller = transcriptRef.current;
+          if (scroller && document.activeElement === event.currentTarget) {
+            scroller.tabIndex = -1;
+            scroller.addEventListener("blur", () => scroller.removeAttribute("tabindex"), { once: true });
+            scroller.focus({ preventScroll: true });
+          }
         }}
       >
         <ArrowDown size={16} aria-hidden="true" />

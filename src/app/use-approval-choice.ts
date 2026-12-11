@@ -21,6 +21,13 @@ export const ActiveApprovalContext = createContext<string | undefined>(undefined
 /** The element an option's own attribute marks, so a key on any other control in the card is left alone. */
 const OPTION_SELECTOR = "[data-approval-option]";
 
+/**
+ * The conversation's scroller. It holds the focus after the way back to the newest content is used
+ * from the keyboard (transcript.tsx), and holds no control: as far as these keys go it is the page
+ * itself, the same as <body>, and not somewhere the keys are another control's.
+ */
+const PAGE_REST_SELECTOR = ".transcript";
+
 export interface ApprovalKeys {
   /** The card whose choices the keys move between. */
   card: RefObject<HTMLElement | null>;
@@ -64,7 +71,11 @@ export function useApprovalKeys(keys: ApprovalKeys): void {
       const inside = target !== null && root.contains(target);
       const digit = choiceForDigit(event.key, count);
       if (digit !== undefined) {
-        const onPage = target === null || target === document.body || target === document.documentElement;
+        const onPage =
+          target === null ||
+          target === document.body ||
+          target === document.documentElement ||
+          target.matches(PAGE_REST_SELECTOR);
         if (!inside && !(active && onPage && !modalDialogOpen(document))) return;
         event.preventDefault();
         pick(digit);
