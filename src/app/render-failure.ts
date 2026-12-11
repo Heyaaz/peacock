@@ -52,12 +52,12 @@ const FAILURE_TEXT_LIMIT = 4000;
 
 /**
  * The words of a row whose card failed, so the reader still has them: a message's text, a note's
- * title and body, a summary. A row that is only structure (a plan's steps, a tool) has none.
+ * title and body, a summary, a question. A row that is only structure (a plan's steps, a tool) has none.
  */
 export function itemFailureText(item: TranscriptItem): string {
   const record = item as unknown as Record<string, unknown>;
   const parts: string[] = [];
-  for (const key of ["title", "content", "summary"]) {
+  for (const key of ["title", "content", "summary", "question"]) {
     const value = record[key];
     if (typeof value === "string" && value.trim() !== "" && !parts.includes(value)) parts.push(value);
   }

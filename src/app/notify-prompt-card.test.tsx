@@ -24,10 +24,14 @@ beforeEach(() => {
   window.localStorage.clear();
   forgetNotifyPromptState();
   forgetNudgeState();
-  // A desktop window: the host can save notification preferences.
+  // A desktop window whose host has the notifications off, so the offer has something to do.
   (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
-    settings: { setNotificationPreferences: vi.fn() },
+    settings: {
+      setNotificationPreferences: vi.fn(),
+      getPreferences: vi.fn().mockResolvedValue({ notificationPreferences: off() }),
+    },
   };
+  vi.stubGlobal("Notification", { permission: "default" });
 });
 
 afterEach(() => {
@@ -39,7 +43,15 @@ afterEach(() => {
   forgetNotifyPromptState();
   forgetNudgeState();
   (window as { agentControlDesktop?: unknown }).agentControlDesktop = undefined;
+  vi.unstubAllGlobals();
 });
+
+/** A task starts: the offer is decided and, here, brought up. */
+function arm(): Promise<void> {
+  return act(async () => {
+    await armNotifyPrompt();
+  });
+}
 
 function bridge(save: (value: NotificationPreferences) => Promise<NotificationPreferences>): SettingsDesktopBridge {
   return { setNotificationPreferences: vi.fn(save) } as unknown as SettingsDesktopBridge;
@@ -77,15 +89,29 @@ describe("NotifyPromptCard", () => {
   it("draws nothing until a task has started", async () => {
     await mount(createElement(NotifyPromptCard, { preferences: off() }));
     expect(card()).toBeNull();
-    await act(async () => armNotifyPrompt());
+    await arm();
     expect(card()).not.toBeNull();
     expect(card()!.textContent).toContain("알림으로 알려 드릴까요?");
+  });
+
+  it("is never drawn when the notifications are on and allowed already", async () => {
+    (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
+      settings: {
+        setNotificationPreferences: vi.fn(),
+        getPreferences: vi.fn().mockResolvedValue({ notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES }),
+      },
+    };
+    vi.stubGlobal("Notification", { permission: "granted" });
+    await mount(createElement(NotifyPromptCard, { preferences: DEFAULT_NOTIFICATION_PREFERENCES }));
+    await arm();
+    expect(card()).toBeNull();
+    expect(getNotifyPromptSnapshot().answered).toBe("enabled");
   });
 
   it("draws nothing in a window that has no desktop host", async () => {
     (window as { agentControlDesktop?: unknown }).agentControlDesktop = undefined;
     await mount(createElement(NotifyPromptCard, { preferences: off() }));
-    await act(async () => armNotifyPrompt());
+    await arm();
     expect(card()).toBeNull();
   });
 
@@ -94,7 +120,7 @@ describe("NotifyPromptCard", () => {
     const sample = vi.fn().mockResolvedValue(true);
     const host_ = bridge(async (value) => value);
     await mount(createElement(NotifyPromptCard, { preferences: off(), onSaved: saved, bridge: host_, sample }));
-    await act(async () => armNotifyPrompt());
+    await arm();
 
     await press("알림 켜기");
 
@@ -113,7 +139,7 @@ describe("NotifyPromptCard", () => {
     await mount(
       createElement(NotifyPromptCard, { preferences: DEFAULT_NOTIFICATION_PREFERENCES, bridge: host_, sample }),
     );
-    await act(async () => armNotifyPrompt());
+    await arm();
 
     await press("알림 켜기");
 
@@ -126,7 +152,7 @@ describe("NotifyPromptCard", () => {
     const host_ = bridge(async (value) => value);
     const sample = vi.fn();
     await mount(createElement(NotifyPromptCard, { preferences: off(), bridge: host_, sample }));
-    await act(async () => armNotifyPrompt());
+    await arm();
 
     await press("나중에");
 
@@ -135,7 +161,7 @@ describe("NotifyPromptCard", () => {
     expect(card()).toBeNull();
     expect(getNotifyPromptSnapshot().answered).toBe("later");
     // Not asked again by the next task.
-    await act(async () => armNotifyPrompt());
+    await arm();
     expect(card()).toBeNull();
   });
 
@@ -147,7 +173,7 @@ describe("NotifyPromptCard", () => {
     });
     const sample = vi.fn().mockResolvedValue(true);
     await mount(createElement(NotifyPromptCard, { preferences: off(), bridge: host_, sample }));
-    await act(async () => armNotifyPrompt());
+    await arm();
 
     await press("알림 켜기");
     expect(host!.querySelector('[role="alert"]')?.textContent).toContain("disk full");
@@ -172,7 +198,7 @@ describe("NotifyPromptCard", () => {
         sample,
       }),
     );
-    await act(async () => armNotifyPrompt());
+    await arm();
     await press("알림 켜기");
     expect(card()).toBeNull();
     expect(getNotifyPromptSnapshot().answered).toBe("enabled");
@@ -180,7 +206,7 @@ describe("NotifyPromptCard", () => {
 
   it("is reachable and operable by keyboard: two plain buttons, neither focused for the person", async () => {
     await mount(createElement(NotifyPromptCard, { preferences: off() }));
-    await act(async () => armNotifyPrompt());
+    await arm();
     const buttons = [...host!.querySelectorAll("button")];
     expect(buttons.map((button) => button.textContent)).toEqual(["나중에", "알림 켜기"]);
     expect(buttons.every((button) => button.type === "button" && button.tabIndex === 0)).toBe(true);
@@ -192,7 +218,7 @@ describe("NotifyPromptCard", () => {
 describe("the star nudge and the notification offer", () => {
   it("waits for the offer to be answered, so two cards never stack", async () => {
     await mount(createElement(NotifyPromptCard, { preferences: off() }), createElement(NudgeCard));
-    await act(async () => armNotifyPrompt());
+    await arm();
     const START = Date.parse("2026-12-01T12:00:00Z");
     await act(async () => {
       for (let day = 0; day < 3; day += 1) noteNudgeActiveDay(START + day * 86_400_000);

@@ -3462,6 +3462,14 @@
   font-size: 12px;
 }
 
+.render-failed__note {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+.question-card--fallback > .render-failed__note {
+  margin: 0 11px 8px;
+}
+
 .app-error {
   display: flex;
   min-height: 100dvh;
