@@ -16,7 +16,7 @@ compatibility target is `0.19.0`); to install it yourself, run GJC's installer:
 curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/main/scripts/install.sh | sh
 ```
 
-The app is version `0.4.0`; that is the desktop app release version and is
+The app is version `0.5.0`; that is the desktop app release version and is
 separate from the GJC CLI version. Update each independently.
 
 Lookup order for the executable:
