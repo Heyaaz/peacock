@@ -8,6 +8,8 @@ import type { TranscriptItem } from "../backend/types";
 import { Transcript } from "./transcript";
 import {
   NO_SELECTION_HOLD,
+  sentRequestTakesView,
+  transcriptScrollIsOwn,
   transcriptScrollMovedUp,
   transcriptSelectionActive,
   transcriptSelectionHoldStep,
@@ -76,6 +78,30 @@ describe("transcriptSelectionHoldStep", () => {
   });
 });
 
+describe("sentRequestTakesView", () => {
+  it("takes the view when nothing is held, and when the reader is acting on the composer", () => {
+    expect(sentRequestTakesView({ selectionHeld: false, composerFocused: false })).toBe(true);
+    expect(sentRequestTakesView({ selectionHeld: false, composerFocused: true })).toBe(true);
+    expect(sentRequestTakesView({ selectionHeld: true, composerFocused: true })).toBe(true);
+  });
+
+  it("leaves a held selection alone for a request the reader did not just send", () => {
+    expect(sentRequestTakesView({ selectionHeld: true, composerFocused: false })).toBe(false);
+  });
+});
+
+describe("transcriptScrollIsOwn", () => {
+  it("is the event of a scroll the virtualizer issued, which left the view where it now is", () => {
+    expect(transcriptScrollIsOwn(540, 540)).toBe(true);
+    expect(transcriptScrollIsOwn(540.4, 540)).toBe(true);
+  });
+
+  it("is not the reader's scroll, or any scroll when the virtualizer issued none", () => {
+    expect(transcriptScrollIsOwn(500, 540)).toBe(false);
+    expect(transcriptScrollIsOwn(540, null)).toBe(false);
+  });
+});
+
 describe("transcriptScrollMovedUp", () => {
   it("reads a scroll toward older content, past rounding", () => {
     expect(transcriptScrollMovedUp(600, 560)).toBe(true);
@@ -140,6 +166,8 @@ describe("selection pauses following", () => {
 
   afterEach(() => {
     document.getSelection()?.removeAllRanges();
+    composer?.remove();
+    composer = undefined;
     act(() => root?.unmount());
     host?.remove();
     vi.unstubAllGlobals();
@@ -191,6 +219,17 @@ describe("selection pauses following", () => {
     });
   }
 
+  let composer: HTMLFormElement | undefined;
+  function focusComposer(): void {
+    composer = document.createElement("form");
+    composer.className = "composer";
+    const send = document.createElement("button");
+    send.type = "button";
+    composer.append(send);
+    document.body.append(composer);
+    send.focus();
+  }
+
   async function clearSelection(): Promise<void> {
     await act(async () => {
       document.getSelection()?.removeAllRanges();
@@ -237,7 +276,7 @@ describe("selection pauses following", () => {
     outside.remove();
   });
 
-  it("follows again when a request is sent, and drops the selection that would hold the reply", async () => {
+  it("follows again when the reader sends a request, and drops the selection that would hold the reply", async () => {
     const { element, scroll, update } = await render([message("m-1", "hello")]);
     await select(element);
     scroll.scrollHeight = 1_480;
@@ -245,6 +284,8 @@ describe("selection pauses following", () => {
     await wait(100);
     expect(scroll.scrollTop).toBe(600);
 
+    // Sending is acting on the composer: one of its controls has focus.
+    focusComposer();
     await update(next, 1);
     await wait(250);
     expect(scroll.scrollTop).toBe(scroll.bottom());
@@ -252,6 +293,34 @@ describe("selection pauses following", () => {
 
     scroll.scrollHeight = 1_900;
     await update([...next, message("m-3", "reply")], 1);
+    await wait(250);
+    expect(scroll.scrollTop).toBe(scroll.bottom());
+  });
+
+  it("keeps the selection and the view when a held request goes out on its own", async () => {
+    const { element, scroll, update } = await render([message("m-1", "hello")]);
+    await select(element);
+    scroll.scrollHeight = 1_480;
+    await update(next);
+    await wait(100);
+
+    // The queue hands a request over when a turn ends; the reader is still in the transcript.
+    await update(next, 1);
+    await wait(250);
+    expect(scroll.scrollTop).toBe(600);
+    expect(document.getSelection()?.isCollapsed).toBe(false);
+
+    // The selection still ends the way it always does: the view goes back to the newest content.
+    await clearSelection();
+    await wait(250);
+    expect(scroll.scrollTop).toBe(scroll.bottom());
+  });
+
+  it("still follows a request that goes out on its own when nothing is selected", async () => {
+    const { scroll, update } = await render([message("m-1", "hello")]);
+    scroll.scrollTop = 200;
+    scroll.scrollHeight = 1_480;
+    await update(next, 1);
     await wait(250);
     expect(scroll.scrollTop).toBe(scroll.bottom());
   });
@@ -284,5 +353,73 @@ describe("selection pauses following", () => {
     await clearSelection();
     await wait(250);
     expect(scroll.scrollTop).toBe(300);
+  });
+  it("waits for the press to be released before giving the view back, so a click is not scrolled away", async () => {
+    const { element, scroll, update } = await render([message("m-1", "hello")]);
+    await select(element);
+    scroll.scrollHeight = 1_480;
+    await update(next);
+    // The press on a control in the transcript ends the selection.
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+    await clearSelection();
+    await wait(250);
+    expect(scroll.scrollTop).toBe(600);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+    await wait(250);
+    expect(scroll.scrollTop).toBe(scroll.bottom());
+  });
+
+  it("owes no resume to a press that goes on to select again", async () => {
+    const { element, scroll, update } = await render([message("m-1", "hello")]);
+    await select(element);
+    scroll.scrollHeight = 1_480;
+    await update(next);
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+    await clearSelection();
+    await select(element);
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+    await wait(250);
+    expect(scroll.scrollTop).toBe(600);
+    expect(document.getSelection()?.isCollapsed).toBe(false);
+  });
+
+  it("owes no resume to a reader who scrolled while the press was down", async () => {
+    const { element, scroll, update } = await render([message("m-1", "hello")]);
+    await select(element);
+    scroll.scrollHeight = 1_480;
+    await update(next);
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+    await clearSelection();
+    scroll.scrollTop = 300;
+    await act(async () => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -24, bubbles: true, cancelable: true }));
+      element.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+    await wait(250);
+    expect(scroll.scrollTop).toBe(300);
+  });
+
+  it("gives the view back at once when the selection ends without a press (the keyboard)", async () => {
+    const { element, scroll, update } = await render([message("m-1", "hello")]);
+    await select(element);
+    scroll.scrollHeight = 1_480;
+    await update(next);
+    await clearSelection();
+    await wait(250);
+    expect(scroll.scrollTop).toBe(scroll.bottom());
   });
 });
