@@ -7,21 +7,14 @@ export interface NotificationApi {
   new (title: string, options?: NotificationOptions): unknown;
 }
 
-/** The window's notification permission, or undefined where there is no Notification API. */
-export function notificationPermission(
-  api: Pick<NotificationApi, "permission"> | undefined = typeof Notification === "undefined" ? undefined : Notification,
-): NotificationPermission | undefined {
-  try {
-    return api?.permission;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
- * Shows one notification now, so macOS asks for permission while the person is looking at the card
+ * Shows one notification now, so macOS asks for its permission while the person is looking at the card
  * rather than whenever the first real one arrives. Nothing here is the card's business when it
  * fails: a window that cannot show one is where the first real notification will say so.
+ *
+ * The window's own `Notification.permission` says nothing about macOS: the desktop window has no
+ * permission handler, so it reads "granted" whatever the system has been asked. That is why the offer
+ * never looks at it, and why showing the notification, not asking the API, is what makes macOS ask.
  *
  * Resolves whether one was shown.
  */

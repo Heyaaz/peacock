@@ -30,7 +30,7 @@ export function useTurnNudges(
       const seen = clock.observe(session, now);
       if (seen === "started") {
         noteNudgeActiveDay(now);
-        void armNotifyPrompt();
+        armNotifyPrompt();
       } else if (seen === "failed") noteNudgeError();
     }
   }, [clock, sessions]);
