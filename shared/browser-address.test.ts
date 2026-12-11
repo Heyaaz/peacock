@@ -20,6 +20,16 @@ describe("addressFromTyped", () => {
     expect(addressFromTyped("[2001:db8::1]:8080/x")).toBe("https://[2001:db8::1]:8080/x");
   });
 
+  it("treats a one-word machine name with a port as a host, not a search (devbox:3000)", () => {
+    expect(addressFromTyped("devbox:3000")).toBe("https://devbox:3000");
+    expect(addressFromTyped("my-mac:5173/app?x=1#top")).toBe("https://my-mac:5173/app?x=1#top");
+    // a word with no port, or with something other than a port after the colon, is still a search
+    expect(addressFromTyped("devbox")).toBe("https://www.google.com/search?q=devbox");
+    expect(addressFromTyped("note:abc")).toBe("https://www.google.com/search?q=note%3Aabc");
+    // spaces make it words again
+    expect(addressFromTyped("devbox :3000")).toBe("https://www.google.com/search?q=devbox%20%3A3000");
+  });
+
   it("puts http on this computer, where a dev server is rarely https", () => {
     expect(addressFromTyped("localhost")).toBe("http://localhost");
     expect(addressFromTyped("localhost:5173")).toBe("http://localhost:5173");

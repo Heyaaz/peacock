@@ -28,6 +28,14 @@ const LOCAL_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/iu;
 /** A host with no spaces (a name with a dot in it, or a bracketed IPv6 address), perhaps with a port and a path. */
 const LOOKS_LIKE_HOST = /^(?:\[[0-9a-f:.]+\]|[^\s/?#:]+\.[^\s/?#:]+)(?::\d+)?(?:[/?#]\S*)?$/iu;
 
+/**
+ * A one-word machine name with a port: `devbox:3000`, a Tailscale short name. It has no dot, so the
+ * pattern above cannot know it is a host, but the port says so; without it the name went to a
+ * search engine, which both missed the machine and told the engine its name. A bare word without
+ * a port is still a search.
+ */
+const NAME_WITH_PORT = /^[^\s/?#:]+:\d+(?:[/?#]\S*)?$/u;
+
 /** Whether the page at `address` came over https, which the address bar says with a lock. */
 export function isSecureAddress(address: string): boolean {
   return /^https:\/\//iu.test(address);
@@ -39,6 +47,6 @@ export function addressFromTyped(typed: string): string | null {
   if (!text) return null;
   if (HAS_SCHEME.test(text)) return text;
   if (LOCAL_HOST.test(text)) return `http://${text}`;
-  if (LOOKS_LIKE_HOST.test(text)) return `https://${text}`;
+  if (LOOKS_LIKE_HOST.test(text) || NAME_WITH_PORT.test(text)) return `https://${text}`;
   return `${SEARCH_URL}${encodeURIComponent(text)}`;
 }
