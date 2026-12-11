@@ -1453,7 +1453,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "방금 기록": "recorded just now",
   "{0}분 전 기록": "recorded {0}m ago",
   "{0}시간 전 기록": "recorded {0}h ago",
-  "사용량: {0}": "Usage: {0}",
+  "{0} 사용량": "{0} usage",
   "{0} {1}% 남음": "{0} {1}% left",
   "{0}% 남음": "{0}% left",
   "{0}분": "{0}m",

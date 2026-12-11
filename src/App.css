@@ -1554,19 +1554,21 @@
   position: relative;
   padding: 2px 4px 4px;
 }
-.usage-footer__trigger {
+.usage-footer__rings {
   display: flex;
-  width: 100%;
-  min-height: 36px;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 3px 6px;
+  gap: 4px;
+  padding: 0 2px;
+}
+.usage-footer__trigger {
+  display: inline-grid;
+  place-items: center;
+  padding: 3px;
   color: var(--text-tertiary);
-  font-size: 11px;
-  text-align: left;
   background: transparent;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   cursor: pointer;
 }
 .usage-footer__trigger:hover,
@@ -1577,9 +1579,6 @@
 .usage-footer__trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-.usage-footer__label {
-  margin-left: 2px;
 }
 .usage-ring {
   position: relative;
@@ -7598,13 +7597,11 @@ button.diff-line-number:hover {
 .session-row__copy,
 .unread-dot,
 .session-section > header,
-.sidebar-footer > button span,
-.usage-footer__label {
+.sidebar-footer > button span {
     display: none;
   }
-  .usage-footer__trigger {
+  .usage-footer__rings {
     flex-direction: column;
-    justify-content: center;
   }
   .session-row {
     display: grid;
