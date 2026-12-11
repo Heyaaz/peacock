@@ -375,7 +375,7 @@ async function main() {
   const pairingPanel = await window.webContents.executeJavaScript(`(async () => {
     const until = async predicate => {
       // The page is loaded lazily and reads two bridges, so give it more than the 3 s it once needed.
-      for (let i = 0; i < 400; i++) {
+      for (let i = 0; i < 300; i++) {
         const value = predicate();
         if (value) return value;
         await new Promise(resolve => setTimeout(resolve, 30));
@@ -384,13 +384,17 @@ async function main() {
     };
     // A click that lands before the shell has wired its handlers opens nothing, so keep pressing
     // the settings button until the dialog is up rather than pressing it once and waiting.
-    await until(() => {
-      if (document.querySelector('.settings-dialog')) return true
-      Array.from(document.querySelectorAll('.sidebar-footer button')).find(
-        (button) => /설정|Settings/.test(button.textContent ?? ''),
-      )?.click()
-      return false
-    })
+    // The settings dialog is loaded lazily, so one press can take a while to show anything; a second
+    // press in that time closes it again. Press once, and again only if nothing came of it.
+    const pressSettings = () => Array.from(document.querySelectorAll('.sidebar-footer button')).find(
+      (button) => /설정|Settings/.test(button.textContent ?? ''),
+    )?.click()
+    pressSettings()
+    const opened = await until(() => document.querySelector('.settings-dialog')).catch(() => null)
+    if (!opened) {
+      pressSettings()
+      await until(() => document.querySelector('.settings-dialog'))
+    }
     // Phones and other computers share one page, 기기 연결; a paired phone is a node on its map.
     const tab = await until(() => Array.from(document.querySelectorAll('.settings-dialog nav button')).find(
       (button) => /기기 연결|Devices/i.test(button.textContent ?? ''),
