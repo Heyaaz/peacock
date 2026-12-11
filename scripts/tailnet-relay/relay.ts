@@ -1,5 +1,5 @@
 /**
- * A self-hosted stand-in for the Doriterm E2EE relay (relay-doriface.omo.dev), meant for one tailnet: it implements the
+ * A self-hosted stand-in for the Doriterm E2EE relay, meant for one tailnet: it implements the
  * relay side of the contract exactly as far as Peacock's host uplink (electron/mesh/host-uplink.ts) and its remote
  * machine client (electron/mesh/remote-machine-manager.ts) use it.
  *
@@ -81,7 +81,7 @@ export interface TailnetRelayOptions {
   /** Port to bind; 0 picks a free one. Default 8787. */
   readonly port?: number;
   /**
-   * The relay URLs (or ws(s) origins) hosts dial, e.g. "http://100.109.60.67:8787". A host signs the origin it dialed,
+   * The relay URLs (or ws(s) origins) hosts dial, e.g. "http://100.x.y.z:8787". A host signs the origin it dialed,
    * so only these are accepted. Default: ws://<host>:<port> of the bound address, or any Host header when bound to a
    * wildcard address.
    */
@@ -100,7 +100,7 @@ export interface RelayStats {
 }
 
 export interface TailnetRelay {
-  /** e.g. http://100.109.60.67:8787, what Peacock's relay setting takes. */
+  /** e.g. http://100.x.y.z:8787, what Peacock's relay setting takes. */
   readonly url: string;
   readonly origins: readonly string[] | "any";
   stats(): RelayStats;

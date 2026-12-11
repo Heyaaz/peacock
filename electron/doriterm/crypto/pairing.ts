@@ -2,7 +2,8 @@ import { base64urlDecode, base64urlEncode, concatBytes, utf8 } from "./encoding.
 import { hostIdOf } from "./identity.js";
 
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
-export const DEFAULT_RELAY_URL = "https://relay-doriface.omo.dev";
+// There is deliberately no default relay here (#293): a shared one would take every Peacock that left the field empty
+// to somebody else's server without being asked, so each relay address comes from the person using it.
 /** The hosted web app (#700, #747): the app lives on its own host; the apex domain is the product landing page. */
 export const DEFAULT_PAIRING_WEB_ORIGIN = "https://app.doriterm.com";
 /** Crockford base32: no I, L, O or U. */

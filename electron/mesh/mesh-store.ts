@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   base64urlDecode,
   base64urlEncode,
-  DEFAULT_RELAY_URL,
   fingerprintOf,
   generateHostIdentity,
   generateX25519,
@@ -42,15 +41,37 @@ export interface StoredHostUplinkConfig {
   relayUrl: string;
 }
 
+/**
+ * The hosted relay older builds filled into the host uplink when its address was empty (#293). It is kept only to
+ * recognise that stored value; nothing dials it any more.
+ */
+const LEGACY_DEFAULT_RELAY_URL = "https://relay-doriface.omo.dev";
+
 interface PersistedMeshState {
   version: 1;
   deviceName: string;
   deviceSecretKey: string;
   hostSignSecret: string;
   hostNoiseSecret: string;
+  /** "" until the person enters a relay address; there is no shared default. */
   hostUplink: StoredHostUplinkConfig;
+  /**
+   * Set once the old default relay has been cleared out of `hostUplink`. Without it the clearing would run on every
+   * start and also wipe the same address when the person later types it in on purpose.
+   */
+  legacyDefaultRelayCleared?: true;
   machines: StoredRemoteMachine[];
   pairedDevices: StoredPairedDevice[];
+}
+
+/**
+ * Whether a stored host uplink still holds only the old default relay. Builds before #293 wrote it on first run and
+ * whenever the field was left empty, and stored it exactly as it would a typed address, so a typed one cannot be told
+ * apart. While the uplink is on, the person switched it on knowing that address, so it stays; while it is off, nothing
+ * uses the address and it was almost always never chosen, so it goes.
+ */
+function isUnusedLegacyDefault(uplink: StoredHostUplinkConfig): boolean {
+  return !uplink.enabled && uplink.relayUrl.replace(/\/+$/u, "").toLowerCase() === LEGACY_DEFAULT_RELAY_URL;
 }
 
 export class MeshStore {
@@ -84,7 +105,7 @@ export class MeshStore {
   setHostUplinkConfig(patch: Partial<StoredHostUplinkConfig>): StoredHostUplinkConfig {
     this.state.hostUplink = {
       enabled: patch.enabled ?? this.state.hostUplink.enabled,
-      relayUrl: (patch.relayUrl ?? this.state.hostUplink.relayUrl).trim() || DEFAULT_RELAY_URL,
+      relayUrl: (patch.relayUrl ?? this.state.hostUplink.relayUrl).trim(),
     };
     this.persist();
     return { ...this.state.hostUplink };
@@ -234,7 +255,7 @@ export class MeshStore {
         typeof raw.hostSignSecret === "string" &&
         typeof raw.hostNoiseSecret === "string"
       ) {
-        return {
+        const loaded: PersistedMeshState = {
           version: 1,
           deviceName: typeof raw.deviceName === "string" && raw.deviceName.trim() ? raw.deviceName : defaultDeviceName(),
           deviceSecretKey: raw.deviceSecretKey,
@@ -242,13 +263,22 @@ export class MeshStore {
           hostNoiseSecret: raw.hostNoiseSecret,
           hostUplink: {
             enabled: raw.hostUplink?.enabled === true,
-            relayUrl: typeof raw.hostUplink?.relayUrl === "string" && raw.hostUplink.relayUrl.trim()
-              ? raw.hostUplink.relayUrl.trim()
-              : DEFAULT_RELAY_URL,
+            relayUrl: typeof raw.hostUplink?.relayUrl === "string" ? raw.hostUplink.relayUrl.trim() : "",
           },
+          legacyDefaultRelayCleared: true,
           machines: Array.isArray(raw.machines) ? raw.machines : [],
           pairedDevices: Array.isArray(raw.pairedDevices) ? raw.pairedDevices : [],
         };
+        if (raw.legacyDefaultRelayCleared !== true) {
+          if (isUnusedLegacyDefault(loaded.hostUplink)) loaded.hostUplink.relayUrl = "";
+          this.state = loaded;
+          try {
+            this.persist();
+          } catch {
+            // Still usable this run; the next start repeats the same clearing.
+          }
+        }
+        return loaded;
       }
     } catch {
       // first run or corrupted file; generate fresh identities below
@@ -263,8 +293,9 @@ export class MeshStore {
       hostNoiseSecret: base64urlEncode(host.noise.secretKey),
       hostUplink: {
         enabled: false,
-        relayUrl: DEFAULT_RELAY_URL,
+        relayUrl: "",
       },
+      legacyDefaultRelayCleared: true,
       machines: [],
       pairedDevices: [],
     };

@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { setHostLanguage } from "../host-text.js";
 import {
   createPairingOffer,
   generateHostIdentity,
@@ -14,6 +15,7 @@ import {
 } from "../doriterm/crypto/index.js";
 import { browsableAddressFromTyped, normalizeBrowsableUrl } from "./browser-pane-views.js";
 import { byteLinkToHcTransport } from "./byte-link-transport.js";
+import { PeacockHostUplink } from "./host-uplink.js";
 import { MeshLedgerService } from "./mesh-ledger.js";
 import { MeshStore } from "./mesh-store.js";
 import { Osc7501Scanner } from "./osc-7501.js";
@@ -82,6 +84,7 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  setHostLanguage("ko");
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -100,7 +103,7 @@ describe("MeshStore", () => {
       name: "Home Windows PC",
       noiseStaticPub: remoteHost.noise.publicKey,
       signPub: remoteHost.sign.publicKey,
-      relayUrl: "https://relay-doriface.omo.dev",
+      relayUrl: "https://relay.example.com",
     });
 
     // Reload from disk
@@ -115,7 +118,7 @@ describe("MeshStore", () => {
         hostId: remoteHost.hostId,
         name: "Home Windows PC",
         noiseStaticPub: otherKey,
-        relayUrl: "https://relay-doriface.omo.dev",
+        relayUrl: "https://relay.example.com",
       }),
     ).toThrow(/different key/u);
 
@@ -124,10 +127,147 @@ describe("MeshStore", () => {
       hostId: remoteHost.hostId,
       name: "Home Windows PC (repaired)",
       noiseStaticPub: otherKey,
-      relayUrl: "https://relay-doriface.omo.dev",
+      relayUrl: "https://relay.example.com",
       replace: true,
     });
     expect(store2.getMachine(saved.id)?.name).toBe("Home Windows PC (repaired)");
+  });
+});
+
+describe("MeshStore relay address (#293)", () => {
+  const LEGACY = "https://relay-doriface.omo.dev";
+  const stateFile = (dir: string) => path.join(dir, "doriterm-mesh.json");
+
+  /** Rewrites a store's file the way an older build left it: no clearing marker, and this uplink. */
+  function writeLegacyState(dir: string, uplink: { enabled: boolean; relayUrl: string }): void {
+    const state = JSON.parse(readFileSync(stateFile(dir), "utf8")) as Record<string, unknown>;
+    delete state.legacyDefaultRelayCleared;
+    state.hostUplink = uplink;
+    writeFileSync(stateFile(dir), JSON.stringify(state));
+  }
+
+  it("starts without a relay address and keeps an empty one empty", () => {
+    const dir = makeTempDir();
+    const store = new MeshStore(dir);
+    expect(store.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    store.setHostUplinkConfig({ enabled: false, relayUrl: "   " });
+    expect(store.hostUplinkConfig.relayUrl).toBe("");
+    store.setHostUplinkConfig({ relayUrl: " http://100.64.0.1:8787 " });
+    expect(store.hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+    expect(new MeshStore(dir).hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+  });
+
+  it("clears the old default relay from an uplink that is off", () => {
+    for (const stored of [LEGACY, `${LEGACY}/`, LEGACY.toUpperCase()]) {
+      const dir = makeTempDir();
+      new MeshStore(dir);
+      writeLegacyState(dir, { enabled: false, relayUrl: stored });
+      expect(new MeshStore(dir).hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+      expect((JSON.parse(readFileSync(stateFile(dir), "utf8")) as { hostUplink: unknown }).hostUplink).toEqual({
+        enabled: false,
+        relayUrl: "",
+      });
+    }
+  });
+
+  it("keeps an address that may have been chosen: one the uplink is on with, or any other", () => {
+    const on = makeTempDir();
+    new MeshStore(on);
+    writeLegacyState(on, { enabled: true, relayUrl: LEGACY });
+    expect(new MeshStore(on).hostUplinkConfig).toEqual({ enabled: true, relayUrl: LEGACY });
+
+    const own = makeTempDir();
+    new MeshStore(own);
+    writeLegacyState(own, { enabled: false, relayUrl: "http://100.64.0.1:8787" });
+    expect(new MeshStore(own).hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+  });
+
+  it("clears the old default once, so the same address typed in later is kept", () => {
+    const dir = makeTempDir();
+    new MeshStore(dir);
+    writeLegacyState(dir, { enabled: false, relayUrl: LEGACY });
+    const migrated = new MeshStore(dir);
+    expect(migrated.hostUplinkConfig.relayUrl).toBe("");
+
+    migrated.setHostUplinkConfig({ relayUrl: LEGACY });
+    expect(new MeshStore(dir).hostUplinkConfig.relayUrl).toBe(LEGACY);
+  });
+
+  it("leaves a paired machine's own relay alone", () => {
+    const dir = makeTempDir();
+    const store = new MeshStore(dir);
+    const remote = generateHostIdentity();
+    const saved = store.upsertMachine({
+      hostId: remote.hostId,
+      name: "Home",
+      noiseStaticPub: remote.noise.publicKey,
+      relayUrl: LEGACY,
+    });
+    writeLegacyState(dir, { enabled: false, relayUrl: LEGACY });
+    const reloaded = new MeshStore(dir);
+    expect(reloaded.hostUplinkConfig.relayUrl).toBe("");
+    expect(reloaded.getMachine(saved.id)?.relayUrl).toBe(LEGACY);
+  });
+});
+
+describe("a missing relay address (#293)", () => {
+  const MESSAGE = "중계 서버 주소를 먼저 입력해 주세요.";
+
+  function emptyUplink(): { store: MeshStore; uplink: PeacockHostUplink; manager: RemoteMachineManager } {
+    const store = new MeshStore(makeTempDir());
+    const uplink = new PeacockHostUplink({
+      store,
+      openLocalHc: () => Promise.reject(new Error("no local herdr-core in this test")),
+      log: () => {},
+    });
+    return { store, uplink, manager: new RemoteMachineManager(store, { log: () => {} }) };
+  }
+
+  it("refuses to switch the host uplink on, and leaves it off", () => {
+    const { store, uplink } = emptyUplink();
+    expect(() => uplink.setConfig(true)).toThrow(MESSAGE);
+    expect(() => uplink.setConfig(true, "  ")).toThrow(MESSAGE);
+    expect(store.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
+    expect(uplink.state()).toMatchObject({ enabled: false, status: "stopped", relayUrl: "" });
+  });
+
+  it("says so in English when the host language is English", () => {
+    const { uplink } = emptyUplink();
+    setHostLanguage("en");
+    expect(() => uplink.setConfig(true)).toThrow("Enter a relay server address first.");
+  });
+
+  it("lets the uplink be switched off, or an address be saved without switching it on", () => {
+    const { store, uplink } = emptyUplink();
+    expect(uplink.setConfig(false)).toMatchObject({ enabled: false, status: "stopped" });
+    expect(uplink.setConfig(false, "http://100.64.0.1:8787")).toMatchObject({
+      enabled: false,
+      status: "stopped",
+      relayUrl: "http://100.64.0.1:8787",
+    });
+    expect(store.hostUplinkConfig.relayUrl).toBe("http://100.64.0.1:8787");
+  });
+
+  it("does not start an uplink that was left on with no address", () => {
+    const { store, uplink } = emptyUplink();
+    store.setHostUplinkConfig({ enabled: true });
+    uplink.startIfEnabled();
+    expect(uplink.state().status).toBe("stopped");
+  });
+
+  it("refuses to issue a pairing offer, and does not switch the uplink on to do it", async () => {
+    const { store, uplink } = emptyUplink();
+    await expect(uplink.issuePairing()).rejects.toThrow(MESSAGE);
+    expect(store.hostUplinkConfig.enabled).toBe(false);
+    expect(uplink.state().pairing).toBeUndefined();
+  });
+
+  it("refuses to look a code up or pair by it, before it looks at the code", async () => {
+    const { manager } = emptyUplink();
+    await expect(manager.lookupCode("XVH2-ABCD")).rejects.toThrow(MESSAGE);
+    await expect(manager.lookupCode("not a code")).rejects.toThrow(MESSAGE);
+    await expect(manager.lookupCode("XVH2-ABCD", "   ")).rejects.toThrow(MESSAGE);
+    await expect(manager.pairByCode({ code: "XVH2-ABCD", fingerprint: "x" })).rejects.toThrow(MESSAGE);
   });
 });
 
