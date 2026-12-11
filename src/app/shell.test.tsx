@@ -80,6 +80,8 @@ const actionProbe = vi.hoisted(() => {
       panelsOpen?: boolean;
       onTogglePanels?: () => void;
       setSurface: (surface: "chat" | "terminal") => void;
+      /** The header says so when it shows the terminal for the first time, so the terminal is mounted. */
+      setTerminalMounted: (mounted: boolean) => void;
     },
     /** What the list of side panels was given in the last pass; null while it is not drawn. */
     launcher: null as null | PanelLauncherProps,
@@ -860,6 +862,33 @@ describe("where the notices are drawn", () => {
     expect(markup).toMatch(/<div class="composer-wrap"><div class="app-toasts app-toasts--composer">[\s\S]*?세션을 지우지 못했습니다/u);
     expect(toastBoxes(markup)).toBe(1);
     expect(markup).not.toContain("app-toasts--column");
+  });
+
+  it("puts it at the bottom of the terminal while the conversation is behind its terminal view", async () => {
+    // The browser can be open beside that terminal just as beside a terminal session, so the bottom of
+    // the main column would reach under it: the notice goes inside the terminal's own pane.
+    const row = await openConversation();
+    const removal = deferred<void>();
+    actionProbe.deleteSession.mockReturnValueOnce(removal.promise);
+    actionProbe.sidebar!.onDelete(row);
+    await settle();
+    renderApp();
+    removal.reject(new Error("세션을 지우지 못했습니다"));
+    await settle();
+    renderApp();
+    actionProbe.header!.setTerminalMounted(true);
+    actionProbe.header!.setSurface("terminal");
+    const markup = renderApp();
+    const pane = markup.indexOf('<section class="terminal-pane"');
+    const toasts = markup.indexOf('<div class="app-toasts app-toasts--pane">');
+    expect(pane).toBeGreaterThan(-1);
+    expect(toasts).toBeGreaterThan(pane);
+    // inside the pane: its section closes after the notice, and nothing closes it before
+    expect(toasts).toBeLessThan(markup.indexOf("</section>", pane));
+    expect(markup.slice(toasts)).toContain("세션을 지우지 못했습니다");
+    expect(toastBoxes(markup)).toBe(1);
+    expect(markup).not.toContain("app-toasts--column");
+    expect(markup).not.toContain("app-toasts--composer");
   });
 
   it("puts it in the empty screen's own column when no conversation is on screen", async () => {

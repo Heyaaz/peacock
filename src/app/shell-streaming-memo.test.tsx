@@ -500,6 +500,43 @@ describe("session shortcuts from the main process", () => {
     }
   });
 
+  it("shows an error that only says something is not offered here in full, after the announcement ahead of it", async () => {
+    // Both arrive together: the announcement holds the one place such a message has, and the error
+    // used to run its 4.5 seconds out behind it, so it was never on screen at all.
+    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+    await mountApp();
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        (probe.composer!.onCycleThinking as (sessionId: string) => void)("s-1");
+        (probe.sidebar!.onDelete as (session: AgentSession) => void)(probe.initialSession!);
+      });
+      for (let turn = 0; turn < 10 && !notice(); turn += 1) await act(async () => undefined);
+      expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
+      // the error has been raised by now, behind it
+      for (let turn = 0; turn < 10; turn += 1) await act(async () => undefined);
+      expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
+
+      await act(async () => {
+        vi.advanceTimersByTime(4_500);
+      });
+      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
+
+      // and it gets the whole of its own time, from the moment it is shown
+      await act(async () => {
+        vi.advanceTimersByTime(4_499);
+      });
+      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(notice()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("folds the sidebar away with ⌘B, keeps that, and brings it back from the button", async () => {
     window.localStorage.removeItem("peacock.sidebarOpen");
     try {

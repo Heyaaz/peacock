@@ -52,17 +52,50 @@ describe("the notices' classes", () => {
   it("go over the composer, inside the conversation's column", async () => {
     const source = await css;
     const placed = rulesNaming(source, /^\.app-toasts--composer$/u)[0]![1];
-    expect(placed).toContain("bottom: calc(100% + 8px);");
+    expect(placed).toMatch(/bottom: calc\(100% \+ \d+px\);/u);
     expect(placed).toContain("left: 0;");
     expect(placed).toContain("right: 0;");
     // `.composer-wrap` is the box they are placed against
     expect(rulesNaming(source, /^\.composer-wrap$/u)[0]![1]).toContain("position: relative;");
   });
 
-  it("go at the bottom of a terminal pane, which is the box they are placed against", async () => {
+  it("stay under the composer's menus, which open upward over the same strip", async () => {
+    // The command palette, the folder, mode and model pickers and the settings and todo menus open
+    // above the composer, where a notice is. A notice over them hid their lower rows and took their clicks.
+    const source = await css;
+    const zOf = (body: string): number | undefined => {
+      const z = body.match(/z-index:\s*(\d+);/u)?.[1];
+      return z === undefined ? undefined : Number(z);
+    };
+    const notice = zOf(rulesNaming(source, /^\.app-toasts--composer$/u)[0]![1]);
+    expect(notice).toBeDefined();
+    const menus = [".command-palette", ".config-option-menu", ".model-catalog-picker", ".turn-status-todo-menu"].map((menu) => {
+      const levels = rulesNaming(source, new RegExp(`${menu.replace(".", "\\.")}(?![\\w-])`, "u"))
+        .map(([, body]) => zOf(body))
+        .filter((level): level is number => level !== undefined);
+      expect(levels.length, menu).toBeGreaterThan(0);
+      return Math.min(...levels);
+    });
+    expect(notice!).toBeLessThan(Math.min(...menus));
+    // but over the transcript's own layers, which end at the rail's 6
+    expect(notice!).toBeGreaterThan(6);
+  });
+
+  it("start above the transcript's scroll-to-latest button, which floats over the same strip", async () => {
+    const source = await css;
+    const lift = Number(rulesNaming(source, /^\.app-toasts--composer$/u)[0]![1].match(/bottom: calc\(100% \+ (\d+)px\);/u)?.[1]);
+    const button = Number(rulesNaming(source, /^\.scroll-to-latest$/u)[0]![1].match(/bottom: (\d+)px;/u)?.[1]);
+    expect(button).toBeGreaterThan(0);
+    // the button stands `button`px above the composer and is about 32px tall (7px padding, 10px text)
+    expect(lift).toBeGreaterThanOrEqual(button + 32);
+  });
+
+  it("go at the bottom of a terminal, which is the box they are placed against", async () => {
     const source = await css;
     expect(rulesNaming(source, /^\.app-toasts--pane$/u)[0]![1]).toContain("bottom: 16px;");
+    // a terminal session's split container, and the pane of a conversation's terminal view
     expect(rulesNaming(source, /^\.terminal-split-container$/u)[0]![1]).toContain("position: relative;");
+    expect(rulesNaming(source, /^\.terminal-pane$/u)[0]![1]).toContain("position: relative;");
   });
 
   it("go in the empty screen's flow, and from the sidebar's edge to the window's elsewhere", async () => {
