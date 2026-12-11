@@ -813,6 +813,18 @@ export function Transcript({
     handingBackRef.current = false;
   }
 
+  /**
+   * The reader took the view from a reveal in flight, or asked for the newest content: the
+   * request is over. Stopping its frames is not enough -- the request would still be there for
+   * the next change to the rows to start again -- so it is dropped, and the shell is told so a
+   * search hit can be asked for again.
+   */
+  function abandonReveal(): void {
+    cancelReveal();
+    if (railRevealId !== null) setRailRevealId(null);
+    if (revealItemId !== undefined) onRevealComplete?.(revealItemId);
+  }
+
   function cancelReveal(): void {
     revealGenerationRef.current += 1;
     if (revealFrameRef.current !== 0) {
@@ -1018,13 +1030,28 @@ export function Transcript({
     [],
   );
 
+  // What a reveal reads while it runs. The rows are rebuilt on every streamed chunk, and a
+  // reveal that started over for each one would never finish: its frames would be spent before
+  // it got anywhere, and every chunk would pull the view back to the target.
+  const revealInputsRef = useRef({ grouped, folds, visibleItems, onRevealComplete, revealItemId });
+  useLayoutEffect(() => {
+    revealInputsRef.current = { grouped, folds, visibleItems, onRevealComplete, revealItemId };
+  });
+  // Whether the target has a row yet. A hit inside a closed fold has none until the fold opens.
+  const revealMounted =
+    revealId !== undefined && transcriptBlockIndexForItem(grouped, revealId) >= 0;
+
+  // A reveal is a request carried out once, so this runs for the request (and for its row
+  // appearing) and for nothing else.
   useEffect(() => {
     if (!revealId) return;
-    const index = transcriptBlockIndexForItem(grouped, revealId);
-    if (index < 0) {
-      // A hit inside a closed fold has no row yet. Opening it runs this again.
-      const fold = turnFoldContaining(visibleItems, folds, revealId);
+    if (!revealMounted) {
+      const { folds: current, visibleItems: items } = revealInputsRef.current;
+      const fold = turnFoldContaining(items, current, revealId);
+      // Opening the fold gives the row, which runs this again.
       if (fold) setFoldOpen(fold.id, true);
+      // A rail request for a row that is nowhere has nothing to wait for.
+      else if (revealInputsRef.current.revealItemId === undefined) setRailRevealId(null);
       return;
     }
     // A search hit is usually not mounted, so it has to be scrolled to by index before
@@ -1042,9 +1069,26 @@ export function Transcript({
     selfScrollingRef.current = true;
     const generation = ++revealGenerationRef.current;
     let attempts = 0;
+    const finish = (target: HTMLElement | null): void => {
+      selfScrollingRef.current = false;
+      rememberViewport();
+      if (target) {
+        target.classList.add("is-search-reveal");
+        window.setTimeout(() => target.classList.remove("is-search-reveal"), 2200);
+      }
+      const { revealItemId: asked, onRevealComplete: done } = revealInputsRef.current;
+      if (asked === revealId) done?.(revealId);
+      setRailRevealId(null);
+    };
     const reveal = (): void => {
       revealFrameRef.current = 0;
       if (revealGenerationRef.current !== generation) return;
+      // Read again each frame: a row above the target can fold away while it streams.
+      const index = transcriptBlockIndexForItem(revealInputsRef.current.grouped, revealId);
+      if (index < 0) {
+        finish(null);
+        return;
+      }
       virtualizer.scrollToIndex(index, { align: "center" });
       const target = document.getElementById(`transcript-${encodeURIComponent(revealId)}`);
       const scroller = transcriptRef.current;
@@ -1056,24 +1100,14 @@ export function Transcript({
       // A newly selected page initially carries estimated heights from the previous
       // window. Keep the target anchored while mounted rows acquire real heights.
       attempts += 1;
-      if (attempts < 12) {
-        revealFrameRef.current = requestAnimationFrame(reveal);
-      } else {
-        selfScrollingRef.current = false;
-        rememberViewport();
-        if (target) {
-          target.classList.add("is-search-reveal");
-          window.setTimeout(() => target.classList.remove("is-search-reveal"), 2200);
-        }
-        if (revealItemId !== undefined) onRevealComplete?.(revealItemId);
-        setRailRevealId(null);
-      }
+      if (attempts < 12) revealFrameRef.current = requestAnimationFrame(reveal);
+      else finish(target);
     };
     revealFrameRef.current = requestAnimationFrame(reveal);
     return () => {
       if (revealGenerationRef.current === generation) cancelReveal();
     };
-  }, [folds, grouped, onRevealComplete, revealId, revealItemId, setFoldOpen, virtualizer, visibleItems]);
+  }, [revealId, revealMounted, setFoldOpen, virtualizer]);
 
   // Which turn is being read, when the view moves or the rows do. One read per frame.
   function scheduleTurnRead(): void {
@@ -1110,7 +1144,7 @@ export function Transcript({
       ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
       : 0;
     if (!transcriptGestureClaimsView(deltaY, remaining)) return;
-    cancelReveal();
+    abandonReveal();
     // A gesture that takes the view ends a hand-back: the position this is heading for
     // is the one the reader is leaving.
     cancelHandBack();
@@ -1237,7 +1271,7 @@ export function Transcript({
   }, [rows, totalSize]);
 
   function scrollToLatest(): void {
-    cancelReveal();
+    abandonReveal();
     // Asking for the newest content outranks a held selection. The selection goes with it:
     // left in place, the next change to it would hold the view again under the reply.
     selectionHoldRef.current = NO_SELECTION_HOLD;
