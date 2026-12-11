@@ -40,6 +40,7 @@ import { AdvancedSettingsPanel } from "./advanced-settings-panel";
 import { SettingsSection } from "./settings-layout";
 import { ShortcutTable } from "./shortcuts-panel";
 import { formatShortcut, shortcut } from "../../shared/shortcuts";
+import { useTerminalRenderer } from "./terminal-renderer-pref";
 
 import { WatchSettingsSection } from "./watch-section";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
@@ -252,6 +253,7 @@ export function SettingsDialog({
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
   const languageMode = useLanguageMode();
   const [nudgesEnabled, setNudgesEnabled] = useNudgesEnabled();
+  const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
   const [management, setManagement] = useState<ManagementSnapshot | null>(null);
   const [managementError, setManagementError] = useState("");
   const [managementLoading, setManagementLoading] = useState(false);
@@ -320,7 +322,7 @@ export function SettingsDialog({
     automations: t("자동화"),
   };
   const pageDescription: Record<SettingsTab, string> = {
-    general: t("모양, 새 세션, 알림, 데스크톱 동작"),
+    general: t("모양, 새 세션, 터미널, 알림, 데스크톱 동작"),
     agents: t("이 Mac의 에이전트와, 새 세션이 시작할 때 쓰는 설정"),
     approvals: t("묻지 않고 넘어가는 것과 승인할 수 있는 곳"),
     projects: t("프로젝트별 worktree 기본값, setup 스크립트, 복사할 파일"),
@@ -928,6 +930,24 @@ export function SettingsDialog({
                     onChange={onToggleThoughtsExpanded}
                   />
                 </label>
+              </SettingsSection>
+
+              <SettingsSection title={t("터미널")}>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("터미널 렌더러")}</strong>
+                    <small>{t("터미널 화면을 그리는 엔진입니다. 기본은 xterm.js이고, libghostty WASM은 Ghostty 엔진(WebGL2)으로 그립니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("터미널 렌더러")}
+                    value={terminalRenderer}
+                    options={[
+                      { value: "xterm", label: t("xterm.js (기본)") },
+                      { value: "ghostty-wasm", label: "libghostty WASM" },
+                    ]}
+                    onChange={setTerminalRenderer}
+                  />
+                </div>
               </SettingsSection>
 
               <SettingsSection

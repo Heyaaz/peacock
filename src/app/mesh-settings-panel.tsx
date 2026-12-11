@@ -26,7 +26,6 @@ import type {
 import { DevicesMap } from "./devices-map";
 import { DEFAULT_RELAY_LABEL, relayLabel } from "./relay-label";
 import { SettingsSection } from "./settings-layout";
-import { useTerminalRenderer } from "./terminal-renderer-pref";
 import { writeClipboard } from "./remote-access-panel";
 
 export interface MeshSettingsPanelProps {
@@ -39,7 +38,6 @@ export function MeshSettingsPanel({
   onOpenFiles,
 }: MeshSettingsPanelProps) {
   const bridge = window.agentControlDesktop?.mesh;
-  const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
   const [state, setState] = useState<MeshState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -848,38 +846,6 @@ export function MeshSettingsPanel({
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        title="터미널 렌더러 엔진 (libghostty WASM · xterm.js)"
-        description="Ghostty v1.4.0 WebAssembly (libghostty + WebGL2 + Kitty 그래픽) 렌더러 또는 기존 xterm.js 중 선택합니다."
-      >
-        <div className="settings-toggle-row">
-          <span>
-            <strong>터미널 엔진 선택</strong>
-            <small>
-              현재:{" "}
-              {terminalRenderer === "ghostty-wasm"
-                ? "libghostty WASM (Ghostty v1.4.0 · WebGL2 · OSC 7501)"
-                : "xterm.js 6.0 (기본값)"}
-            </small>
-          </span>
-          <div className="mesh-mode-tabs" role="group" aria-label="터미널 렌더러">
-            <button
-              type="button"
-              className={`button-secondary ${terminalRenderer === "xterm" ? "is-active" : ""}`}
-              onClick={() => setTerminalRenderer("xterm")}
-            >
-              xterm.js
-            </button>
-            <button
-              type="button"
-              className={`button-secondary ${terminalRenderer === "ghostty-wasm" ? "is-active" : ""}`}
-              onClick={() => setTerminalRenderer("ghostty-wasm")}
-            >
-              libghostty WASM
-            </button>
-          </div>
-        </div>
-      </SettingsSection>
     </div>
   );
 }

@@ -655,3 +655,41 @@ describe("settings usage page", () => {
     }
   });
 });
+
+describe("settings terminal renderer", () => {
+  const props = {
+    connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
+    thoughtsExpanded: false,
+    onToggleThoughtsExpanded: () => undefined,
+    onClose: () => undefined,
+    onSaved: () => undefined,
+    updateStatus: null,
+    updateBusy: null,
+    updateError: "",
+    onCheckUpdate: () => undefined,
+    onInstallUpdate: () => undefined,
+  } as const;
+
+  it("picks the terminal renderer on the general page", async () => {
+    window.localStorage.removeItem("peacock.terminalRenderer");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(SettingsDialog, props)));
+      const trigger = host.querySelector<HTMLButtonElement>('.dropdown-trigger[aria-label="터미널 렌더러"]');
+      expect(trigger?.textContent).toContain("xterm.js (기본)");
+      await act(async () => trigger!.click());
+      const ghostty = [...host.querySelectorAll<HTMLButtonElement>('.dropdown-menu [role="option"]')].find((option) =>
+        option.textContent?.includes("libghostty WASM"),
+      );
+      await act(async () => ghostty!.click());
+      expect(window.localStorage.getItem("peacock.terminalRenderer")).toBe("ghostty-wasm");
+      expect(host.querySelector('.dropdown-trigger[aria-label="터미널 렌더러"]')?.textContent).toContain("libghostty WASM");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      window.localStorage.removeItem("peacock.terminalRenderer");
+    }
+  });
+});

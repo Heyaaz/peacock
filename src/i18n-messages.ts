@@ -1327,7 +1327,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "고급": "Advanced",
   "GJC 세부 설정": "GJC settings",
   "스킬·플러그인": "Skills & plugins",
-  "모양, 새 세션, 알림, 데스크톱 동작": "Appearance, new sessions, notifications and the desktop",
+  "모양, 새 세션, 터미널, 알림, 데스크톱 동작": "Appearance, new sessions, terminals, notifications and the desktop",
   "이 Mac의 에이전트와, 새 세션이 시작할 때 쓰는 설정": "The agents on this Mac and how their new sessions start",
   "묻지 않고 넘어가는 것과 승인할 수 있는 곳": "What runs without asking, and where you can approve",
   "휴대폰에서 이 Mac의 세션을 보고 조작합니다": "Watch and steer this Mac's sessions from your phone",
@@ -1739,4 +1739,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "브라우저 열기": "Open browser",
   "파일 열기": "Open files",
   "대화 트리 열기": "Open conversation tree",
+  "터미널 렌더러": "Terminal renderer",
+  "터미널 화면을 그리는 엔진입니다. 기본은 xterm.js이고, libghostty WASM은 Ghostty 엔진(WebGL2)으로 그립니다.": "The engine that draws terminals. xterm.js is the default; libghostty WASM draws with the Ghostty engine (WebGL2).",
+  "xterm.js (기본)": "xterm.js (default)",
 };
