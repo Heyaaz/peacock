@@ -648,8 +648,13 @@ export interface TurnFold {
    * times do not parse.
    */
   minutes: number | null;
-  /** Failed or denied calls inside the fold, so folding does not hide them. */
+  /** Failed calls inside the fold, so folding does not hide them. */
   failedCount: number;
+  /**
+   * Calls inside the fold that were refused. Counted apart from the failures: a refusal is a
+   * decision, not a breakage, and the card says "거절함" where the row would say "실패".
+   */
+  deniedCount: number;
   /** Tokens the folded calls used, summed from the runtime's per-call usage. */
   tokens?: number;
   /** What the priced calls cost, summed when the runtime includes a price. */
@@ -756,9 +761,8 @@ export function turnFolds(
       start: start + 1,
       end: answerStart,
       minutes: minutesBetween(items[start]!.createdAt, items[answer]!.createdAt),
-      failedCount: inner.filter(
-        (item) => item.kind === "tool" && (item.status === "failed" || item.status === "denied"),
-      ).length,
+      failedCount: inner.filter((item) => item.kind === "tool" && item.status === "failed").length,
+      deniedCount: inner.filter((item) => item.kind === "tool" && item.status === "denied").length,
       ...(tokens > 0 ? { tokens } : {}),
       ...(cost > 0 ? { costUsd: cost } : {}),
     });
@@ -842,8 +846,14 @@ export interface ToolRunSummary {
   added: number;
   removed: number;
   failedCount: number;
+  /** Calls that were refused: counted apart from the failures, as the cards name them. */
+  deniedCount: number;
   approvalRequiredCount: number;
-  /** True when every call in the run finished without failure or denial. */
+  /**
+   * True when every call in the run finished without failure or denial. A refusal still keeps a
+   * run from counting as done, though it is not a failure: the call did not happen, and a refusal
+   * a rule made on its own carries a hint (open the settings) that only the open card shows.
+   */
   allCompleted: boolean;
 }
 
@@ -862,9 +872,9 @@ function toolDiffCounts(diff: string): { added: number; removed: number } {
  * One-line summary for a collapsed tool-run block, e.g. "명령 3개 실행 · 파일 2개
  * 수정 (+12 −3) · 1개 실패".
  *
- * A run with any failed or approval-required call is reported distinctly so the
+ * A run with any failed, refused or approval-required call is reported distinctly so the
  * collapsed summary itself tells the user something needs attention, without
- * requiring the block to expand first.
+ * requiring the block to expand first. Failures and refusals are counted apart.
  */
 export function summarizeToolRun(
   items: readonly Extract<TranscriptItem, { kind: "tool" }>[],
@@ -874,6 +884,7 @@ export function summarizeToolRun(
   let removed = 0;
   let commandCount = 0;
   let failedCount = 0;
+  let deniedCount = 0;
   let approvalRequiredCount = 0;
   for (const item of items) {
     if (item.diff && item.targetPath) {
@@ -884,7 +895,8 @@ export function summarizeToolRun(
     } else {
       commandCount += 1;
     }
-    if (item.status === "failed" || item.status === "denied") failedCount += 1;
+    if (item.status === "failed") failedCount += 1;
+    if (item.status === "denied") deniedCount += 1;
     if (item.status === "approval-required") approvalRequiredCount += 1;
   }
   return {
@@ -893,8 +905,9 @@ export function summarizeToolRun(
     added,
     removed,
     failedCount,
+    deniedCount,
     approvalRequiredCount,
-    allCompleted: failedCount === 0 && approvalRequiredCount === 0,
+    allCompleted: failedCount === 0 && deniedCount === 0 && approvalRequiredCount === 0,
   };
 }
 

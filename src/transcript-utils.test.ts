@@ -1397,6 +1397,24 @@ describe("summarizeToolRun", () => {
     const clean = summarizeToolRun([toolOf("d"), toolOf("e")]);
     expect(clean.allCompleted).toBe(true);
   });
+
+  it("counts a refused call apart from a failed one, and still holds the run open for it", () => {
+    const refused = summarizeToolRun([
+      toolOf("a"),
+      { ...toolOf("b"), status: "denied" },
+      { ...toolOf("c"), status: "denied" },
+      { ...toolOf("d"), status: "failed" },
+    ]);
+    expect(refused.failedCount).toBe(1);
+    expect(refused.deniedCount).toBe(2);
+    expect(refused.allCompleted).toBe(false);
+    // A refusal alone is no failure, but the call did not happen: the run is not "all completed",
+    // so it stays open for the hint a rule's refusal carries.
+    const alone = summarizeToolRun([toolOf("e"), { ...toolOf("f"), status: "denied" }]);
+    expect(alone.failedCount).toBe(0);
+    expect(alone.deniedCount).toBe(1);
+    expect(alone.allCompleted).toBe(false);
+  });
 });
 
 describe("toolRunCollapsed", () => {
@@ -1567,7 +1585,7 @@ describe("foldCoversBlock", () => {
     tool("t2"),
     { ...message, id: "a1" },
   ];
-  const fold = { id: "u1", start: 1, end: 3, minutes: 1, failedCount: 0 };
+  const fold = { id: "u1", start: 1, end: 3, minutes: 1, failedCount: 0, deniedCount: 0 };
 
   it("catches the rows a fold would collapse", () => {
     expect(foldCoversBlock(fold, "t1", items)).toBe(true);

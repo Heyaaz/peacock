@@ -4246,6 +4246,10 @@ button.diff-line-number:hover {
 .turn-fold-failed {
   color: var(--danger);
 }
+/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
+.turn-fold-denied {
+  color: var(--text-secondary);
+}
 .turn-fold-usage {
   font-variant-numeric: tabular-nums;
 }
@@ -6525,9 +6529,12 @@ button.diff-line-number:hover {
 .subagent-state--approved {
   background: #6f92d8;
 }
-.subagent-state--failed,
-.subagent-state--denied {
+.subagent-state--failed {
   background: var(--danger);
+}
+/* A refusal is a decision, not a breakage: a calm dot, so only real failures read as red. */
+.subagent-state--denied {
+  background: var(--text-tertiary);
 }
 
 .modal-backdrop {

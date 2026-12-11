@@ -85,6 +85,8 @@ export function ToolRunBlockView({
     );
   if (summary.failedCount > 0)
     parts.push(t`실패 ${summary.failedCount}개`);
+  if (summary.deniedCount > 0)
+    parts.push(t`거절 ${summary.deniedCount}개`);
   if (summary.approvalRequiredCount > 0)
     parts.push(t`승인 대기 ${summary.approvalRequiredCount}개`);
   return (
