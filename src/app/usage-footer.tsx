@@ -227,20 +227,22 @@ function SourceCard({ source, now }: { source: ModelUsageSource; now: number }) 
 
 /**
  * What is left of each subscription, at the foot of the rail: a ring per provider with its
- * mark inside, emptying as its tightest window runs down. Resting on the rings, reaching them
- * with Tab, or pressing them opens the card: each window as a bar, what is left, and how long
- * until it resets.
+ * mark inside, emptying as its tightest window runs down. Resting on a ring, reaching it with
+ * Tab, or pressing it opens that provider's card: each window as a bar, what is left, and how
+ * long until it resets. A pressed card stays until it is pressed again, Escape, or a press
+ * anywhere else.
  */
 export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
   // The desktop rail is the only place this renders; a static render (tests, the
   // web build) has no host to ask.
   const host = bridge ?? (typeof window === "undefined" ? undefined : window.agentControlDesktop?.usage);
   const [report, setReport] = useState<ModelUsageReport | null>(null);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const closeTimer = useRef(0);
+  const footerRef = useRef<HTMLDivElement>(null);
   const cardId = useId();
   useEffect(() => {
     if (!host) return;
@@ -264,8 +266,10 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
       window.removeEventListener("focus", load);
     };
   }, [host]);
-  const open = hovered || focused || pinned;
-  // The countdowns are read when the card opens and once a minute while it stays open.
+  // A ring the pointer rests on is shown over a pressed one; the pressed one comes back after.
+  const openId = hoveredId ?? pinnedId ?? focusedId;
+  const open = openId !== null;
+  // The countdowns are read when a card opens and once a minute while one stays open.
   useEffect(() => {
     if (!open) return;
     setNow(Date.now());
@@ -276,21 +280,38 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setPinned(false);
-      setHovered(false);
-      setFocused(false);
+      setPinnedId(null);
+      setHoveredId(null);
+      setFocusedId(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
+  // A pressed card closes on a press anywhere outside the rings and the card.
+  useEffect(() => {
+    if (pinnedId === null) return;
+    const onDown = (event: PointerEvent | MouseEvent) => {
+      if (footerRef.current?.contains(event.target as Node | null)) return;
+      setPinnedId(null);
+      setFocusedId(null);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("mousedown", onDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("mousedown", onDown, true);
+    };
+  }, [pinnedId]);
   useEffect(() => () => window.clearTimeout(closeTimer.current), []);
-  const enter = useCallback(() => {
+  const enter = useCallback((id: string) => {
     window.clearTimeout(closeTimer.current);
-    setHovered(true);
+    setHoveredId(id);
   }, []);
+  // Leaving a ring for the card above keeps the card: the card counts as the ring.
+  const keep = useCallback(() => window.clearTimeout(closeTimer.current), []);
   const leave = useCallback(() => {
     window.clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => setHovered(false), HOVER_CLOSE_MS);
+    closeTimer.current = window.setTimeout(() => setHoveredId(null), HOVER_CLOSE_MS);
   }, []);
   if (!host || !report) return null;
   const rings = report.sources.flatMap((source) => {
@@ -298,41 +319,47 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
     return percent === undefined ? [] : [{ source, percent }];
   });
   if (rings.length === 0) return null;
-  const summary = rings
-    .map(({ source, percent }) => t`${source.label} ${Math.round(percent)}% 남음`)
-    .join(", ");
+  const shown = rings.find(({ source }) => source.id === openId)?.source;
   return (
     <div
       className="usage-footer"
-      onMouseEnter={enter}
-      onMouseLeave={leave}
-      onFocus={() => setFocused(true)}
+      ref={footerRef}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusedId(null);
       }}
     >
-      <button
-        type="button"
-        className="usage-footer__trigger"
-        aria-expanded={open}
-        aria-controls={open ? cardId : undefined}
-        aria-label={t`사용량: ${summary}`}
-        onClick={() => setPinned((value) => !value)}
-      >
+      <div className="usage-footer__rings">
         {rings.map(({ source, percent }) => (
-          <UsageRing key={source.id} source={source} percent={percent} />
+          <button
+            key={source.id}
+            type="button"
+            className="usage-footer__trigger"
+            aria-expanded={openId === source.id}
+            aria-controls={openId === source.id ? cardId : undefined}
+            aria-label={t`${source.label} ${Math.round(percent)}% 남음`}
+            onMouseEnter={() => enter(source.id)}
+            onMouseLeave={leave}
+            onFocus={() => setFocusedId(source.id)}
+            onClick={() => setPinnedId((current) => (current === source.id ? null : source.id))}
+          >
+            <UsageRing source={source} percent={percent} />
+          </button>
         ))}
-        <span className="usage-footer__label">{t("사용량")}</span>
-      </button>
-      {open && (
-        <div className="usage-card" id={cardId} role="dialog" aria-label={t("사용량")}>
+      </div>
+      {shown && (
+        <div
+          className="usage-card"
+          id={cardId}
+          role="dialog"
+          aria-label={t`${shown.label} 사용량`}
+          onMouseEnter={keep}
+          onMouseLeave={leave}
+        >
           <header className="usage-card__head">
             <Gauge size={14} aria-hidden="true" />
             <strong>{t("사용량")}</strong>
           </header>
-          {report.sources.map((source) => (
-            <SourceCard key={source.id} source={source} now={now} />
-          ))}
+          <SourceCard source={shown} now={now} />
         </div>
       )}
     </div>

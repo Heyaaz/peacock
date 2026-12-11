@@ -69,9 +69,12 @@ async function renderFooter(report: ModelUsageReport = REPORT) {
 const ringOf = (container: HTMLElement, id: string) =>
   container.querySelector<HTMLElement>(`.usage-ring[data-source="${id}"]`);
 
-async function openCard(container: HTMLElement) {
+const triggerOf = (container: HTMLElement, id: string) =>
+  ringOf(container, id)!.closest<HTMLButtonElement>(".usage-footer__trigger")!;
+
+async function openCard(container: HTMLElement, id = "claude") {
   await act(async () => {
-    container.querySelector(".usage-footer__trigger")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    triggerOf(container, id).dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
   return container.querySelector<HTMLElement>(".usage-card")!;
 }
@@ -86,19 +89,49 @@ describe("usage rings", () => {
     // Claude's weekly 5% decides its ring; Codex's weekly 32%
     expect(ringOf(container, "claude")?.className).toContain("usage-ring--low");
     expect(ringOf(container, "codex")?.className).toContain("usage-ring--high");
-    expect(container.querySelector(".usage-footer__trigger")?.getAttribute("aria-label")).toBe(
-      "사용량: Claude 5% 남음, Codex 32% 남음",
-    );
+    expect([...container.querySelectorAll(".usage-footer__trigger")].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Claude 5% 남음",
+      "Codex 32% 남음",
+    ]);
+    // no words beside the rings
+    expect(container.querySelector(".usage-footer")?.textContent).toBe("");
     expect(container.querySelector(".usage-card")).toBeNull();
   });
 
-  it("opens the card on hover and keeps it while the pointer crosses to it", async () => {
+  it("opens only the hovered provider's card", async () => {
     const container = await renderFooter();
-    const footer = container.querySelector(".usage-footer")!;
     await act(async () => {
-      footer.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+      triggerOf(container, "codex").dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+    });
+    const card = container.querySelector(".usage-card")!;
+    expect(card.querySelector(".usage-card__source")?.getAttribute("data-source")).toBe("codex");
+    expect(card.textContent).not.toContain("Claude");
+    expect(triggerOf(container, "codex").getAttribute("aria-expanded")).toBe("true");
+    expect(triggerOf(container, "claude").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes a pressed card on a press anywhere else, but not on one inside it", async () => {
+    const container = await renderFooter();
+    const card = await openCard(container);
+    await act(async () => {
+      card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
     expect(container.querySelector(".usage-card")).not.toBeNull();
+    await act(async () => {
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(container.querySelector(".usage-card")).toBeNull();
+  });
+
+  it("closes a pressed card when its ring is pressed again, and moves to another ring", async () => {
+    const container = await renderFooter();
+    await openCard(container, "claude");
+    await openCard(container, "codex");
+    expect(container.querySelector(".usage-card__source")?.getAttribute("data-source")).toBe("codex");
+    await act(async () => {
+      triggerOf(container, "codex").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelector(".usage-card")).toBeNull();
   });
 
   it("shows every window as a bar with what is left and the time until it resets", async () => {
@@ -147,20 +180,19 @@ describe("usage rings", () => {
       ],
     });
     expect(ringOf(container, "codex")?.className).toContain("usage-ring--high");
-    const card = await openCard(container);
+    const card = await openCard(container, "codex");
     const line = card.querySelector(".usage-card__window")!;
     expect(line.querySelector("strong")?.textContent).toBe("100% 남음");
     expect(line.querySelector(".usage-card__reset")?.textContent).toBe("초기화됨");
   });
 
-  it("lists every account, model limit, age and note in the card", async () => {
+  it("lists every window, model limit and the trace's age in the card", async () => {
     const container = await renderFooter();
     const card = await openCard(container);
     expect(card.textContent).toContain("Claude");
     expect(card.textContent).toContain("Fable");
     expect(card.textContent).toContain("74% 남음");
     expect(card.textContent).toContain("12분 전 기록");
-    expect(card.textContent).toContain("agy를 찾지 못했습니다");
     // one account: no account line needed
     expect(card.querySelector(".usage-card__row-name")).toBeNull();
   });
