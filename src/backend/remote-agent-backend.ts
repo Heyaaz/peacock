@@ -16,6 +16,7 @@ import {
 } from "../../shared/agent-contract";
 import type { ForkSessionInput } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
+import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
 import type { AgentBackend } from "./agent-backend";
 import type {
@@ -50,6 +51,11 @@ function desktopOnlyError(): string {
 export class RemoteAgentBackend implements AgentBackend {
   readonly client: RemoteClient;
   readonly remoteAccess: RemoteAccessBridge;
+  /**
+   * The host reads the providers' traces; a phone has none of its own. One object for the backend's life, because
+   * the usage poller shares one reading per bridge.
+   */
+  readonly usage: ModelUsageDesktopBridge = { read: () => this.client.usage() };
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   /** Same 16ms join the desktop uses, so a remote chunk does not parse on its own. */
   private readonly coalescer = new StreamDeltaCoalescer((event) => {

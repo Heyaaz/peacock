@@ -33,6 +33,7 @@ import type {
   SessionUsageStats,
   SubagentMessage,
 } from "../../shared/agent-contract";
+import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type { RemoteAccessBridge } from "../../shared/remote-protocol";
 import type {
   PullRequestInput,
@@ -50,6 +51,11 @@ export interface AgentBackend {
    * view-only device may not use.
    */
   readonly remoteAccess?: RemoteAccessBridge;
+  /**
+   * Where this backend reads what each subscription has left. Set by a backend whose host reads the providers'
+   * traces for it (the remote client); the desktop leaves it unset and its window asks its own main process.
+   */
+  readonly usage?: ModelUsageDesktopBridge;
   /** Whether this backend can create terminal sessions, which only the desktop app runs. */
   readonly terminalSessions?: boolean;
   /** Whether this backend can hand a conversation to another chat agent (desktop only). */

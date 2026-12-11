@@ -1828,6 +1828,7 @@ export default function App() {
         onHide={onHideSession}
         onExportHtml={backend.exportSessionHtml ? exportSessionHtml : undefined}
         onSettings={openSettings}
+        usage={backend.usage}
         {...(appUpdate ? { appUpdate } : {})}
         onInstallAppUpdate={installAppUpdate}
         installingAppUpdate={installingAppUpdate}
@@ -2274,7 +2275,7 @@ export default function App() {
                 />
                 </>
                 )}
-                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} />
+                <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} bridge={backend.usage} />
               </div>
             </section>
             {agentChat ? (

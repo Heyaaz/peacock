@@ -6,6 +6,7 @@ import type {
   TranscriptPageRequest,
   ToolDecision,
 } from "../../shared/agent-contract.js";
+import type { ModelUsageReport } from "../../shared/model-usage.js";
 import {
   REMOTE_API,
   createRemoteOperationId,
@@ -676,6 +677,11 @@ export class RemoteClient {
 
   historySessions() {
     return this.readResult<unknown[]>(REMOTE_API.historySessions);
+  }
+
+  /** What each subscription has left, read from the host's local traces (account names left out). */
+  usage() {
+    return this.readResult<ModelUsageReport>(REMOTE_API.usage);
   }
 
   sendMessage(sessionId: string, input: unknown) {

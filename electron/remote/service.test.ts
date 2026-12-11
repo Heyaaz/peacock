@@ -35,6 +35,7 @@ const OPERATIONS: RemoteOperationName[] = [
   "git-status",
   "diff",
   "artifact",
+  "usage",
   "send-message",
   "steer",
   "queue-follow-up",

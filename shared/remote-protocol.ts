@@ -211,6 +211,7 @@ export type RemoteOperationName =
   | "git-status"
   | "diff"
   | "artifact"
+  | "usage"
   | "send-message"
   | "steer"
   | "queue-follow-up"
@@ -236,6 +237,7 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "git-status": "view",
   diff: "view",
   artifact: "view",
+  usage: "view",
   "send-message": "control",
   steer: "control",
   "queue-follow-up": "control",
@@ -265,6 +267,7 @@ export const REMOTE_API = {
   state: "/api/state",
   historySessions: "/api/history-sessions",
   events: "/api/events",
+  usage: "/api/usage",
   operations: "/api/operations",
   operation: (operationId: string) =>
     `/api/operations/${encodeURIComponent(operationId)}`,

@@ -269,6 +269,23 @@ describe("remote agent backend", () => {
     instance.dispose();
   });
 
+  it("gives the shell a usage bridge that reads the host's limits, one object for its whole life", async () => {
+    const report = { readAt: new Date(0).toISOString(), sources: [] };
+    const { instance, calls } = backend((call) =>
+      call.url === REMOTE_API.usage
+        ? new Response(JSON.stringify({ result: report }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        : undefined,
+    );
+    // the usage poller keeps one reading per bridge, so a new object each time would read twice
+    expect(instance.usage).toBe(instance.usage);
+    await expect(instance.usage.read()).resolves.toEqual(report);
+    expect(calls.map((call) => call.url)).toContain(REMOTE_API.usage);
+    instance.dispose();
+  });
+
   it("invalidates only watched transcripts from the replay-gap snapshot", async () => {
     const gap = `event: resync\ndata: ${JSON.stringify({ seq: 9, resync: true, reason: "gap" })}\n\n`;
     const live = liveEventStream();

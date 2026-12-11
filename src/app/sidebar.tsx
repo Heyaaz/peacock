@@ -1,5 +1,6 @@
 import { capabilitiesOf, runsInTerminal } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
+import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type {
   MachineConnectionStatus,
   RemoteMachineSummary,
@@ -406,6 +407,8 @@ export interface SidebarProps {
   /** Saves a session as an HTML page, where its runtime can (omp's chat). */
   onExportHtml?: (session: AgentSession) => void;
   onSettings: () => void;
+  /** Where the rings read the limits when the window has no desktop bridge of its own (a phone). */
+  usage?: ModelUsageDesktopBridge;
   /** A newer Peacock release; the footer offers to install it beside Settings. */
   appUpdate?: AppUpdateStatus;
   onInstallAppUpdate?: () => void;
@@ -468,6 +471,7 @@ function SidebarView({
   onHide,
   onExportHtml,
   onSettings,
+  usage,
   appUpdate,
   onInstallAppUpdate,
   installingAppUpdate,
@@ -1095,7 +1099,7 @@ function SidebarView({
       </div>
 
       <div className="sidebar-footer">
-        <UsageFooter />
+        <UsageFooter {...(usage ? { bridge: usage } : {})} />
         {appUpdate?.state === "available" && onInstallAppUpdate && (
           <button
             type="button"

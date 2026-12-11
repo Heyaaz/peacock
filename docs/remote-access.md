@@ -27,7 +27,7 @@ What a paired device may do:
 
 | Permission        | Allowed                                                                                            | Refused (stays desktop-only)                                                    |
 | ----------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 보기 전용 (view)   | session list, status, transcripts, diffs, artifacts, queued messages                                | everything below                                                                  |
+| 보기 전용 (view)   | session list, status, transcripts, diffs, artifacts, queued messages, what is left of each subscription | everything below                                                                  |
 | 조작 가능 (control) | those, plus send, steer, queue, cancel, tool approval, mark read                                   | create/delete/rename/compact sessions, git commit/push, file preview, host settings |
 
 Host-destructive work keeps its host confirmation dialog, which a remote
@@ -63,6 +63,13 @@ Security shape:
   and the device's open event stream is closed. A device admitted by identity never
   paired and is not in that list: to cut one off, turn remote access off or remove
   the device from the tailnet.
+
+Subscription limits (the rings and the line under the composer) are read by the host from
+the providers' local traces and handed to a phone as `GET /api/usage`, which a view-only
+device may call. The host reads the files at most once every 30 seconds however many devices
+ask. Claude Code's rows are named by the signed-in e-mail address on the desktop; a phone
+receives them as `#1`, `#2` (the same order, the in-use mark kept), so no account name leaves
+the host. The numbers are the host's, as old as its last session.
 
 Reconnection and duplicate safety:
 

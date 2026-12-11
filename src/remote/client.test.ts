@@ -387,6 +387,22 @@ describe("authenticated requests", () => {
     client.dispose();
   });
 
+  it("reads what each subscription has left from the usage endpoint", async () => {
+    const report = { readAt: new Date(0).toISOString(), sources: [] };
+    const { fetchImpl, calls } = recorder((call) =>
+      call.url.endsWith(REMOTE_API.usage) ? jsonResponse(200, { result: report }) : undefined,
+    );
+    const client = new RemoteClient({
+      baseUrl: "https://host",
+      storage: memoryStorage(TOKEN),
+      fetchImpl,
+    });
+    await expect(client.usage()).resolves.toEqual(report);
+    expect(calls.map((call) => call.url)).toEqual([`https://host${REMOTE_API.usage}`]);
+    expect(calls[0]!.method).toBe("GET");
+    client.dispose();
+  });
+
   it("URL-encodes before and around transcript page cursors", async () => {
     const page = {
       items: [],
