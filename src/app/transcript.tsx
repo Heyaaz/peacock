@@ -63,6 +63,7 @@ import {
   type TranscriptSelectionHold,
   type TranscriptViewportAnchor,
 } from "./transcript-scroll";
+import { LightboxProvider } from "./image-lightbox";
 import { SKILL_ARGS_VIEW } from "./skill-activity";
 import { TranscriptRail } from "./transcript-rail";
 import {
@@ -1514,6 +1515,7 @@ export function Transcript({
   return (
     <AssistantNameContext.Provider value={assistantName ?? ""}>
     <AssistantAgentKindContext.Provider value={assistantKind ?? null}>
+    <LightboxProvider resetKey={sessionId}>
     <div style={{ position: "relative", display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
       {loadingPage && items.length > 0 && (
         <div role="status" style={{ flex: "none", padding: "4px 12px", textAlign: "center" }}>
@@ -1662,6 +1664,7 @@ export function Transcript({
       </div>
       <TranscriptRail turns={turns} activeId={readTurnId} onJump={jumpToTurn} />
     </div>
+    </LightboxProvider>
     </AssistantAgentKindContext.Provider>
     </AssistantNameContext.Provider>
   );

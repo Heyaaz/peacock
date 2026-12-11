@@ -1,11 +1,14 @@
 import { Maximize2, X, ZoomIn, ZoomOut } from "lucide-react";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type ImgHTMLAttributes,
+  type ReactNode,
   type SyntheticEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -22,13 +25,55 @@ import {
   type LightboxSize,
 } from "./image-lightbox-zoom";
 
+interface LightboxTarget {
+  src: string;
+  alt: string;
+}
+
+const LightboxContext = createContext<((target: LightboxTarget) => void) | null>(null);
+
+/**
+ * Holds the one open lightbox for a whole transcript, outside the rows.
+ *
+ * The transcript only mounts the rows near the view, so a lightbox owned by the row its
+ * picture sits in closes by itself when that row folds away or scrolls out of the window.
+ * Owned here, it stays up until the reader closes it (or `resetKey` changes: another
+ * conversation). The view is portaled to the body because the rows are positioned with
+ * transforms, and a fixed element inside a transformed ancestor is fixed to that row.
+ */
+export function LightboxProvider({
+  resetKey,
+  children,
+}: {
+  resetKey?: string;
+  children?: ReactNode;
+}) {
+  const [shown, setShown] = useState<{ key: string | undefined; target: LightboxTarget } | null>(null);
+  // Another conversation: what was open belongs to the last one. Reset while rendering, so it
+  // is gone from the first frame and does not come back if the reader returns.
+  if (shown !== null && shown.key !== resetKey) setShown(null);
+  const target = shown !== null && shown.key === resetKey ? shown.target : null;
+  const open = useCallback((next: LightboxTarget) => setShown({ key: resetKey, target: next }), [resetKey]);
+  return (
+    <LightboxContext.Provider value={open}>
+      {children}
+      {target && typeof document !== "undefined"
+        ? createPortal(
+            <ImageLightbox src={target.src} alt={target.alt} onClose={() => setShown(null)} />,
+            document.body,
+          )
+        : null}
+    </LightboxContext.Provider>
+  );
+}
+
 /**
  * A picture in the conversation that opens large when pressed.
  *
  * The thumbnail stays the same <img> the transcript always drew, now a button: it is
- * reachable by Tab and opens on Enter or Space as well as on a click. The large view is
- * portaled to the body because the transcript rows are positioned with transforms, and a
- * fixed element inside a transformed ancestor is fixed to that row, not to the window.
+ * reachable by Tab and opens on Enter or Space as well as on a click. Inside a
+ * `LightboxProvider` the large view belongs to the provider; anywhere else (a card shown
+ * outside the transcript) it belongs to the picture itself.
  */
 export function LightboxImage({
   src,
@@ -39,7 +84,9 @@ export function LightboxImage({
   src: string;
   alt: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const provided = useContext(LightboxContext);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = (): void => (provided ? provided({ src, alt }) : setOwnOpen(true));
   return (
     <>
       <img
@@ -51,15 +98,15 @@ export function LightboxImage({
         tabIndex={0}
         aria-haspopup="dialog"
         aria-label={t`${alt} 크게 보기`}
-        onClick={() => setOpen(true)}
+        onClick={open}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
-          setOpen(true);
+          open();
         }}
       />
-      {open && typeof document !== "undefined"
-        ? createPortal(<ImageLightbox src={src} alt={alt} onClose={() => setOpen(false)} />, document.body)
+      {ownOpen && !provided && typeof document !== "undefined"
+        ? createPortal(<ImageLightbox src={src} alt={alt} onClose={() => setOwnOpen(false)} />, document.body)
         : null}
     </>
   );

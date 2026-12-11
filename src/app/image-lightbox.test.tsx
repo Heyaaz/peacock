@@ -4,7 +4,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LightboxImage } from "./image-lightbox";
+import { LightboxImage, LightboxProvider } from "./image-lightbox";
 
 const SRC = "data:image/png;base64,AAAA";
 
@@ -197,5 +197,73 @@ describe("LightboxImage", () => {
     expect(button("확대")?.disabled).toBe(true);
     await press("Escape");
     expect(dialog()).toBeNull();
+  });
+
+  describe("inside a LightboxProvider", () => {
+    async function renderProvided(showPicture: boolean, resetKey = "s-1"): Promise<void> {
+      await act(async () => {
+        root!.render(
+          createElement(
+            LightboxProvider,
+            { resetKey },
+            showPicture
+              ? createElement(LightboxImage, { src: SRC, alt: "screen.png", title: "screen.png" })
+              : createElement("p", null, "the row is gone"),
+          ),
+        );
+      });
+    }
+
+    async function mountProvided(): Promise<HTMLImageElement> {
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      await renderProvided(true);
+      const thumbnail = host.querySelector("img");
+      if (!(thumbnail instanceof HTMLImageElement)) throw new Error("thumbnail did not mount");
+      return thumbnail;
+    }
+
+    it("opens the one lightbox the provider holds", async () => {
+      const thumbnail = await mountProvided();
+      await act(async () => thumbnail.click());
+      expect(document.body.querySelectorAll(".image-lightbox")).toHaveLength(1);
+      expect(host?.contains(dialog())).toBe(false);
+      await press("Escape");
+      expect(dialog()).toBeNull();
+    });
+
+    it("stays open when the row holding its picture goes away, as a row does when it folds or leaves the window", async () => {
+      const thumbnail = await mountProvided();
+      await act(async () => thumbnail.click());
+      await renderProvided(false);
+      expect(host?.querySelector("img")).toBeNull();
+      expect(dialog()).not.toBeNull();
+      expect(dialog()?.querySelector("img")?.getAttribute("src")).toBe(SRC);
+      await press("Escape");
+      expect(dialog()).toBeNull();
+    });
+
+    it("closes for another conversation", async () => {
+      const thumbnail = await mountProvided();
+      await act(async () => thumbnail.click());
+      expect(dialog()).not.toBeNull();
+      await renderProvided(true, "s-2");
+      expect(dialog()).toBeNull();
+    });
+
+    it("does not come back when the reader returns to the conversation", async () => {
+      const thumbnail = await mountProvided();
+      await act(async () => thumbnail.click());
+      await renderProvided(true, "s-2");
+      await renderProvided(true, "s-1");
+      expect(dialog()).toBeNull();
+    });
+
+    it("does not also open a lightbox of the picture's own", async () => {
+      const thumbnail = await mountProvided();
+      await act(async () => thumbnail.click());
+      expect(document.body.querySelectorAll(".image-lightbox")).toHaveLength(1);
+    });
   });
 });
