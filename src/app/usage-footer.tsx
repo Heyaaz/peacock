@@ -273,6 +273,8 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
     if (!host) return;
     let active = true;
     const load = () => {
+      // Nobody is looking at a hidden window, so a read would be for no one; coming back to it reads at once.
+      if (document.hidden) return;
       host.read().then(
         (next) => {
           if (!active) return;
@@ -285,10 +287,12 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
     load();
     const timer = setInterval(load, POLL_MS);
     window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", load);
     return () => {
       active = false;
       clearInterval(timer);
       window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", load);
     };
   }, [host]);
   // A ring the pointer rests on is shown over a pressed one; the pressed one comes back after.
