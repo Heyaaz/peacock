@@ -90,7 +90,7 @@ import {
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { Collapse } from "./collapse";
-import { insideModalDialog } from "./composer-focus";
+import { modalDialogOpen } from "./shell-model";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
 import { attachmentRefs, discardDraft, draftSaver } from "../composer-draft-store";
@@ -825,8 +825,9 @@ export const Composer = memo(function Composer({
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
       if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
-      // Shift+Tab inside a dialog moves its focus; it is not the effort shortcut there.
-      if (insideModalDialog(event.target)) return;
+      // Shift+Tab with a dialog open moves its focus; it is not the effort shortcut. The dialog,
+      // not the key's target, decides: a click on its picture leaves the focus on the page behind.
+      if (modalDialogOpen(document)) return;
       event.preventDefault();
       event.stopPropagation();
       applyEffortCycle();

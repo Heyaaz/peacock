@@ -3,7 +3,6 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Composer, saveComposerQueue, type ComposerProps } from "./composer";
-import { insideModalDialog } from "./composer-focus";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,26 +68,6 @@ function dialog(): { dialog: HTMLElement; button: HTMLButtonElement } {
   return { dialog: box, button };
 }
 
-describe("insideModalDialog", () => {
-  it("is true for anything inside an aria-modal dialog, and for the dialog itself", () => {
-    const { dialog: box, button } = dialog();
-    expect(insideModalDialog(button)).toBe(true);
-    expect(insideModalDialog(box)).toBe(true);
-  });
-
-  it("is false outside one, for a dialog that is not modal, and for no target", () => {
-    const plain = document.createElement("div");
-    plain.setAttribute("role", "dialog");
-    const inner = document.createElement("button");
-    plain.append(inner);
-    document.body.append(plain);
-    expect(insideModalDialog(inner)).toBe(false);
-    expect(insideModalDialog(document.body)).toBe(false);
-    expect(insideModalDialog(null)).toBe(false);
-    expect(insideModalDialog(window)).toBe(false);
-  });
-});
-
 describe("the effort shortcut", () => {
   it("cycles the thinking level on Shift+Tab in the composer", async () => {
     const cycle = vi.fn();
@@ -129,6 +108,35 @@ describe("the effort shortcut", () => {
         expect((await shiftTab(target)).defaultPrevented).toBe(false);
       }
       expect(cycle).not.toHaveBeenCalled();
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("leaves Shift+Tab alone with a dialog open even when the key is pressed outside it", async () => {
+    // Clicking the picture in the image viewer leaves the focus on the page behind, not in the dialog.
+    const cycle = vi.fn();
+    const test = await mount({ onCycleThinking: cycle });
+    dialog();
+    try {
+      for (const target of [document.body, test.textarea]) {
+        expect((await shiftTab(target)).defaultPrevented).toBe(false);
+      }
+      expect(cycle).not.toHaveBeenCalled();
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("is not stopped by a dialog that is not modal", async () => {
+    const cycle = vi.fn();
+    const test = await mount({ onCycleThinking: cycle });
+    const plain = document.createElement("div");
+    plain.setAttribute("role", "dialog");
+    document.body.append(plain);
+    try {
+      expect((await shiftTab(test.textarea)).defaultPrevented).toBe(true);
+      expect(cycle).toHaveBeenCalledTimes(1);
     } finally {
       await test.close();
     }
