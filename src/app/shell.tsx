@@ -44,10 +44,12 @@ import {
 } from "./dialogs";
 import {
   EMPTY_TRANSCRIPT,
+  directoryName,
   humanErrorMessage,
   isDeclinedConfirmation,
   sessionTitleText,
 } from "./format";
+import type { FileViewerSource } from "./file-viewer-pane";
 import { initialChoice } from "./agent-choice";
 import { DiffPanel, GoalProgressRow, Inspector } from "./inspector";
 import { reviewSendResult, type ReviewSendResult } from "./review-model";
@@ -232,6 +234,9 @@ export default function App() {
     machineLabel?: string;
     directory?: string;
     filePath?: string;
+    /** A phone's pane: this session's folder, read through the host (design M6). */
+    sessionId?: string;
+    rootLabel?: string;
   }>({ open: false });
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   // The list of panels (panel-launcher.tsx): in the side slot while no panel is, until one is chosen
@@ -1157,6 +1162,32 @@ export default function App() {
     [backend],
   );
 
+  // Files and search (design M6): a phone reads a local session's folder, its `@` names and the
+  // conversation search through the host, which checks each path and keeps hidden sessions out.
+  const globalSearch = useMemo(
+    () =>
+      backend.searchTranscripts && backend.searchSessions
+        ? {
+            searchTranscripts: (query: string, limit?: number) => backend.searchTranscripts!(query, limit),
+            searchSessions: (query: string, limit?: number) => backend.searchSessions!(query, limit),
+          }
+        : undefined,
+    [backend],
+  );
+  const listMentionFiles = useMemo(
+    () => (backend.listMentionFiles ? (sessionId: string) => backend.listMentionFiles!(sessionId) : undefined),
+    [backend],
+  );
+  const sessionFileSource = useMemo<FileViewerSource | undefined>(() => {
+    const sessionId = filesPane.sessionId;
+    if (!sessionId || !backend.listSessionFiles || !backend.readSessionFile) return undefined;
+    return {
+      rootLabel: filesPane.rootLabel ?? "",
+      listFiles: (directory) => backend.listSessionFiles!(sessionId, directory),
+      readFile: (filePath) => backend.readSessionFile!(sessionId, filePath),
+    };
+  }, [backend, filesPane.sessionId, filesPane.rootLabel]);
+
   const openParallelGroup = useCallback((groupId: string): void => {
     setParallelGroupId(groupId);
     setNavOpen(false);
@@ -1659,6 +1690,12 @@ export default function App() {
       ...(machineLabel ? { machineLabel } : {}),
     });
   }, []);
+  // a phone lists a local session's folder by paths inside it (design M6)
+  const openSessionFilesPanel = useCallback((session: { id: string; workspace: string }): void => {
+    setLauncherOpen(false);
+    setBrowserOpen(false);
+    setFilesPane({ open: true, sessionId: session.id, rootLabel: directoryName(session.workspace) });
+  }, []);
   const openDiffPanel = useCallback((): void => {
     setLauncherOpen(false);
     setDiffOpen(true);
@@ -1701,7 +1738,10 @@ export default function App() {
                 onOpenFiles: () =>
                   openFilesPanel(selectedSession.workspace, terminalSession?.machineId, terminalSession?.machineName),
               }
-            : {}),
+            : // a phone browses only this Mac's folders; another machine's stay on the desktop (design M6)
+              backend.listSessionFiles && !selectedSession.machineId
+              ? { onOpenFiles: () => openSessionFilesPanel(selectedSession) }
+              : {}),
           ...(diffScreenShown && diffOffered ? { onOpenDiff: openDiffPanel } : {}),
           ...(chatShown && inspectorOffered ? { onOpenInspector: openInspectorPanel } : {}),
           ...(chatShown && ompChat ? { onOpenSubagents: openSubagentsPanel } : {}),
@@ -1981,7 +2021,8 @@ export default function App() {
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
-                initialDirectory={filesPaneDirectory(filesPane, terminalSession)}
+                {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, terminalSession)}
                 initialFilePath={filesPane.filePath}
                 connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
@@ -2293,6 +2334,7 @@ export default function App() {
                   readOnly={remoteViewOnly}
                   onSuggestNextInput={selectedCapabilities?.suggestion ? suggestNextInput : undefined}
                   turnCompletion={turnCompletion}
+                  {...(listMentionFiles && !selectedSession.machineId ? { listMentionFiles } : {})}
                 />
                 </>
                 )}
@@ -2404,7 +2446,8 @@ export default function App() {
               <DeferredFileViewerPane
                 machineId={filesPane.machineId}
                 machineLabel={filesPane.machineLabel}
-                initialDirectory={filesPaneDirectory(filesPane, selectedSession)}
+                {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, selectedSession)}
                 initialFilePath={filesPane.filePath}
                 connectionLost={machineConnection.isLost(filesPane.machineId)}
                 onClose={() => setFilesPane({ open: false })}
@@ -2491,6 +2534,7 @@ export default function App() {
         <GlobalSearchDialog
           query={searchQuery}
           onQueryChange={setSearchQuery}
+          {...(globalSearch ? { search: globalSearch } : {})}
           onClose={() => setSearchOpen(false)}
           onPick={(target) => {
             // a terminal agent's hit is a row of its chat view: open that, not its terminal

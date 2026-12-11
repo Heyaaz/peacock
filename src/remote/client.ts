@@ -7,6 +7,7 @@ import type {
   TranscriptPage,
   TranscriptPageRequest,
   ToolDecision,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract.js";
 import {
   REMOTE_API,
@@ -21,7 +22,13 @@ import {
   type RemoteSnapshot,
   type RemoteStreamFrame,
 } from "../../shared/remote-protocol.js";
-import type { RemoteSessionRoot } from "../../shared/remote-mobile.js";
+import type {
+  RemoteSessionRoot,
+  SessionDirectoryListing,
+  SessionFileContent,
+} from "../../shared/remote-mobile.js";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc.js";
+import type { SessionSearchHit } from "../../shared/session-search.js";
 import { t } from "../i18n";
 
 
@@ -195,6 +202,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 /** How long a new session may take to answer: GJC starts and attaches it before it replies. */
 const CREATE_SESSION_TIMEOUT_MS = 60_000;
+/** A file read can carry up to 8 MB (design M6), more than an ordinary answer moves in 15 seconds over a slow link. */
+const FILE_READ_TIMEOUT_MS = 60_000;
 
 /** What a phone names when it starts a session; the host ignores anything else (design M5). */
 export interface RemoteCreateSessionRequest {
@@ -579,8 +588,8 @@ export class RemoteClient {
     }
   }
 
-  private async readResult<T>(path: string): Promise<T> {
-    const body = await this.request<{ result: T }>(path);
+  private async readResult<T>(path: string, timeoutMs?: number): Promise<T> {
+    const body = await this.request<{ result: T }>(path, {}, timeoutMs);
     return body.result;
   }
 
@@ -779,6 +788,33 @@ export class RemoteClient {
 
   setSessionConfig(sessionId: string, configId: string, value: string) {
     return this.control<void>(REMOTE_API.sessionConfig(sessionId), { configId, value });
+  }
+
+  // Files and search (design M6). A file is named by its path inside the session's folder, never
+  // an absolute path; the host resolves and checks it, and answers with relative paths only.
+
+  workspaceFiles(sessionId: string) {
+    return this.readResult<WorkspaceFileIndex>(REMOTE_API.workspaceFiles(sessionId));
+  }
+
+  /** One folder of a session; `""` is the session's folder itself. */
+  sessionFiles(sessionId: string, directory = "") {
+    return this.readResult<SessionDirectoryListing>(withQuery(REMOTE_API.sessionFiles(sessionId), { path: directory }));
+  }
+
+  sessionFile(sessionId: string, path: string) {
+    return this.readResult<SessionFileContent>(
+      withQuery(REMOTE_API.sessionFile(sessionId), { path }),
+      FILE_READ_TIMEOUT_MS,
+    );
+  }
+
+  searchTranscripts(query: string, limit?: number) {
+    return this.readResult<GlobalSearchResult[]>(withQuery(REMOTE_API.search, { q: query, scope: "transcripts", limit }));
+  }
+
+  searchSessions(query: string, limit?: number) {
+    return this.readResult<SessionSearchHit[]>(withQuery(REMOTE_API.search, { q: query, scope: "sessions", limit }));
   }
 
   /** Can this client reach the host at all: a device token, or an identity grant. */
@@ -997,6 +1033,15 @@ async function readErrorBody(response: Response): Promise<{ code?: string; messa
   } catch {
     return { message: t`요청이 실패했습니다 (${response.status})` };
   }
+}
+
+/** A path with its query string; empty and absent values are left out. */
+function withQuery(path: string, values: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
 }
 
 function defaultBaseUrl(): string {

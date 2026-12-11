@@ -14,10 +14,16 @@ import {
   type TranscriptPage,
   type TranscriptPageRequest,
 } from "../../shared/agent-contract";
-import type { ForkSessionInput } from "../../shared/agent-contract";
+import type { ForkSessionInput, WorkspaceFileIndex } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import type { RemoteAccessBridge, RemoteClientStatus } from "../../shared/remote-protocol";
-import type { RemoteSessionRoot } from "../../shared/remote-mobile";
+import type {
+  RemoteSessionRoot,
+  SessionDirectoryListing,
+  SessionFileContent,
+} from "../../shared/remote-mobile";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import type { SessionSearchHit } from "../../shared/session-search";
 import type { AgentBackend } from "./agent-backend";
 import type {
   AgentEvent,
@@ -42,7 +48,8 @@ import { t } from "../i18n";
  * (deletion, compaction, git writes, file previews) fails with a reason instead
  * of an empty result, so a phone never looks like it did something the host
  * never did. New sessions, titles, model and effort go to the host, which
- * decides what a phone may start and change (design M5).
+ * decides what a phone may start and change (design M5); a local session's
+ * files, `@` names and the conversation search are read through it too (M6).
  */
 
 function desktopOnlyError(): string {
@@ -348,6 +355,29 @@ export class RemoteAgentBackend implements AgentBackend {
 
   async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
     await this.client.setSessionConfig(sessionId, configId, value);
+  }
+
+  // Files and search (design M6): read-only, by paths relative to a local session's folder; the
+  // host resolves and checks every path and keeps hidden sessions out of search.
+
+  listSessionFiles(sessionId: string, directory: string): Promise<SessionDirectoryListing> {
+    return this.client.sessionFiles(sessionId, directory);
+  }
+
+  readSessionFile(sessionId: string, path: string): Promise<SessionFileContent> {
+    return this.client.sessionFile(sessionId, path);
+  }
+
+  listMentionFiles(sessionId: string): Promise<WorkspaceFileIndex> {
+    return this.client.workspaceFiles(sessionId);
+  }
+
+  searchTranscripts(query: string, limit?: number): Promise<GlobalSearchResult[]> {
+    return this.client.searchTranscripts(query, limit);
+  }
+
+  searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]> {
+    return this.client.searchSessions(query, limit);
   }
 
   handoffSession(_input: HandoffSessionInput): Promise<HandoffResult> {

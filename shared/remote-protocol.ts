@@ -226,7 +226,12 @@ export type RemoteOperationName =
   | "create-session"
   | "rename-session"
   | "session-config"
-  | "set-session-config";
+  | "set-session-config"
+  // The phone's reads of files and conversations (design M6)
+  | "workspace-files"
+  | "session-files"
+  | "session-file"
+  | "search";
 
 export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermission> = {
   state: "view",
@@ -258,6 +263,11 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "rename-session": "control",
   "session-config": "view",
   "set-session-config": "control",
+  // A view-only device sees names, as it already sees the conversation; a file's contents need control.
+  "workspace-files": "view",
+  "session-files": "view",
+  "session-file": "control",
+  search: "view",
 };
 
 export function remoteOperationRequiresControl(operation: RemoteOperationName): boolean {
@@ -315,6 +325,11 @@ export const REMOTE_API = {
   rename: (sessionId: string) => `${REMOTE_API.session(sessionId)}/rename`,
   sessionConfigOptions: (sessionId: string) => `${REMOTE_API.session(sessionId)}/config-options`,
   sessionConfig: (sessionId: string) => `${REMOTE_API.session(sessionId)}/config`,
+  // Files and search (design M6); a path and a query travel in the query string.
+  workspaceFiles: (sessionId: string) => `${REMOTE_API.session(sessionId)}/workspace-files`,
+  sessionFiles: (sessionId: string) => `${REMOTE_API.session(sessionId)}/files`,
+  sessionFile: (sessionId: string) => `${REMOTE_API.session(sessionId)}/file`,
+  search: "/api/search",
 } as const;
 
 const OPERATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u;

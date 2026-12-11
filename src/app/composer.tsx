@@ -1,4 +1,4 @@
-import type { FileAttachment, MessageDelivery } from "../../shared/agent-contract";
+import type { FileAttachment, MessageDelivery, WorkspaceFileIndex } from "../../shared/agent-contract";
 import { matchesShortcut } from "../../shared/shortcuts";
 import type { AgentCommand, AgentConfigOption, ImageAttachment, MessageInput } from "../backend/types";
 import {
@@ -36,6 +36,7 @@ import {
   activeMention,
   mentionKeyAction,
   rankMentionCandidates,
+  withMentionText,
   withoutMention,
 } from "../composer-mentions";
 import type {
@@ -202,6 +203,11 @@ export interface ComposerProps {
   onSuggestNextInput?: (sessionId: string) => Promise<string | null>;
   /** The latest turn that ended normally. A new object is a new completion. */
   turnCompletion?: { sessionId: string };
+  /**
+   * Lists the file names an `@` suggests where there is no desktop bridge: a phone asks the host
+   * (design M6), and the chosen name stays text in the draft instead of becoming an attachment.
+   */
+  listMentionFiles?: (sessionId: string) => Promise<WorkspaceFileIndex>;
 }
 
 export const Composer = memo(function Composer({
@@ -233,6 +239,7 @@ export const Composer = memo(function Composer({
   readOnly = false,
   onSuggestNextInput,
   turnCompletion,
+  listMentionFiles,
 }: ComposerProps) {
   const [value, setValue] = useState(() => composerSnapshots.get(sessionId)?.value ?? "");
   const [images, setImages] = useState(() => composerSnapshots.get(sessionId)?.images ?? []);
@@ -350,8 +357,13 @@ export const Composer = memo(function Composer({
   const promptHistoryRef = useRef(new Map<string, string[]>());
   const historyDraftRef = useRef("");
   const settingsBridge = window.agentControlDesktop?.settings;
-  // Remote devices have no workspace listing, so `@` stays plain text there.
   const workspaceBridge = window.agentControlDesktop?.gjc;
+  // A phone has no workspace bridge; the host lists a local session's names for it (design M6).
+  // Without either, `@` stays plain text.
+  const mentionSource = useMemo(
+    () => workspaceBridge ?? (listMentionFiles ? { listWorkspaceFiles: listMentionFiles } : undefined),
+    [workspaceBridge, listMentionFiles],
+  );
   const slashBody =
     value.startsWith("/") && !value.includes("\n") ? value.slice(1) : null;
   const commandQuery =
@@ -370,7 +382,7 @@ export const Composer = memo(function Composer({
             command.name.toLowerCase().includes(commandQuery),
         );
   const paletteOpen = commandQuery !== null;
-  const mentionsEnabled = Boolean(workspaceBridge) && !readOnly;
+  const mentionsEnabled = Boolean(mentionSource) && !readOnly;
   const mention = useMemo(
     () =>
       mentionsEnabled
@@ -857,7 +869,7 @@ export const Composer = memo(function Composer({
     matchingCommands.length,
   );
 
-  useMentionFilesLoader(mentionOpen, workspaceBridge, sessionId, setMentionFiles);
+  useMentionFilesLoader(mentionOpen, mentionSource, sessionId, setMentionFiles);
   useSelectedMentionVisible(mentionPaletteRef, mentionIndex, mentionMatches);
 
   useClosePopovers(composerRef, setWorkspaceOpen, setConfigMenu);
@@ -1305,7 +1317,18 @@ export const Composer = memo(function Composer({
    * session that chose it even if the user has switched away by then.
    */
   async function chooseMention(relativePath: string): Promise<void> {
-    if (!mention || !workspaceBridge) return;
+    if (!mention) return;
+    if (!workspaceBridge) {
+      // a phone's mention: the name goes into the draft as text, and no file of this Mac is attached
+      const written = withMentionText(value, mention, relativePath);
+      setValue(written.value);
+      setCaret(written.caret);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(written.caret, written.caret);
+      });
+      return;
+    }
     const owner = sessionId;
     const next = withoutMention(value, mention);
     setValue(next.value);

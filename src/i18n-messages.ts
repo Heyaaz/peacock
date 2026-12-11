@@ -499,6 +499,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "No project folder can be started from this phone. Open a session in that folder on the Mac first.",
   "휴대폰에서는 이 Mac이 이미 쓰고 있는 프로젝트 폴더에서만 새 세션을 시작할 수 있습니다.":
     "On a phone, new sessions start only in project folders this Mac already uses.",
+  // A phone's file panel (design M6)
+  "항목이 많아 앞부분만 보여 줍니다.": "This folder has too many entries; only the first are shown.",
   "이 프로젝트에 세션이 없습니다": "No sessions in this project",
   "이름 변경": "Rename",
   "이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 입력창으로 꺼내세요.":

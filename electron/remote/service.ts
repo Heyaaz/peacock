@@ -10,6 +10,7 @@ import {
 import { DeviceStore } from "./devices.js";
 import { OperationReceiptFile } from "./operation-receipts.js";
 import type { RemoteOperationsHost } from "./operations.js";
+import type { RemoteSearchSource } from "./remote-search.js";
 import { RemoteServer } from "./server.js";
 import { RemoteSettingsStore } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
@@ -36,6 +37,8 @@ export interface RemoteAccessServiceOptions {
   now?: () => number;
   /** The project root a local workspace belongs to, for a phone's new sessions (design M5). */
   projectRoot?: (workspace: string) => Promise<string>;
+  /** The desktop's conversation search, for a phone's search (design M6). */
+  search?: () => RemoteSearchSource | undefined;
 }
 
 const UNKNOWN_TAILSCALE: TailscaleSummary = {
@@ -302,6 +305,7 @@ export class RemoteAccessService {
       allowedOrigins: () => this.allowedOrigins(port),
       identity: () => this.ownerIdentity(),
       ...(this.options.projectRoot ? { projectRoot: this.options.projectRoot } : {}),
+      ...(this.options.search ? { search: this.options.search } : {}),
       receipts: new OperationReceiptFile(
         path.join(
           this.options.userDataDirectory,

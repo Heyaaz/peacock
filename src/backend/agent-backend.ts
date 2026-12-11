@@ -32,6 +32,7 @@ import type {
   SessionTreeEntry,
   SessionUsageStats,
   SubagentMessage,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import type { RemoteAccessBridge } from "../../shared/remote-protocol";
 import type {
@@ -42,7 +43,13 @@ import type {
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import type { DiffScope } from "../../shared/turn-diff";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
-import type { RemoteSessionRoot } from "../../shared/remote-mobile";
+import type {
+  RemoteSessionRoot,
+  SessionDirectoryListing,
+  SessionFileContent,
+} from "../../shared/remote-mobile";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import type { SessionSearchHit } from "../../shared/session-search";
 
 export interface AgentBackend {
   /**
@@ -62,6 +69,16 @@ export interface AgentBackend {
    * buttons for those can be offered; the desktop backend, which picks any folder, has none.
    */
   listSessionRoots?(): Promise<RemoteSessionRoot[]>;
+  // A remote device's files and search (design M6). The desktop reads these through its own
+  // bridges (mesh, gjc, productivity); a backend that has them is the one a phone speaks through.
+  /** One folder of a local session's folder, by a path relative to it (`""` is the folder itself). */
+  listSessionFiles?(sessionId: string, directory: string): Promise<SessionDirectoryListing>;
+  /** One file of a local session's folder, read-only; a view-only device is refused. */
+  readSessionFile?(sessionId: string, path: string): Promise<SessionFileContent>;
+  /** The file names an `@` mention suggests; the chosen name goes into the message as text. */
+  listMentionFiles?(sessionId: string): Promise<WorkspaceFileIndex>;
+  searchTranscripts?(query: string, limit?: number): Promise<GlobalSearchResult[]>;
+  searchSessions?(query: string, limit?: number): Promise<SessionSearchHit[]>;
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;

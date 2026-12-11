@@ -12,11 +12,12 @@ import type {
   ToolDecision,
   TranscriptChange,
   TranscriptItem,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract.js";
 import { transcriptDelivery } from "../../shared/transcript-item-equal.js";
 import { transcriptSyncWindow } from "../../shared/transcript-page.js";
 import { toRemoteSession, type RemoteOperationName } from "../../shared/remote-protocol.js";
-import { remoteConfigOptions } from "../../shared/remote-mobile.js";
+import { remoteConfigOptions, type RemoteSearchScope } from "../../shared/remote-mobile.js";
 import type { ResolvedMessageInput } from "../gjc-sdk-controller.js";
 import { projectTranscriptItemForDelivery } from "../transcript-body-preview.js";
 import {
@@ -32,6 +33,14 @@ import {
   remoteConfigChange,
   remoteRenameTitle,
 } from "./session-control.js";
+import {
+  listSessionDirectory,
+  readSessionFile,
+  remoteWorkspaceIndex,
+  sessionRelativePath,
+  sessionRoot,
+} from "./session-files.js";
+import { remoteSearch, type RemoteSearchSource } from "./remote-search.js";
 
 /**
  * The operations a remote device may run, expressed once for every transport.
@@ -84,6 +93,8 @@ export interface RemoteOperationsHost {
   createSession?(input: CreateSessionInput): Promise<AgentSession>;
   renameSession?(sessionId: string, title: string): Promise<void>;
   setSessionConfig?(sessionId: string, configId: string, value: string): Promise<void>;
+  /** The file names an `@` mention offers in a session's folder (design M6). */
+  listWorkspaceFiles?(sessionId: string): Promise<WorkspaceFileIndex>;
 }
 
 /**
@@ -95,6 +106,8 @@ export interface RemoteOperationContext {
   projectRoot?: (workspace: string) => Promise<string>;
   /** The model and effort choices the host last published for a session (`session.config`). */
   configOptions?: (sessionId: string) => readonly AgentConfigOption[] | undefined;
+  /** The desktop's conversation search, read when a phone searches (design M6). */
+  search?: () => RemoteSearchSource | undefined;
 }
 
 export interface RemoteOperationParams {
@@ -104,6 +117,11 @@ export interface RemoteOperationParams {
   beforeId?: string;
   aroundId?: string;
   gateId?: string;
+  // The phone's file and search reads (design M6), from the query string.
+  path?: string;
+  query?: string;
+  scope?: RemoteSearchScope;
+  limit?: number;
 }
 
 /**
@@ -262,6 +280,28 @@ export async function runRemoteOperation(
       if (!host.setSessionConfig) throw new Error("This host does not change session settings for remote devices");
       const change = remoteConfigChange(body, context.configOptions?.(sessionId!));
       return host.setSessionConfig(sessionId!, change.configId, change.value);
+    }
+    // Files and search (design M6)
+    case "workspace-files": {
+      if (!host.listWorkspaceFiles) throw new Error("This host does not list files for remote devices");
+      // only a session whose folder a phone may browse offers its names (local, not a broad folder)
+      await sessionRoot(host, sessionId!);
+      // the lister's own failure can name the folder's absolute path, which a phone is not sent
+      const index = await host.listWorkspaceFiles(sessionId!).catch(() => {
+        throw new Error("The session's file names could not be listed");
+      });
+      return remoteWorkspaceIndex(index);
+    }
+    case "session-files":
+      return listSessionDirectory(await sessionRoot(host, sessionId!), sessionRelativePath(params.path));
+    case "session-file":
+      return readSessionFile(await sessionRoot(host, sessionId!), sessionRelativePath(params.path));
+    case "search": {
+      const source = context.search?.();
+      if (!source) throw new Error("Search is not available on this host");
+      if (params.query === undefined || params.scope === undefined || params.limit === undefined)
+        throw new Error("A search needs words, a scope and a limit");
+      return remoteSearch(host, source, params.query, params.scope, params.limit);
     }
     default: {
       const exhaustive: never = operation;

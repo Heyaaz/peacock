@@ -519,3 +519,30 @@ describe("session management from a phone (design M5)", () => {
     instance.dispose();
   });
 });
+
+describe("files and search from a phone (design M6)", () => {
+  it("reads a session's folder, its @ names and the search through the host, never as a control", async () => {
+    const { instance, calls } = backend((call) => {
+      if (call.url.startsWith(REMOTE_API.sessionFiles("s-1"))) return json({ result: { directory: "src", entries: [] } });
+      if (call.url.startsWith(REMOTE_API.sessionFile("s-1"))) return json({ result: { path: "a.ts", name: "a.ts", kind: "text", size: 1, text: "a" } });
+      if (call.url === REMOTE_API.workspaceFiles("s-1")) return json({ result: { files: ["a.ts"], truncated: false, source: "git" } });
+      if (call.url.startsWith(REMOTE_API.search)) return json({ result: [] });
+      return undefined;
+    });
+    await expect(instance.listSessionFiles("s-1", "src")).resolves.toEqual({ directory: "src", entries: [] });
+    await expect(instance.readSessionFile("s-1", "a.ts")).resolves.toMatchObject({ text: "a" });
+    await expect(instance.listMentionFiles("s-1")).resolves.toMatchObject({ files: ["a.ts"] });
+    await expect(instance.searchTranscripts("배포", 40)).resolves.toEqual([]);
+    await expect(instance.searchSessions("배포", 20)).resolves.toEqual([]);
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+    // the backend's own stream and snapshot reads come and go beside these
+    expect(calls.map((call) => call.url).filter((url) => url !== REMOTE_API.events && url !== REMOTE_API.state)).toEqual([
+      `${REMOTE_API.sessionFiles("s-1")}?path=src`,
+      `${REMOTE_API.sessionFile("s-1")}?path=a.ts`,
+      REMOTE_API.workspaceFiles("s-1"),
+      `${REMOTE_API.search}?q=%EB%B0%B0%ED%8F%AC&scope=transcripts&limit=40`,
+      `${REMOTE_API.search}?q=%EB%B0%B0%ED%8F%AC&scope=sessions&limit=20`,
+    ]);
+    instance.dispose();
+  });
+});

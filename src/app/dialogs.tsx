@@ -1,4 +1,4 @@
-import type { GlobalSearchResult } from "../../shared/productivity-ipc";
+import type { GlobalSearchResult, ProductivityDesktopBridge } from "../../shared/productivity-ipc";
 import {
   sessionSearchTerms,
   withoutSessionHits,
@@ -752,11 +752,17 @@ export function GlobalSearchDialog({
   onQueryChange,
   onClose,
   onPick,
+  search,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
   onClose: () => void;
   onPick: (target: SearchTarget) => void;
+  /**
+   * The search a phone runs through the host (design M6), which answers only with sessions the
+   * phone can see; absent, the desktop searches its own index.
+   */
+  search?: Pick<ProductivityDesktopBridge, "searchTranscripts" | "searchSessions">;
 }) {
   const [results, setResults] = useState<GlobalSearchResult[]>([]);
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
@@ -774,7 +780,7 @@ export function GlobalSearchDialog({
   const composingRef = useRef(false);
 
   useEffect(() => {
-    const bridge = window.agentControlDesktop?.productivity;
+    const bridge = search ?? window.agentControlDesktop?.productivity;
     const value = query.trim();
     if (!bridge || !value) {
       queueMicrotask(() => {
@@ -813,7 +819,7 @@ export function GlobalSearchDialog({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, search]);
 
   const settled = !loading && resolvedQuery === query.trim();
   // The first or last message that matched is already a session row; it is not listed twice.

@@ -49,3 +49,53 @@ export function remoteConfigOptions(
 ): AgentConfigOption[] {
   return options.filter((option) => remoteConfigKind(option) !== undefined);
 }
+
+/*
+ * The phone's reads of this Mac's files and conversations (design M6): a session's folder,
+ * its file names for an `@` mention, and the search over every conversation a phone can see.
+ */
+
+/** One entry of a session folder's listing; `path` is relative to the session's root, with `/`. */
+export interface SessionFileEntry {
+  name: string;
+  path: string;
+  kind: "file" | "directory";
+}
+
+/** A folder inside a session's root: `directory` is its relative path, `""` for the root itself. */
+export interface SessionDirectoryListing {
+  directory: string;
+  entries: SessionFileEntry[];
+  /** The folder held more entries than a phone is sent. */
+  truncated?: boolean;
+}
+
+/**
+ * One file of a session's folder as a phone reads it. An image comes as a data URL a phone shows
+ * in an `<img>` only (an SVG included, where no script runs); a PDF or anything else that is
+ * not text comes as `binary`, without its bytes.
+ */
+export interface SessionFileContent {
+  path: string;
+  name: string;
+  kind: "text" | "markdown" | "image" | "binary";
+  mimeType?: string;
+  size: number;
+  text?: string;
+  dataUrl?: string;
+}
+
+/** The longest file a phone may read, as the desktop's file panel caps it. */
+export const REMOTE_FILE_MAX_BYTES = 8 * 1024 * 1024;
+
+/** The longest search a phone may send, in characters. */
+export const REMOTE_SEARCH_QUERY_LIMIT = 200;
+
+/** What a search covers: the messages of conversations, or the sessions themselves. */
+export type RemoteSearchScope = "transcripts" | "sessions";
+
+/** The most rows of each kind one search returns to a phone, as the desktop's dialog asks for. */
+export const REMOTE_SEARCH_LIMITS: Readonly<Record<RemoteSearchScope, number>> = {
+  transcripts: 40,
+  sessions: 20,
+};

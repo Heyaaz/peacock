@@ -51,6 +51,11 @@ const OPERATIONS: RemoteOperationName[] = [
   "rename-session",
   "session-config",
   "set-session-config",
+  // files and search (design M6)
+  "workspace-files",
+  "session-files",
+  "session-file",
+  "search",
 ];
 
 function fakeHost(): RemoteOperationsHost & { calls: string[] } {
@@ -190,6 +195,8 @@ describe("remote operation surface", () => {
         "create-session",
         "rename-session",
         "set-session-config",
+        // a file's contents (design M6): a view-only device sees names, never what is in them
+        "session-file",
       ].sort(),
     );
   });

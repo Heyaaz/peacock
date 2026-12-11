@@ -98,3 +98,26 @@ the table above stays desktop-only.
   from the list the host last published for that session (`session.config`); a mode
   is refused. `GET /api/sessions/<id>/config-options` hands a phone that list, which
   it would otherwise only hear when it next changes.
+
+Files and search from a phone (design M6). These are reads; nothing here changes
+a file on the Mac, and nothing of another machine's is read.
+
+- `GET /api/sessions/<id>/files?path=<dir>` lists one folder of a session's folder
+  on this Mac, and `GET /api/sessions/<id>/file?path=<file>` reads one file
+  (조작 가능 only: a view-only device sees names, never contents). A path is relative
+  to the session's folder; an absolute path, `..`, a backslash or a control
+  character is refused. The folder and the target are resolved through symlinks and
+  must stay inside the folder (with the separator, so `/proj` never admits
+  `/proj-secret`); a link is listed only while it points inside. Sockets, FIFOs and
+  devices are refused, and `.git`, `.ssh`, `.env*`, keys and certificates are
+  neither listed nor read. A file over 8 MB is refused; an image (SVG included) comes
+  back as a data URL shown in an `<img>`, a PDF or binary file as its size only. No
+  answer carries an absolute path. A session on another machine, a hidden session and
+  a session working in home, Documents, Desktop, Downloads or `/` are refused.
+- `GET /api/sessions/<id>/workspace-files` hands `@` the session's file names
+  without those secret names; a chosen name goes into the message as text, and a
+  native attachment stays refused.
+- `GET /api/search?q=<words>&scope=transcripts|sessions&limit=<n>` runs the
+  desktop's conversation search. The query is at most 200 characters and the limit
+  40 rows (20 sessions); the host asks its index for more, drops rows of hidden
+  sessions and of sessions the phone does not list, and cuts to the limit after that.

@@ -35,6 +35,7 @@ import {
   type RemoteTranscriptContext,
 } from "./operations.js";
 import { RemoteCreationLimiter } from "./session-control.js";
+import { readQueryParams, takesReadQuery, type RemoteSearchSource } from "./remote-search.js";
 
 /**
  * The host-side remote access server.
@@ -90,6 +91,8 @@ export interface RemoteServerOptions {
    * (design M5). Absent keeps each session's own folder as its root.
    */
   projectRoot?: (workspace: string) => Promise<string>;
+  /** The desktop's conversation search, which a phone's search reads through (design M6). */
+  search?: () => RemoteSearchSource | undefined;
 }
 
 export interface RemoteServerAddress {
@@ -267,6 +270,7 @@ export class RemoteServer {
     this.operationContext = {
       ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}),
       configOptions: (sessionId) => this.sessionConfigs.get(sessionId),
+      ...(options.search ? { search: options.search } : {}),
     };
     // Streams belong to this server, so revocation closes them here: a device
     // whose access was removed must lose the live connection, not just the
@@ -531,6 +535,15 @@ export class RemoteServer {
     if (route.operation === "transcript-page") {
       try {
         params = { ...params, ...transcriptPageQuery(url.searchParams) };
+      } catch (error) {
+        this.sendError(response, 400, "invalid", describeError(error));
+        return;
+      }
+    }
+    // Files and search (design M6): a path or a search travels in the query string.
+    if (takesReadQuery(route.operation)) {
+      try {
+        params = { ...params, ...readQueryParams(route.operation, url.searchParams) };
       } catch (error) {
         this.sendError(response, 400, "invalid", describeError(error));
         return;
@@ -1146,6 +1159,11 @@ const READ_OPERATIONS = new Set<RemoteOperationName>([
   // Session management (design M5)
   "session-roots",
   "session-config",
+  // Files and search (design M6); reading a file's contents is a GET that needs control.
+  "workspace-files",
+  "session-files",
+  "session-file",
+  "search",
 ]);
 
 function isReadOperation(operation: RemoteOperationName): boolean {
@@ -1179,6 +1197,10 @@ const SESSION_ROUTES: Record<string, RemoteOperationName> = {
   rename: "rename-session",
   "config-options": "session-config",
   config: "set-session-config",
+  // Files and search (design M6)
+  "workspace-files": "workspace-files",
+  files: "session-files",
+  file: "session-file",
 };
 
 function matchOperationRoute(pathname: string): MatchedRoute | undefined {
@@ -1186,6 +1208,8 @@ function matchOperationRoute(pathname: string): MatchedRoute | undefined {
   // Session management (design M5): a new session is a POST to the session collection.
   if (pathname === REMOTE_API.sessions) return { operation: "create-session", params: {} };
   if (pathname === REMOTE_API.sessionRoots) return { operation: "session-roots", params: {} };
+  // Files and search (design M6)
+  if (pathname === REMOTE_API.search) return { operation: "search", params: {} };
   const questionList = /^\/api\/sessions\/([^/]+)\/questions$/u.exec(pathname);
   if (questionList)
     return {
