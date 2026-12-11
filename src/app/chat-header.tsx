@@ -1,9 +1,10 @@
-import { GitBranch, Layers, PanelRight } from "lucide-react";
+import { GitBranch, Layers } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession, ToolViewMode } from "../backend/types";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { statusLabel } from "./format";
+import { PanelToggleButton } from "./panel-launcher";
 import { Dropdown } from "./primitives";
 
 interface ChatHeaderProps {
@@ -121,19 +122,7 @@ export function ChatHeader({
             { value: "detailed", label: t("상세"), description: t("추론까지 펼침") },
           ]} />
       </div>
-      {onTogglePanels && (
-        <button
-          className={`icon-button ${panelsOpen ? "is-active" : ""}`}
-          type="button"
-          data-panel-toggle
-          title={t("패널 열기·닫기")}
-          aria-label={t("패널 열기·닫기")}
-          aria-pressed={panelsOpen}
-          onClick={onTogglePanels}
-        >
-          <PanelRight size={18} />
-        </button>
-      )}
+      {onTogglePanels && <PanelToggleButton open={panelsOpen} onClick={onTogglePanels} />}
     </div>
   </header>
   );
