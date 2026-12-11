@@ -38,17 +38,18 @@ describe("an error that only says something is not offered here", () => {
       error: "",
       notice: DESKTOP_ONLY,
       noticeIsError: true,
-      errorIsAdvisory: true,
     });
   });
 
-  it("leaves the announcement that is already up where it is", () => {
-    expect(routeAppMessages(DESKTOP_ONLY, "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.")).toMatchObject({
+  it("leaves the announcement that is already up where it is, and does not count the error as shown", () => {
+    // noticeIsError is what starts the error's time: behind an announcement it has not been seen yet
+    expect(routeAppMessages(DESKTOP_ONLY, "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.")).toEqual({
       error: "",
       notice: "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.",
       noticeIsError: false,
-      errorIsAdvisory: true,
     });
+    // once that one has gone the error takes its place, and is shown from then on
+    expect(routeAppMessages(DESKTOP_ONLY, "")).toMatchObject({ notice: DESKTOP_ONLY, noticeIsError: true });
   });
 
   it("passes a real error through, and an announcement beside it", () => {
@@ -56,9 +57,8 @@ describe("an error that only says something is not offered here", () => {
       error: "세션을 지우지 못했습니다",
       notice: "안내",
       noticeIsError: false,
-      errorIsAdvisory: false,
     });
-    expect(routeAppMessages("", "")).toMatchObject({ error: "", notice: "", errorIsAdvisory: false });
+    expect(routeAppMessages("", "")).toEqual({ error: "", notice: "", noticeIsError: false });
   });
 });
 
@@ -93,9 +93,15 @@ describe("where the notices are drawn", () => {
     expect(appToastPlacement({ ...view, gjcOffline: true })).toBe("column");
   });
 
-  it("is not at the bottom of the column while the conversation is hidden behind its terminal view", () => {
-    // the composer is in the hidden conversation: notices placed over it could not be seen
-    expect(appToastPlacement({ ...view, surface: "terminal" })).toBe("column");
+  it("is at the bottom of the terminal while the conversation is hidden behind its terminal view", () => {
+    // the composer is in the hidden conversation, so notices placed over it could not be seen; the
+    // column's bottom would reach under the browser panel that can be open beside the terminal
+    expect(appToastPlacement({ ...view, surface: "terminal" })).toBe("pane");
+  });
+
+  it("still leaves the screens that cover the conversation to the column, whatever its surface", () => {
+    expect(appToastPlacement({ ...view, surface: "terminal", centerView: "inbox" })).toBe("column");
+    expect(appToastPlacement({ ...view, surface: "terminal", gjcOffline: true })).toBe("column");
   });
 
   it("follows the screen that is drawn, not the one that was asked for", () => {

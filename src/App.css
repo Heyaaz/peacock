@@ -2060,6 +2060,8 @@
   display: none !important;
 }
 .terminal-pane {
+  /* the box the notices over a conversation's terminal are placed against (.app-toasts--pane) */
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -7285,13 +7287,19 @@ button.diff-line-number:hover {
   /* the gap between two of them, and the room beside them, are not theirs to catch a click */
   pointer-events: none;
 }
-/* Over the composer, inside the conversation's column: `.composer-wrap` is the box it is placed against. */
+/* Over the composer, inside the conversation's column: `.composer-wrap` is the box it is placed against.
+   Two things share this strip and are not the notice's to cover. The composer's menus (the command
+   palette, the folder, mode and model pickers, the settings and todo menus) open upward from it at
+   z-index 12 and above, so the notice sits below them; and the transcript's scroll-to-latest button
+   floats centered 12px above the composer, about 32px tall, so the notice starts above that. */
 .app-toasts--composer {
   right: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 52px);
   left: 0;
+  z-index: 11;
 }
-/* At the bottom of a terminal pane (`.terminal-split-container`), which has no composer. */
+/* At the bottom of a terminal (`.terminal-split-container`, or the `.terminal-pane` of a conversation's
+   terminal view), which has no composer. */
 .app-toasts--pane {
   right: 0;
   bottom: 16px;

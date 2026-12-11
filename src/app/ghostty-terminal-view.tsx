@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 // wterm's stylesheet (its package exports it as `@wterm/dom/css` too, which TypeScript cannot resolve)
 import "@wterm/dom/src/terminal.css";
 import type { WTerm } from "@wterm/dom";
@@ -48,6 +48,12 @@ export interface GhosttyTerminalViewProps {
   onOpenUrl?: (url: string) => void;
   /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
   onOpenFilePath?: (filePath: string) => void;
+  /**
+   * The notices to draw over the bottom of this terminal, as for the xterm view. Not optional: the
+   * one that renders this passes it on, and leaving it out there would put the notices back under
+   * the panels beside the terminal.
+   */
+  toasts: ReactNode;
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
@@ -96,6 +102,7 @@ export function GhosttyTerminalView({
   session,
   onOpenUrl,
   onOpenFilePath,
+  toasts,
 }: GhosttyTerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<WTerm | null>(null);
@@ -470,6 +477,7 @@ export function GhosttyTerminalView({
           </button>
         </footer>
       ) : null}
+      {toasts}
     </section>
   );
 }

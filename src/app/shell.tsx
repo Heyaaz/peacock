@@ -280,9 +280,10 @@ export default function App() {
   const dismissAppNotice = useCallback(() => setAppNotice(""), []);
   useNoticeLifetime(appNotice, dismissAppNotice);
   // An error that only says something is not offered here (a remote client asking for what only the
-  // desktop does) is shown as an announcement, and goes by itself like one.
+  // desktop does) is shown as an announcement, and goes by itself like one. Its time starts when it
+  // is shown: behind an announcement that is still up it waits, or it would run out unseen.
   const shownNotices = routeAppMessages(appError, appNotice);
-  useNoticeLifetime(shownNotices.errorIsAdvisory ? appError : "", dismissAppError);
+  useNoticeLifetime(shownNotices.noticeIsError ? appError : "", dismissAppError);
   const exportSessionHtml = useCallback(
     (session: AgentSession) => {
       if (!backend.exportSessionHtml) return;
@@ -2292,6 +2293,7 @@ export default function App() {
                   cwd={agentChat.workspace}
                   active={agentSurface === "terminal"}
                   hidden={agentSurface !== "terminal"}
+                  toasts={renderToasts("pane")}
                 />
               )
             ) : (
@@ -2301,6 +2303,7 @@ export default function App() {
                   cwd={selectedSession.workspace}
                   active={surface === "terminal"}
                   hidden={surface !== "terminal"}
+                  toasts={renderToasts("pane")}
                   onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
                   onOpenFilePath={
                     window.agentControlDesktop?.mesh

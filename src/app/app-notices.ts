@@ -46,16 +46,18 @@ export interface RoutedMessages {
   error: string;
   /** What goes by itself. An advisory error takes this place while no announcement holds it. */
   notice: string;
-  /** The announcement shown is the error's own, so closing it closes the error. */
+  /**
+   * The announcement shown is the error's own, so closing it closes the error, and its time starts
+   * now. An advisory error that has to wait for the announcement ahead of it is not shown yet, and
+   * its time has not started: it is shown in full once that one has gone.
+   */
   noticeIsError: boolean;
-  /** The error is an advisory one, whether or not an announcement left room for it. */
-  errorIsAdvisory: boolean;
 }
 
 /** What the bottom notices show for the shell's error and announcement. */
 export function routeAppMessages(error: string, notice: string): RoutedMessages {
-  if (error === "" || !isAdvisoryMessage(error)) return { error, notice, noticeIsError: false, errorIsAdvisory: false };
-  return { error: "", notice: notice || error, noticeIsError: notice === "", errorIsAdvisory: true };
+  if (error === "" || !isAdvisoryMessage(error)) return { error, notice, noticeIsError: false };
+  return { error: "", notice: notice || error, noticeIsError: notice === "" };
 }
 
 /**
@@ -64,7 +66,8 @@ export function routeAppMessages(error: string, notice: string): RoutedMessages 
  * in the page) must not cover the button that closes an error that stays.
  *
  * - `composer`: over the composer, in a conversation.
- * - `pane`: at the bottom of a terminal pane, which has no composer and its own side panels.
+ * - `pane`: at the bottom of a terminal, which has no composer and its own side panels: a terminal
+ *   session's, or a conversation's terminal view, which has the browser beside it just the same.
  * - `inline`: in the empty screen's own column, which has a browser beside it when one is open.
  * - `column`: at the bottom of the main column of every other screen, which has no side panels.
  */
@@ -93,6 +96,6 @@ export function appToastPlacement(view: {
   if (view.centerView === "repository" && view.repositoryShown) return "column";
   if (view.terminalSession) return "pane";
   // the conversation is hidden while its terminal view is up, and so is the composer in it
-  if (view.selectedSession) return view.surface === "terminal" ? "column" : "composer";
+  if (view.selectedSession) return view.surface === "terminal" ? "pane" : "composer";
   return "inline";
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../i18n";
 import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
@@ -44,6 +44,8 @@ interface TerminalViewProps {
   onOpenUrl?: (url: string) => void;
   /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
   onOpenFilePath?: (filePath: string) => void;
+  /** The notices to draw over the bottom of this terminal, inside it and so beside the panels next to it. */
+  toasts?: ReactNode;
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
@@ -62,6 +64,7 @@ export function TerminalView(props: TerminalViewProps) {
           session={props.session}
           onOpenUrl={props.onOpenUrl}
           onOpenFilePath={props.onOpenFilePath}
+          toasts={props.toasts}
         />
       </Suspense>
     );
@@ -69,7 +72,7 @@ export function TerminalView(props: TerminalViewProps) {
   return <XtermTerminalView {...props} />;
 }
 
-function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFilePath }: TerminalViewProps) {
+function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFilePath, toasts }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -373,6 +376,7 @@ function XtermTerminalView({ cwd, active, hidden, session, onOpenUrl, onOpenFile
           </button>
         </footer>
       ) : null}
+      {toasts}
     </section>
   );
 }
