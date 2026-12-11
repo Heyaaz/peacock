@@ -37,8 +37,9 @@ export interface MapNode {
 }
 
 /**
- * A device seen this recently counts as connected now. An open stream refreshes a
- * device's last-seen continuously, so a quiet two minutes means it has gone.
+ * A phone seen this recently counts as connected now: each of its requests refreshes its
+ * last-seen, so a quiet two minutes means it has gone. A relay device's last-seen moves only
+ * when a session starts or ends, so for one it means no more than 최근 접속.
  */
 export const RECENTLY_SEEN_MS = 2 * 60_000;
 
@@ -76,7 +77,10 @@ export function phoneNode(device: RemoteDeviceSummary, remote: RemoteAccessState
   };
 }
 
-/** A device paired through the relay server: its line is as open as this Mac's place on the relay. */
+/**
+ * A device paired through the relay server: its line is as open as this Mac's place on the relay,
+ * and it is 접속 중 (dots flowing) only while the host reports a session open for it.
+ */
 export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState | undefined, now: number): MapNode {
   const tone: LinkTone = !uplink?.enabled
     ? "off"
@@ -84,7 +88,7 @@ export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState
       ? "error"
       : uplink.status !== "connected"
         ? "connecting"
-        : recentlySeen(device.lastSeenAt, now)
+        : uplink.activeDeviceIds.includes(device.id)
           ? "connected"
           : "idle";
   const state =
@@ -96,7 +100,9 @@ export function clientNode(device: MeshPairedDeviceView, uplink: HostUplinkState
           ? t("중계 서버에 연결 중")
           : tone === "connected"
             ? t("접속 중")
-            : t("접속 가능");
+            : recentlySeen(device.lastSeenAt, now)
+              ? t("최근 접속")
+              : t("접속 가능");
   return {
     key: `client:${device.id}`,
     kind: "client",

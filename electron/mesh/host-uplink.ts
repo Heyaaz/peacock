@@ -190,6 +190,7 @@ export class PeacockHostUplink {
       fingerprint: fp,
       relayUrl: cfg.relayUrl,
       activeSessions: this.activeSessions.size,
+      activeDeviceIds: this.activeDeviceIds(),
       ...(pairing ? { pairing } : {}),
       pairedDevices: this.store.listPairedDevices().map((d) => ({
         id: d.id,
@@ -204,6 +205,16 @@ export class PeacockHostUplink {
 
   dispose(): void {
     this.stop();
+  }
+
+  /** The paired devices behind the sessions open now, each once (a device may hold several). */
+  private activeDeviceIds(): string[] {
+    const ids = new Set<string>();
+    for (const session of this.activeSessions) {
+      const device = session.devicePub ? this.store.findPairedDeviceByKey(session.devicePub) : undefined;
+      if (device) ids.add(device.id);
+    }
+    return [...ids];
   }
 
   private async start(relayUrl: string): Promise<void> {
@@ -339,6 +350,8 @@ export class PeacockHostUplink {
       this.activeSessions.add(active);
       secured.onClose(() => {
         this.activeSessions.delete(active);
+        // Last seen when it left, so 최근 접속 counts from the end of a long session, not its start.
+        this.store.touchPairedDevice(secured.remoteStatic);
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

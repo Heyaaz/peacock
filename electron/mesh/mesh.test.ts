@@ -14,6 +14,7 @@ import {
   type Unsubscribe,
 } from "../doriterm/crypto/index.js";
 import { browsableAddressFromTyped, normalizeBrowsableUrl } from "./browser-pane-views.js";
+import type { HcTransport } from "../herdr-core/connection.js";
 import { byteLinkToHcTransport } from "./byte-link-transport.js";
 import { PeacockHostUplink } from "./host-uplink.js";
 import { MeshLedgerService } from "./mesh-ledger.js";
@@ -268,6 +269,50 @@ describe("a missing relay address (#293)", () => {
     await expect(manager.lookupCode("not a code")).rejects.toThrow(MESSAGE);
     await expect(manager.lookupCode("XVH2-ABCD", "   ")).rejects.toThrow(MESSAGE);
     await expect(manager.pairByCode({ code: "XVH2-ABCD", fingerprint: "x" })).rejects.toThrow(MESSAGE);
+  });
+});
+
+describe("the host's open sessions (#292)", () => {
+  /** A local herdr-core that never answers and never exits: the session stays open until a side closes it. */
+  function quietHc(): HcTransport {
+    return {
+      readable: { [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<Uint8Array>>(() => undefined) }) },
+      write: () => undefined,
+      exited: new Promise(() => undefined),
+      kill: () => undefined,
+    };
+  }
+
+  it("names the paired device behind each open session, and marks it seen when the session ends", async () => {
+    const store = new MeshStore(makeTempDir());
+    const uplink = new PeacockHostUplink({ store, openLocalHc: async () => quietHc(), log: () => {} });
+    const device = generateX25519();
+    const paired = store.addOrUpdatePairedDevice(device.publicKey, "Work browser");
+    const other = store.addOrUpdatePairedDevice(generateX25519().publicKey, "Old phone");
+    expect(uplink.state().activeDeviceIds).toEqual([]);
+
+    const [clientRaw, hostRaw] = createMemoryLinkPair();
+    const host = store.hostIdentity;
+    const handled = (uplink as unknown as { handleSession(link: ByteLink): Promise<void> }).handleSession(hostRaw);
+    const client = await secureLink(clientRaw, {
+      role: "initiator",
+      hostId: host.hostId,
+      staticKey: rawStaticKey(device),
+      remoteStatic: host.noise.publicKey,
+    });
+    await handled;
+    expect(uplink.state()).toMatchObject({ activeSessions: 1, activeDeviceIds: [paired.id] });
+    expect(uplink.state().activeDeviceIds).not.toContain(other.id);
+
+    const seenAtStart = store.listPairedDevices().find((entry) => entry.id === paired.id)?.lastSeenAt;
+    expect(seenAtStart).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    client.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(uplink.state()).toMatchObject({ activeSessions: 0, activeDeviceIds: [] });
+    const seenAtEnd = store.listPairedDevices().find((entry) => entry.id === paired.id)?.lastSeenAt;
+    expect(Date.parse(seenAtEnd!)).toBeGreaterThan(Date.parse(seenAtStart!));
+    uplink.dispose();
   });
 });
 

@@ -1825,6 +1825,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "지금 접속할 수 없음": "Not reachable right now",
   "접속 중": "Connected now",
   "접속 가능": "Can connect",
+  "최근 접속": "Recently connected",
   "접속 허용 꺼짐": "Access off",
   "중계 서버 연결 오류": "Relay server error",
   "중계 서버에 연결 중": "Connecting to the relay server",

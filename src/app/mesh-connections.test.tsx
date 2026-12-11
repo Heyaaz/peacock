@@ -27,6 +27,7 @@ function state(relayUrl: string, defaultRelayUrl: string, enabled = false): Mesh
       fingerprint: "SELF",
       relayUrl,
       activeSessions: 0,
+      activeDeviceIds: [],
       pairedDevices: [],
     },
   };

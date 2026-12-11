@@ -58,6 +58,7 @@ function uplink(overrides: Partial<HostUplinkState> = {}): HostUplinkState {
     fingerprint: "AAAA BBBB",
     relayUrl: "wss://relay.example",
     activeSessions: 0,
+    activeDeviceIds: [],
     pairedDevices: [],
     ...overrides,
   };
@@ -104,11 +105,21 @@ describe("map nodes", () => {
     expect(clientNode(client(), uplink({ enabled: false }), NOW).tone).toBe("off");
     expect(clientNode(client(), uplink({ status: "connecting" }), NOW).tone).toBe("connecting");
     expect(clientNode(client(), uplink({ status: "error" }), NOW).tone).toBe("error");
-    expect(clientNode(client({ lastSeenAt: secondsAgo(5) }), uplink(), NOW).tone).toBe("connected");
     const idle = clientNode(client(), uplink(), NOW);
     expect(idle.tone).toBe("idle");
     expect(idle.path).toBe("relay");
     expect(idle.status).toBe("중계 서버 · 접속 가능");
+  });
+
+  it("calls a relay device 접속 중 only while the host has a session open for it", () => {
+    const open = clientNode(client(), uplink({ activeSessions: 1, activeDeviceIds: ["c1"] }), NOW);
+    expect(open).toMatchObject({ tone: "connected", status: "중계 서버 · 접속 중" });
+    // Its last-seen moved a moment ago, but no session is open: it was here, which is all that is known.
+    const recent = clientNode(client({ lastSeenAt: secondsAgo(5) }), uplink(), NOW);
+    expect(recent).toMatchObject({ tone: "idle", status: "중계 서버 · 최근 접속" });
+    expect(clientNode(client({ lastSeenAt: secondsAgo(600) }), uplink(), NOW).status).toBe("중계 서버 · 접속 가능");
+    // Another device's session says nothing about this one.
+    expect(clientNode(client(), uplink({ activeSessions: 1, activeDeviceIds: ["c2"] }), NOW).tone).toBe("idle");
   });
 
   it("follows a computer's own connection state", () => {

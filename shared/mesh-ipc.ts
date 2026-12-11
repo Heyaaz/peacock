@@ -100,6 +100,11 @@ export interface HostUplinkState {
   fingerprint: string;
   relayUrl: string;
   activeSessions: number;
+  /**
+   * The paired devices with a session open through the relay right now, by id. The only sure sign
+   * that one is on: a device's `lastSeenAt` moves when a session starts and when it ends, not while it runs.
+   */
+  activeDeviceIds: string[];
   pairing?: MeshPairingOfferView;
   pairedDevices: MeshPairedDeviceView[];
   lastError?: string;

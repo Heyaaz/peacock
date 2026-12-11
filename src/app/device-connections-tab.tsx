@@ -53,7 +53,7 @@ export function DeviceConnectionsView({ mesh, remote, onOpenSession, onOpenFiles
   const [selected, setSelected] = useState<string | null>(null);
   // null: the add-device flow is closed; a null kind: open on its first question.
   const [adding, setAdding] = useState<{ kind: AddKind | null } | null>(null);
-  // "접속 중" is a device seen in the last two minutes; the page rereads the clock for it.
+  // A phone's 접속 중 and a relay device's 최근 접속 count the last two minutes; the page rereads the clock for them.
   const now = useNow(30_000);
 
   if (!mesh && !remote) {

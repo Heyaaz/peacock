@@ -50,6 +50,7 @@ function meshState(overrides: Partial<MeshState> = {}): MeshState {
       fingerprint: "SELF AAAA BBBB",
       relayUrl: "",
       activeSessions: 0,
+      activeDeviceIds: [],
       pairedDevices: [],
     },
     ledger: { founded: false, recordCount: 0, members: [], revoked: [] },
