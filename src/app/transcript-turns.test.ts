@@ -5,6 +5,7 @@ import {
   activeTurnId,
   plainPreview,
   railKeyTarget,
+  railTurns,
   sameTurns,
   scrollTopToShow,
   transcriptRailFits,
@@ -150,5 +151,34 @@ describe("scrollTopToShow", () => {
   it("scrolls the least that brings the mark into view", () => {
     expect(scrollTopToShow(100, 200, 40, 12)).toBe(40);
     expect(scrollTopToShow(100, 200, 300, 12)).toBe(112);
+  });
+});
+
+describe("railTurns", () => {
+  const loadedTurn = (id: string, blockIndex: number) => ({ id, blockIndex, prompt: `loaded ${id}`, reply: `reply ${id}` });
+  const summary = (id: string) => ({ id, text: `**asked** ${id}`, createdAt: "09:00" });
+
+  it("is the loaded turns when the session lists no requests", () => {
+    const loaded = [loadedTurn("r2", 0)];
+    expect(railTurns(loaded, undefined)).toEqual(loaded);
+    expect(railTurns(loaded, [])).toEqual(loaded);
+  });
+
+  it("covers every listed request, keeping a loaded one's row and reply", () => {
+    const turns = railTurns([loadedTurn("r3", 0), loadedTurn("r4", 5)], ["r1", "r2", "r3", "r4"].map(summary));
+    expect(turns.map((turn) => [turn.id, turn.blockIndex])).toEqual([
+      ["r1", -1],
+      ["r2", -1],
+      ["r3", 0],
+      ["r4", 5],
+    ]);
+    expect(turns[0]?.prompt).toBe("asked r1");
+    expect(turns[0]?.reply).toBe("");
+    expect(turns[2]?.reply).toBe("reply r3");
+  });
+
+  it("keeps a loaded request the list does not have yet after the one before it", () => {
+    const turns = railTurns([loadedTurn("r2", 0), loadedTurn("new", 4)], ["r1", "r2"].map(summary));
+    expect(turns.map((turn) => turn.id)).toEqual(["r1", "r2", "new"]);
   });
 });

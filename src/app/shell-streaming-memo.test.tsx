@@ -129,7 +129,6 @@ vi.mock("./composer", () => ({
 vi.mock("./transcript", () => ({
   ApprovalBanner: () => null,
   ConversationFindBar: () => null,
-  RecentRequestStrip: () => null,
   Transcript: (props: Record<string, unknown>) => {
     probe.transcript = props;
     return null;
