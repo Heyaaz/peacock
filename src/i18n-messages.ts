@@ -463,7 +463,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "요약 접기": "Collapse summary",
   "요약 펼치기": "Expand summary",
   요청: "Request",
-  "요청 타임라인": "Request timeline",
   "요청된 서브에이전트": "Requested subagents",
   "요청이 실패했습니다 ({0})": "Request failed ({0})",
   "요청이 실패했습니다.": "Request failed.",
@@ -594,7 +593,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "Could not confirm the send result. It was not resent to avoid duplicate work. Check the status on the desktop.",
   "전체 내용": "Full content",
   "전체 대화 검색": "Search all conversations",
-  "전체 요청 타임라인": "Full request timeline",
   "전체 프로젝트": "All projects",
   "전체 프로젝트 보기": "View all projects",
   "절대 workspace 경로": "Absolute workspace path",
@@ -625,7 +623,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "첨부: {0}": "Attached: {0}",
   체크아웃됨: "Checked out",
   초안: "Draft",
-  "최근 요청": "Recent requests",
   "최신 내용으로": "Jump to latest",
   "최신 버전 {0}": "Latest version {0}",
   추가: "Add",
@@ -658,7 +655,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   코멘트: "Comment",
   "클립보드를 사용할 수 없습니다. 값을 직접 선택해 복사해 주세요.":
     "Clipboard access is unavailable. Select the value and copy it manually.",
-  "타임라인 (": "Timeline (",
   "태그, latest, Git URL, 로컬 경로는 허용하지 않습니다. 설치된 플러그인은 GJC 프로세스에서 코드를 실행할 수 있습니다.":
     "Tags, latest, Git URLs, and local paths are not allowed. Installed plugins can execute code in the GJC process.",
   터미널: "Terminal",

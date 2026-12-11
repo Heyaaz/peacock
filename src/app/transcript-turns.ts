@@ -1,3 +1,4 @@
+import type { TranscriptRequestSummary } from "../../shared/agent-contract";
 import type { TranscriptItem } from "../backend/types";
 import { copyableMessageText } from "../transcript-utils";
 
@@ -84,6 +85,42 @@ export function transcriptTurns(rows: readonly TurnRow[]): TranscriptTurn[] {
       current.reply = plainPreview(item.content, REPLY_CHARS);
     }
   });
+  return turns;
+}
+
+/**
+ * The rail's turns over the whole conversation. The loaded rows hold only some pages of it;
+ * the request summaries list every request the session has, so the rail can reach one that
+ * is not loaded yet. A loaded turn keeps its row and its reply; one that is not loaded has no
+ * row (`blockIndex` -1) and only its words. A loaded request the summaries do not list yet
+ * (one just sent) stays where the rows put it, after the ones before it.
+ */
+export function railTurns(
+  loaded: readonly TranscriptTurn[],
+  summaries: readonly TranscriptRequestSummary[] | undefined,
+): TranscriptTurn[] {
+  if (!summaries || summaries.length === 0) return [...loaded];
+  const byId = new Map(loaded.map((turn) => [turn.id, turn]));
+  const listed = new Set(summaries.map((summary) => summary.id));
+  const turns: TranscriptTurn[] = summaries.map(
+    (summary) =>
+      byId.get(summary.id) ?? {
+        id: summary.id,
+        blockIndex: -1,
+        prompt: plainPreview(summary.text, PROMPT_CHARS),
+        reply: "",
+      },
+  );
+  // Unlisted loaded turns go right after the listed turn loaded before them.
+  let after = -1;
+  for (const turn of loaded) {
+    if (listed.has(turn.id)) {
+      after = turns.findIndex((candidate) => candidate.id === turn.id);
+      continue;
+    }
+    turns.splice(after + 1, 0, turn);
+    after += 1;
+  }
   return turns;
 }
 

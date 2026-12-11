@@ -118,7 +118,6 @@ import { SessionAllowancesLine } from "./session-allowances";
 import {
   ApprovalBanner,
   ConversationFindBar,
-  RecentRequestStrip,
   Transcript,
 } from "./transcript";
 import {
@@ -1919,11 +1918,6 @@ export default function App() {
                   }
                 />
               )}
-              <RecentRequestStrip
-                items={selectedTranscript}
-                requestSummaries={requestSummariesBySession[selectedSession.id]}
-                onReveal={revealTranscriptItem}
-              />
               <ActiveApprovalContext.Provider value={activeApprovalId}>
               <Transcript
                 sessionId={selectedSession.id}
@@ -1939,6 +1933,8 @@ export default function App() {
                 deliveryAttempts={selectedDeliveryAttempts}
                 onRetryDelivery={retryMessageDelivery}
                 sentRequestToken={sentRequestToken}
+                requestSummaries={requestSummariesBySession[selectedSession.id]}
+                onRevealRequest={revealTranscriptItem}
                 turnSession={{
                   status: selectedSession.status,
                   phase: selectedSession.phase,

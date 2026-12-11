@@ -1707,19 +1707,7 @@ app.whenReady().then(async () => {
     const issues = [];
     document.querySelector('.session-row').click();
     await wait(500);
-    const toggle = document.querySelector('.recent-requests-timeline-toggle');
-    if (!toggle) return ['timeline toggle missing'];
-    toggle.click();
-    await wait(100);
-    const popup = document.querySelector('.prompt-timeline');
-    if (!popup) return ['timeline did not open'];
-    if (getComputedStyle(popup).display !== 'flex') issues.push('timeline inherited chip grid');
-    const header = popup.querySelector('header').getBoundingClientRect();
-    const list = popup.querySelector('ol').getBoundingClientRect();
-    if (list.top < header.bottom - 1 || Math.abs(list.left - popup.getBoundingClientRect().left) > 12) issues.push('timeline header/list misaligned');
-    const button = document.querySelector('.recent-requests-timeline-toggle');
-    if (button.scrollWidth > button.clientWidth + 1) issues.push('timeline toggle clips count');
-    popup.querySelector('header button').click();
+    if (document.querySelector('.recent-requests')) issues.push('recent request strip still visible');
     const mode = document.querySelector('button[aria-label="대화 표시 방식"]');
     if (!mode) issues.push('view mode trigger missing');
     else {

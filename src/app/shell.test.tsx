@@ -159,7 +159,6 @@ vi.mock("./composer", () => ({ Composer: () => null }));
 vi.mock("./transcript", () => ({
   ApprovalBanner: () => null,
   ConversationFindBar: () => null,
-  RecentRequestStrip: () => null,
   Transcript: () => null,
 }));
 vi.mock("./inspector", () => ({

@@ -1,5 +1,5 @@
 import { PeacockMark } from "./peacock-mark";
-import type { AgentKindId, ArtifactContent } from "../../shared/agent-contract";
+import type { AgentKindId, ArtifactContent, TranscriptRequestSummary } from "../../shared/agent-contract";
 import type { QuestionSubmission, SessionRetry, ToolViewMode, TranscriptItem } from "../backend/types";
 import type { MessageDeliveryAttempt } from "../message-delivery";
 import {
@@ -69,6 +69,7 @@ import { TranscriptRail } from "./transcript-rail";
 import {
   TRANSCRIPT_RAIL_MIN_TURNS,
   activeTurnId,
+  railTurns,
   transcriptTurns,
   type TranscriptTurn,
 } from "./transcript-turns";
@@ -81,7 +82,6 @@ export { BranchSummaryCard, CompactionCard, SystemNoticeCard } from "./transcrip
 export {
   ApprovalBanner,
   ConversationFindBar,
-  RecentRequestStrip,
   type ApprovalBannerProps,
   type ConversationFindBarProps,
 } from "./transcript-overlays";
@@ -144,6 +144,10 @@ export interface TranscriptProps {
   toolViewMode?: ToolViewMode;
   revealItemId?: string;
   onRevealComplete?: (itemId: string) => void;
+  /** Every request the session has, loaded or not, for the turn rail. */
+  requestSummaries?: TranscriptRequestSummary[];
+  /** Brings a request that is not loaded into view (the shell reads the page around it). */
+  onRevealRequest?: (requestId: string) => void;
   onResolveTool: (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => void;
   onAnswerQuestion?: (
     gateId: string,
@@ -209,6 +213,8 @@ export function Transcript({
   toolViewMode = "reasoning",
   revealItemId,
   onRevealComplete,
+  requestSummaries,
+  onRevealRequest,
   onResolveTool,
   onAnswerQuestion,
   onReadArtifact,
@@ -415,7 +421,14 @@ export function Transcript({
   const [readTurnId, setReadTurnId] = useState<string | null>(null);
   const turnReadFrameRef = useRef(0);
   const [railRevealId, setRailRevealId] = useState<string | null>(null);
-  const jumpToTurn = useCallback((turn: TranscriptTurn) => setRailRevealId(turn.id), []);
+  const railMarks = useMemo(() => railTurns(turns, requestSummaries), [turns, requestSummaries]);
+  const onRevealRequestRef = useRef(onRevealRequest);
+  onRevealRequestRef.current = onRevealRequest;
+  const jumpToTurn = useCallback((turn: TranscriptTurn) => {
+    // A turn with no row is not loaded: the shell reads the page around it and reveals it.
+    if (turn.blockIndex < 0) onRevealRequestRef.current?.(turn.id);
+    else setRailRevealId(turn.id);
+  }, []);
   const revealId = revealItemId ?? railRevealId ?? undefined;
 
   // A turn that settles while the reader is looking at its work keeps that work on
@@ -1664,7 +1677,7 @@ export function Transcript({
           {t("최신 내용으로")} </button>
       )}
       </div>
-      <TranscriptRail turns={turns} activeId={readTurnId} onJump={jumpToTurn} />
+      <TranscriptRail turns={railMarks} activeId={readTurnId} onJump={jumpToTurn} />
     </div>
     </LightboxProvider>
     </AssistantAgentKindContext.Provider>

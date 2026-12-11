@@ -1,8 +1,6 @@
-import type { TranscriptRequestSummary } from "../../shared/agent-contract";
 import type { TranscriptItem } from "../backend/types";
-import { recentUserRequests, searchTranscriptItems } from "../transcript-utils";
+import { searchTranscriptItems } from "../transcript-utils";
 import {
-  Clock3,
   Search,
   ShieldCheck,
   X,
@@ -15,89 +13,6 @@ import {
 } from "react";
 import { toolDisplayName } from "./format";
 import { t } from "../i18n";
-
-export function RecentRequestStrip({
-  items,
-  requestSummaries,
-  onReveal,
-}: {
-  items: TranscriptItem[];
-  requestSummaries?: TranscriptRequestSummary[];
-  onReveal: (id: string) => void;
-}) {
-  const [timelineOpen, setTimelineOpen] = useState(false);
-  const requests = useMemo(() => recentUserRequests(items), [items]);
-  // The full timeline covers every user prompt the chips cannot: it is only worth
-  // offering once there is a prompt the chip strip left out.
-  const timeline = useMemo(
-    () => requestSummaries ?? recentUserRequests(items, Number.POSITIVE_INFINITY),
-    [items, requestSummaries],
-  );
-  if (requests.length === 0) return null;
-  return (
-    <section className="recent-requests" aria-label={t("최근 요청")}>
-      <header>
-        <Clock3 size={11} />
-        <strong>{t("최근 요청")}</strong>
-        {timeline.length > requests.length && (
-          <button
-            type="button"
-            className="recent-requests-timeline-toggle"
-            onClick={() => setTimelineOpen((open) => !open)}
-          >
-            {t("타임라인 (")}{timeline.length})
-          </button>
-        )}
-      </header>
-      <div className="recent-request-chips">
-        {requests.map((request, index) => (
-          <button
-            type="button"
-            key={request.id}
-            title={request.text}
-            onClick={() => onReveal(request.id)}
-          >
-            <span>{index + 1}</span>
-            <strong>{request.text}</strong>
-            <time>{request.createdAt}</time>
-          </button>
-        ))}
-      </div>
-      {timelineOpen && (
-        <div className="prompt-timeline" role="dialog" aria-label={t("전체 요청 타임라인")} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setTimelineOpen(false); } }}>
-          <header>
-            <strong>{t("요청 타임라인")}</strong>
-            <button
-              type="button"
-              aria-label={t("닫기")}
-              onClick={() => setTimelineOpen(false)}
-            >
-              <X size={13} />
-            </button>
-          </header>
-          <ol>
-            {timeline.map((request, index) => (
-              <li key={request.id}>
-                <button
-                  type="button"
-                  title={request.text}
-                  onClick={() => {
-                    onReveal(request.id);
-                    setTimelineOpen(false);
-                  }}
-                >
-                  <span>{index + 1}</span>
-                  <strong>{request.text}</strong>
-                  <time>{request.createdAt}</time>
-                </button>
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
-    </section>
-  );
-}
 
 export interface ApprovalBannerProps {
   pending: Extract<TranscriptItem, { kind: "tool" }>[];
