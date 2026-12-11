@@ -65,7 +65,11 @@ export function optionMetaSequence(
 export type TerminalKeyAction =
   | { kind: "send"; data: string }
   | { kind: "clear" }
-  | { kind: "selectAll" };
+  | { kind: "selectAll" }
+  | { kind: "find" }
+  | { kind: "zoomIn" }
+  | { kind: "zoomOut" }
+  | { kind: "zoomReset" };
 
 /**
  * Escape then carriage return. Claude Code reads it as a newline (VS Code's `/terminal-setup`
@@ -83,6 +87,10 @@ export function terminalKeyAction(
     if (event.isComposing || event.keyCode === 229) return null;
     return { kind: "send", data: TERMINAL_NEWLINE_SEQUENCE };
   }
+  if (event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (event.key === "+" || (event.key === "=" && !event.shiftKey)) return { kind: "zoomIn" };
+    if (event.key === "-" && !event.shiftKey) return { kind: "zoomOut" };
+  }
   if (event.ctrlKey || event.shiftKey) return null;
   if (event.metaKey && !event.altKey) {
     switch (event.key) {
@@ -96,6 +104,10 @@ export function terminalKeyAction(
         return { kind: "clear" };
       case "a":
         return { kind: "selectAll" };
+      case "f":
+        return { kind: "find" };
+      case "0":
+        return { kind: "zoomReset" };
       default:
         return null;
     }

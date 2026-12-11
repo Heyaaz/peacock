@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { setLanguageMode } from "../i18n";
-import { TerminalSessionPane } from "./terminal-session-pane";
+import { TerminalSessionPane, clearRememberedSplits } from "./terminal-session-pane";
 
 const lifecycle = vi.hoisted(() => ({ mounted: [] as string[], unmounted: [] as string[] }));
 
@@ -32,6 +32,8 @@ afterEach(() => {
   act(() => root?.unmount());
   lifecycle.mounted.length = 0;
   lifecycle.unmounted.length = 0;
+  clearRememberedSplits();
+  window.localStorage.clear();
   root = undefined;
   document.body.innerHTML = "";
   setLanguageMode("ko");
@@ -193,6 +195,35 @@ describe("TerminalSessionPane", () => {
       expect(container.querySelector(".terminal-split-pane__bar")).toBeNull();
       await act(async () => splitButton(container, "상하 터미널 분할").click());
       expect(container.querySelector(".terminal-split-pane--secondary .terminal-split-pane__bar")).not.toBeNull();
+    });
+
+    it("renders a keyboard/mouse resizer and remembers each session's split across switches", async () => {
+      const container = await render({ splitEnabled: true });
+      await act(async () => splitButton(container, "좌우 터미널 분할").click());
+      const resizer = container.querySelector<HTMLDivElement>(".terminal-split-resizer")!;
+      expect(resizer).not.toBeNull();
+      expect(resizer.getAttribute("aria-valuenow")).toBe("50");
+
+      await act(async () => {
+        resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(resizer.getAttribute("aria-valuenow")).toBe("55");
+
+      await act(async () => {
+        resizer.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      expect(resizer.getAttribute("aria-valuenow")).toBe("50");
+
+      // Switching to another session clears the split; switching back restores it
+      await act(async () => {
+        root!.render(createElement(TerminalSessionPane, { session: row({ id: "terminal-2" }), splitEnabled: true }));
+      });
+      expect(container.querySelector(".terminal-split-container--none")).not.toBeNull();
+
+      await act(async () => {
+        root!.render(createElement(TerminalSessionPane, { session: row({ id: "terminal-1" }), splitEnabled: true }));
+      });
+      expect(container.querySelector(".terminal-split-container--horizontal")).not.toBeNull();
     });
   });
 });

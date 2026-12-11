@@ -2106,8 +2106,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  color: #ffffff;
-  background: #282c34;
+  color: var(--terminal-fg, #ffffff);
+  background: var(--terminal-bg, #282c34);
 }
 .terminal-pane__host {
   position: relative;
@@ -2118,7 +2118,7 @@
   /* No padding here: the fit addon measures this box and subtracts only the padding of
      `.xterm`, so padding on the host gave it a row too many and cut the last one off. */
   padding: 0;
-  background: #282c34;
+  background: var(--terminal-bg, #282c34);
   /* Undoes `.app-shell`'s zoom, so the terminal's layout pixels are screen pixels and a
      pointer position lands on the cell it is over. */
   zoom: calc(1 / var(--shell-zoom, 1));
@@ -2126,7 +2126,7 @@
 .terminal-pane__host .xterm {
   height: 100%;
   padding: 2px;
-  background: #282c34;
+  background: var(--terminal-bg, #282c34);
 }
 /* The libghostty renderer: wterm's root is the host. wterm brings its own card look (12px
    padding, rounded corners, a shadow) and its own fonts, which a terminal pane does not want.
@@ -2139,12 +2139,21 @@
   border-radius: 0;
   box-shadow: none;
 }
+/* Runtime terminal appearance preferences (padding, theme background, font size & line height). */
+.terminal-pane[data-terminal-theme] .terminal-pane__host .xterm {
+  padding: var(--terminal-padding, 8px);
+}
+.terminal-pane--ghostty[data-terminal-theme] .wterm {
+  padding: var(--terminal-padding, 8px);
+  background: var(--terminal-bg, #282c34);
+  color: var(--terminal-fg, #ffffff);
+}
 .terminal-pane__host .xterm-viewport {
-  background-color: #282c34 !important;
-  scrollbar-color: #5c6370 #282c34;
+  background-color: var(--terminal-bg, #282c34) !important;
+  scrollbar-color: #5c6370 var(--terminal-bg, #282c34);
 }
 .terminal-pane__host .xterm-screen {
-  background: #282c34;
+  background: var(--terminal-bg, #282c34);
 }
 .terminal-pane__bar {
   display: flex;
@@ -12961,6 +12970,193 @@ button.diff-line-number:hover {
 .terminal-pane__attention--working {
   background: rgba(59, 130, 246, 0.14);
   color: #60a5fa;
+}
+
+/* Draggable split-pane divider */
+.terminal-split-container.is-resizing {
+  user-select: none;
+}
+
+.terminal-split-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  background: transparent;
+  z-index: 4;
+  transition: background 120ms ease;
+}
+
+.terminal-split-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: var(--border);
+  transition: background 120ms ease;
+}
+
+.terminal-split-resizer--horizontal {
+  cursor: col-resize;
+}
+
+.terminal-split-resizer--horizontal::after {
+  width: 1px;
+  height: 100%;
+}
+
+.terminal-split-resizer--vertical {
+  cursor: row-resize;
+}
+
+.terminal-split-resizer--vertical::after {
+  width: 100%;
+  height: 1px;
+}
+
+.terminal-split-resizer:hover::after,
+.terminal-split-resizer:focus-visible::after,
+.terminal-split-container.is-resizing .terminal-split-resizer::after {
+  background: var(--accent, #f06416);
+}
+
+.terminal-split-resizer--horizontal:hover::after,
+.terminal-split-resizer--horizontal:focus-visible::after {
+  width: 2px;
+}
+
+.terminal-split-resizer--vertical:hover::after,
+.terminal-split-resizer--vertical:focus-visible::after {
+  height: 2px;
+}
+
+/* Terminal search bar (Cmd+F) */
+.terminal-search-bar {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 9px;
+  background: var(--bg-menu, #1e2128);
+  color: var(--text-primary, #f5f5f7);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+}
+
+.terminal-search-bar__input {
+  width: 185px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 5px;
+  background: var(--bg-input, rgba(0, 0, 0, 0.2));
+  color: var(--text-primary, #f5f5f7);
+  font-size: 12px;
+  outline: none;
+}
+
+.terminal-search-bar__input:focus {
+  border-color: var(--accent, #f06416);
+}
+
+.terminal-search-bar__toggle,
+.terminal-search-bar__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary, #a1a7b0);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.terminal-search-bar__toggle:hover,
+.terminal-search-bar__button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--overlay, #ffffff) 9%, transparent);
+  color: var(--text-primary, #f5f5f7);
+}
+
+.terminal-search-bar__toggle.is-active {
+  background: color-mix(in srgb, var(--accent, #f06416) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #f06416) 45%, transparent);
+  color: var(--accent-bright, #ff8a34);
+}
+
+.terminal-search-bar__button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.terminal-search-bar__count {
+  min-width: 44px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary, #a1a7b0);
+}
+
+.terminal-search-bar__count.is-error {
+  color: var(--danger, #ee7b7b);
+}
+
+/* Terminal right-click context menu */
+.terminal-context-menu {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 5px;
+  background: var(--bg-menu, #1e2128);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: 9px;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.48);
+}
+
+.terminal-context-menu__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 29px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary, #f5f5f7);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-context-menu__item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--overlay, #ffffff) 8%, transparent);
+}
+
+.terminal-context-menu__item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.terminal-context-menu__item kbd {
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--text-secondary, #a1a7b0);
+}
+
+.terminal-context-menu__sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border, rgba(255, 255, 255, 0.1));
 }
 
 /* Remote browser localhost badge */
