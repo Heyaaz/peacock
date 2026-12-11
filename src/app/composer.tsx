@@ -90,6 +90,7 @@ import {
 import type { FastTierRequest } from "./composer-fast-tier";
 import { handleComposerEnter, selectedCommandDraft } from "./composer-enter";
 import { Collapse } from "./collapse";
+import { insideModalDialog } from "./composer-focus";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
 import { attachmentRefs, draftSaver } from "../composer-draft-store";
@@ -824,6 +825,8 @@ export const Composer = memo(function Composer({
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
       if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
+      // Shift+Tab inside a dialog moves its focus; it is not the effort shortcut there.
+      if (insideModalDialog(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       applyEffortCycle();
