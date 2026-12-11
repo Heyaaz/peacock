@@ -46,6 +46,17 @@ const OPERATIONS: RemoteOperationName[] = [
   "pending-questions",
   "answer-question",
   "mark-read",
+  // session management (design M5)
+  "session-roots",
+  "create-session",
+  "rename-session",
+  "session-config",
+  "set-session-config",
+  // files and search (design M6)
+  "workspace-files",
+  "session-files",
+  "session-file",
+  "search",
 ];
 
 function fakeHost(): RemoteOperationsHost & { calls: string[] } {
@@ -162,7 +173,8 @@ describe("remote operation surface", () => {
   });
 
   it("keeps host-destructive operations out of the remote surface", () => {
-    const destructive = ["delete-session", "compact-session", "commit", "push", "create-session"];
+    // Session creation is on it since M5, rebuilt by session-control.ts; removal never is.
+    const destructive = ["delete-session", "hide-session", "compact-session", "commit", "push"];
     for (const name of destructive)
       expect(Object.keys(REMOTE_OPERATION_ACCESS)).not.toContain(name);
   });
@@ -180,6 +192,12 @@ describe("remote operation surface", () => {
         "resolve-tool-call",
         "send-message",
         "steer",
+        "session-roots",
+        "create-session",
+        "rename-session",
+        "set-session-config",
+        // a file's contents (design M6): a view-only device sees names, never what is in them
+        "session-file",
       ].sort(),
     );
   });

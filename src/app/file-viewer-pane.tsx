@@ -18,9 +18,25 @@ import type {
   RemoteFileEntry,
   RemoteFileListResult,
 } from "../../shared/mesh-ipc";
+import { t } from "../i18n";
 import { PanelListButton } from "./panel-launcher";
 import { writeClipboard } from "./remote-access";
 import { MarkdownBody } from "./transcript-markdown";
+
+/**
+ * Where a pane reads when it is not the desktop's own bridge: a phone reads a local session's
+ * folder through the host (design M6). Paths are relative to that folder, `""` being the folder
+ * itself, so the pane cannot climb above it and never shows an absolute path.
+ */
+export interface FileViewerSource {
+  /** Shown where the desktop shows the folder's absolute path, which a phone is never sent. */
+  rootLabel: string;
+  listFiles(directory: string): Promise<FileListing>;
+  readFile(filePath: string): Promise<RemoteFileContentResult>;
+}
+
+/** A folder as the pane lists it; `truncated` when the host sent only the first entries. */
+type FileListing = RemoteFileListResult & { truncated?: boolean };
 
 export interface FileViewerPaneProps {
   /** Undefined reads the local Mac; a machineId reads from that paired remote machine via E2EE herdr-core. */
@@ -37,6 +53,8 @@ export interface FileViewerPaneProps {
   onClose: () => void;
   /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
+  /** Reads through this instead of the desktop bridge; `machineId` and `initialDirectory` are then unused. */
+  source?: FileViewerSource;
 }
 
 type MarkdownViewMode = "source" | "split" | "preview";
@@ -49,9 +67,10 @@ export function FileViewerPane({
   connectionLost = false,
   onClose,
   onBack,
+  source,
 }: FileViewerPaneProps) {
   const bridge = window.agentControlDesktop?.mesh;
-  const [listing, setListing] = useState<RemoteFileListResult | null>(null);
+  const [listing, setListing] = useState<FileListing | null>(null);
   const [selectedFile, setSelectedFile] = useState<RemoteFileContentResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -63,14 +82,20 @@ export function FileViewerPane({
 
   const loadDirectory = useCallback(
     async (dir?: string) => {
-      if (!bridge) return;
+      const list = source
+        ? () => source.listFiles(dir ?? "")
+        : bridge
+          ? () =>
+              bridge.listFiles({
+                ...(machineId ? { machineId } : {}),
+                ...(dir ? { directory: dir } : {}),
+              })
+          : undefined;
+      if (!list) return;
       setLoading(true);
       setError("");
       try {
-        const res = await bridge.listFiles({
-          ...(machineId ? { machineId } : {}),
-          ...(dir ? { directory: dir } : {}),
-        });
+        const res = await list();
         setListing(res);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -78,19 +103,25 @@ export function FileViewerPane({
         setLoading(false);
       }
     },
-    [bridge, machineId],
+    [bridge, machineId, source],
   );
 
   const loadFile = useCallback(
     async (filePath: string) => {
-      if (!bridge) return;
+      const read = source
+        ? () => source.readFile(filePath)
+        : bridge
+          ? () =>
+              bridge.readFile({
+                ...(machineId ? { machineId } : {}),
+                filePath,
+              })
+          : undefined;
+      if (!read) return;
       setLoading(true);
       setError("");
       try {
-        const content = await bridge.readFile({
-          ...(machineId ? { machineId } : {}),
-          filePath,
-        });
+        const content = await read();
         setSelectedFile(content);
         setImageZoom(1);
         setImageRotate(0);
@@ -100,12 +131,12 @@ export function FileViewerPane({
         setLoading(false);
       }
     },
-    [bridge, machineId],
+    [bridge, machineId, source],
   );
 
   useEffect(() => {
-    void loadDirectory(initialDirectory);
-  }, [loadDirectory, initialDirectory]);
+    void loadDirectory(source ? undefined : initialDirectory);
+  }, [loadDirectory, initialDirectory, source]);
 
   useEffect(() => {
     if (initialFilePath) {
@@ -136,6 +167,13 @@ export function FileViewerPane({
 
   const goParent = (): void => {
     if (!listing) return;
+    if (source) {
+      // a relative path's parent is as far up as it goes: the session folder itself
+      if (!listing.directory) return;
+      const cut = listing.directory.lastIndexOf("/");
+      void loadDirectory(cut < 0 ? "" : listing.directory.slice(0, cut));
+      return;
+    }
     const sep = listing.platform === "win32" ? "\\" : "/";
     const cleaned = listing.directory.replace(/[\\/]+$/u, "");
     const idx = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
@@ -155,6 +193,13 @@ export function FileViewerPane({
     }
   };
 
+  const shownDirectory =
+    listing && source
+      ? listing.directory
+        ? `${source.rootLabel}/${listing.directory}`
+        : source.rootLabel
+      : listing?.directory;
+
   const numberedLines =
     selectedFile?.text && (selectedFile.kind === "text" || selectedFile.kind === "markdown")
       ? selectedFile.text.split("\n")
@@ -166,8 +211,8 @@ export function FileViewerPane({
         <div className="file-pane__title">
           <strong>{machineLabel ? `${machineLabel} · 파일` : "파일 탐색기"}</strong>
           {listing && (
-            <small title={listing.directory} className="file-pane__path">
-              {listing.directory}
+            <small title={shownDirectory} className="file-pane__path">
+              {shownDirectory}
             </small>
           )}
         </div>
@@ -177,7 +222,7 @@ export function FileViewerPane({
             className="icon-button"
             title="상위 폴더"
             aria-label="상위 폴더"
-            disabled={!listing || loading}
+            disabled={!listing || loading || (source !== undefined && !listing.directory)}
             onClick={goParent}
           >
             <ArrowUp size={15} />
@@ -229,6 +274,9 @@ export function FileViewerPane({
           ))}
           {!loading && listing && listing.entries.length === 0 && (
             <p className="settings-empty">폴더가 비어 있습니다.</p>
+          )}
+          {listing?.truncated && (
+            <p className="settings-empty">{t("항목이 많아 앞부분만 보여 줍니다.")}</p>
           )}
         </div>
 

@@ -838,6 +838,10 @@ remoteAccess = new RemoteAccessService({
   // devices that poll share one read of the files
   host: withModelUsage(agentRouter, cachedModelUsage(readHostModelUsage)),
   log: (message) => console.log(`remote access: ${message}`),
+  // a phone's new session starts at a project root, as the rail groups this Mac's sessions (design M5)
+  projectRoot: projectRootOf,
+  // a phone searches through the desktop's own index; the server keeps rows of hidden sessions back (design M6)
+  search: () => productivityService,
 });
 const unregisterRemoteIpc = registerRemoteIpcHandlers(remoteAccess, ipcSecurity);
 const unregisterRepoIpc = registerRepoIpcHandlers(repoService, ipcSecurity);

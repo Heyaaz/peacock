@@ -1,14 +1,18 @@
 import { useEffect, useLayoutEffect } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { WorkspaceFileIndex } from "../../shared/agent-contract";
 import { mentionCandidates } from "../composer-mentions";
 import { humanErrorMessage } from "./format";
 import type { MentionFiles } from "./composer-mention-list";
 
-type WorkspaceBridge = NonNullable<Window["agentControlDesktop"]>["gjc"];
+/** Lists a session's file names: the desktop's own bridge, or the host for a phone (design M6). */
+interface MentionFileSource {
+  listWorkspaceFiles(sessionId: string): Promise<WorkspaceFileIndex>;
+}
 
 export function useMentionFilesLoader(
   mentionOpen: boolean,
-  workspaceBridge: WorkspaceBridge | undefined,
+  workspaceBridge: MentionFileSource | undefined,
   sessionId: string,
   setMentionFiles: Dispatch<SetStateAction<MentionFiles | null>>,
 ): void {

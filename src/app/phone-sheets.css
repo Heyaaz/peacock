@@ -1,0 +1,82 @@
+/* The phone's own sheets and fields (design M5-M7): kept beside the components that use them, so
+   the remote client's additions do not grow App.css. */
+
+/* A sheet rises from the bottom on a phone and sits as a small dialog on a wider window. */
+.phone-settings-sheet {
+  width: min(440px, calc(100vw - 40px));
+  padding: 20px;
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+.phone-settings-sheet > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  align-items: start;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.phone-settings-sheet h2 {
+  margin: 1px 0 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.phone-settings-sheet header p {
+  margin: 5px 0 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.phone-settings-row {
+  display: grid;
+  gap: 7px;
+  margin-top: 14px;
+}
+.phone-settings-row__label {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.phone-settings-choice {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.phone-settings-choice > button {
+  min-height: 36px;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.phone-settings-choice > button.is-selected {
+  color: var(--text-primary);
+  font-weight: 600;
+  background: var(--bg-selected);
+}
+@media (max-width: 720px) {
+  .phone-settings-backdrop {
+    padding: 0;
+    place-items: end stretch;
+  }
+  .phone-settings-sheet {
+    width: 100%;
+    padding: 18px 18px calc(18px + env(safe-area-inset-bottom));
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+}
+
+/* The new-session dialog's folder list on a phone (design M5). */
+.new-session-field__note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+}

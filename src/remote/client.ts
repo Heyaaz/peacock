@@ -1,10 +1,13 @@
 import type {
+  AgentConfigOption,
   AgentEvent,
+  AgentSession,
   MessageDelivery,
   TranscriptChange,
   TranscriptPage,
   TranscriptPageRequest,
   ToolDecision,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract.js";
 import type { ModelUsageReport } from "../../shared/model-usage.js";
 import {
@@ -20,6 +23,13 @@ import {
   type RemoteSnapshot,
   type RemoteStreamFrame,
 } from "../../shared/remote-protocol.js";
+import type {
+  RemoteSessionRoot,
+  SessionDirectoryListing,
+  SessionFileContent,
+} from "../../shared/remote-mobile.js";
+import type { GlobalSearchResult } from "../../shared/productivity-ipc.js";
+import type { SessionSearchHit } from "../../shared/session-search.js";
 import { t } from "../i18n";
 
 
@@ -190,6 +200,20 @@ export interface RemoteClientOptions {
  * recorded outcome instead of sending the instruction a second time.
  */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
+/** How long a new session may take to answer: GJC starts and attaches it before it replies. */
+const CREATE_SESSION_TIMEOUT_MS = 60_000;
+/** A file read can carry up to 8 MB (design M6), more than an ordinary answer moves in 15 seconds over a slow link. */
+const FILE_READ_TIMEOUT_MS = 60_000;
+
+/** What a phone names when it starts a session; the host ignores anything else (design M5). */
+export interface RemoteCreateSessionRequest {
+  title?: string;
+  workspace: string;
+  runtime: AgentSession["runtime"];
+  agentKind?: AgentSession["agentKind"];
+  modelPreset?: string;
+}
 
 /**
  * A stream has to stay up this long before the backoff resets.
@@ -443,7 +467,11 @@ export class RemoteClient {
     return body;
   }
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async request<T>(
+    path: string,
+    init: RequestInit = {},
+    timeoutMs: number = this.requestTimeoutMs,
+  ): Promise<T> {
     // Which token this request answers with: a refusal that arrives after a later
     // pairing is about a token this client no longer holds. The auth generation
     // also keeps a late abort/error from moving the status of the new credential.
@@ -462,7 +490,7 @@ export class RemoteClient {
         timedOut = true;
         controller.abort();
         reject(new RemoteRequestTimeout());
-      }, this.requestTimeoutMs);
+      }, timeoutMs);
     });
     const withinDeadline = <U>(work: Promise<U>): Promise<U> =>
       Promise.race([work, deadline]);
@@ -561,8 +589,8 @@ export class RemoteClient {
     }
   }
 
-  private async readResult<T>(path: string): Promise<T> {
-    const body = await this.request<{ result: T }>(path);
+  private async readResult<T>(path: string, timeoutMs?: number): Promise<T> {
+    const body = await this.request<{ result: T }>(path, {}, timeoutMs);
     return body.result;
   }
 
@@ -580,14 +608,22 @@ export class RemoteClient {
    * replayable, so a lost connection is resolved by looking the outcome up
    * rather than by sending the instruction twice.
    */
-  async control<T>(path: string, payload: Record<string, unknown> = {}): Promise<T> {
+  async control<T>(
+    path: string,
+    payload: Record<string, unknown> = {},
+    options: { timeoutMs?: number } = {},
+  ): Promise<T> {
     const operationId = createRemoteOperationId();
     try {
-      const outcome = await this.request<RemoteOperationOutcome>(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, operationId }),
-      });
+      const outcome = await this.request<RemoteOperationOutcome>(
+        path,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, operationId }),
+        },
+        options.timeoutMs,
+      );
       return this.unwrapOutcome(outcome) as T;
     } catch (error) {
       if (!(error instanceof RemoteRequestError) || !error.uncertain) throw error;
@@ -730,6 +766,61 @@ export class RemoteClient {
       submission,
       idempotencyKey,
     });
+  }
+
+  // Session management (design M5). The host rebuilds each request from these fields and checks
+  // the folder, the agent and the setting itself; the client only names them.
+
+  sessionRoots() {
+    return this.readResult<RemoteSessionRoot[]>(REMOTE_API.sessionRoots);
+  }
+
+  /**
+   * Starts a session. A new GJC session can take longer than an ordinary request to answer, and a
+   * deadline that fires first turns into an unknown outcome the user has to check; the operation
+   * ID still makes a lost answer a lookup, never a second session.
+   */
+  createSession(input: RemoteCreateSessionRequest) {
+    return this.control<AgentSession>(REMOTE_API.sessions, { input }, { timeoutMs: CREATE_SESSION_TIMEOUT_MS });
+  }
+
+  renameSession(sessionId: string, title: string) {
+    return this.control<void>(REMOTE_API.rename(sessionId), { title });
+  }
+
+  sessionConfigOptions(sessionId: string) {
+    return this.readResult<AgentConfigOption[]>(REMOTE_API.sessionConfigOptions(sessionId));
+  }
+
+  setSessionConfig(sessionId: string, configId: string, value: string) {
+    return this.control<void>(REMOTE_API.sessionConfig(sessionId), { configId, value });
+  }
+
+  // Files and search (design M6). A file is named by its path inside the session's folder, never
+  // an absolute path; the host resolves and checks it, and answers with relative paths only.
+
+  workspaceFiles(sessionId: string) {
+    return this.readResult<WorkspaceFileIndex>(REMOTE_API.workspaceFiles(sessionId));
+  }
+
+  /** One folder of a session; `""` is the session's folder itself. */
+  sessionFiles(sessionId: string, directory = "") {
+    return this.readResult<SessionDirectoryListing>(withQuery(REMOTE_API.sessionFiles(sessionId), { path: directory }));
+  }
+
+  sessionFile(sessionId: string, path: string) {
+    return this.readResult<SessionFileContent>(
+      withQuery(REMOTE_API.sessionFile(sessionId), { path }),
+      FILE_READ_TIMEOUT_MS,
+    );
+  }
+
+  searchTranscripts(query: string, limit?: number) {
+    return this.readResult<GlobalSearchResult[]>(withQuery(REMOTE_API.search, { q: query, scope: "transcripts", limit }));
+  }
+
+  searchSessions(query: string, limit?: number) {
+    return this.readResult<SessionSearchHit[]>(withQuery(REMOTE_API.search, { q: query, scope: "sessions", limit }));
   }
 
   /** Can this client reach the host at all: a device token, or an identity grant. */
@@ -948,6 +1039,15 @@ async function readErrorBody(response: Response): Promise<{ code?: string; messa
   } catch {
     return { message: t`요청이 실패했습니다 (${response.status})` };
   }
+}
+
+/** A path with its query string; empty and absent values are left out. */
+function withQuery(path: string, values: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
 }
 
 function defaultBaseUrl(): string {

@@ -279,6 +279,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "설정 열기": "Open settings",
   "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.":
     "Settings are available in the Peacock desktop app.",
+  // The phone's own settings sheet (design M7)
+  "이 기기 설정": "This device's settings",
+  "이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.":
+    "Saved on this phone only. The Mac's settings do not change.",
   "설정을 불러오지 못했습니다:": "Could not load settings:",
   "설정을 불러온 뒤 저장할 수 있습니다.":
     "Settings can be saved after they load.",
@@ -489,6 +493,14 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "이 대화의 셸 실행 기록입니다.": "Shell activity for this conversation.",
   "이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.":
     "This can only be done in the Peacock desktop app.",
+  // A phone's new session (design M5)
+  "호스트에서 프로젝트 폴더를 불러오는 중…": "Loading project folders from the host…",
+  "휴대폰에서 시작할 수 있는 프로젝트 폴더가 없습니다. 이 Mac에서 먼저 그 폴더의 세션을 열어 주세요.":
+    "No project folder can be started from this phone. Open a session in that folder on the Mac first.",
+  "휴대폰에서는 이 Mac이 이미 쓰고 있는 프로젝트 폴더에서만 새 세션을 시작할 수 있습니다.":
+    "On a phone, new sessions start only in project folders this Mac already uses.",
+  // A phone's file panel (design M6)
+  "항목이 많아 앞부분만 보여 줍니다.": "This folder has too many entries; only the first are shown.",
   "이 프로젝트에 세션이 없습니다": "No sessions in this project",
   "이름 변경": "Rename",
   "이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 입력창으로 꺼내세요.":
