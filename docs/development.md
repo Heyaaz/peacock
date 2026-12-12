@@ -150,7 +150,13 @@ validate a credential with the provider's server.
 Peacock targets installed `gajae-code` version `0.18.12` or newer. The live
 checks below distinguish confirmed behavior from remaining runtime limitations;
 the versions marked **verified on 0.19.0** were re-run against the installed
-`gjc/0.19.0` release. It uses only the credential-free public surface:
+`gjc/0.19.0` release. On 2026-12-11, `scripts/gjc-sdk-e2e.mjs` also passed against
+`gjc/0.22.5`, covering semantic send, steer, terminal abort, resume, fork, and
+close/delete. The full `gjc:matrix` and live-journey map have not been re-run on
+that release. GJC 0.22.5 also advertises local-only operations in
+`secureLocalOperations`; `sdkOperations()` merges that list with `operations`
+because Peacock is a local caller. Reading only `operations` hid
+`/provider login`. The checks use only the credential-free public surface:
 
 ```text
 gjc sdk session list|inspect|send|status|tail

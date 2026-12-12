@@ -1,8 +1,10 @@
 # Peacock feature map
 
 **Map status: partially proven (2026-10-29).** The seven core journeys below were driven
-against the built app and real GJC 0.19.0 by `scripts/live-journeys.cjs`. Every other journey
-in the feature files remains a claim derived from source; treat it as unproven.
+against the built app and real GJC 0.19.0 by `scripts/live-journeys.cjs`. The SDK session
+CLI end-to-end suite separately passed on GJC 0.22.5 (2026-12-11), but the journey map
+itself has not been re-run on that release. Every other journey in the feature files
+remains a claim derived from source; treat it as unproven.
 
 ### Journey status
 

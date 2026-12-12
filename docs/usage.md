@@ -9,8 +9,10 @@ Korean (Settings > General > Language).
 GJC is one of the agents Peacock runs, not a requirement. When GJC is the agent
 chosen at first launch, the app installs it if it is missing (see the
 [README](../README.md#install)).
-GJC `0.18.12` or newer is required for GJC sessions (the newest verified
-compatibility target is `0.19.0`); to install it yourself, run GJC's installer:
+GJC `0.18.12` or newer is required for GJC sessions. The full
+[live-journey map](features/README.md) was verified on `0.19.0`; the SDK session
+CLI end-to-end suite also passed on `0.22.5` (2026-12-11). To install GJC
+yourself, run its installer:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/main/scripts/install.sh | sh
