@@ -77,6 +77,7 @@ const sessions: AgentSession[] = [
     subtitle: "React shell and backend boundary",
     workspace: "/tmp",
     runtime: "gjc",
+    agentKind: "gjc",
     status: "idle",
     updatedAt: "now",
     pinned: true,
@@ -135,6 +136,7 @@ const sessions: AgentSession[] = [
     subtitle: "Provider session investigation",
     workspace: "/tmp/codex-router",
     runtime: "gjc",
+    agentKind: "gjc",
     status: "running",
     updatedAt: "2h",
     pinned: false,
@@ -619,6 +621,7 @@ export class MockAgentBackend implements AgentBackend {
         input.workspace.split("/").filter(Boolean).at(-1) || input.workspace,
       workspace: input.workspace,
       runtime: input.runtime,
+      agentKind: input.agentKind ?? (input.runtime === "gjc" ? "gjc" : undefined),
       status: "idle",
       updatedAt: "now",
       pinned: false,
@@ -679,6 +682,7 @@ export class MockAgentBackend implements AgentBackend {
       workspace: source.workspace,
       isolation: "workspace",
       title: input.title ?? `${source.title} (fork)`,
+      ...(source.agentKind ? { agentKind: source.agentKind } : {}),
     });
     const parentNotice: TranscriptItem = {
       id: `notice-${this.nextId++}`,

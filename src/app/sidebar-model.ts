@@ -215,6 +215,7 @@ function withParallelHeads(
       subtitle: newest?.subtitle ?? group.workspace.split("/").filter(Boolean).at(-1) ?? "",
       workspace: group.workspace,
       runtime: "gjc",
+      agentKind: "gjc",
       status: "idle",
       updatedAt: newest?.updatedAt ?? "",
       updatedAtMs: Math.max(

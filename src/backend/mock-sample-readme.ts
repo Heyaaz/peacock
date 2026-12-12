@@ -44,6 +44,7 @@ function gjcSession(fields: Partial<AgentSession> & Pick<AgentSession, "id" | "t
   return {
     subtitle: fields.workspace.split("/").at(-1) ?? "",
     runtime: "gjc",
+    agentKind: "gjc",
     status: "idle",
     updatedAt: "now",
     pinned: false,

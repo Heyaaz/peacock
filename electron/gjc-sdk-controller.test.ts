@@ -1110,6 +1110,7 @@ describe("GjcSdkController CLI seam", () => {
     (cli.rawGlobal as any).mockImplementation(async (op: string) => op === "session.create" ? { sessionId: "new" } : { items: [] });
     const created = await controller.createSession({ runtime: "gjc", workspace: "/repo", title: "New" } as any);
     expect(created.id).toBe("new");
+    expect(created.agentKind).toBe("gjc");
     expect(cli.rawGlobal).toHaveBeenCalledWith(
       "session.create",
       expect.objectContaining({ cwd: "/repo" }),

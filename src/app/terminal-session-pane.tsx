@@ -1,8 +1,9 @@
-import { Columns2, FolderGit2, FolderOpen, GitBranch, Globe, Rows2, SquareTerminal, X } from "lucide-react";
+import { Columns2, FolderGit2, FolderOpen, GitBranch, Globe, Rows2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 import { TerminalView } from "./terminal-view";
 
 type SplitDirection = "none" | "horizontal" | "vertical";
@@ -57,7 +58,7 @@ export function TerminalSessionPane({
       <header className="chat-header">
         <div className="chat-identity">
           <span className="header-avatar header-avatar--terminal">
-            <SquareTerminal size={18} aria-hidden="true" />
+            <AgentMark agentKind={session.agentKind} size={22} />
           </span>
           <span>
             <strong>{session.title}</strong>
