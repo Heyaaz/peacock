@@ -240,6 +240,7 @@ export async function openHistorySession(host: AttachHost, sessionId: string): P
     subtitle: path.basename(workspace) || workspace,
     workspace,
     runtime: "gjc",
+    agentKind: "gjc",
     status: "idle",
     updatedAt: "now",
     updatedAtMs: Date.now(),

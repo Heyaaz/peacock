@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../../shared/agent-contract.js";
+import { DEFAULT_SESSION_TITLE } from "../../shared/session-title.js";
 import type { AcpProcess } from "./acp-client.js";
 import { AntigravityAcpController } from "./controller.js";
 import { AntigravityAcpSessionStore } from "./session-store.js";
@@ -383,6 +384,62 @@ describe("AntigravityAcpController", () => {
     const row = (await controller.listSessions()).find((session) => session.id === created.id)!;
     expect(row).toMatchObject({ model: "gemini-4-neon", modelDisplay: "Gemini 4 Neon", thinking: "high", mode: "default", status: "idle" });
     expect(processes[0]!.promptText).toContain("hi");
+  });
+
+  it("starts with the closest effort the selected model offers", async () => {
+    const { controller, directory, processes } = fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      agentKind: "antigravity",
+      title: "chat",
+      launch: { effort: "max" },
+    });
+    await controller.refreshSessionContext(created.id);
+
+    const setEffort = processes[0]!.writes.find(
+      (write) =>
+        write.method === "session/set_config_option" &&
+        (write.params as { configId?: string } | undefined)?.configId === "thought_level",
+    );
+    expect(setEffort?.params).toMatchObject({ configId: "thought_level", value: "high" });
+    const items = await controller.getTranscript(created.id);
+    expect(
+      items.some(
+        (item) => item.kind === "notice" && item.content.includes("max") && item.content.includes("high"),
+      ),
+    ).toBe(true);
+    controller.dispose();
+  });
+
+  it("takes the agent's title while the chat has its default one", async () => {
+    const { controller, directory, processes, signal } = fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      agentKind: "antigravity",
+      title: DEFAULT_SESSION_TITLE,
+    });
+    await controller.refreshSessionContext(created.id);
+    const fake = processes[0]!;
+    const sendTitle = (title: string) =>
+      fake.send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "acp-session-1", update: { sessionUpdate: "session_info_update", title } },
+      });
+
+    sendTitle("Generated title");
+    await signal.wait(
+      (event) => event.type === "session.updated" && event.session.title === "Generated title",
+    );
+    expect(controller.sessionTitle(created.id)).toBe("Generated title");
+
+    await controller.renameSession(created.id, "My title");
+    sendTitle("Another generated title");
+    await flushTasks();
+    expect(controller.sessionTitle(created.id)).toBe("My title");
+    controller.dispose();
   });
 
   it("loads the agent's history after its process ends", async () => {

@@ -129,6 +129,11 @@ describe("the rest of the header", () => {
     expect(host.querySelector(".chat-branch")?.textContent).toBe("feat/side-panel-launcher");
   });
 
+  it("shows the session agent's own mark", async () => {
+    await mount({ selectedSession: session({ agentKind: "gjc" }) });
+    expect(host.querySelector('.header-avatar [data-agent="gjc"]')).not.toBeNull();
+  });
+
   it("switches between the chat and the terminal, and keeps the display mode menu", async () => {
     const { setSurface, setTerminalMounted } = await mount({ onTogglePanels: vi.fn() });
     const [chat, terminal] = [...host.querySelectorAll<HTMLButtonElement>(".surface-mode-toggle button")];

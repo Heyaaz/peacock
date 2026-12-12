@@ -35,6 +35,7 @@ import type {
 } from "../../shared/agent-contract.js";
 import { agentCatalogEntry } from "../../shared/agent-catalog.js";
 import { launchOptions } from "../../shared/agent-launch.js";
+import { isDefaultSessionTitle } from "../../shared/session-title.js";
 import { normalizeRulePrefix, type CommandRuleDecision, type CommandRuleMatch } from "../../shared/command-rules.js";
 import { selectTranscriptPage } from "../../shared/transcript-page.js";
 import type { AgentAvailability } from "../../shared/terminal-ipc.js";
@@ -370,6 +371,26 @@ function unifiedDiff(file: string, before: string, after: string): string {
 function planPhases(entries: readonly { content: string; status: "pending" | "in_progress" | "completed" }[] | undefined): TodoSnapshotPhase[] {
   if (!entries || entries.length === 0) return [];
   return [{ tasks: entries.map((entry) => ({ content: entry.content, status: entry.status })) }];
+}
+
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+
+function configOptionValues(option: AcpConfigOption): string[] {
+  return (option.options ?? []).flatMap((value) =>
+    "group" in value ? value.options.map((entry) => entry.value) : [value.value],
+  );
+}
+
+/** The highest offered effort at or below the request, else the lowest offered. */
+function nearestEffort(requested: string, offered: readonly string[]): string | undefined {
+  if (offered.includes(requested)) return requested;
+  const rank = EFFORT_ORDER.indexOf(requested);
+  if (rank < 0) return offered[0];
+  const lower = offered.filter((value) => {
+    const at = EFFORT_ORDER.indexOf(value);
+    return at >= 0 && at < rank;
+  });
+  return lower.at(-1) ?? offered[0];
 }
 
 function configValue(options: AcpConfigOption[], category: string): string | undefined {
@@ -1017,6 +1038,16 @@ export class AntigravityAcpController implements AgentRuntimeController {
           this.emitCommands(sessionId);
         }
         return;
+      case "session_info_update": {
+        const title = typeof update.title === "string" ? update.title.trim() : "";
+        const record = this.options.store.get(sessionId);
+        if (title && record && isDefaultSessionTitle(record.title)) {
+          this.options.store.rename(sessionId, title);
+          chat.record.title = title;
+          this.emitUpdated(sessionId);
+        }
+        return;
+      }
       case "current_mode_update":
         if (typeof update.currentModeId === "string") {
           chat.mode = update.currentModeId;
@@ -1563,7 +1594,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
     if (!launch) return;
     const chat = this.chatFor(sessionId);
     if (!chat.acpSessionId) return;
-    const set = async (configId: string, value: string): Promise<void> => {
+    const set = async (configId: string, value: string): Promise<boolean> => {
       try {
         const result = await client.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", {
           sessionId: chat.acpSessionId,
@@ -1571,14 +1602,30 @@ export class AntigravityAcpController implements AgentRuntimeController {
           value,
         });
         if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
+        return true;
       } catch (error) {
         this.addNotice(chat, "Antigravity", `설정을 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        return false;
       }
     };
     const model = chat.configs.find((option) => option.category === "model" || option.id === "model");
     if (launch.model && model) await set(model.id, launch.model);
     const effort = chat.configs.find((option) => option.category === "thought_level" || option.id === "thinking");
-    if (launch.effort && effort) await set(effort.id, launch.effort);
+    if (launch.effort && effort) {
+      const requested = launch.effort;
+      const offered = configOptionValues(effort);
+      const value = offered.length === 0 ? requested : nearestEffort(requested, offered);
+      if (value) {
+        const applied = await set(effort.id, value);
+        if (applied && value !== requested)
+          this.addNotice(
+            chat,
+            "Antigravity",
+            `이 모델은 '${requested}' 생각 수준을 지원하지 않아 '${value}'로 시작합니다.`,
+            "warning",
+          );
+      }
+    }
     if (launch.permissionMode) {
       try {
         await client.request("session/set_mode", { sessionId: chat.acpSessionId, modeId: launch.permissionMode });

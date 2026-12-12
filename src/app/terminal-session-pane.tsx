@@ -1,8 +1,9 @@
-import { Columns2, GitBranch, Rows2, SquareTerminal, X } from "lucide-react";
+import { Columns2, GitBranch, Rows2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
+import { AgentMark } from "./agent-mark";
 import { PanelToggleButton } from "./panel-launcher";
 import { TerminalView } from "./terminal-view";
 
@@ -158,7 +159,7 @@ export function TerminalSessionPane({
       <header className="chat-header">
         <div className="chat-identity">
           <span className="header-avatar header-avatar--terminal">
-            <SquareTerminal size={18} aria-hidden="true" />
+            <AgentMark agentKind={session.agentKind} size={22} />
           </span>
           <span>
             <strong>{session.title}</strong>

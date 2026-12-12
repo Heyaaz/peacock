@@ -185,7 +185,7 @@ describe("useCreateSession", () => {
       // the window is on it, and a terminal is not opened for an id that is not one
       expect(state.selected).toBe(draft!.id);
       expect(draft!.runtime).toBe("gjc");
-      expect(draft).not.toHaveProperty("agentKind");
+      expect(draft!.agentKind).toBe("claude");
       expect(state.requests.at(-1)).toBeNull();
       expect(pending.current.has(draft!.id)).toBe(true);
       expect(onTerminalCreated).not.toHaveBeenCalled();

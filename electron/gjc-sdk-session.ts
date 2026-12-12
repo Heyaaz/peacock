@@ -90,6 +90,7 @@ export function sessionInfoToAgentSession(info: SessionInfo): AgentSession {
     subtitle: path.basename(cwd) || cwd,
     workspace: cwd,
     runtime: "gjc",
+    agentKind: "gjc",
     status: "idle",
     updatedAt: recentLabel(info.updatedAt),
     updatedAtMs: timestampMs(info.updatedAt),

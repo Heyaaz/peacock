@@ -249,11 +249,18 @@ export async function sdkOperations(
     rows.flatMap((row) => {
       if (!row || typeof row !== "object" || Array.isArray(row)) return [];
       const value = row as Record<string, unknown>;
-      return Array.isArray(value.operations)
-        ? value.operations.filter(
-            (operation): operation is string => typeof operation === "string",
-          )
-        : [];
+      // GJC 0.22.5 advertises local-only operations (for example auth.login)
+      // beside the session operations. This app is a local caller, so both are
+      // available to it.
+      return [value.operations, value.secureLocalOperations].flatMap(
+        (advertised) =>
+          Array.isArray(advertised)
+            ? advertised.filter(
+                (operation): operation is string =>
+                  typeof operation === "string",
+              )
+            : [],
+      );
     }),
   );
   if (operations.size > 0) host.sessionSdkOperations.set(sessionId, operations);

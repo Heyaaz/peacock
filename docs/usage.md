@@ -9,8 +9,10 @@ Korean (Settings > General > Language).
 GJC is one of the agents Peacock runs, not a requirement. When GJC is the agent
 chosen at first launch, the app installs it if it is missing (see the
 [README](../README.md#install)).
-GJC `0.18.12` or newer is required for GJC sessions (the newest verified
-compatibility target is `0.19.0`); to install it yourself, run GJC's installer:
+GJC `0.18.12` or newer is required for GJC sessions. The full
+[live-journey map](features/README.md) was verified on `0.19.0`; the SDK session
+CLI end-to-end suite also passed on `0.22.5` (2026-12-11). To install GJC
+yourself, run its installer:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/main/scripts/install.sh | sh
@@ -50,7 +52,9 @@ agy
 The installer puts `agy` in `~/.local/bin`, one of the places Settings > Agents
 looks when `PATH` has none. Settings > Agents > Antigravity also takes an explicit
 executable, plus the default model, effort (`low` through `max`) and execution
-mode (`default`, `accept-edits`, `auto`, `plan`) for new sessions.
+mode (`default`, `accept-edits`, `auto`, `plan`) for new sessions. An ACP chat
+falls back to the closest effort the selected model offers (for example `max` to
+`xhigh` on Gemini 4 Neon); the terminal CLI receives the setting as-is.
 
 The chat starts one `agy acp` process per conversation. It streams replies and
 thoughts, shows tool calls and approval cards, and lists the model, thinking and
@@ -59,10 +63,11 @@ the agent's history with `session/load` after a restart, and search and a paired
 device can read the rows while the chat is open. The terminal screen is the CLI's
 own TUI and has no chat rows.
 
-Antigravity's sign-in lives in its own keyring; Peacock does not store it. A
-paired device reads the same chat rows through the desktop app, which starts the
-chat's process when the conversation is opened; the phone needs the desktop app
-running, as it does for every session.
+The agent's generated title replaces the default `새 세션` title; a title you set
+is kept. Antigravity's sign-in lives in its own keyring; Peacock does not store
+it. A paired device reads the same chat rows through the desktop app, which
+starts the chat's process when the conversation is opened; the phone needs the
+desktop app running, as it does for every session.
 
 ## Conversations
 

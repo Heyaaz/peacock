@@ -71,6 +71,7 @@ export function useCreateSession(
           subtitle: `${directoryName(input.workspace)} · ${t("worktree 준비 중…")}`,
           workspace: input.workspace,
           runtime: "gjc",
+          agentKind,
           status: "starting",
           updatedAt: "now",
           updatedAtMs: Date.now(),
@@ -119,6 +120,7 @@ export function useCreateSession(
         subtitle: directoryName(input.workspace),
         workspace: input.workspace,
         runtime: "gjc",
+        agentKind: "gjc",
         status: "starting",
         updatedAt: "now",
         updatedAtMs: Date.now(),
@@ -136,6 +138,7 @@ export function useCreateSession(
 
       const creation = backend.createSession({
         runtime: "gjc",
+        agentKind: "gjc",
         title: input.title,
         workspace: input.workspace,
         isolation: input.isolation ?? "workspace",

@@ -82,6 +82,11 @@ describe("TerminalSessionPane", () => {
     expect(container.querySelector(".chat-header__actions")).toBeNull();
   });
 
+  it("shows the agent's own mark in the header", async () => {
+    const container = await render({ session: row({ agentKind: "claude" }) });
+    expect(container.querySelector('.header-avatar [data-agent="claude"]')).not.toBeNull();
+  });
+
   it("has one panel button for the panels, which asks the shell to open or close them", async () => {
     const onTogglePanels = vi.fn();
     const container = await render({ onTogglePanels });

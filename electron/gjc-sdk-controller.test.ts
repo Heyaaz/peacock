@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 import type { AgentConfigOption } from "../shared/agent-contract.js";
 import { mkdir, mkdtemp, realpath, stat, writeFile, readFile, rm } from "node:fs/promises";
 import { execFile as execFileCallback } from "node:child_process";
@@ -1110,6 +1110,7 @@ describe("GjcSdkController CLI seam", () => {
     (cli.rawGlobal as any).mockImplementation(async (op: string) => op === "session.create" ? { sessionId: "new" } : { items: [] });
     const created = await controller.createSession({ runtime: "gjc", workspace: "/repo", title: "New" } as any);
     expect(created.id).toBe("new");
+    expect(created.agentKind).toBe("gjc");
     expect(cli.rawGlobal).toHaveBeenCalledWith(
       "session.create",
       expect.objectContaining({ cwd: "/repo" }),
@@ -3898,6 +3899,49 @@ describe("SDK slash commands", () => {
       controller.sendMessage("s1", { text: "/tools", images: [], files: [] }),
     ).rejects.toThrow(/\/tools is unavailable in this GJC runtime/u);
     expect(cli.send).not.toHaveBeenCalled();
+  });
+
+  it("treats secure local operations as available to this local app", async () => {
+    const { controller, cli, internals } = harness();
+    internals.sessions.set("s1", session());
+    internals.sessionCwds.set("s1", "/repo");
+    const queryItems = cli.queryItems as unknown as Mock<
+      (id: string, query: string) => Promise<unknown[]>
+    >;
+    queryItems.mockImplementation(async (_id, query) => {
+      if (query === "runtime.capabilities")
+        return [
+          {
+            operations: ["providers.list/active", "auth.providers"],
+            secureLocalOperations: ["auth.login"],
+          },
+        ];
+      return [];
+    });
+
+    await internals.refreshSdkCommands("s1");
+    const commands = internals.sessionCommands.get("s1") as Array<{
+      name: string;
+      description: string;
+      hint?: string;
+    }>;
+    expect(commands.find((command) => command.name === "provider")).toMatchObject({
+      description: "Show active providers or start login",
+      hint: "[login <provider>]",
+    });
+
+    await controller.sendMessage("s1", {
+      text: "/provider login anthropic",
+      images: [],
+      files: [],
+    });
+    expect(cli.rawControl).toHaveBeenCalledWith(
+      "s1",
+      "auth.login",
+      { provider: "anthropic" },
+      expect.objectContaining({ repo: "/repo" }),
+    );
+    controller.dispose();
   });
 
   it("dispatches the added commands as semantic controls", async () => {
