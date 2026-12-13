@@ -1,4 +1,5 @@
 import { PeacockMark } from "./peacock-mark";
+import { AgentMark } from "./agent-mark";
 import type { AgentKindId, ArtifactContent, TranscriptRequestSummary } from "../../shared/agent-contract";
 import type { QuestionSubmission, SessionRetry, ToolViewMode, TranscriptItem } from "../backend/types";
 import type { MessageDeliveryAttempt } from "../message-delivery";
@@ -136,11 +137,13 @@ export interface TranscriptProps {
   /**
    * Tool-run display density.
    *
-   * `basic` collapses a tool-run block to a one-line summary (expanding only on
-   * demand, or automatically when the run holds a failure or a pending approval).
-   * `reasoning` and `detailed` both render every tool card; `detailed` additionally
-   * forces reasoning cards open regardless of `thoughtsExpanded`, absorbing that
-   * global toggle rather than requiring a second one.
+   * `reader` keeps each call on one compact row and opens its diff or result in
+   * place. `basic` collapses a tool-run block to a one-line summary (expanding
+   * only on demand, or automatically when the run holds a failure or a pending
+   * approval). `reasoning` and `detailed` both render every tool card;
+   * `detailed` additionally forces reasoning cards open regardless of
+   * `thoughtsExpanded`, absorbing that global toggle rather than requiring a
+   * second one.
    */
   toolViewMode?: ToolViewMode;
   revealItemId?: string;
@@ -1442,12 +1445,13 @@ export function Transcript({
     !compacting &&
     !rows.some((row) => row.kind === "progress")
   ) {
+    const starting = toolViewMode === "reader" && !loadingPage && !pageLoadError;
     return (
-      <div className="empty-conversation">
+      <div className={starting ? "empty-conversation empty-conversation--start" : "empty-conversation"}>
         <span className="empty-conversation__mark">
-          <PeacockMark />
+          {starting && assistantKind ? <AgentMark agentKind={assistantKind} size={40} /> : <PeacockMark />}
         </span>
-        <h2>{t("무엇부터 할까요?")}</h2>
+        <h2>{starting && assistantName ? assistantName : t("무엇부터 할까요?")}</h2>
         <p className="empty-conversation__agent">
           {assistantName ? t`${assistantName}에게 맡길 일을 적으세요.` : t("맡길 일을 적으세요.")}
         </p>
@@ -1654,7 +1658,7 @@ export function Transcript({
                   />
                 ) : block.kind === "item" ? (
                   <div className="transcript-entry" id={`transcript-${encodeURIComponent(block.item.id)}`}>
-                    <TranscriptItemView item={block.item} newestReply={block.item.id === newestReply} thoughtsExpanded={effectiveThoughtsExpanded} skillArgsView={SKILL_ARGS_VIEW[toolViewMode]} onToggleThoughtsExpanded={onToggleThoughtsExpanded} onResolveTool={onResolveTool} onAnswerQuestion={onAnswerQuestion} onReadArtifact={onReadArtifact} autoDenyHint={autoDenyHint} onRetryLastRequest={onRetryLastRequest} onRevealInspector={onRevealInspector} onStopTool={onStopTool} />
+                    <TranscriptItemView item={block.item} newestReply={block.item.id === newestReply} thoughtsExpanded={effectiveThoughtsExpanded} readerThoughts={toolViewMode === "reader"} skillArgsView={SKILL_ARGS_VIEW[toolViewMode]} onToggleThoughtsExpanded={onToggleThoughtsExpanded} onResolveTool={onResolveTool} onAnswerQuestion={onAnswerQuestion} onReadArtifact={onReadArtifact} autoDenyHint={autoDenyHint} onRetryLastRequest={onRetryLastRequest} onRevealInspector={onRevealInspector} onStopTool={onStopTool} />
                   </div>
                 ) : block.kind === "fold" ? (
                   <TurnFoldRow fold={block.fold} open={block.open} onToggle={setFoldOpen} />

@@ -121,7 +121,7 @@ import { useSessionSync } from "./use-session-sync";
 import { Sidebar } from "./sidebar";
 import { appToastPlacement, routeAppMessages, type ToastPlacement } from "./app-notices";
 import { AppToasts } from "./app-toasts";
-import { SidebarGrip, SidebarReveal } from "./sidebar-chrome";
+import { SidebarGrip, SidebarReveal, useCompactSidebarLayout } from "./sidebar-chrome";
 import { useSidebarToggles } from "./sidebar-focus";
 import { sidebarShellClasses, sidebarShellStyle } from "./sidebar-layout";
 import { useNoticeLifetime } from "./use-notice-lifetime";
@@ -132,7 +132,8 @@ import {
 } from "./project-model";
 import type { RepoDesktopBridge } from "../../shared/repo-ipc";
 import { QuestionBanner } from "./question-card";
-import { ActiveApprovalContext } from "./use-approval-choice";
+import { ApprovalDock } from "./approval-dock";
+import { ActiveApprovalContext, ApprovalDecisionContext } from "./use-approval-choice";
 import { SessionAllowancesLine } from "./session-allowances";
 import {
   ApprovalBanner,
@@ -142,7 +143,6 @@ import {
 import {
   DEFAULT_MODEL_PRESET,
   DEFAULT_NOTIFICATION_PREFERENCES,
-  DEFAULT_TOOL_VIEW_MODE,
 } from "../../shared/agent-contract";
 import {
   DEFAULT_DESKTOP_INTEGRATION,
@@ -208,6 +208,8 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const sidebarLayout = useSidebarLayout();
+  const compactLayout = useCompactSidebarLayout();
+  const sidebarWidth = sidebarLayout.width ?? (compactLayout ? 236 : undefined);
   const { toggleByClick: toggleSidebarByClick, toggleByKey: toggleSidebar } = useSidebarToggles(
     sidebarLayout.open,
     sidebarLayout.toggle,
@@ -350,8 +352,10 @@ export default function App() {
     permissionHandling: "prompt",
     agents: {},
     thoughtsExpanded: false,
-    // a browser has no host preferences to load: its density is the one it kept itself (M7)
-    toolViewMode: window.agentControlDesktop?.settings ? DEFAULT_TOOL_VIEW_MODE : readPhoneToolViewMode(),
+    // A browser has no host preferences to load: its density is the one it kept itself (M7).
+    // The host reads the file first, so its initial frame keeps the older density rather than
+    // flashing Reader at an existing install whose saved mode is about to arrive.
+    toolViewMode: window.agentControlDesktop?.settings ? "reasoning" : readPhoneToolViewMode(),
     notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
     desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
     language: getLanguage(),
@@ -1855,6 +1859,18 @@ export default function App() {
         shortcut: "⌘B",
       },
     );
+    actions.push({ id: "projects", title: t("프로젝트 목록"), keywords: "projects workspace repository" });
+    if (centerView === "conversation" && selectedSession && diffScreenShown && diffOffered) {
+      actions.push({
+        id: "diff",
+        title: t("변경된 파일"),
+        subtitle: selectedSession.title,
+        keywords: "git diff review changes 변경 검토",
+      });
+    }
+    if (centerView === "conversation" && selectedSession && chatShown && sideChatOffered) {
+      actions.push({ id: "side", title: t("사이드 채팅"), keywords: "side chat ask" });
+    }
     if (panelListOffered || launcherShown || sidePanelsShown) {
       actions.push({
         id: "panels",
@@ -1880,7 +1896,8 @@ export default function App() {
       },
     );
     return actions;
-  }, [can.createSession, launcherShown, panelListOffered, selectedSession, sidePanelsShown]);
+  }, [can.createSession, centerView, chatShown, diffOffered, diffScreenShown, launcherShown,
+    panelListOffered, selectedSession, sideChatOffered, sidePanelsShown]);
 
   const runSearchAction = useCallback(
     (action: SearchAction): void => {
@@ -1913,6 +1930,15 @@ export default function App() {
         case "toggle-sidebar":
           toggleSidebar({ instant: true });
           break;
+        case "projects":
+          openProjects();
+          break;
+        case "diff":
+          openDiffPanel();
+          break;
+        case "side":
+          openSideChatPanel();
+          break;
         case "panels":
           togglePanels();
           break;
@@ -1926,6 +1952,9 @@ export default function App() {
     },
     [
       activeProject,
+      openDiffPanel,
+      openProjects,
+      openSideChatPanel,
       openInbox,
       openNewSession,
       openNewSessionDialog,
@@ -2049,7 +2078,7 @@ export default function App() {
     <LoginHintContext.Provider value={loginHint}>
     <div
       className={`app-shell ${navOpen ? "is-nav-open" : ""} ${connectionNotice ? "has-connection-banner" : ""}${sidebarShellClasses({ open: sidebarLayout.open, still: sidebarLayout.still })}`}
-      style={sidebarShellStyle(sidebarLayout.width)}
+      style={sidebarShellStyle(sidebarWidth)}
     >
       <button
         className="nav-toggle"
@@ -2320,6 +2349,7 @@ export default function App() {
             <section
               className={`conversation conversation--${selectedSession.phase === "compacting" ? "compacting" : selectedSession.status}`}
               hidden={viewSurface === "terminal"}
+              data-chat-view={preferences.toolViewMode}
             >
               {findOpen && (
                 <ConversationFindBar
@@ -2330,6 +2360,9 @@ export default function App() {
                   }
                 />
               )}
+              <ApprovalDecisionContext.Provider
+                value={agentChat || remoteViewOnly || viewSurface !== "chat" ? "card" : "dock"}
+              >
               <ActiveApprovalContext.Provider value={activeApprovalId}>
               <Transcript
                 sessionId={selectedSession.id}
@@ -2410,6 +2443,7 @@ export default function App() {
                 }
               />
               </ActiveApprovalContext.Provider>
+              </ApprovalDecisionContext.Provider>
               <div className="composer-wrap" ref={composerWrapRef}>
                 {renderToasts("composer")}
                 {agentChat && agentEntry ? (
@@ -2450,9 +2484,14 @@ export default function App() {
                   pending={pendingQuestionCards}
                   onAnswer={answerQuestion}
                 />
-                <ApprovalBanner
+                <ApprovalDock
                   pending={pendingApprovals}
                   focusedId={focusedApprovalId}
+                  agentName={sessionAgentName(selectedSession)}
+                  projectLabel={directoryName(selectedSession.workspace)}
+                  sessionTitle={selectedSession.title}
+                  onResolveTool={remoteViewOnly ? undefined : resolveToolCall}
+                  autoDenyHint={autoDenyHint}
                   onReveal={(toolId) => {
                     setFocusedApprovalId(toolId);
                     setRevealTarget({ sessionId: selectedSession.id, itemId: toolId });
@@ -2751,7 +2790,7 @@ export default function App() {
           button, which are no-drag, are only clickable where no later header drags over them. */}
       {sidebarLayout.open ? (
         <SidebarGrip
-          width={sidebarLayout.width}
+          width={sidebarWidth}
           onWidthChange={sidebarLayout.changeWidth}
           onWidthCommit={sidebarLayout.commitWidth}
           onWidthReset={sidebarLayout.resetWidth}

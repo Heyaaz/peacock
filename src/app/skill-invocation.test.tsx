@@ -33,8 +33,13 @@ async function mount(initialView: SkillArgsView, args = LONG) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("SkillInvocation", () => {
-  it("maps 요약, 기본 and 상세 to hidden, one line and full", () => {
-    expect(SKILL_ARGS_VIEW).toEqual({ basic: "hidden", reasoning: "line", detailed: "full" });
+  it("maps 리더, 요약, 기본 and 상세 to one line, hidden, one line and full", () => {
+    expect(SKILL_ARGS_VIEW).toEqual({
+      reader: "line",
+      basic: "hidden",
+      reasoning: "line",
+      detailed: "full",
+    });
   });
 
   it("hides the arguments under 요약 until unfolded", async () => {

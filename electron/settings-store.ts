@@ -132,7 +132,11 @@ function parseNewSession(candidate: Record<string, unknown>, stored: boolean): N
   return undefined
 }
 
-export function parsePreferences(value: unknown, defaultWorkspace: string): AgentControlPreferences {
+export function parsePreferences(
+  value: unknown,
+  defaultWorkspace: string,
+  firstRunToolView: ToolViewMode = "reasoning",
+): AgentControlPreferences {
   const stored = Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0)
   const candidate = value && typeof value === 'object'
     ? value as Partial<AgentControlPreferences>
@@ -164,7 +168,7 @@ export function parsePreferences(value: unknown, defaultWorkspace: string): Agen
     // the previous default. Junk also falls back instead of breaking the settings load.
     toolViewMode: isToolViewMode(candidate.toolViewMode)
       ? candidate.toolViewMode
-      : DEFAULT_TOOL_VIEW_MODE,
+      : firstRunToolView,
     notificationPreferences: parseNotificationPreferences(
       candidate.notificationPreferences,
     ),
@@ -214,7 +218,7 @@ export class SettingsStore {
     }
     const toolViewMode = (value as Partial<AgentControlPreferences> | null)?.toolViewMode
     if (toolViewMode !== undefined && !isToolViewMode(toolViewMode)) {
-      throw new Error('Tool view mode must be basic, reasoning, or detailed')
+      throw new Error('Tool view mode must be reader, basic, reasoning, or detailed')
     }
     const language = (value as Partial<AgentControlPreferences> | null)?.language
     if (language !== undefined && language !== 'ko' && language !== 'en') {
@@ -270,7 +274,7 @@ export class SettingsStore {
   /** Conversation density, saved without the runtime confirmation. */
   setToolViewMode(value: unknown): ToolViewMode {
     if (!isToolViewMode(value))
-      throw new Error('Tool view mode must be basic, reasoning, or detailed')
+      throw new Error('Tool view mode must be reader, basic, reasoning, or detailed')
     const preferences = { ...this.preferences, toolViewMode: value }
     this.persist(preferences)
     this.preferences = preferences
@@ -394,8 +398,15 @@ export class SettingsStore {
   private read(): AgentControlPreferences {
     try {
       return parsePreferences(JSON.parse(readFileSync(this.filePath, 'utf8')), this.defaultWorkspace)
-    } catch {
-      return parsePreferences(undefined, this.defaultWorkspace)
+    } catch (error) {
+      // Only a genuinely first run gets the new Reader default. An older settings
+      // file with no density key, or a damaged one, keeps the former default.
+      const firstRun = error instanceof Error && 'code' in error && error.code === 'ENOENT'
+      return parsePreferences(
+        undefined,
+        this.defaultWorkspace,
+        firstRun ? DEFAULT_TOOL_VIEW_MODE : 'reasoning',
+      )
     }
   }
 }

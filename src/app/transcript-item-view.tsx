@@ -5,7 +5,7 @@ import {
   copyableMessageText,
   parseSkillInvocation,
 } from "../transcript-utils";
-import { Brain, Check, ListChecks, Paperclip } from "lucide-react";
+import { Brain, Check, ChevronDown, ListChecks, Paperclip } from "lucide-react";
 import { memo, useContext } from "react";
 import { httpUrls } from "./format";
 import { LightboxImage } from "./image-lightbox";
@@ -32,23 +32,52 @@ import { ItemFailureLine } from "./transcript-failure";
 export function ThoughtCard({
   item,
   expanded,
+  compact = false,
   onToggle,
 }: {
   item: Extract<TranscriptItem, { kind: "thought" }>;
   expanded: boolean;
+  /** Reader density: one compact row instead of a card with a titled header. */
+  compact?: boolean;
   onToggle?: () => void;
 }) {
   const assistant = useContext(AssistantNameContext) || t("에이전트");
+  const elapsed =
+    !item.streaming && item.durationMs !== undefined
+      ? t`${Math.max(1, Math.round(item.durationMs / 1000))}초 생각함`
+      : t("추론");
+  if (compact) {
+    return (
+      <article className={`thought-card thought-card--reader ${item.streaming ? "is-streaming" : ""}`}>
+        <header>
+          <Brain size={14} />
+          <span>{elapsed}</span>
+          {!item.streaming && (
+            <button
+              type="button"
+              className="thought-toggle"
+              aria-expanded={expanded}
+              aria-label={expanded ? t("접기") : t("펼치기")}
+              onClick={onToggle}
+            >
+              <ChevronDown size={12} className={expanded ? "is-open" : undefined} />
+            </button>
+          )}
+        </header>
+        {expanded && (
+          <div className={`thought-content ${item.streaming ? "is-streaming" : "markdown-body"}`}>
+            {item.streaming ? item.content : <MarkdownBody>{item.content}</MarkdownBody>}
+          </div>
+        )}
+      </article>
+    );
+  }
   return (
     <article className={`thought-card ${item.streaming ? "is-streaming" : ""}`}>
       <header>
         <Brain size={15} />
         <strong>{assistant}</strong>
-        <span>
-          {!item.streaming && item.durationMs !== undefined
-            ? t`${Math.max(1, Math.round(item.durationMs / 1000))}초 생각함`
-            : t("추론")}
-        </span>
+        <span>{elapsed}</span>
         {!item.streaming && (
           <button
             type="button"
@@ -84,6 +113,8 @@ type TranscriptItemViewProps = {
    */
   newestReply?: boolean;
   thoughtsExpanded?: boolean;
+  /** Reader density: reasoning appears as one compact row. */
+  readerThoughts?: boolean;
   skillArgsView?: SkillArgsView;
   onToggleThoughtsExpanded?: () => void;
   onResolveTool: TranscriptProps["onResolveTool"];
@@ -103,7 +134,7 @@ export const TranscriptItemView = memo(function TranscriptItemView(props: Transc
   return (
     <CardBoundary
       name={`transcript ${props.item.kind}`}
-      resetKeys={[props.item, props.thoughtsExpanded, props.skillArgsView]}
+      resetKeys={[props.item, props.thoughtsExpanded, props.readerThoughts, props.skillArgsView]}
       fallback={<ItemFailureLine item={props.item} onResolveTool={props.onResolveTool} />}
     >
       <TranscriptItemBody {...props} />
@@ -115,6 +146,7 @@ function TranscriptItemBody({
   item,
   newestReply = false,
   thoughtsExpanded = false,
+  readerThoughts = false,
   skillArgsView = "line",
   onToggleThoughtsExpanded,
   onResolveTool,
@@ -268,6 +300,7 @@ function TranscriptItemBody({
       <ThoughtCard
         item={item}
         expanded={thoughtsExpanded}
+        compact={readerThoughts}
         onToggle={onToggleThoughtsExpanded}
       />
     );

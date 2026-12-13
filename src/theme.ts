@@ -1,11 +1,13 @@
-export type ThemeMode = "dark" | "light" | "system";
+export type ThemeMode = "dark" | "light" | "system" | "frost" | "midnight";
+export type WorkspaceLayout = "standard" | "compact";
 export type ResolvedTheme = "dark" | "light";
 
 const STORAGE_KEY = "gajae:theme";
+const LAYOUT_KEY = "peacock:workspace-layout";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
 export function isThemeMode(value: unknown): value is ThemeMode {
-  return value === "dark" || value === "light" || value === "system";
+  return value === "dark" || value === "light" || value === "system" || value === "frost" || value === "midnight";
 }
 
 /** The stored preference, without resolving `system` against the OS. */
@@ -23,6 +25,8 @@ export function readStoredTheme(
 
 export function resolveTheme(mode: ThemeMode, prefersDark: boolean): ResolvedTheme {
   if (mode === "system") return prefersDark ? "dark" : "light";
+  if (mode === "frost") return "light";
+  if (mode === "midnight") return "dark";
   return mode;
 }
 
@@ -55,6 +59,8 @@ export function applyThemeMode(
     const resolved = resolveTheme(mode, systemPrefersDark());
     if (root) {
       root.dataset.theme = resolved;
+      if (mode === "frost" || mode === "midnight") root.dataset.palette = mode;
+      else delete root.dataset.palette;
       root.style.colorScheme = resolved;
     }
     return resolved;
@@ -96,7 +102,26 @@ export function setThemeMode(mode: ThemeMode): ResolvedTheme {
   return applyThemeMode(mode);
 }
 
+export function readWorkspaceLayout(): WorkspaceLayout {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(LAYOUT_KEY) === "compact"
+      ? "compact" : "standard";
+  } catch {
+    return "standard";
+  }
+}
+
+export function setWorkspaceLayout(layout: WorkspaceLayout): void {
+  document.documentElement.dataset.layout = layout;
+  try {
+    window.localStorage.setItem(LAYOUT_KEY, layout);
+  } catch {
+    // The current window can still switch layouts without persistent storage.
+  }
+}
+
 /** Must run before the first React render so a light window never flashes dark. */
 export function initializeTheme(): void {
   applyThemeMode(readStoredTheme());
+  if (typeof document !== "undefined") document.documentElement.dataset.layout = readWorkspaceLayout();
 }

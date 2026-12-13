@@ -12,6 +12,7 @@ import { t, useLanguage } from "../i18n";
 import { LoginHintContext } from "./login-hint";
 import { formatDuration, isCompactingLabel } from "./format";
 import type { SessionRetry } from "../backend/types";
+import { ApprovalDecisionContext } from "./use-approval-choice";
 
 /**
  * How long the running turn has worked, when it last produced anything once it has
@@ -137,6 +138,7 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
 }: GajaeProgressRowProps) {
   useLanguage();
   const { needsSignIn, openLogin } = useContext(LoginHintContext);
+  const dockOwns = useContext(ApprovalDecisionContext) === "dock";
   // A turn that fails on a Mac with no signed-in provider failed for that reason;
   // GJC's own error says nothing the user can act on.
   const loginCause = kind === "error" && needsSignIn && openLogin !== undefined;
@@ -180,7 +182,7 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
             <WorkingMeta clock={clock} activityAt={activityAt} queuedMessage={queuedMessage} />
           )
         )}
-        {kind === "approval" && approval && (approval.deny || approval.allow) && (
+        {!dockOwns && kind === "approval" && approval && (approval.deny || approval.allow) && (
           <span className="gajae-progress-actions">
             {approval.deny && (
               <button

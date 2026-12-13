@@ -146,6 +146,30 @@ describe("the rest of the header", () => {
     expect(host.querySelector('.tool-view-mode-toggle [aria-label="대화 표시 방식"]')).not.toBeNull();
   });
 
+  it("offers the reader density beside the existing ones, and reports the choice", async () => {
+    const { changeToolViewMode } = await mount({
+      toolViewMode: "reader",
+      onTogglePanels: vi.fn(),
+    });
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '.tool-view-mode-toggle [aria-label="대화 표시 방식"]',
+    )!;
+    expect(trigger.textContent).toContain("리더");
+    await act(async () => trigger.click());
+    const options = [
+      ...host.querySelectorAll<HTMLButtonElement>('.dropdown-menu [role="option"]'),
+    ];
+    expect(options.map((option) => option.querySelector("span")?.textContent)).toEqual([
+      "리더한 줄 도구 행",
+      "요약도구 요약",
+      "기본도구 카드",
+      "상세추론까지 펼침",
+    ]);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    await act(async () => options[3]!.click());
+    expect(changeToolViewMode).toHaveBeenCalledWith("detailed");
+  });
+
   it("leaves a terminal agent's own terminal mounted by itself, and has no switch where there is one screen", async () => {
     const { setTerminalMounted } = await mount({ terminalAgent: true, onTogglePanels: vi.fn() });
     await act(async () => host.querySelector<HTMLButtonElement>("[data-terminal-toggle]")!.click());

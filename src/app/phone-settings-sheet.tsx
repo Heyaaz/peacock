@@ -103,6 +103,8 @@ export function PhoneSettingsSheet({
             { value: "light", label: t("라이트") },
             { value: "dark", label: t("다크") },
             { value: "system", label: t("시스템") },
+            { value: "frost", label: "Frost" },
+            { value: "midnight", label: "Midnight" },
           ]}
           onChange={(mode) => {
             setThemeMode(mode);
@@ -125,6 +127,7 @@ export function PhoneSettingsSheet({
           label={t("대화 표시 방식")}
           value={toolViewMode}
           options={[
+            { value: "reader", label: t("리더") },
             { value: "basic", label: t("요약") },
             { value: "reasoning", label: t("기본") },
             { value: "detailed", label: t("상세") },

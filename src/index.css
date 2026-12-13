@@ -88,6 +88,66 @@
   color-scheme: light;
 }
 
+/* Palette overrides keep data-theme light/dark for terminal and diagram consumers. */
+:root[data-palette="frost"] {
+  --bg-app: #f3fafc;
+  --bg-sidebar: #e3f1f5;
+  --bg-panel: #fff;
+  --bg-raised: #f8fcfd;
+  --bg-hover: #d7e9ee;
+  --bg-selected: #fff;
+  --bg-dialog-nav: #ebf5f8;
+  --bg-card: #f9fcfd;
+  --bg-input-strong: #e8f2f5;
+  --bg-inspector: #eaf4f7;
+  --bg-code: #e8f2f5;
+  --bg-code-header: #e0edf1;
+  --code-text: #263f4a;
+  --bg-user-message: #dfecf1;
+  --bg-toggle: #bfd5dd;
+  --bg-mark: #e0f3f4;
+  --overlay: #183848;
+  --body-glow: transparent;
+  --border: rgb(31 77 91 / 12%);
+  --border-strong: rgb(31 77 91 / 24%);
+  --text-primary: #263e49;
+  --text-secondary: #415e6b;
+  --text-tertiary: #526b76;
+  --accent: #096f79;
+  --accent-bright: #096975;
+  --success: #197453;
+  --warning: #86540c;
+  --shadow-lg: 0 16px 44px rgb(27 68 84 / 15%);
+}
+
+:root[data-palette="midnight"] {
+  --bg-app: #10181e;
+  --bg-sidebar: #152129;
+  --bg-panel: #1b2a33;
+  --bg-raised: #21323c;
+  --bg-hover: #20313b;
+  --bg-selected: #2b414d;
+  --bg-dialog: #192730;
+  --bg-dialog-nav: #16232b;
+  --bg-card: #1c2a33;
+  --bg-input: #253741;
+  --bg-input-strong: #263b46;
+  --bg-menu: #21313b;
+  --bg-inspector: #152129;
+  --bg-code: #101c23;
+  --bg-code-header: #1b2932;
+  --code-text: #d1e1e7;
+  --bg-user-message: #243944;
+  --bg-toggle: #344c57;
+  --bg-mark: #10343b;
+  --body-glow: transparent;
+  --text-primary: #e1edf1;
+  --text-secondary: #bacdd4;
+  --text-tertiary: #9bb4be;
+  --accent: #56c8c1;
+  --accent-bright: #83dbd5;
+}
+
 * {
   box-sizing: border-box;
 }

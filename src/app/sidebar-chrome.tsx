@@ -1,5 +1,12 @@
-import { PanelLeftOpen } from "lucide-react";
-import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent } from "react";
+import { PanelLeftOpen, Search } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import { t } from "../i18n";
 import {
   SIDEBAR_DEFAULT_WIDTH,
@@ -9,6 +16,83 @@ import {
   sidebarWidthForKey,
   sidebarWidthFromPointer,
 } from "./sidebar-layout";
+
+/** The root attribute the compact workspace layout turns on (see compact-sidebar.css). */
+export const COMPACT_LAYOUT_ATTRIBUTE = "data-layout";
+/** The compact rail is a desktop layout: a phone keeps the full-width rail and its drawer. */
+export const COMPACT_LAYOUT_QUERY = "(min-width: 721px)";
+
+function subscribeCompactLayout(onChange: () => void): () => void {
+  if (typeof document === "undefined") return () => undefined;
+  const observer =
+    typeof MutationObserver === "undefined"
+      ? null
+      : new MutationObserver(onChange);
+  observer?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: [COMPACT_LAYOUT_ATTRIBUTE],
+  });
+  const media =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(COMPACT_LAYOUT_QUERY)
+      : null;
+  media?.addEventListener("change", onChange);
+  return () => {
+    observer?.disconnect();
+    media?.removeEventListener("change", onChange);
+  };
+}
+
+/**
+ * Whether the opt-in compact rail is drawn: `<html data-layout="compact">`, on a window
+ * wide enough to be a desktop. The shell sets the attribute; this reads it without a prop
+ * so every rail keeps one code path, and follows it live when the preference changes.
+ */
+function compactSidebarLayout(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.documentElement.getAttribute(COMPACT_LAYOUT_ATTRIBUTE) !== "compact")
+    return false;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function")
+    return true;
+  return window.matchMedia(COMPACT_LAYOUT_QUERY).matches;
+}
+
+export function useCompactSidebarLayout(): boolean {
+  return useSyncExternalStore(
+    subscribeCompactLayout,
+    compactSidebarLayout,
+    () => false,
+  );
+}
+
+/**
+ * The session search field, drawn once wherever the rail has room for it: the actions row
+ * of the standard rail, or the footer of the compact one. Both places keep the same
+ * label, placeholder and ⌘K hint, so the key and the screen reader find one field.
+ */
+export function SessionSearchField({
+  query,
+  onChange,
+  onOpen,
+}: {
+  query: string;
+  onChange: (query: string) => void;
+  onOpen: () => void;
+}) {
+  return (
+    <label className="search-field">
+      <Search size={15} />
+      <input
+        aria-label={t("세션 검색")}
+        placeholder={t("검색")}
+        value={query}
+        onFocus={onOpen}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <kbd>⌘K</kbd>
+    </label>
+  );
+}
 
 /**
  * The way back to a collapsed sidebar, drawn where the sidebar's own toolbar was: beside the macOS

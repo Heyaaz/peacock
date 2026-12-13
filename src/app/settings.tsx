@@ -22,7 +22,7 @@ import {
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { connectionStateLabel } from "./format";
 import { gjcVersionWarning } from "../../shared/gjc-version";
-import { readStoredTheme, setThemeMode, type ThemeMode } from "../theme";
+import { isThemeMode, readStoredTheme, readWorkspaceLayout, setThemeMode, setWorkspaceLayout } from "../theme";
 import { getLanguage, setLanguageMode, t, useLanguageMode } from "../i18n";
 import { LazyViewBoundary } from "./lazy-boundary";
 import { AutomationPanel, ManagementPanel } from "./panels";
@@ -252,7 +252,8 @@ export function SettingsDialog({
     runningSubmission: "queue",
   };
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
+  const [themeMode, setThemeModeState] = useState(readStoredTheme);
+  const [layout, setLayout] = useState(readWorkspaceLayout);
   const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
   const [terminalAppearance, updateTerminalAppearance] = useTerminalAppearance();
   const languageMode = useLanguageMode();
@@ -826,11 +827,32 @@ export function SettingsDialog({
                       { value: "light", label: t("라이트") },
                       { value: "dark", label: t("다크") },
                       { value: "system", label: t("시스템") },
+                      { value: "frost", label: "Frost" },
+                      { value: "midnight", label: "Midnight" },
                     ]}
                     onChange={(value) => {
-                      const mode = value as ThemeMode;
-                      setThemeMode(mode);
-                      setThemeModeState(mode);
+                      if (!isThemeMode(value)) return;
+                      setThemeMode(value);
+                      setThemeModeState(value);
+                    }}
+                  />
+                </div>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("작업 공간 레이아웃")}</strong>
+                    <small>{t("간결하게 보기에서는 세션을 한 줄로 표시합니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("작업 공간 레이아웃")}
+                    value={layout}
+                    options={[
+                      { value: "standard", label: t("표준") },
+                      { value: "compact", label: t("간결하게") },
+                    ]}
+                    onChange={(value) => {
+                      if (value !== "standard" && value !== "compact") return;
+                      setWorkspaceLayout(value);
+                      setLayout(value);
                     }}
                   />
                 </div>

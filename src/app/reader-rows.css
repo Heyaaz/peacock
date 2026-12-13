@@ -1,0 +1,223 @@
+/* Reader density: one compact row per tool call. Loaded once from transcript-reader.tsx. */
+.reader-run {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.reader-tool-entry {
+  min-width: 0;
+}
+
+.reader-tool-entry + .reader-tool-entry {
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 4%, transparent);
+}
+
+.reader-tool-entry--card .tool-card {
+  margin-left: 0;
+  margin-bottom: 8px;
+}
+
+.reader-tool-entry--card .activity-progress {
+  margin-left: 0;
+}
+
+.reader-tool-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 8px 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+}
+
+button.reader-tool-row {
+  cursor: pointer;
+}
+
+.reader-tool-row:hover {
+  background: var(--bg-hover);
+}
+
+.reader-tool-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.reader-tool-row--static {
+  cursor: default;
+}
+
+.reader-tool-icon {
+  display: grid;
+  flex: 0 0 16px;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+
+.reader-tool-verb {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 560;
+}
+
+.reader-tool-added {
+  flex: 0 0 auto;
+  color: var(--success);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-tool-removed {
+  flex: 0 0 auto;
+  color: var(--danger);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-tool-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font:
+    10.5px/1.4 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-tool-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+
+.reader-tool-status--running {
+  color: var(--accent-bright);
+}
+
+.reader-tool-duration {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-tool-chevron {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  transition: transform 120ms ease;
+}
+
+.reader-tool-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.reader-tool-detail {
+  margin: 2px 4px 6px 23px;
+}
+
+.reader-tool-detail .tool-diff {
+  margin: 2px 0 4px;
+}
+
+.reader-tool-result {
+  max-height: 220px;
+  margin: 0;
+  padding: 6px 9px;
+  overflow: auto;
+  color: var(--text-secondary);
+  font:
+    10.5px/1.45 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A compact reasoning row: one line until the window-wide preference opens it. */
+.thought-card--reader {
+  margin: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+
+.thought-card--reader header {
+  min-height: 28px;
+  gap: 7px;
+  padding: 2px 8px 2px 6px;
+}
+
+.thought-card--reader header > svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.thought-card--reader header > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thought-card--reader .thought-content {
+  padding: 0 10px 8px 28px;
+}
+
+.thought-card--reader .thought-toggle {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  margin-left: 0;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+
+.thought-card--reader .thought-toggle:hover {
+  color: var(--text-secondary);
+}
+
+.thought-card--reader .thought-toggle svg {
+  transition: transform 120ms ease;
+}
+
+.thought-card--reader .thought-toggle svg.is-open {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-tool-chevron,
+  .thought-card--reader .thought-toggle svg {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .reader-tool-row,
+  .thought-card--reader header {
+    min-height: 36px;
+  }
+}

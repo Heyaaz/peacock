@@ -27,7 +27,6 @@ import {
   PlugZap,
   Plus,
   RotateCcw,
-  Search,
   Server,
   Settings,
   SquareTerminal,
@@ -41,8 +40,14 @@ import {
   statusLabel,
 } from "./format";
 import type { ParallelGroup } from "../../shared/parallel-run";
+import { AgentMark } from "./agent-mark";
 import { Dropdown } from "./primitives";
+import {
+  SessionSearchField,
+  useCompactSidebarLayout,
+} from "./sidebar-chrome";
 import { UsageFooter } from "./usage-footer";
+import "./compact-sidebar.css";
 import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
 import { sidebarToggleLabel } from "./sidebar-layout";
@@ -52,6 +57,7 @@ import type {
   SessionGrouping,
   SessionProjectRef,
   SessionRowNode,
+  SessionSectionKind,
 } from "./sidebar-model";
 import { t, useLanguage } from "../i18n";
 
@@ -82,6 +88,7 @@ export function ParallelGroupRow({
   updatedAt,
   shortcutNumber,
   selected,
+  compact = false,
   hidden,
   hiddenSummary,
   familyOpen,
@@ -92,6 +99,7 @@ export function ParallelGroupRow({
   updatedAt: string;
   shortcutNumber?: number;
   selected: boolean;
+  compact?: boolean;
   hidden: number;
   hiddenSummary: SessionFamilySummary | null;
   familyOpen: boolean;
@@ -115,7 +123,9 @@ export function ParallelGroupRow({
     >
       <span className="session-row__copy">
         <span className="session-row__topline">
-          <strong>{sessionTitleText(group.title)}</strong>
+          <strong title={compact ? sessionTitleText(group.title) : undefined}>
+            {sessionTitleText(group.title)}
+          </strong>
           <time>{updatedAt}</time>
         </span>
         <span className="session-row__subtitle">
@@ -204,6 +214,10 @@ export interface SessionRowProps {
   selected: boolean;
   renaming: boolean;
   renameValue: string;
+  /** The compact rail: one line per row, with the agent worn at its start. */
+  compact?: boolean;
+  /** Set where the section header already says it: a subtitle repeating the project name. */
+  hideSubtitle?: boolean;
   /** Nesting depth under a family head: 0 for a root row. */
   depth?: number;
   /** Set on a family head: the rows it is holding back while it is closed. */
@@ -226,6 +240,8 @@ export function SessionRow({
   selected,
   renaming,
   renameValue,
+  compact = false,
+  hideSubtitle = false,
   depth = 0,
   hidden = 0,
   hiddenSummary = null,
@@ -239,6 +255,7 @@ export function SessionRow({
 }: SessionRowProps) {
   const stateLabel = statusLabel(session.status, session.phase);
   const isRemote = Boolean(session.machineId);
+  const subtitleText = hideSubtitle ? "" : session.subtitle;
   const remoteOffline =
     isRemote && (machineStatus === "disconnected" || machineStatus === "error");
   const remoteLabel = session.machineName?.trim() || session.machineId;
@@ -265,6 +282,16 @@ export function SessionRow({
       }}
       aria-pressed={selected}
     >
+      {compact && (
+        <span
+          className="session-row__agent"
+          {...(session.agentKind === "shell"
+            ? { role: "img" as const, "aria-label": t("터미널 세션") }
+            : { "aria-hidden": true as const })}
+        >
+          <AgentMark agentKind={session.agentKind} size={13} />
+        </span>
+      )}
       <span className="session-row__copy">
         <span className="session-row__topline">
           {renaming ? (
@@ -282,7 +309,9 @@ export function SessionRow({
               }}
             />
           ) : (
-            <strong>{sessionTitleText(session.title)}</strong>
+            <strong title={compact ? sessionTitleText(session.title) : undefined}>
+              {sessionTitleText(session.title)}
+            </strong>
           )}
           {session.usagePending ? (
             <span
@@ -317,7 +346,9 @@ export function SessionRow({
               <span>{remoteLabel}</span>
             </span>
           )}
-          {session.subtitle && <span className="session-row__subtitle-text">{session.subtitle}</span>}
+          {subtitleText && (
+            <span className="session-row__subtitle-text">{subtitleText}</span>
+          )}
         </span>
       </span>
       <span className="session-row__meta">
@@ -365,6 +396,18 @@ export function SessionRow({
             title={stateLabel}
           />
         )}
+        {/* A remote row and a shell wear their machine/terminal mark above, so the
+            compact rail adds the state those marks would otherwise hide. */}
+        {compact &&
+          (isRemote || session.agentKind === "shell") &&
+          (session.status !== "idle" || session.phase === "compacting") && (
+            <span
+              className={`session-state-dot session-state-dot--${session.phase === "compacting" ? "compacting" : session.status}`}
+              role="img"
+              aria-label={stateLabel}
+              title={stateLabel}
+            />
+          )}
         {shortcutNumber !== undefined && <kbd>⌘{shortcutNumber}</kbd>}
         {session.unread && !selected && (
           <span className="unread-dot" aria-label={t("새 활동")} />
@@ -498,6 +541,8 @@ function SidebarView({
   onToggleSidebar,
 }: SidebarProps) {
   useLanguage();
+  /** `<html data-layout="compact">` on a desktop window: one search field, drawn in the footer. */
+  const compact = useCompactSidebarLayout();
   const [contextMenu, setContextMenu] = useState<
     | { kind: "session"; session: AgentSession; x: number; y: number }
     | { kind: "project"; x: number; y: number }
@@ -668,8 +713,19 @@ function SidebarView({
     Boolean(onDelete) ||
     offersHide(session);
 
-  function renderNode(node: SessionRowNode) {
+  function renderNode(
+    node: SessionRowNode,
+    section?: { kind?: SessionSectionKind },
+    sectionName?: string,
+  ) {
     const { session, parallelGroup } = node;
+    // The compact project section already names the project; a row whose subtitle is
+    // that same name would say it again in every line.
+    const hideSubtitle =
+      compact &&
+      section?.kind === "project" &&
+      sectionName !== undefined &&
+      session.subtitle.trim() === sectionName.trim();
     if (parallelGroup)
       return (
         <ParallelGroupRow
@@ -678,6 +734,7 @@ function SidebarView({
           updatedAt={session.updatedAt}
           shortcutNumber={shortcutNumbers.get(session.id)}
           selected={openParallelGroupId === parallelGroup.id}
+          compact={compact}
           hidden={node.hidden}
           hiddenSummary={node.hiddenSummary}
           familyOpen={!collapsedFamilies.has(session.id)}
@@ -697,6 +754,8 @@ function SidebarView({
         selected={session.id === selectedId}
         renaming={session.id === renamingId}
         renameValue={renameValue}
+        compact={compact}
+        hideSubtitle={hideSubtitle}
         depth={node.depth}
         hidden={node.hidden}
         hiddenSummary={node.hiddenSummary}
@@ -855,18 +914,23 @@ function SidebarView({
       </div>
 
       {/* without the + button the grid has one column fewer, or the search field stops short of the edge */}
-      <div className={onCreate ? "sidebar-actions" : "sidebar-actions sidebar-actions--no-create"}>
-        <label className="search-field">
-          <Search size={15} />
-          <input
-            aria-label={t("세션 검색")}
-            placeholder={t("검색")}
-            value={searchQuery}
-            onFocus={onSearchOpen}
-            onChange={(event) => onSearchChange(event.target.value)}
+      <div
+        className={[
+          "sidebar-actions",
+          !onCreate && "sidebar-actions--no-create",
+          compact && "sidebar-actions--compact",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        {/* the compact rail gives the search field the footer, where Tern draws its filter */}
+        {!compact && (
+          <SessionSearchField
+            query={searchQuery}
+            onChange={onSearchChange}
+            onOpen={onSearchOpen}
           />
-          <kbd>⌘K</kbd>
-        </label>
+        )}
         <button
           className={`icon-button inbox-entry ${inboxOpen ? "is-active" : ""}`}
           type="button"
@@ -906,6 +970,7 @@ function SidebarView({
             type="button"
             className="project-entry"
             title={t("원격 파일 보기")}
+            aria-label={t("원격 파일 보기")}
             onClick={() => {
               if (selectedProject && onOpenRemoteFiles) {
                 onOpenRemoteFiles(selectedRemoteMachineId, selectedProject.name);
@@ -923,6 +988,9 @@ function SidebarView({
               projectId === ALL_PROJECTS_ID
                 ? t("프로젝트 목록")
                 : t("선택한 프로젝트의 레포 보기")
+            }
+            aria-label={
+              projectId === ALL_PROJECTS_ID ? t("프로젝트 목록") : t("레포 보기")
             }
             onClick={
               projectId === ALL_PROJECTS_ID ? onOpenProjects : onOpenRepository
@@ -975,7 +1043,7 @@ function SidebarView({
             <header>
               <span>{t("고정됨")}</span>
             </header>
-            {model.pinned.map(renderNode)}
+            {model.pinned.map((node) => renderNode(node))}
           </section>
         )}
 
@@ -1020,6 +1088,14 @@ function SidebarView({
                       {t`작업 중 ${group.project.working}`}
                     </small>
                   )}
+                  {compact && group.rows.length + group.overflow > 0 && (
+                    <small
+                      className="session-project-count"
+                      title={t`세션 ${group.rows.length + group.overflow}개`}
+                    >
+                      {group.rows.length + group.overflow}
+                    </small>
+                  )}
                   {onCreate && !machineId && group.project.kind !== "local-machine" && (
                     <button
                       type="button"
@@ -1045,7 +1121,7 @@ function SidebarView({
                 </header>
               )}
               {isRemoteSection && machineId && renderRemotePicker(machineId)}
-              {group.rows.map(renderNode)}
+              {group.rows.map((node) => renderNode(node, group.project, group.label))}
               {group.overflow > 0 && (
                 <button
                   type="button"
@@ -1156,6 +1232,13 @@ function SidebarView({
             <Settings size={16} />
             <span>{t("설정")}</span>
           </button>
+        )}
+        {compact && (
+          <SessionSearchField
+            query={searchQuery}
+            onChange={onSearchChange}
+            onOpen={onSearchOpen}
+          />
         )}
       </div>
       {contextMenu && (

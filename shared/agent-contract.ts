@@ -292,21 +292,34 @@ export function notificationDelivery(
   return { silent: false, sound: preference.sound };
 }
 
-export type ToolViewMode = "basic" | "reasoning" | "detailed";
+/**
+ * How the conversation shows tool activity and reasoning.
+ *
+ * `reader` keeps every call on one compact row (icon, verb, target, change
+ * counts) and expands a call's diff or result inline. `basic` collapses a whole
+ * run to one summary line. `reasoning` draws the tool cards, and `detailed`
+ * additionally opens every reasoning card.
+ */
+export type ToolViewMode = "reader" | "basic" | "reasoning" | "detailed";
 
 /** Resolved UI language used by the desktop host for native text. */
 export type UiLanguage = "ko" | "en";
 
 /**
- * The conversation density new and upgraded windows start with.
+ * The conversation density a window starts with when it has no stored choice.
  *
- * `reasoning` keeps the previous default: tool cards are shown and thought cards
- * follow the separate reasoning-card preference.
+ * `reader` is the new default: the conversation reads as compact tool rows while
+ * a saved `basic`, `reasoning` or `detailed` choice is kept as it was.
  */
-export const DEFAULT_TOOL_VIEW_MODE: ToolViewMode = "reasoning";
+export const DEFAULT_TOOL_VIEW_MODE: ToolViewMode = "reader";
 
 export function isToolViewMode(value: unknown): value is ToolViewMode {
-  return value === "basic" || value === "reasoning" || value === "detailed";
+  return (
+    value === "reader" ||
+    value === "basic" ||
+    value === "reasoning" ||
+    value === "detailed"
+  );
 }
 
 /** What 새 세션 opens: an agent, and the screen it starts on. */
@@ -363,7 +376,7 @@ export interface AgentControlPreferences {
    * How tool activity and reasoning render in the conversation.
    *
    * Saved as a window-wide reading preference so a reload or a relaunch keeps the
-   * density the user chose instead of falling back to `reasoning`.
+   * density the user chose instead of falling back to the default.
    */
   toolViewMode: ToolViewMode;
   /**

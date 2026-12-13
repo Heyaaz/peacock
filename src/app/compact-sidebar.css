@@ -1,0 +1,205 @@
+/**
+ * The compact workspace rail: one line per session, the session filter in the footer.
+ *
+ * Opt-in. The shell puts `data-layout="compact"` on <html>; the standard rail and a phone
+ * (the rail/drawer under 721px) are left exactly as they are. The rail's width and its
+ * spacing tokens stay the shell's to set, so this file only condenses what it finds.
+ */
+@media (min-width: 721px) {
+  /* ---- top chrome: the search field has moved to the footer, so this is buttons only ---- */
+  /* The shell lifts this row into the titlebar (App.css): 28px of buttons + 10px below
+     makes it end exactly where the titlebar does, so the project bar follows it. */
+  :root[data-layout="compact"] .sidebar-actions--compact {
+    display: flex;
+    justify-content: flex-end;
+    gap: 2px;
+    padding: 0 10px 10px;
+  }
+  :root[data-layout="compact"] .sidebar-actions--compact .icon-button {
+    width: 28px;
+    height: 28px;
+  }
+
+  :root[data-layout="compact"] .project-bar {
+    gap: 4px;
+    padding: 0 10px 8px;
+  }
+  :root[data-layout="compact"] .project-bar .dropdown-trigger,
+  :root[data-layout="compact"] .project-entry {
+    height: 27px;
+    font-size: 11px;
+  }
+
+  :root[data-layout="compact"] .sidebar-scroll {
+    padding: 0 6px 8px;
+  }
+
+  /* ---- section chrome: a project header is a name, its count and its actions ---- */
+  :root[data-layout="compact"] .session-section + .session-section {
+    margin-top: 10px;
+  }
+  :root[data-layout="compact"] .session-section > header {
+    height: 22px;
+    padding: 0 6px;
+    font-size: 10px;
+  }
+  :root[data-layout="compact"] .session-section--project > header {
+    height: 24px;
+  }
+  :root[data-layout="compact"] .session-project-toggle > span {
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  :root[data-layout="compact"] .session-project-count {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding-left: 6px;
+    color: var(--text-tertiary);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  :root[data-layout="compact"] .session-project-working {
+    font-size: 9.5px;
+  }
+  :root[data-layout="compact"] .session-grouping {
+    margin-bottom: 4px;
+  }
+  :root[data-layout="compact"] .session-grouping button {
+    min-height: 24px;
+    padding: 2px 7px;
+    font-size: 10px;
+  }
+
+  /* ---- the row: 36px, one line, agent at the start, status at the end ---- */
+  :root[data-layout="compact"] .session-row {
+    min-height: 36px;
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    gap: 7px;
+    padding: 0 7px;
+    border-radius: 7px;
+  }
+  :root[data-layout="compact"] .session-row--nested {
+    min-height: 34px;
+    padding-left: 20px;
+  }
+  /* A Best-of-N head has no agent mark of its own: its copy takes the whole width. */
+  :root[data-layout="compact"] .session-row--parallel {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  :root[data-layout="compact"] .session-row__agent {
+    display: grid;
+    place-items: center;
+    color: var(--text-secondary);
+  }
+  :root[data-layout="compact"] .session-row__copy {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  :root[data-layout="compact"] .session-row__topline {
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 5px;
+  }
+  :root[data-layout="compact"] .session-row__topline strong {
+    font-size: 12.5px;
+    font-weight: 550;
+    line-height: 1.2;
+  }
+  /* The list is ordered by recency; the label itself is noise on every line. */
+  :root[data-layout="compact"] .session-row__topline time {
+    display: none;
+  }
+  :root[data-layout="compact"] .session-context-usage {
+    display: none;
+  }
+  /* Context fills the room the title had while the row is hovered or keyboard-focused. */
+  :root[data-layout="compact"] .session-row:hover .session-context-usage,
+  :root[data-layout="compact"] .session-row:focus-visible .session-context-usage,
+  :root[data-layout="compact"] .session-row:focus-within .session-context-usage {
+    display: inline;
+  }
+  :root[data-layout="compact"] .session-row__subtitle {
+    flex: 0 1 auto;
+    max-width: 42%;
+    font-size: 10.5px;
+  }
+  :root[data-layout="compact"] .session-row__subtitle:empty {
+    display: none;
+  }
+  :root[data-layout="compact"] .session-row__subtitle-text {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root[data-layout="compact"] .session-row__machine-chip {
+    height: 15px;
+    max-width: 78px;
+    padding: 0 4px;
+    font-size: 9px;
+  }
+
+  :root[data-layout="compact"] .session-row__meta {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  :root[data-layout="compact"] .session-row__meta kbd {
+    font-size: 9.5px;
+  }
+  /* The agent mark at the start already says this row is a shell. */
+  :root[data-layout="compact"] .session-row__terminal {
+    display: none;
+  }
+  /* An approval and a failure read apart from "running" without relying on hue alone. */
+  :root[data-layout="compact"] .session-state-dot--waiting,
+  :root[data-layout="compact"] .session-state-dot--starting {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 24%, transparent);
+  }
+  :root[data-layout="compact"] .session-state-dot--failed {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 24%, transparent);
+  }
+  :root[data-layout="compact"] .session-family-toggle {
+    min-width: 24px;
+    min-height: 24px;
+    justify-content: center;
+    padding: 1px 2px;
+  }
+
+  :root[data-layout="compact"] .session-more {
+    min-height: 24px;
+    padding: 4px 6px;
+    font-size: 10.5px;
+  }
+  :root[data-layout="compact"] .sidebar-empty {
+    gap: 6px;
+    padding: 32px 6px;
+  }
+
+  /* ---- the footer: settings stay, and the session filter takes the bottom line ---- */
+  :root[data-layout="compact"] .sidebar-footer {
+    gap: 3px;
+    padding: 6px 8px 8px;
+  }
+  :root[data-layout="compact"] .sidebar-footer > button {
+    height: 27px;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  :root[data-layout="compact"] .sidebar-footer > .search-field {
+    height: 30px;
+    margin-top: 3px;
+  }
+  :root[data-layout="compact"] .sidebar-footer .search-field input {
+    font-size: 12px;
+  }
+}
+
+/* A touch screen cannot hover, so the filled context stays readable at rest. */
+@media (min-width: 721px) and (hover: none) {
+  :root[data-layout="compact"] .session-context-usage {
+    display: inline;
+  }
+}

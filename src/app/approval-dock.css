@@ -1,0 +1,251 @@
+/* The actionable approval dock above the composer (approval-dock.tsx). It repeats the focused
+   waiting card close to where the reply is typed; the card in the transcript keeps its own
+   controls, so both surfaces ask the same backend the same question. Every colour here is a
+   theme token, in both themes, and the body scrolls so a long diff cannot push the editor off
+   the bottom of a short window. */
+.approval-dock {
+  display: flex;
+  max-height: min(56vh, 460px);
+  flex-direction: column;
+  margin-bottom: 6px;
+  overflow: hidden;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--warning) 7%, var(--bg-panel));
+  border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+}
+.approval-dock-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px 7px 11px;
+  color: var(--warning);
+  border-bottom: 1px solid color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.approval-dock-head > svg {
+  flex: 0 0 auto;
+}
+.approval-dock-heading {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+}
+.approval-dock-heading > strong {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 650;
+}
+.approval-dock-context {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-dock-nav {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.approval-dock-nav button {
+  height: 24px;
+  padding: 0 9px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+.approval-dock-nav button:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--overlay) 9%, transparent);
+}
+.approval-dock-nav button:focus-visible,
+.approval-dock-actions input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+}
+.approval-dock-body {
+  display: grid;
+  min-height: 0;
+  flex: 0 1 auto;
+  gap: 2px;
+  padding: 7px 11px 4px;
+  overflow: auto;
+}
+.approval-dock-what {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 0 0 2px;
+}
+.approval-dock-what > strong {
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+.approval-dock-what > span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The preview is the card's own (.tool-approval-fields, .tool-target, .tool-diff), minus the
+   card's icon gutter, which would leave the dock's words floating in the middle. */
+.approval-dock .tool-approval-fields,
+.approval-dock .tool-approval-rest,
+.approval-dock .tool-target,
+.approval-dock .tool-diff {
+  margin: 0 0 5px;
+}
+.approval-dock .tool-approval-fields > div {
+  grid-template-columns: minmax(56px, 76px) minmax(0, 1fr);
+}
+.approval-dock .tool-approval-fields dd {
+  max-height: 5.5em;
+  font-size: 10.5px;
+}
+.approval-dock code {
+  display: block;
+  margin: 0 0 6px;
+  padding: 7px 9px;
+  overflow-x: auto;
+  color: var(--text-primary);
+  font:
+    10.5px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: var(--bg-code);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.approval-dock .tool-diff-body {
+  max-height: 160px;
+}
+.approval-dock-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 11px 9px;
+  border-top: 1px solid color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.approval-dock-choice-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+}
+.approval-dock-hint {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  color: var(--warning);
+  font-size: 10.5px;
+}
+.approval-dock-hint .permission-keys {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+}
+.approval-dock-options {
+  min-width: 0;
+  margin-left: auto;
+}
+.approval-dock-actions .permission-options {
+  justify-content: flex-end;
+}
+.approval-dock-comment {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--text-primary);
+  font-size: 12px;
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+}
+.approval-dock-rule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.approval-dock-rule input {
+  min-width: 0;
+  flex: 1 1 140px;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--text-primary);
+  font:
+    11px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+.approval-dock-rule input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.approval-dock-actions--notice {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.approval-dock-auto-deny {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--danger);
+  font-size: 11px;
+}
+@media (max-width: 560px) {
+  .approval-dock-head {
+    flex-wrap: wrap;
+  }
+  .approval-dock-heading {
+    flex-basis: calc(100% - 22px);
+  }
+  .approval-dock-nav {
+    margin-left: auto;
+  }
+  .approval-dock-what > span {
+    white-space: normal;
+  }
+  .approval-dock-choice-line {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .approval-dock-options {
+    margin-left: 0;
+  }
+  .approval-dock-actions .permission-options {
+    justify-content: flex-start;
+  }
+}
+@media (max-height: 640px) {
+  .approval-dock {
+    max-height: min(42vh, 320px);
+  }
+  .approval-dock .tool-diff-body {
+    max-height: 96px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .approval-dock {
+    box-shadow: none;
+  }
+}

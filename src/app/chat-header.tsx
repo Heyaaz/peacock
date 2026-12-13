@@ -117,6 +117,7 @@ export function ChatHeader({
       <div className="tool-view-mode-toggle">
         <Dropdown ariaLabel={t("대화 표시 방식")} icon={<Layers size={15} aria-hidden="true" />} value={toolViewMode} onChange={changeToolViewMode}
           options={[
+            { value: "reader", label: t("리더"), description: t("한 줄 도구 행") },
             { value: "basic", label: t("요약"), description: t("도구 요약") },
             { value: "reasoning", label: t("기본"), description: t("도구 카드") },
             { value: "detailed", label: t("상세"), description: t("추론까지 펼침") },

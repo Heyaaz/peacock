@@ -222,7 +222,7 @@ describe('SettingsStore', () => {
       thoughtsExpanded: true,
     })
 
-    expect(saved).toEqual({ workspace, workspaceLabel: '내 작업 공간', modelPreset: 'my-custom-profile', permissionHandling: 'auto', agents: { gjc: { executable } }, thoughtsExpanded: false, toolViewMode: 'reasoning', notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES, desktopIntegration: DEFAULT_DESKTOP_INTEGRATION, language: 'ko', runningSubmission: 'queue' })
+    expect(saved).toEqual({ workspace, workspaceLabel: '내 작업 공간', modelPreset: 'my-custom-profile', permissionHandling: 'auto', agents: { gjc: { executable } }, thoughtsExpanded: false, toolViewMode: 'reader', notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES, desktopIntegration: DEFAULT_DESKTOP_INTEGRATION, language: 'ko', runningSubmission: 'queue' })
     expect(new SettingsStore(userData, root).get()).toEqual(saved)
     expect(store.setWorkspaceLabel('Renamed workspace')).toBe('Renamed workspace')
     expect(new SettingsStore(userData, root).get().workspaceLabel).toBe('Renamed workspace')
@@ -344,12 +344,12 @@ describe('SettingsStore', () => {
     expect(() => store.validate({ ...base, thoughtsExpanded: 'open' })).toThrow('Thought card expansion must be a boolean')
   })
 
-  it('persists the conversation density alone and reads missing or junk values as reasoning', () => {
+  it('persists the conversation density alone and preserves older files that have none', () => {
     const root = temporaryDirectory()
     const userData = path.join(root, 'user-data')
     const store = new SettingsStore(userData, root)
 
-    expect(store.get().toolViewMode).toBe('reasoning')
+    expect(store.get().toolViewMode).toBe('reader')
     expect(store.setToolViewMode('detailed')).toBe('detailed')
     // The setter writes one field: the rest of the object survives it untouched.
     expect(new SettingsStore(userData, root).get()).toMatchObject({ toolViewMode: 'detailed', workspace: path.resolve(root), modelPreset: DEFAULT_MODEL_PRESET })
@@ -366,7 +366,7 @@ describe('SettingsStore', () => {
     expect(new SettingsStore(userData, root).get().toolViewMode).toBe('reasoning')
     expect(parsePreferences({ toolViewMode: 'detailed' }, root).toolViewMode).toBe('detailed')
     expect(parsePreferences({ toolViewMode: 1 }, root).toolViewMode).toBe('reasoning')
-    expect(() => store.setToolViewMode('compact')).toThrow('Tool view mode must be basic, reasoning, or detailed')
+    expect(() => store.setToolViewMode('compact')).toThrow('Tool view mode must be reader, basic, reasoning, or detailed')
   })
 
   it('validates a density value that is present', () => {
@@ -376,7 +376,7 @@ describe('SettingsStore', () => {
 
     expect(store.validate(base).toolViewMode).toBe('reasoning')
     expect(store.validate({ ...base, toolViewMode: 'basic' }).toolViewMode).toBe('basic')
-    expect(() => store.validate({ ...base, toolViewMode: 'compact' })).toThrow('Tool view mode must be basic, reasoning, or detailed')
+    expect(() => store.validate({ ...base, toolViewMode: 'compact' })).toThrow('Tool view mode must be reader, basic, reasoning, or detailed')
   })
 
   it('rejects invalid workspace scope', () => {

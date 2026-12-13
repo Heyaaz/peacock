@@ -1,13 +1,17 @@
-import type { TranscriptItem } from "../backend/types";
+import type { ToolViewMode, TranscriptItem } from "../backend/types";
 import { summarizeToolRun, toolRunCollapsed, type ToolRunManualState } from "../transcript-utils";
 import { TerminalSquare } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
+import { ReaderToolRun } from "./transcript-reader";
 import { TranscriptItemView } from "./transcript-item-view";
 import type { TranscriptProps } from "./transcript";
 
 /**
  * A tool-run block, collapsed to a one-line summary in `basic` view mode.
+ *
+ * `reader` shows each call as a compact row instead; a call that needs an answer,
+ * a failure to read, or a detail only the card can reach keeps its full card.
  *
  * A run containing a failure or a pending approval starts expanded so it is not
  * missed. The user can still collapse it after reading the failure; the summary
@@ -26,7 +30,7 @@ export function ToolRunBlockView({
   onStopTool,
 }: {
   items: Extract<TranscriptItem, { kind: "tool" }>[];
-  toolViewMode: "basic" | "reasoning" | "detailed";
+  toolViewMode: ToolViewMode;
   thoughtsExpanded: boolean;
   onToggleThoughtsExpanded?: () => void;
   onResolveTool: TranscriptProps["onResolveTool"];
@@ -44,6 +48,17 @@ export function ToolRunBlockView({
     if (needsAttention && !previousAttention.current) setManual("auto");
     previousAttention.current = needsAttention;
   }, [needsAttention]);
+  if (toolViewMode === "reader")
+    return (
+      <ReaderToolRun
+        items={items}
+        onResolveTool={onResolveTool}
+        onReadArtifact={onReadArtifact}
+        autoDenyHint={autoDenyHint}
+        onRevealInspector={onRevealInspector}
+        onStopTool={onStopTool}
+      />
+    );
   const collapsed = toolRunCollapsed(toolViewMode, needsAttention, manual);
   if (!collapsed) {
     return (

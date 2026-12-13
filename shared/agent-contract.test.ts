@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   AGENT_KIND_IDS,
   capabilitiesOf,
+  DEFAULT_TOOL_VIEW_MODE,
   isAgentKindId,
+  isToolViewMode,
   normalizeRuntimeKind,
   parseManagedWorktree,
   runsInTerminal,
@@ -146,6 +148,19 @@ describe("agent kinds", () => {
     for (const id of AGENT_KIND_IDS) expect(isAgentKindId(id)).toBe(true);
     for (const value of ["", "Claude", "hermes", "terminal", undefined, 3, {}])
       expect(isAgentKindId(value)).toBe(false);
+  });
+});
+
+describe("tool view modes", () => {
+  it("accepts the reader density beside the three older choices", () => {
+    for (const mode of ["reader", "basic", "reasoning", "detailed"])
+      expect(isToolViewMode(mode)).toBe(true);
+    for (const value of ["", "Reader", "compact", undefined, 3, {}])
+      expect(isToolViewMode(value)).toBe(false);
+  });
+
+  it("starts a window with no stored choice on reader", () => {
+    expect(DEFAULT_TOOL_VIEW_MODE).toBe("reader");
   });
 });
 

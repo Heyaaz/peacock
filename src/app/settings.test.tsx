@@ -656,7 +656,7 @@ describe("settings usage page", () => {
   });
 });
 
-describe("settings terminal renderer", () => {
+describe("settings appearance and terminal renderer", () => {
   const props = {
     connection: { state: "connected", backend: "gjc", label: "GJC", detail: "", workspace: "/tmp" },
     thoughtsExpanded: false,
@@ -669,6 +669,41 @@ describe("settings terminal renderer", () => {
     onCheckUpdate: () => undefined,
     onInstallUpdate: () => undefined,
   } as const;
+
+  it("restores compact layout and palette independently across settings visits", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const choose = async (label: string, option: string) => {
+      await act(async () => host.querySelector<HTMLButtonElement>(`.dropdown-trigger[aria-label="${label}"]`)?.click());
+      const entry = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find((button) => button.textContent === option);
+      expect(entry).toBeDefined();
+      await act(async () => entry?.click());
+    };
+    try {
+      await act(async () => root.render(createElement(SettingsDialog, props)));
+      await choose("테마", "Frost");
+      await choose("작업 공간 레이아웃", "간결하게");
+      expect(document.documentElement.dataset).toMatchObject({ palette: "frost", theme: "light", layout: "compact" });
+      await act(async () => root.render(null));
+      await act(async () => root.render(createElement(SettingsDialog, props)));
+      expect(host.querySelector('button[aria-label="작업 공간 레이아웃"]')?.textContent).toContain("간결하게");
+      expect(host.querySelector('button[aria-label="테마"]')?.textContent).toContain("Frost");
+      await choose("테마", "Midnight");
+      await choose("작업 공간 레이아웃", "표준");
+      expect(document.documentElement.dataset).toMatchObject({ palette: "midnight", theme: "dark", layout: "standard" });
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      window.localStorage.removeItem("peacock:workspace-layout");
+      window.localStorage.removeItem("gajae:theme");
+      delete document.documentElement.dataset.layout;
+      delete document.documentElement.dataset.palette;
+      delete document.documentElement.dataset.theme;
+      document.documentElement.style.colorScheme = "";
+    }
+  });
 
   it("picks the terminal renderer on the general page", async () => {
     // A stored choice, so the starting value does not hang on whether the test DOM has WebGL2.

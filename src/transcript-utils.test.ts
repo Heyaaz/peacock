@@ -25,6 +25,7 @@ import {
   mergeTranscriptItem,
   lastUserRequestContent,
   pendingToolApprovals,
+  readerToolSummary,
   recentUserRequests,
   searchTranscriptItems,
   summarizeToolRun,
@@ -1427,6 +1428,51 @@ describe("toolRunCollapsed", () => {
     expect(toolRunCollapsed("basic", true, "collapsed")).toBe(true);
     expect(toolRunCollapsed("basic", false, "expanded")).toBe(false);
     expect(toolRunCollapsed("reasoning", true, "collapsed")).toBe(false);
+    expect(toolRunCollapsed("reader", true, "collapsed")).toBe(false);
+  });
+});
+
+describe("readerToolSummary", () => {
+  type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
+  const toolOf = (id: string): ToolItem => tool(id) as ToolItem;
+
+  it("names an edit and counts only its own changed lines", () => {
+    const summary = readerToolSummary({
+      ...toolOf("edit-1"),
+      name: "edit",
+      targetPath: "src/retry.ts",
+      diff: "--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,1 +1,2 @@\n-old\n+new\n+another",
+    });
+    expect(summary).toMatchObject({
+      kind: "edit",
+      target: "src/retry.ts",
+      added: 2,
+      removed: 1,
+    });
+    expect(summary.diff).toContain("+new");
+  });
+
+  it("keeps a shell command and a short result for the row", () => {
+    const summary = readerToolSummary({
+      ...toolOf("bash-1"),
+      name: "bash",
+      command: JSON.stringify({ command: "bun test retry.test.ts" }),
+      output: "3 passed",
+    });
+    expect(summary.kind).toBe("bash");
+    expect(summary.command).toBe("bun test retry.test.ts");
+    expect(summary.output).toContain("3 passed");
+    expect(summary.omittedLines).toBe(0);
+  });
+
+  it("reports lines a result left out, so the row can hand it to the full card", () => {
+    const summary = readerToolSummary({
+      ...toolOf("bash-2"),
+      name: "bash",
+      output: Array.from({ length: 12 }, (_value, index) => `line ${index}`).join("\n"),
+    });
+    expect(summary.omittedLines).toBe(2);
+    expect(summary.output).toContain("line 11");
   });
 });
 

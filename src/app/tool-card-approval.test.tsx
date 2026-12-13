@@ -8,7 +8,7 @@ import type { ToolActivity } from "../backend/types";
 import { setLanguageMode } from "../i18n";
 import { ToolCard } from "./transcript-tool-card";
 import { SETTLE_MS } from "./approval-choice";
-import { ActiveApprovalContext } from "./use-approval-choice";
+import { ActiveApprovalContext, ApprovalDecisionContext } from "./use-approval-choice";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -279,6 +279,22 @@ describe("approval card choices", () => {
     });
     expect(event.defaultPrevented).toBe(false);
     expect(container.querySelector("button[data-approval-option]")).toBeNull();
+  });
+
+  it("stands its choices down while the pane's approval dock owns the decision", () => {
+    const { container } = render(mail());
+    expect(choices(container)).toHaveLength(3);
+    act(() => {
+      root!.render(
+        createElement(
+          ApprovalDecisionContext.Provider,
+          { value: "dock" },
+          createElement(ToolCard, { tool: mail(), onResolve: vi.fn() }),
+        ),
+      );
+    });
+    expect(container.querySelector("button[data-approval-option]")).toBeNull();
+    expect(container.textContent).toContain("입력창 아래 승인 패널에서 결정");
   });
 });
 

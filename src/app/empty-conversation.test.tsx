@@ -6,6 +6,17 @@ import { Transcript } from "./transcript";
 const noop = () => undefined;
 
 describe("empty conversation state", () => {
+  it("names the agent at the Reader start, not while restoring or after a read error", () => {
+    const props = {
+      sessionId: "s", onResolveTool: noop, assistantName: "Antigravity",
+      assistantKind: "antigravity", toolViewMode: "reader",
+    } as const;
+    const render = (state: { loadingPage?: boolean; pageLoadError?: string }) =>
+      renderToStaticMarkup(createElement(Transcript, { ...props, items: [], ...state }));
+    expect(render({})).toContain("<h2>Antigravity</h2>");
+    expect(render({ loadingPage: true })).not.toContain("empty-conversation--start");
+    expect(render({ pageLoadError: "unavailable" })).not.toContain("empty-conversation--start");
+  });
   it("shows the plain prompt with no meta block when none is given", () => {
     const markup = renderToStaticMarkup(
       createElement(Transcript, {

@@ -40,14 +40,15 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe("the density a phone keeps for itself", () => {
-  it("reads back what it stored, and falls back to the default for anything else", () => {
+  it("reads back what it stored, keeps an older choice, and falls back to reader for anything else", () => {
     const storage = memoryStorage();
-    expect(readPhoneToolViewMode(storage)).toBe("reasoning");
+    expect(readPhoneToolViewMode(storage)).toBe("reader");
     storePhoneToolViewMode("detailed", storage);
     expect(readPhoneToolViewMode(storage)).toBe("detailed");
-    expect(readPhoneToolViewMode(memoryStorage({ "gajae:remote.tool-view-mode": "huge" }))).toBe("reasoning");
+    expect(readPhoneToolViewMode(memoryStorage({ "gajae:remote.tool-view-mode": "basic" }))).toBe("basic");
+    expect(readPhoneToolViewMode(memoryStorage({ "gajae:remote.tool-view-mode": "huge" }))).toBe("reader");
     const broken = { getItem: () => { throw new Error("denied"); } };
-    expect(readPhoneToolViewMode(broken)).toBe("reasoning");
+    expect(readPhoneToolViewMode(broken)).toBe("reader");
   });
 
   it("is stored by the header's density menu when there is no host settings bridge", async () => {
@@ -111,6 +112,12 @@ describe("the phone's settings sheet", () => {
     expect(readStoredTheme()).toBe("light");
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(option("테마", "라이트").getAttribute("aria-checked")).toBe("true");
+    await click(option("테마", "Midnight"));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.palette).toBe("midnight");
+    await click(option("테마", "Frost"));
+    expect(readStoredTheme()).toBe("frost");
+    expect(document.documentElement.dataset.theme).toBe("light");
     await click(option("언어", "English"));
     expect(getLanguage()).toBe("en");
     expect(window.localStorage.getItem("gajae:language")).toBe("en");
@@ -124,5 +131,12 @@ describe("the phone's settings sheet", () => {
     expect(option("대화 표시 방식", "기본").getAttribute("aria-checked")).toBe("true");
     await click(option("대화 표시 방식", "상세"));
     expect(onToolViewModeChange).toHaveBeenCalledExactlyOnceWith("detailed");
+  });
+
+  it("offers the reader density and shows the choice it was given", async () => {
+    const { onToolViewModeChange } = await mount("reader");
+    expect(option("대화 표시 방식", "리더").getAttribute("aria-checked")).toBe("true");
+    await click(option("대화 표시 방식", "리더"));
+    expect(onToolViewModeChange).toHaveBeenCalledWith("reader");
   });
 });

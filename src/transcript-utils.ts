@@ -1,7 +1,8 @@
-import type { SessionStatus, TranscriptItem } from "./backend/types";
+import type { SessionStatus, ToolActivity, ToolViewMode, TranscriptItem } from "./backend/types";
 import { approveChoice, rejectChoice } from "./app/approval-choice";
 import { t } from "./i18n";
 import { isDefaultSessionTitle } from "../shared/session-title";
+import { summarizeTool } from "./app/tool-summary";
 import {
   transcriptDelivery,
   transcriptItemEqual,
@@ -828,7 +829,7 @@ export type ToolRunManualState = "auto" | "expanded" | "collapsed";
  * keeps the failure count so collapsing does not hide what happened.
  */
 export function toolRunCollapsed(
-  toolViewMode: "basic" | "reasoning" | "detailed",
+  toolViewMode: ToolViewMode,
   needsAttention: boolean,
   manual: ToolRunManualState,
 ): boolean {
@@ -908,6 +909,75 @@ export function summarizeToolRun(
     deniedCount,
     approvalRequiredCount,
     allCompleted: failedCount === 0 && deniedCount === 0 && approvalRequiredCount === 0,
+  };
+}
+
+/** The tool family a reader row names and draws an icon for. */
+export type ReaderToolKind =
+  | "bash"
+  | "read"
+  | "edit"
+  | "write"
+  | "search"
+  | "task"
+  | "todo"
+  | "other";
+
+function readerToolKind(name: string): ReaderToolKind {
+  const key = name.toLowerCase();
+  if (key === "bash" || key === "shell") return "bash";
+  if (key === "edit") return "edit";
+  if (key === "write") return "write";
+  if (key === "read") return "read";
+  if (
+    key === "search" ||
+    key === "find" ||
+    key === "web_search" ||
+    key === "search_tool_bm25"
+  )
+    return "search";
+  if (key === "task" || key === "subagent") return "task";
+  if (key === "todo_write") return "todo";
+  return "other";
+}
+
+/** One reader row's content: what it names, what changed, and the detail it unfolds. */
+export interface ReaderToolSummary {
+  kind: ReaderToolKind;
+  /** The file the call touched, when it touched one. */
+  target?: string;
+  /** What was read or written of that file, e.g. "줄 12 · 40줄". */
+  detail?: string;
+  /** A shell command, already compacted for one line. */
+  command?: string;
+  /** An edit's diff, unfolded in place. */
+  diff?: string;
+  added: number;
+  removed: number;
+  /** The result the row unfolds; absent when there is nothing worth showing. */
+  output?: string;
+  /** Lines the compact result left out above what it shows. */
+  omittedLines: number;
+}
+
+/**
+ * What a reader row shows without opening the full tool card. It shares the
+ * card's summarizer, so the compact row and the full card agree on a call's
+ * target, command and result.
+ */
+export function readerToolSummary(tool: ToolActivity): ReaderToolSummary {
+  const summary = summarizeTool(tool);
+  const counts = tool.diff ? toolDiffCounts(tool.diff) : { added: 0, removed: 0 };
+  return {
+    kind: readerToolKind(tool.name),
+    target: summary.target?.path ?? summary.diffPath ?? tool.targetPath,
+    detail: summary.target?.detail,
+    command: summary.command,
+    diff: tool.diff,
+    added: counts.added,
+    removed: counts.removed,
+    output: summary.output?.text,
+    omittedLines: summary.output?.omittedLines ?? 0,
   };
 }
 

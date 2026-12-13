@@ -5,6 +5,7 @@ import { GajaeProgressRow } from "./gajae-progress";
 import { gajaeEmoticonFor } from "../transcript-utils";
 import { setLanguageMode } from "../i18n";
 import { LoginHintContext } from "./login-hint";
+import { ApprovalDecisionContext } from "./use-approval-choice";
 
 afterEach(() => setLanguageMode("ko"));
 
@@ -86,6 +87,28 @@ describe("GajaeProgressRow", () => {
     expect(markup).toContain("완료");
     expect(markup).not.toContain("초 작업");
     expect(markup).not.toContain("gajae-progress-time");
+  });
+});
+
+describe("approval decision ownership", () => {
+  it("leaves the approval choice to the pane's dock when it owns decisions", () => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        ApprovalDecisionContext.Provider,
+        { value: "dock" },
+        createElement(GajaeProgressRow, {
+          kind: "approval",
+          label: "승인 필요",
+          approval: {
+            toolId: "call-1",
+            deny: { optionId: "no", name: "Reject" },
+            allow: { optionId: "yes", name: "Allow" },
+          },
+        }),
+      ),
+    );
+    expect(markup).not.toContain("gajae-progress-button");
+    expect(markup).toContain("승인 필요");
   });
 });
 

@@ -19,7 +19,9 @@ function storage(initial?: string) {
 }
 
 describe("theme preference", () => {
-  it("recognizes only the three supported modes", () => {
+  it("recognizes the built-in modes and palettes", () => {
+    expect(isThemeMode("frost")).toBe(true);
+    expect(isThemeMode("midnight")).toBe(true);
     expect(isThemeMode("light")).toBe(true);
     expect(isThemeMode("dark")).toBe(true);
     expect(isThemeMode("system")).toBe(true);
@@ -53,5 +55,15 @@ describe("theme preference", () => {
     expect(applyThemeMode("light", root as unknown as HTMLElement)).toBe("light");
     expect(root.dataset.theme).toBe("light");
     expect(root.style.colorScheme).toBe("light");
+    for (const palette of ["frost", "midnight"] as const) {
+      storeTheme(palette, values);
+      expect(readStoredTheme(values)).toBe(palette);
+      const base = palette === "frost" ? "light" : "dark";
+      expect(applyThemeMode(palette, root as unknown as HTMLElement)).toBe(base);
+      expect(root.dataset).toMatchObject({ theme: base, palette });
+      expect(root.style.colorScheme).toBe(base);
+    }
+    applyThemeMode("dark", root as unknown as HTMLElement);
+    expect(root.dataset.palette).toBeUndefined();
   });
 });

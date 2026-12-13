@@ -17,6 +17,8 @@ import { isTextEntryTarget, modalDialogOpen } from "./shell-model";
  * takes its own keys, whichever it is.
  */
 export const ActiveApprovalContext = createContext<string | undefined>(undefined);
+/** Set by a pane whose approval UI is the one place to answer it; the transcript cards stand down. */
+export const ApprovalDecisionContext = createContext<"card" | "dock">("card");
 
 /** The element an option's own attribute marks, so a key on any other control in the card is left alone. */
 const OPTION_SELECTOR = "[data-approval-option]";

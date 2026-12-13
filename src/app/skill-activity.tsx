@@ -12,6 +12,7 @@ export type SkillArgsView = "hidden" | "line" | "full";
 
 /** The transcript's display mode decides where each card starts. */
 export const SKILL_ARGS_VIEW: Record<ToolViewMode, SkillArgsView> = {
+  reader: "line",
   basic: "hidden",
   reasoning: "line",
   detailed: "full",
