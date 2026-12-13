@@ -64,6 +64,23 @@ async function mount(props: Partial<Parameters<typeof ChatHeader>[0]> = {}) {
 const toggle = () => host.querySelector<HTMLButtonElement>("[data-panel-toggle]");
 const actionButtons = () => [...host.querySelectorAll<HTMLButtonElement>(".chat-header__actions button")];
 
+describe("conversation display mode", () => {
+  it("labels the per-conversation control and reports its selection", async () => {
+    const handlers = await mount({ toolViewMode: "reader" });
+    expect(host.querySelector(".tool-view-mode-label")?.textContent).toBe("대화 표시");
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '.tool-view-mode-toggle .dropdown-trigger',
+    )!;
+    expect(trigger.textContent).toContain("리더");
+    await act(async () => trigger.click());
+    const option = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+      (button) => button.textContent?.includes("상세"),
+    )!;
+    await act(async () => option.click());
+    expect(handlers.changeToolViewMode).toHaveBeenCalledWith("detailed");
+  });
+});
+
 describe("the panel button", () => {
   it("is the one control the header has for every panel", async () => {
     await mount({ onTogglePanels: vi.fn() });

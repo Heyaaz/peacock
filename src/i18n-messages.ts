@@ -148,6 +148,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "뒤로 옮기기": "Move later",
   "대화 인덱스를 검색하는 중…": "Searching conversation index…",
   "대화 표시 방식": "Conversation display",
+  "대화 표시": "Conversation",
   "대화로 돌아가기": "Back to conversation",
   댓글: "Comments",
   "더 보기": "Show more",

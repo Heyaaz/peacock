@@ -4381,9 +4381,27 @@ button.diff-line-number:hover {
 .tool-view-mode-toggle {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   color: var(--text-secondary);
   -webkit-app-region: no-drag;
+}
+.tool-view-mode-toggle::before {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--border);
+  content: "";
+}
+.tool-view-mode-label {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+@media (max-width: 1100px) {
+  .tool-view-mode-toggle::before,
+  .tool-view-mode-label {
+    display: none;
+  }
 }
 .tool-view-mode-toggle .dropdown-trigger {
   width: auto;

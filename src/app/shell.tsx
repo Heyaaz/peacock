@@ -143,6 +143,7 @@ import {
 import {
   DEFAULT_MODEL_PRESET,
   DEFAULT_NOTIFICATION_PREFERENCES,
+  type ToolViewMode,
 } from "../../shared/agent-contract";
 import {
   DEFAULT_DESKTOP_INTEGRATION,
@@ -151,6 +152,13 @@ import type { NewSessionPrefill } from "../../shared/settings-ipc";
 import type { NewSessionChoice } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
 import { EmptyWorkspaceAgents } from "./empty-workspace-agents";
+import {
+  conversationViewMode,
+  readConversationViewModes,
+  storeConversationViewModes,
+  withConversationViewMode,
+  type ConversationViewModes,
+} from "./conversation-view-mode";
 import {
   EMPTY_TRANSCRIPT_PAGE_STATE,
   composerTurnLive,
@@ -345,6 +353,9 @@ export default function App() {
   // The whole object the store answered with is kept, not only the label the sidebar
   // renders: the reasoning-card preference is a field of it, and a card toggles that
   // one field through the bridge without touching the rest.
+  const [conversationViewModes, setConversationViewModes] = useState<ConversationViewModes>(
+    readConversationViewModes,
+  );
   const [preferences, setPreferences] = useState<AgentControlPreferences>({
     workspace: "",
     workspaceLabel: t("내 작업 공간"),
@@ -749,6 +760,21 @@ export default function App() {
 
   const selectedSession =
     sessions.find((session) => session.id === selectedId) ?? null;
+  const conversationSessionId = selectedSession?.id;
+  const conversationToolViewMode = conversationSessionId
+    ? conversationViewMode(conversationViewModes, conversationSessionId, preferences.toolViewMode)
+    : preferences.toolViewMode;
+  const changeConversationToolViewMode = useCallback(
+    (mode: ToolViewMode) => {
+      if (!conversationSessionId) return;
+      setConversationViewModes((current) => {
+        const next = withConversationViewMode(current, conversationSessionId, mode);
+        storeConversationViewModes(next);
+        return next;
+      });
+    },
+    [conversationSessionId],
+  );
   // A session or the files panel that belongs to a remote machine waits on that machine; the
   // connection line says so once, and the panel keeps its own errors to itself meanwhile.
   const machineConnection = useMachineConnection(window.agentControlDesktop?.mesh, [
@@ -1501,6 +1527,13 @@ export default function App() {
     setPreferences,
     setAppError,
     setAppNotice,
+  );
+  const changeDefaultAndCurrentToolViewMode = useCallback(
+    (mode: ToolViewMode) => {
+      changeToolViewMode(mode);
+      changeConversationToolViewMode(mode);
+    },
+    [changeConversationToolViewMode, changeToolViewMode],
   );
   const startFork = useCallback((session: AgentSession) => {
     void handlersRef.current.forkSession(session);
@@ -2315,8 +2348,8 @@ export default function App() {
             surface={viewSurface}
             setSurface={setViewSurface}
             setTerminalMounted={setTerminalMounted}
-            toolViewMode={preferences.toolViewMode}
-            changeToolViewMode={changeToolViewMode}
+            toolViewMode={conversationToolViewMode}
+            changeToolViewMode={changeConversationToolViewMode}
             terminalAgent={agentChat !== null || rpcChat !== null}
             surfaceToggle={!rpcChat && (!agentChat || agentTerminalReachable)}
             panelsOpen={launcherShown || sidePanelsShown}
@@ -2349,7 +2382,7 @@ export default function App() {
             <section
               className={`conversation conversation--${selectedSession.phase === "compacting" ? "compacting" : selectedSession.status}`}
               hidden={viewSurface === "terminal"}
-              data-chat-view={preferences.toolViewMode}
+              data-chat-view={conversationToolViewMode}
             >
               {findOpen && (
                 <ConversationFindBar
@@ -2393,7 +2426,7 @@ export default function App() {
                 compacting={selectedSession.phase === "compacting"}
                 thoughtsExpanded={preferences.thoughtsExpanded}
                 onToggleThoughtsExpanded={toggleThoughtsExpanded}
-                toolViewMode={preferences.toolViewMode}
+                toolViewMode={conversationToolViewMode}
                 revealItemId={
                   revealTarget?.sessionId === selectedSession.id
                     ? revealTarget.itemId
@@ -2896,8 +2929,8 @@ export default function App() {
       )}
       {phoneSettingsOpen && (
         <PhoneSettingsSheet
-          toolViewMode={preferences.toolViewMode}
-          onToolViewModeChange={changeToolViewMode}
+          toolViewMode={conversationToolViewMode}
+          onToolViewModeChange={changeDefaultAndCurrentToolViewMode}
           onClose={closePhoneSettings}
         />
       )}
