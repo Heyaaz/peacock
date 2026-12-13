@@ -144,6 +144,18 @@ describe("login shell session", () => {
     expect(ptyEnvironment({ LC_ALL: "en_US.UTF-8" }, "/work", "ko")).not.toHaveProperty("LANG");
   });
 
+  it("tells CLI auto themes whether the terminal background is light or dark", () => {
+    expect(ptyEnvironment({ HOME: "/h" }, "/work", "ko", "light")).toMatchObject({
+      COLORFGBG: "0;15",
+    });
+    expect(ptyEnvironment({ HOME: "/h" }, "/work", "ko", "dark")).toMatchObject({
+      COLORFGBG: "15;0",
+    });
+    expect(ptyEnvironment({ HOME: "/h", COLORFGBG: "1;2" }, "/work")).toMatchObject({
+      COLORFGBG: "1;2",
+    });
+  });
+
   it("hands the spawned shell that environment", () => {
     let spawned: Record<string, string> | undefined;
     const session = openLoginShell({

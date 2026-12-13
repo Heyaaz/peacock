@@ -1,11 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../i18n";
-import type {
-  TerminalAttentionEvent,
-  TerminalExitEvent,
-  TerminalOutputEvent,
-  TerminalViewBridge,
+import {
+  terminalColorSchemeModeReply,
+  terminalColorSchemeReport,
+  terminalDisplayColorReport,
+  type TerminalAttentionEvent,
+  type TerminalColorScheme,
+  type TerminalExitEvent,
+  type TerminalOutputEvent,
+  type TerminalViewBridge,
 } from "../../shared/terminal-ipc";
 import { useTerminalRenderer } from "./terminal-renderer-pref";
 import {
@@ -122,6 +126,21 @@ function XtermTerminalView({
   const resolvedThemeRef = useRef(resolvedTheme);
   appearanceRef.current = appearance;
   resolvedThemeRef.current = resolvedTheme;
+  const liveIdRef = useRef<string | undefined>(undefined);
+  const bridgeRef = useRef<TerminalViewBridge | undefined>(undefined);
+  const backendRef = useRef<"hc" | "pty" | undefined>(undefined);
+  const passiveRef = useRef(false);
+  const replayingRef = useRef(false);
+  const colorSchemeReportingRef = useRef(false);
+  const lastSchemeRef = useRef<TerminalColorScheme>(resolvedTheme.isLight ? "light" : "dark");
+  const writeColorSchemeReport = useCallback(() => {
+    const id = liveIdRef.current;
+    if (!id || passiveRef.current || replayingRef.current) return;
+    bridgeRef.current?.write(
+      id,
+      terminalColorSchemeReport(resolvedThemeRef.current.isLight ? "light" : "dark"),
+    );
+  }, []);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -225,6 +244,7 @@ function XtermTerminalView({
   useLayoutEffect(() => {
     const host = hostRef.current;
     const bridge = bridgeProp ?? window.agentControlDesktop?.terminal;
+    bridgeRef.current = bridge;
     if (!host || !bridge) {
       setPhase("error");
       setDetail(t("터미널은 데스크톱 앱에서만 사용할 수 있습니다"));
@@ -354,6 +374,29 @@ function XtermTerminalView({
         },
       });
       term.open(host);
+      // xterm.js has no mode 2031 support: answer DECRQM probes, track subscription,
+      // and answer color-scheme queries so auto-themed CLIs follow Peacock like Ghostty.
+      term.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => {
+        if (params[0] !== 2031) return false;
+        const id = liveIdRef.current;
+        if (id && !passiveRef.current && !replayingRef.current) {
+          bridgeRef.current?.write(id, terminalColorSchemeModeReply(colorSchemeReportingRef.current));
+        }
+        return true;
+      });
+      term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
+        if (params.includes(2031)) colorSchemeReportingRef.current = true;
+        return false;
+      });
+      term.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
+        if (params.includes(2031)) colorSchemeReportingRef.current = false;
+        return false;
+      });
+      term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
+        if (!params.includes(996)) return false;
+        writeColorSchemeReport();
+        return true;
+      });
       term.onData((data) => {
         if (liveId) bridge.write(liveId, data);
       });
@@ -394,11 +437,15 @@ function XtermTerminalView({
           cwd,
           cols: term.cols,
           rows: term.rows,
+          colorScheme: resolvedThemeRef.current.isLight ? "light" : "dark",
           ...(session ? { session } : {}),
           ...(session && restart ? { restart: true } : {}),
         });
         if (disposed) return;
         liveId = started.id;
+        liveIdRef.current = started.id;
+        backendRef.current = started.backend;
+        passiveRef.current = Boolean(started.grid);
         remote = started.remote === true;
         if (started.grid) {
           grid = { cols: started.grid.cols, rows: started.grid.rows };
@@ -412,7 +459,12 @@ function XtermTerminalView({
         }
         setShellId(started.id);
         setNotice(started.notice ?? "");
-        if (started.replay) term.write(started.replay);
+        if (started.replay) {
+          replayingRef.current = true;
+          term.write(started.replay, () => {
+            replayingRef.current = false;
+          });
+        }
         const accept = (event: { id: string }): boolean => event.id === started.id;
         removeOutput = bridge.onOutput((event: TerminalOutputEvent) => {
           if (!accept(event)) return;
@@ -463,6 +515,12 @@ function XtermTerminalView({
 
     return () => {
       disposed = true;
+      liveIdRef.current = undefined;
+      bridgeRef.current = undefined;
+      backendRef.current = undefined;
+      passiveRef.current = false;
+      replayingRef.current = false;
+      colorSchemeReportingRef.current = false;
       resizeObserver?.disconnect();
       removeOutput();
       removeExit();
@@ -477,7 +535,7 @@ function XtermTerminalView({
       // hear about a view it was told about. The chat surface's shell ends here.
       if (!session || startRequested) void bridge.dispose(token);
     };
-  }, [cwd, epoch, session, bridgeProp]);
+  }, [cwd, epoch, session, bridgeProp, writeColorSchemeReport]);
 
   // Apply appearance & theme changes live without recreating the PTY session
   useEffect(() => {
@@ -488,6 +546,22 @@ function XtermTerminalView({
     term.options.lineHeight = appearance.lineHeight;
     fitRef.current?.();
   }, [appearance.fontSize, appearance.lineHeight, appearance.padding, resolvedTheme]);
+
+  useEffect(() => {
+    const nextScheme: TerminalColorScheme = resolvedTheme.isLight ? "light" : "dark";
+    const schemeChanged = nextScheme !== lastSchemeRef.current;
+    lastSchemeRef.current = nextScheme;
+    if (schemeChanged && colorSchemeReportingRef.current) writeColorSchemeReport();
+    const id = liveIdRef.current;
+    if (id && backendRef.current === "hc" && !passiveRef.current) {
+      const report = terminalDisplayColorReport({
+        foreground: resolvedTheme.foreground,
+        background: resolvedTheme.background,
+        cursor: resolvedTheme.xterm.cursor,
+      });
+      if (report) bridgeRef.current?.write(id, report);
+    }
+  }, [resolvedTheme, writeColorSchemeReport]);
 
   useEffect(() => {
     activeRef.current = active;

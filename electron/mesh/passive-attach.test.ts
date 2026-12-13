@@ -196,6 +196,7 @@ describe("CoreAttachSession, passive (a phone's viewer)", () => {
     expect(typedOnly("\x1b[24;80R")).toBe("");
     expect(typedOnly("\x1b[?1;2c\x1b[>1;10;0c")).toBe("");
     expect(typedOnly("\x1b[?2004;1$y")).toBe("");
+    expect(typedOnly("\x1b[?997;1n\x1b[?997;2n")).toBe("");
     expect(typedOnly("\x1b]10;rgb:ffff/ffff/ffff\x07")).toBe("");
     expect(typedOnly("\x1bP>|xterm\x1b\\")).toBe("");
     expect(typedOnly("\x1b[8;24;80t")).toBe("");

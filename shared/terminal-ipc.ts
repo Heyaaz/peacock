@@ -110,6 +110,57 @@ export interface TerminalSessionCreateInput {
   machineName?: string;
 }
 
+export type TerminalColorScheme = "dark" | "light";
+
+/**
+ * The terminal background a CLI should assume. `COLORFGBG` is the long-standing
+ * hint terminal applications use to pick a light or dark auto theme.
+ */
+export function terminalColorEnvironment(
+  colorScheme: TerminalColorScheme | undefined,
+): Record<string, string> {
+  if (!colorScheme) return {};
+  return { COLORFGBG: colorScheme === "light" ? "0;15" : "15;0" };
+}
+
+/** A mode 2031 color-scheme report: dark = 1, light = 2. */
+export function terminalColorSchemeReport(colorScheme: TerminalColorScheme): string {
+  return `\x1b[?997;${colorScheme === "dark" ? 1 : 2}n`;
+}
+
+/** A DECRPM reply to `CSI ? 2031 $ p`: 1 = set (subscribed), 2 = reset (supported, off). */
+export function terminalColorSchemeModeReply(enabled: boolean): string {
+  return `\x1b[?2031;${enabled ? 1 : 2}$y`;
+}
+
+function oscHexToRgb(hex: string): string | undefined {
+  const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(hex.trim());
+  if (!match) return undefined;
+  const r = match[1]!.toLowerCase();
+  const g = match[2]!.toLowerCase();
+  const b = match[3]!.toLowerCase();
+  return `rgb:${r}${r}/${g}${g}/${b}${b}`;
+}
+
+/**
+ * OSC 10/11/12 colour replies for herdr-core's `CoreAttachSession.takeReplies()`,
+ * so display facts stay in sync when Peacock's theme changes without a focus cycle.
+ */
+export function terminalDisplayColorReport(colors: {
+  foreground: string;
+  background: string;
+  cursor?: string;
+}): string {
+  let out = "";
+  const fg = oscHexToRgb(colors.foreground);
+  if (fg) out += `\x1b]10;${fg}\x1b\\`;
+  const bg = oscHexToRgb(colors.background);
+  if (bg) out += `\x1b]11;${bg}\x1b\\`;
+  const cursor = colors.cursor ? oscHexToRgb(colors.cursor) : undefined;
+  if (cursor) out += `\x1b]12;${cursor}\x1b\\`;
+  return out;
+}
+
 export interface TerminalStartRequest {
   /** Working directory. Main ignores anything that is not an existing directory. */
   cwd?: string;
@@ -123,6 +174,8 @@ export interface TerminalStartRequest {
   restart?: boolean;
   cols?: number;
   rows?: number;
+  /** The resolved terminal background, for CLI auto themes (COLORFGBG / mode 2031). */
+  colorScheme?: TerminalColorScheme;
   /**
    * Pairs this start with the dispose that ends its view. A dispose for the same
    * token wins even when it is processed first. A session's shell sends output

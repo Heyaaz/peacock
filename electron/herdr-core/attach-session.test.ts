@@ -5,6 +5,7 @@
 /* eslint-disable no-control-regex */
 import { describe, expect, it } from "vitest";
 import { CoreAttachSession, TERMINAL_HISTORY_LINES } from "./attach-session.js";
+import { terminalDisplayColorReport } from "../../shared/terminal-ipc.js";
 import { encodeFrame, FRAME_AUTOMATIC_INPUT, FRAME_CLOSE, FRAME_CREDIT, FRAME_DATA, FRAME_FACTS, FRAME_FOCUS, FRAME_RESIZE, type Frame, HcConnection, type HcTransport, makeFrameReader } from "./connection.js";
 
 const CHANNEL = 7;
@@ -231,6 +232,18 @@ describe("CoreAttachSession", () => {
     session.write("\x1b]11;rgb:1818/1818/1818\x07b");
     await core.until(FRAME_DATA, 2);
     expect(core.of(FRAME_FACTS)).toHaveLength(1);
+    // live theme change: updated OSC 10/11/12 replies refresh hc facts without sending PTY input
+    session.write(
+      terminalDisplayColorReport({ foreground: "#263e49", background: "#f3fafc", cursor: "#096f79" }),
+    );
+    await core.until(FRAME_FACTS, 2);
+    expect(JSON.parse(new TextDecoder().decode(core.of(FRAME_FACTS)[1]!.payload))).toEqual({
+      fg: "#263e49",
+      bg: "#f3fafc",
+      cursor: "#096f79",
+      cell: [9, 17],
+    });
+    expect(core.of(FRAME_DATA)).toHaveLength(2);
   });
 
   it("turns focus reports into hc's FOCUS, asks again on focus, and keeps focus reports on", async () => {

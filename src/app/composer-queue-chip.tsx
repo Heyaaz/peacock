@@ -15,6 +15,11 @@ export interface QueueChipProps {
   disabled?: boolean;
   /** This chip is what an Enter in the empty composer delivers right now. */
   enterHint?: boolean;
+  /**
+   * Delivers a waiting steer now. A phone has no Enter to press with an empty
+   * composer, so the touch layout draws this as a button instead of the hint.
+   */
+  onDeliverNow?: () => void;
 }
 
 /** Tells the person that an empty Enter delivers this chip now instead of waiting. */
@@ -33,7 +38,7 @@ function EnterHint() {
  * explicit on both: the composer is a form, so a bare button here would submit the
  * draft the user is trying to take a request out of.
  */
-export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMoveDown, reorderable = false, disabled = false, enterHint = false }: QueueChipProps) {
+export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMoveDown, reorderable = false, disabled = false, enterHint = false, onDeliverNow }: QueueChipProps) {
   // Already with the runtime: the chip is a receipt until the transcript records
   // the message, so it has no pull, discard, or send control to offer.
   if (entry.delivered)
@@ -43,6 +48,10 @@ export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMov
         <em>{t("전달 대기")}</em>
         <span className="composer-queue-text">{entry.text}</span>
         {enterHint && <EnterHint />}
+        {onDeliverNow && (
+          <button type="button" className="composer-queue-send composer-queue-deliver" disabled={disabled}
+            title={t("지금 단계를 멈추고 바로 반영합니다")} onClick={onDeliverNow}>{t("지금 반영")}</button>
+        )}
       </span>
     );
   const missing = entry.missingAttachments ?? [];

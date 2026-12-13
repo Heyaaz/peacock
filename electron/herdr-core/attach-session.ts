@@ -103,7 +103,7 @@ export interface CoreAttachOptions {
  * position (CPR), secondary and tertiary device attributes, mode reports (DECRPM), window reports, and any
  * OSC or DCS answer. Typing makes none of them, except a modified F3 that also reads as a CPR.
  */
-const AUTOMATIC_REPLY = /\x1b\[\d+;\d+R|\x1b\[[>=][\d;]*c|\x1b\[\??[\d;]*\$y|\x1b\[\d+(?:;\d+){1,2}t|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g;
+const AUTOMATIC_REPLY = /\x1b\[\d+;\d+R|\x1b\[[>=][\d;]*c|\x1b\[\??[\d;]*\$y|\x1b\[\?997;[12]n|\x1b\[\d+(?:;\d+){1,2}t|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g;
 
 /** What a passive viewer may pass on: what was typed, with every automatic reply taken out. */
 export function typedOnly(data: string): string {

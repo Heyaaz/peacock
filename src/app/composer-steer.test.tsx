@@ -120,6 +120,29 @@ describe("running composer Enter", () => {
     } finally { await test.close(); clock.mockRestore(); }
   });
 
+  it("gives the waiting steer a tap control for a phone, which has no Enter to press", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await mount({ runningSubmission: "steer" });
+    try {
+      await act(async () => saveComposerQueue(test.sessionId, []));
+      const input = test.node.querySelector("textarea")!;
+      input.focus();
+      await type(input, "change course");
+      await pressEnter(input);
+      await releaseEnter(input);
+      const button = test.node.querySelector<HTMLButtonElement>(".composer-queue-item--delivered .composer-queue-deliver")!;
+      expect(button.textContent).toBe("지금 반영");
+      // A typed draft does not take the button away: a tap is never ambiguous.
+      await type(input, "draft");
+      await act(async () => { button.click(); });
+      expect(test.flush).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("draft");
+      expect(composerQueue(test.sessionId)).toEqual([
+        expect.objectContaining({ text: "change course", delivered: true }),
+      ]);
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+
   it("keeps a plain Enter behind an existing queue under the steer preference", async () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
     const test = await mount({ runningSubmission: "steer" });

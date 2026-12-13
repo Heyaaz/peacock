@@ -1643,6 +1643,7 @@ export const Composer = memo(function Composer({
           queue={pendingQueue}
           readOnly={readOnly}
           enterHintId={enterHintId}
+          onDeliverNow={running && !readOnly ? () => { void deliverSteersNow(); } : undefined}
           onMove={moveQueuedEntry}
           onPull={(id) => pullQueuedEntry({ id })}
           onDiscard={discardQueuedEntry}

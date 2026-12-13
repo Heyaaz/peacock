@@ -1,4 +1,4 @@
-import type { TerminalSessionRecord } from "../shared/terminal-ipc.js";
+import type { TerminalColorScheme, TerminalSessionRecord } from "../shared/terminal-ipc.js";
 import type { TerminalControlFrame } from "./terminal-session.js";
 
 /** How a view's shell ended, or that the view lost it while it may still run. */
@@ -25,6 +25,8 @@ export interface SessionTerminalRequest {
   record: TerminalSessionRecord;
   cols?: number;
   rows?: number;
+  /** The view's resolved terminal background, for CLI auto themes. */
+  colorScheme?: TerminalColorScheme;
   /** End the session's running shell and start a fresh one. */
   restart: boolean;
   onData(data: string): void;

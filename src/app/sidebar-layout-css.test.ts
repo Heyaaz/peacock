@@ -86,6 +86,14 @@ describe("sidebar state dots", () => {
     // Frost's accent is teal; unread uses the palette's blue instead.
     expect(rule(source, ".unread-dot")).toContain("background: var(--info)");
   });
+
+  it("keeps the news mark that stands in for the state dot on the 76px rail", async () => {
+    const source = await css;
+    const rail = source.slice(source.indexOf("@media (min-width: 561px) and (max-width: 720px) {\n  .sidebar {"));
+    const hidden = rail.match(/([^{}]*)\{\s*display: none;/u)?.[1] ?? "";
+    expect(hidden).toContain(".unread-dot:not(.unread-dot--state)");
+    expect(hidden).not.toMatch(/\.unread-dot,/u);
+  });
 });
 
 describe("the grip and the way back", () => {

@@ -124,6 +124,19 @@ describe("HcSessionTerminals", () => {
     expect(attaches[0]!.params).toMatchObject({ terminal: "t1", cols: 90, rows: 30, history: 2000 });
   });
 
+  it("starts a shell with the view's resolved color scheme", async () => {
+    const { access, calls } = fakeCore();
+    const store = fakeStore([record("terminal-a")]);
+    const terminals = new HcSessionTerminals(access, store, SHELL);
+    await terminals.open({
+      record: record("terminal-a"),
+      restart: false,
+      colorScheme: "light",
+      ...noop,
+    });
+    expect(calls[0]?.params.env).toEqual({ COLORFGBG: "0;15" });
+  });
+
   it("attaches to the session's running shell instead of starting another", async () => {
     const { access, calls } = fakeCore([{ address: "t4", state: "live", labels: { [SESSION_LABEL]: "terminal-a" } }]);
     const store = fakeStore([record("terminal-a", { coreId: "core-1", terminalAddress: "t4" })]);

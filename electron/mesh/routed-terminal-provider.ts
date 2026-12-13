@@ -1,4 +1,7 @@
-import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
+import {
+  terminalColorEnvironment,
+  type TerminalSessionRecord,
+} from "../../shared/terminal-ipc.js";
 import { CoreAttachSession } from "../herdr-core/attach-session.js";
 import { HcError, type HcConnection } from "../herdr-core/connection.js";
 import { AGENT_LABEL, SESSION_LABEL, type TerminalBindingStore } from "../herdr-core/terminals.js";
@@ -169,9 +172,11 @@ export class RoutedTerminalProvider implements SessionTerminalProvider {
       const rows = clampTerminalDimension(request.rows ?? 24);
       const cwd = record.workspace && record.workspace !== "~" ? record.workspace : undefined;
       const argv = record.remoteArgv && record.remoteArgv.length > 0 ? record.remoteArgv : undefined;
+      const env = terminalColorEnvironment(request.colorScheme);
       const started = await hc.call("terminal.run", {
         ...(argv ? { argv } : {}),
         ...(cwd ? { cwd } : {}),
+        ...(Object.keys(env).length > 0 ? { env } : {}),
         labels: { [SESSION_LABEL]: record.id, [AGENT_LABEL]: record.agentKind ?? "shell" },
         no_parent: true,
         no_notify: true,

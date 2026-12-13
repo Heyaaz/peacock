@@ -180,6 +180,8 @@ open; `MAP_ROOT` is exported.
   when it reads a steer, so its bubble lands when agy starts its next step after it.
   The chip an empty Enter would act on carries an `↵ Enter` mark: with the box empty,
   Enter stops the open step and delivers the waiting steer (or the held queue) now.
+  A touch screen (`hover: none`, the phone client) has no Enter to press, so it hides
+  the mark and gives the waiting steer chip a `지금 반영` button that does the same.
   Empty Enter first tries to stop the owned turn, then releases the held
   requests in order.
 - Plain text while a turn runs is held when the saved Enter-while-running preference is

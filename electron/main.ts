@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   Notification,
   powerMonitor,
@@ -1004,7 +1005,13 @@ herdrAgents =
         endTerminal: (record) => hcTerminals.kill(record),
         // a parallel run's attempt starts its terminal with no window: open it and let go at once
         startTerminal: async (record) => {
-          const handle = await hcTerminals.open({ record, restart: false, onData: () => undefined, onExit: () => undefined });
+          const handle = await hcTerminals.open({
+            record,
+            colorScheme: nativeTheme.shouldUseDarkColors ? "dark" : "light",
+            restart: false,
+            onData: () => undefined,
+            onExit: () => undefined,
+          });
           handle.detach();
         },
         detect: (id) => agentDetector.detect(id),
