@@ -2,7 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 // wterm's stylesheet (its package exports it as `@wterm/dom/css` too, which TypeScript cannot resolve)
 import "@wterm/dom/src/terminal.css";
 import type { WTerm } from "@wterm/dom";
-import type { TerminalAttentionEvent, TerminalExitEvent, TerminalOutputEvent } from "../../shared/terminal-ipc";
+import {
+  terminalDisplayColorReport,
+  type TerminalAttentionEvent,
+  type TerminalExitEvent,
+  type TerminalOutputEvent,
+  type TerminalViewBridge,
+} from "../../shared/terminal-ipc";
 import { t } from "../i18n";
 import { acquireGhosttyCore } from "../doriterm/ghostty-wasm/engine-pool";
 import { KittyPngTranscoder } from "../doriterm/terminal/kitty-png";
@@ -117,6 +123,8 @@ export function GhosttyTerminalView({
   const termRef = useRef<WTerm | null>(null);
   const pacerRef = useRef<OutputPacer | null>(null);
   const liveIdRef = useRef<string | undefined>(undefined);
+  const bridgeRef = useRef<TerminalViewBridge | undefined>(undefined);
+  const backendRef = useRef<"hc" | "pty" | undefined>(undefined);
   const activeRef = useRef(active);
   const hiddenRef = useRef(hidden);
   const liveCwdRef = useRef(cwd);
@@ -193,6 +201,7 @@ export function GhosttyTerminalView({
   useLayoutEffect(() => {
     const host = hostRef.current;
     const bridge = window.agentControlDesktop?.terminal;
+    bridgeRef.current = bridge;
     if (!host || !bridge) {
       setPhase("error");
       setDetail(t("터미널은 데스크톱 앱에서만 사용할 수 있습니다"));
@@ -208,6 +217,8 @@ export function GhosttyTerminalView({
     restartRef.current = false;
     let liveId: string | undefined;
     liveIdRef.current = undefined;
+    backendRef.current = undefined;
+    let replaying = false;
     let disposed = false;
     let startRequested = false;
     let removeOutput = (): void => undefined;
@@ -254,7 +265,7 @@ export function GhosttyTerminalView({
         autoResize: true,
         scrollbackLines: 5000,
         onData: (data) => {
-          if (liveId) bridge.write(liveId, data);
+          if (liveId && !replaying) bridge.write(liveId, data);
         },
         onBinary: (data) => {
           if (liveId) bridge.write(liveId, String.fromCharCode(...data));
@@ -405,16 +416,19 @@ export function GhosttyTerminalView({
           cwd,
           cols: term.cols || 80,
           rows: term.rows || 24,
+          colorScheme: resolvedThemeRef.current.isLight ? "light" : "dark",
           ...(session ? { session } : {}),
           ...(session && restart ? { restart: true } : {}),
         });
         if (disposed) return;
         liveId = started.id;
         liveIdRef.current = started.id;
+        backendRef.current = started.backend;
         remote = started.remote === true;
         setShellId(started.id);
         setNotice(started.notice ?? "");
         if (started.replay) {
+          replaying = true;
           pacer.replay({
             srtt: () => undefined,
             hold: (held) => {
@@ -422,6 +436,9 @@ export function GhosttyTerminalView({
             },
           });
           pacer.push(textEncoder.encode(started.replay));
+          pacer.inOrder(() => {
+            replaying = false;
+          });
         }
         const accept = (event: { id: string }): boolean => event.id === started.id;
         removeOutput = bridge.onOutput((event: TerminalOutputEvent) => {
@@ -476,6 +493,8 @@ export function GhosttyTerminalView({
     return () => {
       disposed = true;
       liveIdRef.current = undefined;
+      bridgeRef.current = undefined;
+      backendRef.current = undefined;
       removeDomListeners();
       removeOutput();
       removeExit();
@@ -494,6 +513,18 @@ export function GhosttyTerminalView({
     const frame = requestAnimationFrame(() => term.fit());
     return () => cancelAnimationFrame(frame);
   }, [appearance.fontSize, appearance.lineHeight, appearance.padding, resolvedTheme]);
+
+  // Keep herdr-core's display facts (OSC 10/11/12) in sync when the theme changes without a focus cycle
+  useEffect(() => {
+    const id = liveIdRef.current;
+    if (!id || backendRef.current !== "hc") return;
+    const report = terminalDisplayColorReport({
+      foreground: resolvedTheme.foreground,
+      background: resolvedTheme.background,
+      cursor: resolvedTheme.xterm.cursor,
+    });
+    if (report) bridgeRef.current?.write(id, report);
+  }, [resolvedTheme]);
 
   const handleCopy = useCallback(() => {
     const selected = termRef.current?.getSelectionText() || window.getSelection()?.toString() || "";

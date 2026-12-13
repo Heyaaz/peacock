@@ -25,6 +25,10 @@ import {
   resolveShellCwd,
   type LoginShellCommand,
 } from "./terminal-shell.js";
+import {
+  terminalColorEnvironment,
+  type TerminalColorScheme,
+} from "../shared/terminal-ipc.js";
 
 export interface TerminalControlInput {
   t: "i";
@@ -65,6 +69,8 @@ export interface PtyProcess {
 export interface LoginShellOptions {
   /** The app's locale (`ko`, `en-US`), for the UTF-8 LANG a launch without one gets. */
   locale?: string;
+  /** The resolved terminal background, for CLI auto themes. */
+  colorScheme?: TerminalColorScheme;
   cwd?: string;
   cols?: number;
   rows?: number;
@@ -104,7 +110,7 @@ export class LoginShellSession {
       cols: this.cols,
       rows: this.rows,
       cwd,
-      env: ptyEnvironment(options.env ?? process.env, cwd, options.locale),
+      env: ptyEnvironment(options.env ?? process.env, cwd, options.locale, options.colorScheme),
     });
     this.pty.onData((data) => {
       if (this.exited) return;
@@ -219,6 +225,7 @@ export function ptyEnvironment(
   source: NodeJS.ProcessEnv,
   cwd: string,
   locale?: string,
+  colorScheme?: TerminalColorScheme,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
@@ -227,5 +234,6 @@ export function ptyEnvironment(
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";
   env.PWD = cwd;
+  Object.assign(env, terminalColorEnvironment(colorScheme));
   return withUtf8Locale(env, locale);
 }

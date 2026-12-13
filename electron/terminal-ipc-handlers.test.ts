@@ -49,6 +49,10 @@ describe("terminal IPC", () => {
       cwd: "/tmp",
       cols: 20,
     });
+    expect(terminalStartRequest({ token: 4, colorScheme: "light" })).toMatchObject({
+      colorScheme: "light",
+    });
+    expect(() => terminalStartRequest({ token: 4, colorScheme: "blue" })).toThrow(/color scheme/i);
   });
 
   it("forwards frames to the session and drops them for an unauthorized sender", async () => {
@@ -172,6 +176,16 @@ describe("terminal sessions", () => {
     const call = (channel: string, ...args: unknown[]) => handled.get(channel)!(event, ...args);
     return { directory, store, opened, confirm, registration, sender, call };
   }
+
+  it("passes the view's color scheme to an in-app session shell", async () => {
+    const { directory, opened, call } = setup();
+    const session = (await call(TERMINAL_IPC.createSession, {
+      title: "색",
+      workspace: directory,
+    })) as AgentSession;
+    await call(TERMINAL_IPC.start, { token: 1, session: session.id, colorScheme: "light" });
+    expect(opened[0]?.options.colorScheme).toBe("light");
+  });
 
   it("keeps a session's shell when its view goes away and replays it to the next view", async () => {
     const { directory, opened, call } = setup();
@@ -387,6 +401,13 @@ describe("terminal sessions in herdr-core", () => {
   const create = async (call: (channel: string, ...args: unknown[]) => unknown, directory: string) =>
     (await call(TERMINAL_IPC.createSession, { title: "hc", workspace: directory })) as AgentSession;
 
+  it("passes the view's color scheme to herdr-core", async () => {
+    const { directory, opened, call } = setup();
+    const session = await create(call, directory);
+    await call(TERMINAL_IPC.start, { token: 1, session: session.id, colorScheme: "light" });
+    expect(opened[0]!.request.colorScheme).toBe("light");
+  });
+
   it("opens a session's shell in herdr-core and replays it to the next view in the window", async () => {
     const { directory, opened, call } = setup();
     const session = await create(call, directory);
@@ -506,18 +527,24 @@ describe("terminal sessions in herdr-core", () => {
     const { directory, ptys, call } = setup({ failOpen: true });
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const session = await create(call, directory);
-    const started = (await call(TERMINAL_IPC.start, { token: 1, session: session.id })) as TerminalSessionInfo;
+    const started = (await call(TERMINAL_IPC.start, {
+      token: 1,
+      session: session.id,
+      colorScheme: "light",
+    })) as TerminalSessionInfo;
     expect(started.backend).toBe("pty");
     expect(started.notice).toMatch(/socket path too long/u);
     expect(ptys).toHaveLength(1);
     expect(ptys[0]!.options.cwd).toBe(directory);
+    expect(ptys[0]!.options.colorScheme).toBe("light");
   });
 
   it("keeps the chat surface's shell an in-app pty", async () => {
     const { provider, ptys, call } = setup();
-    await call(TERMINAL_IPC.start, { token: 1, cwd: "/tmp" });
+    await call(TERMINAL_IPC.start, { token: 1, cwd: "/tmp", colorScheme: "light" });
     expect(provider.open).not.toHaveBeenCalled();
     expect(ptys).toHaveLength(1);
+    expect(ptys[0]!.options.colorScheme).toBe("light");
   });
 
   it("ends every background shell after the user confirms", async () => {

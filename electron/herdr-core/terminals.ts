@@ -1,4 +1,7 @@
-import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
+import {
+  terminalColorEnvironment,
+  type TerminalSessionRecord,
+} from "../../shared/terminal-ipc.js";
 import type { SessionTerminalProvider, SessionTerminalRequest, TerminalHandle } from "../terminal-backend.js";
 import type { TerminalControlFrame } from "../terminal-session.js";
 import {
@@ -82,10 +85,11 @@ export class HcSessionTerminals implements SessionTerminalProvider {
       if (!plan.argv[0]?.startsWith("/")) throw new Error("A terminal program must be an absolute path");
       const cols = clampTerminalDimension(request.cols ?? 80);
       const rows = clampTerminalDimension(request.rows ?? 24);
+      const env = { ...plan.env, ...terminalColorEnvironment(request.colorScheme) };
       const started = await hc.call("terminal.run", {
         argv: plan.argv,
         cwd: resolveShellCwd(record.workspace),
-        ...(plan.env && Object.keys(plan.env).length > 0 ? { env: plan.env } : {}),
+        ...(Object.keys(env).length > 0 ? { env } : {}),
         labels: { [SESSION_LABEL]: record.id, [AGENT_LABEL]: record.agentKind ?? "shell" },
         no_parent: true,
         no_notify: true,

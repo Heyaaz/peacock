@@ -127,6 +127,7 @@ export class TerminalHost {
       cwd,
       cols: request.cols,
       rows: request.rows,
+      colorScheme: request.colorScheme,
       onData,
       onExit: (status) => onExit({ exitCode: status.exitCode, signal: status.signal }),
     });
@@ -257,6 +258,7 @@ export class TerminalHost {
         record: stored,
         cols: request.cols,
         rows: request.rows,
+        colorScheme: request.colorScheme,
         restart: request.restart === true || replacing,
         onData,
         onExit,
@@ -273,6 +275,7 @@ export class TerminalHost {
           cwd,
           cols: request.cols,
           rows: request.rows,
+          colorScheme: request.colorScheme,
           onData,
           onExit: (status) => onExit({ exitCode: status.exitCode, signal: status.signal }),
         }),
@@ -443,12 +446,16 @@ export function terminalStartRequest(value: unknown): TerminalStartRequest {
   const session = request.session;
   if (session !== undefined && (typeof session !== "string" || !isTerminalSessionId(session)))
     throw new Error("Terminal session ID is invalid");
+  const colorScheme = request.colorScheme;
+  if (colorScheme !== undefined && colorScheme !== "dark" && colorScheme !== "light")
+    throw new Error("Terminal color scheme is invalid");
   return {
     token,
     cwd: typeof request.cwd === "string" ? request.cwd : undefined,
     cols: typeof request.cols === "number" ? request.cols : undefined,
     rows: typeof request.rows === "number" ? request.rows : undefined,
     ...(session === undefined ? {} : { session }),
+    ...(colorScheme === undefined ? {} : { colorScheme }),
     ...(request.restart === true ? { restart: true } : {}),
   };
 }

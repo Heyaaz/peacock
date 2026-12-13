@@ -7,9 +7,14 @@ export type TerminalThemePresetId =
   | "auto"
   | "ghostty-dark"
   | "peacock-light"
+  | "frost"
+  | "midnight"
   | "tokyo-night"
   | "solarized-dark"
   | "solarized-light";
+
+/** The app palette layered over its resolved light/dark theme. */
+export type TerminalAppPalette = "frost" | "midnight";
 
 export interface TerminalAppearancePrefs {
   themePreset: TerminalThemePresetId;
@@ -144,6 +149,34 @@ export const TERMINAL_THEME_PRESETS: Record<Exclude<TerminalThemePresetId, "auto
       "#475569", "#dc2626", "#16a34a", "#b45309", "#1d4ed8", "#9333ea", "#0891b2", "#0f172a",
     ],
   }),
+  frost: buildPreset({
+    id: "frost",
+    label: "Frost",
+    isLight: true,
+    background: "#f3fafc",
+    foreground: "#263e49",
+    cursor: "#096f79",
+    selectionBackground: "#d7e9ee",
+    selectionForeground: "#263e49",
+    palette: [
+      "#263e49", "#c23b3b", "#197453", "#86540c", "#2f6fbe", "#7c3aed", "#096f79", "#d7e9ee",
+      "#526b76", "#dc2626", "#15803d", "#a16207", "#1d4ed8", "#9333ea", "#0e7490", "#ffffff",
+    ],
+  }),
+  midnight: buildPreset({
+    id: "midnight",
+    label: "Midnight",
+    isLight: false,
+    background: "#10181e",
+    foreground: "#e1edf1",
+    cursor: "#56c8c1",
+    selectionBackground: "#2b414d",
+    selectionForeground: "#e1edf1",
+    palette: [
+      "#152129", "#ee7b7b", "#67d6a5", "#e3b36a", "#8ab4ff", "#c4a7e7", "#56c8c1", "#bacdd4",
+      "#5f7b86", "#ff9b9b", "#8fe6bd", "#f0cd8f", "#a8c8ff", "#d6b8f2", "#83dbd5", "#f4fafc",
+    ],
+  }),
   "tokyo-night": buildPreset({
     id: "tokyo-night",
     label: "Tokyo Night",
@@ -192,6 +225,8 @@ export const TERMINAL_THEME_OPTIONS: ReadonlyArray<{ id: TerminalThemePresetId; 
   { id: "auto", label: "앱 테마 자동" },
   { id: "ghostty-dark", label: "Ghostty Dark" },
   { id: "peacock-light", label: "Peacock Light" },
+  { id: "frost", label: "Frost" },
+  { id: "midnight", label: "Midnight" },
   { id: "tokyo-night", label: "Tokyo Night" },
   { id: "solarized-dark", label: "Solarized Dark" },
   { id: "solarized-light", label: "Solarized Light" },
@@ -205,6 +240,8 @@ function isThemePresetId(value: unknown): value is TerminalThemePresetId {
     value === "auto" ||
     value === "ghostty-dark" ||
     value === "peacock-light" ||
+    value === "frost" ||
+    value === "midnight" ||
     value === "tokyo-night" ||
     value === "solarized-dark" ||
     value === "solarized-light"
@@ -271,11 +308,19 @@ export function currentDocumentTheme(): ResolvedTheme {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
+export function currentDocumentPalette(): TerminalAppPalette | undefined {
+  if (typeof document === "undefined") return undefined;
+  const palette = document.documentElement.dataset.palette;
+  return palette === "frost" || palette === "midnight" ? palette : undefined;
+}
+
 export function resolveTerminalTheme(
   presetId: TerminalThemePresetId,
   appTheme: ResolvedTheme = currentDocumentTheme(),
+  appPalette: TerminalAppPalette | null | undefined = currentDocumentPalette(),
 ): TerminalThemePreset {
   if (presetId === "auto") {
+    if (appPalette) return TERMINAL_THEME_PRESETS[appPalette];
     return appTheme === "light"
       ? TERMINAL_THEME_PRESETS["peacock-light"]
       : TERMINAL_THEME_PRESETS["ghostty-dark"];
@@ -306,14 +351,16 @@ export function useTerminalAppearance(): [
 /** Tracks the resolved terminal theme, updating live when app light/dark theme or preset changes. */
 export function useResolvedTerminalTheme(presetId: TerminalThemePresetId): TerminalThemePreset {
   const [appTheme, setAppTheme] = useState<ResolvedTheme>(() => currentDocumentTheme());
+  const [appPalette, setAppPalette] = useState<TerminalAppPalette | undefined>(() => currentDocumentPalette());
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
     const target = document.documentElement;
     const observer = new MutationObserver(() => {
       setAppTheme(currentDocumentTheme());
+      setAppPalette(currentDocumentPalette());
     });
-    observer.observe(target, { attributes: true, attributeFilter: ["data-theme"] });
+    observer.observe(target, { attributes: true, attributeFilter: ["data-theme", "data-palette"] });
     return () => observer.disconnect();
   }, []);
-  return resolveTerminalTheme(presetId, appTheme);
+  return resolveTerminalTheme(presetId, appTheme, appPalette);
 }

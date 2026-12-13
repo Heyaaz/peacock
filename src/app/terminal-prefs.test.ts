@@ -1,6 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_TERMINAL_APPEARANCE,
@@ -11,6 +13,7 @@ import {
   resetTerminalFontSize,
   resolveTerminalTheme,
   sanitizeTerminalAppearance,
+  useResolvedTerminalTheme,
   writeTerminalAppearance,
 } from "./terminal-prefs";
 import {
@@ -19,8 +22,12 @@ import {
   writeTerminalRenderer,
 } from "./terminal-renderer-pref";
 
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
 afterEach(() => {
   window.localStorage.clear();
+  document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("data-palette");
   resetWebGL2SupportCache();
   vi.restoreAllMocks();
 });
@@ -68,6 +75,15 @@ describe("terminal appearance preferences (B-2)", () => {
     expect(light.background).toBe("#f7f8fa");
   });
 
+  it("resolves auto from the app's frost and midnight palettes, not just light/dark", () => {
+    expect(resolveTerminalTheme("auto", "light", "frost").id).toBe("frost");
+    expect(resolveTerminalTheme("auto", "light", "frost").isLight).toBe(true);
+    expect(resolveTerminalTheme("auto", "dark", "midnight").id).toBe("midnight");
+    expect(resolveTerminalTheme("auto", "dark", "midnight").isLight).toBe(false);
+    expect(resolveTerminalTheme("auto", "light").id).toBe("peacock-light");
+    expect(resolveTerminalTheme("auto", "dark").id).toBe("ghostty-dark");
+  });
+
   it("clamps and persists font size zoom, line height, and padding", () => {
     expect(readTerminalAppearance()).toEqual(DEFAULT_TERMINAL_APPEARANCE);
 
@@ -89,5 +105,37 @@ describe("terminal appearance preferences (B-2)", () => {
     const sanitized = sanitizeTerminalAppearance({ fontSize: 2, themePreset: "unknown" });
     expect(sanitized.fontSize).toBe(TERMINAL_FONT_SIZE_MIN);
     expect(sanitized.themePreset).toBe("auto");
+  });
+
+  it("follows frost and midnight palette changes live", async () => {
+    const seen: string[] = [];
+    function Probe() {
+      seen.push(useResolvedTerminalTheme("auto").id);
+      return null;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(Probe));
+    });
+    expect(seen.at(-1)).toBe("ghostty-dark");
+
+    await act(async () => {
+      document.documentElement.dataset.theme = "light";
+      document.documentElement.dataset.palette = "frost";
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toBe("frost");
+
+    await act(async () => {
+      document.documentElement.dataset.theme = "dark";
+      document.documentElement.dataset.palette = "midnight";
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toBe("midnight");
+
+    await act(async () => root.unmount());
+    host.remove();
   });
 });
