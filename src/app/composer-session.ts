@@ -8,6 +8,7 @@ import {
   releaseRequests,
 } from "../composer-utils";
 import type { LiveTurnSubmissionMode, PendingRequest } from "../composer-utils";
+import { persistComposerQueue, restoreComposerQueue } from "./composer-queue-store";
 
 export type ComposerDraft = {
   value: string;
@@ -159,9 +160,18 @@ export function subscribeComposerQueue(
   };
 }
 
-/** The queue the shell may release while the composer is showing another screen. */
+/**
+ * The queue the shell may release while the composer is showing another screen.
+ * A queue left by a previous page is read once, the first time the session is
+ * touched; after that the module snapshot is authoritative.
+ */
 export function composerQueue(sessionId: string): PendingRequest[] {
-  return composerSnapshots.get(sessionId)?.pendingQueue ?? [];
+  const snapshot = composerSnapshots.get(sessionId);
+  if (snapshot) return snapshot.pendingQueue;
+  const restored = restoreComposerQueue(sessionId);
+  if (!restored || restored.length === 0) return [];
+  composerSnapshots.set(sessionId, { value: "", images: [], files: [], pendingQueue: restored });
+  return restored;
 }
 
 export function saveComposerQueue(
@@ -173,6 +183,7 @@ export function saveComposerQueue(
     ...(snapshot ?? { value: "", images: [], files: [] }),
     pendingQueue: pending,
   });
+  persistComposerQueue(sessionId, pending);
   for (const listener of queueListeners.get(sessionId) ?? []) listener();
 }
 

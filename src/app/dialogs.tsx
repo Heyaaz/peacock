@@ -35,9 +35,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
+import { filterSearchActions, type SearchAction } from "./search-actions";
 import { directoryName, sessionTitleText } from "./format";
 import { Dropdown } from "./primitives";
 import "./phone-sheets.css";
+
+export type { SearchAction } from "./search-actions";
 
 
 /** What a new session opens: GJC in the app, or a terminal for any other agent. */
@@ -704,6 +707,10 @@ export interface SearchTarget {
   itemId?: string;
 }
 
+type SearchOption =
+  | { kind: "action"; action: SearchAction }
+  | { kind: "session"; target: SearchTarget };
+
 /** Where in a session a search matched, as the row says it. */
 function searchFieldLabel(field: SessionSearchField): string {
   if (field === "title") return t("제목");
@@ -752,12 +759,17 @@ export function GlobalSearchDialog({
   onQueryChange,
   onClose,
   onPick,
+  actions = [],
+  onPickAction,
   search,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
   onClose: () => void;
   onPick: (target: SearchTarget) => void;
+  /** Things this window can do, matched alongside the transcript search. */
+  actions?: readonly SearchAction[];
+  onPickAction?: (action: SearchAction) => void;
   /**
    * The search a phone runs through the host (design M6), which answers only with sessions the
    * phone can see; absent, the desktop searches its own index.
@@ -825,11 +837,23 @@ export function GlobalSearchDialog({
   // The first or last message that matched is already a session row; it is not listed twice.
   const messageRows = withoutSessionHits(results, sessionHits);
   const showHeadings = sessionHits.length > 0 && messageRows.length > 0;
-  // What Enter opens for each row the keys can reach: session rows, then transcript rows, as
-  // drawn. Rows are drawn only once the answer is for these words, so a highlight never moves
-  // over rows that are about to be replaced.
-  const options: SearchTarget[] = settled ? [...sessionHits.map(sessionHitTarget), ...messageRows] : [];
+  // What Enter opens for each row the keys can reach: actions, session rows, then transcript
+  // rows, as drawn. Rows are drawn only once the answer is for these words, so a highlight never
+  // moves over rows that are about to be replaced.
+  const actionRows = filterSearchActions(actions, query);
+  const sessionTargets: SearchTarget[] = settled
+    ? [...sessionHits.map(sessionHitTarget), ...messageRows]
+    : [];
+  const options: SearchOption[] = [
+    ...actionRows.map((action): SearchOption => ({ kind: "action", action })),
+    ...sessionTargets.map((target): SearchOption => ({ kind: "session", target })),
+  ];
   const active = cursor.query === query ? Math.max(0, Math.min(cursor.index, options.length - 1)) : 0;
+  const pick = (option: SearchOption | undefined): void => {
+    if (!option) return;
+    if (option.kind === "action") onPickAction?.(option.action);
+    else onPick(option.target);
+  };
   const optionId = (index: number) => `${listId}-option-${index}`;
   const optionProps = (index: number) => ({
     id: optionId(index),
@@ -848,6 +872,9 @@ export function GlobalSearchDialog({
     if (index === 0 && resultsRef.current) resultsRef.current.scrollTop = 0;
     else document.getElementById(optionId(index))?.scrollIntoView?.({ block: "nearest" });
   };
+  const searchLabel = actions.length > 0
+    ? t("메시지, 파일, 도구 실행 검색 또는 명령")
+    : t("메시지, 파일, 도구 실행 검색");
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // An input method's Enter picks a character, and its arrows pick a candidate: not the list's.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -881,8 +908,7 @@ export function GlobalSearchDialog({
       moveTo(count - 1);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const picked = options[active];
-      if (picked) onPick(picked);
+      pick(options[active]);
     }
   };
 
@@ -905,7 +931,7 @@ export function GlobalSearchDialog({
             ref={inputRef}
             autoFocus
             role="combobox"
-            aria-label={t("메시지, 파일, 도구 실행 검색")}
+            aria-label={searchLabel}
             aria-autocomplete="list"
             aria-expanded={options.length > 0}
             aria-controls={`${listId}-list`}
@@ -913,7 +939,7 @@ export function GlobalSearchDialog({
             autoComplete="off"
             spellCheck={false}
             value={query}
-            placeholder={t("메시지, 파일, 도구 실행 검색")}
+            placeholder={searchLabel}
             onChange={(event) => onQueryChange(event.target.value)}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -957,7 +983,7 @@ export function GlobalSearchDialog({
           ref={resultsRef}
           {...(options.length > 0 ? { role: "listbox", "aria-label": t("검색 결과") } : {})}
         >
-          {!query.trim() && (
+          {!query.trim() && actionRows.length === 0 && (
             <div className="global-search-empty">
               <FileSearch size={24} />
               <strong>{t("모든 Peacock 대화를 검색합니다")}</strong>
@@ -976,11 +1002,32 @@ export function GlobalSearchDialog({
             query.trim() &&
             !error &&
             results.length === 0 &&
-            sessionHits.length === 0 && (
+            sessionHits.length === 0 &&
+            actionRows.length === 0 && (
               <div className="global-search-empty">
                 <strong>{t("검색 결과가 없습니다")}</strong>
               </div>
             )}
+          {actionRows.length > 0 && (
+            <h3 className="global-search-heading" role="presentation">
+              {t("빠른 실행")}
+            </h3>
+          )}
+          {actionRows.map((action, index) => (
+            <button
+              type="button"
+              key={action.id}
+              {...optionProps(index)}
+              onClick={() => pick({ kind: "action", action })}
+            >
+              <span>
+                <strong>{action.title}</strong>
+                {action.subtitle && <small>{action.subtitle}</small>}
+              </span>
+              <p />
+              <code>{action.shortcut ?? t("동작")}</code>
+            </button>
+          ))}
           {settled && showHeadings && (
             <h3 className="global-search-heading" role="presentation">
               {t("세션 결과")}
@@ -990,9 +1037,9 @@ export function GlobalSearchDialog({
             sessionHits.map((hit, index) => (
               <button
                 type="button"
-                key={`session-${hit.sessionId}-${hit.field}`}
-                {...optionProps(index)}
-                onClick={() => onPick(sessionHitTarget(hit))}
+              key={`session-${hit.sessionId}-${hit.field}`}
+              {...optionProps(actionRows.length + index)}
+              onClick={() => onPick(sessionHitTarget(hit))}
               >
                 <span>
                   <strong>{hit.sessionTitle}</strong>
@@ -1014,7 +1061,7 @@ export function GlobalSearchDialog({
               <button
                 type="button"
                 key={`${result.sessionId}-${result.itemId}`}
-                {...optionProps(sessionHits.length + index)}
+                {...optionProps(actionRows.length + sessionHits.length + index)}
                 onClick={() => onPick(result)}
               >
                 <span>

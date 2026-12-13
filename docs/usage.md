@@ -124,6 +124,17 @@ edit, and discard controls. Send now does not abort; empty Enter retains its
 separate interrupt-and-release behavior. Failed deliveries remain visible for
 review rather than being automatically resent.
 
+The held queue is saved per session across reloads. Text and self-contained images
+come back as they were. A file whose host lease ended is named on the held row,
+which stays blocked until you pull it back into the draft and attach the file
+again.
+
+When a chat agent makes the same tool call with the same result three times (ten
+for waits and status checks), Peacock sends one automatic steering nudge. If the
+same call continues after that nudge, Peacock stops the turn and asks the agent
+for a short summary. Terminal sessions keep the manual repeated-call chip: their
+Stop and steer controls are never pressed for them.
+
 ## Model / effort
 
 - `/model` — open the model picker
@@ -255,7 +266,7 @@ listing, and `@` stays plain text there.
 | ----------- | --------------------- |
 | `⌘T`        | New session: opens one on the default agent in the current folder at once (in a new worktree of the project when Settings > Projects says so), or the new-session dialog when the folder is a broad one (home, Documents, Desktop) or unknown |
 | `⌘1`–`⌘9`   | Select a session in sidebar order |
-| `⌘K`        | Search every session and message |
+| `⌘K`        | Search every session and message, and run actions: a new session on any agent, find in this conversation, inbox, panels, sidebar, shortcuts, settings |
 | `⌘/`        | List every shortcut (from anywhere, terminal included; Settings > General has the same table) |
 | `⌘B`        | Collapse or expand the sidebar, terminal included. Drag the sidebar's edge to resize it (180–480 px, at most 40% of the window; double-click puts it back); the width and the open state are remembered |
 | `⌘F`        | Find in this conversation (not in a terminal) |

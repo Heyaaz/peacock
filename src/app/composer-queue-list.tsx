@@ -13,6 +13,7 @@ interface QueueListProps {
 }
 
 export function QueueList({ queue: pendingQueue, readOnly, onMove, onPull, onDiscard, onSendNow }: QueueListProps) {
+  const missing = pendingQueue[0]?.missingAttachments ?? [];
   return (
         <div className={`composer-queue${pendingQueue[0]?.blocked ? " composer-queue--blocked" : ""}`}>
           <div className="composer-queue-items">
@@ -29,9 +30,15 @@ export function QueueList({ queue: pendingQueue, readOnly, onMove, onPull, onDis
                 disabled={readOnly || entry.sending === true} />
             ))}
           </div>
-          {pendingQueue[0]?.blocked && <small role="status">
-            {t("이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 항목을 꺼내거나 버리세요.")}
-          </small>}
+          {missing.length > 0 ? (
+            <small role="status">
+              {t`새로고침 후 첨부를 복원하지 못했습니다: ${missing.join(", ")}`}
+            </small>
+          ) : pendingQueue[0]?.blocked ? (
+            <small role="status">
+              {t("이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 항목을 꺼내거나 버리세요.")}
+            </small>
+          ) : null}
         </div>
   );
 }

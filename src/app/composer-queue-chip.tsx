@@ -34,6 +34,7 @@ export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMov
         <span className="composer-queue-text">{entry.text}</span>
       </span>
     );
+  const missing = entry.missingAttachments ?? [];
   return (
     <span className={`composer-queue-item composer-queue-item--${entry.mode}${entry.blocked ? " composer-queue-item--blocked" : ""}`}>
       {reorderable && (
@@ -45,8 +46,12 @@ export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMov
         </span>
       )}
       <button type="button" className="composer-queue-pull" onClick={onPull} disabled={disabled}
-        title={entry.blocked ? t("이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 입력창으로 꺼내세요.") : undefined}>
-        {entry.blocked && <em>{t("확인 필요")}</em>}
+        title={missing.length > 0
+          ? t`다시 첨부해야 합니다: ${missing.join(", ")}`
+          : entry.blocked
+            ? t("이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 입력창으로 꺼내세요.")
+            : undefined}>
+        {missing.length > 0 ? <em>{t("첨부 필요")}</em> : entry.blocked && <em>{t("확인 필요")}</em>}
         <span className="composer-queue-text">{entry.text}</span>
       </button>
       <button

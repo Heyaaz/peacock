@@ -11,13 +11,22 @@ import { composerSnapshots } from "./composer-session";
 
 const composer = vi.hoisted(() => ({ steered: 0, hasInput: true }));
 
-const server = vi.hoisted(() => ({
-  items: [] as TranscriptItem[],
-  status: "running" as "running" | "idle",
-  revision: 1,
-  listeners: new Set<(event: AgentEvent) => void>(),
-  cancelRun: vi.fn(async (_sessionId: string) => undefined),
-}));
+const server = vi.hoisted(() => {
+  const sent: string[] = [];
+  return {
+    items: [] as TranscriptItem[],
+    status: "running" as "running" | "idle",
+    runRevision: 1,
+    revision: 1,
+    sent,
+    listeners: new Set<(event: AgentEvent) => void>(),
+    cancelRun: vi.fn(async (_sessionId: string) => undefined),
+    sendMessage: vi.fn(async (_sessionId: string, input: { text: string }) => {
+      sent.push(input.text);
+      return "prompt" as const;
+    }),
+  };
+});
 
 vi.mock("../backend/use-agent-backend", () => {
   const session = (): AgentSession => ({
@@ -27,7 +36,7 @@ vi.mock("../backend/use-agent-backend", () => {
     workspace: "/tmp/gajae-bot",
     runtime: "gjc",
     status: server.status,
-    runRevision: 1,
+    runRevision: server.runRevision,
     updatedAt: "10:00",
     updatedAtMs: 1,
     pinned: false,
@@ -60,6 +69,7 @@ vi.mock("../backend/use-agent-backend", () => {
       markSessionRead: async () => undefined,
       getGoal: async () => ({ enabled: false, completed: 0, total: 0 }),
       cancelRun: server.cancelRun,
+      sendMessage: server.sendMessage,
     },
     {
       get(target, prop, receiver) {
@@ -134,6 +144,14 @@ const call = (id: string, output = "1 failing"): TranscriptItem => ({
   createdAt: "10:01",
   output,
 });
+const user = (id: string, content: string): TranscriptItem => ({
+  id,
+  kind: "message",
+  sessionId: "s-1",
+  role: "user",
+  content,
+  createdAt: "10:02",
+});
 
 describe("the repeated-call chip in the shell", () => {
   let root: Root | undefined;
@@ -151,6 +169,30 @@ describe("the repeated-call chip in the shell", () => {
     });
     await settle();
   };
+  const emitSession = async (status: "running" | "idle"): Promise<void> => {
+    server.status = status;
+    const session: AgentSession = {
+      id: "s-1",
+      title: "세션",
+      subtitle: "gajae-bot",
+      workspace: "/tmp/gajae-bot",
+      runtime: "gjc",
+      status,
+      runRevision: server.runRevision,
+      updatedAt: "10:00",
+      updatedAtMs: 1,
+      pinned: false,
+      unread: false,
+      accent: "#ff8a34",
+      ownership: "gajae",
+      attachment: "attached",
+    };
+    await act(async () => {
+      for (const listener of server.listeners)
+        listener({ type: "session.updated", session });
+    });
+    await settle();
+  };
   const chip = (): Element | null => host!.querySelector(".repeat-call-chip");
   const mount = async (): Promise<void> => {
     host = document.createElement("div");
@@ -165,8 +207,12 @@ describe("the repeated-call chip in the shell", () => {
   beforeEach(() => {
     server.items = [ask, call("c1"), call("c2"), call("c3")];
     server.status = "running";
+    server.runRevision = 1;
     server.revision = 1;
-    server.cancelRun.mockClear();
+    server.sent.length = 0;
+    server.cancelRun.mockReset();
+    server.cancelRun.mockResolvedValue(undefined);
+    server.sendMessage.mockClear();
     composer.steered = 0;
     composer.hasInput = true;
   });
@@ -222,5 +268,33 @@ describe("the repeated-call chip in the shell", () => {
     server.status = "idle";
     await mount();
     expect(chip()).toBeNull();
+  });
+
+  it("nudges once, then stops and asks for a summary when the same call continues", async () => {
+    server.cancelRun.mockImplementation(async () => {
+      server.status = "idle";
+    });
+    await mount();
+    expect(server.sent[0]).toContain("/steer");
+    expect(server.sent[0]).toContain("Peacock");
+
+    // The nudge reaches the transcript, so the detector starts a new streak.
+    server.items = [
+      ask,
+      call("c1"),
+      call("c2"),
+      call("c3"),
+      user("auto-nudge", "Peacock 자동 점검"),
+      call("c4"),
+    ];
+    await refresh();
+    server.items = [...server.items, call("c5"), call("c6")];
+    await refresh();
+
+    expect(server.cancelRun).toHaveBeenCalledTimes(1);
+    expect(server.cancelRun).toHaveBeenCalledWith("s-1");
+
+    await emitSession("idle");
+    expect(server.sent.at(-1)).toContain("Peacock 자동 요약 요청");
   });
 });

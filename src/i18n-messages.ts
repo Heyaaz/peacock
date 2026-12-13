@@ -1996,4 +1996,32 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "다음 결과 (Enter)": "Next match (Enter)",
   "검색 닫기": "Close search",
   "검색 닫기 (Esc)": "Close search (Esc)",
+  "다시 첨부해야 합니다: {0}": "Attach again: {0}",
+  "첨부 필요": "Attachment needed",
+  "새로고침 후 첨부를 복원하지 못했습니다: {0}":
+    "Attachments could not be restored after reload: {0}",
+  "다시 첨부하세요: {0}": "Attach again: {0}",
+  "메시지, 파일, 도구 실행 검색 또는 명령":
+    "Search messages, files, tool runs, or commands",
+  "빠른 실행": "Quick actions",
+  동작: "Action",
+  "현재 워크스페이스에서 시작": "Start in the current workspace",
+  "에이전트를 골라 새 세션 열기": "Open a new session with this agent",
+  "현재 대화에서 찾기": "Find in this conversation",
+  "열린 대화의 메시지 검색": "Search messages in the open conversation",
+  "인박스 열기": "Open inbox",
+  "답변이 필요한 세션과 알림": "Sessions and alerts that need an answer",
+  "사이드바 토글": "Toggle sidebar",
+  "세션 목록 접기/펴기": "Collapse or expand the session list",
+  "패널 닫기": "Close panels",
+  "패널 열기": "Open panels",
+  "브라우저·파일·Git 패널": "Browser, files and Git panels",
+  "전체 단축키 보기": "Show all keyboard shortcuts",
+  "에이전트·모델·권한 설정": "Agent, model and permission settings",
+  "Peacock 자동 점검: 같은 도구 호출과 결과가 반복되고 있습니다. 같은 호출을 멈추고 다른 접근을 시도하거나, 막혔다면 지금까지의 결과를 요약해 주세요.":
+    "Peacock automatic check: the same tool call keeps returning the same result. Stop repeating it and try another approach, or summarize what you have if you are stuck.",
+  "같은 호출이 반복되어 자동으로 중단하고 요약을 요청합니다.":
+    "The same call kept repeating, so Peacock stopped it and is asking for a summary.",
+  "Peacock 자동 요약 요청: 반복 호출로 실행을 중단했습니다. 지금까지 확인한 사실과 시도한 방법, 다음에 시도할 방법을 짧게 요약해 주세요.":
+    "Peacock automatic summary request: the run was stopped for a repeated call. Briefly summarize what you confirmed, what you tried, and what to try next.",
 };

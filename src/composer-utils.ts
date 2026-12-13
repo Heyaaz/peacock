@@ -233,6 +233,11 @@ export interface PendingRequest {
    * runtime records the message in the transcript; it is never released or resent.
    */
   delivered?: true;
+  /**
+   * Names of attachments a restored queue could not bring back. The entry stays
+   * blocked until the person pulls it back and attaches them again.
+   */
+  missingAttachments?: string[];
 }
 
 export function normalizeComposerText(value: string): string {

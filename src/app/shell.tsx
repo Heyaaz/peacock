@@ -28,7 +28,7 @@ import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalChatComposer } from "./terminal-chat-composer";
 import { ComposerLimitNote } from "./composer-limit-note";
 import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionAllowance, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
-import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
+import { AGENT_CATALOG, agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
 import { canHandoffFrom } from "../../shared/provider-handoff";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -37,11 +37,13 @@ import {
   submitComposerInput,
   type ComposerHandle,
 } from "./composer";
+import { composerQueue } from "./composer-session";
 import {
   GlobalSearchDialog,
   NewSessionDialog,
   ResumeSessionDialog,
   type NewSessionInput,
+  type SearchAction,
 } from "./dialogs";
 import {
   EMPTY_TRANSCRIPT,
@@ -108,6 +110,7 @@ import { SubagentsPanel, TurnStatusLine } from "./turn-status";
 import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
+import { nextRepeatedCallGuard, type RepeatedCallGuardState } from "./repeated-call-guard";
 import { ContextBar, ContextDialog } from "./context-usage";
 import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
@@ -1042,6 +1045,8 @@ export default function App() {
   );
   // The call an agent keeps repeating with the same result, offered as a chip beside the turn status.
   const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
+  // One automatic nudge per run, then a stop and a summary request if it continues.
+  const repeatedCallGuards = useRef(new Map<string, RepeatedCallGuardState>());
   const composerWrapRef = useRef<HTMLDivElement>(null);
   // the composer's own handle: what the chip beside the turn status asks of it
   const composerHandleRef = useRef<ComposerHandle>(null);
@@ -1791,15 +1796,149 @@ export default function App() {
   // A panel opened some other way (a link, a tool row, ⌘⇧B), or nothing left to list: the list is done,
   // and does not come back when that panel is closed again.
   if (launcherOpen && (sidePanelsShown || !panelListOffered)) setLauncherOpen(false);
-  const togglePanels = (): void => {
+  const togglePanels = useCallback((): void => {
     if (launcherShown || sidePanelsShown) {
       closeSidePanels();
       setLauncherOpen(false);
     } else setLauncherOpen(true);
-  };
+  }, [closeSidePanels, launcherShown, sidePanelsShown]);
 
-  // A repeat is only worth a word while its turn runs. Peacock never ends the turn on its own:
-  // stopping and steering stay the user's, and only where the session offers them.
+  // ⌘K does more than search: the same words find what the window can do. Actions
+  // are built here, where the panels and the selected session are known; the dialog
+  // only matches and reports the pick.
+  const searchActions = useMemo<SearchAction[]>(() => {
+    const actions: SearchAction[] = [];
+    if (can.createSession) {
+      actions.push({
+        id: "new-session",
+        title: t("새 세션"),
+        subtitle: t("현재 워크스페이스에서 시작"),
+        keywords: "new session create",
+        shortcut: "⌘T",
+      });
+      for (const entry of AGENT_CATALOG) {
+        for (const surface of entry.surfaces) {
+          const screen = surface === "chat" ? t("채팅") : t("터미널");
+          actions.push({
+            id: `new-session:${entry.id}:${surface}`,
+            title: `${entry.name} ${screen} ${t("새 세션")}`,
+            subtitle: t("에이전트를 골라 새 세션 열기"),
+            keywords: `${entry.id} ${entry.name} ${surface} new session agent`,
+            agentKind: entry.id,
+            surface,
+          });
+        }
+      }
+    }
+    if (selectedSession) {
+      actions.push({
+        id: "find",
+        title: t("현재 대화에서 찾기"),
+        subtitle: t("열린 대화의 메시지 검색"),
+        keywords: "find search conversation",
+        shortcut: "⌘F",
+      });
+    }
+    actions.push(
+      {
+        id: "inbox",
+        title: t("인박스 열기"),
+        subtitle: t("답변이 필요한 세션과 알림"),
+        keywords: "inbox notifications needs you",
+        shortcut: "⌥⌘U",
+      },
+      {
+        id: "toggle-sidebar",
+        title: t("사이드바 토글"),
+        subtitle: t("세션 목록 접기/펴기"),
+        keywords: "sidebar toggle",
+        shortcut: "⌘B",
+      },
+    );
+    if (panelListOffered || launcherShown || sidePanelsShown) {
+      actions.push({
+        id: "panels",
+        title: launcherShown || sidePanelsShown ? t("패널 닫기") : t("패널 열기"),
+        subtitle: t("브라우저·파일·Git 패널"),
+        keywords: "panel browser files git",
+        shortcut: "⌘⇧B",
+      });
+    }
+    actions.push(
+      {
+        id: "shortcuts",
+        title: t("키보드 단축키"),
+        subtitle: t("전체 단축키 보기"),
+        keywords: "keyboard shortcuts help",
+        shortcut: "⌘/",
+      },
+      {
+        id: "settings",
+        title: t("설정 열기"),
+        subtitle: t("에이전트·모델·권한 설정"),
+        keywords: "settings preferences",
+      },
+    );
+    return actions;
+  }, [can.createSession, launcherShown, panelListOffered, selectedSession, sidePanelsShown]);
+
+  const runSearchAction = useCallback(
+    (action: SearchAction): void => {
+      setSearchOpen(false);
+      setSearchQuery("");
+      if (action.id === "new-session") {
+        openNewSession();
+        return;
+      }
+      if (action.agentKind && action.surface) {
+        const target =
+          selectedSession && !selectedSession.machineId
+            ? selectedSession.workspace
+            : activeProject && !activeProject.machineId
+              ? activeProject.root
+              : undefined;
+        openNewSessionDialog(
+          target ? { workspace: target } : undefined,
+          { agentKind: action.agentKind, surface: action.surface },
+        );
+        return;
+      }
+      switch (action.id) {
+        case "find":
+          if (selectedSession) setFindOpen(true);
+          break;
+        case "inbox":
+          openInbox();
+          break;
+        case "toggle-sidebar":
+          toggleSidebar({ instant: true });
+          break;
+        case "panels":
+          togglePanels();
+          break;
+        case "shortcuts":
+          setShortcutsOpen(true);
+          break;
+        case "settings":
+          openSettings();
+          break;
+      }
+    },
+    [
+      activeProject,
+      openInbox,
+      openNewSession,
+      openNewSessionDialog,
+      openSettings,
+      selectedSession,
+      togglePanels,
+      toggleSidebar,
+    ],
+  );
+
+  // A repeat is only worth a word while its turn runs. Chat runtimes get the
+  // automatic nudge and stop below; terminal sessions keep stopping and steering
+  // as the user's own controls.
   const repeatChip = (() => {
     if (!repeatedCall || !selectedSession || !composerTurnLive(selectedSession, selectedTranscript)) return null;
     const offered = agentCapabilities(selectedSession, remoteViewOnly);
@@ -1822,6 +1961,58 @@ export default function App() {
       />
     );
   })();
+
+  // A chat agent that keeps making one call with one result gets one nudge. If the
+  // same call continues after that nudge, stop the turn and ask for a summary.
+  // Terminal sessions keep the manual chip: their composer types into a TUI, and
+  // an automatic message would be a command in somebody's shell.
+  useEffect(() => {
+    const session = selectedSession;
+    if (!session) return;
+    const offered = agentCapabilities(session, remoteViewOnly);
+    const result = nextRepeatedCallGuard(repeatedCallGuards.current.get(session.id), {
+      runId: session.runRevision ?? 0,
+      repeated: repeatedCall !== null,
+      live: composerTurnLive(session, selectedTranscript),
+      status: session.status,
+      canIntervene:
+        !runsInTerminal(session) && !remoteViewOnly && offered.send && offered.cancel,
+      hasQueue: composerQueue(session.id).some((entry) => !entry.delivered),
+    });
+    if (result.state) repeatedCallGuards.current.set(session.id, result.state);
+    else repeatedCallGuards.current.delete(session.id);
+    if (result.action === "nudge") {
+      const text = t(
+        "Peacock 자동 점검: 같은 도구 호출과 결과가 반복되고 있습니다. 같은 호출을 멈추고 다른 접근을 시도하거나, 막혔다면 지금까지의 결과를 요약해 주세요.",
+      );
+      const send = sendMessageRef.current;
+      if (!send) {
+        repeatedCallGuards.current.delete(session.id);
+        return;
+      }
+      void send(
+        session.id,
+        { text: `/steer ${text}`, images: [], files: [] },
+        { quiet: true },
+      ).catch(() => {
+        repeatedCallGuards.current.delete(session.id);
+      });
+    } else if (result.action === "stop") {
+      setAppNotice(t("같은 호출이 반복되어 자동으로 중단하고 요약을 요청합니다."));
+      void cancelRun(session.id).catch(() => {
+        repeatedCallGuards.current.delete(session.id);
+      });
+    } else if (result.action === "summary") {
+      const text = t(
+        "Peacock 자동 요약 요청: 반복 호출로 실행을 중단했습니다. 지금까지 확인한 사실과 시도한 방법, 다음에 시도할 방법을 짧게 요약해 주세요.",
+      );
+      const send = sendMessageRef.current;
+      if (send)
+        void send(session.id, { text, images: [], files: [] }, { quiet: true }).catch(
+          () => undefined,
+        );
+    }
+  }, [cancelRun, remoteViewOnly, repeatedCall, selectedSession, selectedTranscript]);
 
   // Where the notices are drawn: in the column the person is working in, so a side panel beside it
   // (the in-app browser is a native view, drawn over the page) never covers the button that closes
@@ -2575,6 +2766,8 @@ export default function App() {
           query={searchQuery}
           onQueryChange={setSearchQuery}
           {...(globalSearch ? { search: globalSearch } : {})}
+          actions={searchActions}
+          onPickAction={runSearchAction}
           onClose={() => setSearchOpen(false)}
           onPick={(target) => {
             // a terminal agent's hit is a row of its chat view: open that, not its terminal

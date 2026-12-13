@@ -280,7 +280,7 @@ export const Composer = memo(function Composer({
   // request when it is actually released, so there is no remote queue to
   // reconcile against and nothing can retire a chip behind the user's back.
   const [pendingQueue, setPendingQueue] = useState(
-    () => composerSnapshots.get(sessionId)?.pendingQueue ?? [],
+    () => composerQueue(sessionId),
   );
   const [historyCursor, setHistoryCursor] = useState(-1);
   // A draft belongs to the session it was typed in. The composer is one mounted
@@ -961,6 +961,8 @@ export const Composer = memo(function Composer({
     setValue(restored.value);
     setImages(restored.images);
     setFiles(restored.files);
+    const missing = pulled.entry.missingAttachments ?? [];
+    if (missing.length > 0) setAttachmentError(t`다시 첨부하세요: ${missing.join(", ")}`);
     // The draft just stopped being the history entry the cursor was on, so the
     // cursor leaves history mode the way an edit makes it.
     setHistoryCursor(-1);
