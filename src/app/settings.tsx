@@ -3,6 +3,7 @@ import {
   DEFAULT_MODEL_PRESET,
   DEFAULT_NOTIFICATION_PREFERENCES,
   DEFAULT_TOOL_VIEW_MODE,
+  isToolViewMode,
   NOTIFICATION_SOUNDS,
 } from "../../shared/agent-contract";
 import type {
@@ -12,6 +13,7 @@ import type {
   NewSessionChoice,
   NotificationCategory,
   NotificationPreferences,
+  ToolViewMode,
 } from "../../shared/agent-contract";
 import type { AgentControlPreferences, BackendConnection } from "../backend/types";
 import { ArrowLeft, Bot, ChevronRight, FolderGit2, FolderOpen, MonitorSmartphone, ShieldCheck, SlidersHorizontal, Wrench, X } from "lucide-react";
@@ -65,6 +67,8 @@ export interface SettingsDialogProps {
   thoughtsExpanded: boolean;
   /** The same toggle the cards use, so the checkbox saves at once through its own channel. */
   onToggleThoughtsExpanded: () => void;
+  /** The global conversation display mode, saved through its own channel. */
+  onToolViewModeChange?: (mode: ToolViewMode) => void;
   onClose: () => void;
   onSaved: (preferences: AgentControlPreferences) => void;
   updateStatus: GjcUpdateStatus | null;
@@ -224,6 +228,7 @@ export function SettingsDialog({
   connection,
   thoughtsExpanded,
   onToggleThoughtsExpanded,
+  onToolViewModeChange,
   onClose,
   onSaved,
   updateStatus,
@@ -254,6 +259,7 @@ export function SettingsDialog({
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [themeMode, setThemeModeState] = useState(readStoredTheme);
   const [layout, setLayout] = useState(readWorkspaceLayout);
+  const [toolViewMode, setToolViewMode] = useState<ToolViewMode>(DEFAULT_TOOL_VIEW_MODE);
   const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
   const [terminalAppearance, updateTerminalAppearance] = useTerminalAppearance();
   const languageMode = useLanguageMode();
@@ -279,6 +285,16 @@ export function SettingsDialog({
   const onCloseRef = useRef(onClose);
   const originalRef = useRef(original);
   const contentRef = useRef<HTMLDivElement>(null);
+  const applyToolViewMode = (mode: ToolViewMode): void => {
+    setToolViewMode(mode);
+    onToolViewModeChange?.(mode);
+    const nextPreferences = { ...preferencesRef.current, toolViewMode: mode };
+    preferencesRef.current = nextPreferences;
+    setPreferences(nextPreferences);
+    const nextOriginal = { ...originalRef.current, toolViewMode: mode };
+    originalRef.current = nextOriginal;
+    setOriginal(nextOriginal);
+  };
   useEffect(() => {
     onCloseRef.current = onClose;
   });
@@ -372,6 +388,7 @@ export function SettingsDialog({
         );
         preferencesRef.current = result.preferences;
         setPreferences(result.preferences);
+        setToolViewMode(result.preferences.toolViewMode);
         setOriginal(result.original);
         setLoadError("");
         setLoaded(true);
@@ -834,6 +851,25 @@ export function SettingsDialog({
                       if (!isThemeMode(value)) return;
                       setThemeMode(value);
                       setThemeModeState(value);
+                    }}
+                  />
+                </div>
+                <div className="settings-toggle-row">
+                  <span>
+                    <strong>{t("대화 표시 방식")}</strong>
+                    <small>{t("도구 실행과 추론을 대화에 표시하는 방식입니다.")}</small>
+                  </span>
+                  <Dropdown
+                    ariaLabel={t("대화 표시 방식")}
+                    value={toolViewMode}
+                    options={[
+                      { value: "reader", label: t("리더"), description: t("한 줄 도구 행") },
+                      { value: "basic", label: t("요약"), description: t("도구 요약") },
+                      { value: "reasoning", label: t("기본"), description: t("도구 카드") },
+                      { value: "detailed", label: t("상세"), description: t("추론까지 펼침") },
+                    ]}
+                    onChange={(value) => {
+                      if (isToolViewMode(value)) applyToolViewMode(value);
                     }}
                   />
                 </div>

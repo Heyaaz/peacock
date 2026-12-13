@@ -133,7 +133,6 @@ import {
 import type { RepoDesktopBridge } from "../../shared/repo-ipc";
 import { QuestionBanner } from "./question-card";
 import { ApprovalDock } from "./approval-dock";
-import { ConversationViewBar } from "./conversation-view-bar";
 import { ActiveApprovalContext, ApprovalDecisionContext } from "./use-approval-choice";
 import { SessionAllowancesLine } from "./session-allowances";
 import {
@@ -144,7 +143,6 @@ import {
 import {
   DEFAULT_MODEL_PRESET,
   DEFAULT_NOTIFICATION_PREFERENCES,
-  type ToolViewMode,
 } from "../../shared/agent-contract";
 import {
   DEFAULT_DESKTOP_INTEGRATION,
@@ -153,13 +151,6 @@ import type { NewSessionPrefill } from "../../shared/settings-ipc";
 import type { NewSessionChoice } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
 import { EmptyWorkspaceAgents } from "./empty-workspace-agents";
-import {
-  conversationViewMode,
-  readConversationViewModes,
-  storeConversationViewModes,
-  withConversationViewMode,
-  type ConversationViewModes,
-} from "./conversation-view-mode";
 import {
   EMPTY_TRANSCRIPT_PAGE_STATE,
   composerTurnLive,
@@ -354,9 +345,6 @@ export default function App() {
   // The whole object the store answered with is kept, not only the label the sidebar
   // renders: the reasoning-card preference is a field of it, and a card toggles that
   // one field through the bridge without touching the rest.
-  const [conversationViewModes, setConversationViewModes] = useState<ConversationViewModes>(
-    readConversationViewModes,
-  );
   const [preferences, setPreferences] = useState<AgentControlPreferences>({
     workspace: "",
     workspaceLabel: t("내 작업 공간"),
@@ -761,21 +749,6 @@ export default function App() {
 
   const selectedSession =
     sessions.find((session) => session.id === selectedId) ?? null;
-  const conversationSessionId = selectedSession?.id;
-  const conversationToolViewMode = conversationSessionId
-    ? conversationViewMode(conversationViewModes, conversationSessionId, preferences.toolViewMode)
-    : preferences.toolViewMode;
-  const changeConversationToolViewMode = useCallback(
-    (mode: ToolViewMode) => {
-      if (!conversationSessionId) return;
-      setConversationViewModes((current) => {
-        const next = withConversationViewMode(current, conversationSessionId, mode);
-        storeConversationViewModes(next);
-        return next;
-      });
-    },
-    [conversationSessionId],
-  );
   // A session or the files panel that belongs to a remote machine waits on that machine; the
   // connection line says so once, and the panel keeps its own errors to itself meanwhile.
   const machineConnection = useMachineConnection(window.agentControlDesktop?.mesh, [
@@ -1528,13 +1501,6 @@ export default function App() {
     setPreferences,
     setAppError,
     setAppNotice,
-  );
-  const changeDefaultAndCurrentToolViewMode = useCallback(
-    (mode: ToolViewMode) => {
-      changeToolViewMode(mode);
-      changeConversationToolViewMode(mode);
-    },
-    [changeConversationToolViewMode, changeToolViewMode],
   );
   const startFork = useCallback((session: AgentSession) => {
     void handlersRef.current.forkSession(session);
@@ -2354,12 +2320,6 @@ export default function App() {
             panelsOpen={launcherShown || sidePanelsShown}
             {...(panelListOffered || launcherShown || sidePanelsShown ? { onTogglePanels: togglePanels } : {})}
           />
-          <div hidden={viewSurface !== "chat"}>
-            <ConversationViewBar
-              value={conversationToolViewMode}
-              onChange={changeConversationToolViewMode}
-            />
-          </div>
           {treeDialogFor === selectedSession.id && (
             <SessionTreeDialog
               load={loadSessionTree}
@@ -2387,7 +2347,7 @@ export default function App() {
             <section
               className={`conversation conversation--${selectedSession.phase === "compacting" ? "compacting" : selectedSession.status}`}
               hidden={viewSurface === "terminal"}
-              data-chat-view={conversationToolViewMode}
+              data-chat-view={preferences.toolViewMode}
             >
               {findOpen && (
                 <ConversationFindBar
@@ -2431,7 +2391,7 @@ export default function App() {
                 compacting={selectedSession.phase === "compacting"}
                 thoughtsExpanded={preferences.thoughtsExpanded}
                 onToggleThoughtsExpanded={toggleThoughtsExpanded}
-                toolViewMode={conversationToolViewMode}
+                toolViewMode={preferences.toolViewMode}
                 revealItemId={
                   revealTarget?.sessionId === selectedSession.id
                     ? revealTarget.itemId
@@ -2903,6 +2863,7 @@ export default function App() {
           connection={connection}
           thoughtsExpanded={preferences.thoughtsExpanded}
           onToggleThoughtsExpanded={toggleThoughtsExpanded}
+          onToolViewModeChange={changeToolViewMode}
           onClose={() => {
             setSettingsOpen(false);
             setSettingsTab("general");
@@ -2934,8 +2895,8 @@ export default function App() {
       )}
       {phoneSettingsOpen && (
         <PhoneSettingsSheet
-          toolViewMode={conversationToolViewMode}
-          onToolViewModeChange={changeDefaultAndCurrentToolViewMode}
+          toolViewMode={preferences.toolViewMode}
+          onToolViewModeChange={changeToolViewMode}
           onClose={closePhoneSettings}
         />
       )}

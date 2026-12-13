@@ -44,13 +44,21 @@ const actionProbe = vi.hoisted(() => {
     },
     hook(initial: unknown): [unknown, (update: unknown) => void] {
       const slot = this.index++;
-      if (!this.slots.has(slot))
-        this.slots.set(
-          slot,
-          typeof initial === "function"
-            ? (initial as () => unknown)()
-            : initial,
-        );
+      const initialize = () =>
+        typeof initial === "function" ? (initial as () => unknown)() : initial;
+      if (!this.slots.has(slot)) {
+        this.slots.set(slot, initialize());
+      } else if (initial !== null && initial !== undefined) {
+        // The tree above is shallow-rendered with one positional store, so a component that
+        // appears later can land on a slot a different component used. A state shape that
+        // no longer matches its initializer belongs to that other component, not this one.
+        const current = this.slots.get(slot);
+        const sameKind =
+          Array.isArray(current) === Array.isArray(initial) &&
+          typeof current === typeof initial;
+        if (current !== null && current !== undefined && !sameKind)
+          this.slots.set(slot, initialize());
+      }
       return [
         this.slots.get(slot),
         (update: unknown) => {
