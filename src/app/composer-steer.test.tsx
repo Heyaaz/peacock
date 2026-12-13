@@ -51,6 +51,12 @@ async function pressEnter(input: HTMLTextAreaElement, init: KeyboardEventInit = 
   return event;
 }
 
+async function releaseEnter(input: HTMLTextAreaElement) {
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  });
+}
+
 async function nextFrame() {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
 }
@@ -242,11 +248,10 @@ describe("running composer Enter", () => {
       expect(test.flush).not.toHaveBeenCalled();
       expect(test.cancel).not.toHaveBeenCalled();
 
-      // The current follow-up window also consumes a blank keydown after the frame.
+      // A new Enter after the key was released is a deliberate queue release,
+      // not the IME's follow-up delivery of the Enter that submitted the text.
+      await releaseEnter(input);
       expect((await pressEnter(input)).defaultPrevented).toBe(true);
-      expect(test.flush).not.toHaveBeenCalled();
-      clock.mockReturnValue(10_101);
-      await pressEnter(input);
       expect(test.flush).toHaveBeenCalledTimes(1);
       expect(test.send).toHaveBeenCalledExactlyOnceWith({ text: "변경해 주세요", images: [], files: [] });
       expect(composerQueue(test.sessionId)).toEqual([]);

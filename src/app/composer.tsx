@@ -1695,6 +1695,12 @@ export const Composer = memo(function Composer({
           composingRef.current = true;
           suggestion.dismiss();
         }}
+        onKeyUp={(event) => {
+          // The follow-up keydown of the Enter that ended a composition arrives
+          // before its keyup. Once the key is released, the next Enter is a new
+          // gesture and must not be swallowed by the IME follow-up window.
+          if (event.key === "Enter") compositionEndedAtRef.current = 0;
+        }}
         onCompositionEnd={() => {
           composingRef.current = false;
           compositionEndedAtRef.current = performance.now();
