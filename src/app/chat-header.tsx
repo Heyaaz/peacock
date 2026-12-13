@@ -1,11 +1,10 @@
-import { GitBranch, Layers } from "lucide-react";
+import { GitBranch } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
-import type { AgentSession, ToolViewMode } from "../backend/types";
+import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { statusLabel } from "./format";
 import { PanelToggleButton } from "./panel-launcher";
-import { Dropdown } from "./primitives";
 
 interface ChatHeaderProps {
   selectedSession: AgentSession;
@@ -13,8 +12,6 @@ interface ChatHeaderProps {
   surface: "chat" | "terminal";
   setSurface: (surface: "chat" | "terminal") => void;
   setTerminalMounted: (mounted: boolean) => void;
-  toolViewMode: ToolViewMode;
-  changeToolViewMode: (mode: ToolViewMode) => void;
   /**
    * A terminal agent's chat (Claude Code, omp): the agent's terminal is the session's own, and
    * GJC's changed-files and session-info panels have nothing to read for it.
@@ -41,8 +38,6 @@ export function ChatHeader({
   surface,
   setSurface,
   setTerminalMounted,
-  toolViewMode,
-  changeToolViewMode,
   terminalAgent = false,
   surfaceToggle = true,
   panelsOpen = false,
@@ -114,16 +109,6 @@ export function ChatHeader({
         </button>
       </div>
       )}
-      <div className="tool-view-mode-toggle">
-        <span className="tool-view-mode-label">{t("대화 표시")}</span>
-        <Dropdown ariaLabel={t("대화 표시 방식")} icon={<Layers size={15} aria-hidden="true" />} value={toolViewMode} onChange={changeToolViewMode}
-          options={[
-            { value: "reader", label: t("리더"), description: t("한 줄 도구 행") },
-            { value: "basic", label: t("요약"), description: t("도구 요약") },
-            { value: "reasoning", label: t("기본"), description: t("도구 카드") },
-            { value: "detailed", label: t("상세"), description: t("추론까지 펼침") },
-          ]} />
-      </div>
       {onTogglePanels && <PanelToggleButton open={panelsOpen} onClick={onTogglePanels} />}
     </div>
   </header>

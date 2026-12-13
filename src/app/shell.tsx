@@ -133,6 +133,7 @@ import {
 import type { RepoDesktopBridge } from "../../shared/repo-ipc";
 import { QuestionBanner } from "./question-card";
 import { ApprovalDock } from "./approval-dock";
+import { ConversationViewBar } from "./conversation-view-bar";
 import { ActiveApprovalContext, ApprovalDecisionContext } from "./use-approval-choice";
 import { SessionAllowancesLine } from "./session-allowances";
 import {
@@ -2348,13 +2349,17 @@ export default function App() {
             surface={viewSurface}
             setSurface={setViewSurface}
             setTerminalMounted={setTerminalMounted}
-            toolViewMode={conversationToolViewMode}
-            changeToolViewMode={changeConversationToolViewMode}
             terminalAgent={agentChat !== null || rpcChat !== null}
             surfaceToggle={!rpcChat && (!agentChat || agentTerminalReachable)}
             panelsOpen={launcherShown || sidePanelsShown}
             {...(panelListOffered || launcherShown || sidePanelsShown ? { onTogglePanels: togglePanels } : {})}
           />
+          <div hidden={viewSurface !== "chat"}>
+            <ConversationViewBar
+              value={conversationToolViewMode}
+              onChange={changeConversationToolViewMode}
+            />
+          </div>
           {treeDialogFor === selectedSession.id && (
             <SessionTreeDialog
               load={loadSessionTree}
