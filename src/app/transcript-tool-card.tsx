@@ -20,6 +20,7 @@ import {
   useApprovalKeys,
   useSettledClick,
 } from "./use-approval-choice";
+import { AssistantNameContext } from "./assistant-name";
 
 /** A choice's label in the window's language; a grant names the folder it covers. */
 export function permissionChoiceLabel(option: PermissionOption): string {
@@ -244,6 +245,7 @@ export function ToolCard({
   const activeApprovalId = useContext(ActiveApprovalContext);
   const decisionSurface = useContext(ApprovalDecisionContext);
   const dockOwns = approvalRequired && decisionSurface === "dock";
+  const agentName = useContext(AssistantNameContext) || t("에이전트");
   const command = tool.command ? compactToolCommand(tool.command) : undefined;
   const rulableCommand = tool.name === "bash" ? command?.fullText : undefined;
   const rulePrefix = editedRulePrefix ?? (rulableCommand ? defaultRulePrefix(rulableCommand) : "");
@@ -408,7 +410,7 @@ export function ToolCard({
   return (
     <>
       <div className="activity-progress">
-        <strong>gajae</strong>
+        <strong>{agentName}</strong>
         <span>{tool.description}</span>
       </div>
       <article

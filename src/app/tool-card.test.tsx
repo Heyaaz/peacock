@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { TranscriptItem } from "../backend/types";
 import { TranscriptItemView } from "./transcript";
+import { AssistantNameContext } from "./assistant-name";
 
 const tool = (status: string): TranscriptItem =>
   ({
@@ -60,6 +61,24 @@ describe("tool card status", () => {
     const failed = render("failed");
     expect(failed).toContain("실패");
     expect(failed).toContain("tool-status--failed");
+  });
+});
+
+describe("tool activity attribution", () => {
+  it("names the agent running the call instead of the old Gajae brand", () => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        AssistantNameContext.Provider,
+        { value: "Oh My Pi" },
+        createElement(TranscriptItemView, {
+          item: tool("running"),
+          onResolveTool: noop,
+          onReadArtifact: noop,
+        } as never),
+      ),
+    );
+    expect(markup).toContain("<strong>Oh My Pi</strong>");
+    expect(markup).not.toContain("<strong>gajae</strong>");
   });
 });
 
