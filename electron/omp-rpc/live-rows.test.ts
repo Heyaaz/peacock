@@ -90,6 +90,48 @@ describe("OmpLiveRows", () => {
     expect(live.items()[0]).toMatchObject({ kind: "message", role: "user", content: "look", imageCount: 1 });
   });
 
+  it("draws a steer at once and moves it to where omp records it", () => {
+    const live = new OmpLiveRows(SESSION, () => Date.parse("2026-11-25T01:00:00Z"));
+    const local = live.localUser("look here", 0);
+    expect(local).toEqual([
+      { type: "transcript.appended", item: expect.objectContaining({ id: "local-prompt-omp-1", kind: "message", role: "user", content: "look here" }) },
+    ]);
+    expect(live.hasLocalEcho("local-prompt-omp-1")).toBe(true);
+
+    const recorded = live.apply({
+      type: "message_start",
+      messageId: "msg-steer",
+      message: { role: "user", content: [{ type: "text", text: "look here" }], timestamp: Date.parse("2026-11-25T01:00:00Z") },
+    });
+    expect(recorded.map((event) => event.type)).toEqual(["transcript.removed", "transcript.appended"]);
+    expect(live.items()).toEqual([
+      expect.objectContaining({ id: `${SESSION}:live:msg-steer`, role: "user", content: "look here" }),
+    ]);
+    // the end frame repeats what the start already said
+    expect(
+      live.apply({
+        type: "message_end",
+        messageId: "msg-steer",
+        message: { role: "user", content: [{ type: "text", text: "look here" }], timestamp: Date.parse("2026-11-25T01:00:00Z") },
+      }),
+    ).toEqual([]);
+    expect(
+      live.localEchoRecorded("local-prompt-omp-1", [
+        { id: "file-1", kind: "message", sessionId: SESSION, role: "user", content: "look here", createdAt: "01:00" },
+      ]),
+    ).toBe(true);
+  });
+
+  it("drops a steer omp never read when its turn ends", () => {
+    const live = new OmpLiveRows(SESSION);
+    live.localUser("never read", 0);
+    expect(live.discardPendingLocalEchoes()).toEqual([
+      { type: "transcript.removed", sessionId: SESSION, itemId: "local-prompt-omp-1" },
+    ]);
+    expect(live.items()).toEqual([]);
+    expect(live.hasLocalEcho("local-prompt-omp-1")).toBe(false);
+  });
+
   it("keeps only what the session file will not hold when a turn is read back", () => {
     const live = new OmpLiveRows(SESSION);
     live.apply({ type: "message_start", messageId: "msg-1", message: { role: "user", content: [{ type: "text", text: "hi" }] } });

@@ -413,12 +413,57 @@ describe("OmpRpcController", () => {
     const session = await newChat(context);
     await context.controller.sendMessage(session.id, { text: "first", images: [], files: [] });
     await expect(context.controller.sendMessage(session.id, { text: "/steer look here", images: [], files: [] })).resolves.toBe("steer");
-    await context.controller.sendMessage(session.id, { text: "/queue then this", images: [], files: [] });
     const child = context.processes[0]!.child;
-    expect(child.sent("steer")[0]).toMatchObject({ message: "look here" });
+    const local = context.events.filter(
+      (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "look here",
+    );
+    // The renderer leaves a steer's bubble to the runtime, so it is drawn now rather than when omp reads it.
+    expect(local).toEqual([
+      { type: "transcript.appended", item: expect.objectContaining({ id: "local-prompt-omp-1", content: "look here" }) },
+    ]);
+    expect(
+      (await context.controller.getTranscript(session.id)).filter(
+        (item) => item.kind === "message" && item.role === "user" && item.content === "look here",
+      ),
+    ).toHaveLength(1);
+    // The window has the local steer on screen, so the replacement travels as a synced tail.
+    await context.controller.getTranscriptPage(session.id);
+    child.emitFrames({
+      type: "message_start",
+      messageId: "steer-msg",
+      message: { role: "user", content: [{ type: "text", text: "look here" }], timestamp: 1_700_000_000_000 },
+    });
+    await settle();
+    expect(
+      (await context.controller.getTranscript(session.id)).filter(
+        (item) => item.kind === "message" && item.role === "user" && item.content === "look here",
+      ),
+    ).toHaveLength(1);
+    const synced = context.events.filter((event) => event.type === "transcript.synced").at(-1);
+    expect(synced).toMatchObject({ type: "transcript.synced" });
+    expect(
+      synced?.type === "transcript.synced" &&
+        synced.items.some((item) => item.kind === "message" && item.role === "user" && item.content === "look here"),
+    ).toBe(true);
+    await context.controller.sendMessage(session.id, { text: "/queue then this", images: [], files: [] });
     expect(child.sent("follow_up")[0]).toMatchObject({ message: "then this" });
     await context.controller.cancelRun(session.id);
     expect(child.sent("abort")).toHaveLength(1);
+  });
+
+  it("takes back the steer bubble when omp refuses it", async () => {
+    const context = setup({ refuseSteer: () => true });
+    const session = await newChat(context);
+    await context.controller.sendMessage(session.id, { text: "first", images: [], files: [] });
+    await expect(
+      context.controller.sendMessage(session.id, { text: "/steer refused", images: [], files: [] }),
+    ).rejects.toThrow("nothing to steer");
+    expect(
+      (await context.controller.getTranscript(session.id)).filter(
+        (item) => item.kind === "message" && item.role === "user" && item.content === "refused",
+      ),
+    ).toEqual([]);
+    expect(context.events).toContainEqual({ type: "transcript.removed", sessionId: session.id, itemId: "local-prompt-omp-1" });
   });
 
   it("steers a turn omp reports as processing although this window had not seen it", async () => {
@@ -432,6 +477,10 @@ describe("OmpRpcController", () => {
     const child = context.processes[0]!.child;
     expect(child.sent("prompt")[0]).toMatchObject({ message: "look here" });
     expect(child.sent("steer").at(-1)).toMatchObject({ message: "look here" });
+    expect(context.events).toContainEqual({
+      type: "transcript.appended",
+      item: expect.objectContaining({ id: "local-prompt-omp-1", role: "user", content: "look here" }),
+    });
     expect((await context.controller.listSessions())[0]!.status).toBe("running");
   });
 

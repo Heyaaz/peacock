@@ -54,6 +54,9 @@ export class OmpLiveRows {
   private readonly tools = new Map<string, LiveToolCall>();
   /** When each thinking block began, so its duration can be told (P6). */
   private readonly thinkingStarted = new Map<string, number>();
+  /** Steers the window draws before omp records them, by their local row id. */
+  private readonly localEchoes = new Map<string, { key: string; pictures: number; matched: boolean }>();
+  private localEchoCounter = 0;
 
   constructor(
     readonly sessionId: string,
@@ -118,6 +121,65 @@ export class OmpLiveRows {
     return [{ type: "transcript.appended", item }];
   }
 
+  /**
+   * Draws a steer the moment it is sent. omp records it as a user message only
+   * when the running turn reaches it, which can be a whole tool call later.
+   */
+  localUser(text: string, pictures: number): AgentEvent[] {
+    const content = text || (pictures === 1 ? "[image]" : pictures > 1 ? `[${pictures} images]` : "");
+    if (!content) return [];
+    const id = `local-prompt-omp-${++this.localEchoCounter}`;
+    const row: ChatMessage = {
+      id,
+      kind: "message",
+      sessionId: this.sessionId,
+      role: "user",
+      content,
+      ...(pictures > 0 ? { imageCount: pictures } : {}),
+      createdAt: clockLabel(this.now()),
+      streaming: false,
+    };
+    this.localEchoes.set(id, { key: promptEchoKey(text), pictures, matched: false });
+    this.set(row);
+    return [{ type: "transcript.appended", item: row }];
+  }
+
+  /** Removes local steers that never reached omp (a refusal, or a turn that ended first). */
+  discardLocalEchoes(ids: readonly string[]): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    for (const id of ids) {
+      if (!this.localEchoes.delete(id)) continue;
+      const at = this.index.get(id);
+      if (at === undefined) continue;
+      this.rows.splice(at, 1);
+      this.reindex();
+      events.push({ type: "transcript.removed", sessionId: this.sessionId, itemId: id });
+    }
+    return events;
+  }
+
+  /** Drops only the steers omp has not recorded yet; matched ones wait for the file. */
+  discardPendingLocalEchoes(): AgentEvent[] {
+    return this.discardLocalEchoes(
+      [...this.localEchoes].filter(([, echo]) => !echo.matched).map(([id]) => id),
+    );
+  }
+
+  hasLocalEcho(id: string): boolean {
+    return this.localEchoes.has(id);
+  }
+
+  /** Whether the session file now holds the prompt a local steer stands for. */
+  localEchoRecorded(id: string, fileRows: readonly TranscriptItem[]): boolean {
+    const echo = this.localEchoes.get(id);
+    if (!echo) return false;
+    return fileRows.some((item) => {
+      if (item.kind !== "message" || item.role !== "user") return false;
+      const key = promptEchoKey(item.content);
+      return key === echo.key || (echo.pictures > 0 && /^\[(?:image|\d+ images)\]$/u.test(key));
+    });
+  }
+
   /** Changes a tool row (an approval's state), keeping the rest of it. */
   updateTool(rowId: string, change: (tool: ToolActivity) => ToolActivity): AgentEvent[] {
     const current = this.get(rowId);
@@ -148,6 +210,7 @@ export class OmpLiveRows {
     this.rows = this.rows.filter(keep);
     this.reindex();
     for (const [callId, call] of this.tools) if (!this.index.has(call.rowId) || call.endedAt !== undefined) this.tools.delete(callId);
+    for (const id of this.localEchoes.keys()) if (!this.index.has(id)) this.localEchoes.delete(id);
     this.thinkingStarted.clear();
   }
 
@@ -156,6 +219,7 @@ export class OmpLiveRows {
     this.index.clear();
     this.tools.clear();
     this.thinkingStarted.clear();
+    this.localEchoes.clear();
   }
 
   // ---- messages
@@ -184,6 +248,30 @@ export class OmpLiveRows {
     // the app's todo reminder reaches omp as a steer, which omp records as a user message; it is not the person's words
     const reminder = pictures === 0 ? todoReminderBody(text) : undefined;
     if (reminder !== undefined) return this.notice(id, TODO_REMINDER_TITLE, reminder, "neutral", message.timestamp);
+    const localId = this.takeLocalEcho(text, pictures);
+    if (localId !== undefined) {
+      // Move the bubble to where omp actually read the steer, replacing the
+      // optimistic row rather than leaving it beside the recorded one.
+      this.localEchoes.get(localId)!.matched = true;
+      const at = this.index.get(localId);
+      if (at !== undefined) this.rows.splice(at, 1);
+      this.reindex();
+      const row: ChatMessage = {
+        id,
+        kind: "message",
+        sessionId: this.sessionId,
+        role: "user",
+        content,
+        ...(pictures > 0 ? { imageCount: pictures } : {}),
+        createdAt: clockLabel(message.timestamp),
+        streaming: false,
+      };
+      this.set(row);
+      return [
+        { type: "transcript.removed", sessionId: this.sessionId, itemId: localId },
+        { type: "transcript.appended", item: row },
+      ];
+    }
     const row: ChatMessage = {
       id,
       kind: "message",
@@ -196,6 +284,15 @@ export class OmpLiveRows {
     };
     this.set(row);
     return [{ type: "transcript.appended", item: row }];
+  }
+
+  private takeLocalEcho(text: string, pictures: number): string | undefined {
+    const key = promptEchoKey(text);
+    for (const [id, echo] of this.localEchoes) {
+      if (echo.matched || echo.key !== key || (echo.pictures > 0 && pictures === 0)) continue;
+      return id;
+    }
+    return undefined;
   }
 
   private messageUpdate(frame: RpcFrame): AgentEvent[] {
@@ -457,6 +554,20 @@ function withoutOptions(tool: ToolActivity): ToolActivity {
   if (!tool.permissionOptions) return tool;
   const { permissionOptions: _options, ...rest } = tool;
   return rest;
+}
+
+/**
+ * The words a user bubble and omp's recorded copy of the same prompt share.
+ * Attachment blocks are addressed to the agent, so they are not part of it.
+ */
+function promptEchoKey(text: string): string {
+  return text
+    .replace(/<local-(?:attachments|files|images)>[\s\S]*?<\/local-(?:attachments|files|images)>/gu, "")
+    .replace(/^\s*Attached file: .*$/gmu, "")
+    .replace(/^\s*Use the read tool on these local (?:paths|files) when their contents are needed\.\s*$/gmu, "")
+    .replace(/^\s*The user attached these images\..*$/gmu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 /** Whether a row exists only while omp streams it (`<session>:live:…`), and not in the session file. */
