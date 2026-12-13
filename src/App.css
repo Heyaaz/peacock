@@ -4677,6 +4677,18 @@ button.diff-line-number:hover {
   border: 1px solid color-mix(in srgb, var(--text-tertiary) 45%, transparent);
   border-radius: 5px;
 }
+/* The tap twin of the Enter hint: only a touch screen, which has no Enter to press, draws it. */
+.composer-queue-deliver {
+  display: none;
+}
+@media (hover: none) {
+  .composer-queue-deliver {
+    display: inline-flex;
+  }
+  .composer-queue-enter {
+    display: none;
+  }
+}
 .thought-content {
   min-width: 0;
   max-height: 260px;
@@ -8065,7 +8077,7 @@ button.diff-line-number:hover {
   .search-field input,
 .search-field kbd,
 .session-row__copy,
-.unread-dot,
+.unread-dot:not(.unread-dot--state),
 .session-section > header,
 .sidebar-footer > button span {
     display: none;

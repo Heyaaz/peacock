@@ -392,7 +392,7 @@ export function SessionRow({
         ) : unreadMark && session.status === "idle" && session.phase !== "compacting" ? (
           // One mark per row: a resting session with news shows the news in the
           // state dot's place rather than a grey dot with a blue one under it.
-          <span className="unread-dot" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
+          <span className="unread-dot unread-dot--state" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         ) : (
           <span
             className={`session-state-dot session-state-dot--${session.phase === "compacting" ? "compacting" : session.status}`}

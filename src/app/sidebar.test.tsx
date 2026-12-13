@@ -357,7 +357,7 @@ describe("Sidebar row state", () => {
         ),
       ),
     );
-    expect(markup.split('class="unread-dot"').length - 1).toBe(1);
+    expect(markup.split('class="unread-dot unread-dot--state"').length - 1).toBe(1);
     expect(markup).toContain('role="img" aria-label="새 활동" title="새 활동"');
   });
 
@@ -374,9 +374,10 @@ describe("Sidebar row state", () => {
     );
     const rows = markup.split('class="session-row__meta"').slice(1);
     expect(rows).toHaveLength(3);
-    const marks = rows.map((row) => (row.match(/class="(?:unread-dot|session-state-dot[^"]*)"/gu) ?? []));
+    const marks = rows.map((row) => (row.match(/class="(?:unread-dot[^"]*|session-state-dot[^"]*)"/gu) ?? []));
     expect(marks.map((row) => row.length)).toEqual([1, 1, 1]);
-    expect(markup.split('class="unread-dot"').length - 1).toBe(1);
+    // The narrow rail hides the trailing news dot, so the one standing in for the state dot is marked apart.
+    expect(markup.split('class="unread-dot unread-dot--state"').length - 1).toBe(1);
     expect(markup).toContain('class="session-state-dot session-state-dot--running"');
     expect(markup).toContain('class="session-state-dot session-state-dot--idle"');
   });
