@@ -78,6 +78,16 @@ describe("a collapsed sidebar", () => {
   });
 });
 
+describe("sidebar state dots", () => {
+  it("gives working a non-hue cue and keeps unread clear of the green working dot", async () => {
+    const source = await css;
+    // A 6px green dot alone disappears beside another state of a similar hue.
+    expect(rule(source, ".session-state-dot--running")).toContain("box-shadow:");
+    // Frost's accent is teal; unread uses the palette's blue instead.
+    expect(rule(source, ".unread-dot")).toContain("background: var(--info)");
+  });
+});
+
 describe("the grip and the way back", () => {
   it("lets a click through the window-drag regions beside them", async () => {
     const source = await css;
