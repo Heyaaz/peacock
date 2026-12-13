@@ -705,6 +705,32 @@ describe("settings appearance and terminal renderer", () => {
     }
   });
 
+  it("changes the conversation display mode from appearance settings", async () => {
+    const onToolViewModeChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(createElement(SettingsDialog, { ...props, onToolViewModeChange })),
+      );
+      expect(host.textContent).toContain("대화 표시 방식");
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '.dropdown-trigger[aria-label="대화 표시 방식"]',
+      )!;
+      expect(trigger.textContent).toContain("리더");
+      await act(async () => trigger.click());
+      const option = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (button) => button.textContent?.includes("상세"),
+      )!;
+      await act(async () => option.click());
+      expect(onToolViewModeChange).toHaveBeenCalledWith("detailed");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it("picks the terminal renderer on the general page", async () => {
     // A stored choice, so the starting value does not hang on whether the test DOM has WebGL2.
     window.localStorage.setItem("peacock.terminalRenderer", "xterm");
