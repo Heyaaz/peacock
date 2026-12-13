@@ -4663,6 +4663,20 @@ button.diff-line-number:hover {
 .composer-queue-item--steer em {
   color: var(--warning);
 }
+/* Says that Enter in the empty composer delivers this chip now. */
+.composer-queue-enter {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  color: var(--text-tertiary);
+  font:
+    10px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--text-tertiary) 45%, transparent);
+  border-radius: 5px;
+}
 .thought-content {
   min-width: 0;
   max-height: 260px;

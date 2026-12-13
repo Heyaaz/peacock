@@ -91,6 +91,35 @@ describe("running composer Enter", () => {
     } finally { await test.close(); clock.mockRestore(); }
   });
 
+  it("marks the waiting steer with Enter and delivers it now on an empty Enter", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await mount({ runningSubmission: "steer" });
+    try {
+      await act(async () => saveComposerQueue(test.sessionId, []));
+      const input = test.node.querySelector("textarea")!;
+      input.focus();
+      await type(input, "change course");
+      await pressEnter(input);
+      await releaseEnter(input);
+      const chip = test.node.querySelector(".composer-queue-item--delivered")!;
+      expect(chip.querySelector(".composer-queue-enter")?.textContent).toBe("↵ Enter");
+
+      // A draft makes Enter send the draft, so the chip stops claiming it.
+      await type(input, "draft");
+      expect(test.node.querySelector(".composer-queue-enter")).toBeNull();
+      await type(input, "");
+
+      clock.mockReturnValue(10_500);
+      expect((await pressEnter(input)).defaultPrevented).toBe(true);
+      expect(test.flush).toHaveBeenCalledTimes(1);
+      expect(test.send).toHaveBeenCalledTimes(1);
+      // The chip stays until the runtime records the steer.
+      expect(composerQueue(test.sessionId)).toEqual([
+        expect.objectContaining({ text: "change course", delivered: true }),
+      ]);
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+
   it("keeps a plain Enter behind an existing queue under the steer preference", async () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
     const test = await mount({ runningSubmission: "steer" });

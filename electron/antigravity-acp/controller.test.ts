@@ -470,9 +470,7 @@ describe("AntigravityAcpController", () => {
     expect(process.prompts).toHaveLength(1);
 
     await expect(controller.steerSession(created.id, { text: "/steer change direction", images: [], files: [] })).resolves.toBe("steer");
-    await signal.wait(
-      (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "change direction",
-    );
+    await flushTasks();
 
     // The steer is a second prompt into the same turn: nothing is cancelled.
     expect(process.cancels).toHaveLength(0);
@@ -482,20 +480,65 @@ describe("AntigravityAcpController", () => {
     expect(await controller.listQueuedMessages(created.id)).toEqual([
       { id: "followUp-0", text: "later", mode: "followUp", label: "later" },
     ]);
-    const users = (await controller.getTranscript(created.id))
+    const users = async () => (await controller.getTranscript(created.id))
       .filter((item) => item.kind === "message" && item.role === "user")
       .map((item) => (item.kind === "message" ? item.content : ""));
-    expect(users).toEqual(["start the work", "change direction"]);
+    // agy has not taken the steer up yet, so it is not in the conversation.
+    expect(await users()).toEqual(["start the work"]);
 
+    // agy's next step is the evidence it read the steer: the user row lands first.
+    process.background("after-steer", "on it");
+    await signal.wait(
+      (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "change direction",
+    );
+    expect(await users()).toEqual(["start the work", "change direction"]);
+    const contents = (await controller.getTranscript(created.id))
+      .flatMap((item) => (item.kind === "message" ? [item.content] : []));
+    expect(contents.indexOf("change direction")).toBeLessThan(contents.indexOf("on it"));
+
+    // The main prompt's reply ends first. The steer is still in flight, so the
+    // session stays running and the queued follow-up must not start yet.
+    process.finishPrompt();
+    await flushTasks();
+    expect((await controller.listSessions()).find((session) => session.id === created.id)?.status).toBe("running");
+    expect((await controller.getTranscript(created.id)).some(
+      (item) => item.kind === "message" && item.role === "user" && item.content === "later",
+    )).toBe(false);
+
+    // The steer's reply closes the turn, then the queued follow-up opens its own.
     process.finishPrompt();
     await signal.wait(
       (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "later",
     );
-    // The steer prompt's own reply ends nothing this window tracks, then the queued turn ends.
-    process.finishPrompt();
     process.finishPrompt();
     await signal.wait((event) => event.type === "session.activity" && event.category === "completed");
     expect((await controller.getTranscript(created.id)).some((item) => item.kind === "notice" && item.tone === "warning")).toBe(false);
+  });
+
+  it("delivers a steer agy has not taken up yet as the next turn when flushed", async () => {
+    const { controller, directory, processes, signal } = fixture();
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    process.holdPrompts = true;
+
+    await controller.sendMessage(created.id, { text: "start the work", images: [], files: [] });
+    await controller.steerSession(created.id, { text: "/steer change direction", images: [], files: [] });
+    await flushTasks();
+    expect(process.prompts).toHaveLength(2);
+
+    await expect(controller.flushQueuedNow(created.id)).resolves.toBe(true);
+    expect(process.cancels).toHaveLength(1);
+    await signal.wait(
+      (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "change direction",
+    );
+    // The steer opens its own turn as a fresh prompt instead of waiting for a step.
+    expect(process.prompts).toHaveLength(3);
+    expect(process.prompts[2]).toContain("change direction");
+    expect((await controller.listSessions()).find((session) => session.id === created.id)?.status).toBe("running");
+    expect((await controller.getTranscript(created.id)).filter(
+      (item) => item.kind === "message" && item.role === "user" && item.content === "change direction",
+    )).toHaveLength(1);
   });
 
   it("strips the composer's /steer command from a message sent to an idle chat", async () => {

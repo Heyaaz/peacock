@@ -1210,6 +1210,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "턴 뒤에 전달": "After the turn",
   "전달 대기": "Waiting for the agent",
   "에이전트가 이 메시지를 읽으면 사라집니다": "Disappears once the agent reads it",
+  "입력창이 비어 있을 때 Enter를 누르면 지금 단계를 멈추고 바로 반영합니다": "With the message box empty, Enter stops the current step and delivers this now",
   "빠른 모드": "Fast mode",
   "지원하는 모델에서 우선 처리 등급으로 보냅니다": "Sends at the priority tier on models that have one",
   "느린 모드": "Slow mode",

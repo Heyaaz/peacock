@@ -13,6 +13,16 @@ export interface QueueChipProps {
   /** Reorder buttons render only when the queue has more than one entry. */
   reorderable?: boolean;
   disabled?: boolean;
+  /** This chip is what an Enter in the empty composer delivers right now. */
+  enterHint?: boolean;
+}
+
+/** Tells the person that an empty Enter delivers this chip now instead of waiting. */
+function EnterHint() {
+  return (
+    <kbd className="composer-queue-enter" title={t("입력창이 비어 있을 때 Enter를 누르면 지금 단계를 멈추고 바로 반영합니다")}
+      aria-label={t("입력창이 비어 있을 때 Enter를 누르면 지금 단계를 멈추고 바로 반영합니다")}>↵ Enter</kbd>
+  );
 }
 
 /**
@@ -23,7 +33,7 @@ export interface QueueChipProps {
  * explicit on both: the composer is a form, so a bare button here would submit the
  * draft the user is trying to take a request out of.
  */
-export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMoveDown, reorderable = false, disabled = false }: QueueChipProps) {
+export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMoveDown, reorderable = false, disabled = false, enterHint = false }: QueueChipProps) {
   // Already with the runtime: the chip is a receipt until the transcript records
   // the message, so it has no pull, discard, or send control to offer.
   if (entry.delivered)
@@ -32,6 +42,7 @@ export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMov
         title={t("에이전트가 이 메시지를 읽으면 사라집니다")}>
         <em>{t("전달 대기")}</em>
         <span className="composer-queue-text">{entry.text}</span>
+        {enterHint && <EnterHint />}
       </span>
     );
   const missing = entry.missingAttachments ?? [];
@@ -63,6 +74,7 @@ export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMov
       >
         <X size={10} />
       </button>
+      {enterHint && <EnterHint />}
       {onSendNow && (
         <button type="button" className="composer-queue-send" disabled={disabled || entry.blocked}
           onClick={onSendNow}>{t("지금 보내기")}</button>

@@ -474,18 +474,10 @@ export class OmpRpcController implements AgentRuntimeController {
     const chat = this.chat(sessionId);
     // the person speaking ends the stale stretch of the todo list the agent was in
     chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
-    // The renderer leaves a steer's bubble to the runtime. Draw it now: omp only
-    // records the user message when the running turn reaches the steer.
-    const localSteerId = steer ? this.appendLocalSteer(sessionId, chat, body, input.images.length) : undefined;
     const images = await this.images(input);
     const message = this.promptText(body, input);
     if (chat.working && (steer || queue)) {
-      try {
-        await client.call({ type: steer ? "steer" : "follow_up", message, ...(images ? { images } : {}) });
-      } catch (error) {
-        if (localSteerId) this.emitLive(sessionId, chat.live.discardLocalEchoes([localSteerId]));
-        throw error;
-      }
+      await client.call({ type: steer ? "steer" : "follow_up", message, ...(images ? { images } : {}) });
       return steer ? "steer" : "prompt";
     }
     const prompt = client.prompt({
@@ -506,41 +498,25 @@ export class OmpRpcController implements AgentRuntimeController {
       // or resumed elsewhere). A prompt then bounces; steer or queue it the same way.
       const refusal = error instanceof Error ? error.message : String(error);
       if (!wasWorking && /already processing/iu.test(refusal)) {
-        try {
-          await client.call({ type: steer ? "steer" : "follow_up", message, ...(images ? { images } : {}) });
-        } catch (fallbackError) {
-          if (localSteerId) this.emitLive(sessionId, chat.live.discardLocalEchoes([localSteerId]));
-          throw fallbackError;
-        }
+        await client.call({ type: steer ? "steer" : "follow_up", message, ...(images ? { images } : {}) });
         chat.working = true;
         chat.turnStartedAt ??= Date.now();
         this.options.store.touch(sessionId);
         this.applyStatus(sessionId, "running");
         return steer ? "steer" : "prompt";
       }
-      if (localSteerId) this.emitLive(sessionId, chat.live.discardLocalEchoes([localSteerId]));
       throw error;
     }
     // a slash command omp answered itself (`/context`, `/session`): no turn, no prompt_result
     if (ack?.agentInvoked === false) {
       chat.working = wasWorking;
       if (!wasWorking) chat.turnFileRevision = undefined;
-      if (localSteerId) this.emitLive(sessionId, chat.live.discardLocalEchoes([localSteerId]));
       return "prompt";
     }
     this.options.store.touch(sessionId);
     chat.turnStartedAt ??= Date.now();
     if (!wasWorking) this.applyStatus(sessionId, "running");
     return wasWorking && steer ? "steer" : "prompt";
-  }
-
-  /** Draws a steer before omp records it, and returns the local row to retire. */
-  private appendLocalSteer(sessionId: string, chat: ChatRuntime, text: string, pictures: number): string | undefined {
-    const events = chat.live.localUser(text, pictures);
-    const event = events[0];
-    if (event?.type !== "transcript.appended") return undefined;
-    this.emitLive(sessionId, events);
-    return event.item.id;
   }
 
   // ---- subagents (19.1.1 `cancel_subagent`, `steer_subagent`, `get_subagent_messages`)
@@ -1653,19 +1629,11 @@ export class OmpRpcController implements AgentRuntimeController {
 
   async steerSession(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery> {
     this.dismissRecap(sessionId);
-    const chat = this.chat(sessionId);
-    if (!chat.working) return this.sendMessage(sessionId, input);
+    if (!this.chat(sessionId).working) return this.sendMessage(sessionId, input);
     const client = await this.ensureProcess(sessionId);
-    chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
-    const text = input.text.trim();
-    const localSteerId = this.appendLocalSteer(sessionId, chat, text, input.images.length);
+    this.chat(sessionId).todoReminder = INITIAL_TODO_REMINDER_STATE;
     const images = await this.images(input);
-    try {
-      await client.call({ type: "steer", message: this.promptText(text, input), ...(images ? { images } : {}) });
-    } catch (error) {
-      if (localSteerId) this.emitLive(sessionId, chat.live.discardLocalEchoes([localSteerId]));
-      throw error;
-    }
+    await client.call({ type: "steer", message: this.promptText(input.text.trim(), input), ...(images ? { images } : {}) });
     return "steer";
   }
 
@@ -1755,7 +1723,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.activity = undefined;
     this.closeCards(sessionId, "ended");
     this.emitLive(sessionId, chat.live.cancelOpenTools());
-    this.emitLive(sessionId, chat.live.discardPendingLocalEchoes());
     const category = result.status === "error" ? "failed" : result.status === "completed" && result.agentInvoked ? "completed" : undefined;
     if (result.status === "error" && result.error?.message) this.addNotice(sessionId, "작업 실패", result.error.message, "warning");
     this.applyStatus(sessionId, "idle", category);
@@ -1840,7 +1807,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.activity = undefined;
     this.closeCards(sessionId, "exited");
     this.emitLive(sessionId, chat.live.cancelOpenTools());
-    this.emitLive(sessionId, chat.live.discardPendingLocalEchoes());
     chat.compacting = false;
     chat.retry = undefined;
     const expected = info.code === 0 && !wasWorking;
@@ -1882,22 +1848,8 @@ export class OmpRpcController implements AgentRuntimeController {
   protected emitLive(sessionId: string, events: readonly AgentEvent[]): void {
     if (events.length === 0) return;
     const chat = this.chat(sessionId);
-    const previousPublished = chat.published;
     chat.liveVersion += 1;
-    const next = this.composed(chat);
-    if (chat.published) chat.published = next;
-    // A steer becoming omp's recorded message moves from the local row to omp's
-    // id. The window is told the tail it now holds, not a removal and an append
-    // that could leave the file's copy and omp's copy both on screen.
-    if (
-      previousPublished &&
-      events.some(
-        (event) => event.type === "transcript.removed" && event.itemId.startsWith("local-prompt-"),
-      )
-    ) {
-      for (const event of transcriptSyncEvents(sessionId, previousPublished, next)) this.options.emit(event);
-      return;
-    }
+    if (chat.published) chat.published = this.composed(chat);
     // A page read can already show the session file's copy of a prompt before omp's live
     // message_start arrives (omp writes the prompt first). Announcing the live row then
     // put the same request on screen twice until the next sync; composed() pairs the two,
@@ -1914,11 +1866,6 @@ export class OmpRpcController implements AgentRuntimeController {
     }
     for (const event of events) {
       if (event.type === "transcript.appended") {
-        // A local steer is this window's own row; the file cannot already hold it.
-        if (event.item.id.startsWith("local-prompt-")) {
-          this.options.emit(event);
-          continue;
-        }
         const key = promptKey(event.item);
         if (key !== undefined && (filePrompts.get(key) ?? 0) >= (livePrompts.get(key) ?? 0)) continue;
       }
@@ -1993,9 +1940,6 @@ export class OmpRpcController implements AgentRuntimeController {
 
   /** Whether a live row stays once the file is read back: what the file never holds. */
   protected keepAfterSync(sessionId: string, item: TranscriptItem): boolean {
-    const chat = this.chats.get(sessionId);
-    // A steer stays until the file holds the user message omp made of it.
-    if (chat?.live.hasLocalEcho(item.id)) return !chat.live.localEchoRecorded(item.id, chat.fileRows);
     if (isLiveRowId(sessionId, item.id)) return false;
     // a question read back is the ask tool's row in the file; one still open stays
     if (item.kind === "question") return item.answerable && (item.status === "pending" || item.status === "rejected");

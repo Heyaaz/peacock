@@ -176,7 +176,10 @@ open; `MAP_ROOT` is exported.
   the next boundary after the running tool call, or by interrupting that call when its
   immediate-interrupt setting is on. The composer shows the handoff as a `전달 대기`
   chip and paints the user bubble only once the transcript records the message, so a
-  steer that has not landed does not look like it has.
+  steer that has not landed does not look like it has. Antigravity (agy) does not say
+  when it reads a steer, so its bubble lands when agy starts its next step after it.
+  The chip an empty Enter would act on carries an `↵ Enter` mark: with the box empty,
+  Enter stops the open step and delivers the waiting steer (or the held queue) now.
   Empty Enter first tries to stop the owned turn, then releases the held
   requests in order.
 - Plain text while a turn runs is held when the saved Enter-while-running preference is
