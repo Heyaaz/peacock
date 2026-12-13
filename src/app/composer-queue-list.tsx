@@ -10,9 +10,11 @@ interface QueueListProps {
   onPull: (id: string) => void;
   onDiscard: (id: string) => void;
   onSendNow: (id: string) => Promise<void>;
+  /** The chip an Enter in the empty composer delivers now, when there is one. */
+  enterHintId?: string;
 }
 
-export function QueueList({ queue: pendingQueue, readOnly, onMove, onPull, onDiscard, onSendNow }: QueueListProps) {
+export function QueueList({ queue: pendingQueue, readOnly, onMove, onPull, onDiscard, onSendNow, enterHintId }: QueueListProps) {
   const missing = pendingQueue[0]?.missingAttachments ?? [];
   return (
         <div className={`composer-queue${pendingQueue[0]?.blocked ? " composer-queue--blocked" : ""}`}>
@@ -27,7 +29,8 @@ export function QueueList({ queue: pendingQueue, readOnly, onMove, onPull, onDis
                 onPull={() => onPull(entry.id)}
                 onDiscard={() => onDiscard(entry.id)}
                 onSendNow={() => { void onSendNow(entry.id); }}
-                disabled={readOnly || entry.sending === true} />
+                disabled={readOnly || entry.sending === true}
+                enterHint={entry.id === enterHintId} />
             ))}
           </div>
           {missing.length > 0 ? (

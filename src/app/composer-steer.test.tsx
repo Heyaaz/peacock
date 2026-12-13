@@ -51,6 +51,12 @@ async function pressEnter(input: HTMLTextAreaElement, init: KeyboardEventInit = 
   return event;
 }
 
+async function releaseEnter(input: HTMLTextAreaElement) {
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  });
+}
+
 async function nextFrame() {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
 }
@@ -82,6 +88,35 @@ describe("running composer Enter", () => {
         await act(async () => acknowledgeDeliveredSteer(test.sessionId, "change course"));
         expect(composerQueue(test.sessionId)).toEqual([]);
       }
+    } finally { await test.close(); clock.mockRestore(); }
+  });
+
+  it("marks the waiting steer with Enter and delivers it now on an empty Enter", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const test = await mount({ runningSubmission: "steer" });
+    try {
+      await act(async () => saveComposerQueue(test.sessionId, []));
+      const input = test.node.querySelector("textarea")!;
+      input.focus();
+      await type(input, "change course");
+      await pressEnter(input);
+      await releaseEnter(input);
+      const chip = test.node.querySelector(".composer-queue-item--delivered")!;
+      expect(chip.querySelector(".composer-queue-enter")?.textContent).toBe("↵ Enter");
+
+      // A draft makes Enter send the draft, so the chip stops claiming it.
+      await type(input, "draft");
+      expect(test.node.querySelector(".composer-queue-enter")).toBeNull();
+      await type(input, "");
+
+      clock.mockReturnValue(10_500);
+      expect((await pressEnter(input)).defaultPrevented).toBe(true);
+      expect(test.flush).toHaveBeenCalledTimes(1);
+      expect(test.send).toHaveBeenCalledTimes(1);
+      // The chip stays until the runtime records the steer.
+      expect(composerQueue(test.sessionId)).toEqual([
+        expect.objectContaining({ text: "change course", delivered: true }),
+      ]);
     } finally { await test.close(); clock.mockRestore(); }
   });
 
@@ -242,11 +277,10 @@ describe("running composer Enter", () => {
       expect(test.flush).not.toHaveBeenCalled();
       expect(test.cancel).not.toHaveBeenCalled();
 
-      // The current follow-up window also consumes a blank keydown after the frame.
+      // A new Enter after the key was released is a deliberate queue release,
+      // not the IME's follow-up delivery of the Enter that submitted the text.
+      await releaseEnter(input);
       expect((await pressEnter(input)).defaultPrevented).toBe(true);
-      expect(test.flush).not.toHaveBeenCalled();
-      clock.mockReturnValue(10_101);
-      await pressEnter(input);
       expect(test.flush).toHaveBeenCalledTimes(1);
       expect(test.send).toHaveBeenCalledExactlyOnceWith({ text: "변경해 주세요", images: [], files: [] });
       expect(composerQueue(test.sessionId)).toEqual([]);

@@ -145,6 +145,16 @@ interface AcpChat {
   revision: number;
   replaying: boolean;
   working: boolean;
+  /** `session/prompt` requests in flight for the open turn: the main prompt and any steers. */
+  activePrompts: number;
+  /** The main prompt's outcome; a steer finishing later must not decide the turn's status. */
+  turnOutcome?: TurnOutcome;
+  /**
+   * Steers sent into the open turn that agy has not visibly taken up yet. agy says
+   * nothing when it reads one, so its user row waits for the agent's next step;
+   * until then the composer shows it as waiting.
+   */
+  unreadSteers: ResolvedMessageInput[];
   cancelRequested: boolean;
   turnStartedAt?: number;
   activity?: string;
@@ -587,6 +597,9 @@ export class AntigravityAcpController implements AgentRuntimeController {
   async flushQueuedNow(sessionId: string): Promise<boolean> {
     const chat = this.chats.get(sessionId);
     if (!chat || !chat.working) return false;
+    // A steer agy has not taken up yet goes first: the cancel takes its in-flight
+    // prompt down with the turn, and it opens the next turn instead.
+    if (chat.unreadSteers.length > 0) chat.queued.unshift(...chat.unreadSteers.splice(0));
     if (chat.queued.length === 0) return false;
     chat.cancelRequested = false;
     this.stopCurrentTurn(chat);
@@ -601,38 +614,49 @@ export class AntigravityAcpController implements AgentRuntimeController {
     const chat = this.chatFor(sessionId);
     const body = input.text.trim();
     if (!body && input.images.length === 0 && input.files.length === 0) throw new Error("The message is empty");
-    const client = await this.ensureProcess(sessionId);
     const message: ResolvedMessageInput = { ...input, text: body };
-    // Built before the running-turn check: the read is async, and a turn that
-    // ends during it must fall through to starting a new one, not steer a turn
-    // that no longer exists.
-    const prompt = await this.promptBlocks(chat, message);
-    if (chat.working) {
-      if (mode === "steer") {
+    const client = await this.ensureProcess(sessionId);
+    if (chat.working && mode === "steer") {
+      const prompt = await this.promptBlocks(chat, message);
+      // Read before the running-turn check below would steer a turn that ended
+      // during the read; this one opens the next turn instead.
+      if (chat.working) {
         // agy forwards a second `session/prompt` into the turn that is running,
         // which is its steer: the turn keeps its work and takes the new instruction.
-        this.appendUser(chat, message);
+        // Its user row waits until agy takes it up, so a steer still waiting for the
+        // next step does not look like it already landed.
+        chat.unreadSteers.push(message);
         void this.steerPrompt(chat, client, prompt);
         return "steer";
       }
+      this.appendUser(chat, message);
+      void this.runPrompt(sessionId, client, prompt);
+      return "prompt";
+    }
+    if (chat.working) {
       // The next message waits for this turn, rather than being dropped while
       // the composer can still send it.
       chat.queued.push(message);
       return "prompt";
     }
+    const prompt = await this.promptBlocks(chat, message);
     this.appendUser(chat, message);
     void this.runPrompt(sessionId, client, prompt);
     return "prompt";
   }
 
-  /** Sends a steer into the running turn; its own reply ends nothing this window tracks. */
+  /** Sends a steer into the running turn; the turn ends when this and the main prompt both answer. */
   private async steerPrompt(chat: AcpChat, client: AcpClient, prompt: AcpContentBlock[]): Promise<void> {
     if (!chat.acpSessionId) return;
+    chat.activePrompts += 1;
     try {
       await client.request("session/prompt", { sessionId: chat.acpSessionId, prompt }, 0);
     } catch (error) {
       if (!chat.cancelRequested && !chat.interrupted)
         this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
+    } finally {
+      chat.activePrompts = Math.max(0, chat.activePrompts - 1);
+      if (chat.activePrompts === 0) await this.finishTurn(chat.record.id, chat, client);
     }
   }
 
@@ -1104,6 +1128,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
       return;
     }
     if (role === "assistant" && chat.currentAssistant && chat.currentAssistant !== id) this.settleMessage(chat, chat.currentAssistant);
+    if (live) this.landSteers(chat);
     const row: ChatMessage = {
       id,
       kind: "message",
@@ -1135,6 +1160,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
       return;
     }
     if (chat.currentThought && chat.currentThought !== id) this.settleThought(chat, chat.currentThought);
+    if (live) this.landSteers(chat);
     const row: ThoughtActivity = {
       id,
       kind: "thought",
@@ -1192,6 +1218,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
       this.bump(chat.record.id);
       this.options.emit({ type: "tool.updated", tool: row });
     } else {
+      if (chat.working) this.landSteers(chat);
       this.appendItem(chat, row);
     }
   }
@@ -1241,7 +1268,9 @@ export class AntigravityAcpController implements AgentRuntimeController {
     chat.turnSpoke = false;
     chat.turnStartedAt = Date.now();
     chat.turnSeq += 1;
+    chat.turnOutcome = undefined;
     chat.activity = "응답을 기다리는 중";
+    chat.activePrompts += 1;
     this.setStatus(sessionId, "running");
     this.emitUpdated(sessionId);
     let outcome: TurnOutcome = TURN_ENDED;
@@ -1258,44 +1287,59 @@ export class AntigravityAcpController implements AgentRuntimeController {
         this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
       }
     } finally {
-      for (const id of [...chat.streamingMessages]) this.settleMessage(chat, id);
-      for (const id of [...chat.streamingThoughts]) this.settleThought(chat, id);
-      // An approval or form the agent left open ended with this turn.
-      this.settleTurnDependents(chat);
-      const next = chat.cancelRequested ? undefined : chat.queued.shift();
-      if (!chat.cancelRequested) {
-        // A limit or refusal explains why a turn that looks over may not be done.
-        if (outcome.notice) this.addNotice(chat, "Antigravity", outcome.notice, outcome.tone ?? "neutral");
-        // Nothing follows and the agent never wrote a closing message: say the
-        // turn is over, so a silent stop cannot read as the window losing the work.
-        else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
-          this.addNotice(chat, "Antigravity", "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
-      }
-      chat.interrupted = false;
-      chat.turnStartedAt = undefined;
-      chat.activity = undefined;
-      this.options.store.touch(sessionId);
-      if (next) {
-        // The chat stays running: a steer, a flush or a queue that was already
-        // waiting opens its turn here, so it never passes through idle.
-        try {
-          const body = await this.promptBlocks(chat, next);
-          this.appendUser(chat, next);
-          void this.runPrompt(sessionId, this.chatFor(sessionId).client ?? client, body);
-        } catch (error) {
-          // A queued message whose attachments cannot be read must not leave the
-          // chat looking busy with no turn behind it.
-          chat.working = false;
-          this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
-          this.setStatus(sessionId, "failed", "failed");
-          this.emitUpdated(sessionId);
-        }
-        return;
-      }
-      chat.working = false;
-      this.setStatus(sessionId, outcome.failed ? "failed" : "idle", outcome.activity);
-      this.emitUpdated(sessionId);
+      chat.activePrompts = Math.max(0, chat.activePrompts - 1);
+      chat.turnOutcome = outcome;
+      // A steer is another `session/prompt` in this same turn. The first reply
+      // ending must not mark the session idle while that request is still open.
+      if (chat.activePrompts === 0) await this.finishTurn(sessionId, chat, client);
     }
+  }
+
+  /** Closes the turn once every prompt belonging to it has answered. */
+  private async finishTurn(sessionId: string, chat: AcpChat, client: AcpClient): Promise<void> {
+    // agy answered the steer's prompt, so it read it even if it wrote nothing
+    // after; a cancelled turn never reached it, and the composer's chip goes with it.
+    if (chat.cancelRequested) chat.unreadSteers = [];
+    else this.landSteers(chat);
+    for (const id of [...chat.streamingMessages]) this.settleMessage(chat, id);
+    for (const id of [...chat.streamingThoughts]) this.settleThought(chat, id);
+    // An approval or form the agent left open ended with this turn.
+    this.settleTurnDependents(chat);
+    const outcome = chat.turnOutcome ?? TURN_ENDED;
+    const next = chat.cancelRequested ? undefined : chat.queued.shift();
+    if (!chat.cancelRequested) {
+      // A limit or refusal explains why a turn that looks over may not be done.
+      if (outcome.notice) this.addNotice(chat, "Antigravity", outcome.notice, outcome.tone ?? "neutral");
+      // Nothing follows and the agent never wrote a closing message: say the
+      // turn is over, so a silent stop cannot read as the window losing the work.
+      else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
+        this.addNotice(chat, "Antigravity", "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
+    }
+    chat.interrupted = false;
+    chat.turnStartedAt = undefined;
+    chat.activity = undefined;
+    chat.turnOutcome = undefined;
+    this.options.store.touch(sessionId);
+    if (next) {
+      // The chat stays running: a steer, a flush or a queue that was already
+      // waiting opens its turn here, so it never passes through idle.
+      try {
+        const body = await this.promptBlocks(chat, next);
+        this.appendUser(chat, next);
+        void this.runPrompt(sessionId, this.chatFor(sessionId).client ?? client, body);
+      } catch (error) {
+        // A queued message whose attachments cannot be read must not leave the
+        // chat looking busy with no turn behind it.
+        chat.working = false;
+        this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
+        this.setStatus(sessionId, "failed", "failed");
+        this.emitUpdated(sessionId);
+      }
+      return;
+    }
+    chat.working = false;
+    this.setStatus(sessionId, outcome.failed ? "failed" : "idle", outcome.activity);
+    this.emitUpdated(sessionId);
   }
 
   private async promptBlocks(chat: AcpChat, input: ResolvedMessageInput): Promise<AcpContentBlock[]> {
@@ -1317,6 +1361,12 @@ export class AntigravityAcpController implements AgentRuntimeController {
     }
     if (blocks.length === 0) blocks.push({ type: "text", text: "" });
     return blocks;
+  }
+
+  /** agy started a new step after a steer: the steer has been taken up, so its user row goes in first. */
+  private landSteers(chat: AcpChat): void {
+    if (chat.replaying) return;
+    for (const steer of chat.unreadSteers.splice(0)) this.appendUser(chat, steer);
   }
 
   private appendUser(chat: AcpChat, input: ResolvedMessageInput): void {
@@ -1749,6 +1799,8 @@ export class AntigravityAcpController implements AgentRuntimeController {
         revision: 0,
         replaying: false,
         working: false,
+        activePrompts: 0,
+        unreadSteers: [],
         cancelRequested: false,
         turnSeq: 0,
         streamingMessages: new Set(),

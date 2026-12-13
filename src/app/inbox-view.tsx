@@ -157,10 +157,15 @@ export function InboxView({
             else setOpenRun(runOpen ? null : item.run.id);
           }}
         >
-          <span
-            className={`session-state-dot session-state-dot--${stateClass(item)}`}
-            aria-hidden="true"
-          />
+          {/* One mark per row, as in the sidebar: news takes a resting dot's place. */}
+          {item.kind === "session" && item.session.unread && stateClass(item) === "idle" ? (
+            <span className="unread-dot" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
+          ) : (
+            <span
+              className={`session-state-dot session-state-dot--${stateClass(item)}`}
+              aria-hidden="true"
+            />
+          )}
           <span className="inbox-row__copy">
             <span className="inbox-row__topline">
               <strong>
@@ -177,9 +182,6 @@ export function InboxView({
               <span className="inbox-row__preview">{item.preview}</span>
             )}
           </span>
-          {item.kind === "session" && item.session.unread && (
-            <span className="unread-dot" aria-label={t("새 활동")} />
-          )}
         </button>
         {runOpen && item.kind === "automation-run" && (
           <pre className="inbox-row__output">

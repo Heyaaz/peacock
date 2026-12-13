@@ -7,6 +7,7 @@ import type { CenterView } from "./shell-model";
 
 export function useInbox(
   backend: AgentBackend,
+  /** The selected session, chat or terminal: either counts as seen once it is on screen. */
   chatId: string | null,
   centerView: CenterView,
   selectedSession: AgentSession | null,
@@ -16,7 +17,7 @@ export function useInbox(
 ) {
   useEffect(() => {
     if (!chatId) return;
-    void backend.markSessionRead(chatId);
+    void backend.markSessionRead(chatId).catch(() => undefined);
   }, [backend, chatId]);
   // A turn that finishes while its session is on screen sets `unread` without
   // changing the selection, which left it in the inbox. Only a window the user can

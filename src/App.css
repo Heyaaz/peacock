@@ -946,6 +946,9 @@
 }
 .session-state-dot--running {
   background: var(--success);
+  /* A working row must not rely on hue alone: a bare 6px dot is easy to miss,
+     and a palette can put another state's color right beside this green. */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 24%, transparent);
 }
 .session-state-dot--compacting {
   background: #ff8a34;
@@ -974,7 +977,9 @@
 .unread-dot {
   width: 6px;
   height: 6px;
-  background: var(--accent-bright);
+  /* Blue, not the accent: frost's accent is teal and sits right beside the green
+     working dot, which made the two states look identical. */
+  background: var(--info);
   border-radius: 50%;
 }
 .sidebar-empty {
@@ -4657,6 +4662,20 @@ button.diff-line-number:hover {
 }
 .composer-queue-item--steer em {
   color: var(--warning);
+}
+/* Says that Enter in the empty composer delivers this chip now. */
+.composer-queue-enter {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  color: var(--text-tertiary);
+  font:
+    10px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--text-tertiary) 45%, transparent);
+  border-radius: 5px;
 }
 .thought-content {
   min-width: 0;

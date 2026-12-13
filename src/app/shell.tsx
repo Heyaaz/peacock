@@ -879,9 +879,12 @@ export default function App() {
   // an omp chat lists its subagents in a panel of its own (P6)
   const ompSubagents = useLiveSubagents(backend, ompChat?.id, subagentsOpen);
 
+  // Read state follows the selection, not the chat: a Claude Code session opens on
+  // its terminal (no chatId), and passing chatId left its finished turns unread
+  // in the sidebar and the inbox until the next reply.
   const { toggleInbox, openInbox, inboxCount } = useInbox(
     backend,
-    chatId,
+    selectedId,
     centerView,
     selectedSession,
     sessions,

@@ -254,6 +254,7 @@ export function SessionRow({
   onRenameCancel,
 }: SessionRowProps) {
   const stateLabel = statusLabel(session.status, session.phase);
+  const unreadMark = session.unread && !selected;
   const isRemote = Boolean(session.machineId);
   const subtitleText = hideSubtitle ? "" : session.subtitle;
   const remoteOffline =
@@ -388,6 +389,10 @@ export function SessionRow({
             role="img"
             aria-label={t("터미널 세션")}
           />
+        ) : unreadMark && session.status === "idle" && session.phase !== "compacting" ? (
+          // One mark per row: a resting session with news shows the news in the
+          // state dot's place rather than a grey dot with a blue one under it.
+          <span className="unread-dot" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         ) : (
           <span
             className={`session-state-dot session-state-dot--${session.phase === "compacting" ? "compacting" : session.status}`}
@@ -409,8 +414,10 @@ export function SessionRow({
             />
           )}
         {shortcutNumber !== undefined && <kbd>⌘{shortcutNumber}</kbd>}
-        {session.unread && !selected && (
-          <span className="unread-dot" aria-label={t("새 활동")} />
+        {/* A working, waiting or failed agent row already says something is
+            happening; only the machine and terminal marks leave room for news. */}
+        {unreadMark && (isRemote || session.agentKind === "shell") && (
+          <span className="unread-dot" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         )}
       </span>
     </div>

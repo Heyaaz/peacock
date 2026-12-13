@@ -994,6 +994,20 @@ export const Composer = memo(function Composer({
     setPendingQueue(moved);
   }
 
+  // One empty Enter, one flush: a held key repeating must not stop the next step too.
+  const deliveringSteersRef = useRef(false);
+  async function deliverSteersNow(): Promise<void> {
+    if (readOnly || deliveringSteersRef.current) return;
+    deliveringSteersRef.current = true;
+    try {
+      await onFlushQueued();
+    } catch (error) {
+      setAttachmentError(humanErrorMessage(error));
+    } finally {
+      deliveringSteersRef.current = false;
+    }
+  }
+
   async function sendQueuedEntryNow(id: string): Promise<void> {
     if (readOnly || releasingQueues.has(sessionId)) return;
     const entry = pendingQueueRef.current.find((request) => request.id === id);
@@ -1102,9 +1116,13 @@ export const Composer = memo(function Composer({
     // GJC CLI semantics: an empty submit interrupts a live run and releases the
     // queue this composer has been holding. With nothing held it is a no-op.
     if (!content && !attached) {
-      if (!pendingQueue.some((entry) => !entry.delivered && !entry.blocked && !entry.sending))
+      if (pendingQueue.some((entry) => !entry.delivered && !entry.blocked && !entry.sending)) {
+        void releasePendingQueue();
         return;
-      void releasePendingQueue();
+      }
+      // A steer the runtime holds for the next step goes in now: the open step
+      // stops and the runtime delivers what it was holding.
+      if (running && pendingQueue.some((entry) => entry.delivered)) void deliverSteersNow();
       return;
     }
     // The app's own sign-in, not GJC's: sent on, the model answers that /login is a
@@ -1609,12 +1627,22 @@ export const Composer = memo(function Composer({
     }
   }
 
+  // The chip an empty Enter acts on, marked so the person knows Enter sends it
+  // now: the first held request it releases, else the steer waiting for the
+  // runtime's next step. A draft makes Enter send the draft instead.
+  const draftEmpty = !value.trim() && images.length === 0 && files.length === 0;
+  const enterHintId = readOnly || !draftEmpty
+    ? undefined
+    : (pendingQueue.find((entry) => !entry.delivered && !entry.blocked && !entry.sending)
+      ?? (running ? pendingQueue.find((entry) => entry.delivered) : undefined))?.id;
+
   return (
     <>
       {pendingQueue.length > 0 && (
         <QueueList
           queue={pendingQueue}
           readOnly={readOnly}
+          enterHintId={enterHintId}
           onMove={moveQueuedEntry}
           onPull={(id) => pullQueuedEntry({ id })}
           onDiscard={discardQueuedEntry}
@@ -1694,6 +1722,12 @@ export const Composer = memo(function Composer({
         onCompositionStart={() => {
           composingRef.current = true;
           suggestion.dismiss();
+        }}
+        onKeyUp={(event) => {
+          // The follow-up keydown of the Enter that ended a composition arrives
+          // before its keyup. Once the key is released, the next Enter is a new
+          // gesture and must not be swallowed by the IME follow-up window.
+          if (event.key === "Enter") compositionEndedAtRef.current = 0;
         }}
         onCompositionEnd={() => {
           composingRef.current = false;
