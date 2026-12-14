@@ -1,8 +1,3 @@
-/* The actionable approval dock above the composer (approval-dock.tsx). It repeats the focused
-   waiting card close to where the reply is typed; the card in the transcript keeps its own
-   controls, so both surfaces ask the same backend the same question. Every colour here is a
-   theme token, in both themes, and the body scrolls so a long diff cannot push the editor off
-   the bottom of a short window. */
 .approval-dock {
   display: flex;
   max-height: min(56vh, 460px);
@@ -97,8 +92,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The preview is the card's own (.tool-approval-fields, .tool-target, .tool-diff), minus the
-   card's icon gutter, which would leave the dock's words floating in the middle. */
 .approval-dock .tool-approval-fields,
 .approval-dock .tool-approval-rest,
 .approval-dock .tool-target,

@@ -5,10 +5,6 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { GjcSdkController } from '../dist-electron/electron/gjc-sdk-controller.js'
 
-// Ending a skill workflow must clear it in GJC (session.progress stops listing it),
-// stop the turn parked on its question, and leave the next message to answer once
-// instead of being continued by the stop gate. WITH_CONTROL=1 also runs the same
-// flow without ending the workflow, to show what the gate does then.
 const execFile = promisify(execFileCallback)
 const executable = process.env.GJC_BIN || 'gjc'
 const modelPreset = process.env.AGENT_CONTROL_GJC_PRESET?.trim() || undefined

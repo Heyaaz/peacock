@@ -5,11 +5,6 @@ export interface ProviderAvailability {
   connectionKind: 'unknown'
 }
 
-/**
- * The sessionless model listing reports availability, not authentication or the
- * connection kind. Q29 provides the latter only for a relevant live session;
- * setup must not create a session or select an unrelated one to query it.
- */
 export async function readProviderAvailability(
   run: CommandRunner,
   gjc: string,

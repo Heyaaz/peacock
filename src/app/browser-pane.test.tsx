@@ -60,7 +60,6 @@ async function render(initialUrl = "https://a.test/"): Promise<HTMLElement> {
   return container;
 }
 
-/** What the main process reports for the page, as it does on every load and every new title. */
 function pageState(overrides: Partial<BrowserPaneState> = {}): void {
   act(() =>
     listener?.({
@@ -110,7 +109,6 @@ describe("the browser pane's address bar", () => {
     expect(address(container).value).toBe("https://a.test/one");
 
     await type(address(container), "react hoo");
-    // the page reports again for a new title and for loading, as it does every time
     pageState({ url: "https://a.test/one", title: "One", loading: true });
     pageState({ url: "https://a.test/one", title: "One", loading: false });
     expect(address(container).value).toBe("react hoo");
@@ -124,7 +122,6 @@ describe("the browser pane's address bar", () => {
     const escape = press(address(container), "Escape");
     expect(escape.defaultPrevented).toBe(true);
     expect(address(container).value).toBe("https://a.test/one");
-    // and it follows the page again
     pageState({ url: "https://a.test/two" });
     expect(address(container).value).toBe("https://a.test/two");
   });
@@ -152,14 +149,12 @@ describe("the browser pane's address bar", () => {
     const input = address(container);
     await act(async () => input.focus());
     await type(input, "abc");
-    // the keys go to the page, where a link is pressed
     await act(async () => input.blur());
     pageState({ url: "https://a.test/one", title: "One", loading: true });
     expect(input.value).toBe("abc");
 
     pageState({ url: "http://b.test/" });
     expect(input.value).toBe("http://b.test/");
-    // the lock follows the same address the bar now shows
     expect(container.querySelector('.browser-pane__address [role="img"]')).toBeNull();
   });
 
@@ -186,11 +181,9 @@ describe("the browser pane's address bar", () => {
 
     mouse("mousedown");
     await act(async () => input.focus());
-    // the mouseup that would put the caret under the pointer is stopped, once
     expect(mouse("mouseup").defaultPrevented).toBe(true);
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe("https://a.test/one".length);
-    // a click in the bar that has the focus already places the caret as usual
     mouse("mousedown");
     expect(mouse("mouseup").defaultPrevented).toBe(false);
   });
@@ -208,7 +201,6 @@ describe("the browser pane's address bar", () => {
       { kind: "focus", on: "page" },
     ]);
     expect(document.activeElement).not.toBe(input);
-    // the draft is spent: the bar shows where it is going until the page says where it is
     expect(address(container).value).toBe("https://www.google.com/search?q=react%20hooks");
     pageState({ url: "https://www.google.com/search?q=react+hooks" });
     expect(address(container).value).toBe("https://www.google.com/search?q=react+hooks");

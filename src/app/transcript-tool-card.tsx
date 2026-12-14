@@ -22,7 +22,6 @@ import {
 } from "./use-approval-choice";
 import { AssistantNameContext } from "./assistant-name";
 
-/** A choice's label in the window's language; a grant names the folder it covers. */
 export function permissionChoiceLabel(option: PermissionOption): string {
   const grant = option.grant;
   if (grant && (option.kind === "allow_session" || option.kind === "allow_always")) {
@@ -34,7 +33,6 @@ export function permissionChoiceLabel(option: PermissionOption): string {
   return t(permissionOptionLabel(option));
 }
 
-/** Marks an approval value that was cut short, where the eye is already: the whole is behind 상세 내용 보기. */
 function CutBadge() {
   return (
     <span className="tool-approval-cut" title={t("전체는 상세 내용 보기에서 확인하세요")}>
@@ -43,11 +41,6 @@ function CutBadge() {
   );
 }
 
-/**
- * What a waiting call would do, as its card shows it: the arguments read by their names, or the
- * command and target for a call with no arguments to read, then the diff. The approval dock above
- * the composer shows this same preview, so answering there asks about the same thing the card does.
- */
 export function ToolApprovalPreview({ tool }: { tool: ToolActivity }) {
   const described =
     tool.status === "approval-required"
@@ -104,16 +97,10 @@ export interface ApprovalOptionButtonsProps {
   optionRefs: RefObject<(HTMLButtonElement | null)[]>;
   onFocusOption: (option: PermissionOption) => void;
   onAnswer: (option: PermissionOption, event: ReactMouseEvent<HTMLButtonElement>) => void;
-  /** The narrowest allow: its button is the emphasized one when the runtime lists another allow first. */
   allowOnce?: PermissionOption;
-  /**
-   * The card's keys work from the page, so it advertises them; the dock takes the same keys only
-   * while focus is inside it, and does not claim a global shortcut it cannot keep.
-   */
   advertiseShortcuts?: boolean;
 }
 
-/** The choices a waiting call supplies, in the runtime's order, and nothing the runtime did not send. */
 export function ApprovalOptionButtons({
   options,
   pickedIndex,
@@ -154,26 +141,10 @@ export function ApprovalOptionButtons({
 
 export interface ToolCardProps {
   tool: ToolActivity;
-  /**
-   * `comment` goes with a rejection, as what the agent should do instead. `rule`
-   * also remembers the command prefix for the project, as an allow or a reject
-   * rule to match the chosen option.
-   */
   onResolve: (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => void;
   onReadArtifact?: (artifactId: string) => Promise<ArtifactContent>;
-  /**
-   * Shown on a denied call when the current permission mode is what denied it,
-   * rather than a user's own reject decision: a GJC without the approval channel
-   * cannot ask anyone (README, Permission handling), so a session not in "always
-   * allow" mode has every call auto-denied by GJC itself.
-   */
   autoDenyHint?: { message: string; onOpenSettings?: () => void };
-  /**
-   * Opens the session info panel to this call's own card, for a task/subagent
-   * call -- that panel is where its step-by-step progress lives, not here.
-   */
   onRevealInspector?: (toolId: string) => void;
-  /** Stops a call that can stop on its own (a `!` shell command in omp's chat). */
   onStop?: (toolId: string) => void;
 }
 
@@ -457,8 +428,6 @@ export function ToolCard({
           <div className="tool-full-details">
             <section>
               <strong>{t("요청된 서브에이전트")}</strong>
-              {/* What the call asked for, not what those agents are doing now: their
-                  status is inferred from the parent and is not authoritative here. */}
               {tool.subagents.map((subagent) => (
                 <p key={subagent.id}>
                   {subagent.label}
@@ -664,7 +633,6 @@ export function ToolCard({
                 </small>
               )}
             </span>
-            {/* Only a key or a click picks: nothing here listens for the pointer passing over. */}
             <ApprovalOptionButtons
               options={options}
               pickedIndex={pickedIndex}
@@ -735,7 +703,6 @@ export function ToolCard({
   );
 }
 
-/** A call's run time as its card's footer says it: 0.03s, 4.2s, 1m 5s. */
 function formatToolDuration(ms: number): string {
   if (ms < 10_000) return `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)}s`;
   const seconds = Math.round(ms / 1000);

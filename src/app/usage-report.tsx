@@ -35,9 +35,7 @@ import {
   shareText,
 } from "./usage-report-format";
 
-/** How many group rows are listed before the rest are folded away. */
 const VISIBLE_GROUPS = 10;
-/** About how many labels fit under the bars. */
 const MAX_TICK_LABELS = 8;
 
 const SERIES_CLASSES = ["usage-series-1", "usage-series-2", "usage-series-3", "usage-series-4", "usage-series-5"];
@@ -51,7 +49,6 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Saves text as a file the way a browser does: the host shows its own save dialog. */
 function downloadText(filename: string, text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
   const anchor = document.createElement("a");
@@ -60,7 +57,6 @@ function downloadText(filename: string, text: string): void {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  // after the click has been handed to the host
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -68,7 +64,6 @@ function totalInput(totals: { inputTokens: number; cacheReadTokens: number; cach
   return totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens;
 }
 
-/** The range's totals as five tiles. Input counts what was read from and written to the cache too. */
 function UsageTiles({ report }: { report: UsageReportAvailable }) {
   const { totals } = report;
   const input = totalInput(totals);
@@ -119,7 +114,6 @@ function barSummary(
   return `${name} · ${t`토큰 ${exactNumber(bar.total)}`} · ${parts.join(", ")}`;
 }
 
-/** The bars' tooltip: the period's name, each charted group's tokens, the rest, and the total. */
 function BarTooltip({
   bar,
   index,
@@ -171,11 +165,6 @@ function BarTooltip({
   );
 }
 
-/**
- * Tokens per period as stacked bars, built from boxes rather than a chart library: the five
- * largest groups in the theme's colors with the rest as one muted piece. Every bar can be
- * focused, and hover and focus show the same tooltip.
- */
 function UsageChart({
   report,
   interval,
@@ -269,7 +258,6 @@ function UsageChart({
   );
 }
 
-/** Every group, largest first: its swatch where its bars are, how its tokens split, its share. */
 function UsageGroupList({ report, groupBy }: { report: UsageReportAvailable; groupBy: UsageReportGroupBy }) {
   const [expanded, setExpanded] = useState(false);
   const charted = useMemo(() => usageChartModel(report).top.length, [report]);
@@ -324,7 +312,6 @@ function unavailableText(report: UsageReportUnavailable): string {
   }
 }
 
-/** What a log that cannot be read leaves: the summary of the last 24 hours that `gjc stats` prints. */
 function RecentSummary({
   bridge,
   workspace,
@@ -407,10 +394,6 @@ interface Loaded {
   error: string;
 }
 
-/**
- * Settings › 사용량: GJC's usage over the last week, month, quarter or year, by day, week or
- * month and by model, project or agent role, with the same days as a CSV file.
- */
 export function UsageReportPanel({ bridge, workspace }: { bridge: ManagementDesktopBridge; workspace: string }) {
   const [range, setRange] = useState<UsageReportRange>("30d");
   const [chosenInterval, setChosenInterval] = useState<UsageReportInterval | null>(null);
@@ -436,7 +419,6 @@ export function UsageReportPanel({ bridge, workspace }: { bridge: ManagementDesk
     };
   }, [bridge, workspace, range, interval, groupBy, key]);
 
-  // What was on screen stays up, dimmed, while the next report loads.
   const loading = !loaded || loaded.key !== key;
   const report = loaded?.report ?? null;
   const showing = report?.available ? report : null;

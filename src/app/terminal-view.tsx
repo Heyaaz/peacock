@@ -54,30 +54,17 @@ export interface TerminalViewProps {
   cwd: string;
   active: boolean;
   hidden: boolean;
-  /**
-   * A terminal session to show. Its shell keeps running when this view goes
-   * away, and a view that comes back replays what it printed meanwhile.
-   */
   session?: string;
-  /** Opens a clicked terminal URL in Peacock's embedded browser pane (Shift opens system browser). */
   onOpenUrl?: (url: string) => void;
-  /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
   onOpenFilePath?: (filePath: string) => void;
-  /** The notices to draw over the bottom of this terminal, inside it and so beside the panels next to it. */
   toasts?: ReactNode;
-  /** Optional split controls surfaced in the terminal right-click context menu. */
   isSplit?: boolean;
   onSplitHorizontal?: () => void;
   onSplitVertical?: () => void;
   onCloseSplit?: () => void;
-  /**
-   * The bridge the view talks to instead of the desktop's (a phone's to another computer's terminal, mobile
-   * M4). Such a view always uses xterm: the web build's CSP allows no WebAssembly, which ghostty needs.
-   */
   bridge?: TerminalViewBridge;
 }
 
-/** The smallest font a fixed grid shrinks to before it scrolls sideways instead. */
 const GRID_MIN_FONT_SIZE = 7;
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
@@ -159,10 +146,8 @@ function XtermTerminalView({
   const [shellId, setShellId] = useState("");
   const [notice, setNotice] = useState("");
   const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
-  /** The terminal's computer fixes its size (a phone's view): drawn as is, never resized from here. */
   const [fixedGrid, setFixedGrid] = useState(false);
 
-  // Search state (Cmd+F)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -172,7 +157,6 @@ function XtermTerminalView({
   const [searchLimited, setSearchLimited] = useState(false);
   const [searchError, setSearchError] = useState<string | undefined>(undefined);
 
-  // Context menu state
   const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
 
   const selectMatch = useCallback((match: TerminalSearchMatch | undefined) => {
@@ -207,7 +191,6 @@ function XtermTerminalView({
         term.clearSelection();
         return;
       }
-      // Start at the last (most recent) match near the bottom of scrollback
       const nextIndex = result.matches.length - 1;
       setSearchActiveIndex(nextIndex);
       if (jump) selectMatch(result.matches[nextIndex]);
@@ -266,9 +249,7 @@ function XtermTerminalView({
     let removeAttention = (): void => undefined;
     let removeFileInput = (): void => undefined;
     let removeKeySender = (): void => undefined;
-    /** The shell runs on a remote machine, where a path from this computer means nothing. */
     let remote = false;
-    /** The size the terminal's computer gave it; set, this view never fits the terminal to its box. */
     let grid: { cols: number; rows: number } | undefined;
     let resizeObserver: ResizeObserver | undefined;
     const gate = createOutputGate({
@@ -282,7 +263,6 @@ function XtermTerminalView({
     let fitAddon: { fit(): void } | null = null;
     let fontsReady = document.fonts.status === "loaded";
     let fontsLoaded: Promise<FontFaceSet>;
-    /** Draws a fixed grid in the box: the font shrinks to fit its width, down to a floor, then it scrolls. */
     const fitGrid = (): void => {
       const term = termRef.current;
       if (!term || !grid) return;
@@ -291,7 +271,6 @@ function XtermTerminalView({
       const width = host.querySelector<HTMLElement>(".xterm-screen")?.getBoundingClientRect().width ?? 0;
       const room = host.clientWidth - 2 * appearanceRef.current.padding;
       if (width <= 0 || room <= 0) return;
-      // in proportion to the size the width was measured at, never above the person's own size
       const next = Math.max(GRID_MIN_FONT_SIZE, Math.min(base, Math.floor(((current * room) / width) * 10) / 10));
       if (next !== current) term.options.fontSize = next;
     };
@@ -326,7 +305,6 @@ function XtermTerminalView({
         import("@xterm/addon-web-links"),
         import("@xterm/xterm/css/xterm.css"),
       ]);
-      // The emulator sizes its cells from the font it can measure when it opens.
       await fontsLoaded;
       if (disposed) return;
       const currentAppearance = appearanceRef.current;
@@ -335,7 +313,6 @@ function XtermTerminalView({
         fontSize: currentAppearance.fontSize,
         lineHeight: currentAppearance.lineHeight,
         theme: resolvedThemeRef.current.xterm,
-        // OSC 8 hyperlinks: xterm's own handler asks with a confirm() dialog on every plain click.
         linkHandler: {
           activate: (event, uri) => activateTerminalUrl(event, uri, onOpenUrlRef.current),
           allowNonHttpProtocols: false,
@@ -354,7 +331,6 @@ function XtermTerminalView({
             callback(undefined);
             return;
           }
-          // a wide character (Hangul, CJK) is one character of text and two cells of the row
           const cells = cellTextOfRow(line);
           const links = findFileLinks(cells.text).map((match) => {
             const range = cellRange(cells, match.start, match.end);
@@ -374,8 +350,6 @@ function XtermTerminalView({
         },
       });
       term.open(host);
-      // xterm.js has no mode 2031 support: answer DECRQM probes, track subscription,
-      // and answer color-scheme queries so auto-themed CLIs follow Peacock like Ghostty.
       term.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => {
         if (params[0] !== 2031) return false;
         const id = liveIdRef.current;
@@ -452,7 +426,6 @@ function XtermTerminalView({
           term.resize(grid.cols, grid.rows);
           setFixedGrid(true);
           fitGrid();
-          // the screen's new width may only be drawn on the next frame
           requestAnimationFrame(() => {
             if (!disposed) fitGrid();
           });
@@ -473,7 +446,6 @@ function XtermTerminalView({
         });
         removeExit = bridge.onExit((event: TerminalExitEvent) => {
           if (!accept(event)) return;
-          // the shell may still run in herdr-core: attaching again finds it
           if (event.disconnected) {
             setPhase("disconnected");
             setDetail("");
@@ -531,13 +503,10 @@ function XtermTerminalView({
       termRef.current?.dispose();
       termRef.current = null;
       fitRef.current = null;
-      // A session's shell keeps running for the next view, and only needs to
-      // hear about a view it was told about. The chat surface's shell ends here.
       if (!session || startRequested) void bridge.dispose(token);
     };
   }, [cwd, epoch, session, bridgeProp, writeColorSchemeReport]);
 
-  // Apply appearance & theme changes live without recreating the PTY session
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -693,12 +662,10 @@ function XtermTerminalView({
             {status}
             {phase === "exited" && detail ? ` (${detail})` : ""}
           </span>
-          {/* a view through another bridge (a phone's) only ever attaches: it has no shell to start again */}
           {bridgeProp && phase === "exited" ? null : (
             <button
               type="button"
               onClick={() => {
-                // reconnecting attaches to the same shell; restarting ends it and starts a new one
                 restartRef.current = phase !== "disconnected" && !bridgeProp;
                 setEpoch((value) => value + 1);
               }}
@@ -713,7 +680,6 @@ function XtermTerminalView({
   );
 }
 
-/** Ghostty's default colors. It draws a selection by swapping the foreground and background. */
 export function readTerminalTheme(): ITheme {
   return { ...TERMINAL_THEME_PRESETS["ghostty-dark"].xterm };
 }

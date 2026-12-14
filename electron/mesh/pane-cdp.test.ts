@@ -11,9 +11,7 @@ function createFakePaneContents(initialUrl = "https://example.com", initialTitle
   let title = initialTitle;
   const listeners = new Set<DebuggerListener>();
   const detachListeners = new Set<() => void>();
-  // a method named here answers only when its gate is opened: a command still in flight
   const gates = new Map<string, Promise<void>>();
-  // each session the pane opens has its own id, so two of them can be told apart
   let opened = 0;
   const sendCommand = vi.fn(async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
     const gate = gates.get(method);
@@ -80,7 +78,6 @@ function createFakePaneContents(initialUrl = "https://example.com", initialTitle
       url = nextUrl;
       title = nextTitle;
     },
-    /** Holds the next `method` call until the returned function is called; given an error, the call fails with it. */
     hold: (method: string): ((error?: Error) => void) => {
       let open = (_error?: Error): void => undefined;
       gates.set(
@@ -91,7 +88,6 @@ function createFakePaneContents(initialUrl = "https://example.com", initialTitle
       );
       return (error) => open(error);
     },
-    /** An event from the pane's debugger, on real session `sessionId`. */
     emit: (method: string, params: Record<string, unknown>, sessionId: string) => {
       for (const listener of [...listeners]) listener({}, method, params, sessionId);
     },
@@ -142,7 +138,6 @@ class NulCdpClient {
     });
   }
 
-  /** The next message `match` accepts; the ones before it are returned too, in order. */
   async until(
     match: (msg: Record<string, unknown>) => boolean,
   ): Promise<{ msg: Record<string, unknown>; before: Array<Record<string, unknown>> }> {
@@ -154,7 +149,6 @@ class NulCdpClient {
     }
   }
 
-  /** Sends a command and resolves its reply, with the events that came first. */
   async call(
     id: number,
     method: string,
@@ -175,7 +169,6 @@ class NulCdpClient {
   }
 }
 
-/** A client past its hello, attached to the pane's one page; returns its outward session id. */
 async function attachedClient(port: number, secret: string): Promise<{ client: NulCdpClient; sessionId: string }> {
   const client = new NulCdpClient(port);
   client.send({ secret });
@@ -236,13 +229,11 @@ describe("PaneCdpGateway", () => {
     expect(issued.keyHash).toBe(keyOf(issued.secret));
     expect(gateway.granted("pane-1")).toBe(true);
 
-    // Wrong secret is rejected immediately
     const badClient = new NulCdpClient(issued.port);
     const badClosed = new Promise<void>((resolve) => badClient.socket.once("close", () => resolve()));
     badClient.send({ secret: "wrong-secret" });
     await badClosed;
 
-    // Valid secret opens scoped CDP session
     const client = new NulCdpClient(issued.port);
     client.send({ secret: issued.secret });
     client.send({ id: 1, method: "Browser.getVersion" });
@@ -264,12 +255,10 @@ describe("PaneCdpGateway", () => {
     const sessionId = (attachedReply.result as { sessionId: string }).sessionId;
     expect(sessionId).not.toBe("REAL_SESSION_1");
 
-    // Allowed page method forwards to real session
     client.send({ id: 4, sessionId, method: "Runtime.evaluate", params: { expression: "document.title" } });
     const evalReply = await client.next();
     expect(evalReply).toMatchObject({ id: 4, sessionId, result: { result: { value: "eval:document.title" } } });
 
-    // Blocked cookie read & non-http navigate are refused
     client.send({ id: 5, sessionId, method: "Network.getCookies" });
     const cookieReply = await client.next();
     expect(cookieReply.error).toMatchObject({ code: -32601 });
@@ -278,7 +267,6 @@ describe("PaneCdpGateway", () => {
     const fileNavReply = await client.next();
     expect(fileNavReply.error).toMatchObject({ code: -32000 });
 
-    // Take back (revoke) disconnects client and detaches debugger
     const clientClosed = new Promise<void>((resolve) => client.socket.once("close", () => resolve()));
     gateway.revoke("pane-1");
     await clientClosed;
@@ -343,13 +331,7 @@ describe("PaneCdpGateway handoff (#242)", () => {
   const targetIdOf = (msg: Record<string, unknown>): string =>
     (resultOf(msg).targetInfos as Array<{ targetId: string }>)[0]!.targetId;
   const isControlChanged = (msg: Record<string, unknown>): boolean => msg.method === "Peacock.controlChanged";
-  /**
-   * Every frame the client sent before this one has been handled: frames are taken in order, and a
-   * held reply registers before the next frame is read. Its reply comes back over the socket, so
-   * whatever the gateway set off in the same turn has run by then too.
-   */
   const handled = (client: NulCdpClient, id: number) => client.call(id, "Browser.getVersion");
-  /** Timers and the clock in the test's hands (sockets stay real); set before the gateway is made. */
   const useFakeClock = (): void => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: Date.parse("2026-12-10T00:00:00.000Z") });
   };
@@ -383,7 +365,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(helped).toEqual([requestId]);
     first.close();
 
-    // a short-lived client that comes back picks the same request up
     const second = connect(issued.port, issued.secret);
     const status = await second.call(1, "Peacock.helpStatus", { requestId });
     expect(resultOf(status.msg)).toMatchObject({ requestId, state: "pending" });
@@ -419,7 +400,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
       url: "https://app.example.com/home",
     });
 
-    // the page is the agent's again
     const targets = await second.call(4, "Target.getTargets");
     const again = await second.call(5, "Target.attachToTarget", { targetId: targetIdOf(targets.msg), flatten: true });
     expect(resultOf(again.msg).sessionId).toEqual(expect.any(String));
@@ -447,7 +427,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const { client, sessionId } = await attached(issued.port, issued.secret);
     const targetId = targetIdOf((await client.call(3, "Target.getTargets")).msg);
 
-    // before the request, the page's events reach the agent
     fake.emit("Network.requestWillBeSent", { requestId: "n1", request: { postData: "q=1" } }, "REAL_SESSION_1");
     const seen = await client.until((msg) => msg.method === "Network.requestWillBeSent");
     expect(seen.msg.sessionId).toBe(sessionId);
@@ -458,7 +437,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(asked.before[1]!.params).toMatchObject({ control: "help_requested", state: "pending" });
     expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
 
-    // what the person types before pressing 제어하기 does not reach the agent
     fake.setPage("https://accounts.example.com/login", "Sign in");
     fake.emit("Network.requestWillBeSent", { requestId: "n2", request: { postData: "password=hunter2" } }, "REAL_SESSION_1");
     fake.emit("Input.dragIntercepted", {}, "REAL_SESSION_1");
@@ -504,7 +482,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
     expect(gateway.grantInfo("pane-h")?.control).toBe("human_control");
 
-    // what the person does is not what the agent's target list shows
     fake.setPage("https://accounts.example.com/login?step=password", "Sign in");
     const evaluate = await client.call(4, "Runtime.evaluate", { expression: "document.title" }, sessionId);
     expect(evaluate.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
@@ -518,8 +495,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     });
     expect(fake.sendCommand.mock.calls.filter(([method]) => method === "Runtime.evaluate")).toEqual([]);
 
-    // Peacock's own commands still answer, even on the session that was let go; the request starts
-    // taken, and nobody is told of it: the person already has the page
     const asked = await client.call(7, "Peacock.requestHelp", { reason: "Waiting for you" }, sessionId);
     expect(resultOf(asked.msg)).toMatchObject({ state: "human_control", control: "human_control" });
     expect(helped).toEqual([]);
@@ -563,7 +538,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(second.msg).not.toHaveProperty("sessionId", sessionId);
     const onNested = await client.call(4, "Runtime.evaluate", { expression: "1" }, nested);
     expect(onNested.msg.error).toMatchObject({ code: HUMAN_CONTROL_CODE });
-    // the iframe's own events stop too
     fake.emit("Runtime.consoleAPICalled", { type: "log", args: [] }, "REAL_NESTED_1");
     const after = await client.call(5, "Browser.getVersion");
     expect(after.before.filter((msg) => msg.method === "Runtime.consoleAPICalled")).toEqual([]);
@@ -575,14 +549,12 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const { client, sessionId } = await attached(issued.port, issued.secret);
     const targetId = targetIdOf((await client.call(3, "Target.getTargets")).msg);
 
-    // one that answers late, one that fails late, and one whose detached session never answers
     const answerLate = fake.hold("Runtime.evaluate");
     client.send({ id: 4, sessionId, method: "Runtime.evaluate", params: { expression: "location.href" } });
     const failLate = fake.hold("Page.reload");
     client.send({ id: 5, sessionId, method: "Page.reload" });
     fake.hold("Page.captureScreenshot");
     client.send({ id: 6, sessionId, method: "Page.captureScreenshot" });
-    // and a second session opening at the same moment
     const openLate = fake.hold("Target.attachToTarget");
     client.send({ id: 7, method: "Target.attachToTarget", params: { targetId, flatten: true } });
     await handled(client, 30);
@@ -602,7 +574,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     openLate();
     const quiet = await handled(client, 8);
     expect(quiet.before).toEqual([]);
-    // the session that opened after all (the second one) is let go, apart from the first
     expect(detachCalls(fake, "REAL_SESSION_2")).toBe(1);
     expect(detachCalls(fake, "REAL_SESSION_1")).toBe(1);
   });
@@ -615,7 +586,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     const requestId = resultOf(asked.msg).requestId as string;
     gateway.takeControl("pane-h");
 
-    // to the agent, the connection closing is the revoke
     const closed = client.closed();
     gateway.revoke("pane-h");
     await closed;
@@ -644,7 +614,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
       const requestId = resultOf(asked.msg).requestId as string;
       client.send({ id: 2, method: "Peacock.helpStatus", params: { requestId, waitMs: 60_000 } });
       await handled(client, 3);
-      // the request's timeout and the held reply
       expect(vi.getTimerCount()).toBe(2);
       const closed = client.closed();
       if (end === "replace") await gateway.issueGrant("pane-h");
@@ -677,7 +646,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
       reattach: true,
       url: "https://app.example.com/after",
     });
-    // asked about right after it timed out, an ended request is answered at once, however long the wait
     const late = await client.call(2, "Peacock.helpStatus", { requestId: firstId, waitMs: 60_000 });
     expect(resultOf(late.msg)).toMatchObject({ state: "ended", outcome: "expired" });
     expect(vi.getTimerCount()).toBe(0);
@@ -703,7 +671,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(gateway.personInput("pane-h")).toBe(false);
     const issued = await gateway.issueGrant("pane-h");
     const client = connect(issued.port, issued.secret);
-    // the agent drives: a person clicking on the page takes nothing
     expect(gateway.personInput("pane-h")).toBe(false);
     expect(gateway.grantInfo("pane-h")?.control).toBe("agent");
 
@@ -719,7 +686,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(held.before.filter(isControlChanged).map((msg) => msg.params)).toEqual([
       expect.objectContaining({ control: "human_control", requestId, state: "human_control" }),
     ]);
-    // a password half typed is never handed back by a timeout
     vi.advanceTimersByTime(60 * 60_000);
     expect(gateway.grantInfo("pane-h")).toMatchObject({
       control: "human_control",
@@ -730,7 +696,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
 
   it("sets the timeout again when its timer fires before the clock says the request is due", async () => {
     useFakeClock();
-    // the clock the request is dated by runs behind the timers, as Date.now can behind a busy loop's time
     let lag = 0;
     const { gateway } = setup({ timing: { responseMs: 30_000 }, now: () => Date.now() - lag });
     const issued = await gateway.issueGrant("pane-h");
@@ -744,7 +709,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     expect(gateway.grantInfo("pane-h")?.control).toBe("help_requested");
     vi.advanceTimersByTime(5);
     expect(gateway.grantInfo("pane-h")).toMatchObject({ control: "agent", request: { outcome: "expired" } });
-    // the reply held for it hears the timeout then, not after its whole wait
     const held = await client.until((msg) => msg.id === 2);
     expect(resultOf(held.msg)).toMatchObject({ requestId, state: "ended", outcome: "expired" });
     expect(vi.getTimerCount()).toBe(0);
@@ -761,7 +725,6 @@ describe("PaneCdpGateway handoff (#242)", () => {
     await handled(client, 3);
     vi.advanceTimersByTime(30_000);
     expect(gateway.takeControl("pane-h")).toBe(true);
-    // both changes went out in that turn, in order; the held reply, let go by the first, follows them
     const held = await client.until((msg) => msg.id === 2);
     expect(resultOf(held.msg)).toMatchObject({ requestId, state: "ended", outcome: "expired" });
     const changes = held.before.filter(isControlChanged).map((msg) => msg.params);

@@ -19,12 +19,6 @@ function currentTheme(): ResolvedTheme {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
-/**
- * Mermaid sizes its SVG to the container (`width="100%"` and a `max-width`), which
- * shrinks a wide diagram until its labels are unreadable. The drawn width goes to
- * CSS, which shrinks a diagram only down to a readable scale and leaves the rest to
- * the scroll container.
- */
 function Diagram({ svg }: { svg: string }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -69,14 +63,6 @@ function useDiagram(source: string, theme: ResolvedTheme): Drawing {
   return drawn?.key === key ? drawn.drawing : { status: "pending" };
 }
 
-/**
- * A complete ```mermaid fence drawn as an SVG diagram.
- *
- * Until the diagram is ready, and for good if mermaid rejects the source, the
- * ordinary code block stays on screen so the message never loses its content.
- * `source` is the fence's text and `fallback` the code block already rendered for
- * it; `sourcePre` is that block's bare `<pre>`, shown by the source toggle.
- */
 export function MermaidBlock({
   source,
   fallback,

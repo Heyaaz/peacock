@@ -8,14 +8,6 @@ import type {
   SessionCapabilities,
 } from "../../shared/agent-contract";
 
-/**
- * The English sample the README clips are recorded on (`?backend=mock&sample=readme`).
- *
- * It is invented end to end: a few repositories, a few sessions, and one scripted request
- * (`DEMO_REQUEST`) that reads code, runs the tests, asks which retry policy to use, edits and
- * finishes while its goal ticks to 3/3. Nothing here touches a real session.
- * `scripts/record-readme-clips.mjs` records on it; the default mock stays Korean.
- */
 export const DEMO_REQUEST = "Add retry with exponential backoff to the router client";
 
 const API = "/Users/dev/api-server";
@@ -66,8 +58,6 @@ function gjcSession(fields: Partial<AgentSession> & Pick<AgentSession, "id" | "t
   };
 }
 
-// What omp's chat offers (shared/agent-catalog.ts, `chatCapabilities`); suggestions come
-// from one side question per finished turn, as in the real chat.
 const ompCapabilities: Partial<SessionCapabilities> = {
   send: true,
   cancel: true,
@@ -113,7 +103,6 @@ const sessions: AgentSession[] = [
     title: "Refactor auth middleware",
     subtitle: "api-server",
     workspace: `${API}.gajae-worktrees/auth-split`,
-    // a managed worktree is what the changed-files panel reads git from
     worktree: {
       sourceWorkspace: API,
       path: `${API}.gajae-worktrees/auth-split`,
@@ -131,7 +120,6 @@ const sessions: AgentSession[] = [
     updatedAt: "1h",
     usagePercent: 6.2,
   }),
-  // an omp chat: its turn runs, and its status line reports what it does and how full its context is
   gjcSession({
     id: "omp-react",
     title: "Upgrade to React 20",
@@ -374,7 +362,6 @@ const goals: Record<string, GoalSnapshot> = {
   },
 };
 
-/** The scripted request: read, test, ask, edit, test, finish. */
 function runDemo(host: MockScriptHost, sessionId: string): void {
   const at = (delay: number, task: () => void) => host.after(sessionId, delay, task);
   const tool = (fields: Pick<ToolActivity, "id" | "name" | "description"> & Partial<ToolActivity>): ToolActivity => ({
@@ -682,7 +669,6 @@ export const readmeSample: MockSample = {
   },
 };
 
-/** The same sample before any session exists: the empty window with its agent chips. */
 export const readmeStartSample: MockSample = {
   ...readmeSample,
   sessions: [],

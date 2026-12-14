@@ -19,15 +19,6 @@ import { safeBranchName, safeModelPreset } from "../shared/parallel-run.js";
 import { checkedPullRequestInput } from "../shared/pull-request.js";
 import type { PullRequestInput } from "../shared/pull-request.js";
 
-/**
- * Input validation shared by the Electron IPC surface and the remote access
- * server.
- *
- * Both entry points accept the same renderer-shaped payloads, and both must
- * reject the same things: unbounded strings, control characters, renderer-
- * supplied native paths, mismatched attachment metadata. Keeping one copy means
- * a fix to a validation rule cannot land on only one of the two doors.
- */
 
 export function requiredString(value: unknown, label: string): string {
   const hasControlCharacter =
@@ -66,11 +57,6 @@ export function attachmentName(value: unknown): string {
   return value;
 }
 
-/**
- * What a terminal or chat session may ask of its folder: to run in it as it is, or in a new
- * worktree of its repository on a branch of its own. A branch that must already exist, and a
- * fork's pull request, are GJC's.
- */
 export function terminalIsolation(candidate: {
   isolation?: unknown;
   worktreeBranch?: unknown;
@@ -90,10 +76,6 @@ export function terminalIsolation(candidate: {
   };
 }
 
-/**
- * A terminal session (herdr): an agent other than GJC, or a shell, in a folder as it is or in
- * a new worktree, with launch options its agent takes and a screen it has.
- */
 function herdrSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
   const agentKind = candidate.agentKind === undefined ? "shell" : candidate.agentKind;
   if (!isAgentKindId(agentKind) || agentKind === "gjc") throw new Error("Terminal session agent is invalid");
@@ -122,7 +104,6 @@ function herdrSessionInput(candidate: Record<string, unknown>): CreateSessionInp
   };
 }
 
-/** An omp RPC chat (design §10): omp, in a folder as it is or in a new worktree, with the launch options omp takes. */
 function ompRpcSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
   if (candidate.agentKind !== undefined && candidate.agentKind !== "omp") throw new Error("An omp chat runs omp");
   if (candidate.title !== undefined && typeof candidate.title !== "string") throw new Error("Session title must be a string");
@@ -148,7 +129,6 @@ function ompRpcSessionInput(candidate: Record<string, unknown>): CreateSessionIn
   };
 }
 
-/** An Antigravity ACP chat: Antigravity, in a folder as it is or in a new worktree, with its launch options. */
 function antigravityAcpSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
   if (candidate.agentKind !== undefined && candidate.agentKind !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
   if (candidate.title !== undefined && typeof candidate.title !== "string") throw new Error("Session title must be a string");
@@ -191,7 +171,6 @@ export function createSessionInput(value: unknown): CreateSessionInput {
     surface?: unknown;
     launch?: unknown;
   };
-  // an older window names a terminal session's runtime `terminal`; `hermes` is the mock backend's only
   const runtime = normalizeRuntimeKind(candidate.runtime);
   if (runtime === "herdr") return herdrSessionInput(candidate);
   if (runtime === "omp-rpc") return ompRpcSessionInput(candidate);
@@ -277,7 +256,6 @@ export function createSessionInput(value: unknown): CreateSessionInput {
 function parseWorktreePull(value: unknown): WorktreePull | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { remote, number } = value as { remote?: unknown; number?: unknown };
-  // The remote name reaches `git fetch` as an argument, so it may not look like an option.
   if (
     typeof remote !== "string" ||
     remote.length > 100 ||
@@ -384,7 +362,6 @@ function optionalQuestionText(value: unknown, label: string): string | undefined
   return value;
 }
 
-/** Shared IPC/remote shape checks; authority is validated against the live question. */
 export function questionSubmission(value: unknown): QuestionSubmission {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Question answer is required");
@@ -464,7 +441,6 @@ export function toolDecision(value: unknown): ToolDecision {
   };
 }
 
-/** The title and body of a pull request, from a payload that is only as trustworthy as the window. */
 export function pullRequestInput(value: unknown): PullRequestInput {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Pull request must be an object");

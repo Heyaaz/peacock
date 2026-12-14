@@ -84,9 +84,6 @@ export function useSessionSync(context: SessionSyncContext): void {
     refreshTranscriptPage,
     onTurnCompleted,
   } = context;
-  // The subscription and the polling below live as long as `backend`. These run the
-  // latest render's functions each time they fire, not the ones from the render
-  // that subscribed.
   const onBackendEvent = useEffectEvent(
     (
       event: AgentEvent,
@@ -126,24 +123,11 @@ export function useSessionSync(context: SessionSyncContext): void {
     void backend.getConnection().then((currentConnection) => {
       if (active) setConnection(currentConnection);
     });
-    // Run ends can happen while another screen is open and no composer exists.
-    // This tracker lives for the shell's lifetime, so a queue restored from a
-    // snapshot is still released when its session reports idle. A running report
-    // must have been seen first: an idle row right after a send, before the turn
-    // starts, is not evidence that queued work can be handed over.
     const runStates = new Map<string, AgentSession["status"]>();
-    // Discovery is a slow read. A live update that advances the revision while
-    // the list request is in flight makes the older response stale: merging it
-    // already refuses to overwrite the row, but observing it would still turn a
-    // running -> idle transition into a queue release. Track the newest revision
-    // seen so the side effect follows the same rule as the rendered row.
     const observedRevisions = new Map<string, number>();
     const releaseSessionQueue = (sessionId: string): void => {
       const selectedAtRelease = selectedIdRef.current;
       void releaseQueuedSession(sessionId, async (request) => {
-        // Send directly: this request belongs to the session whose run ended, which
-        // may not be the one on screen. The composer's sent-request token would
-        // scroll an unrelated transcript.
         await sendMessageRef.current!(sessionId, {
           text: request.text,
           images: request.images,
@@ -166,16 +150,10 @@ export function useSessionSync(context: SessionSyncContext): void {
       if (previous !== "running" || session.status !== "idle") return;
       releaseSessionQueue(session.id);
     };
-    // A flush that was awaiting the runtime can outlive its composer. The idle
-    // event then arrived while that instance held the release lock, so retry once
-    // the retiring instance hands the lock back -- but only while the session is
-    // still idle; otherwise its later idle transition will do it.
     const unsubscribeReleaseRetry = subscribeComposerReleaseRetry((sessionId) => {
       if (runStates.get(sessionId) === "idle") releaseSessionQueue(sessionId);
     });
 
-    // A GJC session started from the CLI after this window opened only shows up if
-    // discovery runs again, so the list refreshes instead of loading once.
     let listing = false;
     const loadSessions = (initial: boolean): void => {
       if (listing || !active) return;
@@ -210,8 +188,6 @@ export function useSessionSync(context: SessionSyncContext): void {
           openListedSession(sessionId, [...sessionsRef.current, ...listed]);
         });
     };
-    // Poll only sessions already in the three-session transcript cache. A bounded page
-    // repairs missed watcher events without ever turning a historical view into a tail.
     const refreshingTranscripts = new Set<string>();
     const queuedTranscriptRefreshes = new Set<string>();
     const refreshTranscript = (id: string): void => {
@@ -244,30 +220,15 @@ export function useSessionSync(context: SessionSyncContext): void {
       refreshSelectedTranscript();
     };
     loadSessions(true);
-    // A full scan costs seconds on a large broker index, so polling faster than
-    // that just queues overlapping scans. The controller skips `session list`
-    // while `sessions/index.jsonl` is unchanged; this beat still runs so a
-    // transcript-only run-state change can move the fingerprint. Focus refresh
-    // covers the case where the user switches to this window right after
-    // starting a CLI session.
-    //
-    // The scan is skipped while the window is hidden. Run state now arrives on its
-    // own from the transcript watchers, so the only thing polling still discovers is
-    // a session started elsewhere -- which nobody can see until this window is
-    // visible again, and the focus listener below already refreshes for that.
     const discoveryTimer = window.setInterval(() => {
       if (document.hidden) return;
       refreshVisibleState();
     }, 15_000);
-    // The event stream is still the primary path; this second beat only repairs a
-    // frozen selected conversation, so it can be shorter than session discovery.
     const transcriptTimer = window.setInterval(() => {
       if (!document.hidden) refreshSelectedTranscript();
     }, 5_000);
     const refreshOnFocus = (): void => refreshVisibleState();
     window.addEventListener("focus", refreshOnFocus);
-    // `focus` does not fire when the window is merely un-occluded on macOS, so
-    // visibility is tracked separately to catch up after a hidden stretch.
     const refreshOnVisible = (): void => {
       if (!document.hidden) refreshVisibleState();
     };

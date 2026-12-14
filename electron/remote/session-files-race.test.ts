@@ -3,10 +3,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-/**
- * A folder swapped for a link while a phone's listing reads it (design M6): the listing is checked again once
- * read, as a file is once open, and refused rather than handing over what the link points at.
- */
 
 const swap = vi.hoisted(() => ({ before: undefined as undefined | (() => void) }));
 

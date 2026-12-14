@@ -8,12 +8,6 @@ import { SettingsSection } from "./settings-layout";
 
 type Bridge = Pick<SettingsDesktopBridge, "listCommandRules" | "removeCommandRule">;
 
-/**
- * The bash allow and reject rules saved per project from approval cards.
- *
- * Rules live in the desktop host, so a renderer without that bridge (the remote
- * web client) shows nothing: a view-only device must not read or change them.
- */
 export function CommandRulesPanel({ bridge }: { bridge: Bridge | undefined }) {
   const [projects, setProjects] = useState<ProjectCommandRules[] | null>(null);
   const [error, setError] = useState("");

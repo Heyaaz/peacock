@@ -9,11 +9,6 @@ import {
   type ProjectCommandRules,
 } from "../shared/command-rules.js";
 
-/**
- * Project command rules, kept in the app's user data. A rule belongs to a
- * project's main working tree, so every worktree and session of that project
- * shares it; `resolveRoot` maps a session's path to that root.
- */
 export class CommandRuleStore {
   private readonly filePath: string;
   private projects: Map<string, CommandRule[]>;
@@ -54,7 +49,6 @@ export class CommandRuleStore {
     this.commit(next);
   }
 
-  /** Memory follows disk: a failed write leaves the rules as they were. */
   private commit(next: Map<string, CommandRule[]>): void {
     this.write(next);
     this.projects = next;

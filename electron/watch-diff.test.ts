@@ -139,7 +139,6 @@ describe("diffPullSnapshots", () => {
         url: "https://github.com/acme/widgets/pull/12",
       },
     ]);
-    // the same failure on a new commit is news again
     const pushed = snapshot({ headSha: "bbb", checks: [failing("lint")] });
     expect(diffPullSnapshots({ watch: watch(), previous: next, next: pushed }).map((draft) => draft.check)).toEqual([
       "lint",
@@ -206,7 +205,6 @@ describe("applyLook", () => {
     const found = applyLook(record(), snapshot({ checks: [failing("build")] }), context(T0));
     expect(found.findings).toHaveLength(1);
     expect(found.findings[0]).toMatchObject({ id: "f1", watchId: "w1", kind: "ci-failed", delivery: "immediate" });
-    // a stale snapshot would report it again; the stored fingerprint stops it
     const repeated = applyLook({ ...found, snapshot: snapshot() }, snapshot({ checks: [failing("build")] }), context(T0 + HOUR));
     expect(repeated.findings).toHaveLength(1);
   });
@@ -254,7 +252,6 @@ describe("applyLook", () => {
         return () => `f${(n += 1)}`;
       })(),
     });
-    // four builds were superseded, so they do not count: the newest build and the review make two
     expect(current.watch.status).toBe("active");
     expect(unseenStreak(current.findings)).toBe(2);
   });
@@ -280,7 +277,6 @@ describe("applyLook", () => {
     const watching = record({ snapshot: snapshot({ reviews: [{ id: "r1", author: "alice", state: "commented" }] }) });
     const ended = applyLook(watching, snapshot({ state: "merged", reviews: [{ id: "r1", author: "alice", state: "commented" }] }), context(T0));
     expect(ended.watch.status).toBe("ended");
-    // the pull request is reopened and has had reviews and a failing check in the meantime
     const resumed = applyResume(ended, T0 + 30 * HOUR);
     expect(resumed.watch).toMatchObject({ status: "active", baselined: false });
     expect(resumed.watch.endReason).toBeUndefined();
@@ -296,7 +292,6 @@ describe("applyLook", () => {
     const baseline = applyLook(resumed, crowded, context(T0 + 30 * HOUR));
     expect(baseline.findings).toEqual([]);
     expect(baseline.watch.baselined).toBe(true);
-    // from the baseline on it reports as usual
     const next = applyLook(baseline, snapshot({ ...crowded, reviews: [...crowded.reviews, { id: "r4", author: "dave", state: "commented" }] }), context(T0 + 31 * HOUR));
     expect(next.findings.map((finding) => finding.reviewer)).toEqual(["dave"]);
   });
@@ -366,7 +361,6 @@ describe("applyFailure", () => {
     expect(offline.watch).toMatchObject({ status: "active", lastError: "timeout", nextCheckAt: new Date(T0 + 10 * 60_000).toISOString() });
     const refused = applyFailure(record(), { state: "error", detail: "no pull requests found" }, context(T0));
     expect(refused.watch).toMatchObject({ status: "active", nextCheckAt: new Date(T0 + HOUR).toISOString() });
-    // a later good look clears the error
     expect(applyLook(offline, snapshot(), context(T0 + HOUR)).watch.lastError).toBeUndefined();
   });
 });
@@ -396,7 +390,6 @@ describe("feedback", () => {
     expect(after.feedback).toMatchObject({ verdict: "not-useful", reasons: ["mute-check", "already-known"], note: "늘 깨지는 체크" });
     expect(after.dismissedAt).toBeDefined();
     expect(after.seenAt).toBeDefined();
-    // the build finding stays
     expect(next.findings.find((finding) => finding.check === "build")?.dismissedAt).toBeUndefined();
   });
 

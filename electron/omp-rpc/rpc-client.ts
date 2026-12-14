@@ -1,14 +1,4 @@
-/**
- * One `omp --mode rpc-ui` process, spoken to over its stdio (design §10).
- *
- * omp writes one JSON object per line on stdout: a `ready` frame first, then responses to the
- * commands written on stdin (matched by `id`), session events, UI requests and
- * `prompt_result` frames. Under protocol 2 a frame over 1 MiB comes as `rpc_chunk` lines that
- * are put back together here (P0: a 1.4 MB `get_messages` arrived as six chunks). A line that is
- * not JSON (a login shell's banner) is passed over.
- */
 
-/** The process the client talks to: a child process, or a fake in tests. */
 export interface RpcProcess {
   readonly pid?: number | undefined;
   readonly stdin: {
@@ -23,10 +13,8 @@ export interface RpcProcess {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-/** An RPC frame as decoded: an object with a `type`. */
 export type RpcFrame = Record<string, unknown> & { type: string };
 
-/** The `ready` frame omp writes once it listens. */
 export interface RpcReadyFrame {
   type: "ready";
   protocolVersion: number;
@@ -35,7 +23,6 @@ export interface RpcReadyFrame {
   maxReassembledFrameBytes?: number;
 }
 
-/** The frame that ends one accepted prompt, after all the work it caused. */
 export interface RpcPromptResult {
   type: "prompt_result";
   id?: string;
@@ -45,7 +32,6 @@ export interface RpcPromptResult {
   sessionSettled: boolean;
 }
 
-/** A command omp refused (`success: false`), with its machine-readable reason when it gave one. */
 export class OmpRpcError extends Error {
   constructor(
     readonly command: string,
@@ -57,7 +43,6 @@ export class OmpRpcError extends Error {
   }
 }
 
-/** The process ended (or never started) while something waited on it. */
 export class OmpRpcExitError extends Error {
   constructor(message: string) {
     super(message);
@@ -65,11 +50,8 @@ export class OmpRpcExitError extends Error {
   }
 }
 
-/** The longest line kept while waiting for its end; omp's own reassembly ceiling is 64 MiB. */
 const MAX_LINE_BYTES = 80 * 1024 * 1024;
-/** How long a command waits for its response unless the caller says otherwise. */
 export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
-/** How much of stderr is kept to explain an exit. */
 const STDERR_TAIL = 4000;
 
 interface PendingChunks {
@@ -80,17 +62,11 @@ interface PendingChunks {
   parts: Buffer[];
 }
 
-/**
- * Puts protocol-2 `rpc_chunk` lines back into the frame they carry. A sequence that breaks off
- * (another frame in the middle, a gap, a length that does not add up) is dropped with a reason
- * instead of failing the connection.
- */
 export class RpcChunkAssembler {
   private pending: PendingChunks | undefined;
 
   constructor(private readonly onDrop: (reason: string) => void = () => undefined) {}
 
-  /** The frame a parsed line stands for, or undefined while a chunked one is still arriving. */
   push(value: Record<string, unknown>): Record<string, unknown> | undefined {
     if (value.type !== "rpc_chunk") {
       if (this.pending) {
@@ -141,7 +117,6 @@ export class RpcChunkAssembler {
       const frame: unknown = JSON.parse(bytes.toString("utf8"));
       if (frame && typeof frame === "object" && !Array.isArray(frame)) return frame as Record<string, unknown>;
     } catch {
-      // reported below
     }
     this.onDrop(`chunk sequence ${chunkId} is not a JSON object`);
     return undefined;
@@ -164,11 +139,6 @@ export interface OmpRpcClientOptions {
   log?(message: string): void;
 }
 
-/**
- * The client side of one omp RPC process: writes commands, matches responses to them by id,
- * waits for `ready` and for each prompt's `prompt_result`, and hands every other frame to its
- * listeners in order. Everything waiting is refused once the process ends.
- */
 export class OmpRpcClient {
   private buffer = "";
   private readonly assembler: RpcChunkAssembler;
@@ -201,17 +171,14 @@ export class OmpRpcClient {
     return this.child.pid;
   }
 
-  /** Whether the process has ended. */
   get exited(): boolean {
     return this.exitInfo !== undefined;
   }
 
-  /** The `ready` frame, once it came. */
   get ready(): RpcReadyFrame | undefined {
     return this.readyFrame;
   }
 
-  /** Resolves with the `ready` frame; refuses if the process ends first or `timeoutMs` passes. */
   waitReady(timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<RpcReadyFrame> {
     if (this.readyFrame) return Promise.resolve(this.readyFrame);
     if (this.exitInfo) return Promise.reject(this.exitError("before it was ready"));
@@ -235,7 +202,6 @@ export class OmpRpcClient {
     });
   }
 
-  /** Every frame that is not the response to a command, in the order omp wrote them. */
   onFrame(listener: (frame: RpcFrame) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -250,10 +216,6 @@ export class OmpRpcClient {
     return () => this.exitListeners.delete(listener);
   }
 
-  /**
-   * Sends a command and resolves with its response's `data`. A refusal rejects with
-   * {@link OmpRpcError}; no answer within `timeoutMs` (0: wait for ever) or an exit rejects too.
-   */
   call<T = unknown>(command: Record<string, unknown> & { type: string }, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<T> {
     if (this.exitInfo || this.closing) return Promise.reject(this.exitError(`before ${command.type}`));
     const id = this.nextId();
@@ -270,11 +232,6 @@ export class OmpRpcClient {
     });
   }
 
-  /**
-   * Sends a prompt-like command (`prompt`, `abort_and_prompt`): `accepted` settles with its
-   * response, `result` with the `prompt_result` that ends the work it caused. A refused
-   * command rejects both.
-   */
   prompt(command: Record<string, unknown> & { type: string }): { id: string; accepted: Promise<unknown>; result: Promise<RpcPromptResult> } {
     if (this.exitInfo || this.closing) {
       const error = this.exitError(`before ${command.type}`);
@@ -288,7 +245,6 @@ export class OmpRpcClient {
       rejectResult = reject;
       this.prompts.set(id, { resolve, reject });
     });
-    // nobody may be listening yet; the exit or refusal still reaches whoever awaits it
     result.catch(() => undefined);
     const accepted = new Promise<unknown>((resolve, reject) => {
       this.calls.set(id, {
@@ -307,20 +263,17 @@ export class OmpRpcClient {
     return { id, accepted, result };
   }
 
-  /** Writes a frame that expects no response (`extension_ui_response`). */
   send(frame: Record<string, unknown> & { type: string }): void {
     if (this.exitInfo || this.closing) return;
     this.write(frame);
   }
 
-  /** Ends stdin (omp exits when its input ends), then terminates what is still running. */
   close(graceMs = 2000): void {
     if (this.exitInfo) return;
     this.closing = true;
     try {
       this.child.stdin?.end();
     } catch {
-      // already closed
     }
     const term = setTimeout(() => {
       if (this.exitInfo) return;

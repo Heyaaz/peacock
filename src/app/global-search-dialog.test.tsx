@@ -83,7 +83,6 @@ async function open(
 const rows = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>(".global-search-results > button")];
 
 async function settled(): Promise<void> {
-  // The dialog waits out a 180ms typing pause before it asks; the answers land inside act.
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
   });
@@ -113,7 +112,6 @@ describe("GlobalSearchDialog session rows", () => {
     expect(first!.querySelector("mark")?.textContent).toBe("로그인");
     expect(last!.querySelector("code")?.textContent).toBe("마지막 메시지");
     expect(last!.querySelector("strong")?.textContent).toBe("배포");
-    // the transcript rows follow, under their own heading
     expect(body!.querySelector("code")?.textContent).toBe("message");
     expect([...document.querySelectorAll(".global-search-heading")].map((node) => node.textContent)).toEqual(["세션 결과", "대화 내용"]);
   });
@@ -197,7 +195,6 @@ describe("GlobalSearchDialog keyboard", () => {
     });
   }
 
-  /** Two session rows and two transcript rows: four stops for the keys. */
   async function openWithRows(onPick: (target: SearchTarget) => void = () => undefined, onClose = () => undefined) {
     bridge(
       [row("s2", "x1", "…로그인 흐름…"), row("s3", "x2", "…로그인 테스트…")],
@@ -259,7 +256,6 @@ describe("GlobalSearchDialog keyboard", () => {
     expect(scrolled).toEqual([rows()[1]!.id]);
     await press("End");
     expect(scrolled.at(-1)).toBe(rows()[3]!.id);
-    // the first row scrolls the list to its top instead, so its heading shows too
     const list = document.querySelector<HTMLElement>(".global-search-results")!;
     list.scrollTop = 80;
     await press("Home");
@@ -311,7 +307,6 @@ describe("GlobalSearchDialog keyboard", () => {
     }
     expect(selected()).toEqual([0]);
     expect(picked).toEqual([]);
-    // Shift+End selects the box's text; Cmd/Ctrl+Enter is not a plain Enter
     expect((await press("End", { shiftKey: true })).defaultPrevented).toBe(false);
     await press("Enter", { metaKey: true });
     expect(selected()).toEqual([0]);
@@ -421,7 +416,6 @@ describe("GlobalSearchDialog clearing", () => {
     input().blur();
     expect(document.activeElement).not.toBe(input());
 
-    // pressed, it must not take the focus from the box
     const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     await act(async () => {
       clear()!.dispatchEvent(down);
@@ -448,7 +442,6 @@ describe("GlobalSearchDialog clearing", () => {
     await act(async () => clear()!.click());
     expect(input().value).toBe("");
 
-    // leaving the box also ends the word, so a stale "composing" cannot lock the × for good
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "로");
       input().dispatchEvent(new Event("input", { bubbles: true }));

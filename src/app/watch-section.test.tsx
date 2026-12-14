@@ -269,7 +269,6 @@ describe("PullWatchButton", () => {
     await click(button(view, "다시 켜기"));
     expect(bridge.resume).toHaveBeenCalledWith("w1");
 
-    // an ended watch of a reopened pull request is offered again
     await act(async () => push({ enabled: true, digestCadence: "every-4h", watches: [watch({ status: "ended", endReason: "closed" })], findings: [] }));
     expect(button(view, "지켜보기").disabled).toBe(false);
   });

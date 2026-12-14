@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { REMOTE_API } from "../../shared/remote-protocol";
 import { RemoteClient, type TokenStorage } from "./client";
 
-/** The phone's side of another computer's terminals (mobile M3). */
 
 const TOKEN = "t".repeat(43);
 

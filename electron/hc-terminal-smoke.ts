@@ -9,12 +9,6 @@ interface PhaseOneResult {
   notice: string | null;
 }
 
-/**
- * One phase of scripts/hc-terminal-smoke.mjs, which runs the app twice on one userData and one
- * hc session. Phase 1 opens a terminal session and prints a marker with the shell's pid, then
- * quits. Phase 2 opens the same session in a fresh app: the shell must be the same process and
- * its earlier output must come back; then it deletes the session and checks the shell ended.
- */
 export function attachHcTerminalSmoke(
   window: BrowserWindow,
   options: { phase: string; resultPath: string; exit: (code: number) => void },

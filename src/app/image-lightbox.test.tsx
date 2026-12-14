@@ -141,7 +141,6 @@ describe("LightboxImage", () => {
     const thumbnail = await render();
     await act(async () => thumbnail.click());
     const wheel = new WheelEvent("wheel", { deltaY: -20, ctrlKey: true, bubbles: true, cancelable: true });
-    // happy-dom drops the modifier from a WheelEvent's init.
     Object.defineProperty(wheel, "ctrlKey", { value: true });
     await act(async () => {
       dialog()?.dispatchEvent(wheel);

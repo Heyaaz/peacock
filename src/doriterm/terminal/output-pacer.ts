@@ -5,14 +5,10 @@
  */
 import { opensUpdate, SynchronizedUpdate } from "./synchronized-update";
 
-/** At most this much output is written to a terminal per paint: a flood costs each frame a bounded slice. */
 export const FRAME_BYTES = 16 * 1024;
-/** Credit window of a terminal stream. */
 export const CREDIT_WINDOW_BYTES = 256 * 1024;
-/** Catching up, a queue deeper than this at the start of a frame is a backlog: caught up in one frame. */
 export const CATCHUP_THRESHOLD = 2 * FRAME_BYTES;
 export const CATCHUP_FRAME_BYTES = CREDIT_WINDOW_BYTES;
-/** How often output is written while the app is hidden, when no animation frame runs. */
 export const HIDDEN_DRAIN_MS = 50;
 export const SYNCHRONIZED_UNPACED_MS = 1000;
 export const SYNCHRONIZED_HOLD_CAP_MS = 20_000;
@@ -326,11 +322,6 @@ interface Pending {
 const NO_BYTES = new Uint8Array();
 type Budget = "arrived" | number;
 
-/**
- * Paces terminal output to animation frames (`FRAME_BYTES` per paint), handles DEC 2026
- * synchronized updates unpaced while holding rendering so TUI redraws never tear,
- * suppresses frame callbacks while idle or hidden, and flushes queued output on tab reveal.
- */
 export class OutputPacer {
   readonly #write: (bytes: Uint8Array) => void;
   readonly #frame: FrameTimer;
@@ -496,9 +487,6 @@ export class OutputPacer {
 
   #schedule(): void {
     if (this.#cancel !== null || this.#queue.length === 0) return;
-    // A pane that is not shown, like a hidden window, has no frames to wait for. It still has to
-    // consume its output: the credit goes back only as output is written, and a stream that is
-    // never credited stalls its shell once the unacknowledged bytes reach the gate's high water.
     if (this.#hidden || !this.#visible) {
       this.#cancel = this.#timer(() => {
         this.#cancel = null;

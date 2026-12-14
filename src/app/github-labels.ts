@@ -2,17 +2,7 @@ import type { PullRequestFailure } from "../../shared/pull-request";
 import type { GithubFailureState, RepoCiSummary } from "../../shared/repo-ipc";
 import { t } from "../i18n";
 
-/**
- * Words for GitHub's answers, shared by the repository screen and the diff panel's pull request step.
- * They live apart from `repo-view.tsx`, which is loaded on demand, so the panel does not pull it in.
- */
 
-/**
- * Why GitHub could not answer, in words the user can act on.
- *
- * The six causes are six different fixes -- add a remote, move to GitHub, install
- * `gh`, log in, get back online, retry -- so they never share a sentence.
- */
 export function githubFailureText(failure: GithubFailureState): string {
   switch (failure) {
     case "no-remote":
@@ -43,7 +33,6 @@ export function ciLabel(ci: RepoCiSummary): string {
   }
 }
 
-/** Why a pull request cannot be looked up or opened, in words that say what to do next. */
 export function pullRequestFailureText(failure: PullRequestFailure): string {
   switch (failure.state) {
     case "default-branch":

@@ -16,7 +16,6 @@ import type { ImageAttachment } from "../../shared/agent-contract";
 import type { PendingRequest } from "../composer-utils";
 
 export const COMPOSER_QUEUE_KEY_PREFIX = "peacock.composer.queue.";
-/** Characters of one queue's JSON. Images are dropped past it; text always stays. */
 export const COMPOSER_QUEUE_MAX_CHARS = 1_000_000;
 
 type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -107,11 +106,6 @@ function storableEntries(pending: readonly PendingRequest[], includeImages: bool
   return JSON.stringify({ version: 1, savedAt: now, entries });
 }
 
-/**
- * Writes the queue, or removes it when nothing is held. Delivered receipts are
- * not work to restore; a request that was in flight is stored as blocked, since
- * its outcome cannot be known after a reload.
- */
 export function persistComposerQueue(
   sessionId: string,
   pending: readonly PendingRequest[],
@@ -125,7 +119,6 @@ export function persistComposerQueue(
     try {
       storage.removeItem(key);
     } catch {
-      // A storage that cannot be written leaves nothing to remove.
     }
     return;
   }
@@ -134,21 +127,17 @@ export function persistComposerQueue(
   try {
     storage.setItem(key, payload);
   } catch {
-    // Quota is shared with drafts and pairing data. Keep the text if the images
-    // are what made it too large; if even that fails, do not leave a stale queue.
     try {
       storage.setItem(key, storableEntries(held, false, now));
     } catch {
       try {
         storage.removeItem(key);
       } catch {
-        // Nothing more can be done with this storage.
       }
     }
   }
 }
 
-/** The queue a previous page left, or undefined when there is none. */
 export function restoreComposerQueue(
   sessionId: string,
   storage: QueueStorage | null = browserStorage(),
@@ -177,7 +166,6 @@ export function restoreComposerQueue(
     try {
       storage.removeItem(key);
     } catch {
-      // A storage that cannot be written leaves nothing to remove.
     }
     return undefined;
   }

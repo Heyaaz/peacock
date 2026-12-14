@@ -1,5 +1,3 @@
-// Real interactive CLI -> public SDK -> built renderer -> CLI, with only the
-// model provider replaced. Run after building: GJC_BIN=/path/to/patched-gjc npm run gjc:cli-ask-e2e
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { execFile as execFileCallback, execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
@@ -86,8 +84,6 @@ function fixtureServer() {
             fixture.baseStarted = call.at
             fixture.baseOpen = true
             chunk({ role: 'assistant', content: 'BASE_STREAMING' })
-            // Discovery runs every 15 seconds. Keep the fixture open across a
-            // full discovery beat so startup is not mistaken for a lost Enter.
             const timer = setTimeout(() => {
               fixtureTimers.delete(timer)
               if (response.destroyed || response.writableEnded) return
@@ -291,8 +287,6 @@ async function runScenario(spec, spawnPty) {
   const after = await until(async () => {
     const state = await snapshot()
     const question = (await controller.getTranscript(sessionId)).find(item => item.kind === 'question' && item.id === cardId)
-    // Completed turns can collapse their activity cards. Check the authoritative
-    // commit, the actual rendered answer and removal of the waiting banner.
     return question?.status === 'answered' && state.text.includes(`DONE_${spec.name}`) &&
       !state.cards.some(card => card.id === cardId && card.banner) ? { ...state, question } : undefined
   }, `${spec.name} committed answer and settled app view`)
@@ -308,8 +302,6 @@ async function runEnterScenario(spawnPty) {
   const { record, row } = await startTerminal(spawnPty)
   const sessionId = row.sessionId
   await selectSession(sessionId)
-  // A source CLI spawns several attachment/context helpers. Finish that setup
-  // before opening the bounded base stream, rather than timing startup as work.
   await controller.refreshSessionContext(sessionId)
   await until(() => render(`!!document.querySelector('form.composer textarea:not(:disabled)')`), 'Enter session context and composer ready')
   record.terminal.write(`${enterBase}\r`)
@@ -389,7 +381,6 @@ async function cleanup() {
     failed = true
   }
   if (agentDir) {
-    // The anchor ensures --agent-dir is this exact root, never a prefix of another path.
     const escaped = agentDir.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
     const pattern = `broker-internal --agent-dir ${escaped}$`
     let brokerRunning = false
@@ -420,7 +411,6 @@ async function run() {
     root = await realpath(await mkdtemp(path.join(tmpdir(), 'gajae-cli-ask-e2e-')))
     workspace = path.join(root, 'workspace')
     agentDir = path.join(root, 'home', '.gjc', 'agent')
-    // Do not pass any host credentials, provider configuration, or proxy settings.
     for (const name of Object.keys(process.env)) {
       if (!/^(PATH|TMPDIR|LANG|LC_[A-Z_]+|USER|LOGNAME|SHELL)$/u.test(name)) delete process.env[name]
     }

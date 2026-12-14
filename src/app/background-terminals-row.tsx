@@ -1,10 +1,6 @@
 import { useState } from "react";
 import { t } from "../i18n";
 
-/**
- * Ends every terminal session shell that keeps running in herdr-core after the app closes.
- * The desktop host asks for confirmation in its own dialog first.
- */
 export function BackgroundTerminalsRow() {
   const bridge = window.agentControlDesktop?.terminal;
   const [busy, setBusy] = useState(false);

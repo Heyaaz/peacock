@@ -8,7 +8,6 @@ import { RemoteAccessService } from "./service.js";
 import { RemoteSettingsStore, parseRemoteSettings } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
 
-/** Where terminal access is kept (mobile M3): the device flag and the host's per-computer switch. */
 
 const directories: string[] = [];
 const services: RemoteAccessService[] = [];

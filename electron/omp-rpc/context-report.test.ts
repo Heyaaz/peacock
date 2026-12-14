@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseContextReport } from "./context-report.js";
 
-// omp 19.1.1's `/context` over RPC on a resumed session, as its command_output frame carried it
 const LIVE = [
   "Context window: 950000 tokens (2% used)",
   "  System prompt    [\u001b[38;5;248m░\u001b[39m\u001b[38;5;243m░░░░░░░░░░░░░░░░░░░░░░░\u001b[39m] 0%  1861 tokens",

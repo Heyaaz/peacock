@@ -1,10 +1,3 @@
-// Proves what a user sees on a message that carried an attachment.
-//
-// The paths travel inside a block addressed to the agent, and the bubble strips that
-// block so the instructions do not read as the user's own words. Stripping it also
-// removed the only evidence a file was sent, and a transcript resync used to drop the
-// inline thumbnail on top of that. Unit tests can only pin the functions; this asserts
-// the rendered result.
 import './smoke-isolation.mjs'
 import { app, BrowserWindow } from 'electron'
 import path from 'node:path'
@@ -13,14 +6,11 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const indexHtml = path.join(root, 'dist', 'index.html')
 
-// A hung Electron window reports nothing and blocks the pipeline, so the whole probe is
-// bounded rather than trusted to settle.
 const failAfter = setTimeout(() => {
   console.error('Attachment render smoke timed out')
   app.exit(1)
 }, 60_000)
 
-// Exactly what a persisted user row holds, taken from a real session transcript.
 const PROMPT = [
   '이 스크린샷 봐줘',
   '',

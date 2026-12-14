@@ -6,7 +6,6 @@ function source(file: string): string {
   return readFileSync(path.join(import.meta.dirname, file), "utf8");
 }
 
-/** Module specifiers of static `import ... from` declarations. */
 function staticImports(text: string): string[] {
   return [
     ...text.matchAll(/^import\s[\s\S]*?from\s+["']([^"']+)["']/gm),

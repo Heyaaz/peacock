@@ -3,7 +3,6 @@ import { Check, ChevronDown, Layers, Search, Star } from "lucide-react";
 import type { AgentConfigOption, AgentConfigOptionValue } from "../../shared/agent-contract";
 import { t } from "../i18n";
 
-/** Rows a section shows; a catalog can hold a thousand models. */
 const ROW_LIMIT = 300;
 const FAVORITES_KEY = "gajae:model-favorites";
 
@@ -16,7 +15,6 @@ const COLUMN_LABELS: Record<Column, { label: string; title: string }> = {
   price: { label: "$/M", title: "100만 토큰당 입력·출력 가격" },
 };
 
-/** The CSS color a role's dot takes: omp's role colors as Gajae's theme names them. */
 const ROLE_TONES: Readonly<Record<string, string>> = {
   default: "success",
   smol: "warning",
@@ -47,7 +45,6 @@ function price(choice: AgentConfigOptionValue): string {
   return `$${trim(cost.input)}·${trim(cost.output)}`;
 }
 
-/** A model profile (GJC's presets), not a concrete `provider/id` model. */
 function isProfile(choice: AgentConfigOptionValue): boolean {
   return choice.kind !== "model" && !choice.catalog;
 }
@@ -56,14 +53,12 @@ function providerOf(choice: AgentConfigOptionValue): string | undefined {
   return choice.catalog?.provider ?? (choice.kind === "model" ? choice.group : undefined);
 }
 
-/** The model's id without its provider, as the row names it; a profile goes by its name. */
 function rowName(choice: AgentConfigOptionValue): string {
   if (isProfile(choice)) return choice.name;
   const provider = providerOf(choice);
   return provider && choice.value.startsWith(`${provider}/`) ? choice.value.slice(provider.length + 1) : choice.value;
 }
 
-/** Two letters standing for the provider, the row's small mark. */
 function monogram(provider: string): string {
   const letters = provider.replace(/[^A-Za-z0-9]/gu, "");
   return (letters.slice(0, 2) || "?").toUpperCase();
@@ -92,7 +87,6 @@ function useFavorites(enabled: boolean) {
       try {
         localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
       } catch {
-        // favorites stay for this window when storage is unavailable
       }
       return next;
     });
@@ -106,14 +100,6 @@ interface Section {
   rows: AgentConfigOptionValue[];
 }
 
-/**
- * The composer's model picker, for every chat: search, the scope a choice is for, the
- * agent's recent models (omp) or the one in use and the starred ones (GJC) first, then
- * profiles and models, each row with its provider, role tags and what the catalog knows
- * of it (score, speed, context window, price). Columns and scopes nothing fills are left
- * out. ↑/↓ move, Enter chooses, Esc closes. `tools` holds the strip under the search
- * (thinking level, GJC's Fast tier).
- */
 export function ModelCatalogPicker({
   option,
   onSelect,
@@ -125,7 +111,6 @@ export function ModelCatalogPicker({
   onSelect(value: string): void;
   onClose(): void;
   tools?: ReactNode;
-  /** Rows can be starred, and the starred ones lead the list (GJC's menu kept them). */
   favorites?: boolean;
 }) {
   const all = useMemo(() => option.options ?? [], [option.options]);
@@ -154,7 +139,6 @@ export function ModelCatalogPicker({
     const rest = found.filter((choice) => !shown.has(choice.value));
     const profiles = rest.filter(isProfile);
     const models = rest.filter((choice) => !isProfile(choice));
-    // profiles keep the groups the runtime gives them (GJC: built-in, custom); one group reads as "프로필"
     const groups = new Map<string, AgentConfigOptionValue[]>();
     for (const choice of profiles) groups.set(choice.group ?? "", [...(groups.get(choice.group ?? "") ?? []), choice]);
     for (const [group, members] of groups)

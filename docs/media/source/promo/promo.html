@@ -134,7 +134,6 @@ const SCENES = [
     update(r, lt) {
       vis($('#nt', r), lt, .1); vis($('#ns', r), lt, .2); vis($('#al', r), lt, .3);
       ['claude', 'omp', 'codex', 'gjc', 'shell'].forEach((id, i) => vis($('#ag-' + id, r), lt, .35 + i * .09, .3, 6));
-      // the highlight moves from Claude Code to Oh My Pi
       const sel = eo(seg(lt, 1.35, 1.6)), cl = $('#ag-claude', r), om = $('#ag-omp', r);
       const lit = (el, p) => { el.style.borderColor = mix('#e3dbcf', '#f06416', p); el.style.background = mix('#ffffff', '#fff3ea', p); };
       lit(cl, seg(lt, .8, 1.0) * (1 - sel)); lit(om, sel);
@@ -406,7 +405,6 @@ function drawBig(t) {
   bctx.globalAlpha = 1;
 }
 
-// The app icon, hopping from scene to scene.
 const small = $('#small');
 const SPRITE = 80, SX = 806, SBASE = 136 - SPRITE + 3;
 small.style.left = SX + 'px';

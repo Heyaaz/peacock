@@ -2,9 +2,6 @@ import { base64urlDecode, base64urlEncode } from "../../crypto/index.js";
 import { MAX_BODY_BYTES, type Signed } from "../records/types.js";
 import type { MeshLine } from "./lines.js";
 
-// The contract's shapes (transport section on mesh lines, design section 3.1), checked as a line is parsed so that a
-// session's count caps are also its byte bounds: a record is at most 2048 bytes of body and 86 characters of
-// signature, a hash or key is 43. The spelling must be the one canonical unpadded base64url form.
 const HASH_CHARS = 43;
 const SIG_CHARS = 86;
 const encoder = new TextEncoder();
@@ -27,11 +24,6 @@ const signedOf = (value: unknown): Signed | undefined => {
 
 const stringsOf = (value: unknown): string[] | undefined =>
   Array.isArray(value) && value.every((item) => typeof item === "string") ? value : undefined;
-/**
- * The mesh-file formats a peer says it reads. A hello without the field is a peer that did not say; a malformed one is
- * refused rather than read as support, because the point of the field is the gate that keeps an old reader from holding
- * a record it cannot understand (design of #942, section 4).
- */
 const readsOf = (value: unknown): number[] | undefined | false => {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) return false;
@@ -63,7 +55,6 @@ function recordsOf(value: unknown): Signed[] | undefined {
   return records;
 }
 
-/** A known line, `"unknown"` for a `t` this host does not know (ignored), or undefined when malformed. */
 export function parseLine(text: string): MeshLine | "unknown" | undefined {
   let value: unknown;
   try {

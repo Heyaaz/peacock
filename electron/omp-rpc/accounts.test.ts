@@ -82,7 +82,6 @@ describe("OmpAccounts", () => {
     accounts.respond("u4", "abc#def");
     await settle();
     expect(child.sent("extension_ui_response")).toEqual([{ type: "extension_ui_response", id: "u4", value: "abc#def" }]);
-    // an answer to a question that is gone is dropped
     accounts.respond("u4", "again");
     finishLogin();
     await expect(outcome).resolves.toEqual({ status: "done", providerId: "anthropic" });

@@ -212,8 +212,6 @@ describe("selection pauses following", () => {
   }
 
   async function select(element: HTMLElement): Promise<void> {
-    // happy-dom lays nothing out, so the virtualizer mounts no rows: select inside the scroller
-    // itself, which is where a drag over a row would put an end of the selection.
     await act(async () => {
       document.getSelection()?.selectAllChildren(element);
     });
@@ -284,7 +282,6 @@ describe("selection pauses following", () => {
     await wait(100);
     expect(scroll.scrollTop).toBe(600);
 
-    // Sending is acting on the composer: one of its controls has focus.
     focusComposer();
     await update(next, 1);
     await wait(250);
@@ -304,13 +301,11 @@ describe("selection pauses following", () => {
     await update(next);
     await wait(100);
 
-    // The queue hands a request over when a turn ends; the reader is still in the transcript.
     await update(next, 1);
     await wait(250);
     expect(scroll.scrollTop).toBe(600);
     expect(document.getSelection()?.isCollapsed).toBe(false);
 
-    // The selection still ends the way it always does: the view goes back to the newest content.
     await clearSelection();
     await wait(250);
     expect(scroll.scrollTop).toBe(scroll.bottom());
@@ -343,7 +338,6 @@ describe("selection pauses following", () => {
   it("hands the view to a reader who scrolls up while holding the selection", async () => {
     const { element, scroll, update } = await render([message("m-1", "hello")]);
     await select(element);
-    // The browser's drag-to-select scroll, with no wheel event behind it.
     scroll.scrollTop = 300;
     await act(async () => {
       element.dispatchEvent(new Event("scroll", { bubbles: true }));
@@ -359,7 +353,6 @@ describe("selection pauses following", () => {
     await select(element);
     scroll.scrollHeight = 1_480;
     await update(next);
-    // The press on a control in the transcript ends the selection.
     await act(async () => {
       window.dispatchEvent(new Event("pointerdown"));
     });
@@ -397,7 +390,6 @@ describe("selection pauses following", () => {
     await select(element);
     scroll.scrollHeight = 1_480;
     await update(next);
-    // A second drag: its press collapses the first selection, then a new one grows.
     await act(async () => {
       window.dispatchEvent(new Event("pointerdown"));
     });

@@ -21,7 +21,6 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-/** A scratch folder with a project, a sibling whose name starts the same, and a secret outside both. */
 function scratch() {
   const base = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-session-control-")));
   directories.push(base);

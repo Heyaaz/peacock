@@ -11,7 +11,6 @@ interface CliQuestionCardProps extends QuestionCardProps {
   idempotencyKey: (id: string) => string;
 }
 
-/** One authoritative CLI interaction; a new request mounts a new editor and guard. */
 export function CliQuestionCard({ item, cli, onAnswer, autoFocus, QuestionText, idempotencyKey }: CliQuestionCardProps) {
   useLanguage();
   const labelId = useId();

@@ -137,7 +137,6 @@ describe("ordinary CLI question card", () => {
     expect(document.activeElement).toBe(editor);
     expect((await key(editor, "Enter", { shiftKey: true })).defaultPrevented).toBe(false);
     expect(answer).not.toHaveBeenCalled();
-    // Synthetic keydown has no native editing default in happy-dom.
     await type(editor, "first line\nsecond line\nthird line");
     expect((await key(editor, "Enter", { isComposing: true })).defaultPrevented).toBe(false);
     expect((await key(editor, "Escape", { isComposing: true })).defaultPrevented).toBe(false);

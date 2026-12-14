@@ -236,7 +236,6 @@ describe("composer @ mentions", () => {
 
       await press(test.textarea, "Enter", { isComposing: true });
       await dispatch(test.textarea, "compositionend");
-      // The same physical Enter arrives again right after the commit.
       await press(test.textarea, "Enter");
       await nextFrame();
       expect(gjc.attachWorkspaceFiles).not.toHaveBeenCalled();

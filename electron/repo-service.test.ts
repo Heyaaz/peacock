@@ -27,12 +27,9 @@ const failed = (stderr: string): Error => new Error(stderr);
 const missing = (file: string): Error =>
   Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
 
-// GitHub-token shapes only: built at run time so no token literal sits in the
-// source, and unreachable as credentials either way.
 const FAKE_TOKEN = `ghp_${"A".repeat(36)}`;
 const FAKE_PAT = `github_pat_${"B".repeat(20)}`;
 
-/** A runner keyed by the exact command line; anything else is a test bug. */
 function fakeRunner(routes: Record<string, Route | undefined>) {
   const calls: string[] = [];
   const run: CommandRunner = async (file, args) => {
@@ -52,7 +49,6 @@ const NOTES = "/notes";
 const MAIN_HEAD = "1111111111111111111111111111111111111111";
 const LINKED_HEAD = "2222222222222222222222222222222222222222";
 
-/** `git worktree list --porcelain` for a repository with one linked worktree. */
 const WORKTREES = [
   `worktree ${MAIN}`,
   `HEAD ${MAIN_HEAD}`,
@@ -92,7 +88,6 @@ function repositoryRoutes(extra: Record<string, Route | undefined> = {}): Record
   return {
     [WORKTREE_LIST]: ok(WORKTREES),
     [MAIN_STATUS]: ok(" M src/app.ts\0?? notes.txt\0"),
-    // A worktree that cannot be read is not a clean worktree.
     [LINKED_STATUS]: failed("fatal: cannot read the working tree"),
     [BRANCH_FORMAT]: ok("main\torigin/main\nfeature/login\torigin/feature/login\n"),
     [MAIN_REMOTE]: ok("origin\n"),
@@ -118,15 +113,12 @@ describe("resolveProjects", () => {
     });
     const service = new RepoService({ run });
     await expect(service.resolveProjects([MAIN, LINKED, NOTES, "", "relative/dir"])).resolves.toEqual([
-      // A linked worktree resolves to the same project as its main worktree.
       { path: MAIN, root: MAIN, repository: true },
       { path: LINKED, root: MAIN, repository: true },
-      // A path outside Git keeps its own root, because its sessions live there.
       { path: NOTES, root: NOTES, repository: false },
       { path: "", root: "", repository: false },
       { path: "relative/dir", root: "relative/dir", repository: false },
     ]);
-    // Empty and relative paths are answered without a spawn.
     expect([...calls].sort()).toEqual([WORKTREE_LIST, LINKED_LIST, NOTES_LIST].sort());
   });
 
@@ -171,7 +163,6 @@ describe("resolveProjects", () => {
     const paths = Array.from({ length: 32 }, (_value, index) => `/projects/repo-${index}`);
     const resolved = await new RepoService({ run }).resolveProjects(paths);
     expect(resolved.every((entry) => entry.repository)).toBe(true);
-    // The fan-out is still parallel, just never unbounded.
     expect(peak).toBeGreaterThan(1);
     expect(peak).toBeLessThanOrEqual(8);
   });
@@ -189,8 +180,6 @@ describe("resolveProjects", () => {
       return release;
     });
     current[0]!();
-    // The count still includes the slot handed to the waiter, so a newcomer
-    // cannot observe a free slot and later push the active work over the limit.
     expect(gate.activeCount).toBe(8);
     let newcomerStarted = false;
     const newcomer = gate.acquire().then((release) => {
@@ -240,8 +229,6 @@ describe("resolveProjects", () => {
     await expect(service.resolveProjects([MAIN])).resolves.toEqual([
       { path: MAIN, root: MAIN, repository: false },
     ]);
-    // Outside Git would have been cached for a minute; a resource failure must
-    // be asked again, and the retry inside the second lookup finds the answer.
     await expect(service.resolveProjects([MAIN])).resolves.toEqual([
       { path: MAIN, root: MAIN, repository: true },
     ]);
@@ -283,7 +270,6 @@ describe("resolveProjects", () => {
     expect(calls).toHaveLength(2);
     clock = 6_001;
     await service.resolveProjects([MAIN, NOTES]);
-    // One second past the window, both the answer and the failure are asked again.
     expect(calls).toHaveLength(4);
   });
 
@@ -331,7 +317,6 @@ describe("parseWorktreeList", () => {
       { path: "/repo-locked", head: "dddd", branch: "locked", main: false, locked: true, prunable: false },
       { path: "/repo-prunable", head: "eeee", main: false, locked: false, prunable: true },
     ]);
-    // A detached HEAD names no branch at all, rather than an empty name.
     expect(worktrees[2]).not.toHaveProperty("branch");
     expect(worktrees[4]).not.toHaveProperty("branch");
   });
@@ -359,16 +344,12 @@ describe("countStatusEntries", () => {
   });
 
   it("counts a rename once, not once per field", () => {
-    // `-z` writes a rename as `<XY> <new path>` followed by a field holding the
-    // original path, and counting fields reported one renamed file as two changes.
     expect(countStatusEntries("R  new-name.ts\0old-name.ts\0")).toBe(1);
     expect(countStatusEntries("R  new-name.ts\0old-name.ts\0 M other.ts\0")).toBe(2);
     expect(countStatusEntries("C  copy.ts\0source.ts\0")).toBe(1);
   });
 
   it("keeps a path that begins with the letter of a status", () => {
-    // Only the index column is read as a status, so a path is never mistaken for
-    // the original-path field of an entry before it.
     expect(countStatusEntries("?? R notes.md\0")).toBe(1);
     expect(countStatusEntries("R  new.ts\0")).toBe(1);
   });
@@ -394,9 +375,6 @@ describe("parseGithubRemote", () => {
   });
 
   it("reads the host without regard to case", () => {
-    // The same repository, written with the host capitalised the way a person might
-    // paste it: the comparison is on the lowercased host, and the link it produces
-    // is the canonical lowercase one.
     expect(parseGithubRemote("https://GitHub.com/owner/name")?.webUrl).toBe(
       "https://github.com/owner/name",
     );
@@ -408,7 +386,6 @@ describe("parseGithubRemote", () => {
   it("refuses anything that is not github.com itself", () => {
     expect(parseGithubRemote("https://gitlab.com/owner/name")).toBeUndefined();
     expect(parseGithubRemote("https://github.com.example.com/owner/name")).toBeUndefined();
-    // A subdomain is not the host whose URL we would link to.
     expect(parseGithubRemote("https://www.github.com/owner/name")).toBeUndefined();
     expect(parseGithubRemote("git@ghe.example.com:owner/name.git")).toBeUndefined();
     expect(parseGithubRemote("file:///srv/owner/name")).toBeUndefined();
@@ -444,7 +421,6 @@ describe("readRepository", () => {
       ],
       refreshedAt: new Date(clock).toISOString(),
     });
-    // An unreadable working tree stays absent rather than reading as clean.
     expect(snapshot.worktrees[1]).not.toHaveProperty("changed");
   });
 
@@ -461,15 +437,10 @@ describe("readRepository", () => {
       refreshedAt: expect.any(String),
     });
     expect(snapshot).not.toHaveProperty("error");
-    // Nothing else is asked of a path that is not a repository.
     expect(calls).toEqual([NOTES_LIST]);
   });
 
   it("reports a Git read that failed as an error, not as a project without Git", async () => {
-    // A path Git refuses because git is missing, the directory is unreadable or
-    // `safe.directory` rejected it is not the same answer as a path outside Git:
-    // the first asks the user to fix the read, the second is simply not a project
-    // the repository screen can draw.
     const { run } = fakeRunner({
       [NOTES_LIST]: failed("fatal: detected dubious ownership in repository at '/notes'"),
     });
@@ -547,7 +518,6 @@ describe("GitHub failure states", () => {
     const { run, calls } = fakeRunner({
       [MAIN_REMOTE]: ok("upstream\norigin\n"),
       [MAIN_ORIGIN_URL]: ok("https://gitlab.com/owner/app.git\n"),
-      // Picking `upstream` here would miss this route and fail the test.
       [`git -C ${MAIN} remote get-url upstream`]: ok("https://gitlab.com/other/app.git\n"),
     });
     await expect(new RepoService({ run }).listIssues(MAIN)).resolves.toEqual({
@@ -670,7 +640,6 @@ describe("readGithub", () => {
         [REPO_API]: ok("{}"),
         [ISSUE_SEARCH]: ok("{}"),
         [PULL_SEARCH]: ok("{}"),
-        // Without a default branch the checks are asked of HEAD.
         [CHECK_RUNS_HEAD]: ok(JSON.stringify({ check_runs: [] })),
       }),
     );
@@ -945,7 +914,6 @@ describe("GitHub list and detail mapping", () => {
       },
     });
     if (result.state !== "ok") throw new Error("expected a detail");
-    // A review that was never submitted carries no timestamp at all.
     expect(result.value.reviews[1]).not.toHaveProperty("submittedAt");
     expect(result.value.reviews[2]).not.toHaveProperty("submittedAt");
   });
@@ -985,7 +953,6 @@ describe("check summaries", () => {
         { status: "COMPLETED", conclusion: "TIMED_OUT" },
         { status: "IN_PROGRESS", conclusion: null },
         { status: "QUEUED", conclusion: null },
-        // A status this build has never seen is still running, not passing.
         { status: "WAITING_FOR_SOMETHING_NEW", conclusion: null },
       ]),
     ).toEqual({ state: "failing", total: 6, failing: 1, pending: 3, failedRuns: [] });
@@ -1022,9 +989,6 @@ describe("classifyGithubFailure", () => {
   });
 
   it("reads GitHub's own 404 as an answer, not as a missing CLI", () => {
-    // `gh` prints a repository it cannot see as `Not Found (HTTP 404)`, and
-    // "not found" alone used to be read as a CLI that is not installed -- which
-    // would send the user off to install a CLI they are already running.
     expect(classifyGithubFailure(new Error("gh: Not Found (HTTP 404)"))).toEqual({
       state: "error",
       detail: "gh: Not Found (HTTP 404)",
@@ -1073,8 +1037,6 @@ describe("redactDetail", () => {
 
 describe("the shipped runner", () => {
   it("keeps ENOENT so a missing gh is not read as an API failure", async () => {
-    // A binary name that cannot exist: the spawn fails without asking the
-    // machine anything, and the rejection is what classification sees.
     const runner = defaultCommandRunner("gajae-missing-gh-binary");
     const error = await runner("gajae-missing-gh-binary", ["api", "repos/owner/app"]).then(
       () => new Error("the missing binary was spawned"),
@@ -1097,7 +1059,6 @@ describe("the shipped runner", () => {
         { env: { GAJAE_RUNNER_TEST: "set" }, cwd: folder },
       );
       expect(printed.stdout).toBe(`set|${folder}`);
-      // a limit of its own, shorter than the runner's, ends a command that would otherwise run on
       await expect(
         runner(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { timeoutMs: 200 }),
       ).rejects.toBeDefined();
@@ -1210,8 +1171,6 @@ describe("failed CI runs", () => {
     });
   });
 
-  // gh's own answer for a run that has not finished (observed with gh against
-  // rust-lang/rust and nodejs/node runs in progress), even when its failed job is done.
   const IN_PROGRESS = (id: number) =>
     `run ${id} is still in progress; logs will be available when it is complete`;
 

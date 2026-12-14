@@ -12,7 +12,6 @@ const COMPLETION =
 const prompt = (selected: "Yes" | "No") =>
   `Delete current session transcript and artifacts?\r\n${selected === "Yes" ? "❯ Yes\r\n  No" : "  Yes\r\n❯ No"}\r\nup/down navigate  enter select  esc cancel`;
 
-/** A stand-in for GJC's TUI: each key it receives may print the next screen. */
 function fakeGjc(
   react: (
     keys: string,
@@ -278,7 +277,6 @@ describe("deleteSessionThroughCli", () => {
     await vi.advanceTimersByTimeAsync(40_000);
     await expect(deletion).resolves.toBeUndefined();
     expect(spawn).toHaveBeenCalledTimes(2);
-    // The first GJC is stopped before the second starts; no key reaches it again.
     expect(gjc.kills).toEqual(["SIGTERM", "SIGTERM"]);
     expect(gjc.sent).toEqual([
       "/session delete",
@@ -297,7 +295,6 @@ describe("deleteSessionThroughCli", () => {
       else if (keys === "\r" && gjc.sent.at(-2) === "/session delete")
         screen(prompt("Yes"));
       else if (keys === "\r") {
-        // The transcript goes first; the store lock is released and reported later.
         transcript = false;
         setTimeout(
           () =>
@@ -426,7 +423,6 @@ describe("deleteSessionThroughCli", () => {
     });
     await vi.advanceTimersByTimeAsync(10_000);
     await outcome;
-    // Nothing echoed the command, so no Enter could know where it would land.
     expect(gjc.sent).toEqual(["/session delete"]);
     expect(gjc.kills).toEqual(["SIGTERM", "SIGKILL"]);
   });

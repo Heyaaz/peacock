@@ -2,11 +2,6 @@ import { Repeat2 } from "lucide-react";
 import { t, useLanguage } from "../i18n";
 import type { RepeatedCall } from "./repeated-calls";
 
-/**
- * Beside the turn's status line while the agent repeats one call with one result: stop the turn,
- * or tell it which way to go. Nothing is stopped for the user, because a terminal agent's turn is
- * not Peacock's to end. A button the session cannot honor (no cancel, a view-only device) is left out.
- */
 export function RepeatedCallChip({
   repeat,
   onStop,

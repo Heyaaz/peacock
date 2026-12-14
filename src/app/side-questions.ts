@@ -3,18 +3,15 @@ import type { MessageInput } from "../backend/types";
 import { t } from "../i18n";
 import { humanErrorMessage } from "./format";
 
-/** One `/btw` question in the side panel and what became of it. */
 export type SideExchange =
   | { id: string; question: string; status: "pending"; askedAt: number }
   | { id: string; question: string; status: "answered"; answer: string }
   | { id: string; question: string; status: "failed"; error: string };
 
-/** Earlier exchanges sent along with a follow-up, out of GJC's 16 KiB question limit. */
 const CONTEXT_BUDGET_BYTES = 12 * 1024;
 
 const encoder = new TextEncoder();
 
-/** The question in a composer `/btw <question>` submission, when that is all it is. */
 export function sideQuestionText(input: MessageInput): string | undefined {
   if (input.images.length > 0 || input.files.length > 0) return undefined;
   const match = /^\/btw(?:\s+([\s\S]*))?$/iu.exec(input.text.trim());
@@ -22,10 +19,6 @@ export function sideQuestionText(input: MessageInput): string | undefined {
   return question || undefined;
 }
 
-/**
- * The text sent for a question. GJC keeps nothing between side questions, so a
- * follow-up carries the newest earlier answers that fit the budget.
- */
 export function sideQuestionWithContext(
   history: readonly SideExchange[],
   question: string,
@@ -48,17 +41,10 @@ export function sideQuestionWithContext(
   ].join("\n\n");
 }
 
-/**
- * Side-panel exchanges, per session, for as long as the window is open. GJC
- * answers one side question at a time, so a session with one still pending
- * refuses the next here instead of reaching GJC's `busy`.
- */
 export function useSideQuestions(
   ask: ((sessionId: string, question: string) => Promise<string>) | undefined,
 ) {
   const [threads, setThreads] = useState<Readonly<Record<string, readonly SideExchange[]>>>({});
-  // The source of truth, written synchronously, so two questions asked in one tick
-  // still see each other. `threads` follows it for rendering.
   const threadsRef = useRef(threads);
 
   const write = useCallback(
@@ -73,7 +59,6 @@ export function useSideQuestions(
     (sessionId: string, exchange: SideExchange) => write(sessionId, (thread) => [...thread, exchange]),
     [write],
   );
-  // An answer to an exchange cleared meanwhile has nowhere to go and is dropped.
   const settle = useCallback(
     (sessionId: string, exchange: SideExchange) =>
       write(sessionId, (thread) =>
@@ -105,7 +90,6 @@ export function useSideQuestions(
     [add, ask, settle],
   );
 
-  /** Asks a failed question again in place of its failure. */
   const retrySide = useCallback(
     (sessionId: string, id: string) => {
       const failed = threadsRef.current[sessionId]?.find((entry) => entry.id === id);

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const opened = vi.hoisted(() => [] as unknown[])
 
-// Records how the report opens the log, while still using the real SQLite.
 vi.mock('node:sqlite', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:sqlite')>()
   class RecordingDatabase extends actual.DatabaseSync {
@@ -111,7 +110,6 @@ const query = (overrides: Partial<UsageReportQuery> = {}): UsageReportQuery => (
   ...overrides,
 })
 
-/** Friday 2026-12-11 at noon, wherever the machine is. */
 const now = (): Date => new Date(2026, 11, 11, 12, 0, 0)
 
 beforeEach(() => {
@@ -159,7 +157,6 @@ describe.each(['Asia/Seoul', 'America/Los_Angeles', 'UTC'])('readUsageReport in 
     if (!report.available) throw new Error(`unavailable: ${report.reason} ${report.detail}`)
 
     const byStart = new Map(report.periods.map((period) => [period.start, period.totals]))
-    // the day ends at its last millisecond: 23:59:59.999 is the 10th, 00:00:00.000 the 11th
     expect(byStart.get('2026-12-10')).toMatchObject({
       requests: 2,
       failedRequests: 1,
@@ -171,7 +168,6 @@ describe.each(['Asia/Seoul', 'America/Los_Angeles', 'UTC'])('readUsageReport in 
       cost: 1.5,
     })
     expect(byStart.get('2026-12-11')).toMatchObject({ requests: 3, failedRequests: 1, inputTokens: 9, outputTokens: 2 })
-    // only error and aborted are failures: stop, toolUse and length are calls that went through
     expect(report.totals.failedRequests).toBe(2)
     expect(report.totals).toMatchObject({ requests: 5, totalTokens: 461 + 2 + 4 + 5 })
     expect(report.from).toBe('2026-12-05')
@@ -180,9 +176,9 @@ describe.each(['Asia/Seoul', 'America/Los_Angeles', 'UTC'])('readUsageReport in 
 
   it('takes the range from its first local midnight', () => {
     const file = makeLog([
-      { at: new Date(2026, 11, 4, 23, 59, 59, 999), input: 1000 }, // the day before a 7-day range
+      { at: new Date(2026, 11, 4, 23, 59, 59, 999), input: 1000 },
       { at: new Date(2026, 11, 5, 0, 0, 0, 0), input: 7 },
-      { at: new Date(2026, 11, 12, 0, 0, 0, 0), input: 5000 }, // tomorrow
+      { at: new Date(2026, 11, 12, 0, 0, 0, 0), input: 5000 },
     ])
     const report = readUsageReport(file, query(), now())
     if (!report.available) throw new Error('unavailable')
@@ -233,14 +229,14 @@ describe.each(['Asia/Seoul', 'America/Los_Angeles', 'UTC'])('readUsageReport in 
 
   it('buckets a week from Monday and a month from the first', () => {
     const file = makeLog([
-      { at: new Date(2026, 11, 6, 12), input: 1 }, // Sunday
-      { at: new Date(2026, 11, 7, 12), input: 2 }, // Monday
-      { at: new Date(2026, 10, 30, 12), input: 4 }, // last day of November
+      { at: new Date(2026, 11, 6, 12), input: 1 },
+      { at: new Date(2026, 11, 7, 12), input: 2 },
+      { at: new Date(2026, 10, 30, 12), input: 4 },
     ])
     const weekly = readUsageReport(file, query({ range: '30d', interval: 'week' }), now())
     if (!weekly.available) throw new Error('unavailable')
     const week = (start: string) => weekly.periods.find((period) => period.start === start)?.totals.inputTokens
-    expect(week('2026-11-30')).toBe(4 + 1) // Mon 11-30 .. Sun 12-06
+    expect(week('2026-11-30')).toBe(4 + 1)
     expect(week('2026-12-07')).toBe(2)
 
     const monthly = readUsageReport(file, query({ range: '12m', interval: 'month' }), now())
@@ -370,7 +366,6 @@ describe('UsageReportService', () => {
     expect(report).toMatchObject({ available: true, stale: true, syncError: 'gjc not found' })
     if (report.available) expect(report.totals.requests).toBe(1)
 
-    // a failure is not asked again at once: every control change would wait for it
     advance(10_000)
     expect(await usage.getReport('/work', query())).toMatchObject({ stale: true, syncError: 'gjc not found' })
     expect(sync).toHaveBeenCalledTimes(1)

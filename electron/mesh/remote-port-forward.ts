@@ -9,14 +9,6 @@ interface ActiveForward {
   server: http.Server;
 }
 
-/**
- * Localhost HTTP tunnel for remote machines: opens a loopback HTTP proxy on this Mac
- * (`127.0.0.1:<localPort>`) that forwards requests over the E2EE `herdr-core` link
- * (`machine.exec`) to `http://127.0.0.1:<remotePort>` on a paired Windows/Mac/Linux host.
- *
- * Allows clicking `http://localhost:5173` inside a remote machine's terminal and viewing
- * that remote dev server right inside Peacock's embedded BrowserPane without open ports.
- */
 export class RemotePortForwarder {
   private readonly forwards = new Map<string, ActiveForward>();
 
@@ -49,11 +41,6 @@ export class RemotePortForwarder {
     return { localUrl: `http://127.0.0.1:${localPort}`, localPort };
   }
 
-  /**
-   * If `rawUrl` targets `localhost` / `127.0.0.1` and `machineId` is set, starts/reuses a
-   * local loopback tunnel to that remote machine's port and returns the rewritten local URL
-   * along with a human label (`machineName · localhost:5173`).
-   */
   async resolveUrlForMachine(
     rawUrl: string,
     machineId?: string,

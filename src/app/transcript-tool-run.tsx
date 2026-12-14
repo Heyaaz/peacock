@@ -7,17 +7,6 @@ import { ReaderToolRun } from "./transcript-reader";
 import { TranscriptItemView } from "./transcript-item-view";
 import type { TranscriptProps } from "./transcript";
 
-/**
- * A tool-run block, collapsed to a one-line summary in `basic` view mode.
- *
- * `reader` shows each call as a compact row instead; a call that needs an answer,
- * a failure to read, or a detail only the card can reach keeps its full card.
- *
- * A run containing a failure or a pending approval starts expanded so it is not
- * missed. The user can still collapse it after reading the failure; the summary
- * keeps the failure/approval count visible so the choice does not hide it. A new
- * failure reopens the run.
- */
 export function ToolRunBlockView({
   items,
   toolViewMode,
@@ -42,7 +31,6 @@ export function ToolRunBlockView({
   const summary = useMemo(() => summarizeToolRun(items), [items]);
   const needsAttention = !summary.allCompleted;
   const [manual, setManual] = useState<ToolRunManualState>("auto");
-  // A failure that arrives while the run is collapsed must not stay hidden.
   const previousAttention = useRef(needsAttention);
   useEffect(() => {
     if (needsAttention && !previousAttention.current) setManual("auto");

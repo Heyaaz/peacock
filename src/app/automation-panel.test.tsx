@@ -66,7 +66,6 @@ async function mount(bridge: AutomationDesktopBridge) {
       }),
     );
   });
-  // The panel loads its lists in a microtask after the first render.
   await act(async () => undefined);
   return { host, unmount: () => act(() => root.unmount()) };
 }

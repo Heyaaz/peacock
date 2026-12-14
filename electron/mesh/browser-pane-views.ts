@@ -10,10 +10,6 @@ import { addressFromTyped } from "../../shared/browser-address.js";
 import type { PaneContents } from "./pane-cdp.js";
 import { isPersonInput } from "./pane-cdp-handoff.js";
 
-/**
- * Isolated in-memory session for Peacock's embedded browser panes.
- * Keeps app cookies, storage, preload, and CSP completely separated from web content.
- */
 const PARTITION = "peacock-browser-pane";
 
 export function normalizeBrowsableUrl(raw: string): string | null {
@@ -33,24 +29,14 @@ export function normalizeBrowsableUrl(raw: string): string | null {
   }
 }
 
-/**
- * Where the text typed in the address bar goes: the address it names, or a search for it (#274),
- * and null when that is not something the pane may load.
- *
- * `normalizeBrowsableUrl` is not this. It is the guard for what a page navigates to or opens on its
- * own, where text that is not an address has to be refused, not searched.
- */
 export function browsableAddressFromTyped(typed: string): string | null {
   const address = addressFromTyped(typed);
   return address === null ? null : normalizeBrowsableUrl(address);
 }
 
 export interface BrowserPaneViewsOptions {
-  /** Called whenever a pane view is destroyed so active agent grants end with it. */
   onClosed?: (id: string) => void;
-  /** Returns active agent CDP grant metadata for pane `id`, if any. */
   getAgentControl?: (id: string) => BrowserPaneAgentControl | undefined;
-  /** A person's key, click, wheel or touch reached pane `id` (#242): the gateway decides what it means. */
   onPersonInput?: (id: string) => void;
 }
 
@@ -71,7 +57,6 @@ export class BrowserPaneViews {
     private readonly options: BrowserPaneViewsOptions = {},
   ) {}
 
-  /** Returns pane `id`'s isolated `WebContents` for the scoped CDP gateway; never the app window. */
   contents(id: string): PaneContents | undefined {
     const contents = this.views.get(id)?.webContents;
     if (!contents || contents.isDestroyed()) return undefined;
@@ -106,7 +91,6 @@ export class BrowserPaneViews {
     });
   }
 
-  /** Captures pane `id`'s currently visible page as a PNG data URL, or null if not mounted. */
   async snapshot(id: string): Promise<string | null> {
     const view = this.views.get(id);
     const window = this.getWindow();
@@ -116,10 +100,6 @@ export class BrowserPaneViews {
     return image.isEmpty() ? null : image.toDataURL();
   }
 
-  /**
-   * Whether pane `id`'s page is on screen: its window is visible and the view is in it, not closed,
-   * never opened, or stepped aside for a dialog.
-   */
   isShowing(id: string): boolean {
     const view = this.views.get(id);
     const window = this.getWindow();
@@ -187,7 +167,6 @@ export class BrowserPaneViews {
     this.report(id);
   }
 
-  /** Re-emits pane `id`'s state (e.g. when its agent CDP grant or connected client count changes). */
   notifyState(id: string): void {
     this.report(id);
   }
@@ -220,8 +199,6 @@ export class BrowserPaneViews {
     const contents = view.webContents;
     this.harden(contents);
 
-    // What the person does on the page: keys before the page sees them, and the mouse, wheel and touch
-    // as they are sent to it.
     const input = (type: string): void => {
       if (isPersonInput(type)) this.options.onPersonInput?.(id);
     };

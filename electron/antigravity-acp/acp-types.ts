@@ -1,10 +1,3 @@
-/**
- * The slice of Agent Client Protocol v1 the Antigravity chat reads and writes.
- *
- * The protocol is JSON-RPC 2.0; these types mirror the SDK's v1 schema for the
- * methods and updates Gajae uses, so an older `agy` that sends fewer fields still
- * parses and a newer one's extra fields are ignored.
- */
 export const ACP_PROTOCOL_VERSION = 1;
 
 export interface AcpInitializeResult {
@@ -139,7 +132,6 @@ export interface AcpUsageUpdate {
   cost?: { amount: number; currency: string } | null;
 }
 
-/** One `session/update` notification's `update` member. */
 export interface AcpSessionUpdate {
   sessionUpdate: string;
   messageId?: string | null;
@@ -185,7 +177,6 @@ export interface AcpWriteTextFileRequest {
   content: string;
 }
 
-/** One property of an `elicitation/create` form (ACP v1, form mode). */
 export interface AcpElicitationField {
   type?: string;
   title?: string | null;

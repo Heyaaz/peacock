@@ -24,7 +24,6 @@ import { Dropdown } from "./primitives";
 import { SETTINGS_AGENTS, type SettingsAgent } from "./settings-model";
 
 
-/** The options an agent's sessions can start with, as the settings offer them. */
 const LAUNCH_FIELDS: Record<Exclude<SettingsAgent, "gjc">, { efforts: readonly string[]; permissionModes: readonly string[] }> = {
   claude: { efforts: CLAUDE_EFFORTS, permissionModes: CLAUDE_PERMISSION_MODES },
   omp: { efforts: [], permissionModes: OMP_APPROVAL_MODES },
@@ -37,7 +36,6 @@ function errorText(cause: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, "");
 }
 
-/** Where an agent's sign-in lives, for the agents that keep it to themselves. */
 function signInNote(id: SettingsAgent): string {
   if (id === "claude") return t("Claude Code가 직접 관리합니다. 터미널 세션에서 /login을 실행하세요.");
   if (id === "codex") return t("Codex가 직접 관리합니다. 터미널에서 codex login을 실행하세요.");
@@ -45,7 +43,6 @@ function signInNote(id: SettingsAgent): string {
   return t("omp를 설치하면 여기서 계정을 관리할 수 있습니다.");
 }
 
-/** The header every agent card shares: name, where it was found, and whether it can run. */
 function AgentCardHead({ id, detection, checking, status }: { id: SettingsAgent; detection?: AgentAvailability; checking: boolean; status?: ReactNode }) {
   const where = detection?.binary
     ? detection.configured
@@ -85,7 +82,6 @@ function AgentCardHead({ id, detection, checking, status }: { id: SettingsAgent;
   );
 }
 
-/** One labelled field in an agent card's grid. */
 function Field({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
   return (
     <label className={`agent-field${wide ? " agent-field--wide" : ""}`}>
@@ -95,15 +91,6 @@ function Field({ label, wide, children }: { label: string; wide?: boolean; child
   );
 }
 
-/**
- * Settings › 에이전트: one card per agent, the same parts in the same order. What was found
- * here (path and version), the executable to use instead, what its new sessions start with
- * (model, effort, approval mode), and where its sign-in lives. GJC's card carries GJC's own
- * settings, which the dialog renders and saves (`gjc`).
- *
- * The edits start from `agents` as mounted: the settings dialog mounts the panel again
- * once the saved preferences are loaded.
- */
 export function AgentsSettingsPanel({
   bridge,
   agents,
@@ -113,7 +100,6 @@ export function AgentsSettingsPanel({
   bridge: SettingsDesktopBridge | undefined;
   agents: AgentPreferencesMap;
   onAgents: (agents: AgentPreferencesMap) => void;
-  /** GJC's card body and the connection line under its name. */
   gjc: { status?: ReactNode; body: ReactNode };
 }) {
   const terminalBridge = window.agentControlDesktop?.terminal;

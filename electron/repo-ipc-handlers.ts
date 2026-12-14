@@ -5,19 +5,10 @@ import { REPO_FAILED_RUNS_LIMIT, REPO_IPC } from "../shared/repo-ipc.js";
 import type { RepoService } from "./repo-service.js";
 import type { IpcSecurity } from "./ipc-security.js";
 
-/** Longest path the renderer may hand over; macOS itself stops well below this. */
 const MAX_PATH = 4096;
-/** Workspaces one rail refresh may ask about. */
 const MAX_PATHS = 500;
 
-/**
- * A path from the renderer is untrusted input even though this process is the one
- * that listed the workspaces: the same channel set is only as safe as its checks.
- * A control character or a NUL would be passed straight to a child process.
- */
 export function repoPath(value: unknown, label: string): string {
-  // Scanned character by character rather than matched with a control-character
-  // class, so the rule stays readable and no regex can swallow a surrogate half.
   const hasControlCharacter =
     typeof value === "string" &&
     [...value].some((character) => {
@@ -58,7 +49,6 @@ export function repoNumber(value: unknown, label: string): number {
   return value;
 }
 
-/** Actions run ids are database ids, far past the issue-number bound above. */
 export function repoRunIds(value: unknown): number[] {
   if (
     !Array.isArray(value) ||
@@ -70,13 +60,6 @@ export function repoRunIds(value: unknown): number[] {
   return [...new Set(value as number[])];
 }
 
-/**
- * The only URLs this channel will open in the OS browser.
- *
- * `shell.openExternal` hands the string to the system handler, so an unchecked
- * value can launch any registered scheme. The repository screen only ever opens a
- * link it read from GitHub, which is https, so nothing else is accepted.
- */
 export function externalRepoUrl(value: unknown): string {
   if (typeof value !== "string" || value.length > MAX_PATH)
     throw new Error("Link must be a bounded URL");
@@ -91,7 +74,6 @@ export function externalRepoUrl(value: unknown): string {
   return url.toString();
 }
 
-/** A directory that exists right now, which is what "open this folder" needs. */
 export function existingDirectory(value: unknown): string {
   const candidate = absoluteRepoPath(value, "Folder");
   let stats;

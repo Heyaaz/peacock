@@ -1,7 +1,6 @@
 import type { TurnDiffState } from "../../shared/turn-diff";
 import { locale, t } from "../i18n";
 
-/** Why the latest turn cannot be read alone, in words that say what to do about it. */
 export function turnDiffReasonText(state: Extract<TurnDiffState, { state: "unavailable" }>): string {
   switch (state.reason) {
     case "no-turn":
@@ -21,7 +20,6 @@ export function turnDiffReasonText(state: Extract<TurnDiffState, { state: "unava
   }
 }
 
-/** Which turn a diff is of, by when it began. */
 export function turnStartLabel(startedAt: string): string {
   const started = new Date(startedAt);
   if (Number.isNaN(started.getTime())) return t("이번 턴의 변경");

@@ -10,27 +10,22 @@ export const JOIN_NO_TERMINAL =
 export const JOIN_NO_COMMIT =
   "this invite does not ask for a code: either the inviting machine needs an update, or it is a computer's one-line invite (run that command as given). Or ask for an invite with `doriface-host mesh pair` on an updated machine";
 
-/** Persisted before the first card; this is an unfinished join, never a membership bundle. */
 export interface JoinAnchor {
   readonly offer: Offer & { readonly commit: string };
   readonly dialed: { readonly hostId: string; readonly noisePub: string };
   readonly h: string;
   readonly Nj: string;
   readonly expiresAt: number;
-  /** Remember the person's answer so an already admitted resume may receive the welcome directly. */
   readonly confirmed: boolean;
 }
 
 export interface JoinCeremony {
   readonly kind: MemberKind;
   readonly handshakeHash: Uint8Array;
-  /** The authenticated inviter; a resumer must dial the anchor's pinned key before calling this function. */
   readonly dialed: JoinAnchor["dialed"];
   readonly expiresAt: number;
   readonly yes: boolean;
-  /** Absent when there is no terminal or UI to ask on. `yes` never supplies this answer. */
   readonly confirm: ((code: string) => Promise<boolean>) | undefined;
-  /** Supports a non-extractable browser signing key as well as a host's raw key. */
   readonly card: (offer: Offer) => Promise<Signed>;
   readonly saveAnchor: (anchor: JoinAnchor) => Promise<void>;
   readonly clearAnchor: () => Promise<void>;
@@ -39,11 +34,9 @@ export interface JoinCeremony {
 
 export interface JoinWelcome {
   readonly offer: Offer;
-  /** Untrusted until checkWelcome has verified them; never store these on receipt alone. */
   readonly records: readonly Signed[];
 }
 
-/** Shared browser/CLI ceremony. Transport loss keeps the anchor; denial, mismatch and expiry remove it. */
 export async function runJoinCeremony(lines: MeshLines, ctx: JoinCeremony): Promise<JoinWelcome> {
   let anchor = ctx.resume;
   let sentCard = ctx.resume !== undefined;
@@ -85,7 +78,6 @@ export async function runJoinCeremony(lines: MeshLines, ctx: JoinCeremony): Prom
       sentCard = true;
     }
     let reveal = await lines.next();
-    // A client already admitted is offered a normal roster refresh. Resume still uses only its original anchor.
     if (ctx.resume !== undefined && reveal.t === "offer") {
       if (reveal.mesh !== anchor.offer.mesh || reveal.inviter !== anchor.offer.inviter) {
         throw new JoinRefused("the roster offer is for another invite");

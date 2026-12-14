@@ -7,8 +7,6 @@ import { ImagePromptNotSentError, promptWithImages, readUploadImages } from "./g
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200_000, 7)]);
 
-// A stand-in for `gjc sdk serve --stdio`: answers each control request the way
-// GJC does, records every frame, and misbehaves on the operation named in FAIL_AT.
 const RELAY = `#!/usr/bin/env node
 const fs = require("node:fs");
 const log = process.env.RELAY_LOG;

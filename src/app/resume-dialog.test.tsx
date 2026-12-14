@@ -4,10 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { HistorySession } from "../../shared/agent-contract";
 import { ResumeSessionDialog } from "./dialogs";
 
-/**
- * The picker is a recency list, so lineage is marked in place rather than reordering
- * rows under a source that may sit far down the list.
- */
 function history(overrides: Partial<HistorySession>): HistorySession {
   return {
     id: "session",
@@ -41,7 +37,6 @@ describe("ResumeSessionDialog large history", () => {
     const markup = render(sessions);
     expect(markup).toContain("Session 0");
     expect(markup).toContain("Session 99");
-    // Rows past the first page are still reachable through the pager, not dropped.
     expect(markup).not.toContain("Session 100<");
     expect(markup).toContain("더 보기 (150)");
   });

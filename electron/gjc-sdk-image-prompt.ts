@@ -3,22 +3,14 @@ import { readFile } from "node:fs/promises";
 import { SdkCliError } from "./gjc-sdk-cli.js";
 import { openRelay, RelayRefusal, type RelayTransport } from "./gjc-sdk-relay.js";
 
-/** An image read from disk and checked against what GJC stages. */
 export interface UploadImage {
   mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
   bytes: Buffer;
 }
 
-/** GJC refuses a staged image over 20 MiB. */
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-/** Raw bytes per append. Base64 of this stays well inside GJC's 256 KiB request frame. */
 const CHUNK_BYTES = 96 * 1024;
 
-/**
- * The images in a message, when every one of them can be staged with GJC. A single
- * image GJC would refuse (another format, too large, unreadable) sends the whole
- * message the old way, so its images never arrive split across two mechanisms.
- */
 export async function readUploadImages(
   images: ReadonlyArray<{ nativePath?: string }>,
 ): Promise<UploadImage[] | undefined> {
@@ -49,10 +41,6 @@ function imageMimeType(bytes: Buffer): UploadImage["mimeType"] | undefined {
   return undefined;
 }
 
-/**
- * GJC did not run the prompt: the upload failed, or GJC refused the prompt outright.
- * Sending the same message another way cannot run it twice.
- */
 export class ImagePromptNotSentError extends Error {
   constructor(message: string, readonly code?: string) {
     super(message);
@@ -60,14 +48,6 @@ export class ImagePromptNotSentError extends Error {
   }
 }
 
-/**
- * Stages each image and submits the prompt that carries them, all on one relay.
- *
- * GJC owns a staged image by the connection that uploaded it and drops it when that
- * connection closes, so every `gjc sdk session raw control` call -- a process, and a
- * connection, of its own -- cannot hand an image to the next. `clientRef` is the
- * prompt's operation reference, the same one `gjc sdk session status` reconciles.
- */
 export async function promptWithImages(
   transport: RelayTransport,
   sessionId: string,
@@ -112,7 +92,6 @@ export async function promptWithImages(
         ? error
         : new ImagePromptNotSentError(error instanceof Error ? error.message : String(error));
     }
-    // The prompt frame left this process and nothing came back: GJC may be running it.
     throw new SdkCliError(
       "uncertain_after_send",
       "The image prompt was sent but its outcome is uncertain",

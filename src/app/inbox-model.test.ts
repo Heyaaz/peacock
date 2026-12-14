@@ -77,7 +77,6 @@ function inbox(
   });
 }
 
-/** Section id -> item keys, which is what the view renders in order. */
 function layout(sections: InboxSection[]): Record<string, string[]> {
   return Object.fromEntries(
     sections.map((section) => [
@@ -236,9 +235,7 @@ describe("buildInbox", () => {
         run({ id: "first", status: "failed", failureReport: "first", error: "token expired", finishedAt: "2026-10-29T08:00:00Z" }),
         run({ id: "again", status: "failed", failureReport: "repeat", error: "token expired", finishedAt: "2026-10-29T09:00:00Z" }),
         run({ id: "last", status: "failed", failureReport: "disabled", error: "token expired", finishedAt: "2026-10-29T10:00:00Z" }),
-        // Recorded before the rule: no report, still shown.
         run({ id: "legacy", status: "failed", error: "old", finishedAt: "2026-10-29T07:00:00Z" }),
-        // The report only filters failures.
         run({ id: "fine", status: "completed", failureReport: "repeat", finishedAt: "2026-10-29T06:00:00Z" }),
       ],
     });
@@ -337,12 +334,10 @@ describe("groupByProject", () => {
       session({ id: "three", status: "waiting", workspace: "/work/client-a/app", updatedAtMs: NOW - 3_000 }),
     ]);
     const waiting = sections.find((section) => section.id === "waiting")!;
-    // both are called "app", and are still two groups
     expect(waiting.groups.map((group) => [group.project, group.path, group.items.map((item) => item.key)])).toEqual([
       ["app", "/work/client-a/app", ["session:one", "session:three"]],
       ["app", "/work/client-b/app", ["session:two"]],
     ]);
-    // the badge and the section header still count every row
     expect(waiting.items).toHaveLength(3);
   });
 

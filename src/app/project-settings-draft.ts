@@ -1,7 +1,6 @@
 import { normalizeCopyPath, PROJECT_SETTINGS_LIMITS, type ProjectSettings } from "../../shared/project-settings";
 import { t } from "../i18n";
 
-/** What the fields hold: the copy list is the text of a box, one path to a line. */
 export interface Draft {
   newSessionWorktree: boolean;
   setupScript: string;
@@ -16,7 +15,6 @@ export function draftOf(settings: ProjectSettings): Draft {
   };
 }
 
-/** The settings a draft would save, or the reason it cannot be saved. */
 export function settingsOfDraft(draft: Draft): { settings: ProjectSettings } | { error: string } {
   if (draft.setupScript.length > PROJECT_SETTINGS_LIMITS.setupScriptLength)
     return { error: t("setup 스크립트는 {0}자까지 쓸 수 있습니다.", { 0: PROJECT_SETTINGS_LIMITS.setupScriptLength }) };

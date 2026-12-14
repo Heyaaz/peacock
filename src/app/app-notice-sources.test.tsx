@@ -11,10 +11,6 @@ import { usePreferenceToggles } from "./use-preference-toggles";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/**
- * Which of the shell's messages are failures, which stay until they are closed, and which only
- * mention something and go by themselves.
- */
 
 function sessionActions(cycleThinking: () => Promise<string | undefined>) {
   const setAppError = vi.fn();

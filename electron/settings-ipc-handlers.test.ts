@@ -65,8 +65,6 @@ function register(onLanguage: (language: string) => void): () => void {
 
 describe("settings language channel", () => {
   it("redraws host surfaces in the new language once it is saved", async () => {
-    // The menu bar was drawn in Korean before the window resolved an English
-    // system language, and stayed Korean until some session changed state.
     const seen: string[] = [];
     const dispose = register(() => seen.push(hostText("확인 필요")));
     try {
@@ -376,7 +374,6 @@ describe("imageAttachments", () => {
       });
       const store = new AttachmentStore();
       store.activateSender(7);
-      // The picker calls once per file, so the position in a batch is always the same.
       const oneByOne = [];
       for (const picture of pictures) oneByOne.push(await imageAttachment(picture, store, 7));
       const batch = await imageAttachments(pictures, store, 7);

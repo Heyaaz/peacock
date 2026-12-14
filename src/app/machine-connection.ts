@@ -12,7 +12,6 @@ import type { RemoteMachineSummary } from "../../shared/mesh-ipc";
  * app/src/components/layout/connection-banner.tsx): one line naming what cannot be reached.
  */
 
-/** The part of a machine summary these checks read. */
 export type MachineConnectionEntry = Pick<RemoteMachineSummary, "id" | "name" | "status"> & {
   lastError?: string;
 };
@@ -20,18 +19,10 @@ export type MachineConnectionEntry = Pick<RemoteMachineSummary, "id" | "name" | 
 export interface MachineConnectionNotice {
   machineId: string;
   machineName: string;
-  /** A connection attempt is under way; otherwise nothing is retrying and the person may ask for one. */
   reconnecting: boolean;
-  /** Why the last attempt failed, for a tooltip; absent when the link simply closed. */
   detail?: string;
 }
 
-/**
- * Whether `machineId` is a known machine that is not connected.
- *
- * A machine this list does not know (removed, or the list not read yet) is not lost: there is
- * nothing to wait for, so the screen shows its own error instead of a wait that never ends.
- */
 export function isMachineLost(
   machines: readonly MachineConnectionEntry[],
   machineId: string | undefined,
@@ -41,10 +32,6 @@ export function isMachineLost(
   return machine !== undefined && machine.status !== "connected";
 }
 
-/**
- * The first of `watchedIds` (most important first; `undefined` is a local screen) whose machine
- * is not connected, or null when every machine on screen answers.
- */
 export function machineConnectionNotice(
   machines: readonly MachineConnectionEntry[],
   watchedIds: readonly (string | undefined)[],

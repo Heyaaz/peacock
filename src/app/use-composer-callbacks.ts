@@ -5,7 +5,6 @@ import type { AgentSession } from "../backend/types";
 import type { NewSessionInput } from "./dialogs";
 import { directoryName } from "./format";
 
-/** A new session like `session` in `workspace`: an RPC chat starts another of its agent's, anything else GJC. */
 export function newSessionLike(session: AgentSession | null, workspace: string): NewSessionInput {
   if (session?.runtime === "omp-rpc")
     return { title: directoryName(workspace), workspace, kind: "terminal", agentKind: "omp", surface: "chat" };

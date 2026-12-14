@@ -51,23 +51,14 @@ import {
   useTerminalAppearance,
   type TerminalThemePresetId,
 } from "./terminal-prefs";
-// The QR code library and both connection bridges load with this page, not with the dialog.
 const DeviceConnectionsTab = lazy(() =>
   import("./device-connections-tab").then((mod) => ({ default: mod.DeviceConnectionsTab })),
 );
 
 export interface SettingsDialogProps {
   connection: BackendConnection;
-  /**
-   * The shell's current reasoning-card preference.
-   *
-   * The dialog seeds its own object from it so a card toggled moments before opening
-   * settings is not clobbered by a draft built from an older read.
-   */
   thoughtsExpanded: boolean;
-  /** The same toggle the cards use, so the checkbox saves at once through its own channel. */
   onToggleThoughtsExpanded: () => void;
-  /** The global conversation display mode, saved through its own channel. */
   onToolViewModeChange?: (mode: ToolViewMode) => void;
   onClose: () => void;
   onSaved: (preferences: AgentControlPreferences) => void;
@@ -76,19 +67,13 @@ export interface SettingsDialogProps {
   updateError: string;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
-  /** The page to open on: 일반 by default, 고급 for the launch environment check. */
   initialTab?: SettingsTab;
-  /** Opens the AI sign-in flow; absent where the host cannot run GJC's login. */
   onLogin?: () => void;
-  /** The repositories the window knows, for the project page. */
   projects?: readonly ProjectChoice[];
-  /** Opens a remote terminal session created or picked on 기기 연결. */
   onOpenRemoteSession?: (sessionId: string) => void;
-  /** Opens the remote file viewer for a connected computer from 기기 연결. */
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
 }
 
-/** The settings pages, and GJC's own pages under 에이전트. */
 export type SettingsTab =
   | "general"
   | "agents"
@@ -106,14 +91,6 @@ const GJC_PAGES = ["gjcSettings", "mcp", "skills", "usage", "automations"] as co
 type GjcPage = (typeof GJC_PAGES)[number];
 const isGjcPage = (tab: SettingsTab): tab is GjcPage => (GJC_PAGES as readonly string[]).includes(tab);
 
-/**
- * The preferences to show once the first read lands.
- *
- * A draft built from the fallback values is only authoritative for the fields the
- * user actually touched. Keeping the whole draft (the old behavior) saved those
- * fallbacks over every other stored setting -- a custom executable, workspace and
- * permission mode were replaced because one field was edited during the read.
- */
 export function mergeInitialPreferences(
   current: AgentControlPreferences,
   loaded: AgentControlPreferences,
@@ -128,13 +105,6 @@ export function mergeInitialPreferences(
   return { preferences, original: loaded };
 }
 
-/**
- * What a completed save may do to the dialog that asked for it.
- *
- * A save is asynchronous and the user can keep editing or close and reopen the
- * dialog while it runs. The response must not replace those newer edits, and a
- * response owned by an unmounted dialog must not close the one now on screen.
- */
 export function resolvePreferenceSave(input: {
   mounted: boolean;
   revisionAtSave: number;
@@ -159,20 +129,11 @@ export function resolvePreferenceSave(input: {
   return {
     notify: true,
     close: sameDraft,
-    // A newer edit is the draft now; adopting the older save response would
-    // silently discard it. The saved values still become the compare baseline.
     preferences: sameDraft ? input.saved : input.current,
     original: input.saved,
   };
 }
 
-/**
- * Saving is only allowed against a completed read.
- *
- * The fallback-loaded draft is not the stored configuration. Saving it after a
- * failed read would replace every untouched setting with a default, so the dialog
- * waits for the read instead.
- */
 export function canSavePreferences(
   dirty: boolean,
   saving: boolean,
@@ -209,12 +170,10 @@ const NOTIFICATION_SOUND_LABELS: Record<
   Submarine: "Submarine",
 };
 
-/** "Claude Code · 터미널": an agent and the screen its new sessions open on. */
 function choiceValue(choice: NewSessionChoice): string {
   return `${choice.agentKind}:${choice.surface}`;
 }
 
-/** One labelled field of an agent card (the same parts the agents panel uses). */
 function CardField({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
   return (
     <label className={`agent-field${wide ? " agent-field--wide" : ""}`}>
@@ -301,12 +260,10 @@ export function SettingsDialog({
   useEffect(() => {
     originalRef.current = original;
   }, [original]);
-  // Read while rendering: child autoFocus effects run before this component's own.
   const [opener] = useState(() =>
     typeof document === "undefined" ? null : document.activeElement,
   );
   useEffect(() => {
-    // The same path as the X button, so staged GJC edits are treated alike.
     function closeWithEscape(event: globalThis.KeyboardEvent): void {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.isComposing || event.keyCode === 229) return;
@@ -369,7 +326,6 @@ export function SettingsDialog({
     };
   }, []);
 
-  // a new page starts at its top
   useEffect(() => {
     contentRef.current?.scrollTo?.({ top: 0 });
   }, [tab]);
@@ -430,12 +386,10 @@ export function SettingsDialog({
     }
   }
 
-  /** A field saved on its own channel: the dialog's copy and its baseline follow it. */
   function adoptSaved(change: { agents?: AgentPreferencesMap; newSession?: NewSessionChoice | null }): void {
     const apply = (value: AgentControlPreferences): AgentControlPreferences => {
       const next = { ...value };
       if (change.agents) {
-        // GJC's executable is still the dialog's own edit until saved with the GJC settings
         const gjcExecutable = value.agents?.gjc?.executable;
         next.agents = { ...change.agents, ...(gjcExecutable ? { gjc: { ...change.agents.gjc, executable: gjcExecutable } } : {}) };
       }
@@ -572,7 +526,6 @@ export function SettingsDialog({
     };
   }, [management, managementBridge, preferences.workspace, tab]);
 
-  /** Saves the whole preferences object (GJC's settings, the default folder); the dialog stays open. */
   async function saveSettings(): Promise<void> {
     const dirty = JSON.stringify(preferencesRef.current) !== JSON.stringify(originalRef.current);
     if (!settingsBridge || !canSavePreferences(dirty, saving, true, loaded)) return;
@@ -599,7 +552,6 @@ export function SettingsDialog({
     } catch (error) {
       if (mounted.current) {
         const message = settingsErrorMessage(error);
-        // the host's own confirmation, declined: nothing to report
         if (!/cancel/iu.test(message)) setSaveError(message);
       }
     } finally {
@@ -640,7 +592,6 @@ export function SettingsDialog({
   ];
   const openAgentCard = (id: string): void => {
     setTab("agents");
-    // after the page renders: bring the card into view
     requestAnimationFrame(() => document.getElementById(`agent-card-${id}`)?.scrollIntoView?.({ block: "start" }));
   };
 

@@ -1,21 +1,7 @@
-/**
- * Settings kept per project, in the app's user data rather than in the repository.
- *
- * A project is a repository's main working tree, so every worktree and session of a
- * repository shares one record. The setup script is a command this app runs on the
- * user's behalf, which is why it lives next to the user's own settings: a file a
- * repository carries can never make this app run anything.
- */
 
 export interface ProjectSettings {
-  /** A new session starts in a new worktree of this project unless the user picks otherwise. */
   newSessionWorktree: boolean;
-  /** Shell script run in a new worktree right after it is created; empty runs nothing. */
   setupScript: string;
-  /**
-   * Files copied from the project's main working tree into every new worktree: the ones
-   * Git does not carry (`.env`, local config). Paths are relative to the project root.
-   */
   copyFiles: string[];
 }
 
@@ -31,7 +17,6 @@ export const PROJECT_SETTINGS_LIMITS = {
   copyPathLength: 512,
 } as const;
 
-/** One project's saved settings, keyed by its main working tree. */
 export interface ProjectSettingsEntry {
   root: string;
   settings: ProjectSettings;
@@ -44,11 +29,6 @@ function hasControlCharacter(value: string): boolean {
   });
 }
 
-/**
- * A copy path as it is stored: relative to the project root, with single slashes and
- * no `.` segments. Anything that could leave the root (`..`, an absolute or `~` path),
- * name Git's own folder, or mean something other than one file is refused.
- */
 export function normalizeCopyPath(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const text = value.trim();
@@ -57,7 +37,6 @@ export function normalizeCopyPath(value: unknown): string | undefined {
   if (text.startsWith("/") || text.startsWith("~") || text.endsWith("/")) return undefined;
   const segments = text.split("/").filter((segment) => segment !== "" && segment !== ".");
   if (segments.length === 0) return undefined;
-  // a case-insensitive disk would let `.GIT` reach the repository's own folder
   if (segments.some((segment) => segment === ".." || segment.toLowerCase() === ".git")) return undefined;
   return segments.join("/");
 }
@@ -81,7 +60,6 @@ function validScript(value: unknown): value is string {
   return typeof value === "string" && value.length <= PROJECT_SETTINGS_LIMITS.setupScriptLength && !value.includes("\0");
 }
 
-/** What a stored file or an older build left, keeping only what is valid. */
 export function parseProjectSettings(value: unknown): ProjectSettings {
   const record = asRecord(value);
   if (!record) return { ...DEFAULT_PROJECT_SETTINGS, copyFiles: [] };
@@ -92,7 +70,6 @@ export function parseProjectSettings(value: unknown): ProjectSettings {
   };
 }
 
-/** Why an input from the window is refused, or null when it can be saved. */
 export function projectSettingsFault(value: unknown): string | null {
   const record = asRecord(value);
   if (!record) return "Project settings are required";

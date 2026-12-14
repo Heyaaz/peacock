@@ -4,18 +4,10 @@ import { ENDABLE_WORKFLOWS } from "../shared/session-progress.js";
 export const END_WORKFLOW_DETAIL =
   "진행 상태가 지워지고, 진행 중인 응답이 있으면 함께 중지됩니다.";
 
-/** The confirmation for ending one workflow; a skill name cannot be translated as a variable. */
 export function endWorkflowMessage(skill: string): string {
   return `${skill} 워크플로를 끝낼까요?`;
 }
 
-/**
- * The handful of host-authored strings that reach a host dialog or the menu bar.
- *
- * Renderer copy is translated by the renderer dictionary; these strings are
- * already in the main process before a window can translate them, so the host
- * keeps its own small map.
- */
 const ENGLISH: Readonly<Record<string, string>> = {
   "세션을 삭제할까요?": "Delete this session?",
   "셸": "Shell",
@@ -155,11 +147,6 @@ export function hostText(value: string): string {
   return language === "en" ? ENGLISH[value] ?? value : value;
 }
 
-/**
- * A host sentence with values in it: the template is translated whole, then `{0}`, `{1}`…
- * are filled in, the way the window's `t` does it, so a path or a count never has to be
- * part of a dictionary key.
- */
 export function hostFormat(template: string, values: readonly (string | number)[]): string {
   return hostText(template).replace(/\{(\d+)\}/gu, (match, index: string) => String(values[Number(index)] ?? match));
 }

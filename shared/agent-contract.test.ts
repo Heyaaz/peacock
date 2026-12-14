@@ -19,7 +19,6 @@ const every = (value: boolean): SessionCapabilities =>
     SESSION_CAPABILITY_KEYS.map((key) => [key, value]),
   ) as unknown as SessionCapabilities;
 
-/** A GJC chat's default: everything it had before capabilities existed, nothing that came later. */
 const gjcChat = (): SessionCapabilities => ({ ...every(true), contextBreakdown: false, subagentControl: false, queueEdit: false, runtimeModes: false, exportHtml: false, sessionTree: false, userShell: false });
 
 const session = (
@@ -84,7 +83,6 @@ describe("capabilitiesOf runtime defaults", () => {
     expect(runsInTerminal({ runtime: "gjc", agentKind: "claude" })).toBe(true);
     expect(runsInTerminal({ runtime: "gjc" })).toBe(false);
     expect(runsInTerminal({ runtime: "gjc", agentKind: "gjc" })).toBe(false);
-    // an omp RPC chat is a conversation the app drives, though its agent is omp (design §10)
     expect(runsInTerminal({ runtime: "omp-rpc", agentKind: "omp" })).toBe(false);
     expect(runsInTerminal({ runtime: "antigravity-acp", agentKind: "antigravity" })).toBe(false);
     expect(runsInTerminal({ runtime: "herdr", agentKind: "omp" })).toBe(true);

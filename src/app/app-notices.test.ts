@@ -42,13 +42,11 @@ describe("an error that only says something is not offered here", () => {
   });
 
   it("leaves the announcement that is already up where it is, and does not count the error as shown", () => {
-    // noticeIsError is what starts the error's time: behind an announcement it has not been seen yet
     expect(routeAppMessages(DESKTOP_ONLY, "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.")).toEqual({
       error: "",
       notice: "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.",
       noticeIsError: false,
     });
-    // once that one has gone the error takes its place, and is shown from then on
     expect(routeAppMessages(DESKTOP_ONLY, "")).toMatchObject({ notice: DESKTOP_ONLY, noticeIsError: true });
   });
 
@@ -94,8 +92,6 @@ describe("where the notices are drawn", () => {
   });
 
   it("is at the bottom of the terminal while the conversation is hidden behind its terminal view", () => {
-    // the composer is in the hidden conversation, so notices placed over it could not be seen; the
-    // column's bottom would reach under the browser panel that can be open beside the terminal
     expect(appToastPlacement({ ...view, surface: "terminal" })).toBe("pane");
   });
 
@@ -105,7 +101,6 @@ describe("where the notices are drawn", () => {
   });
 
   it("follows the screen that is drawn, not the one that was asked for", () => {
-    // a comparison or a repository screen that cannot be drawn falls through to the conversation
     expect(appToastPlacement({ ...view, centerView: "parallel", parallelShown: false })).toBe("composer");
     expect(appToastPlacement({ ...view, centerView: "repository", repositoryShown: false })).toBe("composer");
     expect(appToastPlacement({ ...view, centerView: "parallel", parallelShown: false, selectedSession: false })).toBe("inline");

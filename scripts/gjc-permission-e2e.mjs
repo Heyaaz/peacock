@@ -4,9 +4,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { GjcSdkController } from '../dist-electron/electron/gjc-sdk-controller.js'
 
-// A `prompt` session must show a bash call that needs approval on its tool card
-// (`approval-required` with options), keep showing it while GJC waits (session file
-// reads rebuild rows meanwhile), and allowing it there must run the command.
 const workspace = await mkdtemp(path.join(tmpdir(), 'gajae-permission-e2e-'))
 execFileSync('git', ['init', '-q', workspace])
 await writeFile(path.join(workspace, 'README.txt'), 'Disposable approval probe.\n')

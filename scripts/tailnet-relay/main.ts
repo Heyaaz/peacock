@@ -1,15 +1,3 @@
-/**
- * CLI for the tailnet relay (relay.ts). Built into one dependency-free file by `npm run relay:build`:
- *
- *   node tailnet-relay.mjs --host 100.x.y.z --port 8787
- *
- * Options (each also read from the environment):
- *   --host <addr>      RELAY_HOST     address to bind (default 127.0.0.1)
- *   --port <n>         RELAY_PORT     port to bind (default 8787)
- *   --origin <url>     RELAY_ORIGINS  relay URL hosts dial, repeatable / comma-separated (default http://<host>:<port>)
- *
- * Peacock's relay setting then takes http://<host>:<port>. Logs go to stdout, one line per event.
- */
 import { parseArgs } from "node:util";
 import { RELAY_VERSION, startTailnetRelay } from "./relay.js";
 
@@ -82,7 +70,6 @@ const stop = (signal: string): void => {
 };
 process.on("SIGINT", () => stop("SIGINT"));
 process.on("SIGTERM", () => stop("SIGTERM"));
-// A supervisor (launchd) restarts the relay; hosts redial and re-register their pairing slots on their own.
 process.on("uncaughtException", (error) => {
   stamp("fatal", "error=" + JSON.stringify(error.stack ?? error.message));
   process.exit(1);

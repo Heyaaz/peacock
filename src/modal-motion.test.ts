@@ -19,7 +19,6 @@ describe("a modal's way in", () => {
     const veil = keyframes("modal-backdrop-in");
     expect(veil).toMatch(/background-color: transparent/u);
     expect(veil).toMatch(/backdrop-filter: blur\(0px\)/u);
-    // An opacity on the veil would carry the window with it, which then fades on its own as well.
     expect(veil).not.toMatch(/opacity/u);
   });
 
@@ -34,7 +33,7 @@ describe("a modal's way in", () => {
     expect(keyframes("modal-fade-in")).toMatch(/opacity: 0/u);
     expect(keyframes("modal-fade-in")).not.toMatch(/scale/u);
     expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\) \{\s*\/\*[^*]*\*\/\s*\.modal-backdrop > \* \{\s*animation-name: modal-fade-in;/u,
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.modal-backdrop > \* \{\s*animation-name: modal-fade-in;/u,
     );
   });
 });

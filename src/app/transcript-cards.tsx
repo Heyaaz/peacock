@@ -79,11 +79,6 @@ export function BranchSummaryCard({
   );
 }
 
-/**
- * A runtime notice, with the provenance the controller lane adds to injected activity.
- * Declared as an optional extension so this file renders both before and after that
- * contract change lands, and never reads as an assistant answer.
- */
 type RuntimeNoticeActivity = Extract<TranscriptItem, { kind: "system" }> & {
   sourceType?: string;
   runtimeHidden?: boolean;
@@ -95,19 +90,12 @@ export function SystemNoticeCard({
   item: Extract<TranscriptItem, { kind: "system" }>;
 }) {
   const [expanded, setExpanded] = useState(false);
-  // The controller marks notices it injected from the runtime's own channel with a
-  // source type and a hidden flag. Optional on purpose: a transcript that carries
-  // neither renders exactly as before.
   const runtime: RuntimeNoticeActivity = item;
   const sourceType = runtime.sourceType?.trim();
   const lines = item.content.split("\n");
   const firstLine = lines.find((line) => line.trim().length > 0) ?? item.title;
   const preview = lines.slice(0, 3).join("\n");
   const truncated = item.content !== preview;
-  // Injected channel activity -- IRC traffic and the other hidden custom messages the
-  // CLI never shows as answers -- is not part of the conversation. One dim line per
-  // message with the text on demand keeps the transcript readable; a card per message
-  // buried the work between turns.
   if (runtime.runtimeHidden) {
     return (
       <article className="system-card system-card--runtime">

@@ -1,10 +1,5 @@
 import type { ReactNode } from "react";
 
-/**
- * One titled group of a settings page: a small heading, an optional line under it, and
- * its rows in one panel. Every page is made of these, so headings and spacing line up
- * from page to page.
- */
 export function SettingsSection({
   title,
   description,
@@ -15,11 +10,9 @@ export function SettingsSection({
 }: {
   title: string;
   description?: ReactNode;
-  /** Buttons at the heading's right end. */
   actions?: ReactNode;
   className?: string;
   children: ReactNode;
-  /** Children are laid out by themselves (cards), not wrapped in the row panel. */
   plain?: boolean;
 }) {
   return (

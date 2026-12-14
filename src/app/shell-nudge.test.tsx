@@ -118,7 +118,6 @@ let host: HTMLDivElement | undefined;
 beforeEach(() => {
   window.localStorage.clear();
   forgetNudgeState();
-  // Three days of use already: only the turn decides.
   for (let day = 1; day <= 3; day += 1) noteNudgeActiveDay(Date.now() - day * DAY);
 });
 

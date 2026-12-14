@@ -3,7 +3,6 @@ import type { AgentEvent, AgentSession } from "../../shared/agent-contract";
 import { REMOTE_API } from "../../shared/remote-protocol";
 import { RemoteAgentBackend } from "./remote-agent-backend";
 
-/** Another computer's terminal rows join the phone's session list from their own route (mobile M3). */
 
 const TOKEN = "t".repeat(43);
 

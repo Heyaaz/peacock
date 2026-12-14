@@ -10,7 +10,6 @@ function fixture(name: string): { dir: string; frame: Record<string, unknown> }[
     .map((line) => JSON.parse(line) as { dir: string; frame: Record<string, unknown> });
 }
 
-/** A frame's JSON cut into protocol-2 chunks, the way omp writes one over 1 MiB. */
 function chunked(frame: unknown, size: number, chunkId = "rpc-1"): Record<string, unknown>[] {
   const bytes = Buffer.from(JSON.stringify(frame), "utf8");
   const count = Math.ceil(bytes.byteLength / size);
@@ -136,7 +135,6 @@ describe("OmpRpcClient", () => {
     await settle();
     const approvals = types.indexOf("ui:select");
     expect(types.slice(approvals - 2, approvals + 2)).toEqual(["tool_execution_start", "tool_execution_start", "ui:select", "ui:select"]);
-    // a response no command of this client asked for is handed over like any frame
     expect(types.slice(types.indexOf("prompt_result"), types.indexOf("prompt_result") + 2)).toEqual(["prompt_result", "session_settled"]);
   });
 

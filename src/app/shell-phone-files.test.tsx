@@ -8,10 +8,6 @@ import type { TranscriptPageRequest } from "../../shared/agent-contract";
 import { selectTranscriptPage } from "../../shared/transcript-page";
 import type { AgentEvent, AgentSession } from "../backend/types";
 
-/**
- * A phone's shell (design M6): the panel list offers this Mac's session folder, read through the
- * host by relative paths, and the composer gets the host's `@` names.
- */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,7 +38,6 @@ vi.mock("../backend/use-agent-backend", async () => {
   }));
   const backend = new Proxy(
     {
-      // the actions a phone still cannot reach; the Proxy below would answer this with a function
       usage: undefined,
       unsupportedActions: new Set(["removeSession", "forkSession", "resumeSession", "compactSession", "cycleThinking", "goalControl", "gitWrite"]),
       remoteAccess: {
@@ -126,7 +121,6 @@ describe("files on a phone", () => {
       return found!;
     });
     await act(async () => files.click());
-    // the pane is loaded on first use; its module and its first listing land inside act
     for (let attempt = 0; attempt < 40 && !document.querySelector(".file-pane__name"); attempt += 1)
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 25));

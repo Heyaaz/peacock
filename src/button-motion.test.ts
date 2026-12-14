@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 const indexCss = readFileSync("src/index.css", "utf8");
 const appCss = readFileSync("src/App.css", "utf8");
 
-/** The body of the first `@media <query> {` block, by its braces. */
 function mediaBlock(css: string, query: string): string {
   const open = css.indexOf(`@media ${query} {`);
   if (open < 0) return "";
@@ -24,7 +23,6 @@ describe("button press and hover motion", () => {
   const motion = mediaBlock(indexCss, "(prefers-reduced-motion: no-preference)");
 
   it("lives only where reduced motion is not asked for", () => {
-    // Outside the block it would apply to everyone; this is what turns both off for reduced motion.
     expect(motion).not.toBe("");
     const outside = indexCss.replace(motion, "");
     expect(outside).not.toMatch(/:active/u);

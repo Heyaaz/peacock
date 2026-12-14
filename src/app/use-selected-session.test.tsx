@@ -21,7 +21,6 @@ afterEach(() => {
 
 type Status = AgentSession["status"];
 
-/** Mounts a hook under test and hands back what it returned on the last render, and a way to re-render it. */
 function mount<Props, Result>(hook: (props: Props) => Result, initial: Props) {
   const seen: { result?: Result } = {};
   function Harness({ props }: { props: Props }) {
@@ -121,7 +120,6 @@ describe("useGitStatus", () => {
     await harness.start();
     await flush();
     expect(getGitStatus).toHaveBeenCalledTimes(1);
-    // re-rendering with the same count (a status change that is not a turn's end) reads nothing
     await harness.render({ turns: 0 });
     await harness.render({ turns: 0 });
     expect(getGitStatus).toHaveBeenCalledTimes(1);
@@ -279,7 +277,6 @@ describe("useDiff", () => {
       expect(getDiff).toHaveBeenLastCalledWith("s1", { scope: "turn" });
       await act(async () => harness.seen.result!.setDiffScope("all"));
       expect(getDiff.mock.lastCall).toEqual(["s1"]);
-      // each choice read once
       expect(getDiff).toHaveBeenCalledTimes(3);
     });
 
@@ -297,7 +294,6 @@ describe("useDiff", () => {
       await harness.render({ open: true, id: "s1", turnEnds: 0 });
       expect(harness.seen.result?.diffScope).toBe("turn");
       expect(getDiff.mock.lastCall).toEqual(["s1", { scope: "turn" }]);
-      // choosing for no session chooses nothing
       selected.current = null;
       await harness.render({ open: true, id: null, turnEnds: 0 });
       await act(async () => harness.seen.result!.setDiffScope("turn"));

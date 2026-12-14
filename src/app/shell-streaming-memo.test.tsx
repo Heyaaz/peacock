@@ -20,7 +20,6 @@ const probe = vi.hoisted(() => ({
   sidebar: null as null | Record<string, unknown>,
   composer: null as null | Record<string, unknown>,
   transcript: null as null | Record<string, unknown>,
-  /** What the stand-ins draw, for a test that needs a real element to hold the focus; nothing by default. */
   drawSidebar: null as null | ((props: Record<string, unknown>) => ReactNode),
   drawComposer: null as null | ((props: Record<string, unknown>) => ReactNode),
   renders: 0,
@@ -340,8 +339,6 @@ describe("session shortcuts from the main process", () => {
       probe.initialSession!,
       { ...probe.initialSession!, id: "s-2", title: "두 번째", status: "idle" },
     ];
-    // Every settings call stays pending: these tests only drive the shortcut
-    // channel, and a resolved undefined would replace the shell's preferences.
     const pending = new Proxy(
       {},
       {
@@ -390,7 +387,6 @@ describe("session shortcuts from the main process", () => {
     });
   }
 
-  // A function read, so the null written below does not narrow the probe for the checks after it.
   const shownSession = () => probe.composer?.sessionId;
 
   const notice = () => host?.querySelector(".app-toast__message")?.textContent ?? null;
@@ -441,7 +437,6 @@ describe("session shortcuts from the main process", () => {
 
   it("keeps the reason a link was refused until it is closed, and closes it from its labelled button", async () => {
     await mountApp();
-    // the clock is the test's from before the error appears, so a timer set for it would be run here
     vi.useFakeTimers();
     try {
       await act(async () =>
@@ -450,7 +445,6 @@ describe("session shortcuts from the main process", () => {
       expect(host!.querySelector(".app-toast--error")?.getAttribute("role")).toBe("alert");
       expect(notice()).toContain("/no/such/folder");
 
-      // long past the 4.5 seconds an announcement gets
       await act(async () => {
         vi.advanceTimersByTime(60_000);
       });
@@ -475,10 +469,8 @@ describe("session shortcuts from the main process", () => {
   });
 
   it("lets what only says something is not offered here go by itself, as an announcement", async () => {
-    // a remote client asking to delete: only the desktop app does that
     probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
     await mountApp();
-    // the clock is the test's from before the message appears, so the timer set for it is run here
     vi.useFakeTimers();
     try {
       await act(async () => {
@@ -503,8 +495,6 @@ describe("session shortcuts from the main process", () => {
   });
 
   it("shows an error that only says something is not offered here in full, after the announcement ahead of it", async () => {
-    // Both arrive together: the announcement holds the one place such a message has, and the error
-    // used to run its 4.5 seconds out behind it, so it was never on screen at all.
     probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
     await mountApp();
     vi.useFakeTimers();
@@ -515,7 +505,6 @@ describe("session shortcuts from the main process", () => {
       });
       for (let turn = 0; turn < 10 && !notice(); turn += 1) await act(async () => undefined);
       expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
-      // the error has been raised by now, behind it
       for (let turn = 0; turn < 10; turn += 1) await act(async () => undefined);
       expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
 
@@ -525,7 +514,6 @@ describe("session shortcuts from the main process", () => {
       expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
       expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
 
-      // and it gets the whole of its own time, from the moment it is shown
       await act(async () => {
         vi.advanceTimersByTime(4_499);
       });
@@ -555,7 +543,6 @@ describe("session shortcuts from the main process", () => {
       expect(host!.querySelector(".sidebar-grip")).toBeNull();
       expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("collapsed");
 
-      // the button next to the window buttons is the way back with the mouse
       await act(async () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!.click());
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
       expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
@@ -592,7 +579,6 @@ describe("session shortcuts from the main process", () => {
     try {
       await mountApp();
 
-      // closed with its button: the button that opens it again has the focus, and gives it back
       collapse().focus();
       await act(async () => collapse().click());
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
@@ -601,19 +587,16 @@ describe("session shortcuts from the main process", () => {
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
       expect(document.activeElement).toBe(collapse());
 
-      // closed with the key from inside the sidebar: what the person types into next
       field().focus();
       await pressKey();
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
       expect(document.activeElement).toBe(composerInput());
 
-      // opened with the key from the button that opens it: that button goes away, so the focus moves on
       reveal().focus();
       await pressKey();
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
       expect(document.activeElement).toBe(collapse());
 
-      // closed with the key from the composer: the person keeps typing where they were
       composerInput().focus();
       await pressKey();
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
@@ -765,8 +748,6 @@ describe("a deleted row stays gone while the backend works", () => {
     await vi.waitFor(() => expect(probe.deleteSession).toHaveBeenCalledWith("s-1"));
     expect(rowIds()).toEqual([]);
 
-    // Closing the host's confirm window refocuses this one, and the broker still
-    // lists the session until its delete lands.
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });

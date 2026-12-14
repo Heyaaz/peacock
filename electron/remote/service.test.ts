@@ -46,13 +46,11 @@ const OPERATIONS: RemoteOperationName[] = [
   "pending-questions",
   "answer-question",
   "mark-read",
-  // session management (design M5)
   "session-roots",
   "create-session",
   "rename-session",
   "session-config",
   "set-session-config",
-  // files and search (design M6)
   "workspace-files",
   "session-files",
   "session-file",
@@ -173,7 +171,6 @@ describe("remote operation surface", () => {
   });
 
   it("keeps host-destructive operations out of the remote surface", () => {
-    // Session creation is on it since M5, rebuilt by session-control.ts; removal never is.
     const destructive = ["delete-session", "hide-session", "compact-session", "commit", "push"];
     for (const name of destructive)
       expect(Object.keys(REMOTE_OPERATION_ACCESS)).not.toContain(name);
@@ -196,7 +193,6 @@ describe("remote operation surface", () => {
         "create-session",
         "rename-session",
         "set-session-config",
-        // a file's contents (design M6): a view-only device sees names, never what is in them
         "session-file",
       ].sort(),
     );
@@ -264,10 +260,6 @@ describe("remote operation surface", () => {
   });
 });
 
-/**
- * A port the owner's own app is not on: tests must not reach it by accident, and
- * the default port is exactly what the app takes when remote access is on.
- */
 let portCursor = 20_000 + Math.floor(Math.random() * 20_000)
 function nextTestPort(): number {
   portCursor += 1
@@ -320,13 +312,10 @@ describe("remote access service", () => {
       ...(options.now ? { now: options.now } : {}),
     });
     services.push(instance);
-    // The default port is the one the owner's own app uses, so a test that took it
-    // would talk to that app instead of the instance under test.
     await instance.setPort(nextTestPort());
     return { instance, directory, logs };
   }
 
-  /** The headers Serve puts on a request from the owner's own device. */
   const identityHeaders = (login: string) => ({
     "tailscale-user-login": login,
     "x-forwarded-for": "100.64.0.9",
@@ -362,7 +351,6 @@ describe("remote access service", () => {
     const calls: string[] = [];
     let clock = 1_000_000;
     const { instance } = await service({ calls, now: () => clock });
-    // Each summary starts with `tailscale version` (and stops there when it is not installed, as here).
     const reads = () => calls.filter((call) => call === "version").length;
     const before = reads();
     await instance.state();
@@ -389,7 +377,6 @@ describe("remote access service", () => {
     before = reads();
     await instance.setEnabled(false);
     expect(reads() - before).toBe(1);
-    // Switching on reads once to set up Serve, and once more for the state it answers with.
     before = reads();
     await instance.setEnabled(true);
     expect(reads() - before).toBe(2);
@@ -522,7 +509,6 @@ describe("remote access service", () => {
     await instance.setPort(initialPort);
     const turnOn = instance.setEnabled(true);
     await started;
-    // The setting changes while enableServe is still awaiting Tailscale.
     const move = instance.setPort(movedPort);
     releaseEnable();
     await turnOn;
@@ -530,7 +516,6 @@ describe("remote access service", () => {
     expect(moved.port).toBe(movedPort);
     expect(moved.error).toContain("cleanup rejected");
 
-    // Disabling retries against the port the app actually owns, not the new one.
     const stopped = await instance.setEnabled(false);
     expect(stopped.error).toBeUndefined();
     expect(cleanupCalls).toBe(3);

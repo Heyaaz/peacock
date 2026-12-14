@@ -12,7 +12,6 @@ function turnFoldLabel(minutes: number | null): string {
   return t`${Math.floor(minutes / 60)}시간 ${minutes % 60}분 동안 작업함`;
 }
 
-/** `1.3K tok`: a turn's token count, compact enough to sit beside its minutes. */
 function tokenLabel(tokens: number): string {
   if (tokens < 1000) return `${tokens} tok`;
   const thousands = tokens / 1000;
@@ -23,7 +22,6 @@ function moneyLabel(costUsd: number): string {
   return costUsd >= 1 ? `$${costUsd.toFixed(2)}` : `$${costUsd.toFixed(3)}`;
 }
 
-/** A finished turn's work between its prompt and final answer, as one line that opens it. */
 export const TurnFoldRow = memo(function TurnFoldRow({
   fold,
   open,

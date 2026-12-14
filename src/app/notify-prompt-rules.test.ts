@@ -30,7 +30,6 @@ describe("parseNotifyPromptAnswer", () => {
 describe("withNotificationsOn", () => {
   it("returns the same object when the three categories are on already", () => {
     expect(withNotificationsOn(DEFAULT_NOTIFICATION_PREFERENCES)).toBe(DEFAULT_NOTIFICATION_PREFERENCES);
-    // The incidental ping is not part of the offer.
     const quiet = prefs({ message: false });
     expect(withNotificationsOn(quiet)).toBe(quiet);
   });
@@ -43,7 +42,6 @@ describe("withNotificationsOn", () => {
     for (const category of NOTIFY_PROMPT_CATEGORIES) expect(after[category].enabled).toBe(true);
     expect(after.completed.sound).toBe("Glass");
     expect(after.message.enabled).toBe(false);
-    // The input is not changed under its caller.
     expect(before.completed.enabled).toBe(false);
   });
 });

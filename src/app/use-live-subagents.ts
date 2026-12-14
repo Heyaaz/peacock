@@ -24,9 +24,6 @@ export function useLiveSubagents(
         .catch(() => undefined);
     };
     queueMicrotask(refresh);
-    // Subagent rows only change when a delegated job starts or finishes, and the
-    // inspector is the only surface that shows them -- so a hidden window polls for
-    // rows nobody is looking at.
     const timer = window.setInterval(() => {
       if (!document.hidden) refresh();
     }, 4_000);

@@ -1,15 +1,3 @@
-/*
- * The remote client's service worker.
- *
- * Its first job is to make the app installable and to open instantly on a phone.
- * It therefore caches *static app assets* and nothing else: every `/api/` request
- * carries session data and a device token, and a cached copy of either would be
- * served to the next person who unlocks the phone. API traffic is passed straight
- * through, and navigation falls back to the cached shell only when the host is
- * unreachable.
- *
- * Its second job is Web Push (#305), at the end of this file.
- */
 
 const CACHE = 'gajae-remote-v1'
 const SHELL = '/'
@@ -31,7 +19,6 @@ self.addEventListener('activate', (event) => {
       .then((names) =>
         Promise.all(
           names
-            // The push sentences the app handed over outlive a worker update (end of this file).
             .filter((name) => name !== CACHE && name !== PUSH_TEXT_CACHE)
             .map((name) => caches.delete(name)),
         ),
@@ -49,7 +36,6 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
-  // Live session and auth data are never cached, not even for a moment.
   if (url.pathname.startsWith('/api/')) return
 
   if (request.mode === 'navigate') {
@@ -86,20 +72,6 @@ self.addEventListener('fetch', (event) => {
   )
 })
 
-/*
- * Web Push (#305).
- *
- * The host sends `{kind, sessionId}` and nothing else, so the words come from
- * here: the app hands this worker its translated sentences (it cannot read the
- * app's language setting), and the Korean ones below stand in until it has. The
- * worker never calls the host: it holds no device token, and a notice must not
- * be a way to read session data while the phone is locked.
- *
- * Every push shows a notice, even one it cannot read. iOS cancels the
- * subscription of a web app whose pushes show nothing.
- *
- * The kinds mirror shared/remote-push.ts.
- */
 
 const PUSH_TEXT_CACHE = 'gajae-remote-push-text'
 const PUSH_TEXT_KEY = '/__peacock/push-text'
@@ -175,7 +147,6 @@ self.addEventListener('push', (event) => {
       return self.registration.showNotification(copy.title, {
         body: copy.body,
         icon: '/icons/icon-192.png',
-        // A newer notice about the same session replaces the older one and still alerts.
         tag: sessionId ? `peacock:${sessionId}` : 'peacock',
         renotify: true,
         data: sessionId ? { sessionId } : {},
@@ -184,12 +155,6 @@ self.addEventListener('push', (event) => {
   )
 })
 
-/*
- * A tap opens the app on the session. A window that is already open is focused
- * and told which session to show; otherwise the app starts with the session in
- * the fragment, which never reaches the host. Either way the app reads the
- * session through its own authenticated API.
- */
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const data = event.notification.data || {}

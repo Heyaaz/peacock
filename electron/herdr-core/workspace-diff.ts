@@ -6,15 +6,8 @@ import { changedFilesFromDiff } from "../gjc-sdk-files.js";
 
 const execFile = promisify(execFileCallback);
 const DIFF_MAX_BYTES = 4 * 1024 * 1024;
-/** Untracked files shown as added; a build folder nobody ignored should not flood the view. */
 const UNTRACKED_LIMIT = 200;
 
-/**
- * A terminal agent session's changes (P6: a parallel run compares its attempts' worktrees): what
- * `git diff HEAD` shows in the session's folder, and each untracked file as added. GJC answers
- * this itself (`diff.list_files`); a terminal agent has no such query, so Gajae reads the folder,
- * and never writes to it (no `git add -N`).
- */
 export async function workspaceDiff(sessionId: string, workspace: string): Promise<DiffSnapshot> {
   const snapshot = (files: DiffSnapshot["files"], error?: string): DiffSnapshot => ({
     sessionId,
@@ -38,7 +31,6 @@ export async function workspaceDiff(sessionId: string, workspace: string): Promi
       .filter(Boolean)
       .slice(0, UNTRACKED_LIMIT);
     for (const file of untracked) {
-      // --no-index exits 1 when the files differ, which for a new file is always
       const added = await execFile(
         "git",
         ["-C", workspace, "diff", "--no-ext-diff", "--no-index", "--", "/dev/null", file],

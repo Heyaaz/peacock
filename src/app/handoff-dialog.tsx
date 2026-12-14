@@ -20,19 +20,11 @@ import { t } from "../i18n";
 interface HandoffDialogProps {
   source: AgentSession;
   transcript: TranscriptItem[];
-  /** Reads the source's conversation when the window has not loaded it (a terminal-only agent). */
   loadTranscript?: (sessionId: string) => Promise<TranscriptItem[]>;
   onCancel: () => void;
   onHandoff: (targetAgentKind: AgentKindId) => Promise<void>;
 }
 
-/**
- * Picks the agent that takes over a conversation.
- *
- * Only chat agents the app can send into are offered; Claude Code and Codex run
- * only a terminal here. The prompt shown is the one the host will build and send,
- * so the user can see what leaves the session before switching.
- */
 export function HandoffDialog({
   source,
   transcript,
@@ -47,8 +39,6 @@ export function HandoffDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const terminalBridge = window.agentControlDesktop?.terminal;
-  // The window's copy is fresher than a read started when this opened; use it
-  // whenever it has a conversation, and fall back to the one read here.
   const items = transcript.length > 0 ? transcript : loadedItems;
   const firstInstalled =
     targets.find((kind) => agents.find((agent) => agent.id === kind)?.installed) ??

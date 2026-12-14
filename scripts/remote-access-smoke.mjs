@@ -10,20 +10,6 @@ import { RemoteAccessService } from '../dist-electron/electron/remote/service.js
 import { TailscaleClient } from '../dist-electron/electron/remote/tailscale.js'
 import { registerRemoteIpcHandlers } from '../dist-electron/electron/remote-ipc-handlers.js'
 
-/**
- * Proves the remote access path end to end, inside a real app window.
- *
- * Unit tests cover the server's rules and the client's reconnection logic, but the
- * feature is only real if the desktop can turn it on, mint a code, list the paired
- * device, and revoke it — with the HTTP server actually listening. This script
- * drives the real `RemoteAccessService`, the real IPC handlers, the real preload
- * bridge, and the built web client.
- *
- * It runs against an isolated user data directory and a Tailscale binary that does
- * not exist, so it can never reconfigure the owner's Tailscale Serve.
- *
- * Exits non-zero on any regression.
- */
 const appPath = path.resolve(import.meta.dirname, '..')
 const userData = mkdtempSync(path.join(tmpdir(), 'gajae-remote-smoke-'))
 
@@ -74,7 +60,6 @@ async function request(url, init = {}) {
 }
 
 async function main() {
-  // Never collide with the user's running desktop listener on the default port.
   const portProbe = createServer()
   await new Promise((resolve, reject) => {
     portProbe.once('error', reject)
@@ -113,7 +98,6 @@ async function main() {
     workspace: () => connection.workspace,
     host,
     devices: new DeviceStore(path.join(userData, 'remote-devices.json')),
-    // Never the real Tailscale: this smoke must not touch the owner's Serve config.
     tailscale: new TailscaleClient({ binary: path.join(appPath, 'smoke-missing-tailscale') }),
     log: () => {},
   })
@@ -122,8 +106,6 @@ async function main() {
   })
   await service.setPort(smokePort)
 
-  // Anything the window asks for that this smoke does not model answers empty, so a
-  // missing handler cannot be mistaken for a runtime failure.
   const modeled = new Set([
     GJC_IPC.getConnection,
     GJC_IPC.reconnect,
@@ -196,7 +178,6 @@ async function main() {
   await window.loadFile(path.join(appPath, 'dist/index.html'))
   await new Promise((resolve) => setTimeout(resolve, 2_000))
 
-  // The desktop drives the real bridge, exactly as the settings panel does.
   const enabled = await window.webContents.executeJavaScript(
     'window.agentControlDesktop.remote.setEnabled(true)',
   )
@@ -241,8 +222,6 @@ async function main() {
     'The server echoed the device token back',
   )
 
-  // Render the served web client, not the desktop shell. Chromium cannot emulate
-  // Safari's focus zoom, so pin its 16px prevention threshold as well as geometry.
   const mobileWindow = new BrowserWindow({
     width: 390,
     height: 844,

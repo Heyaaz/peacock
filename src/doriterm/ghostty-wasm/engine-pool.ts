@@ -4,12 +4,10 @@
  */
 import { GhosttyCore, type GhosttyOptions } from "@wterm/ghostty";
 
-/** Terminals per engine instance: a trap or the 4 GB memory32 cap in one instance reaches at most this many. */
 export const TERMINALS_PER_ENGINE = 8;
 
 export type CoreOptions = Omit<GhosttyOptions, "wasmPath">;
 
-/** Opaque underlying WebAssembly binding object held by `@wterm/ghostty`'s `GhosttyCore`. */
 export type GhosttyWasmInstance = unknown;
 
 type GhosttyCoreConstructor = new (wasm: GhosttyWasmInstance, options: GhosttyOptions) => GhosttyCore;
@@ -26,10 +24,6 @@ const defaultCreateCore: CoreFactory = (wasm, options) => {
   return new Ctor(wasm, options);
 };
 
-/**
- * Loads one ghostty-vt WebAssembly instance without allocating any terminal state (`termPtr === 0`),
- * so up to {@link TERMINALS_PER_ENGINE} `GhosttyCore` instances can share the same WASM memory safely.
- */
 export async function loadSharedGhosttyWasm(wasmPath: string): Promise<GhosttyWasmInstance> {
   const seed = await GhosttyCore.load({ wasmPath });
   const wasm = (seed as unknown as { wasm?: GhosttyWasmInstance }).wasm;
@@ -39,12 +33,6 @@ export async function loadSharedGhosttyWasm(wasmPath: string): Promise<GhosttyWa
   return wasm;
 }
 
-/**
- * Engine instances shared by terminals, up to {@link TERMINALS_PER_ENGINE} per instance.
- * Each WebAssembly instance owns a linear memory reservation; pooling prevents exhausting
- * browser virtual memory reservations across many tabs or reloads, and drops each instance
- * once its last core disposes.
- */
 export class EnginePool {
   readonly #load: () => Promise<GhosttyWasmInstance>;
   readonly #createCore: CoreFactory;
@@ -65,7 +53,6 @@ export class EnginePool {
     return this.#engines.size;
   }
 
-  /** A core on an engine with room, or on a new one; its `dispose` gives its place back. */
   async core(options: CoreOptions = {}): Promise<GhosttyCore> {
     const engine = this.#withRoom();
     engine.cores += 1;
@@ -106,7 +93,6 @@ export class EnginePool {
 
 const poolsByWasmPath = new Map<string, EnginePool>();
 
-/** Acquires a pooled `GhosttyCore` for `wasmPath`, sharing up to 8 terminals per WASM instance. */
 export function acquireGhosttyCore(wasmPath: string, options: CoreOptions = {}): Promise<GhosttyCore> {
   let pool = poolsByWasmPath.get(wasmPath);
   if (!pool) {

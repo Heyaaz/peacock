@@ -5,7 +5,6 @@ import { mentionCandidates } from "../composer-mentions";
 import { humanErrorMessage } from "./format";
 import type { MentionFiles } from "./composer-mention-list";
 
-/** Lists a session's file names: the desktop's own bridge, or the host for a phone (design M6). */
 interface MentionFileSource {
   listWorkspaceFiles(sessionId: string): Promise<WorkspaceFileIndex>;
 }
@@ -16,8 +15,6 @@ export function useMentionFilesLoader(
   sessionId: string,
   setMentionFiles: Dispatch<SetStateAction<MentionFiles | null>>,
 ): void {
-  // Each opening asks again; the main process serves repeats from its own cache,
-  // so files the agent wrote since the last `@` are offered without a reload.
   useEffect(() => {
     if (!mentionOpen || !workspaceBridge) return;
     const owner = sessionId;

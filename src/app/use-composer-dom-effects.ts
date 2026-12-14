@@ -8,9 +8,6 @@ export function useTextareaAutosize(
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-    // Measuring the live field at height:auto temporarily shrinks its flex sibling,
-    // the transcript. The browser can clamp scrollTop during that layout read even
-    // when the final textarea height is unchanged. Measure outside the layout flow.
     const measure = textarea.cloneNode(false) as HTMLTextAreaElement;
     measure.removeAttribute("id");
     measure.removeAttribute("name");

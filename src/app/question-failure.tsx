@@ -4,11 +4,6 @@ import { t, useLanguage } from "../i18n";
 import { questionFallbackSubmission, questionFallbackView, type QuestionFallbackAnswer } from "./question-fallback";
 import type { QuestionCardProps } from "./question-card";
 
-/**
- * What stands in for the pinned question when its card could not be drawn. The question is the one
- * thing the agent is waiting on, so the stand-in keeps a way to answer it: the words, the choices
- * that send themselves, a free-text field and a CLI question's controls, in the card's own styling.
- */
 export function QuestionFailureCard({
   item,
   onAnswer,
@@ -21,8 +16,6 @@ export function QuestionFailureCard({
   const [sent, setSent] = useState(false);
   const card = useRef<HTMLElement>(null);
 
-  // A rejected answer, a new status or the next step of a CLI question (the same id under a new
-  // request) opens the card for another try.
   const requestId = item.cli?.requestId;
   useEffect(() => {
     setSent(false);

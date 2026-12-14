@@ -6,10 +6,6 @@ interface Waiting {
   readonly fail: (error: Error) => void;
 }
 
-/**
- * A sender's session credit: at most `limit` bytes in flight once the far side has granted credit at all. Until then
- * every send goes at once, so a relay or peer without credit support behaves as before. Sends keep their order.
- */
 export class SendWindow {
   readonly #limit: number;
   readonly #step: number;
@@ -18,7 +14,6 @@ export class SendWindow {
   #inFlight = 0;
   #enforced = false;
 
-  /** `step` is the far side's credit step: up to `step - 1` bytes may stay uncredited, so they never hold a send back. */
   constructor(limit = SESSION_WINDOW_BYTES, step = ACK_INTERVAL_BYTES) {
     this.#limit = limit;
     this.#step = step;
@@ -33,7 +28,6 @@ export class SendWindow {
     go();
   }
 
-  /** The far side consumed `bytes` more; false when that is more than is in flight. */
   credit(bytes: number): boolean {
     this.#enforced = true;
     if (bytes > this.#inFlight) return false;
@@ -47,7 +41,6 @@ export class SendWindow {
     return true;
   }
 
-  /** Bytes admissible right now without waiting for credit; undefined when unrestricted up to full batch size. */
   available(): number | undefined {
     if (!this.#enforced) return undefined;
     if (this.#waiting.length > 0) return 0;

@@ -68,7 +68,6 @@ function props(
   } as unknown as Parameters<typeof Sidebar>[0];
 }
 
-/** A desktop window unless a test says otherwise: the compact rail is desktop-only. */
 let desktop = true;
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -138,7 +137,6 @@ describe("the compact rail's controls", () => {
     const field = footer.querySelector<HTMLElement>(".search-field")!;
     expect(field.querySelector("input")!.getAttribute("aria-label")).toBe("세션 검색");
     expect(field.querySelector("kbd")!.textContent).toBe("⌘K");
-    // Tab reaches the field after the footer's own buttons, which is also where it looks.
     const focusables = [...footer.querySelectorAll<HTMLElement>("button, input")];
     expect(focusables.at(-1)).toBe(field.querySelector("input"));
   });
@@ -165,7 +163,6 @@ describe("the compact rail's controls", () => {
     expect(row.querySelector(".session-row__machine-chip")?.textContent).toContain("pupu");
     expect(row.querySelector(".session-row__meta kbd")?.textContent).toMatch(/^⌘\d$/u);
     expect(row.querySelector(".session-context-usage")?.textContent).toBe("42.7%");
-    // The whole title is in the tooltip when the one line has to clip it.
     expect(row.querySelector("strong")!.getAttribute("title")).toBe("Remote session");
   });
 
@@ -177,7 +174,6 @@ describe("the compact rail's controls", () => {
     const row = rowFor(rail, "Terminal");
     expect(row.querySelector(".session-row__agent [data-agent]")).toBeTruthy();
     expect(row.querySelector(".session-row__agent")!.getAttribute("aria-label")).toBe("터미널 세션");
-    // The trailing terminal glyph would be the same fact twice on a 36px line.
     expect(row.querySelector(".session-row__terminal")).toBeTruthy();
   });
 });
@@ -234,7 +230,6 @@ describe("compact-sidebar.css", () => {
   it("draws nothing outside the desktop compact scope", () => {
     expect(css).toContain(`@media (min-width: 721px) {`);
     expect(css).toContain(`:root[data-layout="compact"]`);
-    // Every rule is scoped to the opt-in attribute: the standard rail's own CSS is untouched.
     const unscoped = css
       .split("\n")
       .filter((line) => /^\s*\.(session|sidebar|project|usage)-/u.test(line));

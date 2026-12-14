@@ -10,11 +10,6 @@ import { DEFAULT_MODEL_PRESET } from "../../shared/agent-contract";
 import { t } from "../i18n";
 import { BUNDLED_GJC_COMMANDS } from "./format";
 
-/**
- * Where the live skill list for the open session stands. `ready` also covers a session
- * with nothing to wait for. `failed` means no list will arrive without something
- * changing: the session failed to start, or the read itself was refused.
- */
 export type CommandsLoad = "ready" | "loading" | "failed";
 
 export function useComposerModel(
@@ -25,7 +20,6 @@ export function useComposerModel(
   selectedSession: AgentSession | null,
   connection: BackendConnection,
   language: string,
-  /** GJC's bundled commands come first; another agent's chat (omp's) lists only its own. */
   bundledCommands = true,
 ) {
   const selectedCommands = useMemo(() => {
@@ -47,9 +41,6 @@ export function useComposerModel(
     () => (selectedId && configOptions[selectedId]) || [],
     [configOptions, selectedId],
   );
-  // An undefined command list means the live palette has not arrived yet. A
-  // terminal-only or recovering row has no SDK endpoint to answer, so it is not
-  // left claiming a load that can never finish.
   const [refusedFor, setRefusedFor] = useState<string | null>(null);
   let commandsLoad: CommandsLoad = "ready";
   if (

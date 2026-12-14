@@ -8,13 +8,6 @@ import { itemFailureText, itemKindLabel, toolFailureLine } from "./render-failur
 import { permissionChoiceLabel } from "./transcript-tool-card";
 import { useSettledClick } from "./use-approval-choice";
 
-/**
- * What stands in for a transcript row that threw while drawing.
- *
- * A tool call becomes one line (its name, where it stands, its result). A call that is waiting
- * for an answer keeps its choices: a card that could not be drawn must not leave the agent
- * waiting for a decision nobody can make.
- */
 export function ToolFailureLine({
   tool,
   onResolve,
@@ -59,7 +52,6 @@ export function ToolFailureLine({
   );
 }
 
-/** A row that is not a tool call: its words as plain text when it has any, else the plain line. */
 export function ItemFailureLine({
   item,
   onResolveTool,

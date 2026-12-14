@@ -8,11 +8,6 @@ import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteAccessService } from "./service.js";
 import { TailscaleClient } from "./tailscale.js";
 
-/**
- * A session's model and effort as the service keeps them (design M5): GJC publishes a session's
- * configuration once, when it opens, so access switched on, or moved to another port, after that
- * must still let a phone read and change them.
- */
 
 const directories: string[] = [];
 const services: RemoteAccessService[] = [];

@@ -109,8 +109,6 @@ function sameRequest(left: UserRequest, right: UserRequest): boolean {
   if (left.text !== right.text || left.hasImages !== right.hasImages) return false;
   if (left.files.length !== right.files.length ||
     !left.files.every((name, index) => name === right.files[index])) return false;
-  // Images without native paths are persisted as embedded image content and may
-  // not retain their source filename. Presence is durable; source names are not.
   return true;
 }
 
@@ -167,14 +165,12 @@ export function messageDeliveryRequestText(input: MessageInput): string {
   return requestText(input.text);
 }
 
-/** A pending confirmation is internal; only a stuck outcome needs the user. */
 export function deliveryAttemptNeedsAttention(
   attempt: MessageDeliveryAttempt,
 ): boolean {
   return attempt.state === "failed" || attempt.state === "unconfirmed";
 }
 
-/** Local optimistic rows keep a request visible, but are never delivery evidence. */
 export function deliveryEchoMatches(
   input: MessageInput,
   item: TranscriptItem,
@@ -195,13 +191,7 @@ export function isTrackableMessageInput(
   return promptHasPayload(input, commands);
 }
 
-/**
- * Tracks request attempts independently from optimistic transcript rows. Durable
- * transcript evidence is consumed once, in occurrence order, so one historical
- * or newly-arrived row cannot acknowledge multiple identical submissions.
- */
 export interface MessageDeliveryTrackerOptions {
-  /** The runtime recorded a submitted request as a user row in the transcript. */
   onDelivered?: (delivery: { sessionId: string; input: MessageInput }) => void;
 }
 
@@ -269,7 +259,6 @@ export class MessageDeliveryTracker {
     this.advance(now);
   }
 
-  /** Appended events are positive evidence even when no complete page is loaded. */
   observeUserEvent(sessionId: string, item: TranscriptItem, now: number): void {
     if (item.kind !== "message" || item.role !== "user" || item.id.startsWith("local-prompt-")) return;
     if (!this.attempts.some((attempt) => attempt.sessionId === sessionId)) return;
@@ -342,8 +331,6 @@ export class MessageDeliveryTracker {
         now - attempt.idleSince >= MESSAGE_DELIVERY_IDLE_GRACE_MS
       ) {
         attempt.state = "failed";
-        // A stuck transport response does not outweigh a complete latest read
-        // and a full idle grace period. Recovery remains manual, never automatic.
         attempt.retrying = false;
         attempt.submitting = false;
         attempt.submissionGeneration += 1;
@@ -451,7 +438,6 @@ export class MessageDeliveryTracker {
     return [...new Set(this.attempts.map((attempt) => attempt.sessionId))];
   }
 
-  /** A tail page proves absence only when it includes every submission fence. */
   coversPendingAttempts(
     sessionId: string,
     items: readonly TranscriptItem[],

@@ -20,9 +20,7 @@ type Stage =
       stage: "install";
       running: boolean;
       receivedBytes?: number;
-      /** Absent when the server did not say how large the download is. */
       totalBytes?: number;
-      /** Worked out from how the bytes came in; absent until it is steady (install-progress.ts). */
       bytesPerSecond?: number;
       error?: string;
     }
@@ -46,7 +44,6 @@ function initialStage(step: OnboardingStep): Stage {
 
 function errorText(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause);
-  // Electron prefixes errors that cross IPC with where they were raised.
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, "");
 }
 
@@ -55,7 +52,6 @@ const RECOMMENDED_PROVIDER =
 
 const megabytes = (bytes: number): string => (bytes / 1_000_000).toFixed(0);
 
-/** What the install step says under the bar: the bytes so far, and the time left once the size and speed are known. */
 function installProgressLine({
   receivedBytes = 0,
   totalBytes,
@@ -72,16 +68,6 @@ function installProgressLine({
   return left ? `${line} · ${left}` : line;
 }
 
-/**
- * First-run setup: choose the agent new sessions open from the ones found on this
- * Mac (P5: GJC is one choice, not a requirement). For GJC, install it and sign in to
- * one provider; any other installed agent is ready as it is. Nothing here needs a
- * terminal.
- *
- * `reentry` opens the same provider list and sign-in later, from settings, `/login`
- * or the sidebar, to add a provider or renew a token. It is not setup, so closing
- * it only closes it: first-run setup stays as the user left it.
- */
 export function OnboardingView({
   bridge,
   step,
@@ -133,7 +119,6 @@ export function OnboardingView({
   useEffect(
     () =>
       bridge.onEvent((event) => {
-        // Read here, not in the updater, which React may run twice for one event.
         let speed: number | undefined;
         if (event.type === "install-progress") {
           speedSamples.current = trackSpeed(speedSamples.current, { at: Date.now(), bytes: event.receivedBytes });
@@ -224,7 +209,6 @@ export function OnboardingView({
             ) : (
               <ul className="onboarding-providers onboarding-agents">
                 {stage.agents.map((agent) => {
-                  // GJC can be installed from here; any other agent has to be on this Mac already
                   const selectable = agent.installed || agent.id === "gjc";
                   return (
                     <li key={agent.id}>
@@ -276,8 +260,6 @@ export function OnboardingView({
             </p>
             {stage.running ? (
               <div className="onboarding-progress" role="status">
-                {/* Without the size there is no fraction to draw: a bar with no value is the
-                    indeterminate one, where `max` of 1 made it read as full (#279). */}
                 <progress
                   value={stage.totalBytes ? (stage.receivedBytes ?? 0) : undefined}
                   max={stage.totalBytes || undefined}

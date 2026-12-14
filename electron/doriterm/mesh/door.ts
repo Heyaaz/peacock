@@ -1,5 +1,3 @@
-// The door (contract v1.5 "Records"; design section 3.3): the checks a record passes before it is stored. They need
-// no view, only the record and the stored set.
 
 import {
   cardOf,
@@ -34,7 +32,6 @@ export type DoorReason =
   | "rekey of another member"
   | "card nonce reused";
 
-/** Reasons that hold a record in the dangling pool (design section 3.3 steps 4-5) instead of refusing it. */
 export type HoldReason = Extract<DoorReason, "dangling" | "unknown signer">;
 export type RefusalReason = Exclude<DoorReason, HoldReason>;
 
@@ -47,15 +44,12 @@ const OK: DoorResult = { ok: true };
 const refuse = (reason: RefusalReason): DoorResult => ({ ok: false, held: false, reason });
 const hold = (reason: HoldReason): DoorResult => ({ ok: false, held: true, reason });
 
-/** What the door needs from the stored set, built once per stored array and extended as the array grows. */
 interface StoredIndex {
   readonly hashes: Set<string>;
   readonly signers: Set<string>;
   readonly machines: Set<string>;
-  /** Every admitted card's nonce, with the signPub of the card it admitted (a readmit's derived card included). */
   readonly nonces: Map<string, string>;
   meshId: string | undefined;
-  /** The array elements already indexed, to tell an append (index only the new tail) from a different set. */
   count: number;
   first: Signed | undefined;
   last: Signed | undefined;
@@ -83,11 +77,6 @@ function add(index: StoredIndex, record: Signed): void {
   }
 }
 
-/**
- * The index of `stored`, kept per array. Callers treat a stored array as append-only: a call with the same array
- * indexes just the records appended since, and an array that shrank or whose first or last indexed element changed is
- * indexed from scratch. Replacing an interior element in place is not detected; never do it.
- */
 function indexOf(stored: readonly Signed[]): StoredIndex {
   let index = indexes.get(stored);
   const reused =
@@ -117,10 +106,6 @@ function indexOf(stored: readonly Signed[]): StoredIndex {
   return index;
 }
 
-/**
- * Lets `copy`, a new array that starts with every element of `source`, reuse the index `source` already has; the
- * next call with `copy` indexes only what follows the indexed prefix.
- */
 export function shareIndex(source: readonly Signed[], copy: readonly Signed[]): void {
   const index = indexes.get(source);
   if (index === undefined || indexes.has(copy)) return;
@@ -133,10 +118,8 @@ export function shareIndex(source: readonly Signed[], copy: readonly Signed[]): 
   });
 }
 
-/** Whether `stored` holds a record with the body of `record`. */
 export const holds = (stored: readonly Signed[], record: Signed): boolean => indexOf(stored).hashes.has(hashOf(record));
 
-/** The prev hashes of `record` that `stored` does not hold (a record with any is dangling and waits). */
 export function missingFor(record: Signed, stored: readonly Signed[]): readonly string[] {
   const { hashes } = indexOf(stored);
   return (parseRecord(record)?.prev ?? []).filter((hash) => !hashes.has(hash));
@@ -158,7 +141,6 @@ function cardCheck(body: RecordBody, meshId: string, nonces: ReadonlyMap<string,
   }
 }
 
-/** Whether `body` removes other members: the only record the slots from MAX_OPEN_RECORDS to MAX_RECORDS take. */
 export const isRemoval = (body: RecordBody): boolean =>
   body.type === "revoke" &&
   body.subject !== undefined &&
@@ -166,7 +148,6 @@ export const isRemoval = (body: RecordBody): boolean =>
   body.subject.reason !== "leave" &&
   body.subject.signPubs.some((key) => key !== body.by);
 
-/** The size and the signature's shape are checked before the body is parsed, so an oversize record costs nothing. */
 export function door(record: Signed, stored: readonly Signed[]): DoorResult {
   if (!isSigned(record)) return refuse("malformed");
   if (!fitsBody(record.body)) return refuse("too large");
@@ -188,7 +169,6 @@ export function door(record: Signed, stored: readonly Signed[]): DoorResult {
   if (body.prev.some((hash) => !set.hashes.has(hash))) return hold("dangling");
   if (body.type === "readmit") {
     if (!verifyReadmit(body.mesh, body.subject)) return refuse("bad readmission proof");
-    // An identical replacement from another holder carries the same nonce for the same new key (M10).
     const prior = set.nonces.get(body.subject.nonce);
     if (prior !== undefined && prior !== body.subject.signPub) return refuse("card nonce reused");
     return validReadmitRecord(record, stored) ? OK : refuse("invalid readmission");

@@ -132,7 +132,6 @@ describe("destructive message policy", () => {
       images: [],
       files: [],
     });
-    // The same question the explicit delete action asks.
     expect(confirm).toHaveBeenCalledExactlyOnceWith(
       event,
       expect.objectContaining({ message: "세션을 삭제할까요?", danger: true }),
@@ -566,7 +565,6 @@ describe("session creation IPC validation", () => {
       expect(
         createSessionInput({ runtime: "antigravity-acp", workspace, isolation: "worktree", worktreeBranch: "feat/x" }),
       ).toMatchObject({ runtime: "antigravity-acp", isolation: "worktree", worktreeBranch: "feat/x", surface: "chat" });
-      // a branch name has no meaning in the folder itself
       expect(createSessionInput({ runtime: "herdr", workspace, isolation: "workspace", worktreeBranch: "feat/x" })).not.toHaveProperty("worktreeBranch");
       for (const runtime of ["herdr", "omp-rpc", "antigravity-acp"]) {
         expect(() => createSessionInput({ runtime, workspace, isolation: "worktree", worktreeBranch: "-x" })).toThrow("branch is invalid");

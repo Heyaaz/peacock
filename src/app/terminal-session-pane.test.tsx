@@ -69,7 +69,6 @@ async function render(props: Partial<Parameters<typeof TerminalSessionPane>[0]> 
   return container;
 }
 
-/** The header's one button for every panel, the same one the chat's header has. */
 const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-panel-toggle]");
 
 describe("TerminalSessionPane", () => {
@@ -155,7 +154,6 @@ describe("TerminalSessionPane", () => {
   });
 
   it("keeps the first terminal where it is when notices come and go", async () => {
-    // Only the second pane may come and go: a terminal that moved in the tree would be unmounted.
     const toasts = createElement("div", { className: "app-toasts" }, "알림");
     const container = await render({});
     const first = container.querySelector(".terminal-split-pane")!;
@@ -242,7 +240,6 @@ describe("TerminalSessionPane", () => {
       expect(container.querySelector(".terminal-pane")).toBe(first);
       expect(container.querySelector(".terminal-split-pane--secondary")).toBeNull();
 
-      // only the second terminal was ever unmounted, and the first was never mounted again
       expect(lifecycle.mounted).toEqual(["terminal-1", "secondary"]);
       expect(lifecycle.unmounted).toEqual(["secondary"]);
     });
@@ -271,7 +268,6 @@ describe("TerminalSessionPane", () => {
       });
       expect(resizer.getAttribute("aria-valuenow")).toBe("50");
 
-      // Switching to another session clears the split; switching back restores it
       await act(async () => {
         root!.render(createElement(TerminalSessionPane, { session: row({ id: "terminal-2" }), splitEnabled: true }));
       });

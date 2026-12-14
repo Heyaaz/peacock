@@ -50,7 +50,6 @@ function attemptStatus(attempt: ParallelAttempt, session?: AgentSession): string
   }
 }
 
-/** The preset the runtime reports, stripped of the catalog prefix GJC may add. */
 function runtimePreset(session?: AgentSession): string | undefined {
   return session?.model?.replace(/^gajae-code\//u, "");
 }
@@ -77,8 +76,6 @@ export function ParallelView({
     const sessionId = attempt.state.kind === "removed" ? undefined : attemptSessionId(attempt);
     return sessionId ? [sessionId] : [];
   });
-  // A diff is read again whenever an attempt's state changes: a run that just
-  // finished is exactly when its changes are worth looking at.
   const diffKey = live
     .map((sessionId) => `${sessionId}:${sessionsById.get(sessionId)?.status ?? ""}`)
     .join("|");

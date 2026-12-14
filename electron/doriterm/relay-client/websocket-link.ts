@@ -14,11 +14,6 @@ import { type WakeClock, watchWake } from "./wake-watch.js";
 import { closeSocket, isOpen } from "./socket.js";
 import { CloseCode, parseCreditText, PING_INTERVAL_MS, PONG } from "./wire/index.js";
 
-/**
- * A binary relay WebSocket as a ByteLink: one message in, one chunk out. It acks what it receives and pings the relay
- * so the relay neither stalls nor reaps it. A non-normal close carries a RelayCloseError. With `credit` (the link
- * dialed `?credit=1`), the relay's `c:<n>` texts carry the host's consumption and sends past the window wait.
- */
 export class WebSocketLink implements ByteLink {
   readonly #ws: WebSocket;
   readonly #inbox: Inbox;
@@ -30,7 +25,6 @@ export class WebSocketLink implements ByteLink {
   readonly #credit: boolean;
   #closeCode: number | undefined;
 
-  /** With `wakeClock`, a link a device program holds open is dropped soon after a sleep it cannot have survived (#3485). */
   constructor(
     ws: WebSocket,
     pingIntervalMs = PING_INTERVAL_MS,
@@ -58,7 +52,6 @@ export class WebSocketLink implements ByteLink {
     ws.addEventListener("close", (event: CloseEvent) => this.#finish(event.code, event.reason));
   }
 
-  /** The close code once closed, e.g. 4404 when the host is offline. */
   get closeCode(): number | undefined {
     return this.#closeCode;
   }
@@ -77,7 +70,6 @@ export class WebSocketLink implements ByteLink {
     );
   }
 
-  /** Resolves once every send has gone to the socket, none still waiting for credit. */
   drained(): Promise<void> {
     return this.#window.drained();
   }
@@ -99,7 +91,6 @@ export class WebSocketLink implements ByteLink {
     if (bytes === undefined || !this.#window.credit(bytes)) this.#shut(CloseCode.RelayProtocolError, "bad credit");
   }
 
-  /** Acks once listeners took the bytes, so a slow consumer slows the sender instead of growing the inbox. */
   #consumed(bytes: number): void {
     const ack = this.#acks.ackFor(bytes);
     if (ack !== undefined && isOpen(this.#ws)) this.#ws.send(ack);

@@ -50,7 +50,6 @@ describe("the notices along the bottom of the window", () => {
     const button = markup.match(/<button[^>]*app-toast__close[^>]*>/u)?.[0];
     expect(button).toContain('aria-label="이 알림 닫기"');
     expect(button).toContain('title="이 알림 닫기"');
-    // the icon is the picture of the label, not a second name for it
     expect(markup).toMatch(/<svg[^>]*aria-hidden="true"/u);
   });
 

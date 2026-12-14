@@ -47,9 +47,6 @@ function validModelPreset(value: unknown): value is string {
 
 export function validDirectory(value: unknown): value is string {
   if (typeof value !== 'string' || !path.isAbsolute(value) || !existsSync(value)) return false
-  // Electron patches fs so an app.asar archive reports itself as a virtual
-  // directory. It is still not a legal process cwd: Node spawn rejects it with
-  // ENOTDIR. Reject the archive and every virtual path inside it explicitly.
   if (value.split(path.sep).some((segment) => segment.toLowerCase().endsWith('.asar'))) return false
   try {
     return statSync(value).isDirectory()
@@ -69,7 +66,6 @@ function validExecutable(value: unknown): value is string {
   }
 }
 
-/** A choice of what 새 세션 opens, if it names an agent and a screen that agent has. */
 export function parseNewSessionChoice(value: unknown): NewSessionChoice | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const { agentKind, surface } = value as { agentKind?: unknown; surface?: unknown }
@@ -77,7 +73,6 @@ export function parseNewSessionChoice(value: unknown): NewSessionChoice | undefi
   return agentSupportsSurface(agentKind, surface) ? { agentKind, surface } : undefined
 }
 
-/** One agent's settings, keeping only what is valid: a stored file may be older or hand-edited. */
 function parseAgentPreferences(agentKind: AgentKindId, value: unknown): AgentPreferences | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const { executable, launch, promptSuggestions, todoReminder } = value as {
@@ -97,10 +92,6 @@ function parseAgentPreferences(agentKind: AgentKindId, value: unknown): AgentPre
   return Object.keys(parsed).length > 0 ? parsed : undefined
 }
 
-/**
- * Every agent's settings. A file from before P5 kept GJC's executable as
- * `gjcExecutable`; it becomes `agents.gjc.executable` unless that is already set.
- */
 function parseAgents(candidate: Record<string, unknown>): AgentPreferencesMap {
   const stored = candidate.agents && typeof candidate.agents === 'object' && !Array.isArray(candidate.agents)
     ? candidate.agents as Record<string, unknown>
@@ -116,16 +107,9 @@ function parseAgents(candidate: Record<string, unknown>): AgentPreferencesMap {
   return agents
 }
 
-/**
- * What 새 세션 opens. A file from before P5 has `newSessionKind` instead: `app` was
- * the GJC chat and `cli` a shell's terminal, and a stored file with neither predates
- * the choice, when every new session was a GJC chat. Only a first run (no file)
- * leaves it unset, for the first installed agent.
- */
 function parseNewSession(candidate: Record<string, unknown>, stored: boolean): NewSessionChoice | undefined {
   const chosen = parseNewSessionChoice(candidate.newSession)
   if (chosen) return chosen
-  // a file this version wrote says `null` for "not chosen yet"
   if (candidate.newSession === null) return undefined
   if (candidate.newSessionKind === 'cli') return { agentKind: 'shell', surface: 'terminal' }
   if (candidate.newSessionKind === 'app' || (stored && candidate.newSession === undefined)) return { agentKind: 'gjc', surface: 'chat' }
@@ -149,7 +133,6 @@ export function parsePreferences(
       : validDirectory(defaultWorkspace)
         ? path.resolve(defaultWorkspace)
         : homedir(),
-    // The old English default reads as unset, so it follows the current default.
     workspaceLabel: typeof candidate.workspaceLabel === 'string' && candidate.workspaceLabel.trim() &&
       candidate.workspaceLabel.trim() !== 'Private workspace'
       ? candidate.workspaceLabel.trim().slice(0, 60)
@@ -161,11 +144,7 @@ export function parsePreferences(
       ? candidate.permissionHandling as GjcPermissionHandling
       : 'prompt',
     agents: parseAgents(record),
-    // Junk in a stored file reads as collapsed. Only a stored `true` opens the cards,
-    // so a hand-edited or older value cannot leave the preference stuck open.
     thoughtsExpanded: candidate.thoughtsExpanded === true,
-    // A file written before the density preference existed carries no key and keeps
-    // the previous default. Junk also falls back instead of breaking the settings load.
     toolViewMode: isToolViewMode(candidate.toolViewMode)
       ? candidate.toolViewMode
       : firstRunToolView,
@@ -210,8 +189,6 @@ export class SettingsStore {
     if (gjcExecutable !== undefined && !validExecutable(gjcExecutable)) {
       throw new Error('GJC executable must be blank or an executable absolute path')
     }
-    // A stored file written before this preference existed has no key at all; only a
-    // value that is present and not a boolean is a mistake worth refusing.
     const thoughtsExpanded = (value as Partial<AgentControlPreferences> | null)?.thoughtsExpanded
     if (thoughtsExpanded !== undefined && typeof thoughtsExpanded !== 'boolean') {
       throw new Error('Thought card expansion must be a boolean')
@@ -228,14 +205,8 @@ export class SettingsStore {
     return preferences
   }
 
-  /**
-   * The runtime settings of a whole-object save. Every other field has its own
-   * field-only channel, and the renderer's copy of it can be older than the store
-   * (another window toggled it since), so the stored value is kept.
-   */
   save(value: unknown): AgentControlPreferences {
     const { workspace, modelPreset, permissionHandling, agents } = this.validate(value)
-    // GJC's executable is a runtime setting saved with the rest; other agents keep theirs
     const { gjc: _previous, ...others } = this.preferences.agents
     const gjc = agents.gjc?.executable ? { ...this.preferences.agents.gjc, executable: agents.gjc.executable } : this.withoutExecutable(this.preferences.agents.gjc)
     const preferences = {
@@ -271,7 +242,6 @@ export class SettingsStore {
     return this.preferences.thoughtsExpanded
   }
 
-  /** Conversation density, saved without the runtime confirmation. */
   setToolViewMode(value: unknown): ToolViewMode {
     if (!isToolViewMode(value))
       throw new Error('Tool view mode must be reader, basic, reasoning, or detailed')
@@ -281,7 +251,6 @@ export class SettingsStore {
     return this.preferences.toolViewMode
   }
 
-  /** Enter behavior while a turn runs, saved without the runtime confirmation. */
   setRunningSubmission(value: unknown): "queue" | "steer" {
     if (value !== "queue" && value !== "steer")
       throw new Error("Running submission must be queue or steer")
@@ -292,7 +261,6 @@ export class SettingsStore {
     return this.preferences.runningSubmission
   }
 
-  /** What 새 세션 opens, saved without the runtime confirmation; null forgets it. */
   setNewSession(value: unknown): NewSessionChoice | null {
     if (value === null) {
       const { newSession: _forgotten, ...rest } = this.preferences
@@ -308,11 +276,6 @@ export class SettingsStore {
     return newSession
   }
 
-  /**
-   * One agent's executable and new-session defaults, saved without the runtime
-   * confirmation: they change what the next terminal starts, not a running one.
-   * GJC's executable is a runtime setting and goes through `save`.
-   */
   setAgentPreferences(agentKind: unknown, value: unknown): AgentPreferencesMap {
     if (!isAgentKindId(agentKind)) throw new Error('Unknown agent')
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Agent settings must be an object')
@@ -352,7 +315,6 @@ export class SettingsStore {
     return { ...agents }
   }
 
-  /** Resolved UI language for native host text. */
   setLanguage(value: unknown): UiLanguage {
     if (value !== 'ko' && value !== 'en')
       throw new Error('UI language must be ko or en')
@@ -363,7 +325,6 @@ export class SettingsStore {
     return this.preferences.language
   }
 
-  /** Display-only notification settings, saved without the runtime confirmation. */
   setNotificationPreferences(value: unknown): NotificationPreferences {
     const preferences = {
       ...this.preferences,
@@ -374,7 +335,6 @@ export class SettingsStore {
     return this.preferences.notificationPreferences
   }
 
-  /** Desktop integration settings, saved without the runtime confirmation. */
   setDesktopIntegration(value: unknown): DesktopIntegrationPreferences {
     if (!value || typeof value !== 'object' || Array.isArray(value))
       throw new Error('Desktop integration settings must be an object')
@@ -390,7 +350,6 @@ export class SettingsStore {
   private persist(preferences: AgentControlPreferences): void {
     mkdirSync(path.dirname(this.filePath), { recursive: true })
     const temporaryPath = `${this.filePath}.tmp`
-    // `newSession: null` tells a first run's file from one written before the choice existed
     writeFileSync(temporaryPath, `${JSON.stringify({ ...preferences, newSession: preferences.newSession ?? null }, null, 2)}\n`, { mode: 0o600 })
     renameSync(temporaryPath, this.filePath)
   }
@@ -399,8 +358,6 @@ export class SettingsStore {
     try {
       return parsePreferences(JSON.parse(readFileSync(this.filePath, 'utf8')), this.defaultWorkspace)
     } catch (error) {
-      // Only a genuinely first run gets the new Reader default. An older settings
-      // file with no density key, or a damaged one, keeps the former default.
       const firstRun = error instanceof Error && 'code' in error && error.code === 'ENOENT'
       return parsePreferences(
         undefined,

@@ -4,7 +4,6 @@ import path from "node:path";
 import { parseManagedWorktree, type ManagedWorktree } from "../../shared/agent-contract.js";
 import { launchOptions, type AgentLaunchOptions } from "../../shared/agent-launch.js";
 
-/** Antigravity ACP chat ids carry this prefix, so a row or a tool id says which runtime owns it. */
 export const ANTIGRAVITY_ACP_SESSION_PREFIX = "agy-";
 const SESSION_ID = /^agy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const ACP_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -15,27 +14,17 @@ export function isAntigravityAcpSessionId(value: string): boolean {
   return SESSION_ID.test(value);
 }
 
-/** One Antigravity chat as the app keeps it: its folder and the ACP session it resumes. */
 export interface AntigravityAcpSessionRecord {
   id: string;
   title: string;
   workspace: string;
   createdAt: string;
-  /** When the chat last had a turn, for the rail's order. */
   updatedAt?: string;
-  /** The agent's session id, which `session/load` reopens after the process ends. */
   acpSessionId?: string;
-  /** The model, effort and mode a new session starts with. */
   launch?: AgentLaunchOptions;
-  /** The worktree this app made for the chat; `workspace` is its folder. */
   worktree?: ManagedWorktree;
 }
 
-/**
- * The Antigravity ACP chats made in this app, newest first. `agy` keeps the
- * conversation; this file (0600 in userData) is the list of which ones are ours
- * and the ACP id each one resumes.
- */
 export class AntigravityAcpSessionStore {
   private readonly filePath: string;
   private sessions: AntigravityAcpSessionRecord[];
@@ -84,7 +73,6 @@ export class AntigravityAcpSessionStore {
     this.write();
   }
 
-  /** Records the agent's session id after `session/new`; returns whether it changed. */
   reportSession(sessionId: string, acpSessionId: string): boolean {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
     if (!session || !ACP_SESSION_ID.test(acpSessionId) || session.acpSessionId === acpSessionId) return false;
@@ -93,7 +81,6 @@ export class AntigravityAcpSessionStore {
     return true;
   }
 
-  /** Notes that the chat had a turn now. */
   touch(sessionId: string, at: Date = this.now()): void {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
     if (!session) return;

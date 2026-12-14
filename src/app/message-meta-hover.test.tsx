@@ -45,7 +45,6 @@ describe("which message keeps its copy button on view", () => {
       message("a2", "assistant", "답 2"),
       message("u3", "user", "질문 3"),
     ];
-    // A question the agent has not answered yet is not an answer: the last answer stays.
     expect(newestReplyId(items)).toBe("a2");
     expect(newestReplyId(items.slice(0, 2))).toBe("a1");
   });
@@ -83,7 +82,6 @@ describe("the transcript hands the newest answer its button", () => {
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-    // happy-dom lays nothing out. Give the virtualizer a 400px viewport and rows it can measure.
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 800 });
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
@@ -128,7 +126,6 @@ describe("the transcript hands the newest answer its button", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     });
     const metas = [...host.querySelectorAll(".message-meta")];
-    // One row per message that has a button: the three that rest, and the newest answer that does not.
     expect(metas).toHaveLength(4);
     const resting = metas.filter((meta) => meta.classList.contains("message-meta--on-hover"));
     expect(resting).toHaveLength(3);
@@ -143,7 +140,6 @@ describe("message copy stylesheet", () => {
   const css = readFileSync("src/App.css", "utf8");
 
   it("hides the resting row only where a pointer can bring it back", () => {
-    // Outside `@media (hover: hover)` the row would be hidden on a touch screen with nothing to reveal it.
     const hoverBlock = /@media \(hover: hover\) \{([\s\S]*?)\n\}\n/u.exec(css)?.[1] ?? "";
     expect(hoverBlock).toMatch(/\.message-meta--on-hover \{[^}]*opacity: 0/u);
     expect(hoverBlock).toMatch(/\.message:hover \.message-meta--on-hover,\s*\.message:focus-within \.message-meta--on-hover \{[^}]*opacity: 1/u);

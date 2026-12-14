@@ -8,26 +8,13 @@ import type { Automation, AutomationInput, AutomationRun, AutomationSchedule } f
 import { applyRunOutcome } from '../shared/automation-fatigue.js'
 import { isValidMaxSteps, resolveMaxSteps, stepLimitOf, withLastStepNotice } from '../shared/automation-step-limit.js'
 
-/** A recovery guard this old belongs to a worker that died mid-recovery. */
 const LOCK_RECOVERY_STALE_MS = 30_000
-/**
- * A lock directory with no owner file this old was left by a process that died between creating
- * it and naming itself. A younger one may still be being named, so it is waited for, not taken.
- */
 const LOCK_OWNERLESS_STALE_MS = 30_000
-/** How long the app's own definition change waits for another process's change to the same file. */
 const DEFINITIONS_LOCK_WAIT_MS = 5_000
-/**
- * How long the scheduled worker waits to count a finished run. The app holds the same lock while it
- * reloads launchd, which takes longer than a file write, so a worker that gave up at the app's five
- * seconds lost the run's place in the consecutive-failure count.
- */
 const OUTCOME_LOCK_WAIT_MS = 30_000
-/** A worker that still found the lock busy waits this many times before giving up. */
 const OUTCOME_LOCK_TRIES = 3
 const DEFINITIONS_LOCK_RETRY_MS = 25
 
-/** The definitions file stayed locked by another process for the whole wait. */
 class DefinitionsLockBusyError extends Error {
   constructor() {
     super('자동화 정의를 다른 프로세스가 사용 중입니다. 잠시 뒤 다시 시도하세요.')
@@ -46,11 +33,8 @@ export type AutomationServiceOptions = {
   platform?: string
   spawnProcess?: typeof spawn
   timeoutMs?: number
-  /** How long to wait after SIGTERM before SIGKILL, and after SIGKILL before giving up. */
   killGraceMs?: number
-  /** How long a definition change waits for the definitions lock another process holds. */
   definitionsLockWaitMs?: number
-  /** How long counting a finished run waits for the definitions lock, per try. */
   outcomeLockWaitMs?: number
 }
 
@@ -68,7 +52,6 @@ function processAlive(pid: number | undefined): boolean {
     process.kill(pid, 0)
     return true
   } catch (error) {
-    // A process owned by another user cannot be signalled but still exists.
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
@@ -77,10 +60,8 @@ function lockOwnerAlive(owner: AutomationLockOwner): boolean {
   return processAlive(owner.pid) || processAlive(owner.childPid)
 }
 
-/** A lock that may be taken over: the dead owner's token, or "never had an owner". */
 type StaleLock = { token: string } | { ownerless: true }
 
-/** Whether `current` is still the lock `inspected` was, and still takeable. */
 function sameStaleLock(current: StaleLock | 'gone' | undefined, inspected: StaleLock): boolean {
   if (!current || current === 'gone') return false
   if ('ownerless' in inspected) return 'ownerless' in current
@@ -90,9 +71,7 @@ function sameStaleLock(current: StaleLock | 'gone' | undefined, inspected: Stale
 const MAX_NAME = 200, MAX_PROMPT = 20_000, MAX_OUTPUT = 32_000
 const validTime = /^([01]\d|2[0-3]):[0-5]\d$/
 
-/** A launchd wake after this much delay is treated as a missed run, not an on-time one. */
 export const AUTOMATION_CATCH_UP_GRACE_MS = 5 * 60_000
-/** Only the most recent missed occurrence inside this window is made up. */
 export const AUTOMATION_CATCH_UP_WINDOW_MS = 7 * 24 * 60 * 60_000
 
 export type AutomationRunPlan =
@@ -104,7 +83,6 @@ export type AutomationCatchUpDecision =
   | { kind: 'catch-up'; reason: string }
   | { kind: 'missed-window'; reason: string }
 
-/** Applies the age policy to one occurrence, independent of how it was found. */
 export function catchUpDecision(
   scheduledFor: Date,
   now: Date,
@@ -119,14 +97,6 @@ export function catchUpDecision(
   }
 }
 
-/**
- * The most recent scheduled occurrence at or before `now`.
- *
- * launchd does not hand the worker the occurrence that woke it, so the worker
- * derives it from the same schedule the plist carries. Walking backwards over
- * local dates keeps daily, weekday, and weekly rules on the user's own calendar
- * across daylight-saving changes.
- */
 export function latestScheduledOccurrence(
   schedule: AutomationSchedule,
   now: Date,
@@ -147,14 +117,6 @@ export function latestScheduledOccurrence(
   return occurrence
 }
 
-/**
- * Applies the missed-run policy to the occurrence launchd just woke for.
- *
- * The most recent missed occurrence is made up once when it is at most a week
- * old. Anything older is recorded as skipped with its reason instead of being
- * run: catching up a week of daily prompts in one burst was never the promise,
- * and the history has to say why the gap stayed empty.
- */
 export function automationRunPlan(
   schedule: AutomationSchedule,
   now: Date,
@@ -212,7 +174,6 @@ export class AutomationService {
   private readonly opts: AutomationServiceOptions
   private readonly launchctl: LaunchctlRunner
   private readonly now: () => Date
-  /** Serializes definition read-modify-write and launchd reflection across callers. */
   private mutations: Promise<unknown> = Promise.resolve()
   constructor(options: AutomationServiceOptions) { if (!path.isAbsolute(options.directory) || !path.isAbsolute(options.gjcExecutable)) throw new Error('automation paths must be absolute'); this.opts = options; this.dir = options.directory; this.launchctl = options.launchctl ?? (() => {}); this.now = options.now ?? (() => new Date()) }
   private serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -224,12 +185,6 @@ export class AutomationService {
     return result
   }
 
-  /**
-   * Serializes a definition change in this process and, through a lock directory,
-   * against the scheduled worker. The worker records a run's outcome in the same
-   * file, and without the lock a worker finishing while the app saves would write
-   * back a list that lacks the other's change.
-   */
   private mutateDefinitions<T>(
     task: () => Promise<T>,
     waitMs = this.opts.definitionsLockWaitMs ?? DEFINITIONS_LOCK_WAIT_MS,
@@ -260,9 +215,6 @@ export class AutomationService {
     try {
       raw = await readFile(this.defsFile(), 'utf8')
     } catch (error) {
-      // Only a missing file is an empty definition set. A permission or I/O
-      // failure must not be presented as "no automations", because the next save
-      // would then overwrite definitions that are still there.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw new Error(`자동화 정의를 읽을 수 없습니다. 기존 설정을 덮어쓰지 않았습니다: ${String(error)}`)
     }
@@ -271,10 +223,6 @@ export class AutomationService {
       if (!Array.isArray(value)) throw new Error('the definition file is not a list')
       return value as Automation[]
     } catch (error) {
-      // Keep the unreadable document next to the original so the user can inspect
-      // or recover it; the original is never rewritten by this path.
-      // A content-addressed name keeps one copy per damaged revision instead of a
-      // new file for every failed read.
       const evidence = `${this.defsFile()}.corrupt-${createHash('sha256').update(raw).digest('hex').slice(0, 12)}`
       await writeFile(evidence, raw, { encoding: 'utf8', mode: 0o600 }).catch(() => undefined)
       throw new Error(`자동화 정의 파일이 손상되어 읽을 수 없습니다. 원본과 복구 사본을 보존했습니다: ${evidence}. ${String(error)}`)
@@ -282,11 +230,6 @@ export class AutomationService {
   }
   private async runs(): Promise<AutomationRun[]> { try { const directory = this.runsDirectory(); const names = await readdir(directory); const records = await Promise.all(names.filter((name) => /^[0-9a-f-]+\.json$/iu.test(name)).map(async (name) => JSON.parse(await readFile(path.join(directory, name), 'utf8')) as AutomationRun)); return records.sort((left, right) => right.startedAt.localeCompare(left.startedAt)).slice(0, 500) } catch { return [] } }
   private async writeRun(run: AutomationRun): Promise<void> { await mkdir(this.runsDirectory(), { recursive: true, mode: 0o700 }); await atomicJson(path.join(this.runsDirectory(), `${run.id}.json`), run) }
-  // One unusable record must not silence the rest. `defs()` only guards against the
-  // file failing to parse, so a record written by an older schema -- a daily
-  // schedule with no time, say -- threw out of the loop and every automation after
-  // it was left unregistered with launchd. The caller logs and moves on, so the user
-  // saw no error at all, just scheduled work that never ran.
   initialize(): Promise<void> {
     return this.serialize(async () => { await mkdir(this.dir, { recursive: true, mode: 0o700 }); if (this.opts.launchAgentsDirectory) await mkdir(this.opts.launchAgentsDirectory, { recursive: true }); for (const item of await this.defs()) { try { await this.sync(item) } catch (error) { console.error(`Automation ${item?.id ?? '(unknown)'} could not be scheduled and was skipped`, error) } } })
   }
@@ -306,12 +249,6 @@ export class AutomationService {
   async listRuns(automationId?: string): Promise<AutomationRun[]> { const runs = await this.runs(); return automationId ? runs.filter((r) => r.automationId === automationId) : runs }
   async runNow(id: string): Promise<AutomationRun> { const item = (await this.defs()).find((a) => a.id === id); if (!item) throw new Error('automation not found'); return this.execute(item, { trigger: 'manual' }) }
 
-  /**
-   * Runs the occurrence launchd woke for, applying the catch-up policy.
-   *
-   * `now` is injectable so the wake-after-sleep behavior is a test, not an
-   * assumption about how launchd coalesces missed calendar intervals.
-   */
   async runScheduled(id: string, now = this.now()): Promise<AutomationRun> {
     const item = (await this.defs()).find((a) => a.id === id)
     if (!item) throw new Error('automation not found')
@@ -351,14 +288,7 @@ export class AutomationService {
     })
   }
 
-  /**
-   * Counts a finished run toward the fatigue rule and stamps the run with how it
-   * is reported. The definition is read again here: the run may be half an hour
-   * old, and the automation may have been switched off or deleted in the meantime.
-   */
   private async recordRunOutcome(run: AutomationRun): Promise<void> {
-    // Waiting for the lock changes nothing, so a try that only timed out is safe to repeat; the
-    // worker is a background process and can afford to wait out the app's launchd reload.
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await this.countRunOutcome(run)
@@ -384,8 +314,6 @@ export class AutomationService {
         item.updatedAt = this.now().toISOString()
       }
       await atomicJson(this.defsFile(), all)
-      // The scheduled worker has no launchd access (platform 'none'); its plist is
-      // unloaded the next time the app starts. Until then runScheduled skips it.
       if (fatigue.disable)
         await this.sync(item).catch((error) => console.error(`Automation ${item.id} was switched off but could not be unscheduled`, error))
     }, this.opts.outcomeLockWaitMs ?? OUTCOME_LOCK_WAIT_MS)
@@ -416,15 +344,9 @@ export class AutomationService {
     await this.writeRun(skipped)
     return skipped
   }
-  private async sync(item: Automation): Promise<void> { if (this.opts.platform === 'darwin' || (this.opts.platform === undefined && platform() === 'darwin')) { if (item.enabled) { const config = path.join(this.dir, `config-${item.id}.json`); await atomicJson(config, { automation: item, directory: this.dir, gjcExecutable: this.opts.gjcExecutable }); await mkdir(path.dirname(this.plistPath(item.id)), { recursive: true }); try { await this.launchctl(['unload', this.plistPath(item.id)]) } catch { /* A new schedule has nothing to unload. */ } await writeFile(this.plistPath(item.id), automationPlist(`com.gajae.automation.${item.id}`, this.opts.electronPath ?? process.execPath, this.opts.workerPath ?? '', config, item.schedule)); await this.launchctl(['load', this.plistPath(item.id)]) } else await this.unload(item) } }
+  private async sync(item: Automation): Promise<void> { if (this.opts.platform === 'darwin' || (this.opts.platform === undefined && platform() === 'darwin')) { if (item.enabled) { const config = path.join(this.dir, `config-${item.id}.json`); await atomicJson(config, { automation: item, directory: this.dir, gjcExecutable: this.opts.gjcExecutable }); await mkdir(path.dirname(this.plistPath(item.id)), { recursive: true }); try { await this.launchctl(['unload', this.plistPath(item.id)]) } catch {  } await writeFile(this.plistPath(item.id), automationPlist(`com.gajae.automation.${item.id}`, this.opts.electronPath ?? process.execPath, this.opts.workerPath ?? '', config, item.schedule)); await this.launchctl(['load', this.plistPath(item.id)]) } else await this.unload(item) } }
   private async unload(item: Automation): Promise<void> { if (this.opts.platform === 'darwin' || (this.opts.platform === undefined && platform() === 'darwin')) { await this.launchctl(['unload', this.plistPath(item.id)]); await rm(this.plistPath(item.id), { force: true }) } }
   private next(schedule: AutomationSchedule, from: Date): string { const d = new Date(from); const [h, m] = schedule.time.split(':').map(Number); d.setSeconds(0, 0); d.setHours(h, m); if (schedule.kind === 'weekly') { let delta = (schedule.weekday! - d.getDay() + 7) % 7; if (!delta && d <= from) delta = 7; d.setDate(d.getDate() + delta) } else if (schedule.kind === 'weekdays') { while (d <= from || d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1) } else if (d <= from) d.setDate(d.getDate() + 1); return d.toISOString() }
-  /**
-   * Claims the per-automation run lock.
-   *
-   * The lock names its owner so a lock left by a dead worker can be recovered,
-   * and one held by a live worker or its GJC child is never removed.
-   */
   private async acquireLock(
     lock: string,
     automationId: string,
@@ -438,21 +360,13 @@ export class AutomationService {
     if (await this.createLock(lock, owner)) return owner
 
     const inspected = await this.findStaleLock(lock)
-    // The holder vanished between the failed mkdir and the look: just take it.
     if (inspected === 'gone') return (await this.createLock(lock, owner)) ? owner : undefined
     if (!inspected) return undefined
 
-    // Serialize recovery with a guard. Two recoverers that read the same stale
-    // token must not both rename: the second can otherwise move the first
-    // recoverer's brand-new live lock out of the way, and a third run can then
-    // start beside it. Holding the guard across the whole replace transaction
-    // makes only one process move the stale directory.
     const guard = `${lock}.recover`
     const guardFile = await this.claimRecovery(guard)
     if (!guardFile) return undefined
     try {
-      // Re-read under the guard. The directory may have changed between the
-      // first inspection and this claim.
       const current = await this.findStaleLock(lock)
       if (!sameStaleLock(current, inspected)) return undefined
       const tombstone = `${lock}.stale-${randomUUID()}`
@@ -474,13 +388,6 @@ export class AutomationService {
     }
   }
 
-  /**
-   * Whether a lock that is in the way can be taken over, and which lock it is, so a recoverer
-   * can check it is still looking at the same one. A lock is stale when its owner (and that
-   * owner's child) is dead, or when it never got an owner file and has sat that way too long
-   * for its creator to still be naming it. An owner file that exists but cannot be read is not
-   * proof that nothing is running: it stays.
-   */
   private async findStaleLock(lock: string): Promise<StaleLock | 'gone' | undefined> {
     const owner = await this.readLockOwner(lock)
     if (owner) return lockOwnerAlive(owner) ? undefined : { token: owner.token }
@@ -490,11 +397,6 @@ export class AutomationService {
     return Date.now() - info.mtimeMs >= LOCK_OWNERLESS_STALE_MS ? { ownerless: true } : undefined
   }
 
-  /**
-   * Claims the recovery guard, cleaning one left by a worker that died mid-way.
-   * Losing the claim means another worker is already recovering, so this run
-   * skips instead of racing it.
-   */
   private async claimRecovery(
     guard: string,
   ): Promise<Awaited<ReturnType<typeof open>> | undefined> {
@@ -512,7 +414,6 @@ export class AutomationService {
     return undefined
   }
 
-  /** Removes the lock only while it still belongs to this run. */
   private async releaseLock(
     lock: string,
     owner: AutomationLockOwner,
@@ -541,12 +442,6 @@ export class AutomationService {
     return true
   }
 
-  /**
-   * Names the lock's owner. The file is written aside and renamed into place, so a reader never
-   * sees half an owner: a truncated owner.json reads as "no owner", which a recoverer must not
-   * mistake for a dead one. A crash before the rename leaves no owner file, and the lock is then
-   * recovered by age (see LOCK_OWNERLESS_STALE_MS).
-   */
   private async writeLockOwner(
     lock: string,
     owner: AutomationLockOwner,
@@ -619,8 +514,6 @@ export class AutomationService {
     try {
       await this.writeRun(run)
     } catch (error) {
-      // Starting history is part of claiming the run. A run that was never
-      // recorded must not leave its lock behind.
       await this.releaseLock(lock, owner)
       throw error
     }
@@ -630,8 +523,6 @@ export class AutomationService {
       if (item.modelProfile) args.push('--mpreset', item.modelProfile)
       if (item.thinking) args.push('--thinking', item.thinking)
       if (item.worktree) args.push('--worktree')
-      // The GJC CLI has no step limit option, so the ceiling is recorded on the run
-      // and the model is told what to do on its last step; the timeout still ends it.
       args.push(withLastStepNotice(item.prompt))
       const runtimePath = [
         path.dirname(this.opts.gjcExecutable),
@@ -649,10 +540,6 @@ export class AutomationService {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, PATH: runtimePath },
       })
-      // Install the output and completion listeners synchronously after spawn.
-      // Recording the pid below is file I/O; a child that exits quickly may emit
-      // close before that write resolves, and a listener attached afterwards would
-      // never see it.
       let out = ''
       let err = ''
       child.stdout?.on('data', (b) => {
@@ -664,14 +551,10 @@ export class AutomationService {
       const completion = this.completeChild(
         child,
         this.opts.timeoutMs ?? 1_800_000,
-        // The response must not wait forever for a process that ignored SIGKILL, but
-        // its later exit is still proof the workspace lock is safe to release.
         () => {
           void this.releaseLock(lock, owner).catch(() => undefined)
         },
       )
-      // Record the process a later worker must see as alive when deciding whether
-      // this lock is stale. The worker can exit while its GJC child keeps running.
       await this.recordLockChild(lock, owner, child.pid).catch(() => undefined)
       const result = await completion
       releaseLock = result.confirmed
@@ -687,29 +570,16 @@ export class AutomationService {
       run.error = String(error)
     } finally {
       run.finishedAt = this.now().toISOString()
-      // The run records how its failure is reported, so it is counted before it is
-      // written. Failing to count must not lose the run.
       await this.recordRunOutcome(run).catch((error) => console.error(`Automation ${item.id} outcome could not be counted`, error))
-      // History persistence and lock cleanup are separate obligations: a failure
-      // to write the run must not turn into a permanently held lock.
       try {
         await this.writeRun(run)
       } finally {
-        // A process that never confirmed its exit keeps the lock: releasing it would
-        // let a second run write the same workspace while the first may still be alive.
         if (releaseLock) await this.releaseLock(lock, owner)
       }
     }
     return run
   }
 
-  /**
-   * Waits for the child to actually exit.
-   *
-   * A timeout sends SIGTERM and waits a bounded grace period before SIGKILL. The
-   * promise resolves with `confirmed: false` only when even the forced kill produced
-   * no close event, which is the one case where the caller must keep the lock.
-   */
   private completeChild(
     child: ReturnType<typeof spawn>,
     timeoutMs: number,
@@ -756,21 +626,15 @@ export class AutomationService {
         signal('SIGTERM')
         graceTimer = setTimeout(() => {
           signal('SIGKILL')
-          // SIGKILL also completes asynchronously; hold the lock until close proves
-          // the process is gone instead of trusting the kill call's return value.
           forcedTimer = setTimeout(() => finish(null, false), graceMs)
         }, graceMs)
       }, timeoutMs)
       child.on('error', (error) => {
         childError = String(error)
-        // No pid means the process never started, so no close event is guaranteed.
         if (child.pid === undefined) finish(null, true)
       })
       child.on('close', (code) => {
         if (settled) {
-          // Completion already resolved as unconfirmed. A later close is still the
-          // only proof the process is gone, so hand it to the owner instead of
-          // dropping it on the floor.
           if (!lateExitReported) {
             lateExitReported = true
             onLateExit?.(code)

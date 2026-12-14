@@ -49,7 +49,6 @@ async function mount(overrides: Partial<ComposerProps> = {}) {
   };
 }
 
-/** Presses Shift+Tab on `target` and answers whether anything took the key. */
 async function shiftTab(target: Element): Promise<KeyboardEvent> {
   const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
   await act(async () => {
@@ -114,7 +113,6 @@ describe("the effort shortcut", () => {
   });
 
   it("leaves Shift+Tab alone with a dialog open even when the key is pressed outside it", async () => {
-    // Clicking the picture in the image viewer leaves the focus on the page behind, not in the dialog.
     const cycle = vi.fn();
     const test = await mount({ onCycleThinking: cycle });
     dialog();

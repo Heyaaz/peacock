@@ -56,7 +56,6 @@ describe("AppErrorBoundary", () => {
     });
     expect(host.querySelector("h1")?.textContent).toBe("화면을 표시하지 못했습니다");
     expect(host.querySelector(".app-error__details")?.textContent).toContain("error: Error: shell exploded");
-    // The details carry React's account of where it happened.
     expect(host.querySelector(".app-error__details")?.textContent).toContain("components:");
     expect(logged).toHaveBeenCalledWith(
       "[peacock] the window failed to render:",
@@ -101,7 +100,6 @@ describe("AppErrorScreen", () => {
     });
     const copied = writeText.mock.calls[0]?.[0] as string;
     expect(copied).toContain("error: Error: copy me");
-    // The host said which build this is.
     expect(copied).toContain("app: Peacock 0.4.0");
     expect(host.textContent).toContain("복사했습니다");
     await act(async () => {
@@ -120,7 +118,6 @@ describe("AppErrorScreen", () => {
       button("세부 정보 복사").click();
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("직접 선택해 복사하세요");
-    // The text stays selectable and reachable by keyboard.
     expect(host.querySelector(".app-error__details")?.getAttribute("tabindex")).toBe("0");
   });
 

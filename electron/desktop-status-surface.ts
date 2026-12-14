@@ -9,7 +9,6 @@ import {
 import type { DesktopStatusSurface, StatusMenuEntry } from "./desktop-status.js";
 
 export interface ElectronStatusSurfaceOptions {
-  /** The menu bar template image; its `@2x` sibling is loaded with it. */
   iconPath: string;
   openSession(sessionId: string): void;
   openApp(): void;
@@ -29,7 +28,6 @@ export function electronStatusSurface(
       }
       icon ??= menuBarIcon(options.iconPath);
       tray ??= new Tray(icon);
-      // Without an image an empty title would leave an invisible, unclickable item.
       tray.setTitle(model.title || (icon.isEmpty() ? "Peacock" : ""));
       tray.setToolTip(model.tooltip);
       tray.setContextMenu(
@@ -58,15 +56,8 @@ function menuItem(
   }
 }
 
-/**
- * The menu bar image: Peacock's script P alone, slightly thickened so its thin strokes
- * hold at 16-18px, with the `@2x` file drawn from the same outline. The whole app
- * icon read as noise at this size.
- * The `Template` file name makes macOS tint it for the menu bar's appearance.
- */
 export function menuBarIcon(iconPath: string): NativeImage {
   const image = nativeImage.createFromPath(iconPath);
-  // A missing icon leaves a title-only item rather than no menu bar status at all.
   if (!image.isEmpty()) image.setTemplateImage(true);
   return image;
 }

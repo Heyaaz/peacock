@@ -27,7 +27,6 @@ beforeEach(() => {
   window.localStorage.clear();
   forgetNudgeState();
   forgetNotifyPromptState();
-  // Three days of use already: only the turn decides.
   for (let day = 0; day < 3; day += 1) noteNudgeActiveDay(START + day * DAY);
 });
 
@@ -43,7 +42,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A desktop window; its Notification.permission reads "granted" whatever macOS has been asked. */
 function desktopWindow(): void {
   (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
     settings: { setNotificationPreferences: vi.fn() },
@@ -128,7 +126,6 @@ describe("useTurnNudges", () => {
 
     await render([row("running")]);
 
-    // Notifications on and permission "granted" are the defaults, and not a reason to skip it.
     expect(getNotifyPromptSnapshot()).toEqual({ answered: null, armed: true });
   });
 
@@ -147,7 +144,6 @@ describe("useTurnNudges", () => {
     await render([row("running")]);
 
     expect(getNudgeSnapshot().activeDays).toEqual(["2026-12-04"]);
-    // Not a win by itself.
     expect(getNudgeSnapshot().armed).toBeNull();
   });
 });

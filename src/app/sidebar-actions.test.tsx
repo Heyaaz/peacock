@@ -35,7 +35,6 @@ afterEach(() => {
   host = undefined;
 });
 
-/** The rail with only the callbacks a backend can honour: the rest are left out, as a phone's are. */
 async function mount(callbacks: Record<string, unknown>) {
   host = document.createElement("div");
   document.body.append(host);
@@ -106,9 +105,7 @@ describe("the rail on a backend that cannot start, rename, fork, resume, delete 
     expect(node.querySelector('button[title="새 세션"]')).toBeNull();
     expect(node.querySelector(".session-project-add")).toBeNull();
     expect(node.querySelector('.sidebar-footer button[title="설정"]')).toBeNull();
-    // the grid loses the column the + button was in, or the search field stops short of the edge
     expect(node.querySelector(".sidebar-actions--no-create")).not.toBeNull();
-    // the conversation itself is still there to open
     expect(node.textContent).toContain("대화");
   });
 

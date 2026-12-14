@@ -51,7 +51,6 @@ function row(id: string, overrides: Partial<AgentSession> = {}): AgentSession {
   };
 }
 
-/** What the new-session dialog's approval dropdown shows. */
 const modeLabel = (node: HTMLElement): string | null | undefined =>
   node.querySelector('button.dropdown-trigger[aria-label="승인 방식"] > span')?.textContent;
 
@@ -149,7 +148,6 @@ describe("new session dialog", () => {
       surface: "chat",
       remember: true,
     });
-    // the terminal screen keeps omp's own setting
     const terminalButton = [...node.querySelectorAll("button")].find((button) => button.textContent === "터미널")!;
     await act(async () => terminalButton.click());
     expect(modeLabel(node)).toBe("에이전트 기본값");
@@ -240,7 +238,6 @@ describe("terminal agents in the new session dialog", () => {
     expect(options.find((option) => option.value === "omp")!.disabled).toBe(true);
     expect(node.querySelector<HTMLInputElement>('input[name="session-agent"]:checked')?.value).toBe("claude");
     expect(node.textContent).toContain("설치되어 있지 않습니다");
-    // Claude Code has only its terminal: no screen switch
     expect(node.querySelector(".session-kind-switch")).toBeNull();
     expect(modeLabel(node)).toBe("에이전트 기본값");
     await select(node, "plan");

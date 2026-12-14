@@ -7,22 +7,14 @@ export interface QueueChipProps {
   onPull: () => void;
   onDiscard: () => void;
   onSendNow?: () => void;
-  /** Absent when the entry cannot move that way; the button then stays, disabled, so chips line up. */
   onMoveUp?: () => void;
   onMoveDown?: () => void;
-  /** Reorder buttons render only when the queue has more than one entry. */
   reorderable?: boolean;
   disabled?: boolean;
-  /** This chip is what an Enter in the empty composer delivers right now. */
   enterHint?: boolean;
-  /**
-   * Delivers a waiting steer now. A phone has no Enter to press with an empty
-   * composer, so the touch layout draws this as a button instead of the hint.
-   */
   onDeliverNow?: () => void;
 }
 
-/** Tells the person that an empty Enter delivers this chip now instead of waiting. */
 function EnterHint() {
   return (
     <kbd className="composer-queue-enter" title={t("입력창이 비어 있을 때 Enter를 누르면 지금 단계를 멈추고 바로 반영합니다")}
@@ -30,17 +22,7 @@ function EnterHint() {
   );
 }
 
-/**
- * One held request with explicit send, edit, and discard controls.
- *
- * The chip body pulls the request back into the draft, where the exact text can be
- * edited or sent on its own; the × beside it discards that one entry. `type` is
- * explicit on both: the composer is a form, so a bare button here would submit the
- * draft the user is trying to take a request out of.
- */
 export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMoveDown, reorderable = false, disabled = false, enterHint = false, onDeliverNow }: QueueChipProps) {
-  // Already with the runtime: the chip is a receipt until the transcript records
-  // the message, so it has no pull, discard, or send control to offer.
   if (entry.delivered)
     return (
       <span className="composer-queue-item composer-queue-item--steer composer-queue-item--delivered"

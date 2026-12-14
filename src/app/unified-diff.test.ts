@@ -92,7 +92,6 @@ describe("parseUnifiedDiff", () => {
       ["@@ -1,3 +1,2 @@", " keep", "--- not a header", "-- also removed", "+++ added"].join("\n"),
     );
     const kinds = diff.files[0]?.rows.map((row) => row.kind);
-    // The header counts say two old and two new lines follow; the rest is read by its mark.
     expect(kinds?.slice(0, 3)).toEqual(["hunk", "context", "del"]);
     expect(diff.files).toHaveLength(1);
   });

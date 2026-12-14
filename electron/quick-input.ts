@@ -8,19 +8,11 @@ import type {
   ScreenCaptureResult,
 } from "../shared/quick-input.js";
 
-/** The slice of Electron's `globalShortcut` this module uses, so tests can fake it. */
 export interface GlobalShortcutApi {
   register(accelerator: string, callback: () => void): boolean;
   unregister(accelerator: string): void;
 }
 
-/**
- * Keeps at most one global shortcut registered for the quick input window.
- *
- * `apply` converges on the accelerator it is given, so the settings handler can
- * call it on every save: the same live accelerator is left alone, and a failed
- * one is tried again in case the other app has let go of it.
- */
 export class QuickInputShortcut {
   private current: QuickInputShortcutStatus = { state: "off" };
 
@@ -38,7 +30,6 @@ export class QuickInputShortcut {
     this.release();
     if (!accelerator) return this.current;
     if (!hasModifier(accelerator)) {
-      // A bare key would be taken from every app, typing included.
       this.current = { state: "failed", accelerator, reason: "invalid" };
       return this.current;
     }
@@ -47,7 +38,6 @@ export class QuickInputShortcut {
         ? { state: "registered", accelerator }
         : { state: "failed", accelerator, reason: "unavailable" };
     } catch {
-      // Electron throws a TypeError for an accelerator it cannot parse.
       this.current = { state: "failed", accelerator, reason: "invalid" };
     }
     return this.current;
@@ -73,7 +63,6 @@ const MODIFIERS = new Set([
   "alt", "option", "altgr", "super", "meta",
 ]);
 
-// Shift alone does not count: Shift+A would still capture capital letters.
 function hasModifier(accelerator: string): boolean {
   const parts = accelerator.split("+").map((part) => part.trim().toLowerCase());
   return parts.slice(0, -1).some((part) => MODIFIERS.has(part));
@@ -88,28 +77,18 @@ export type ScreenAccess =
 
 export interface ScreenCaptureOptions {
   directory: string;
-  /** `systemPreferences.getMediaAccessStatus("screen")`. */
   screenAccess(): ScreenAccess;
-  /** Runs `screencapture` and resolves once the user has finished or cancelled. */
   runCapture?(file: string): Promise<void>;
   now?(): number;
-  /** Re-encodes a PNG at `factor` of its size; absent means oversized captures fail. */
   downscale?(png: Buffer, factor: number): Buffer;
 }
 
-/** The attachment limit for an image (`imageAttachment`), checked here so it fails at capture. */
 export const CAPTURE_MAX_BYTES = 10 * 1024 * 1024;
 const DOWNSCALE_FACTOR = 0.7;
 const DOWNSCALE_ATTEMPTS = 8;
 
 const CAPTURE_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Lets the user pick a screen region or window and returns it as a PNG.
- *
- * A denied Screen Recording permission is answered before `screencapture` runs:
- * macOS asks only once, so running it again would show the user nothing new.
- */
 export async function captureScreen(
   options: ScreenCaptureOptions,
 ): Promise<ScreenCaptureResult & { file?: string }> {
@@ -138,13 +117,10 @@ export async function captureScreen(
         message: "캡처가 10 MiB 제한을 초과합니다. 더 작은 영역을 선택해 주세요.",
       };
     }
-    // The submitted file is the one the attachment limit is checked against.
     await writeFile(file, fitted);
     data = fitted;
   }
   if (!data || data.length === 0) {
-    // No file is what both Escape and a refusal leave behind; only the
-    // permission state tells them apart.
     return deniedAccess(options.screenAccess())
       ? { outcome: "permission-denied" }
       : { outcome: "cancelled" };
@@ -184,8 +160,6 @@ function runScreencapture(file: string): Promise<void> {
     const child = execFile(
       "/usr/sbin/screencapture",
       ["-i", "-x", "-t", "png", file],
-      // Escape exits 1 on some macOS releases and 0 on others, so an exit status
-      // is not a failure; the file is the answer. A string code is a spawn error.
       (error) =>
         typeof (error as NodeJS.ErrnoException | null)?.code === "string"
           ? reject(error)
@@ -195,10 +169,6 @@ function runScreencapture(file: string): Promise<void> {
   });
 }
 
-/**
- * Screenshots older than an attachment token's lifetime can no longer be sent,
- * and they may hold whatever was on screen, so they are not kept around.
- */
 async function pruneCaptures(directory: string, now: number): Promise<void> {
   const entries = await readdir(directory).catch(() => [] as string[]);
   await Promise.all(
@@ -213,11 +183,6 @@ async function pruneCaptures(directory: string, now: number): Promise<void> {
   );
 }
 
-/**
- * Deletes every screenshot this feature left behind. Attachment tokens live only
- * in memory, so no capture is referenced before startup or after quit, and the
- * files may hold whatever was on screen.
- */
 export function removeCaptures(directory: string): void {
   let entries: string[];
   try {
@@ -230,7 +195,6 @@ export function removeCaptures(directory: string): void {
     try {
       unlinkSync(path.join(directory, entry));
     } catch {
-      // Already gone, or not ours to remove; the age-based pruning still runs.
     }
   }
 }

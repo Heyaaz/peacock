@@ -13,11 +13,6 @@ import {
 } from "./watch-service.js";
 import type { WatchService } from "./watch-service.js";
 
-/**
- * The watch channels. Every one reads GitHub or changes the app's own watch files, never GitHub, so
- * none asks the person to confirm: starting a watch is the button they pressed. Each payload is
- * checked here before the service sees it.
- */
 export function registerWatchIpcHandlers(service: WatchService, security: IpcSecurity): () => void {
   ipcMain.handle(WATCH_IPC.read, security.guarded(() => service.read()));
   ipcMain.handle(

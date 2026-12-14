@@ -25,7 +25,6 @@ describe("whether the sidebar starts open", () => {
   it("closes it only for the exact stored value", () => {
     expect(parseStoredSidebarOpen("collapsed")).toBe(false);
     expect(parseStoredSidebarOpen("expanded")).toBe(true);
-    // never written, or written by something else: open, which costs one key press if it was wrong
     expect(parseStoredSidebarOpen(null)).toBe(true);
     expect(parseStoredSidebarOpen(undefined)).toBe(true);
     expect(parseStoredSidebarOpen("")).toBe(true);
@@ -96,9 +95,7 @@ describe("dragging the edge", () => {
   });
 
   it("divides the movement by the zoom the shell is drawn at", () => {
-    // 1.1x: 44 screen pixels are 40 of the shell's own
     expect(sidebarWidthFromPointer({ ...start, scale: 1.1, pointerX: 344 })).toBe(332);
-    // a zoom that is not a number is none at all
     expect(sidebarWidthFromPointer({ ...start, scale: 0, pointerX: 340 })).toBe(332);
     expect(sidebarWidthFromPointer({ ...start, scale: Number.NaN, pointerX: 340 })).toBe(332);
   });

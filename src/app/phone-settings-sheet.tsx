@@ -11,10 +11,6 @@ interface ChoiceOption<T extends string> {
   label: string;
 }
 
-/**
- * One setting as a row of buttons: a phone has room for three of them and a finger hits a button
- * more surely than a dropdown's list.
- */
 function PhoneChoice<T extends string>({
   label,
   value,
@@ -53,24 +49,17 @@ export interface PhoneSettingsSheetProps {
   onClose: () => void;
 }
 
-/**
- * The phone's own settings (design M7): theme, language and conversation density, all kept in
- * this browser. Nothing here calls the host: the host's settings window stays on the Mac, where
- * the runtime and folders it changes live.
- */
 export function PhoneSettingsSheet({
   toolViewMode,
   onToolViewModeChange,
   onClose,
 }: PhoneSettingsSheetProps) {
   const languageMode = useLanguageMode();
-  // theme.ts keeps no subscribable state; the sheet reads the stored choice once and follows its own clicks.
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      // The sheet is a modal: Escape closes it and goes no further, so the run behind it keeps going.
       event.preventDefault();
       onClose();
     };

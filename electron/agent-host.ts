@@ -31,21 +31,12 @@ import type { GjcHostProcess } from "./gjc-host-process.js";
 import type { ResolvedMessageInput, SendMessageOptions } from "./gjc-sdk-model.js";
 import type { DeleteSessionOptions } from "./gjc-sdk-lifecycle.js";
 
-/**
- * The calls every session runtime answers for its own sessions.
- *
- * The IPC handlers, remote access, parallel runs and productivity search reach
- * sessions through this and the facets below instead of through
- * `GjcSdkController`, so a second runtime can sit next to GJC behind
- * `AgentRouter` (docs/design/agent-runtime-herdr.md section 5.7).
- */
 export interface AgentHost {
   getConnection(): Promise<BackendConnection>;
   reconnect(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;
   renameSession(sessionId: string, title: string): Promise<void>;
-  /** The title the session list shows, cut to one readable line. */
   sessionTitle(sessionId: string): string | undefined;
   hideSession(sessionId: string): void;
   deleteSession(sessionId: string, options?: DeleteSessionOptions): Promise<void>;
@@ -68,7 +59,6 @@ export interface AgentHost {
   dispose(): void;
 }
 
-/** Messages held for the running turn: steering, follow-ups, and the queue. */
 export interface AgentQueueFacet {
   steerSession(
     sessionId: string,
@@ -83,10 +73,6 @@ export interface AgentQueueFacet {
   flushQueuedNow(sessionId: string): Promise<boolean>;
 }
 
-/**
- * Tool approval cards. The tool id carries no session id, so a router can only
- * place it once ids are namespaced (design section 5.7).
- */
 export interface AgentApprovalFacet {
   toolDecisionInfo(
     toolId: string,
@@ -95,7 +81,6 @@ export interface AgentApprovalFacet {
   resolveToolCall(toolId: string, decision: ToolDecision): Promise<void>;
 }
 
-/** Questions the agent asks the user. */
 export interface AgentQuestionFacet {
   listPendingQuestions(sessionId: string): Promise<QuestionActivity[]>;
   answerQuestion(
@@ -106,14 +91,12 @@ export interface AgentQuestionFacet {
   ): Promise<void>;
 }
 
-/** Goals and workflows. */
 export interface AgentGoalFacet {
   getGoal(sessionId: string): Promise<GoalSnapshot>;
   operateGoal(sessionId: string, operation: GoalOperation): Promise<GoalSnapshot>;
   endWorkflow(sessionId: string, skill: string): Promise<GoalSnapshot>;
 }
 
-/** Model, thinking and session configuration, and the state they produce. */
 export interface AgentModelFacet {
   setSessionConfig(
     sessionId: string,
@@ -124,7 +107,6 @@ export interface AgentModelFacet {
   refreshRuntimeState(sessionId: string): Promise<EffectiveRuntimeState>;
 }
 
-/** Work the runtime does around the turn: side questions, suggestions, compaction, retries, subagents. */
 export interface AgentAssistFacet {
   askSideQuestion(sessionId: string, question: string): Promise<string>;
   suggestNextInput(sessionId: string): Promise<string | null>;
@@ -133,7 +115,6 @@ export interface AgentAssistFacet {
   listSubagents(sessionId: string): Promise<SubagentSnapshot[]>;
 }
 
-/** Saved sessions: the history list, reopening, resuming and forking. */
 export interface AgentHistoryFacet {
   listHistorySessions(): Promise<HistorySession[]>;
   openHistorySession(sessionId: string): Promise<AgentSession>;
@@ -141,17 +122,14 @@ export interface AgentHistoryFacet {
   forkSession(input: {
     sourceSessionId: string;
     title?: string;
-    /** omp's entry to fork from; a runtime without entry ids forks the whole session. */
     entryId?: string;
   }): Promise<AgentSession>;
-  /** Another process holding the session open, which deleting it would have to stop. */
   sessionHostElsewhere(
     sessionId: string,
     options?: { reuseUnchangedIndex?: boolean },
   ): Promise<GjcHostProcess | undefined>;
 }
 
-/** The session's workspace: files, artifacts, the diff and git. */
 export interface AgentWorkspaceFacet {
   getDiff(sessionId: string): Promise<DiffSnapshot>;
   readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent>;
@@ -166,11 +144,9 @@ export interface AgentWorkspaceFacet {
   unstageFiles(sessionId: string, paths: string[]): Promise<GitStatusSnapshot>;
   commitChanges(sessionId: string, message: string): Promise<GitStatusSnapshot>;
   pushChanges(sessionId: string): Promise<GitStatusSnapshot>;
-  /** The folder of the worktree this app made for the session, when it works in one; what a pull request is opened from. */
   sessionWorktreePath(sessionId: string): Promise<string | undefined>;
 }
 
-/** Every optional facet together. */
 export type AgentFacets = AgentQueueFacet &
   AgentApprovalFacet &
   AgentQuestionFacet &
@@ -180,17 +156,8 @@ export type AgentFacets = AgentQueueFacet &
   AgentHistoryFacet &
   AgentWorkspaceFacet;
 
-/**
- * A host that answers every facet: what `GjcSdkController` implements, and
- * what `AgentRouter` exposes to IPC and remote access.
- */
 export type FullAgentHost = AgentHost & AgentFacets;
 
-/**
- * Calls only some runtimes answer, and GJC none: omp's chat reports what fills its
- * context window. The router refuses them as unsupported for a session whose
- * controller lacks them.
- */
 export interface AgentExtrasFacet {
   getContextBreakdown(sessionId: string): Promise<ContextBreakdown | null>;
   cancelSubagent(sessionId: string, subagentId: string): Promise<boolean>;
@@ -200,16 +167,10 @@ export interface AgentExtrasFacet {
   removeQueuedMessage(sessionId: string, text: string, mode: QueuedMessage["mode"]): Promise<boolean>;
   setRuntimeMode(sessionId: string, mode: RuntimeModeId, enabled: boolean): Promise<void>;
   getSessionStats(sessionId: string): Promise<SessionUsageStats>;
-  /** Writes the conversation as an HTML page at `outputPath`; the path it wrote. */
   exportSessionHtml(sessionId: string, outputPath: string): Promise<string>;
   getSessionTree(sessionId: string): Promise<SessionTreeEntry[]>;
   navigateSessionTree(sessionId: string, entryId: string): Promise<string>;
   abortUserShell(sessionId: string): Promise<void>;
-  /**
-   * A first message for a session the app just made. A terminal agent's terminal
-   * is started when it has none, and the call waits until the agent can take input
-   * (a folder-trust dialog is the user's to answer in the terminal).
-   */
   sendFirstMessage(
     sessionId: string,
     input: ResolvedMessageInput,
@@ -217,21 +178,13 @@ export interface AgentExtrasFacet {
   ): Promise<MessageDelivery>;
 }
 
-/** What `AgentRouter` offers: every facet, and the extras it routes to the runtimes that have them. */
 export type RoutingAgentHost = FullAgentHost & AgentExtrasFacet;
 
-/**
- * A runtime registered with the router next to GJC: the core calls, and any
- * facet it has. A facet it lacks is refused as unsupported for its sessions.
- */
 export type AgentRuntimeController = AgentHost &
   Partial<AgentFacets> &
   Partial<AgentExtrasFacet> & {
-    /** A session a remote device may neither see nor drive (a shell, design §5.7). */
     hiddenFromRemote?(sessionId: string): boolean;
-    /** The session one of its tool ids names, for a runtime whose tool ids carry it. */
     sessionOfTool?(toolId: string): string | undefined;
-    /** A terminal runtime's wait-for-ready send; absent on chat runtimes. */
     sendWhenReady?(
       sessionId: string,
       text: string,
@@ -239,10 +192,6 @@ export type AgentRuntimeController = AgentHost &
     ): Promise<MessageDelivery>;
   };
 
-/**
- * A call the session's runtime does not offer, such as a GJC goal on a herdr
- * session. `code` lets a caller tell it from a failure of the call itself.
- */
 export class AgentUnsupportedError extends Error {
   readonly code = "unsupported";
 

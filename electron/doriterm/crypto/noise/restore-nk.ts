@@ -25,7 +25,6 @@ function initialize(holderKey: Uint8Array): SymmetricState {
   return state;
 }
 
-/** Noise NK: -> e, es; <- e, ee. There is no initiator static key to reveal to the holder or restore. */
 export function openRestoreNoise(
   holderKey: Uint8Array,
   ephemeral = generateX25519(),

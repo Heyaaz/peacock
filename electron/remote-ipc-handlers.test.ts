@@ -17,7 +17,6 @@ vi.mock("electron", () => ({
   },
 }));
 
-/** The real wrapper only checks the sender; the test calls the handler directly. */
 const security = {
   guarded: (handler: (...args: unknown[]) => unknown) => handler,
 } as unknown as IpcSecurity;

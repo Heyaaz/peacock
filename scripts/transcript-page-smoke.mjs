@@ -217,7 +217,6 @@ window.agentControlDesktop = {
       const assert = (value, message) => { if (!value) throw Error(message); };
       ${expression}
     })()`);
-    // The turn rail beside the conversation lists every request, loaded or not.
     const openTimeline = async () => {
       await rendererUntil("document.querySelectorAll('.transcript-rail__mark').length >= 45");
     };
@@ -272,8 +271,6 @@ window.agentControlDesktop = {
       transcript.dispatchEvent(new Event('scroll', { bubbles: true }));
     `);
     await rendererUntil("document.querySelector('.transcript-load-earlier button')");
-    // The wheel took the view from the reveal: what the reader keeps is where they scrolled to,
-    // not request 25. Loading earlier pages must hold the request at the top of the view.
     const readingBefore = await win.webContents.executeJavaScript(`(() => {
       const scroller = document.querySelector('.transcript');
       const top = scroller.getBoundingClientRect().top;
@@ -350,8 +347,6 @@ window.agentControlDesktop = {
     const finalText = await transcriptText();
     if (!finalText.includes('USER-BODY-45') || finalText.includes('USER-BODY-25'))
       throw new Error('A stale around-page response overrode the latest page');
-    // Virtualization deliberately does not mount both ends of a 20-request page.
-    // Reveal the latest page's first request without an around read.
     const callsBeforeReveal = (await pageCalls()).length;
     await openTimeline();
     await clickRequest(27);

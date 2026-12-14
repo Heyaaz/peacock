@@ -16,7 +16,6 @@ export interface ShownNotification {
   sessionId: string;
   category: string;
   body: string;
-  /** What macOS did with it: displayed it, or refused (no permission for this app). */
   outcome?: "shown" | "failed";
 }
 
@@ -27,28 +26,6 @@ interface PhaseOne {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * One phase of scripts/hc-agent-smoke.mjs: a real Claude Code (haiku, one short prompt) in a
- * terminal session. Phase 1 creates it, answers the folder-trust prompt, sends one prompt, and
- * checks the session went waiting → idle → running → idle with the wait and the finished turn
- * announced, and that SessionStart recorded the agent's session. Phase 2 is a fresh app: the
- * still-running agent's `/clear` must reach it through the hook relay, then the session is deleted.
- * Phase 3 was Claude Code's chat; Claude Code has no chat screen in the window any more (2dd1f3b),
- * so it is gone and phase 4 is the transcript chat (design §5.5): an omp terminal session opened in
- * the window, switched to its chat, a message sent from the chat composer that must reach the
- * terminal, and the answer that must appear in the chat (one short prompt to a small model), with
- * whether omp reports its state to herdr-core. Phase 5 is a tool approval (design §5.6): a
- * Claude Code in its default permission mode asks to run one Bash command, the card in the window
- * answers it. Phase 6 is a fresh app: the same agent asks again, a paired phone answers through the
- * remote protocol, and a third request answered at the terminal must close its card. Phase 8 is a
- * parallel run (P6): two Claude Code attempts (haiku) in their own worktrees of a throwaway
- * repository, started with no window showing them; their folder-trust dialogs are answered at the
- * terminal as a user would, and each attempt's request must be typed in once and answered.
- * Phase 9 is omp's RPC chat (design §10): a chat created as the new-session dialog makes one, opened
- * in the window with GJC's composer, a reply streamed into it, and one bash `echo` approved from
- * its card. Phase 10 is a fresh app: the same chat lists, opens and reads back with the same item
- * ids, and its omp starts again on the session file. No model call in phase 10.
- */
 export function attachHcAgentSmoke(
   window: BrowserWindow,
   options: {
@@ -56,18 +33,13 @@ export function attachHcAgentSmoke(
     resultPath: string;
     store: TerminalSessionStore;
     notifications: () => readonly ShownNotification[];
-    /** The text on a session's terminal screen now, read from herdr-core. */
     readScreen?: (sessionId: string) => Promise<string>;
-    /** Presses keys in a session's terminal through herdr-core (`terminal.keys`). */
     pressKeys?: (sessionId: string, keys: string[]) => Promise<void>;
-    /** What a phone talks to: the app's router, served by a smoke-only remote server. */
     remote?: { host: RemoteOperationsHost; webRoot: string; version: string };
-    /** omp RPC chats (phases 9 and 10). */
     ompStore?: OmpRpcSessionStore;
     exit: (code: number) => void;
   },
 ): void {
-  // the chat phases wait for an agent to start, a paste, and an answer
   const timeout = setTimeout(() => {
     console.error("herdr agent smoke timed out");
     options.exit(1);
@@ -197,7 +169,6 @@ export function attachHcAgentSmoke(
     await finish(result, ok);
   }
 
-  /** No prompt, no model call: what happens around the folder-trust dialog, for diagnosis. */
   async function phaseProbe(): Promise<void> {
     const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-agent-probe-")));
     const report = (await window.webContents.executeJavaScript(`(async () => {
@@ -246,14 +217,9 @@ export function attachHcAgentSmoke(
     await finish({ phase: 0, ...report }, true);
   }
 
-  /**
-   * The chat beside an agent's terminal: open the session in the window, switch to the chat, send
-   * one short prompt from the chat composer, and see it on the terminal and its answer in the chat.
-   */
   async function phaseChat(agent: "claude" | "omp"): Promise<void> {
     const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), `gajae-${agent}-chat-smoke-`)));
     const title = `${agent} chat smoke`;
-    // a small model for the one prompt: Claude Code's haiku, and the cheapest model this omp has set up
     const launch = agent === "claude" ? { model: "haiku" } : { model: process.env.GAJAE_SMOKE_OMP_MODEL || "opencodex/opengateway/deepseek/deepseek-v4.1-flash-eco" };
     const report = (await window.webContents.executeJavaScript(`(async () => {
       const desktop = window.agentControlDesktop;
@@ -400,16 +366,11 @@ export function attachHcAgentSmoke(
       report.shownAfterToggle === true &&
       report.idsStable === true &&
       result.promptOnTerminal &&
-      // Claude Code reports its state, so its prompt goes from the chat; omp's goes wherever it can
       (agent === "omp" || (report.reported === true && report.sentFromChat === true && report.delivery === "typed"));
     if (!ok) console.error("terminal screen:", JSON.stringify(screen.slice(-1500)));
     await finish(result, ok);
   }
 
-  /**
-   * Creates an agent session, starts its terminal (answering Claude Code's folder-trust dialog), waits
-   * until the agent is ready, then opens it in the window on its chat. No model call.
-   */
   async function openAgent(
     agent: "claude" | "omp",
     title: string,
@@ -468,7 +429,6 @@ export function attachHcAgentSmoke(
     })()`)) as { sessionId?: string; ready?: boolean; skipped?: string; chatShown?: boolean; screen?: string };
   }
 
-  /** Types a prompt into the agent chat's composer and sends it. */
   async function sendFromChat(text: string): Promise<boolean> {
     return (await window.webContents.executeJavaScript(`(async () => {
       const field = document.querySelector(".composer--terminal-agent textarea");
@@ -482,7 +442,6 @@ export function attachHcAgentSmoke(
     })()`)) as boolean;
   }
 
-  /** Waits for an approval card in the window, up to `ms`. */
   async function cardInWindow(ms: number): Promise<{ shown: boolean; text: string | null; banner: boolean }> {
     return (await window.webContents.executeJavaScript(`(async () => {
       const card = () => document.querySelector(".tool-card--approval");
@@ -492,14 +451,12 @@ export function attachHcAgentSmoke(
     })()`)) as { shown: boolean; text: string | null; banner: boolean };
   }
 
-  /** The session's transcript rows, as the window reads them. */
   async function rows(sessionId: string): Promise<{ id: string; kind: string; name?: string; status?: string; command?: string; output?: string }[]> {
     return (await window.webContents.executeJavaScript(
       `window.agentControlDesktop.gjc.getTranscriptPage(${JSON.stringify(sessionId)}).then((page) => page.items)`,
     )) as { id: string; kind: string; name?: string; status?: string; command?: string; output?: string }[];
   }
 
-  /** A tool row that ran `marker`'s command and finished, within `ms`. */
   async function ranTool(
     read: () => Promise<{ id: string; kind: string; name?: string; status?: string; command?: string; output?: string }[]>,
     marker: string,
@@ -516,7 +473,6 @@ export function attachHcAgentSmoke(
     return undefined;
   }
 
-  /** The state a session's row shows now. */
   async function statusOf(sessionId: string): Promise<string | null> {
     return (await window.webContents.executeJavaScript(
       `window.agentControlDesktop.terminal.listSessions().then((rows) => rows.find((row) => row.id === ${JSON.stringify(sessionId)})?.status ?? null)`,
@@ -524,7 +480,6 @@ export function attachHcAgentSmoke(
   }
 
   async function phaseParallel(): Promise<void> {
-    // a throwaway repository with one commit: each attempt's worktree and branch come from it
     const repo = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-parallel-smoke-")));
     const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
     git("init", "-q", "-b", "main");
@@ -558,7 +513,6 @@ export function attachHcAgentSmoke(
       group = await groupNow();
     }
     const sessions = group.attempts.flatMap((attempt) => (attempt.state.sessionId ? [attempt.state.sessionId] : []));
-    // each attempt's agent starts in a folder it has never seen: answer its trust dialog at the terminal
     const trusted: Record<string, boolean> = {};
     const answered = new Set<string>();
     const trustDeadline = Date.now() + 90_000;
@@ -576,14 +530,12 @@ export function attachHcAgentSmoke(
           trusted[sessionId] = true;
           answered.add(sessionId);
         } else if ((await statusOf(sessionId)) === "running" || /OK/.test(screen.slice(-200))) {
-          // no dialog (the folder was trusted already): the request went straight in
           trusted[sessionId] = false;
           answered.add(sessionId);
         }
       }
       await wait(700);
     }
-    // each request typed in once and answered: the transcript holds the prompt and a reply
     const answers: Record<string, { prompt: boolean; reply: string | null }> = {};
     const answerDeadline = Date.now() + 150_000;
     while (Date.now() < answerDeadline && Object.values(answers).filter((answer) => answer.reply).length < sessions.length) {
@@ -595,7 +547,6 @@ export function attachHcAgentSmoke(
       }
       await wait(1000);
     }
-    // global search (⌘K) reads the attempts' transcripts too (P6)
     const hits = (await window.webContents.executeJavaScript(
       `window.agentControlDesktop.productivity.searchTranscripts("exactly the word OK", 40)`,
     )) as { sessionId: string; kind: string }[];
@@ -616,7 +567,6 @@ export function attachHcAgentSmoke(
       answers,
       searchFound: found.length,
     };
-    // the run's sessions go; the repository and its worktrees are this phase's own throwaway folders
     for (const sessionId of sessions)
       await window.webContents.executeJavaScript(`window.agentControlDesktop.terminal.deleteSession(${JSON.stringify(sessionId)}).catch(() => undefined)`);
     for (const attempt of group.attempts) if (attempt.state.worktreePath) execFileSync("git", ["-C", repo, "worktree", "remove", "--force", attempt.state.worktreePath]);
@@ -629,7 +579,6 @@ export function attachHcAgentSmoke(
     await finish(result, ok);
   }
 
-  /** omp's RPC chat (design §10): streamed reply, an approved bash call, rows read back by file id. */
   async function phaseOmpRpcChat(): Promise<void> {
     const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-omp-rpc-smoke-")));
     const title = "omp rpc smoke";
@@ -749,11 +698,6 @@ export function attachHcAgentSmoke(
     await finish(result, ok);
   }
 
-  /**
-   * omp's chat used for real (design §10): an approval that waits (a notification), omp's queue
-   * sent now and taken out while a turn runs, a finished turn (a notification), a tiny subagent and
-   * its conversation, slow mode on and off (restored), and the chat on a paired phone.
-   */
   async function phaseOmpRpcUsage(): Promise<void> {
     const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-omp-usage-smoke-")));
     const title = "omp usage smoke";
@@ -796,7 +740,6 @@ export function attachHcAgentSmoke(
       }
       return false;
     };
-    // 1. a chat whose bash call waits for approval
     const opened = await js<{ skipped?: string; sessionId?: string; cardShown?: boolean }>(`
       const omp = (await desktop.terminal.listAgents()).find((agent) => agent.id === "omp");
       if (!omp?.installed) return { skipped: omp?.reason ?? "omp not installed" };
@@ -816,7 +759,6 @@ export function attachHcAgentSmoke(
     }
     const sessionId = opened.sessionId;
     const permissionNotified = opened.cardShown ? await noted(sessionId, "permission", 10_000) : false;
-    // 2. the approved call sleeps: queue two follow-ups, send one now, take the other out
     const queue = await js<Record<string, unknown>>(`
       const sessionId = ${JSON.stringify(sessionId)};
       const queued = [];
@@ -840,7 +782,6 @@ export function attachHcAgentSmoke(
       return { deliveries, bothShown, removed, promoted, emptied, idle, lastQueued: queued.at(-1) ?? null };
     `);
     const completedNotified = await noted(sessionId, "completed", 15_000);
-    // 3. a tiny subagent, and what it said
     const subagent = await js<Record<string, unknown>>(`
       const sessionId = ${JSON.stringify(sessionId)};
       await wait(1500);
@@ -851,7 +792,6 @@ export function attachHcAgentSmoke(
       const messages = first ? await desktop.gjc.getSubagentMessages(sessionId, first.id).catch((error) => String(error)) : [];
       return { sent, approvals, subagents: list.map((agent) => ({ id: agent.id, status: agent.status, label: agent.label })), messages: Array.isArray(messages) ? messages.map((message) => message.role + ":" + String(message.text).slice(0, 40)) : messages };
     `);
-    // 4. slow mode on and off, back to where it was
     const slow = await js<Record<string, unknown>>(`
       const sessionId = ${JSON.stringify(sessionId)};
       const modes = () => row(sessionId).then((session) => session?.liveStatus?.modes ?? []);
@@ -868,7 +808,6 @@ export function attachHcAgentSmoke(
       const restored = (await modes()).find((mode) => mode.id === "slow");
       return { supported: true, before: before.enabled, flipped: flipped?.enabled, restored: restored?.enabled };
     `);
-    // 5. the chat on a paired phone (the remote server and its PWA)
     let phone: Record<string, unknown> = {};
     if (options.remote) {
       const free = await new Promise<number>((resolve, reject) => {
@@ -887,7 +826,6 @@ export function attachHcAgentSmoke(
         workspace: () => "",
         host: options.remote.host,
         devices: new DeviceStore(path.join(directory, "remote-devices.json")),
-        // never the real Tailscale: this smoke must not touch the owner's Serve config
         tailscale: new TailscaleClient({ binary: path.join(directory, "missing-tailscale") }),
         log: () => undefined,
       });
@@ -944,7 +882,6 @@ export function attachHcAgentSmoke(
       notifications: options.notifications().filter((shown) => shown.sessionId === sessionId).map((shown) => `${shown.category}:${shown.outcome ?? ""}`),
     };
     const subagents = (subagent.subagents as unknown[] | undefined) ?? [];
-    // macOS may refuse to display a notification for a dev app: the call is what is checked
     const notified = (category: string) => options.notifications().some((shown) => shown.sessionId === sessionId && shown.category === category);
     const ok =
       opened.cardShown === true &&
@@ -957,7 +894,6 @@ export function attachHcAgentSmoke(
     await finish(result, ok);
   }
 
-  /** A fresh app: the omp chat of phase 9 lists, opens and reads back with the same ids. */
   async function phaseOmpRpcRestart(): Promise<void> {
     const first = JSON.parse(await readFile(options.resultPath, "utf8")) as { sessionId?: string; ids?: string[] };
     if (!first.sessionId) throw new Error("phase 9 left no session");
@@ -999,10 +935,8 @@ export function attachHcAgentSmoke(
       return;
     }
     const sessionId = opened.sessionId;
-    // a command that writes: Claude Code runs a read-only one (echo) without asking
     const sent = await sendFromChat("Use the Bash tool to run exactly this command and nothing else: touch gajae-approval-one.txt");
     const card = await cardInWindow(90_000);
-    // while the card waits, the agent shows its own dialog too: the hook does not hold it
     const screenWhileWaiting = card.shown ? ((await options.readScreen?.(sessionId)) ?? "") : "";
     const statusWhileWaiting = card.shown ? await statusOf(sessionId) : null;
     const approved = card.shown
@@ -1053,7 +987,6 @@ export function attachHcAgentSmoke(
       workspace: () => "",
       host: options.remote.host,
       devices: new DeviceStore(path.join(directory, "remote-devices.json")),
-      // never the real Tailscale: this smoke must not touch the owner's Serve config
       tailscale: new TailscaleClient({ binary: path.join(directory, "missing-tailscale") }),
       log: () => undefined,
     });
@@ -1075,7 +1008,6 @@ export function attachHcAgentSmoke(
         const response = await fetch(`${origin}${route}`, { method: "POST", headers, body: JSON.stringify({ ...body, operationId: `op-smoke-approval-${operation}` }) });
         return { status: response.status, body: (await response.json()) as Record<string, unknown> };
       };
-      // a read answers `{ result }`
       const phoneRows = async () =>
         (((await get(`/api/sessions/${encodeURIComponent(sessionId)}/transcript-page`)).result as { items?: unknown[] } | undefined)?.items ?? []) as {
           id: string;
@@ -1107,8 +1039,6 @@ export function attachHcAgentSmoke(
         ? await post(`/api/tool-calls/${encodeURIComponent(card.id)}/decision`, { decision: { optionId: "allow_once" } })
         : null;
       const ran = card ? await ranTool(phoneRows, "gajae-approval-two", 90_000) : undefined;
-      // a third request answered at the terminal: its card must not stay behind (each request is a
-      // different command: Claude Code may not ask again for a kind it was allowed in the session)
       await wait(2000);
       const third = await post(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
         input: { text: "Use the Bash tool to run exactly this command and nothing else: rm gajae-approval-one.txt", images: [], files: [] },
@@ -1188,7 +1118,6 @@ export function attachHcAgentSmoke(
     const listed = (await window.webContents.executeJavaScript(
       `window.agentControlDesktop.terminal.listSessions().then((rows) => rows.find((row) => row.id === ${JSON.stringify(first.sessionId)}) ?? null)`,
     )) as { status: string } | null;
-    // the chat of a fresh app reads the transcript the agent kept writing: phase one's turn
     const rows = async (): Promise<{ id: string; kind: string; role?: string; content?: string }[]> =>
       ((await window.webContents.executeJavaScript(
         `window.agentControlDesktop.gjc.getTranscriptPage(${JSON.stringify(first.sessionId)}).then((page) => page.items)`,
@@ -1207,7 +1136,6 @@ export function attachHcAgentSmoke(
       await wait(200);
       after = options.store.get(first.sessionId)?.agentSessionRef;
     }
-    // /clear moved the agent to another transcript: the chat follows it and leaves the old turn
     const oldIds = new Set(beforeClear.map((row) => row.id));
     let afterClear = await rows();
     for (let attempt = 0; attempt < 25 && afterClear.some((row) => oldIds.has(row.id)); attempt += 1) {

@@ -86,7 +86,6 @@ describe("the pinned question when its card cannot be drawn", () => {
   });
 
   it("keeps the window and still lets the question be answered with text", async () => {
-    // Options that are not a list break the full card, which reads their length.
     const onAnswer = await banner([question({ options: null as never })]);
     expect(host.querySelector("#composer")?.textContent).toBe("composer");
     expect(fallback()?.textContent).toContain("Ship it?");
@@ -110,7 +109,6 @@ describe("the pinned question when its card cannot be drawn", () => {
   });
 
   it("keeps the choices that send themselves when only another field broke the card", async () => {
-    // A question that is not text breaks the full card's text parts, but its choices are intact.
     const onAnswer = await banner([question({ question: 42 as never })]);
     expect(fallback()).not.toBeNull();
     const labels = [...host.querySelectorAll(".question-option-label")].map((node) => node.textContent);
@@ -124,7 +122,6 @@ describe("the pinned question when its card cannot be drawn", () => {
   });
 
   it("answers a CLI question bound to its request", async () => {
-    // A control list that is not a list breaks the CLI card, which reads its length.
     const onAnswer = await banner([
       question({
         id: "cli-ask:q1",
@@ -181,7 +178,6 @@ describe("the pinned question when its card cannot be drawn", () => {
     await act(async () => {
       button("No").click();
     });
-    // The second click is held back until the answer is settled.
     expect(onAnswer).toHaveBeenCalledTimes(1);
     expect([...host.querySelectorAll("button")].every((node) => node.disabled)).toBe(true);
   });
@@ -211,7 +207,6 @@ describe("the pinned question when its card cannot be drawn", () => {
     });
     expect(button("No").disabled).toBe(true);
 
-    // Same id, same status, no error: only the request moved on.
     await banner([step("req-2")], onAnswer);
     expect(button("No").disabled).toBe(false);
     await act(async () => {
@@ -225,7 +220,6 @@ describe("the pinned question when its card cannot be drawn", () => {
   });
 
   it("keeps its own try open across steps of a CLI question when it stays mounted", async () => {
-    // Through the banner a new row remounts the stand-in; drawn on its own it must reopen itself.
     const step = (requestId: string): QuestionActivity =>
       question({
         id: "cli-ask:q1",

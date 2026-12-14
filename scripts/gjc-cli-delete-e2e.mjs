@@ -1,9 +1,3 @@
-// A saved session whose broker delete GJC fences with legacy lifecycle history is
-// deleted from the app through GJC's own `/session delete`, and so is one an
-// interactive GJC in a terminal holds open, after the app stops that GJC. Runs
-// against the GJC at GJC_BIN (default `gjc`). Credential-free and isolated: HOME and the agent dir
-// are throwaway, so the interactive GJC imports no credentials from this Mac.
-// Run after a build: `node scripts/gjc-cli-delete-e2e.mjs`.
 import { execFile as execFileCallback, execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { appendFile, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
@@ -51,7 +45,6 @@ const stopBroker = () => {
   try {
     execFileSync('/usr/bin/pkill', ['-f', `broker-internal --agent-dir ${agentDir}`])
   } catch {
-    // pkill exits 1 when nothing matched.
   }
 }
 
@@ -70,8 +63,6 @@ try {
   const transcript = (await transcripts()).find((file) => file.endsWith(`${sessionId}.jsonl`))
   assert(transcript, 'saved transcript')
 
-  // A legacy row (no operationKey) is what fences deletes on a long-used agent
-  // dir. The broker reads it when it starts.
   const legacy = { version: 1, identity: randomBytes(32).toString('hex'), requestHash: randomBytes(32).toString('hex'),
     state: 'accepted', ts: Date.now() - 86_400_000 }
   await appendFile(path.join(agentDir, 'sdk', 'lifecycle-ledger.jsonl'), `${JSON.stringify(legacy)}\n`)
@@ -90,8 +81,6 @@ try {
   const after = await rows()
   assert(after.every((row) => row.live !== true), `no live session left: ${JSON.stringify(after)}`)
 
-  // A terminal's GJC holding a session: the app names it, stops only that pid
-  // once the user agreed, and deletes.
   const secondTranscript = (await transcripts()).find((file) => file.endsWith(`${second.result.sessionId}.jsonl`))
   assert(secondTranscript, 'second saved transcript')
   const terminal = spawnPty(executable, ['--resume', secondTranscript, '--no-mcp', '--no-lsp'], {
@@ -123,16 +112,12 @@ try {
     heldSession: { sessionId: held.sessionId, terminal: holder.terminal, terminalExit, elapsedMs: heldElapsedMs },
   }, null, 2))
 } catch (error) {
-  // A CLI delete failure carries the stage it stopped at and the end of what GJC
-  // printed (#197); without them a rare stall cannot be told apart from a slow one.
   const cause = error?.cause
   if (cause?.stage || cause?.screen)
     console.error(JSON.stringify({ stage: cause.stage, screen: cause.screen }))
   throw error
 } finally {
   controller?.dispose()
-  // The broker and session hosts run from this root and write into it while they
-  // exit, so the directory goes only after the last of them is gone.
   const running = () => {
     try {
       execFileSync('/usr/bin/pgrep', ['-f', root])
@@ -145,7 +130,6 @@ try {
     try {
       execFileSync('/usr/bin/pkill', ['-f', root])
     } catch {
-      // pkill exits 1 when nothing matched.
     }
     await new Promise((resolve) => setTimeout(resolve, 100))
   }

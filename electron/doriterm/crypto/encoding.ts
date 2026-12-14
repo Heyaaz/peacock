@@ -13,7 +13,6 @@ export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** RFC 4648 base32, lowercase, no padding. */
 export function base32Encode(bytes: Uint8Array): string {
   let out = "";
   let buffer = 0;
@@ -30,7 +29,6 @@ export function base32Encode(bytes: Uint8Array): string {
   return out;
 }
 
-/** Inverse of {@link base32Encode}; accepts either case and rejects padding, stray characters and non-zero tail bits. */
 export function base32Decode(text: string): Uint8Array {
   const out = new Uint8Array(Math.floor((text.length * 5) / 8));
   let buffer = 0;

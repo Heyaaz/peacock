@@ -35,7 +35,6 @@ function row(day: string, key: string, name: string, extra: Partial<UsageDayRow>
   };
 }
 
-/** Seven groups, so the chart names five and draws two together as the rest. */
 const NAMES: Record<UsageReportGroupBy, [string, string][]> = {
   model: ["m1", "m2", "m3", "m4", "m5", "m6", "m7"].map((name): [string, string] => [`prov/${name}`, name]),
   project: ["a", "b", "c", "d", "e", "f", "g"].map((name): [string, string] => [`/Users/me/pro/${name}`, ""]),
@@ -195,7 +194,6 @@ describe("usage report panel", () => {
     const busy = bars.find((bar) => bar.getAttribute("aria-label")?.includes("m1"));
     expect(busy?.getAttribute("aria-label")).toMatch(/토큰 [\d,]+/);
     expect(busy?.getAttribute("aria-label")).not.toContain("기타");
-    // 12-11 holds m5, which is charted, and m6 and m7, which are drawn together
     const withRest = bars.find((bar) => bar.getAttribute("aria-label")?.includes("m5"));
     expect(withRest?.getAttribute("aria-label")).toContain("기타");
     const idle = bars[0];
@@ -219,7 +217,6 @@ describe("usage report panel", () => {
     expect(tooltip?.querySelector("strong")?.textContent).toContain("12월 10일");
     expect(tooltip?.textContent).toContain("m1");
     expect(tooltip?.textContent).toContain("합계");
-    // 2026-12-10 holds m1..m4: 4 groups and the total
     expect(tooltip?.querySelectorAll(".usage-tooltip__row")).toHaveLength(5);
 
     await act(async () => {
@@ -277,7 +274,6 @@ describe("usage report panel", () => {
     await click([...host.querySelectorAll(".usage-interval button")].find((button) => button.textContent === "일"));
     expect(last()).toEqual({ range: "12m", interval: "day", groupBy: "model" });
 
-    // a new range forgets the chosen interval and opens on its own default
     await choose(host, "기간", "최근 7일");
     expect(last()).toEqual({ range: "7d", interval: "day", groupBy: "model" });
     await click([...host.querySelectorAll(".usage-interval button")].find((button) => button.textContent === "월"));
@@ -401,7 +397,6 @@ describe("usage report panel", () => {
     const csv = await saved[0]!.blob.text();
     const lines = csv.replace(/^\uFEFF/u, "").trim().split("\r\n");
     expect(lines[0]).toBe("기간 시작,그룹,요청,입력 (캐시 제외),캐시 읽기,캐시 쓰기,출력,합계,비용");
-    // 2026-12-10 has four groups, 2026-12-11 three
     expect(lines).toHaveLength(1 + 4 + 3);
     expect(lines[1]).toBe("2026-12-10,m1,10,7000,21000,0,3500,31500,10.5");
     expect(csv.startsWith("\uFEFF")).toBe(true);

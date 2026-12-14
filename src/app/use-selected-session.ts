@@ -64,9 +64,6 @@ export function useGoal(
     goalRescheduleRef.current = (snapshot) => {
       if (active) schedule(snapshot);
     };
-    // Goal and todo state advance at tool-call pace, not at streaming pace. No
-    // active goal backs off to 30s; a goal operation reschedules immediately from
-    // the snapshot it already received instead of issuing another query.
     queueMicrotask(refresh);
     const refreshOnVisible = (): void => {
       if (document.hidden) return;
@@ -85,16 +82,10 @@ export function useGoal(
   return { goal, setGoal, goalRescheduleRef, goalBusySessionId, setGoalBusySessionId };
 }
 
-/** Whether a status is a turn in progress: the agent is not asking for the next request yet. */
 function turnOn(status: AgentSession["status"] | undefined): boolean {
   return status === "running" || status === "starting" || status === "waiting";
 }
 
-/**
- * How many turns of the selected session have ended since it was selected: the count goes up when its
- * status leaves a turn in progress. What its folder holds is worth reading again then, not at every
- * status change, which a terminal agent makes often.
- */
 export function useTurnEnds(
   sessionId: string | undefined,
   status: AgentSession["status"] | undefined,
@@ -106,10 +97,6 @@ export function useTurnEnds(
   return track.sessionId === sessionId ? track.ended : 0;
 }
 
-/**
- * The selected session's git status, read when it is selected, when one of its turns ends
- * (`turnEnds`) and when the window gets focus back; never on a status change that is not a turn's end.
- */
 export function useGitStatus(
   backend: AgentBackend,
   selectedSessionId: string | undefined,
@@ -147,15 +134,6 @@ export function useGitStatus(
   return selectedGit;
 }
 
-/**
- * The selected session's changed files, read when the panel opens and when the session changes.
- * `followTurns` (a session's turn count, from `useTurnEnds`) keeps an open panel current: it is read
- * again when a turn ends and when the window gets focus back, and `followedReads` counts those reads.
- *
- * The panel can show everything or only the latest turn (`diffScope`, remembered per session; one that was
- * never chosen for starts on everything). While it shows a turn it follows `turnEnds` as well, so the turn
- * it reads is never an old one just because the session is not one that follows its turns.
- */
 export function useDiff(
   backend: AgentBackend,
   diffOpen: boolean,
@@ -165,7 +143,6 @@ export function useDiff(
   followTurns?: number,
   turnEnds?: number,
 ) {
-  // what each session was last shown as; a session never chosen for is shown everything
   const [scopeChoices, setScopeChoices] = useState<Readonly<Record<string, DiffScope>>>({});
   const diffScope: DiffScope = (selectedId ? scopeChoices[selectedId] : undefined) ?? "all";
   const setDiffScope = useCallback(
@@ -178,8 +155,6 @@ export function useDiff(
   const [followedReads, setFollowedReads] = useState(0);
   const diffOpenRef = useRef(diffOpen);
   diffOpenRef.current = diffOpen;
-  // Every diff belongs to the session it was requested for; bumping this drops
-  // an answer that arrives after the user moved on.
   const diffRequestRef = useRef(0);
   const [diffLoading, setDiffLoading] = useState(false);
 
@@ -211,9 +186,6 @@ export function useDiff(
     }
   }, [backend, selectedId, sessionWorkspace, diffScope]);
 
-  // A session switch invalidates the diff already on screen and anything still in
-  // flight, so those patches can never be read -- or acted on -- under the new
-  // session.
   useEffect(() => {
     diffRequestRef.current += 1;
     setDiff(null);
@@ -228,8 +200,6 @@ export function useDiff(
     const seen = seenTurns.current;
     seenTurns.current = { selectedId, followed, diffScope };
     if (!following || !selectedId || !diffOpen) return;
-    // a turn ended on the session that was already shown: not a session switch or a change of what is
-    // shown, which read on their own
     if (seen.selectedId === selectedId && seen.diffScope === diffScope && seen.followed !== followed) {
       setFollowedReads((count) => count + 1);
       void refreshDiff();

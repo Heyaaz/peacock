@@ -25,7 +25,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** What the shell does with an announcement: a state of its own, and a stable way to clear it. */
 function Host({ onRender }: { onRender: (state: typeof shown) => void }) {
   const [notice, setNotice] = useState("");
   const clear = useCallback(() => setNotice(""), []);
@@ -64,7 +63,6 @@ describe("an announcement", () => {
     await act(async () => shown.show("하나"));
     await advance(NOTICE_LIFETIME_MS - 500);
     await act(async () => shown.show("둘"));
-    // the first one's time would have been up here; the second one has its own
     await advance(1_000);
     expect(shown.notice).toBe("둘");
     await advance(NOTICE_LIFETIME_MS);

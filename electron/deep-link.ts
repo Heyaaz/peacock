@@ -2,20 +2,11 @@ import path from "node:path";
 import type { SessionShortcut } from "../shared/settings-ipc.js";
 
 export const DEEP_LINK_PROTOCOL = "peacock:";
-/** The scheme before the rename, still honoured: links saved in notes, shortcuts and scripts keep working. */
 export const LEGACY_DEEP_LINK_PROTOCOL = "gajae:";
 const DEEP_LINK_PROTOCOLS: readonly string[] = [DEEP_LINK_PROTOCOL, LEGACY_DEEP_LINK_PROTOCOL];
 export const DEEP_LINK_PROMPT_LIMIT = 20_000;
 const SESSION_ID_LIMIT = 256;
 
-/**
- * What one peacock:// URL (or gajae://, its name before the rename) asks a window to do.
- * Anything that is not such a link is `undefined` and ignored. A link the app recognizes
- * but cannot honour becomes `invalidLink`, so the user who clicked it is told why nothing opened.
- *
- * - `peacock://new?prompt=…&path=…` opens the new-session dialog, never a session.
- * - `peacock://session/<id>` opens a session the window knows.
- */
 export function sessionShortcutForDeepLink(
   url: string,
   isDirectory: (candidate: string) => boolean,

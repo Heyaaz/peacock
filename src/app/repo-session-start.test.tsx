@@ -128,14 +128,11 @@ describe("planning a session from GitHub work", () => {
     expect(prefill.prompt).toContain("FAIL expected 1 got 2");
     expect(prefill.prompt).toContain("32KB");
     expect(prefill.prompt).toContain(LOG.runs[0]!.url);
-    // The main working tree has the default branch: the fix runs there, not in a copy.
     expect(prefill).toMatchObject({ workspace: ROOT, isolation: "workspace" });
     expect(prefill.workLink).toEqual({ kind: "ci", branch: "main", url: LOG.runs[0]!.url });
   });
 
   it("runs a fork's CI fix on the pull's own head, never on this repository's branch of the same name", () => {
-    // A `contributor:main` pull named the base repository's main, so the session
-    // was placed in the user's own main checkout with code that is not the pull's.
     const fork = { ...PULL, headRefName: "main", crossRepository: true };
     const prefill = ciSessionPrefill(snapshot(), { kind: "pull", pull: fork }, LOG);
     expect(prefill).toMatchObject({

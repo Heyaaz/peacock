@@ -79,7 +79,6 @@ export function byteLinkToHcTransport(link: ByteLink): HcTransport {
       try {
         link.close();
       } catch {
-        // already closed
       }
       finish(undefined);
     },
@@ -100,12 +99,10 @@ export function bridgeSecureLinkToHcTransport(secure: ByteLink, hc: HcTransport)
     try {
       secure.close();
     } catch {
-      // ignore
     }
     try {
       hc.kill();
     } catch {
-      // ignore
     }
   };
 
@@ -129,7 +126,6 @@ export function bridgeSecureLinkToHcTransport(secure: ByteLink, hc: HcTransport)
         secure.send(chunk);
       }
     } catch {
-      // pipe or link ended
     } finally {
       closeBoth();
     }

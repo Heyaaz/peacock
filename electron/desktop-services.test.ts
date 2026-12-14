@@ -31,8 +31,6 @@ describe('ManagementService', () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'gajae-stats-size-'))
     try {
       const executable = path.join(directory, 'gjc')
-      // Real executable path: runStatsJson streams stats to a file and accepts up to
-      // 16 MiB, while the other commands stay on the 4 MiB JSON path.
       await writeFile(executable, `#!/usr/bin/env node
 const args = process.argv.slice(2)
 if (args[0] === 'stats') {

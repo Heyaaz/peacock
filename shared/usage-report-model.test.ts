@@ -31,7 +31,6 @@ function inZone(zone: string): void {
   process.env.TZ = zone;
 }
 
-/** Friday 2026-12-11, midday where the machine is. */
 const now = (): Date => new Date(2026, 11, 11, 12, 0, 0);
 
 function row(day: string, key: string, tokens: number, extra: Partial<UsageDayRow> = {}): UsageDayRow {
@@ -88,7 +87,6 @@ describe("range", () => {
 
   it("stays on calendar days across a daylight-saving change", () => {
     inZone("America/Los_Angeles");
-    // 2026-11-01 has 25 hours in Los Angeles
     const bounds = usageRangeBounds({ from: "2026-10-28", to: "2026-11-03" });
     expect(bounds.toMs - bounds.fromMs).toBe((7 * 24 + 1) * 3_600_000);
     expect(new Date(bounds.fromMs).getHours()).toBe(0);
@@ -98,9 +96,9 @@ describe("range", () => {
 
 describe("periods", () => {
   it("starts weeks on Monday", () => {
-    expect(bucketStart("2026-12-07", "week")).toBe("2026-12-07"); // Monday
-    expect(bucketStart("2026-12-13", "week")).toBe("2026-12-07"); // Sunday
-    expect(bucketStart("2026-12-14", "week")).toBe("2026-12-14"); // next Monday
+    expect(bucketStart("2026-12-07", "week")).toBe("2026-12-07");
+    expect(bucketStart("2026-12-13", "week")).toBe("2026-12-07");
+    expect(bucketStart("2026-12-14", "week")).toBe("2026-12-14");
     expect(bucketStart("2026-12-11", "month")).toBe("2026-12-01");
     expect(bucketStart("2026-12-11", "day")).toBe("2026-12-11");
   });
@@ -148,12 +146,12 @@ describe("report", () => {
   it("adds days into Monday-start weeks and keeps the range's totals", () => {
     const report = buildUsageReport(
       [
-        row("2026-12-06", "a", 10, { cost: 1, failedRequests: 1 }), // Sunday of the week of 11-30
-        row("2026-12-07", "a", 20, { cost: 2 }), // Monday
+        row("2026-12-06", "a", 10, { cost: 1, failedRequests: 1 }),
+        row("2026-12-07", "a", 20, { cost: 2 }),
         row("2026-12-07", "b", 5, { cost: 0.5 }),
         row("2026-12-11", "a", 1, { cost: 0.25 }),
-        row("2026-11-11", "a", 999), // before the range
-        row("2026-12-12", "a", 999), // after it
+        row("2026-11-11", "a", 999),
+        row("2026-12-12", "a", 999),
       ],
       query,
       now(),

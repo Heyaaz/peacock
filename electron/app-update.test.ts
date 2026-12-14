@@ -221,9 +221,6 @@ describe("AppUpdateMonitor", () => {
   });
 
   it("still answers and announces when the announcement cannot be saved", async () => {
-    // An automatic check runs as `void check()`, so a throwing write was an
-    // unhandled rejection in the main process; a check from settings showed an
-    // error although the release had been read.
     const userData = mkdtempSync(path.join(tmpdir(), "gajae-update-"));
     mkdirSync(path.join(userData, "agent-control-desktop-state.json.tmp"));
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);

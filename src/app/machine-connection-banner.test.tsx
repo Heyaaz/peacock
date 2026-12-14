@@ -49,7 +49,6 @@ function meshState(machines: RemoteMachineSummary[]): MeshState {
   return { machines } as MeshState;
 }
 
-/** A mesh bridge whose machines the test changes; `connect` is what `connectMachine` answers. */
 function fakeBridge(initial: RemoteMachineSummary[]) {
   const bridge = {
     machines: initial,
@@ -168,7 +167,6 @@ describe("useMachineConnection", () => {
   it("shows the line only after the machine has stayed away for a moment", async () => {
     const bridge = fakeBridge([machine("disconnected")]);
     const { container, out } = await mount(bridge, ["m-home"]);
-    // Lost, but a restored session dials it a moment after launch: no flash yet.
     expect(out.current?.isLost("m-home")).toBe(true);
     expect(container.querySelector(".connection-banner")).toBeNull();
 
@@ -179,7 +177,6 @@ describe("useMachineConnection", () => {
   });
 
   it("never shows the line for a machine that connects within the grace period", async () => {
-    // A session restored at launch dials its machine a moment after the first read.
     const bridge = fakeBridge([machine("connecting")]);
     const { container } = await mount(bridge, ["m-home"]);
     await advance(1_000);
@@ -271,7 +268,6 @@ describe("useMachineConnection", () => {
     await advance(MACHINE_NOTICE_DELAY_MS);
     expect(container.querySelector(".connection-banner")).not.toBeNull();
 
-    // Back to a local session: the line goes and the reads stop.
     await rerender([undefined]);
     expect(container.querySelector(".connection-banner")).toBeNull();
     const reads = bridge.getState.mock.calls.length;

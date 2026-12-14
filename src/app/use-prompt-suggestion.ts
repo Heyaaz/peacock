@@ -10,16 +10,12 @@ import type { SuggestionContext } from "./prompt-suggestion";
 
 export interface PromptSuggestionOptions {
   context: SuggestionContext;
-  /** Absent when the backend cannot suggest: nothing is ever requested. */
   request?: (sessionId: string) => Promise<string | null>;
 }
 
 export interface PromptSuggestion {
-  /** The ghost text to show, only while it still applies. */
   text: string | null;
-  /** Asks for a suggestion after a turn ended normally. */
   trigger: () => void;
-  /** Hands the suggestion over for the draft and clears it. */
   accept: () => string | null;
   dismiss: () => void;
 }
@@ -29,7 +25,6 @@ export function usePromptSuggestion({
   request,
 }: PromptSuggestionOptions): PromptSuggestion {
   const [state, dispatch] = useReducer(suggestionReducer, IDLE_SUGGESTION);
-  // The async callbacks below read what the last committed render saw.
   const latest = useRef({ context, request, text: null as string | null });
   const nextRequestId = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);

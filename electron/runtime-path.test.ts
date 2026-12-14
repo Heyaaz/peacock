@@ -31,10 +31,6 @@ describe('runtimePath', () => {
 
 describe('gjcPathCandidates', () => {
   it('follows PATH order so the app picks the same gjc as the shell', () => {
-    // The app used a fixed preference list that put ~/.bun/bin ahead of
-    // ~/.local/bin regardless of PATH. A stale install in the preferred
-    // directory then shadowed the newer one the terminal ran, and upgrading the
-    // visible gjc left the app on the old version.
     const local = path.join(homedir(), '.local/bin')
     const bun = path.join(homedir(), '.bun/bin')
     const candidates = gjcPathCandidates(`${local}:${bun}`)
@@ -55,8 +51,6 @@ describe('gjcPathCandidates', () => {
   })
 
   it("searches GJC's own installer target first", () => {
-    // scripts/install.sh installs to $GJC_INSTALL_DIR (default ~/.local/bin), so a
-    // user who redirected the install must not have the app look elsewhere.
     const custom = '/opt/gjc/bin'
     const candidates = gjcPathCandidates('/usr/bin', custom)
 
@@ -77,10 +71,6 @@ describe('gjcPathCandidates', () => {
   })
 
   it('prefers the installer target when a Finder launch gives PATH no opinion', () => {
-    // A Finder-launched app inherits only the system directories, so PATH cannot
-    // express a preference. The installer's ~/.local/bin must win over a stale
-    // Bun global install, which otherwise shadows the current gjc on every launch
-    // from the .app and fails with "Unknown option --scope".
     const candidates = gjcPathCandidates('/usr/bin:/bin:/usr/sbin:/sbin')
 
     expect(candidates).toContain(path.join(homedir(), '.local/bin/gjc'))

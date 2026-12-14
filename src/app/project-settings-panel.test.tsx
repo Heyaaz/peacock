@@ -41,7 +41,6 @@ function field(container: HTMLElement, label: string): HTMLTextAreaElement {
 
 async function type(element: HTMLTextAreaElement, value: string) {
   await act(async () => {
-    // React tracks the value through the prototype's setter
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -73,7 +72,6 @@ describe("settingsOfDraft", () => {
 describe("ProjectSettingsPanel", () => {
   it("offers the known projects and the saved one, and shows the saved settings of the first", async () => {
     const container = await renderPanel({ listProjectSettings: async () => ENTRIES, setProjectSettings: vi.fn() }, [{ root: "/work/alpha" }]);
-    // alpha and zeta, by name: alpha has none saved
     expect(container.querySelector(".dropdown-trigger")?.textContent).toBe("alpha");
     expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
     expect(field(container, "setup 스크립트").value).toBe("");

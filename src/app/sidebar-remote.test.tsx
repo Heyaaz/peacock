@@ -150,7 +150,6 @@ describe("Remote terminal sidebar model & UI", () => {
       onOpenRemoteFiles: noop,
     };
 
-    // Korean
     setLanguageMode("ko");
     const koOptions = projectSelectorOptions(projects);
     expect(koOptions.find((o) => o.value === remoteProjectId("m-build"))?.label).toBe("원격: build-box");
@@ -160,7 +159,6 @@ describe("Remote terminal sidebar model & UI", () => {
     expect(koMarkup).toContain("vps-tokyo");
     expect(koMarkup).toContain("build-box");
 
-    // English
     setLanguageMode("en");
     const enOptions = projectSelectorOptions(projects);
     expect(enOptions.find((o) => o.value === remoteProjectId("m-build"))?.label).toBe("Remote: build-box");

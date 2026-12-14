@@ -24,14 +24,10 @@ import { showsResult } from "./use-browser-handoff";
 export interface BrowserPaneProps {
   paneId?: string;
   initialUrl: string;
-  /** When set, `localhost` URLs are automatically tunneled to this paired remote machine via E2EE. */
   machineId?: string;
   onClose: () => void;
-  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
-  /** Told when the pane is mounted and when it goes away, for the shell's banner (#242). */
   onMountedChange?: (mounted: boolean) => void;
-  /** The request whose ending line was closed, kept by the shell so it stays closed across reopening. */
   dismissedResult?: string;
   onDismissResult?: (requestId: string) => void;
 }
@@ -99,16 +95,10 @@ export function BrowserPane({
   const hostRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
-  // The address the bar shows, and what the person has typed over it. The draft is theirs until they
-  // press Enter or Escape: the page's own state arrives every time it loads or retitles itself, and
-  // used to overwrite a half-typed address (#278).
   const [address, setAddress] = useState(initialUrl);
   const [draft, setDraft] = useState<string | null>(null);
-  // Whether the person's keys are in the bar, kept apart from `draft` so the state listener reads it as it is now.
   const addressFocused = useRef(false);
-  // The page's address as last reported, to tell the page going somewhere from it only reporting again.
   const seenUrl = useRef(initialUrl);
-  // Whether the mouse button now held down is the one that focuses the bar (see its onMouseUp).
   const clickFocusing = useRef(false);
   const [resolvedUrl, setResolvedUrl] = useState(initialUrl);
   const [remoteBadge, setRemoteBadge] = useState<string | undefined>(undefined);
@@ -126,7 +116,6 @@ export function BrowserPane({
     canGoForward: false,
   });
 
-  // Resolve remote localhost URLs through E2EE loopback tunnel when machineId is present
   useEffect(() => {
     let active = true;
     const resolve = async (): Promise<void> => {
@@ -152,7 +141,6 @@ export function BrowserPane({
     };
   }, [initialUrl, machineId, meshBridge]);
 
-  // Subscribe to main-process navigation & agent-grant state updates
   useEffect(() => {
     if (!bridge) return;
     return bridge.onState((next) => {
@@ -161,9 +149,6 @@ export function BrowserPane({
       if (next.url && !remoteBadge) setAddress(next.url);
       if (next.url !== seenUrl.current) {
         seenUrl.current = next.url;
-        // The page went somewhere (a link, a redirect, the agent): a draft the person has left the bar
-        // with belongs to the page before, and would sit beside the new page's lock. One still being
-        // typed is theirs, as is one that only gets a new title or load state, which leaves the address.
         if (!addressFocused.current) setDraft(null);
       }
       if (!next.agentControl) {
@@ -172,7 +157,6 @@ export function BrowserPane({
     });
   }, [bridge, paneId, remoteBadge]);
 
-  // Navigate when resolvedUrl changes
   const lastNavigated = useRef(resolvedUrl);
   useEffect(() => {
     if (!bridge || resolvedUrl === lastNavigated.current) return;
@@ -180,7 +164,6 @@ export function BrowserPane({
     void bridge.command(paneId, { kind: "navigate", url: resolvedUrl });
   }, [bridge, paneId, resolvedUrl]);
 
-  // Sync WebContentsView bounds with the placeholder container & hide while DOM overlays are open
   useEffect(() => {
     const el = hostRef.current;
     if (!el || !bridge) return;
@@ -285,7 +268,6 @@ export function BrowserPane({
     void bridge.command(paneId, { kind: "find", text: findQuery, forward, next: true });
   };
 
-  /** Back, forward, reload and stop leave what was being typed: the bar goes back to following the page. */
   const runPaneCommand = (command: BrowserPaneCommand): void => {
     setDraft(null);
     void bridge?.command(paneId, command);
@@ -293,12 +275,8 @@ export function BrowserPane({
 
   const handleNavigate = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    // Words that are not an address become a search here, before the remote tunnel looks at the host:
-    // `localhost:5173` only names this machine's port once it has its scheme.
     const raw = addressFromTyped(draft ?? address);
     if (!bridge || raw === null) return;
-    // The bar shows where it is going until the page reports where it is, instead of falling back to
-    // the old address in between.
     setDraft(null);
     setAddress(raw);
     const go = async (): Promise<void> => {
@@ -310,15 +288,12 @@ export function BrowserPane({
           await bridge.command(paneId, { kind: "navigate", url: res.url });
           return;
         } catch {
-          // fall through to direct navigation
         }
       }
       setRemoteBadge(undefined);
       await bridge.command(paneId, { kind: "navigate", url: raw });
     };
     await go();
-    // Typed to read the page, so the keys go to the page now, and the next click in the bar
-    // selects the address again to type over (as Chrome's address bar does).
     addressInputRef.current?.blur();
     void bridge.command(paneId, { kind: "focus", on: "page" });
   };
@@ -327,7 +302,6 @@ export function BrowserPane({
   const control = activeControl?.control ?? "agent";
   const helpRequest = activeControl?.request;
 
-  // Handing the page to the person and back (#242). Taking it puts the keyboard on the page.
   const handoffStep = useCallback(
     async (step: (id: string) => Promise<void>): Promise<boolean> => {
       if (!bridge) return false;
@@ -353,8 +327,6 @@ export function BrowserPane({
     if (bridge) void handoffStep((id) => bridge.handBack(id));
   }, [bridge, handoffStep]);
 
-  // How the last request ended stays in the bar until the next request, until the person takes the
-  // page again, or until they close the line (kept by the shell; here only for a pane on its own).
   const [ownDismissed, setOwnDismissed] = useState<string | undefined>(undefined);
   const dismissed = onDismissResult ? dismissedResult : ownDismissed;
   const showResult = showsResult(control, helpRequest, dismissed);
@@ -421,7 +393,6 @@ export function BrowserPane({
             type="text"
             value={draft ?? address}
             onChange={(e) => setDraft(e.target.value)}
-            // Focused by a click or Tab, the whole address is selected to be typed over, as in Chrome.
             onMouseDown={(e) => {
               clickFocusing.current = document.activeElement !== e.currentTarget;
             }}
@@ -432,15 +403,11 @@ export function BrowserPane({
             onBlur={() => {
               addressFocused.current = false;
             }}
-            // A click that focuses the bar ends in a mouseup, which puts the caret where the pointer is
-            // and drops the selection the focus just made. Stopping that one mouseup keeps the address
-            // selected; a click in the bar once it has focus is left alone, to place the caret.
             onMouseUp={(e) => {
               if (clickFocusing.current) e.preventDefault();
               clickFocusing.current = false;
             }}
             onKeyDown={(e) => {
-              // Escape while an input method is composing belongs to the composition, not to the bar.
               if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
               e.preventDefault();
               setDraft(null);

@@ -39,7 +39,6 @@ function bindScroll(element: HTMLElement) {
       scrollTop = Number(value);
     },
   });
-  // happy-dom lays nothing out: report the column the way the browser would, 44px under the top.
   const windowElement = element.querySelector(".transcript-window");
   if (windowElement instanceof HTMLElement) {
     windowElement.getBoundingClientRect = () =>
@@ -124,7 +123,6 @@ describe("the turn rail beside a conversation", () => {
     const { element, scroll } = await render(CONVERSATION);
     await scrollTo(element, scroll, 0);
     expect(current()).toBe(0);
-    // The rows are estimated at 140px: turns start at 0, 280 and 560 under a 44px header.
     await scrollTo(element, scroll, 400);
     expect(current()).toBe(1);
     await scrollTo(element, scroll, 600);
@@ -147,7 +145,6 @@ describe("the turn rail beside a conversation", () => {
     await act(async () => host?.querySelector<HTMLButtonElement>(".scroll-to-latest[data-active='true']")?.click());
     await wait(300);
     expect(host?.querySelector(".scroll-to-latest[data-active='true']")).toBeNull();
-    // The same mark again: the reveal is asked for afresh, not remembered as already done.
     await act(async () => marks()[0]?.click());
     await wait(50);
     expect(host?.querySelector(".scroll-to-latest[data-active='true']")).not.toBeNull();

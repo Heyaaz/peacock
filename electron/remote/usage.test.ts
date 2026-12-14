@@ -57,7 +57,6 @@ describe("redactModelUsageForRemote", () => {
     expect(claude.rows.map((row) => row.active)).toEqual([true, undefined]);
     expect(claude.rows[0]!.windows).toEqual(report().sources[0]!.rows[0]!.windows);
     expect(claude.recordedAt).toBe("2026-12-11T00:00:00.000Z");
-    // two cards cannot share a React key, so the labels stay distinct
     expect(new Set(claude.rows.map((row) => row.label)).size).toBe(2);
   });
 

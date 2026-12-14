@@ -30,7 +30,6 @@ const DAY = 24 * 60 * 60 * 1000;
 
 class FakeStorage implements DraftStorage {
   readonly data = new Map<string, string>();
-  /** A write is refused when its value is longer than this: the quota. */
   quota = Number.POSITIVE_INFINITY;
   sets = 0;
   get length(): number {
@@ -230,7 +229,6 @@ describe("how much of a draft is kept", () => {
     storage = new FakeStorage();
   });
 
-  /** A kept draft with `text` characters of words and `pasted` of paste, written as a page that kept it would have. */
   function seedOther(sessionId: string, { text = 0, pasted = 0 }: { text?: number; pasted?: number }): void {
     storage.setItem(
       draftKey(sessionId),
@@ -264,7 +262,6 @@ describe("how much of a draft is kept", () => {
     seedOther("a", { pasted: DRAFT_ALL_PASTES_MAX_CHARS - 50_000 });
     writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
     expect(readStoredDraft("b", storage, NOW)).toMatchObject({ text: "half written", pastes: [] });
-    // Room enough for the same pastes in a store with less in it.
     storage.removeItem(draftKey("a"));
     seedOther("a", { pasted: 100_000 });
     writeStoredDraft("b", content({ pastes: ["p".repeat(100_000)] }), storage, NOW);
@@ -290,10 +287,8 @@ describe("how much of a draft is kept", () => {
     const attachments = [{ kind: "image" as const, name: "a.png" }];
     writeStoredDraft("s1", content({ text: "t".repeat(5_000), attachments }), storage, NOW);
     expect(readStoredDraft("s1", storage, NOW)).toMatchObject({ text: "t".repeat(5_000), pastes: [], attachments });
-    // A draft with pastes of its own does not lose its words to them either.
     writeStoredDraft("s1", content({ text: "t".repeat(5_000), pastes: ["p".repeat(5_000)] }), storage, NOW);
     expect(readStoredDraft("s1", storage, NOW)).toMatchObject({ text: "t".repeat(5_000), pastes: [] });
-    // The other draft is left as it was.
     expect(readStoredDraft("a", storage, NOW)?.pastes).toHaveLength(1);
   });
 
@@ -340,12 +335,10 @@ describe("attachments a kept draft names that are not back", () => {
 
   it("matches an @ file by its path, and anything else by kind and name", () => {
     holdUnrestoredAttachments("s1", [mention]);
-    // Another file of the same name, from another folder, is not the one asked for.
     const other = { kind: "file" as const, name: "a.ts", label: "lib/a.ts" };
     expect(withUnrestoredAttachments("s1", content({ attachments: [other] })).attachments).toEqual([other, mention]);
     expect(withUnrestoredAttachments("s1", content({ attachments: [mention] })).attachments).toEqual([mention]);
     holdUnrestoredAttachments("s2", [log]);
-    // The same name as another kind is not it either.
     expect(
       withUnrestoredAttachments("s2", content({ attachments: [{ kind: "image", name: "dropped.log" }] })).attachments,
     ).toHaveLength(2);
@@ -357,7 +350,6 @@ describe("attachments a kept draft names that are not back", () => {
     expect(releaseUnrestoredAttachments("s1")).toBe(true);
     expect(withUnrestoredAttachments("s1", content({ attachments: [mention] })).attachments).toEqual([mention]);
     expect(releaseUnrestoredAttachments("s1")).toBe(false);
-    // Another session's are still waiting.
     expect(withUnrestoredAttachments("s2", content()).attachments).toEqual([log]);
   });
 

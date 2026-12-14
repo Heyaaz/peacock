@@ -5,14 +5,6 @@ interface LazyViewBoundaryState {
   failed: boolean;
 }
 
-/**
- * Keeps a failed screen chunk from blanking the rest of the app.
- *
- * The first paint does not need these screens, so they load on demand. A stale
- * deployment or a dropped connection can make that import reject; without a
- * boundary the rejection unmounts the whole shell. Reloading is the one retry
- * that is guaranteed to fetch a fresh chunk.
- */
 export class LazyViewBoundary extends Component<
   { children: ReactNode },
   LazyViewBoundaryState

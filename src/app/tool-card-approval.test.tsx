@@ -137,7 +137,6 @@ describe("approval card choices", () => {
     expect(choices(container).map((button) => button.dataset.key)).toEqual(["1", "2", "3", "4"]);
     expect(pickedLabel(container)).toBe("이번만 허용");
     expect(choices(container).map((button) => button.tabIndex)).toEqual([-1, -1, 0, -1]);
-    // Tab lands on it, so Enter answers it
     expect(choices(container).find((button) => button.tabIndex === 0)?.textContent).toBe("이번만 허용");
   });
 
@@ -175,8 +174,6 @@ describe("approval card choices", () => {
   });
 
   it("takes the number keys while the conversation's own scroller has the focus", () => {
-    // It holds the focus after the way back to the newest content is used from the keyboard, and
-    // holds no control: it is the page as far as these keys go, not another control's.
     const scroller = document.createElement("div");
     scroller.className = "transcript";
     document.body.append(scroller);
@@ -257,7 +254,6 @@ describe("approval card choices", () => {
     const { container, onResolve } = render(mail());
     const buttons = choices(container);
     key(buttons[0]!, "ArrowDown");
-    // Enter on a focused button is a click with no pointer behind it
     act(() => (document.activeElement as HTMLElement).click());
     expect(onResolve).toHaveBeenCalledWith("call-1", "allow_session", undefined);
   });
@@ -332,7 +328,6 @@ describe("a click right after the card moved", () => {
     article.getBoundingClientRect = () => ({ top }) as DOMRect;
     now += SETTLE_MS;
     const frames = async () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 40))));
-    // a first reading at the settled position, then the transcript measures a row above and shifts it
     act(() => void window.dispatchEvent(new Event("scroll")));
     await frames();
     top = 340;

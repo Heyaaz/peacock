@@ -12,14 +12,6 @@ import { DEFAULT_MODEL_PRESET } from "../shared/agent-contract.js";
 import type { SessionMetadataStore } from "./session-metadata-store.js";
 
 
-/**
- * Transcript and event shapes.
- *
- * Gajae reads these updates from the session's own file under
- * `~/.gjc/agent/sessions/` and from `gjc sdk session tail` frames, so the shapes
- * are declared here instead of imported from a protocol package. The field names
- * match what GJC persists, which is what both sources carry.
- */
 import {
   ATTACH_RETRY_INTERVAL_MS,
   AvailableCommand,
@@ -102,13 +94,6 @@ export function sessionInfoToAgentSession(info: SessionInfo): AgentSession {
   };
 }
 
-/**
- * A session file's title, message count, and last activity.
- *
- * The first line is the session envelope (`cwd`, id); the rest are messages. The
- * first user message is what identifies the session to a human, because a
- * persisted session carries no title of its own.
- */
 export function historySessionSummary(
   lines: readonly string[],
 ): { cwd?: string; title?: string; messageCount: number } | undefined {
@@ -150,7 +135,6 @@ export function historySessionSummary(
       : typeof message.content === "string"
         ? message.content
         : "";
-    // Attachment blocks are machinery, not intent, so they never become a title.
     const body = text
       .replace(
         /<local-(?:attachments|files|images)>[\s\S]*?<\/local-(?:attachments|files|images)>/gu,
@@ -168,12 +152,6 @@ export function historySessionSummary(
   };
 }
 
-/**
- * Workspace on the session envelope.
- *
- * That line is the head of the file. Opening a saved session only needs this
- * one field, so the caller passes the bounded head rather than every row.
- */
 export function sessionCwdFromLines(lines: readonly string[]): string | undefined {
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -223,10 +201,6 @@ export function thinkingOptionsForModelCatalog(
     : undefined;
 }
 
-/**
- * The catalog's concrete models as picker choices, and the one in use when no
- * profile is active. `gajae-code/*` rows are the profiles again and are skipped.
- */
 export function concreteModelChoices(items: unknown[]): {
   models: AgentConfigOptionValue[];
   current?: string;

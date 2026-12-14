@@ -47,7 +47,6 @@ export function parseOsc7501Payload(raw: string): Osc7501Report | undefined {
       return undefined;
     }
   }
-  // Bare state word ("needs_you") or semicolon/comma separated key=value pairs
   const bare = normalizeState(trimmed);
   if (bare) return { state: bare };
   const map: Record<string, string> = {};
@@ -66,10 +65,6 @@ export function parseOsc7501Payload(raw: string): Osc7501Report | undefined {
   };
 }
 
-/**
- * Extracts all OSC 7501 reports from a terminal output chunk (keeping a small tail buffer
- * across chunk boundaries so split escape sequences are never missed).
- */
 export class Osc7501Scanner {
   private tail = "";
 

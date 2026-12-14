@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { encodeFrame, FRAME_DATA, makeFrameReader, type Frame, type HcTransport } from "./connection.js";
 import { HcCore, coreSocketPath, hcFailureText, hcSessionName, sessionFitsSocket } from "./core.js";
 
-/** A core of `version` whose `machine.exec env -0` prints `env`. */
 class FakeCore implements HcTransport {
   readonly readable: AsyncIterable<Uint8Array>;
   readonly exited = new Promise<unknown>(() => {});

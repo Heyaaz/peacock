@@ -18,13 +18,6 @@ type Notice =
 
 const MAX_CAPTURES = 6;
 
-/**
- * The window the global shortcut opens over another app.
- *
- * It only collects: Enter hands the text, the project and the screenshots to the
- * main window's new-session dialog, and nothing is sent until the user confirms
- * there and presses send in the new session.
- */
 export function QuickInput({ bridge }: { bridge: QuickInputDesktopBridge }) {
   const [projects, setProjects] = useState<string[]>([]);
   const [workspace, setWorkspace] = useState("");
@@ -99,8 +92,6 @@ export function QuickInput({ bridge }: { bridge: QuickInputDesktopBridge }) {
       void bridge.dismiss();
       return;
     }
-    // Enter that confirms a Korean or Japanese composition is not a submit, and
-    // Enter on the camera button or project select belongs to that control.
     if (
       event.key === "Enter" &&
       !event.shiftKey &&

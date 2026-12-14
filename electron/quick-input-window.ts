@@ -7,19 +7,15 @@ import {
 import type { IpcSecurity } from "./ipc-security.js";
 import { captureScreen, removeCaptures, type ScreenAccess } from "./quick-input.js";
 
-/** What the quick input hands to the main window: nothing is sent from here. */
 export interface QuickInputHandoff {
   workspace: string;
   prompt: string;
-  /** Screenshot files main took for this submission. */
   images: string[];
 }
 
 export interface QuickInputWindowOptions {
-  /** The exact top-level URL the window loads, which its sender check compares against. */
   url: string;
   preload: string;
-  /** A guard of its own, so this window reaches only the quick input channels. */
   security: IpcSecurity;
   captureDirectory: string;
   screenAccess(): ScreenAccess;
@@ -38,15 +34,8 @@ function downscalePng(png: Buffer, factor: number): Buffer {
     .toPNG();
 }
 
-/**
- * The small window the global shortcut opens over whatever app is in front.
- *
- * It is created once and hidden rather than closed, so the second press opens it
- * at once and an unsent draft survives a click elsewhere.
- */
 export class QuickInputWindow {
   private window: BrowserWindow | undefined;
-  /** Capture id to file. Only files this process took can be attached from here. */
   private readonly captures = new Map<string, string>();
   private capturing = false;
 
@@ -105,7 +94,6 @@ export class QuickInputWindow {
 
   private reveal(window: BrowserWindow): void {
     if (window.isDestroyed()) return;
-    // Open on the display the user is working on, where a launcher is expected.
     const { workArea } = screen.getDisplayNearestPoint(
       screen.getCursorScreenPoint(),
     );
@@ -132,8 +120,6 @@ export class QuickInputWindow {
       fullscreenable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
-      // A non-activating panel takes the keyboard without bringing Gajae's main
-      // window in front of the app the user was in, and floats over full screen.
       ...(process.platform === "darwin" ? { type: "panel" } : {}),
       backgroundColor: "#151517",
       title: "Peacock",
@@ -145,8 +131,6 @@ export class QuickInputWindow {
       },
     });
     if (process.platform === "darwin") {
-      // Without these the panel stays on the Space it was created in and cannot
-      // sit over a full-screen app, so the shortcut would switch Spaces.
       window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       window.setAlwaysOnTop(true, "screen-saver");
     }
@@ -154,7 +138,6 @@ export class QuickInputWindow {
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.on("blur", () => {
-      // The capture overlay takes focus while the user picks a region.
       if (!this.capturing) window.hide();
     });
     window.on("closed", () => {
@@ -168,7 +151,6 @@ export class QuickInputWindow {
   private async capture() {
     if (this.capturing) throw new Error("A capture is already in progress");
     this.capturing = true;
-    // Hidden so the user can capture what is underneath it.
     this.window?.hide();
     try {
       const { file, ...result } = await captureScreen({

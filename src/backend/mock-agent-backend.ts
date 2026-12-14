@@ -334,51 +334,35 @@ const transcripts: Record<string, TranscriptItem[]> = {
   ],
 };
 
-/**
- * What the mock serves: its rows, what they said, and the few strings its canned
- * replies use. The default is the Korean sample every smoke and test reads; the
- * README clips ask for an English one with `?sample=readme` (mock-sample-readme.ts).
- */
 export interface MockSample {
   sessions: AgentSession[];
   transcripts: Record<string, TranscriptItem[]>;
   modelOptions: typeof mockModelOptions;
-  /** The goal a session without one of its own shows. */
   goal: GoalSnapshot;
-  /** Goals of single sessions, by id; a script moves them as it goes. */
   goals?: Record<string, GoalSnapshot>;
-  /** Whether the new-session dialog may offer every agent, as the desktop app's does. */
   terminalSessions?: boolean;
-  /** The folder a new session starts in; the connection names it. */
   workspace?: string;
   sideAnswer(question: string): string;
   suggestion: string;
-  /** The canned reply to a message, one streamed chunk each. */
   reply: string[];
   ruleFollowUp(prefix: string): { description: string; output: string };
   diffFiles(sessionId: string): DiffSnapshot["files"];
   subagents(): SubagentSnapshot[];
-  /** What an omp chat's context window holds, for a session that offers it. */
   contextBreakdown?(sessionId: string): ContextBreakdown | null;
   sessionStats?(sessionId: string): SessionUsageStats;
   sessionTree?(sessionId: string): SessionTreeEntry[];
   subagentMessages?(sessionId: string, subagentId: string): SubagentMessage[];
-  /** A scripted run for one request, where the sample has a story to tell. */
   script?: MockScript;
 }
 
 export interface MockScript {
-  /** Takes over a request; true when it did, so no canned reply follows. */
   send?(host: MockScriptHost, sessionId: string, text: string): boolean;
-  /** Called once a question card is answered. */
   answer?(host: MockScriptHost, sessionId: string, gateId: string, summary: string): void;
 }
 
-/** What a script may do to the backend that runs it. */
 export interface MockScriptHost {
   append(item: TranscriptItem): void;
   patchTool(sessionId: string, toolId: string, patch: Partial<ToolActivity>): void;
-  /** Streams an assistant message in chunks, then calls `done`. */
   streamReply(sessionId: string, chunks: string[], done?: () => void): void;
   after(sessionId: string, delayMs: number, task: () => void): void;
   setStatus(sessionId: string, status: AgentSession["status"]): void;
@@ -524,7 +508,6 @@ export class MockAgentBackend implements AgentBackend {
   private readonly gitStores = new Map<string, GitStatusSnapshot>();
   private readonly pullRequests = new Map<string, GithubPullSummary>();
 
-  /** `sample` picks what the mock serves: the default Korean one, or the README's English one. */
   constructor(sample?: string | null) {
     this.sample = sampleNamed(sample);
     this.sessionStore = this.sample.sessions.map(cloneSession);
@@ -542,13 +525,6 @@ export class MockAgentBackend implements AgentBackend {
     return this.sample.terminalSessions === true;
   }
 
-  /**
-   * Pads the first session to `count` entries.
-   *
-   * Virtualization only shows up on a session big enough that mounting every row would
-   * be obvious, and the canned transcripts are a handful of items. The smoke asks for
-   * this explicitly through `?seedTranscript=`; nothing else calls it.
-   */
   seedLargeTranscript(count: number): void {
     const sessionId = this.sessionStore[0]?.id;
     if (!sessionId) return;
@@ -558,14 +534,7 @@ export class MockAgentBackend implements AgentBackend {
       "이 줄은 읽기 컬럼의 폭에 따라 줄바꿈 위치가 달라지도록 충분히 길게 작성된 본문이며, 세션 정보 패널을 여닫을 때 다시 측정되어야 하는 대상입니다.";
     while (items.length < count) {
       const index = items.length;
-      // Heights have to vary wildly, not just exceed one line. A real session measured
-      // 61px to 1415px per block, and it is that spread against the fixed estimate that
-      // makes the scroll height wrong enough to expose scroll-restore bugs. Uniform rows
-      // sat close to the estimate and hid them.
       const bulk = (index % 7) * (index % 3);
-      // Alternate messages with tool calls, the way a real turn does. Grouping collapses
-      // consecutive tool calls into one block, so this produces the message/tool-run
-      // alternation where per-card bottom margins made spacing jump between 20px and 40px.
       if (index % 3 === 1) {
         items.push(
           cloneItem({
@@ -599,8 +568,6 @@ export class MockAgentBackend implements AgentBackend {
     return {
       state: "connected",
       backend: "mock",
-      // Every session and reply this backend serves is invented, so the label says so
-      // rather than reading as a runtime that is genuinely attached.
       label: "샘플 데이터 (Mock)",
       detail: "UI 미리보기용 가짜 데이터입니다. 실제 GJC에 연결되지 않았습니다.",
       workspace: this.sample.workspace ?? "agent-control",
@@ -736,7 +703,6 @@ export class MockAgentBackend implements AgentBackend {
     this.emit({ type: "session.updated", session: cloneSession(session) });
   }
 
-  // The mock has no host to ask; the desktop smoke drives removals without a dialog.
   async confirmSessionRemoval(_sessionId: string, _action: "delete" | "hide"): Promise<boolean> {
     return true;
   }
@@ -1054,7 +1020,6 @@ export class MockAgentBackend implements AgentBackend {
     return "prompt";
   }
 
-  /** A model call that failed and waits to be sent again, as GJC reports it. */
   private startRetryDemo(sessionId: string): void {
     const session = this.sessionStore.find((candidate) => candidate.id === sessionId);
     if (!session) return;
@@ -1086,7 +1051,6 @@ export class MockAgentBackend implements AgentBackend {
     this.streamReply(sessionId, this.sample.reply);
   }
 
-  /** Streams an assistant message in chunks and returns the session to idle, unread. */
   private streamReply(sessionId: string, chunks: string[], done?: () => void): void {
     const assistantMessage: ChatMessage = {
       id: `message-${this.nextId++}`,
@@ -1141,7 +1105,6 @@ export class MockAgentBackend implements AgentBackend {
     });
   }
 
-  /** The few things a sample's script may do to this backend. */
   private scriptHost(): MockScriptHost {
     return {
       append: (item) => this.append(item),
@@ -1201,7 +1164,6 @@ export class MockAgentBackend implements AgentBackend {
     }
   }
 
-  /** After a saved allow rule, a matching command arrives and is decided without a card. */
   private followWithRuleMatch(sessionId: string, prefix: string): void {
     const followUp = this.sample.ruleFollowUp(prefix);
     this.schedule(sessionId, 900, () =>

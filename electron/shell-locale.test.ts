@@ -35,7 +35,6 @@ describe("utf8LocaleName", () => {
       expect(utf8LocaleName(name), String(name)).toBe(FALLBACK_UTF8_LOCALE);
     }
     expect(FALLBACK_UTF8_LOCALE).toBe("en_US.UTF-8");
-    // a numeric region (Latin American Spanish) is no locale name: the language's own region
     expect(utf8LocaleName("es-419")).toBe("es_ES.UTF-8");
   });
 });

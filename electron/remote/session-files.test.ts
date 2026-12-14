@@ -14,10 +14,6 @@ import {
   sessionRoot,
 } from "./session-files.js";
 
-/**
- * A phone's reads of a session folder (design M6): relative paths only, nothing outside the
- * folder however it is named or linked, no special files, no secrets, and no absolute path back.
- */
 
 const directories: string[] = [];
 
@@ -25,7 +21,6 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-/** A project folder beside a sibling whose name starts with the project's, and a secret outside both. */
 function fixture() {
   const base = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-remote-m6-")));
   directories.push(base);
@@ -47,7 +42,6 @@ function fixture() {
   writeFileSync(path.join(root, "doc.pdf"), "%PDF-1.7");
   writeFileSync(path.join(root, "blob.bin"), Buffer.from([1, 2, 0, 3]));
   writeFileSync(path.join(sibling, "secret.txt"), "outside");
-  // links: one inside, one to the sibling that shares the prefix, one into a blocked folder
   symlinkSync(path.join(root, "src"), path.join(root, "src-link"));
   symlinkSync(path.join(root, "src", "app.ts"), path.join(root, "app-link.ts"));
   symlinkSync(sibling, path.join(root, "escape"));
@@ -140,7 +134,6 @@ describe("listSessionDirectory", () => {
       "file:logo.svg",
       "file:README.md",
     ]);
-    // the answer names nothing by its place on this Mac
     expect(JSON.stringify(listing)).not.toContain(root);
   });
 

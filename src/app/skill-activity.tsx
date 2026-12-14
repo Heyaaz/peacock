@@ -7,10 +7,8 @@ import { MessageCopyButton } from "./primitives";
 import { t } from "../i18n";
 
 
-/** How much of a `/skill:` request's arguments the card shows. */
 export type SkillArgsView = "hidden" | "line" | "full";
 
-/** The transcript's display mode decides where each card starts. */
 export const SKILL_ARGS_VIEW: Record<ToolViewMode, SkillArgsView> = {
   reader: "line",
   basic: "hidden",
@@ -18,11 +16,6 @@ export const SKILL_ARGS_VIEW: Record<ToolViewMode, SkillArgsView> = {
   detailed: "full",
 };
 
-/**
- * A `/skill:` request as the user sent it. A card's toggle overrides the mode's
- * starting view for that card until the mode changes. The toggle appears only
- * when folding would actually hide something.
- */
 export function SkillInvocation({
   name,
   args,
@@ -33,8 +26,6 @@ export function SkillInvocation({
   initialView?: SkillArgsView;
 }) {
   const [choice, setChoice] = useState({ base: initialView, view: initialView });
-  // A mode change drops the card's own choice, so returning to a mode does not
-  // bring back what the card was toggled to before.
   if (choice.base !== initialView) setChoice({ base: initialView, view: initialView });
   const view = choice.base === initialView ? choice.view : initialView;
   const folded: SkillArgsView = initialView === "full" ? "line" : initialView;

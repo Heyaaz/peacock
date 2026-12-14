@@ -13,13 +13,6 @@ function sameList<T>(
   return left!.every((item, index) => same(item, right![index]!));
 }
 
-/**
- * Whether two transcript rows are the same record.
- *
- * A safety-net read rebuilds every row. Comparing the fields that the view
- * reads avoids serialising the whole row, which on a long session repeated the
- * conversation once per unchanged line.
- */
 export function transcriptItemEqual(
   left: TranscriptItem,
   right: TranscriptItem,
@@ -194,14 +187,6 @@ export function transcriptItemsEqual(
 }
 
 
-/**
- * What a safety-net read should send across IPC.
- *
- * The first read, a shorter history, or a row that moved has to travel whole.
- * An append or an in-place edit sends only those rows. Comparing fields, not
- * `JSON.stringify` of the row, keeps a long tool output from being serialised
- * just to decide it did not change.
- */
 export function transcriptDelivery(
   previous: readonly TranscriptItem[] | undefined,
   next: readonly TranscriptItem[],

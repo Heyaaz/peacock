@@ -7,7 +7,6 @@ import { Collapse, collapseTarget } from "./collapse";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** A ResizeObserver the test can fire, since the DOM here has no layout to resize. */
 class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
   readonly callback: () => void;
@@ -82,7 +81,6 @@ describe("Collapse", () => {
     await test.render(true);
     expect(test.box().style.height).toBe("112px");
     await test.render(false);
-    // The content has already gone, yet the box leaves from a real number rather than snapping.
     expect(test.box().style.height).toBe("0px");
     expect(test.box().hasAttribute("inert")).toBe(true);
   });
@@ -117,7 +115,6 @@ describe("Collapse", () => {
     contentHeight = 0;
     await act(async () => observer.callback());
     expect(test.box().style.height).toBe("0px");
-    // And opening again measures afresh rather than reusing the zero.
     contentHeight = 64;
     await test.render(true);
     expect(test.box().style.height).toBe("64px");

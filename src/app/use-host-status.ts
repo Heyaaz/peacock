@@ -6,9 +6,6 @@ import type { BackendConnection } from "../backend/types";
 import { isDeclinedConfirmation } from "./format";
 
 export function useRemoteStatus(backend: AgentBackend) {
-  // A browser is the remote client of a host: the shell keeps its status so an
-  // unpaired device sees the pairing screen and a view-only device cannot type
-  // into a composer the host would refuse anyway.
   const remoteBridge = backend.remoteAccess;
   const [remoteStatus, setRemoteStatus] = useState<RemoteClientStatus | null>(
     remoteBridge ? null : { state: "connected" },
@@ -75,9 +72,6 @@ export function useGjcUpdate(
 
   useEffect(() => {
     if (updateCheckedRef.current) return;
-    // `gjc update --check` is its own process. Starting it while the broker
-    // index is still the reachability probe competes with the first session
-    // list, so it waits until that connection attempt has settled.
     if (connectionState === "connecting") return;
     updateCheckedRef.current = true;
     queueMicrotask(() => void checkForUpdate());

@@ -6,19 +6,15 @@ import type { AgentAvailability, TerminalSessionRecord } from "../../shared/term
 import { loginShellPlan, type LoginShellCommand } from "../terminal-shell.js";
 import { claudeTranscriptPath } from "./claude-session.js";
 
-/** What a session's terminal runs: an absolute program, its arguments, and what goes on top of the core's env. */
 export interface LaunchPlan {
   argv: string[];
   env?: Record<string, string>;
-  /** The agent's own session id this launch uses, when Gajae chose it. */
   agentSessionRef?: string;
 }
 
 export interface LaunchDependencies {
   detect(id: AgentKindId): Promise<AgentAvailability>;
-  /** Claude Code's `--settings` with Gajae's hooks (agent-hooks.ts), when the channel is up. */
   claudeSettingsPath?: string;
-  /** omp's approval extension (agent-hooks.ts), when the channel is up and the omp takes it. */
   ompExtensionPath?: string;
   home: string;
   shell?: () => LoginShellCommand | undefined;
@@ -35,14 +31,6 @@ const fileExists = async (file: string): Promise<boolean> => {
   }
 };
 
-/**
- * The command a terminal session starts. Claude Code gets a session id Gajae chose
- * (`--session-id`) and the hook settings; a session whose transcript exists resumes it instead,
- * the way a new terminal continues an agent whose terminal ended (design §4). omp resumes the
- * transcript Gajae found it writing (`--resume <file>`), so the chat keeps its rows, with Gajae's
- * approval extension (`-e <file>`); codex starts without hooks. Every agent learns its Gajae session
- * from `GAJAE_SESSION_ID`, which its hooks hand back.
- */
 export async function planAgentLaunch(record: TerminalSessionRecord, deps: LaunchDependencies): Promise<LaunchPlan> {
   const agentKind = record.agentKind ?? "shell";
   if (agentKind === "shell") {

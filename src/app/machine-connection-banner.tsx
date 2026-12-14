@@ -2,19 +2,11 @@ import { CloudOff } from "lucide-react";
 import { t } from "../i18n";
 import type { MachineConnectionNotice } from "./machine-connection";
 
-/**
- * One line above the workspace saying the remote machine the screen belongs to cannot be reached.
- *
- * It is the update button's shape (a tinted row, an icon, one line of 12px text) so it reads as the
- * app's own. The screens under it wait for the machine and say nothing of their own failures; they
- * fill in once it answers, and the line goes with them.
- */
 export function MachineConnectionBanner({
   notice,
   onReconnect,
 }: {
   notice: MachineConnectionNotice;
-  /** Asks the machine to connect now. Offered only while nothing is already connecting. */
   onReconnect?: () => void;
 }) {
   const said = notice.reconnecting

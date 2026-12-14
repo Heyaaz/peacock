@@ -120,7 +120,6 @@ describe("PhonePushToggle", () => {
     expect(toggleButton().getAttribute("aria-checked")).toBe("false");
     expect(toggleButton().disabled).toBe(false);
     act(() => toggleButton().click());
-    // Synchronously, inside the click: iOS shows the prompt only from the gesture itself.
     expect(browser.requestPermission).toHaveBeenCalledTimes(1);
     await settle();
     expect(client.calls).toContain(`POST ${REMOTE_PUSH_API.subscribe}`);
@@ -144,7 +143,6 @@ describe("PhonePushToggle", () => {
     const { browser } = fakeBrowser({ permission: "granted", existing });
     await mount({ client, browser, environment: HOME_SCREEN });
     expect(toggleButton().getAttribute("aria-checked")).toBe("true");
-    // The open sheet re-registers the phone, in case the host lost track of it.
     expect(client.calls.filter((call) => call === `POST ${REMOTE_PUSH_API.subscribe}`)).toHaveLength(1);
     act(() => toggleButton().click());
     await settle();

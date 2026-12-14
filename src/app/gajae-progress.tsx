@@ -14,11 +14,6 @@ import { formatDuration, isCompactingLabel } from "./format";
 import type { SessionRetry } from "../backend/types";
 import { ApprovalDecisionContext } from "./use-approval-choice";
 
-/**
- * How long the running turn has worked, when it last produced anything once it has
- * been quiet for a while, and whether a message sent into it is still unread. The
- * one-second tick re-renders only this text.
- */
 function WorkingMeta({
   clock,
   activityAt,
@@ -40,10 +35,6 @@ function WorkingMeta({
   return <span className="gajae-progress-meta">{parts.join(" · ")}</span>;
 }
 
-/**
- * GJC's wait before it sends a failed model call again: which attempt, how long
- * until it fires, and why the last one failed. Either button ends the wait.
- */
 function RetryMeta({
   retry,
   onControl,
@@ -103,12 +94,9 @@ function RetryMeta({
 export interface GajaeProgressRowProps {
   kind: TurnActivityKind;
   label?: string;
-  /** The turn's clock. A running row shows its elapsed time. */
   clock?: TurnClock;
-  /** When the turn last produced anything. */
   activityAt?: number;
   queuedMessage?: boolean;
-  /** GJC is waiting to retry a failed model call. Replaces the elapsed time. */
   retry?: SessionRetry;
   onControlRetry?: (action: "now" | "abort") => void;
   approval?: TurnApproval;
@@ -116,14 +104,6 @@ export interface GajaeProgressRowProps {
   onRetry?: () => void;
 }
 
-/**
- * The current turn's state at the end of the conversation: its phrase, elapsed
- * time and any action it is waiting on. A running phrase shimmers; no mark or
- * sprite animates beside it.
- *
- * Kind and label are the only inputs that come from the transcript. The rotating
- * phrase updates inside this row, so a label swap does not re-render the conversation.
- */
 export const GajaeProgressRow = memo(function GajaeProgressRow({
   kind,
   label,
@@ -139,12 +119,8 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
   useLanguage();
   const { needsSignIn, openLogin } = useContext(LoginHintContext);
   const dockOwns = useContext(ApprovalDecisionContext) === "dock";
-  // A turn that fails on a Mac with no signed-in provider failed for that reason;
-  // GJC's own error says nothing the user can act on.
   const loginCause = kind === "error" && needsSignIn && openLogin !== undefined;
   const emoticon = gajaeEmoticonFor(kind);
-  // A message queued into a running turn is the one plain working state with no other
-  // home: the composer's status line cannot see it, so this row carries just its hint.
   const hintOnly = queuedMessage && (kind === "thinking" || kind === "tool") && label === undefined;
   const shownLabel = loginCause
     ? t("로그인한 AI가 없어 실행하지 못했어요")

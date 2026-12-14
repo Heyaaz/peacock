@@ -10,10 +10,6 @@ import { transcriptDelivery } from "../../shared/transcript-item-equal";
 import type { AgentEvent, AgentSession, ChatMessage, TranscriptItem } from "../backend/types";
 import { recentUserRequests } from "../transcript-utils";
 
-// A stand-in for the controller's delivery contract: `sendMessage` echoes the
-// prompt as `local-prompt-<n>`, the durable file later holds the same request
-// under a `shared-message-` id (the echo is gone from the controller's own list),
-// and the safety net reads the change against whatever baseline it handed out last.
 const server = vi.hoisted(() => ({
   transcript: null as null | Record<string, unknown>,
   composer: null as null | Record<string, unknown>,
@@ -182,7 +178,6 @@ describe("a request sent while the turn runs shows once", () => {
       });
     });
   };
-  /** The durable file takes the request; the controller's own echo is gone. */
   const persist = (text: string): TranscriptItem => {
     const row = message(`shared-message-${server.nextId++}`, "user", text);
     const echoIndex = server.items.findIndex(
@@ -195,7 +190,6 @@ describe("a request sent while the turn runs shows once", () => {
     server.revision += 1;
     return row;
   };
-  /** One safety-net beat against a baseline taken before the request was sent. */
   const pollAgainstBaseline = async (before: TranscriptItem[]): Promise<void> => {
     server.baseline = before.map((item) => ({ ...item }));
     await emit({ type: "transcript.invalidated", sessionId: "s-1" });

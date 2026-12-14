@@ -128,7 +128,6 @@ function trimToSoftLimit(
   return range;
 }
 
-/** Selects a stable page of complete user-request blocks from a transcript. */
 export function selectTranscriptPage(
   source: readonly TranscriptItem[],
   request?: TranscriptPageRequest,
@@ -200,11 +199,6 @@ export function selectTranscriptPage(
   );
 }
 
-/**
- * Selects the retained window for transcript safety-net synchronization.
- * Subsequent windows preserve the original first row and include its suffix;
- * if that row disappeared, synchronization restarts from the latest page.
- */
 export function transcriptSyncWindow(
   items: readonly TranscriptItem[],
   previous?: readonly TranscriptItem[],

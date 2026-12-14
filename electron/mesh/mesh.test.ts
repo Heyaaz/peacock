@@ -107,12 +107,10 @@ describe("MeshStore", () => {
       relayUrl: "https://relay.example.com",
     });
 
-    // Reload from disk
     const store2 = new MeshStore(dir);
     expect(store2.hostIdentity.hostId).toBe(hostId1);
     expect(store2.getMachine(saved.id)?.name).toBe("Home Windows PC");
 
-    // Different key without replace must throw
     const otherKey = generateX25519().publicKey;
     expect(() =>
       store2.upsertMachine({
@@ -123,7 +121,6 @@ describe("MeshStore", () => {
       }),
     ).toThrow(/different key/u);
 
-    // With replace: true it succeeds
     store2.upsertMachine({
       hostId: remoteHost.hostId,
       name: "Home Windows PC (repaired)",
@@ -139,7 +136,6 @@ describe("MeshStore relay address (#293)", () => {
   const LEGACY = "https://relay-doriface.omo.dev";
   const stateFile = (dir: string) => path.join(dir, "doriterm-mesh.json");
 
-  /** Rewrites a store's file the way an older build left it: no clearing marker, and this uplink. */
   function writeLegacyState(dir: string, uplink: { enabled: boolean; relayUrl: string }): void {
     const state = JSON.parse(readFileSync(stateFile(dir), "utf8")) as Record<string, unknown>;
     delete state.legacyDefaultRelayCleared;
@@ -178,7 +174,6 @@ describe("MeshStore relay address (#293)", () => {
     const migrated = new MeshStore(dir);
     expect(migrated.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
     expect(migrated.legacyRelaySwitchedOff).toBe(true);
-    // Not seen yet: still there after a restart, and nothing starts the uplink.
     const restarted = new MeshStore(dir);
     expect(restarted.hostUplinkConfig).toEqual({ enabled: false, relayUrl: "" });
     expect(restarted.legacyRelaySwitchedOff).toBe(true);
@@ -305,7 +300,6 @@ describe("a missing relay address (#293)", () => {
 });
 
 describe("the host's open sessions (#292)", () => {
-  /** A local herdr-core that never answers and never exits: the session stays open until a side closes it. */
   function quietHc(): HcTransport {
     return {
       readable: { [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<Uint8Array>>(() => undefined) }) },
@@ -489,12 +483,10 @@ describe("MeshLedgerService (Doriterm packages/mesh R3 engine)", () => {
     expect(afterAdmit.members).toHaveLength(2);
     expect(afterAdmit.members.some((m) => m.name === "home-windows")).toBe(true);
 
-    // Peer merges founder's gossip records and sees identical 2-member view
     const merged = peerLedger.mergeRecords(founderLedger.allRecords);
     expect(merged.added).toBe(2);
     expect(merged.summary.members).toHaveLength(2);
 
-    // Founder revokes peer with --compromised
     const peerMember = afterAdmit.members.find((m) => !m.isSelf)!;
     const afterRevoke = founderLedger.revokeMember(peerMember.signPub, "compromised");
     expect(afterRevoke.members).toHaveLength(1);
@@ -508,7 +500,6 @@ describe("Osc7501Scanner", () => {
     const r1 = scanner.feed('hello \x1b]7501;{"state":"needs_you","msg":"Approve deploy?","app":"OmO"}\x07 world');
     expect(r1).toEqual([{ state: "needs_you", msg: "Approve deploy?", app: "OmO" }]);
 
-    // Split across two chunks with ST terminator
     expect(scanner.feed("prefix \x1b]7501;state=wor")).toEqual([]);
     const r2 = scanner.feed("king;title=Tests\x1b\\ suffix");
     expect(r2).toEqual([{ state: "working", title: "Tests" }]);

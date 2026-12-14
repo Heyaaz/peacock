@@ -18,9 +18,7 @@ export interface StoredRemoteMachine {
   id: string;
   hostId: string;
   name: string;
-  /** base64url 32-byte X25519 Noise static public key of the remote host */
   noiseStaticPub: string;
-  /** Optional base64url 32-byte Ed25519 signing public key of the remote host */
   signPub?: string;
   relayUrl: string;
   addedAt: string;
@@ -30,7 +28,6 @@ export interface StoredRemoteMachine {
 export interface StoredPairedDevice {
   id: string;
   name: string;
-  /** base64url 32-byte X25519 Noise static public key of the client device */
   publicKey: string;
   pairedAt: string;
   lastSeenAt?: string;
@@ -41,10 +38,6 @@ export interface StoredHostUplinkConfig {
   relayUrl: string;
 }
 
-/**
- * The hosted relay older builds filled into the host uplink when its address was empty (#293). It is kept only to
- * recognise that stored value; nothing dials it any more.
- */
 const LEGACY_DEFAULT_RELAY_URL = "https://relay-doriface.omo.dev";
 
 interface PersistedMeshState {
@@ -53,28 +46,13 @@ interface PersistedMeshState {
   deviceSecretKey: string;
   hostSignSecret: string;
   hostNoiseSecret: string;
-  /** "" until the person enters a relay address; there is no shared default. */
   hostUplink: StoredHostUplinkConfig;
-  /**
-   * Set once the old default relay has been cleared out of `hostUplink`. Without it the clearing would run on every
-   * start and also wipe the same address when the person later types it in on purpose.
-   */
   legacyDefaultRelayCleared?: true;
-  /**
-   * Set when that clearing also switched the uplink off, because it was on with the old address. The 기기 연결
-   * page says so once and drops it; switching the uplink back on drops it too, since there is nothing left to say.
-   */
   legacyRelaySwitchedOff?: true;
   machines: StoredRemoteMachine[];
   pairedDevices: StoredPairedDevice[];
 }
 
-/**
- * Whether a stored host uplink address is the old default relay. Builds before #293 wrote it on first run and
- * whenever the field was left empty, and stored it exactly as they would a typed address, so a typed one cannot be
- * told apart. Peacock no longer reaches that relay at all, so this Mac's own address goes either way, and an uplink
- * that was on with it is switched off (the page says why). A paired machine's address is that machine's, and stays.
- */
 function isLegacyDefault(relayUrl: string): boolean {
   return relayUrl.replace(/\/+$/u, "").toLowerCase() === LEGACY_DEFAULT_RELAY_URL;
 }
@@ -117,12 +95,10 @@ export class MeshStore {
     return { ...this.state.hostUplink };
   }
 
-  /** Whether an update switched the uplink off because it was on with the old default relay, and nobody has seen why. */
   get legacyRelaySwitchedOff(): boolean {
     return this.state.legacyRelaySwitchedOff === true;
   }
 
-  /** The 기기 연결 page has said why the uplink went off: it is not said again. */
   dismissLegacyRelayNotice(): void {
     if (this.state.legacyRelaySwitchedOff !== true) return;
     delete this.state.legacyRelaySwitchedOff;
@@ -297,13 +273,11 @@ export class MeshStore {
           try {
             this.persist();
           } catch {
-            // Still usable this run; the next start repeats the same clearing.
           }
         }
         return loaded;
       }
     } catch {
-      // first run or corrupted file; generate fresh identities below
     }
     const device = generateX25519();
     const host = generateHostIdentity();

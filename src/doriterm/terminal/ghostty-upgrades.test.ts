@@ -30,12 +30,10 @@ describe("EnginePool", () => {
     expect(loads).toBe(1);
     expect(pool.engines).toBe(1);
 
-    // 9th core allocates a second WASM instance
     const ninth = await pool.core();
     expect(loads).toBe(2);
     expect(pool.engines).toBe(2);
 
-    // Disposing the 9th releases the second engine; double-dispose is idempotent
     ninth.dispose();
     ninth.dispose();
     expect(pool.engines).toBe(1);
@@ -81,7 +79,6 @@ describe("KittyPngTranscoder", () => {
     transcoder.push(`\u001b_Gm=0;${payload.slice(mid)}\u001b\\`);
     transcoder.push(" after");
 
-    // Text after the PNG waits until decode finishes
     expect(out).toEqual(["before "]);
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -142,7 +139,6 @@ describe("OutputPacer & SynchronizedUpdate", () => {
     );
     pacer.holdSynchronized((held) => holds.push(held));
 
-    // Normal burst > FRAME_BYTES is sliced across frames
     let credited = 0;
     const big = new Uint8Array(FRAME_BYTES * 2 + 100).fill(0x41);
     pacer.push(big, (n) => {
@@ -159,9 +155,8 @@ describe("OutputPacer & SynchronizedUpdate", () => {
     frames.shift()?.();
     frames.shift()?.();
     expect(credited).toBe(big.byteLength);
-    expect(frames.length).toBe(0); // zero rAF when idle
+    expect(frames.length).toBe(0);
 
-    // Synchronized update holds rendering until closed
     now += 100;
     pacer.push(encode("\u001b[?2026hframe-part-1"));
     frames.shift()?.();
@@ -169,7 +164,6 @@ describe("OutputPacer & SynchronizedUpdate", () => {
     pacer.push(encode("frame-part-2\u001b[?2026l"));
     expect(holds).toEqual([true, false]);
 
-    // Hidden pane buffers until revealed
     pacer.setVisible(false);
     pacer.push(encode("while-hidden"));
     expect(frames.length).toBe(0);
@@ -216,7 +210,6 @@ describe("OutputPacer in a pane that is not shown", () => {
     };
     pacer.push(new Uint8Array(FRAME_BYTES * 3).fill(0x41), credit);
     pacer.push(encode("more"), credit);
-    // no frames run for a pane nobody sees, and nothing is credited yet
     expect(frames).toHaveLength(0);
     expect(credited).toBe(0);
     expect(timers.map((timer) => timer.ms)).toEqual([HIDDEN_DRAIN_MS]);
@@ -224,7 +217,6 @@ describe("OutputPacer in a pane that is not shown", () => {
     expect(credited).toBe(FRAME_BYTES * 3 + 4);
     expect(writes).toHaveLength(1);
     expect(writes[0]!.byteLength).toBe(FRAME_BYTES * 3 + 4);
-    // and it goes quiet again when the queue is empty
     expect(timers).toHaveLength(0);
     expect(frames).toHaveLength(0);
   });

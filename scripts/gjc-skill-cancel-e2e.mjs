@@ -5,8 +5,6 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { GjcSdkController } from '../dist-electron/electron/gjc-sdk-controller.js'
 
-// A skill turn parks on a workflow question (deep-interview's Round 0). Stop must
-// end that turn, settle the window to idle, and never print the host's raw reply.
 const execFile = promisify(execFileCallback)
 const executable = process.env.GJC_BIN || 'gjc'
 const modelPreset = process.env.AGENT_CONTROL_GJC_PRESET?.trim() || undefined

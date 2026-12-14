@@ -26,7 +26,6 @@ const encoder = new TextEncoder();
 
 export { isKey, isSignature } from "./signature.js";
 
-/** At most MAX_BODY_BYTES of UTF-8 (a UTF-16 length over the limit is over it in UTF-8 too, so it is never encoded). */
 export const fitsBody = (text: string): boolean =>
   text.length <= MAX_BODY_BYTES && encoder.encode(text).byteLength <= MAX_BODY_BYTES;
 
@@ -35,11 +34,6 @@ export function verifies(prefix: "record" | "card", signed: Signed, signPub: str
 }
 
 export const encodeBody = (body: RecordBody | CardBody): string => JSON.stringify(body);
-/**
- * A signed record's hash and parsed body, computed once per record object: a `Signed` is immutable, and a merge asks
- * for both of every stored record many times (heads, own counters, the fold, the door's index), each a SHA-256 or a
- * JSON parse of the whole body.
- */
 const hashes = new WeakMap<Signed, string>();
 const bodies = new WeakMap<Signed, RecordBody | null>();
 
@@ -106,7 +100,6 @@ function recordBodyOf(body: JsonObject): RecordBody | undefined {
   };
 }
 
-/** The record's body when it is well formed (shape only: no signature or card check). */
 export function parseRecord(record: Signed): RecordBody | undefined {
   if (!isSigned(record)) return undefined;
   const known = bodies.get(record);
@@ -120,16 +113,11 @@ export function parseRecord(record: Signed): RecordBody | undefined {
 function cardBodyOf(body: JsonObject): CardBody | undefined {
   const { v, kind, mesh, inviter, nonce, hostId, signPub, noisePub, devicePub, name, hcId } = body;
   if (v !== 1 && v !== 2) return undefined;
-  // A version 1 card can only mean a machine: that is the only kind the format ever carried, so reading it as anything
-  // else would reinterpret history. Version 2 must say which kind it is, and an unknown kind is refused rather than
-  // guessed (design of #942).
   const memberKind: MemberKind | undefined = v === 1 ? "machine" : MEMBER_KINDS.find((known) => known === kind);
   if (memberKind === undefined) return undefined;
   if (!isKey(signPub) || !isKey(noisePub) || (devicePub !== undefined && !isKey(devicePub))) {
     return undefined;
   }
-  // A client is reached by its session key and has no Noise line of its own to dial from, so a client card without a
-  // devicePub would name a member nothing can reach (design of #942). A machine may carry one or not.
   if (memberKind === "client" && devicePub === undefined) return undefined;
   if (typeof mesh !== "string" || typeof inviter !== "string" || typeof nonce !== "string") return undefined;
   if (!isNonce(nonce) || typeof hostId !== "string" || typeof hcId !== "string") return undefined;
@@ -150,15 +138,9 @@ function cardBodyOf(body: JsonObject): CardBody | undefined {
   };
 }
 
-/**
- * Cards already checked, by their signature and the hash of their body, with what the check found: a stored card is
- * read again by every write (the door's index, the authorize index, `recordsOf`), and its ed25519 check is the cost
- * (#94). The result depends on those bytes alone, so it holds for the process. Oldest first out past the bound.
- */
 const checkedCards = new Map<string, CardBody | null>();
 const MAX_CHECKED_CARDS = 4096;
 
-/** The card's body when it is well formed and its signature verifies under its own signPub; otherwise undefined. */
 export function verifyCard(card: Signed): CardBody | undefined {
   if (!isSigned(card) || !fitsBody(card.body)) return undefined;
   const key = `${card.sig}.${hashOf(card)}`;
@@ -177,7 +159,6 @@ export function cardOf(body: RecordBody): Signed | undefined {
   return subject !== undefined && "card" in subject ? subject.card : undefined;
 }
 
-/** The verified identity fields, whether carried by a conventional card or by a readmission proof. */
 export function memberCardOf(body: RecordBody): CardBody | undefined {
   if (body.type === "readmit")
     return verifyReadmit(body.mesh, body.subject) ? readmittedCard(body.mesh, body.by, body.subject) : undefined;

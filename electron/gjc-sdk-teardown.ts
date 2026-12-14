@@ -5,7 +5,6 @@ import type { PermissionChannels } from "./gjc-sdk-permissions.js";
 
 type Clearable = { clear(): void };
 
-/** The controller members teardown releases when the runtime changes or the controller is disposed. */
 export interface TeardownHost {
   readonly acceptedQuestions: Clearable;
   readonly activeAssistantMessages: Clearable;
@@ -117,7 +116,6 @@ export function disposeController(host: TeardownHost): void {
   host.pendingPermissions.clear();
   host.permissionChannels.dispose();
   host.routeProbes.clear();
-  // No agent process is owned here, so disposal never kills a running session.
   for (const controller of host.tailControllers.values()) controller.abort();
   host.tailControllers.clear();
   for (const observer of host.toolObservers.values()) observer.abort();
@@ -149,11 +147,7 @@ export function disposeController(host: TeardownHost): void {
   host.sessions.clear();
   host.sessionCwds.clear();
   host.attachedSessions.clear();
-  // Only a successful attach removes a session's throttle stamp, so sessions that
-  // never attach -- terminal-only rows, dead endpoints -- held one for the life of
-  // the process while every other map here was already being cleared.
   host.attachAttempts.clear();
-  // Each entry holds a transcript's parsed envelopes, measured at 6.3MB apiece.
   host.sharedTranscriptReads.clear();
   host.sharedSessionFiles.clear();
   host.sessionParents.clear();
@@ -213,9 +207,6 @@ export function disposeController(host: TeardownHost): void {
   host.artifactSessionIds.clear();
   host.deletingSessions.clear();
   host.deletionPromises.clear();
-  // In-flight bookkeeping. Each entry is normally removed in a `finally`, so what
-  // is left here is whatever a rejected or abandoned call did not reach. Teardown
-  // claims to release everything, so it has to include these too.
   host.cancellingSessions.clear();
   host.cancellationPromises.clear();
   host.flushingSessions.clear();
@@ -240,8 +231,6 @@ export function resetForRuntimeChange(host: TeardownHost): void {
     pending.resolve({ outcome: { outcome: "cancelled" } });
   host.pendingPermissions.clear();
   host.permissionChannels.dispose();
-  // No resident process to stop: dropping the client is the whole teardown, and
-  // the next call rebuilds it against the new runtime.
   host.cli = undefined;
   host.startup = undefined;
   host.discoveredLiveSessions.clear();
@@ -253,8 +242,6 @@ export function resetForRuntimeChange(host: TeardownHost): void {
     host.stopTailFollower(sessionId);
   host.attachedSessions.clear();
   host.windowHostedSessions.clear();
-  // The new runtime re-attaches from scratch, so last run's throttle stamps must
-  // not delay the first attempt against it.
   host.attachAttempts.clear();
   host.transcriptAttachments.clear();
   host.activePromptSessions.clear();
@@ -283,8 +270,6 @@ export function resetForRuntimeChange(host: TeardownHost): void {
 }
 
 export function resetForReconnect(host: TeardownHost): void {
-  // Reconnect is a re-resolve, not a restart: there is no process to signal, so
-  // nothing owned by another window can be disturbed by it.
   host.cli = undefined;
   host.startup = undefined;
   host.desktopTranscriptBaselines.clear();

@@ -26,7 +26,6 @@ describe("isMachineLost", () => {
   it("is not lost for a local screen or a machine the list does not know", () => {
     expect(isMachineLost([patched(home, { status: "error" })], undefined)).toBe(false);
     expect(isMachineLost([patched(home, { status: "error" })], "")).toBe(false);
-    // Removed, or not read yet: nothing to wait for, so the screen shows its own error.
     expect(isMachineLost([], "m-home")).toBe(false);
     expect(isMachineLost([patched(home, { status: "error" })], "m-gone")).toBe(false);
   });
@@ -62,7 +61,6 @@ describe("machineConnectionNotice", () => {
     const machines = [patched(home, { status: "error" }), patched(office, { status: "disconnected" })];
     expect(machineConnectionNotice(machines, [undefined, "m-office", "m-home"])?.machineId).toBe("m-office");
     expect(machineConnectionNotice(machines, ["m-home", "m-office"])?.machineId).toBe("m-home");
-    // A connected machine ahead of a lost one does not hide it.
     expect(machineConnectionNotice([home, ...machines.slice(1)], ["m-home", "m-office"])?.machineId).toBe("m-office");
   });
 });

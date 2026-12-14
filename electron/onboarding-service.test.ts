@@ -19,7 +19,6 @@ interface Mac {
   done?: boolean
   loginScript?: string
   reconnectError?: string
-  /** What new sessions open; GJC unless a test says otherwise (null: not chosen yet). */
   choice?: NewSessionChoice | null
   agents?: AgentAvailability[]
 }
@@ -154,7 +153,6 @@ describe('OnboardingService', () => {
     expect(choice()).toEqual({ agentKind: 'claude', surface: 'terminal' })
     expect(isDone()).toBe(true)
     expect(calls).toEqual(['choose claude terminal', 'done'])
-    // GJC was never looked for
     await expect(onboarding.pendingStep()).resolves.toBeNull()
   })
 

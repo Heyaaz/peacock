@@ -75,7 +75,7 @@ try {
     let newline;
     while ((newline = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
-      try { frames.push(JSON.parse(line)); } catch { /* Non-frame diagnostics are retained verbatim. */ }
+      try { frames.push(JSON.parse(line)); } catch {  }
     }
   });
   relay.stderr.on('data', chunk => { void appendFile(path.join(workspace, 'probe.stderr.log'), chunk); });

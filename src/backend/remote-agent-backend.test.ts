@@ -280,7 +280,6 @@ describe("remote agent backend", () => {
           })
         : undefined,
     );
-    // the usage poller keeps one reading per bridge, so a new object each time would read twice
     expect(instance.usage).toBe(instance.usage);
     await expect(instance.usage.read()).resolves.toEqual(report);
     expect(calls.map((call) => call.url)).toContain(REMOTE_API.usage);
@@ -443,8 +442,6 @@ describe("remote agent backend", () => {
       () => instance.refreshRuntimeState("s-1"),
     ];
     for (const attempt of desktopOnly) await expect(attempt()).rejects.toThrow("데스크톱 앱");
-    // Said as an announcement, not a red error that stays: nothing failed, it is just not offered
-    // here. The shell tells the two apart by these words (app/app-notices.ts).
     for (const attempt of desktopOnly) {
       const error = await attempt().then(
         () => undefined,
@@ -458,12 +455,9 @@ describe("remote agent backend", () => {
 
   it("names what the phone cannot do, so the window draws no control that only answers \"desktop only\"", () => {
     const { instance } = backend(() => undefined);
-    // Every action the window can leave out is left out here. Offering one again (a later phase gives the
-    // host its operation) means deleting its name from the set and from this list, and nothing else.
     expect([...instance.unsupportedActions].sort()).toEqual(
       ["removeSession", "forkSession", "resumeSession", "compactSession", "cycleThinking", "goalControl", "gitWrite"].sort(),
     );
-    // new sessions, titles, model and effort (M5) and the phone's own settings sheet (M7) are offered
     expect(REMOTE_UNSUPPORTED_ACTIONS.size).toBe(BACKEND_ACTIONS.length - 4);
     instance.dispose();
   });
@@ -582,7 +576,6 @@ describe("files and search from a phone (design M6)", () => {
     await expect(instance.searchTranscripts("배포", 40)).resolves.toEqual([]);
     await expect(instance.searchSessions("배포", 20)).resolves.toEqual([]);
     expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
-    // the backend's own stream and snapshot reads come and go beside these
     expect(calls.map((call) => call.url).filter((url) => url !== REMOTE_API.events && url !== REMOTE_API.state)).toEqual([
       `${REMOTE_API.sessionFiles("s-1")}?path=src`,
       `${REMOTE_API.sessionFile("s-1")}?path=a.ts`,

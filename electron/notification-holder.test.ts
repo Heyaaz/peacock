@@ -2,7 +2,6 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { HELD_NOTIFICATION_LIMIT, NotificationHolder } from "./notification-holder.js";
 
-/** The slice of Electron's Notification the holder listens to. */
 class FakeNotification extends EventEmitter {}
 
 describe("NotificationHolder", () => {

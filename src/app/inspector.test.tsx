@@ -56,18 +56,11 @@ function props(transcript: TranscriptItem[]) {
 
 describe("Inspector", () => {
   it("is memoized so a streamed chunk cannot re-render the panel", () => {
-    // The panel is a child of the shell, so any state the shell owns -- a streamed
-    // chunk, a keystroke in the composer -- re-runs it. It shows a few rows but scans
-    // the whole transcript to find them, and on a long session that scan was repeating
-    // for updates that could not change it. React only skips that for a memo
-    // component, so the wrapper is the fix and has to be asserted: exporting the bare
-    // function would silently undo it.
     const marker = (Inspector as unknown as { $$typeof: symbol }).$$typeof;
     expect(String(marker)).toBe("Symbol(react.memo)");
   });
 
   it("still lists the subagents the transcript declares", () => {
-    // Guards the wrapper against being satisfied by something that renders nothing.
     const markup = renderToStaticMarkup(
       createElement(Inspector, props([taskTool("call-1", "running")])),
     );
@@ -89,7 +82,6 @@ describe("Inspector", () => {
   });
 
   it("names a refused call as refused, with its own calm state, and a failed one as failed", () => {
-    // The card used to call both "실패" in the failure's red.
     const refused = renderToStaticMarkup(
       createElement(Inspector, props([{ ...taskTool("shell-1", "denied"), name: "bash" } as TranscriptItem, taskTool("agent-1", "denied")])),
     );
@@ -148,8 +140,6 @@ describe("Inspector", () => {
   it("clears a commit message only after success and only if it was not edited", () => {
     const submittedRevision = 3;
 
-    // A rejected backend mutation is reported by mutate as unsuccessful, so its
-    // typed message stays available alongside the error.
     expect(shouldClearCommitMessage(false, submittedRevision, submittedRevision)).toBe(
       false,
     );

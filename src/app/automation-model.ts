@@ -7,7 +7,6 @@ import type {
 } from "../../shared/automation-ipc";
 import { locale, t } from "../i18n";
 
-/** Why the app switched an automation off, in a sentence for the list and the inbox. */
 export function disabledReasonText(reason: AutomationDisabledReason): string {
   switch (reason) {
     case "consecutive-failures":
@@ -15,18 +14,12 @@ export function disabledReasonText(reason: AutomationDisabledReason): string {
   }
 }
 
-/** The step ceiling of an automation, and when the GJC CLI cannot enforce it, that it cannot. */
 export function stepLimitText(limit: AutomationStepLimit): string {
   return limit.enforced
     ? t`스텝 상한 ${limit.max}`
     : t`스텝 상한 ${limit.max} · 상한 미지원`;
 }
 
-/**
- * The service ends a run after its timeout (30 minutes by default, plus the kill
- * grace), so a record still "running" an hour later belongs to a worker that died.
- * Without this bound such a record would pin its automation to the top forever.
- */
 export const AUTOMATION_RUN_STALE_MS = 60 * 60 * 1000;
 
 /*
@@ -45,7 +38,6 @@ export type AutomationFactKind =
 
 export type AutomationFactTone = "running" | "warning" | "muted" | "normal";
 
-/** The one fact a row says about an automation, and how loudly. */
 export interface AutomationFact {
   kind: AutomationFactKind;
   text: string;
@@ -67,7 +59,6 @@ function isRunning(own: readonly AutomationRun[], now: number): boolean {
   });
 }
 
-/** The newest run that finished. A skipped run says nothing about how the last real one went. */
 function lastFinished(own: readonly AutomationRun[]): AutomationRun | undefined {
   let latest: AutomationRun | undefined;
   for (const run of own) {
@@ -78,12 +69,10 @@ function lastFinished(own: readonly AutomationRun[]): AutomationRun | undefined 
   return latest;
 }
 
-/** What went wrong last time, if anything did: the app switching it off, or a failed last run. */
 function warning(
   automation: Automation,
   own: readonly AutomationRun[],
 ): { kind: "failed" | "disabled"; text: string } | null {
-  // Being switched off for failing says more than the failure it came from.
   if (automation.disabledReason)
     return { kind: "disabled", text: disabledReasonText(automation.disabledReason) };
   if (lastFinished(own)?.status === "failed")
@@ -106,13 +95,6 @@ function defaultTimeFormat(iso: string): string {
   });
 }
 
-/**
- * The one fact a row says, the first of these that applies: running, what went
- * wrong last time (amber), off (dimmed), and otherwise when it runs next.
- *
- * Schedules are launchd calendar intervals in the machine's own time zone, which
- * is the reader's, so there is no other time zone to name next to the time.
- */
 export function rowFact(
   automation: Automation,
   runs: readonly AutomationRun[],
@@ -134,10 +116,6 @@ export function rowFact(
   };
 }
 
-/**
- * Running; warning; on with a next run; on with none; off. The five bands of the
- * list, top to bottom.
- */
 export function band(
   automation: Automation,
   runs: readonly AutomationRun[],
@@ -150,10 +128,6 @@ export function band(
   return nextRunAt(automation) === null ? 3 : 2;
 }
 
-/**
- * The automations in the list's order: the five bands of `band`, the soonest next
- * run first among those that are on, and ties in the order they came in.
- */
 export function sortedAutomations(
   automations: readonly Automation[],
   runs: readonly AutomationRun[],

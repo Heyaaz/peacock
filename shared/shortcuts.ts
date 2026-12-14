@@ -1,31 +1,8 @@
-/**
- * Peacock's keyboard shortcuts, declared once.
- *
- * Every handler decides whether a key press is its shortcut by asking this registry
- * (`matchesShortcut`), the main process builds the native menu's accelerators from it
- * (`shortcutAccelerators`), and the shortcut list (⌘/, Settings › 일반) prints it. A shortcut
- * that is not declared here has no handler, and one that is declared is read by a handler:
- * shortcuts.test.ts fails otherwise.
- *
- * Only app-wide shortcuts belong here. Keys that act inside one focused control -- Enter in
- * the composer, the arrows in a menu, Escape closing the dialog it is pressed in -- stay with
- * that control.
- */
 
-/**
- * One physical key chord. Modifiers match exactly: a chord that does not name a modifier
- * does not fire while it is held, so ⌘⇧F is not ⌘F.
- */
 export interface ShortcutCombo {
-  /** `KeyboardEvent.key`, compared without case. */
   key?: string;
-  /**
-   * `KeyboardEvent.code`, used instead of `key` where Option or Shift changes what `key`
-   * reports (⌥U is a dead key on macOS, so `key` is not "u").
-   */
   code?: string;
   meta?: boolean;
-  /** Control stands in for ⌘, for the shortcuts that always took either. Needs `meta`. */
   orCtrl?: boolean;
   alt?: boolean;
   shift?: boolean;
@@ -33,7 +10,6 @@ export interface ShortcutCombo {
 
 export type ShortcutGroupId = "session" | "navigate" | "conversation" | "run";
 
-/** The groups in the order the list shows them; the label is Korean source text for `t()`. */
 export const SHORTCUT_GROUPS: readonly { id: ShortcutGroupId; label: string }[] = [
   { id: "session", label: "세션 관리" },
   { id: "navigate", label: "이동·검색" },
@@ -44,21 +20,12 @@ export const SHORTCUT_GROUPS: readonly { id: ShortcutGroupId; label: string }[] 
 export interface ShortcutDefinition {
   id: string;
   group: ShortcutGroupId;
-  /** Korean source text; the screens pass it through `t()`. */
   label: string;
-  /** Every chord that triggers it. More than one when the chords are slots (⌘1–⌘9). */
   combos: readonly ShortcutCombo[];
-  /** Print the first and last chord (⌘1–⌘9) instead of listing them all. */
   range?: true;
-  /**
-   * Chords that also trigger it without being listed: the key presses that worked before chords
-   * were matched exactly (⌘⇧F finding, ⌘⇧↵ allowing). They are not printed, not in the native
-   * menu and not counted as slots; they only keep an old habit working.
-   */
   aliases?: readonly ShortcutCombo[];
 }
 
-/** ⌘1–⌘9 open the first nine rows of the session list. */
 export const SESSION_SHORTCUT_SLOTS = 9;
 
 export const SHORTCUTS = [
@@ -85,7 +52,6 @@ export const SHORTCUTS = [
     id: "toggleSidebar",
     group: "navigate",
     label: "사이드바 접기·펼치기",
-    // By position: a Korean or other non-Latin layout writes another letter for the B key
     combos: [{ meta: true, code: "KeyB" }],
   },
   {
@@ -93,7 +59,6 @@ export const SHORTCUTS = [
     group: "conversation",
     label: "이 대화에서 찾기",
     combos: [{ meta: true, orCtrl: true, key: "f" }],
-    // ⌘⇧F and ⌃⇧F by letter; ⌥⌘F by position, because Option makes the letter "ƒ"
     aliases: [
       { meta: true, orCtrl: true, shift: true, key: "f" },
       { meta: true, orCtrl: true, alt: true, code: "KeyF" },
@@ -136,7 +101,6 @@ export function shortcut(id: ShortcutId): ShortcutDefinition {
   return BY_ID.get(id)!;
 }
 
-/** The slice of a `KeyboardEvent` a chord is checked against; also what the main process has. */
 export interface ShortcutEvent {
   key: string;
   code?: string;
@@ -161,7 +125,6 @@ export function matchesCombo(combo: ShortcutCombo, event: ShortcutEvent): boolea
   return combo.key !== undefined && normalizeKey(event.key) === normalizeKey(combo.key);
 }
 
-/** The index, within the shortcut's chords, of the one `event` is; undefined when it is none. */
 export function matchedComboIndex(id: ShortcutId, event: ShortcutEvent): number | undefined {
   const index = shortcut(id).combos.findIndex((combo) => matchesCombo(combo, event));
   return index < 0 ? undefined : index;
@@ -190,23 +153,14 @@ function keyLabel(combo: ShortcutCombo): string {
   }
 }
 
-/**
- * The keys of a chord one by one, modifiers first in the order macOS menus print them (⌃⌥⇧⌘):
- * ⇧⌘B is ["⇧", "⌘", "B"]. The shortcut list draws each as its own key cap.
- */
 export function comboKeys(combo: ShortcutCombo): string[] {
   return [combo.alt ? "⌥" : "", combo.shift ? "⇧" : "", combo.meta ? "⌘" : "", keyLabel(combo)].filter(Boolean);
 }
 
-/** A chord as the app prints it elsewhere, modifiers in macOS order: ⌥⌘U, ⇧⌘B, ⇧⇥. */
 export function formatCombo(combo: ShortcutCombo): string {
   return comboKeys(combo).join("");
 }
 
-/**
- * The chords a shortcut is listed by: the first and last of a range (⌘1 and ⌘9), else every one.
- * `formatShortcut` prints the same chords as one line.
- */
 export function listedCombos(definition: ShortcutDefinition): readonly ShortcutCombo[] {
   const { combos } = definition;
   return definition.range && combos.length > 1 ? [combos[0]!, combos[combos.length - 1]!] : combos;
@@ -223,7 +177,6 @@ const ACCELERATOR_KEYS: Readonly<Record<string, string>> = {
   tab: "Tab",
 };
 
-/** An Electron accelerator for a chord, or undefined when Electron has no name for its key. */
 export function comboAccelerator(combo: ShortcutCombo): string | undefined {
   const letter = combo.code?.match(/^Key([A-Z])$/u)?.[1];
   const key = letter ?? ACCELERATOR_KEYS[normalizeKey(combo.key ?? "")] ?? (combo.key?.length === 1 ? combo.key.toUpperCase() : undefined);
@@ -233,12 +186,10 @@ export function comboAccelerator(combo: ShortcutCombo): string | undefined {
     .join("+");
 }
 
-/** The native menu's accelerators for a shortcut, one per chord. */
 export function shortcutAccelerators(id: ShortcutId): string[] {
   return shortcut(id).combos.flatMap((combo) => comboAccelerator(combo) ?? []);
 }
 
-/** The shortcuts per group, in the order the list shows them; empty groups are left out. */
 export function shortcutGroups(): { id: ShortcutGroupId; label: string; shortcuts: ShortcutDefinition[] }[] {
   return SHORTCUT_GROUPS.map((group) => ({
     ...group,

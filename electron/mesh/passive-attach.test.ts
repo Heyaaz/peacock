@@ -18,16 +18,10 @@ import {
 import { MeshTerminalRelay, TerminalGoneError, TerminalNotOpenError } from "../remote/terminal-relay.js";
 import { RoutedTerminalProvider, TerminalResizedError } from "./routed-terminal-provider.js";
 
-/**
- * A phone's passive attach to another computer's terminal (mobile M4), from the attach session to the provider:
- * it attaches at the terminal's own size as hc's `resumed` viewer, never resizes, focuses or asks the display,
- * passes on typing only, checks the size before it types, and never starts or ends a terminal.
- */
 
 const CHANNEL = 9;
 const decode = (frame: Frame): string => new TextDecoder().decode(frame.payload);
 
-/** hc on the other computer, over one framed connection: answers list/get/attach and records everything else. */
 class FakeCore implements HcTransport {
   readonly readable: AsyncIterable<Uint8Array>;
   readonly exited = Promise.withResolvers<unknown>().promise;
@@ -150,7 +144,6 @@ describe("CoreAttachSession, passive (a phone's viewer)", () => {
   it("never asks the phone's display, never turns focus reports on and adds no focus to hc's output", async () => {
     const seen: string[] = [];
     const { core } = passiveSession((data) => seen.push(data));
-    // a program turning focus reports off: the desktop's viewer turns them back on, a phone never had them
     core.output("hello\x1b[?1004l");
     await core.until(() => seen.join("").includes("hello"));
     const all = seen.join("");

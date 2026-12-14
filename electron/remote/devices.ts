@@ -7,17 +7,6 @@ import type {
   RemotePermission,
 } from "../../shared/remote-protocol.js";
 
-/**
- * Paired devices, their tokens, and the one-time pairing codes that create them.
- *
- * A device token is the only credential a phone holds. The host never stores the
- * token itself: it stores `HMAC(secret, token)` with a per-install secret kept in
- * the same owner-only file, so reading the file does not hand out a working
- * credential and verification stays constant-time.
- *
- * Pairing codes live in memory only. A code that was never used must not survive a
- * restart, and a used one must not be reusable.
- */
 
 export const DEVICE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -27,8 +16,6 @@ const PAIRING_ATTEMPT_WINDOW_MS = 5 * 60 * 1000;
 const MAX_ATTEMPTS_PER_ADDRESS = 8;
 const MAX_ATTEMPTS_TOTAL = 40;
 const LAST_SEEN_PERSIST_INTERVAL_MS = 30_000;
-// No 0/O/1/I/L: a code read off a screen and typed on a phone should have no
-// ambiguous characters.
 const PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const PAIRING_LENGTH = 8;
 
@@ -44,7 +31,6 @@ export function pairingCodeFor(bytes: Uint8Array): string {
   return code;
 }
 
-/** Accepts what a person types: lowercase, spaces, and dashes are all the same code. */
 export function normalizePairingCode(value: unknown): string {
   if (typeof value !== "string") return "";
   return value.replace(/[\s-]/gu, "").toUpperCase();
@@ -58,10 +44,6 @@ export interface DeviceRecord {
   lastSeenAt?: string;
   clientAddress?: string;
   tokenHash: string;
-  /**
-   * Terminal access (another computer's shells), turned on afterwards on the Mac. A pairing code never
-   * carries it, and a device that is not `control` never holds it.
-   */
   terminal?: boolean;
 }
 
@@ -160,7 +142,6 @@ export class DeviceStore {
     return { device: this.list().find((device) => device.id === record.id)!, token };
   }
 
-  /** Resolves a bearer token. Revocation removes the record, so a stale token can never match. */
   authenticate(
     token: string,
     client: { address?: string } = {},
@@ -181,15 +162,12 @@ export class DeviceStore {
     const device = this.devices.find((value) => value.id === deviceId);
     if (!device) throw new Error("Unknown device");
     device.permission = permission;
-    // Terminal access rides on control: a device turned view-only loses it for good, so moving it
-    // back to control later does not quietly hand the terminal back.
     if (permission !== "control") delete device.terminal;
     this.persist();
     this.notify({ type: "permission", deviceId, permission });
     return this.list().find((value) => value.id === deviceId)!;
   }
 
-  /** Turns terminal access on or off for one device; only a control device may have it. */
   setTerminal(deviceId: string, enabled: boolean): RemoteDeviceSummary {
     const device = this.devices.find((value) => value.id === deviceId);
     if (!device) throw new Error("Unknown device");
@@ -247,10 +225,6 @@ export class DeviceStore {
     this.pending = null;
   }
 
-  /**
-   * Consumes the pending code. A wrong code counts against both the address and
-   * the host-wide budget, so an unauthenticated caller cannot sit and guess.
-   */
   consumePairingCode(
     code: string,
     clientAddress: string,
@@ -296,8 +270,6 @@ export class DeviceStore {
       this.notify({ type: "seen", deviceId: device.id });
       return;
     }
-    // An open stream refreshes last-seen constantly. Persisting each one would
-    // rewrite the file for every event, so writes coalesce.
     this.pendingLastSeen.add(device.id);
     if (this.seenTimer) return;
     this.seenTimer = setTimeout(() => {
@@ -334,13 +306,11 @@ export class DeviceStore {
               /^[0-9a-f]{64}$/u.test(device.tokenHash),
           )
           .map((device) => {
-            // only an explicit true on a control device is terminal access; anything else read back is none
             const { terminal, ...rest } = device;
             return terminal === true && device.permission === "control" ? { ...rest, terminal: true } : rest;
           });
       }
     } catch {
-      // A missing or unreadable file is a fresh host, not a failure to start.
     }
     if (!this.secret) this.secret = randomBytes(32).toString("hex");
   }

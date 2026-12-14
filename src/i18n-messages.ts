@@ -1,4 +1,3 @@
-/** English copy for every translated source string. */
 export const MESSAGES: Readonly<Record<string, string>> = {
   데스크톱: "Desktop",
   "상태 확인 필요": "Needs verification",
@@ -280,7 +279,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "설정 열기": "Open settings",
   "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.":
     "Settings are available in the Peacock desktop app.",
-  // The phone's own settings sheet (design M7)
   "이 기기 설정": "This device's settings",
   "이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.":
     "Saved on this phone only. The Mac's settings do not change.",
@@ -494,13 +492,11 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "이 대화의 셸 실행 기록입니다.": "Shell activity for this conversation.",
   "이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.":
     "This can only be done in the Peacock desktop app.",
-  // A phone's new session (design M5)
   "호스트에서 프로젝트 폴더를 불러오는 중…": "Loading project folders from the host…",
   "휴대폰에서 시작할 수 있는 프로젝트 폴더가 없습니다. 이 Mac에서 먼저 그 폴더의 세션을 열어 주세요.":
     "No project folder can be started from this phone. Open a session in that folder on the Mac first.",
   "휴대폰에서는 이 Mac이 이미 쓰고 있는 프로젝트 폴더에서만 새 세션을 시작할 수 있습니다.":
     "On a phone, new sessions start only in project folders this Mac already uses.",
-  // A phone's file panel (design M6)
   "항목이 많아 앞부분만 보여 줍니다.": "This folder has too many entries; only the first are shown.",
   "이 프로젝트에 세션이 없습니다": "No sessions in this project",
   "이름 변경": "Rename",
@@ -864,7 +860,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "나중에": "Not now",
   "알림을 켜지 못했습니다: {0}": "Couldn't turn on notifications: {0}",
   "알림이 켜졌습니다. 작업이 끝나면 이렇게 알려 드립니다.": "Notifications are on. This is how you'll hear when a task is done.",
-  // The phone's Web Push switch and the notices it shows (#305).
   "응답이 끝났습니다": "Response finished",
   "오류로 멈췄습니다": "Stopped with an error",
   "새 활동이 있습니다": "New activity",
@@ -1554,7 +1549,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "내장 브라우저는 데스크톱 앱에서만 사용할 수 있습니다.": "The embedded browser is only available in the desktop app.",
   "에이전트 제어 권한을 열지 못했습니다.": "Could not open agent control grant.",
   "클립보드에 복사하지 못했습니다.": "Could not copy to clipboard.",
-  // Handing the browser to the person and back (#242)
   "캡차": "Captcha",
   "본인 확인": "Verification",
   "요청: {0}": "Asked: {0}",
@@ -1631,7 +1625,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the panel. Double-click to restore the default width.",
 
-  // Sidebar collapse and width (#282)
   "사이드바 접기·펼치기": "Collapse or expand sidebar",
   "사이드바 접기": "Collapse sidebar",
   "사이드바 펼치기": "Expand sidebar",
@@ -1639,7 +1632,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "드래그해서 사이드바 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the sidebar. Double-click to restore the default width.",
 
-  // Pull request watches (#256)
   "CI 실패: {check}": "CI failed: {check}",
   "{reviewer}님이 승인했습니다": "{reviewer} approved",
   "{reviewer}님이 변경을 요청했습니다": "{reviewer} requested changes",
@@ -1688,7 +1680,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "PR 지켜보기 켜기": "Watch pull requests",
   "diff 패널에서 지켜보기로 고른 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. Dock 배지에는 세지 않습니다.": "Checks the PRs you chose to watch in the diff panel for CI failures and new reviews once an hour, tells you, and lists them under “Found” in the Inbox. They are not counted in the Dock badge.",
   "일시정지됨": "Paused",
-  // Watch deliveries and digests (#257)
   "새 항목 {0}개": "{0} new",
   "다음 묶음에 모으는 중 · {0}개": "Gathering for the next digest · {0}",
   "{time}에 묶어 알립니다": "Sent together at {time}",
@@ -1704,10 +1695,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "하루 2번 (12시간마다)": "Twice a day (every 12 hours)",
   "하루 1번": "Once a day",
   "4시간마다": "Every 4 hours",
-  // Approval card cut-off marks (#250)
   "잘림": "Cut off",
   "전체는 상세 내용 보기에서 확인하세요": "See the whole in View details",
-  // Usage report (Settings › 사용량)
   "GJC 기록의 기간별 토큰, 캐시, 비용": "Tokens, cache and cost from GJC's log, by period",
   "알 수 없음": "Unknown",
   "프로젝트별": "By project",
@@ -1815,7 +1804,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "상대 컴퓨터의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.": "On the other computer, open Peacock › Settings › Devices › + Add device › Other computers › Connect to another computer, then enter this code or paste the connection link.",
   "기기 연결 설정": "Devices settings",
   "기기 연결은 데스크톱 앱에서만 설정할 수 있습니다.": "Devices can only be set up in the desktop app.",
-  // another computer's terminals on a phone (mobile M3/M4)
   "휴대폰에서 이 컴퓨터 터미널 허용":
     "Allow this computer's terminals on phones",
   "터미널 권한을 켠 휴대폰이 이 컴퓨터에서 데스크톱으로 연 터미널을 보고 입력할 수 있습니다.":

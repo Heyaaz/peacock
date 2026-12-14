@@ -38,31 +38,12 @@ import type { PullSnapshot, WatchRecord } from "./watch-diff.js";
 import { collectDigest, immediateNotices, isDigestDue, nextDigestAt } from "./watch-delivery.js";
 import type { WatchNotice } from "./watch-delivery.js";
 
-/**
- * Pull request watches (#256): their files, their timer, and the `gh` reads behind them.
- *
- * The main process is the only writer. Each watch is one file holding the watch, its last look and
- * its findings, written whole through a temporary file and a rename, so a look's snapshot and the
- * findings it made land together or not at all. Changes run one at a time, so a look that lands
- * while the person answers a finding cannot undo either.
- *
- * The timer runs only while the app does: every few minutes it looks at the watches that are due,
- * one after another, and once more shortly after the Mac wakes. A closed app does not watch, and
- * the screens say so. The same timer runs the digest (#257) once its cadence has passed, so a
- * digest missed while the app was closed goes out at the next tick after launch. `gh` is reused from the repository screen, with its failure classes and
- * redaction, and is never allowed to stop and ask.
- */
 
-/** How often the timer checks which watches are due. */
 export const WATCH_TICK_MS = 5 * 60_000;
-/** When a look that could not reach GitHub is tried again. */
 export const WATCH_RETRY_MS = 10 * 60_000;
-/** How long after the Mac wakes the timer looks, so the network has come back first. */
 export const WATCH_WAKE_DELAY_MS = 30_000;
-/** How long after launch the first look waits, so it does not compete with the app starting. */
 export const WATCH_START_DELAY_MS = 20_000;
 
-/** What `gh` is told so that it never prompts, and only ever talks to github.com. */
 const NON_INTERACTIVE: Readonly<Record<string, string>> = Object.freeze({
   GH_PROMPT_DISABLED: "1",
   GH_NO_UPDATE_NOTIFIER: "1",
@@ -72,7 +53,6 @@ const NON_INTERACTIVE: Readonly<Record<string, string>> = Object.freeze({
   NO_COLOR: "1",
 });
 
-/** What GitHub allows in an owner or repository name; anything else never reaches `gh`. */
 const GITHUB_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const RECORD_FILE = /^[0-9a-f-]{36}\.json$/u;
 const TITLE_LIMIT = 256;
@@ -101,7 +81,6 @@ export function validateWatchId(value: unknown): string {
   return value;
 }
 
-/** The pull request to watch, as the window named it. The address is built here, never taken. */
 export function validatePullWatchInput(input: unknown): PullWatchInput {
   if (!input || typeof input !== "object") throw new Error("invalid watch");
   const value = input as Record<string, unknown>;
@@ -175,7 +154,6 @@ export function validateWatchFeedback(input: unknown): WatchFeedbackInput {
   };
 }
 
-/** A file this build can read back: anything else is skipped, not repaired. */
 function readRecord(raw: string, id: string): WatchRecord | undefined {
   let parsed: unknown;
   try {
@@ -188,7 +166,6 @@ function readRecord(raw: string, id: string): WatchRecord | undefined {
   if (!record || record.version !== 1 || !watch || watch.id !== id) return undefined;
   if (!isRepository(watch.repo) || !isPullNumber(watch.number) || !Array.isArray(record.findings)) return undefined;
   if (!Array.isArray(watch.mutes) || !Array.isArray(watch.notes)) return undefined;
-  // a watch written before deliveries existed reached the person at once
   if (!(WATCH_DELIVERIES as readonly unknown[]).includes(watch.delivery)) watch.delivery = "immediate";
   return record as WatchRecord;
 }
@@ -207,17 +184,12 @@ async function atomicJson(file: string, value: unknown): Promise<void> {
 type Look = { snapshot: PullSnapshot } | { failure: GithubFailureClassification };
 
 export interface WatchServiceOptions {
-  /** Where the watch files live: `<userData>/watches`. */
   directory: string;
-  /** GitHub CLI binary; defaults to the one on PATH. */
   ghExecutable?: string;
-  /** The command runner; the shipped one spawns real processes. */
   run?: CommandRunner;
   now?: () => number;
   newId?: () => string;
-  /** Hears the whole state after every change, for the windows. */
   notify?: (state: WatchState) => void;
-  /** Tells the person outside the app: a finding of an immediate watch, or a digest. */
   announce?: (notice: WatchNotice) => void;
   log?: (message: string) => void;
   intervalMs?: number;
@@ -245,7 +217,6 @@ export class WatchService {
   private enabled = true;
   private digestCadence: WatchDigestCadence = DEFAULT_WATCH_DIGEST_CADENCE;
   private lastDigestAt?: string;
-  /** config.json exists and could not be read; see `configUnreadable`. */
   private configCorrupt = false;
   private loading?: Promise<void>;
   private chain: Promise<unknown> = Promise.resolve();
@@ -277,10 +248,6 @@ export class WatchService {
     return this.state();
   }
 
-  /**
-   * Starts watching a pull request. The same pull request twice is one watch: asking again turns it
-   * back on (a reopened pull request, a paused watch) instead of making a second.
-   */
   create(input: PullWatchInput): Promise<PullWatch> {
     return this.exclusive(async () => {
       const at = new Date(this.now()).toISOString();
@@ -348,12 +315,10 @@ export class WatchService {
     return this.change(id, (record) => removeMute(record, mute));
   }
 
-  /** What the watch finds from now on reaches the person this way; what it found keeps its own. */
   setDelivery(id: string, delivery: WatchDelivery): Promise<PullWatch> {
     return this.change(id, (record) => ({ ...record, watch: { ...record.watch, delivery } }));
   }
 
-  /** The one switch. Off stops every look and every digest; the watches and what they found stay. */
   setEnabled(enabled: boolean): Promise<boolean> {
     return this.exclusive(async () => {
       await this.writeConfig({ enabled });
@@ -364,7 +329,6 @@ export class WatchService {
     });
   }
 
-  /** The digest's cadence, for every digest watch. The next digest is one new cadence after the last. */
   setDigestCadence(cadence: WatchDigestCadence): Promise<WatchDigestCadence> {
     return this.exclusive(async () => {
       await this.writeConfig({ digestCadence: cadence });
@@ -411,7 +375,6 @@ export class WatchService {
     });
   }
 
-  /** Starts the timer; the first look waits a little after launch. */
   start(): void {
     if (this.timer) return;
     this.stopped = false;
@@ -420,7 +383,6 @@ export class WatchService {
     this.later(this.startDelayMs);
   }
 
-  /** The Mac woke up: look once, after the network has had a moment to return. */
   wake(): void {
     if (!this.timer) return;
     this.later(this.wakeDelayMs);
@@ -434,11 +396,6 @@ export class WatchService {
     this.delayed = undefined;
   }
 
-  /**
-   * Looks at every watch that is due, one after another. Asking while a tick runs joins it, and it
-   * goes round once more at the end, so a watch that became due meanwhile (a wake, a resume) is not
-   * left for the next tick.
-   */
   tick(): Promise<void> {
     if (this.ticking) {
       this.again = true;
@@ -462,7 +419,6 @@ export class WatchService {
         try {
           await this.look(id);
         } catch (error) {
-          // One watch's file that cannot be written must not keep the others from looking.
           this.log(`watch ${id} could not be updated: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
@@ -475,11 +431,6 @@ export class WatchService {
     }
   }
 
-  /**
-   * The digest, once its cadence has passed since the last: every digest finding still waiting
-   * goes out together. One notification says how many, and only when some of them are unseen and
-   * still stand; a digest with nothing in it only moves the clock.
-   */
   private digestIfDue(): Promise<void> {
     return this.exclusive(async () => {
       const now = this.now();
@@ -520,7 +471,6 @@ export class WatchService {
     }
     await this.exclusive(async () => {
       const current = this.records.get(id);
-      // Removed, paused or switched off while gh was answering: the answer belongs to nobody now.
       if (!current || current.watch.status !== "active" || !this.enabled) return;
       const context = { now: this.now(), newId: this.newId, intervalMs: this.intervalMs, retryMs: this.retryMs };
       const next =
@@ -549,7 +499,6 @@ export class WatchService {
     return undefined;
   }
 
-  /** A watch that became due outside the timer looks right away, once the timer runs at all. */
   private soon(): void {
     if (this.timer) this.later(0);
   }
@@ -563,7 +512,6 @@ export class WatchService {
     this.delayed.unref?.();
   }
 
-  /** Changes run one at a time, after the files have been read once. */
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
     const run = this.chain.then(() => this.load()).then(work);
     this.chain = run.catch(() => undefined);
@@ -574,8 +522,6 @@ export class WatchService {
     if (!this.loading) {
       const loading = this.loadNow();
       this.loading = loading;
-      // A load that failed is not remembered: the next change or tick reads the files again,
-      // instead of every later call getting the same rejection until the app restarts.
       loading.catch(() => {
         if (this.loading === loading) this.loading = undefined;
       });
@@ -589,8 +535,6 @@ export class WatchService {
     try {
       raw = await readFile(this.configFile(), "utf8");
     } catch (error) {
-      // No switch written yet: watching is on. Any other failure is a file that is there and cannot
-      // be read, which is not the same thing and is not written over.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.configUnreadable(error);
     }
     if (raw !== undefined) {
@@ -610,8 +554,6 @@ export class WatchService {
         this.configUnreadable(error);
       }
     }
-    // The digest clock starts the first time the service runs, and is kept, so an app that is
-    // restarted more often than the cadence still sends its digests.
     if (!this.lastDigestAt) {
       const at = new Date(this.now()).toISOString();
       await this.writeConfig({ lastDigestAt: at });
@@ -630,10 +572,6 @@ export class WatchService {
     }
   }
 
-  /**
-   * The settings file is there but unreadable. The defaults are used in memory, and the file is
-   * left as it is: writing the defaults over it would turn a switch the person set to off back on.
-   */
   private configUnreadable(error: unknown): void {
     this.configCorrupt = true;
     this.log(
@@ -645,8 +583,6 @@ export class WatchService {
     change: Partial<{ enabled: boolean; digestCadence: WatchDigestCadence; lastDigestAt: string }>,
   ): Promise<void> {
     if (this.configCorrupt) {
-      // The digest clock is only kept in memory while the file cannot be trusted. A setting the
-      // person changes now is theirs to keep: it replaces the file, which is put aside first.
       if (change.enabled === undefined && change.digestCadence === undefined) return;
       await rename(this.configFile(), `${this.configFile()}.corrupt`).catch(() => undefined);
       this.configCorrupt = false;

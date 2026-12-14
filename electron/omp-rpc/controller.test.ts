@@ -21,7 +21,6 @@ function fixture(name: string): Row[] {
     .map((line) => JSON.parse(line) as Row);
 }
 
-/** The frames omp wrote for one prompt in a P0 recording, from its acceptance to its prompt_result. */
 function turnFrames(name: string): Record<string, unknown>[] {
   const rows = fixture(name);
   const start = rows.findIndex((row) => row.dir === "in" && row.frame.type === "response" && row.frame.command === "prompt");
@@ -98,7 +97,6 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
         answer();
       }
       else if (frame.type === "prompt" && frame.message === "/context")
-        // omp answers the slash command itself: its report, then the response, and no prompt_result
         queueMicrotask(() =>
           child.emitFrames(
             { type: "command_output", text: CONTEXT_REPORT },
@@ -264,7 +262,6 @@ describe("OmpRpcController", () => {
     expect(context.claim).toHaveBeenCalledWith(session.id);
     expect(context.events).toEqual([{ type: "session.created", session }]);
     expect(await context.controller.listSessions()).toEqual([session]);
-    // nothing runs until the chat is opened or sent to
     expect(context.spawn).not.toHaveBeenCalled();
   });
 
@@ -289,12 +286,10 @@ describe("OmpRpcController", () => {
     expect(started!.command).toBe("/bin/omp");
     expect(started!.args).toEqual(["--mode", "rpc-ui", "--cwd", context.workspace, "--approval-mode=always-ask"]);
     expect(started!.env).toEqual({ PATH: "/usr/bin", HOME: "/Users/me" });
-    // opening also reads omp's command list and model picker for the composer
     expect(started!.child.written.map((frame) => frame.type)).toEqual(["negotiate_protocol", "set_event_filter", "set_ask_dialog", "set_subagent_subscription", "get_state", "get_available_commands", "get_model_picker", "get_available_models"]);
     expect(started!.child.sent("set_event_filter")[0]).toMatchObject({ events: null, messageUpdates: "delta" });
     expect(context.store.get(session.id)).toMatchObject({ sessionFile: context.sessionFile, ompSessionId: "01a2103a-b2a8-7412-b3ed-0106bbece8c3" });
     expect((await context.controller.listSessions())[0]).toMatchObject({ model: "opencodex/deepseek-flash", modelDisplay: "DeepSeek Flash", thinking: "low", usagePercent: 2 });
-    // a second open uses the same process
     await context.controller.refreshSessionContext(session.id);
     expect(context.processes).toHaveLength(1);
   });
@@ -326,7 +321,6 @@ describe("OmpRpcController", () => {
     const types = context.events.map((event) => event.type);
     expect(types).toContain("tool.updated");
     expect(types).toContain("message.updated");
-    // omp has written its file by the time the prompt's work settles
     copyFileSync(new URL("./fixtures/session-approval-parallel.jsonl", import.meta.url), context.sessionFile);
     const before = context.events.length;
     child.emitFrames({ ...result, id: prompt.id });
@@ -352,12 +346,9 @@ describe("OmpRpcController", () => {
     await context.controller.getTranscriptPage(session.id);
     await context.controller.sendMessage(session.id, { text: "run two echoes", images: [], files: [] });
     const child = context.processes[0]!.child;
-    // omp streams the prompt back as its own row while it starts the turn
     const frames = turnFrames("approval-parallel.jsonl");
     child.emitFrames(...frames.slice(0, 4));
     await settle();
-    // the prompt is in the session file before the turn's work is done, so a page read
-    // during the turn sees that copy and the live one under their different ids
     copyFileSync(new URL("./fixtures/session-approval-parallel.jsonl", import.meta.url), context.sessionFile);
     const page = await context.controller.getTranscriptPage(session.id);
     const prompts = page.items.filter((item) => item.kind === "message" && item.role === "user");
@@ -378,7 +369,6 @@ describe("OmpRpcController", () => {
       ]),
     );
     await settle();
-    // the file has written the first of the two identical requests only
     writeFileSync(
       context.sessionFile,
       `${JSON.stringify({ type: "message", id: "e1", parentId: null, timestamp: "2026-11-25T01:03:32.290Z", message: { role: "user", content: [{ type: "text", text: "same request" }], timestamp } })}\n`,
@@ -394,8 +384,6 @@ describe("OmpRpcController", () => {
     await context.controller.getTranscriptPage(session.id);
     await context.controller.sendMessage(session.id, { text: "run two echoes", images: [], files: [] });
     const child = context.processes[0]!.child;
-    // omp writes the prompt to its session file before its live message_start reaches
-    // the window, so a page read can already show the file's copy
     copyFileSync(new URL("./fixtures/session-approval-parallel.jsonl", import.meta.url), context.sessionFile);
     const page = await context.controller.getTranscriptPage(session.id);
     expect(page.items.filter((item) => item.kind === "message" && item.role === "user")).toHaveLength(1);
@@ -454,7 +442,6 @@ describe("OmpRpcController", () => {
     expect(notice).toMatchObject({ item: { title: "omp가 종료되었습니다", content: "(code 1) fatal: out of memory" } });
     expect((await context.controller.listSessions())[0]!.status).toBe("failed");
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // the app's notice outlives the read-back; the cancelled live call is the file's to tell
     const rows = await context.controller.getTranscript(session.id);
     expect(rows.at(-1)).toMatchObject({ kind: "notice", title: "omp가 종료되었습니다" });
 
@@ -518,7 +505,6 @@ describe("OmpRpcController", () => {
     copyFileSync(new URL("./fixtures/session-approval-parallel.jsonl", import.meta.url), context.sessionFile);
     const before = (await context.controller.getTranscriptPage(session.id)).items.map((item) => item.id);
     context.controller.dispose();
-    // a fresh app: a new controller on the same store
     const spawned: { args: readonly string[] }[] = [];
     const next = new OmpRpcController({
       store: new OmpRpcSessionStore(context.directory),
@@ -532,7 +518,6 @@ describe("OmpRpcController", () => {
       log: () => undefined,
     });
     expect((await next.listSessions()).map((row) => [row.id, row.status])).toEqual([[session.id, "idle"]]);
-    // reading needs no omp
     expect((await next.getTranscriptPage(session.id)).items.map((item) => item.id)).toEqual(before);
     expect(spawned).toEqual([]);
     await next.refreshSessionContext(session.id);
@@ -580,7 +565,6 @@ describe("OmpRpcController approvals and questions (P3)", () => {
     child.emitFrames(
       { type: "tool_execution_start", toolCallId: "call_a", toolName: "bash", args: { command: "echo gajae-a" } },
       { type: "tool_execution_start", toolCallId: "call_b", toolName: "bash", args: { command: "echo gajae-b" } },
-      // the prompts arrive in the other order: the content decides
       { type: "extension_ui_request", id: "req-b", method: "select", title: "Allow tool: bash\nCommand: echo gajae-b", options: ["Approve", "Approve bash for this session", "Deny"] },
       { type: "extension_ui_request", id: "req-a", method: "select", title: "Allow tool: bash\nCommand: echo gajae-a", options: ["Approve", "Approve bash for this session", "Deny"] },
     );
@@ -608,7 +592,6 @@ describe("OmpRpcController approvals and questions (P3)", () => {
       { type: "extension_ui_response", id: "req-a", value: "Approve" },
       { type: "extension_ui_response", id: "req-b", value: "Deny" },
     ]);
-    // omp's select takes no words: the reason goes to the agent as a steer, after the refusal
     expect(child.sent("steer").at(-1)).toMatchObject({ message: "[bash 거절 사유] not now" });
     const after = await context.controller.getTranscript(session.id);
     expect(after.find((item) => item.id === `${session.id}:call_a`)).toMatchObject({ status: "approved" });
@@ -649,7 +632,6 @@ describe("OmpRpcController approvals and questions (P3)", () => {
       },
     );
     await settle();
-    // this call only: nothing to list
     await context.controller.resolveToolCall(`${session.id}:call_1`, { optionId: "allow_once" });
     expect(await allowances()).toBeUndefined();
     await context.controller.resolveToolCall(`${session.id}:call_2`, { optionId: "allow_once" });
@@ -679,7 +661,6 @@ describe("OmpRpcController approvals and questions (P3)", () => {
       session: { sessionAllowances: [{ id: "tool:bash" }, { id: "folder:edit:src:" }] },
     });
 
-    // the same answer again is listed once; "항상 허용" is not a session allow
     child.emitFrames(
       { type: "tool_execution_start", toolCallId: "call_5", toolName: "bash", args: { command: "echo 5" } },
       { type: "extension_ui_request", id: "req-5", method: "select", title: "Allow tool: bash\nCommand: echo 5", options: ["Approve", "Approve bash for this session", "Deny"] },
@@ -697,7 +678,6 @@ describe("OmpRpcController approvals and questions (P3)", () => {
     await context.controller.resolveToolCall(`${session.id}:call_6`, { optionId: "grant-folder-always" });
     expect(await allowances()).toHaveLength(2);
 
-    // omp's grants went with its process
     child.exit(0);
     await settle();
     expect(await allowances()).toBeUndefined();
@@ -803,7 +783,6 @@ describe("OmpRpcController approvals and questions (P3)", () => {
     await settle();
     child.exit(1);
     await settle();
-    // the card closes; once the file is read back the ask tool's own row tells how it ended
     expect(context.events).toContainEqual(expect.objectContaining({ type: "question.updated", question: expect.objectContaining({ status: "closed", answerable: false }) }));
     expect(await context.controller.listPendingQuestions(session.id)).toEqual([]);
   });
@@ -814,7 +793,6 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
     const context = setup();
     const session = await newChat(context);
     await context.controller.refreshSessionContext(session.id);
-    // the picker and the catalog answer after the chat opens
     for (let tries = 0; tries < 20 && !context.events.some((event) => event.type === "session.config" && event.options[0]?.scopes); tries += 1) await settle();
     const config = context.events.filter((event) => event.type === "session.config").at(-1);
     expect(config).toMatchObject({
@@ -824,7 +802,6 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
         { id: "thinking", category: "thought_level", currentValue: "low", options: [{ value: "off" }, { value: "auto" }, { value: "low" }, { value: "high" }] },
       ],
     });
-    // the picker's rows carry the catalog's figures and the roles models hold; only the main scope takes a choice
     const model = config?.type === "session.config" ? config.options.find((option) => option.id === "model") : undefined;
     expect(model?.options?.map((choice) => choice.catalog)).toEqual([
       { provider: "opencodex", recent: true, tokensPerSecond: 132, contextWindow: 950000, cost: { input: 0, output: 0 } },
@@ -857,7 +834,6 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
     const goalCommand = { name: "goal", description: "목표 모드: 목표 정하기, pause, resume, drop", hint: "[set] <목표>" };
     const shellCommand = { name: "!", description: "셸 명령 실행 (!!: 모델 컨텍스트에 넣지 않음)", hint: "<명령>" };
     expect(context.events).toContainEqual({ type: "session.commands", sessionId: session.id, commands: [{ name: "btw", description: "Side question" }, shellCommand, goalCommand] });
-    // a list without btw or goal still offers them: the RPC answers them
     expect(context.events).toContainEqual({
       type: "session.commands",
       sessionId: session.id,
@@ -1006,7 +982,6 @@ describe("OmpRpcController model, commands, compaction, queue and side questions
       const recap = context.events.find((event) => event.type === "transcript.appended" && event.item.kind === "notice" && event.item.hideTitle === true);
       expect(recap).toBeDefined();
       const recapId = (recap as Extract<AgentEvent, { type: "transcript.appended" }>).item.id;
-      // the window holds the recap when the next prompt arrives
       await context.controller.getTranscriptChanges(session.id);
       const before = context.events.length;
       await context.controller.sendMessage(session.id, { text: "next", images: [], files: [] });
@@ -1144,7 +1119,6 @@ describe("OmpRpcController subagent control", () => {
   it("stops a subagent, tells it more, and reads its conversation as the panel's rows", async () => {
     const context = setup();
     const session = await newChat(context);
-    // no omp yet: nothing to stop, nothing to tell
     await expect(context.controller.cancelSubagent(session.id, "sa-1")).resolves.toBe(false);
     await expect(context.controller.steerSubagent(session.id, "sa-1", "x")).rejects.toThrow("not running");
     await context.controller.refreshSessionContext(session.id);
@@ -1280,7 +1254,6 @@ describe("OmpRpcController tree, fork and branch", () => {
     expect(context.store.get(fork.id)?.sessionFile).toBe(path.join(context.workspace, "fork-u1.jsonl"));
     expect(context.store.get(source.id)?.sessionFile).toBe(context.sessionFile);
     expect(context.events).toContainEqual({ type: "session.created", session: expect.objectContaining({ id: fork.id }) });
-    // a move in the tree stays in the same file
     await expect(context.controller.navigateSessionTree(source.id, "u1")).resolves.toBe("first question");
     expect(context.processes[0]!.child.sent("navigate_tree").at(-1)).toMatchObject({ entryId: "u1" });
     expect(context.store.get(source.id)?.sessionFile).toBe(context.sessionFile);
@@ -1331,7 +1304,6 @@ describe("OmpRpcController user shell", () => {
     await settle();
     context.answerBash({ output: "hi\n", exitCode: 0, cancelled: false, truncated: false, totalLines: 1, totalBytes: 3, outputLines: 1, outputBytes: 3 });
     await new Promise((resolve) => setTimeout(resolve, 30));
-    // omp has not written its file yet: the live card stays
     let rows = await context.controller.getTranscript(session.id);
     expect(rows.filter((item) => item.kind === "tool").map((item) => item.id.includes(":ui:shell-"))).toEqual([true]);
     writeFileSync(
@@ -1419,7 +1391,6 @@ describe("OmpRpcController chats in a worktree", () => {
     expect(prepare).toHaveBeenCalledWith(worktree);
     expect(context.store.get(session.id)).toMatchObject({ workspace: worktree.path, worktree });
     expect(context.events[0]).toEqual({ type: "session.created", session });
-    // omp runs in the worktree
     await context.controller.refreshSessionContext(session.id);
     expect(context.spawn.mock.calls[0]![2].cwd).toBe(worktree.path);
     expect(context.processes[0]!.args).toEqual(expect.arrayContaining(["--cwd", worktree.path]));
@@ -1523,7 +1494,6 @@ describe("OmpRpcController todo reminder", () => {
   const OPEN_TODO = [{ name: "작업", tasks: [{ content: "읽기", status: "completed" }, { content: "고치기", status: "in_progress" }, { content: "확인", status: "pending" }] }];
   const DONE_TODO = [{ name: "작업", tasks: [{ content: "읽기", status: "completed" }, { content: "고치기", status: "abandoned" }] }];
 
-  /** One model step as omp's `turn_end` reports it: the assistant message and the tools it called. */
   const step = (index: number, name = "bash") => ({
     type: "turn_end",
     message: { role: "assistant", content: [{ type: "toolCall", id: `call-${index}`, name, arguments: {} }], stopReason: "toolUse" },
@@ -1552,7 +1522,6 @@ describe("OmpRpcController todo reminder", () => {
     await settle();
     expect(child.sent("steer")).toHaveLength(1);
     expect(reminders(child)).toHaveLength(1);
-    // the same stale stretch is reminded once, however long it goes on
     child.emitFrames(step(6), step(7), step(8), step(9), step(10), step(11), step(12));
     await settle();
     expect(child.sent("steer")).toHaveLength(1);
@@ -1562,13 +1531,11 @@ describe("OmpRpcController todo reminder", () => {
     const context = setup({ todoPhases: OPEN_TODO });
     const { session, child } = await startRun(context);
     const state = () => (context.controller as unknown as { chat(id: string): { todoReminder: unknown } }).chat(session.id).todoReminder;
-    // no prompt of ours is in flight when the fifth stale step ends (omp ran on by itself)
     child.emitFrames({ type: "prompt_result", status: "completed", agentInvoked: true });
     await settle();
     child.emitFrames(step(1), step(2), step(3), step(4), step(5));
     await settle();
     expect(child.sent("steer")).toEqual([]);
-    // the stale count stands and the reminder is still owed
     expect(state()).toEqual({ stale: 5, reminded: false });
   });
 
@@ -1579,12 +1546,10 @@ describe("OmpRpcController todo reminder", () => {
     child.emitFrames(step(1), step(2), step(3), step(4), step(5));
     await settle(10);
     expect(reminders(child)).toHaveLength(1);
-    // refused: the next stale step asks again, and this time it is taken
     refuse = false;
     child.emitFrames(step(6));
     await settle(10);
     expect(reminders(child)).toHaveLength(2);
-    // taken: the stretch is reminded, and stays so
     child.emitFrames(step(7), step(8), step(9));
     await settle(10);
     expect(reminders(child)).toHaveLength(2);
@@ -1617,7 +1582,6 @@ describe("OmpRpcController todo reminder", () => {
     await context.controller.sendMessage(session.id, { text: "again", images: [], files: [] });
     child.emitFrames({ type: "agent_start" }, step(5), step(6), step(7));
     await settle();
-    // three steps before the run ended and three after it: the run's end took the count away
     expect(child.sent("steer")).toEqual([]);
   });
 

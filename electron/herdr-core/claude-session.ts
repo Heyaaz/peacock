@@ -2,17 +2,11 @@ import { readFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 
-/**
- * Where Claude Code keeps a project's transcripts: the working folder's real path with every
- * character that is not a letter or digit turned into `-` (P0.5 spike: `/private/tmp/x` →
- * `-private-tmp-x`, the real path, not `/tmp/x`).
- */
 export function claudeProjectDirectory(cwd: string, home: string): string {
   let real = cwd;
   try {
     real = realpathSync(cwd);
   } catch {
-    // a folder that is gone keeps its name
   }
   return path.join(home, ".claude", "projects", real.replace(/[^A-Za-z0-9]/gu, "-"));
 }
@@ -21,11 +15,6 @@ export function claudeTranscriptPath(cwd: string, sessionId: string, home: strin
   return path.join(claudeProjectDirectory(cwd, home), `${sessionId}.jsonl`);
 }
 
-/**
- * The session a running Claude Code is in, from the file it keeps per process
- * (`~/.claude/sessions/<pid>.json`, updated on `/clear` and `/resume`): the fallback for hooks
- * that went unheard while Gajae was closed.
- */
 export async function claudeSessionOfPid(
   pid: number,
   home: string,

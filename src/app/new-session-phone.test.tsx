@@ -19,7 +19,6 @@ afterEach(() => {
   setLanguageMode("ko");
 });
 
-/** The dialog as a phone opens it: no desktop preload, and the host's list of folders. */
 async function open(roots: RemoteSessionRoot[] | Error, defaultWorkspace = "/Users/me/elsewhere") {
   expect(window.agentControlDesktop).toBeUndefined();
   const created: NewSessionInput[] = [];
@@ -58,7 +57,6 @@ describe("a new session on a phone (design M5)", () => {
     expect(container.querySelector(".isolation-options")).toBeNull();
     expect(container.querySelector(".project-location-field")).toBeNull();
     const trigger = container.querySelector<HTMLButtonElement>('.dropdown-trigger[aria-label="폴더"]')!;
-    // the folder the dialog opened on is not offered, so the first offered one stands
     expect(trigger.textContent).toContain("peacock");
     await act(async () => trigger.click());
     const site = [...container.querySelectorAll<HTMLButtonElement>('.dropdown-menu [role="option"]')].find((option) =>

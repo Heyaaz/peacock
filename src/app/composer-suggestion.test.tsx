@@ -83,7 +83,6 @@ async function mount(overrides: Partial<ComposerProps> = {}) {
     request,
     send: props.onSend as ReturnType<typeof vi.fn>,
     render,
-    /** The shell announces a turn that ended normally by handing down a new object. */
     complete: (target: string = sessionId) => render({ turnCompletion: { sessionId: target } }),
     ghost: () => node.querySelector(".composer-ghost")?.textContent ?? null,
     close: async () => {
@@ -141,7 +140,6 @@ describe("composer next-input suggestion", () => {
       const hint = test.node.querySelector(".composer-ghost-hint")!;
       expect(hint.textContent).toBe("Tab으로 받기 · Esc로 닫기");
       expect(test.textarea.getAttribute("aria-describedby")).toBe(hint.id);
-      // Drawn in the placeholder's place, so the two never overlap.
       expect(test.textarea.placeholder).toBe("");
     } finally {
       await test.close();

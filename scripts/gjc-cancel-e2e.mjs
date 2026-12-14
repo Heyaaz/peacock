@@ -7,7 +7,6 @@ import { GjcSdkController } from '../dist-electron/electron/gjc-sdk-controller.j
 
 const execFile = promisify(execFileCallback)
 const executable = process.env.GJC_BIN || 'gjc'
-// See scripts/gjc-sdk-e2e.mjs: the harness honours the app's own preset override.
 const modelPreset = process.env.AGENT_CONTROL_GJC_PRESET?.trim() || undefined
 const requestedWorkspace = process.env.AGENT_CONTROL_WORKSPACE?.trim()
 const temporaryWorkspace = !requestedWorkspace
@@ -128,8 +127,6 @@ try {
     'a running turn before abort',
   )
 
-  // The local running event precedes host acceptance. Abort only after a durable
-  // tool boundary proves the runtime is executing, not merely submitting a turn.
   await waitFor(async () => {
     const transcript = await controller.getTranscript(session.id)
     return transcript.some((item) => item.kind === 'tool' && item.name === 'bash' && item.status === 'running')

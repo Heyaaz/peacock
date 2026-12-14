@@ -34,21 +34,6 @@ import type { SessionSearchHit } from "../../shared/session-search.js";
 import { t } from "../i18n";
 
 
-/**
- * The phone-side connection to the host.
- *
- * Three behaviors matter more than the request plumbing:
- *
- * - The device token lives in storage, never in a URL or a log line. A pairing
- *   code arrives in the URL fragment, is consumed immediately, and is removed
- *   from the address bar before any request is made.
- * - Reconnection resumes the event stream from the last sequence number the
- *   client actually saw, and a gap the host cannot replay turns into a snapshot
- *   refresh instead of a guess.
- * - A control request that fails without an answer is *never* resent. The client
- *   asks the host for the recorded outcome and reports an unknown state if there
- *   is none, because "maybe it ran" is a fact the user must see.
- */
 
 export const TOKEN_STORAGE_KEY = "gajae.remote.token";
 
@@ -71,25 +56,20 @@ export function browserTokenStorage(): TokenStorage {
       try {
         window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
       } catch {
-        // A browser that refuses storage still works for this session; the user
-        // pairs again next launch.
       }
     },
     clear: () => {
       try {
         window.localStorage.removeItem(TOKEN_STORAGE_KEY);
       } catch {
-        // Ignore.
       }
     },
   };
 }
 
 export interface RemoteRequestErrorDetails {
-  /** The host answered with a status; the request is known to have been received. */
   status?: number;
   code?: string;
-  /** The request never got an answer, so the outcome is unknown. */
   uncertain?: boolean;
   operationId?: string;
 }
@@ -110,7 +90,6 @@ export class RemoteRequestError extends Error {
   }
 }
 
-/** `#pair=ABCD1234` survives a scan without ever reaching a server log. */
 export function readPairingCodeFromHash(hash: string): string | null {
   const value = hash.startsWith("#") ? hash.slice(1) : hash;
   if (!value) return null;
@@ -127,7 +106,6 @@ export interface ReconnectOptions {
   jitter?: () => number;
 }
 
-/** Bounded exponential backoff: a phone waking up should not hammer the host. */
 export function nextReconnectDelay(attempt: number, options: ReconnectOptions = {}): number {
   const min = options.minDelayMs ?? 1000;
   const max = options.maxDelayMs ?? 15_000;
@@ -142,7 +120,6 @@ export interface SseFrame {
   id?: string;
 }
 
-/** Incremental `text/event-stream` parser; feed it chunks, read whole frames. */
 export class SseParser {
   private buffer = "";
 
@@ -186,30 +163,17 @@ export interface RemoteClientOptions {
   deviceName?: () => string;
   onResync?: () => void;
   onEvent?: (event: AgentEvent) => void;
-  /** The host says this device's list of another computer's terminals changed; it says nothing of how. */
   onTerminalsChanged?: () => void;
   now?: () => number;
-  /** Backoff bounds for the event stream; tests shrink these. */
   reconnect?: ReconnectOptions;
-  /** Deadline for an ordinary request, including its response body. */
   requestTimeoutMs?: number;
 }
 
-/**
- * No answer is not an answer.
- *
- * A request deadline is a client-side fact, not the host's: a POST that blew it
- * may still have run. It is reported as uncertain so the control path asks for the
- * recorded outcome instead of sending the instruction a second time.
- */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
-/** How long a new session may take to answer: GJC starts and attaches it before it replies. */
 const CREATE_SESSION_TIMEOUT_MS = 60_000;
-/** A file read can carry up to 8 MB (design M6), more than an ordinary answer moves in 15 seconds over a slow link. */
 const FILE_READ_TIMEOUT_MS = 60_000;
 
-/** What a phone names when it starts a session; the host ignores anything else (design M5). */
 export interface RemoteCreateSessionRequest {
   title?: string;
   workspace: string;
@@ -218,25 +182,10 @@ export interface RemoteCreateSessionRequest {
   modelPreset?: string;
 }
 
-/**
- * A stream has to stay up this long before the backoff resets.
- *
- * Resetting on "the response arrived" turned a host that accepts and immediately
- * drops the stream into a one-second retry loop, because every attempt counted as
- * the first one.
- */
 const STABLE_STREAM_MS = 30_000;
 
-/**
- * Resume keeps a stream that delivered within this window.
- *
- * The host writes a `: ping` comment every 15 seconds, so recent bytes are proof
- * the connection is alive. A stream that heard nothing for longer may be a socket
- * the phone's sleep already killed, and replacing it costs less than trusting it.
- */
 const FRESH_STREAM_MS = 35_000;
 
-/** A live terminal view that heard nothing, not even the 15-second ping, for this long has lost its line. */
 const TERMINAL_STREAM_SILENCE_MS = 45_000;
 
 class RemoteRequestTimeout extends Error {}
@@ -252,28 +201,18 @@ export class RemoteClient {
   private readonly requestTimeoutMs: number;
   private readonly now: () => number;
   private token: string | null;
-  /**
-   * How the host admitted this client. `tailscale` means Serve proved the request
-   * came from the owner's own device, so there is no token to present.
-   */
   private via?: RemoteDeviceIdentity["via"];
   private status: RemoteClientStatus;
-  /** The last sequence actually observed; undefined until the host reports one. */
   private lastSeq: number | undefined = undefined;
-  /** The host process that produced the cursor; a new instance resets the log. */
   private serverInstance: string | undefined = undefined;
   private attempt = 0;
   private stream?: AbortController;
   private streamGeneration = 0;
-  /** When the current stream last delivered any bytes, heartbeat included. */
   private streamActivityAt?: number;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
-  /** Bumped whenever the credential changes, so older snapshots cannot apply. */
   private authGeneration = 0;
-  /** Ordinary requests in flight; a credential change aborts all of them. */
   private readonly requestControllers = new Set<AbortController>();
-  /** The pairing transport that is allowed to apply its result. */
   private pairingController?: AbortController;
 
   private readonly options: RemoteClientOptions;
@@ -319,17 +258,10 @@ export class RemoteClient {
     return `${this.baseUrl}${path}`;
   }
 
-  /** Consumes a pairing code and stores the device token. */
   async pair(rawCode: string): Promise<void> {
     const code = rawCode.replace(/[\s-]/gu, "").toUpperCase();
-    // A pairing answer is only authority for the auth state it started in. Forget
-    // and a newer pairing both replace that state, so this transport is aborted and
-    // its late answer is refused rather than restoring a credential the user removed.
     const authGeneration = this.authGeneration;
     this.pairingController?.abort();
-    // Pairing has no token to authorize with, but it is still an HTTP request: a
-    // host that stalls before headers, or mid-body, must not leave the pairing
-    // screen pending forever.
     const controller = new AbortController();
     this.pairingController = controller;
     let timedOut = false;
@@ -404,8 +336,6 @@ export class RemoteClient {
           t("호스트가 올바른 기기 정보를 보내지 않았습니다."),
         );
       }
-      // A new credential starts a new auth channel: drop the old stream, its
-      // cursor, and any response whose request predates this pairing.
       this.closeRealtime();
       this.authGeneration += 1;
       this.abortRequests();
@@ -427,17 +357,12 @@ export class RemoteClient {
     }
   }
 
-  /** Forgets this device's token locally. The host keeps its record until revoked there. */
   forget(): void {
     this.pairingController?.abort();
     this.pairingController = undefined;
     this.token = null;
     this.via = undefined;
     this.storage.clear();
-    // The credential is also this client's identity on the live channel and its
-    // cursor into the host's log. Keeping either would let an old stream block the
-    // next pairing's stream, and let a late snapshot repopulate state that belongs
-    // to the credential just removed.
     this.authGeneration += 1;
     this.abortRequests();
     this.closeRealtime();
@@ -456,8 +381,6 @@ export class RemoteClient {
     const generation = this.authGeneration;
     const body = await this.request<RemoteSnapshot>(REMOTE_API.state);
     if (generation !== this.authGeneration) {
-      // The credential changed while this read was in flight. Applying its device,
-      // sessions, or connection would show the previous account as current.
       throw new RemoteRequestError(
         t("인증 정보가 변경되어 이전 상태를 적용하지 않았습니다."),
         { code: "stale-auth" },
@@ -478,15 +401,8 @@ export class RemoteClient {
     init: RequestInit = {},
     timeoutMs: number = this.requestTimeoutMs,
   ): Promise<T> {
-    // Which token this request answers with: a refusal that arrives after a later
-    // pairing is about a token this client no longer holds. The auth generation
-    // also keeps a late abort/error from moving the status of the new credential.
     const presented = this.token;
     const authGeneration = this.authGeneration;
-    // One controller and one timer cover the headers and the body. A fetch that
-    // waits forever and a body that stops mid-JSON both have to reject, or a
-    // control call never reaches its unknown-outcome lookup and a snapshot stalls
-    // reconnection.
     const controller = new AbortController();
     this.requestControllers.add(controller);
     let timedOut = false;
@@ -554,16 +470,11 @@ export class RemoteClient {
       }
       if (response.status === 401) {
         if (this.token !== presented) {
-          // A pairing landed while this request was in flight. Dropping the token now
-          // would undo it and send the user back to the screen they just cleared.
           throw new RemoteRequestError(t("이 기기는 아직 호스트에 연결되어 있지 않습니다."), {
             status: 401,
             code: "unauthorized",
           });
         }
-        // A token the host no longer recognizes is terminal until the owner pairs
-        // again, so it is dropped rather than retried. With no token to drop the
-        // device was never paired: that is where pairing starts, not a revocation.
         const held = presented !== null;
         this.forget();
         if (held) {
@@ -609,11 +520,6 @@ export class RemoteClient {
     return outcome.result ?? null;
   }
 
-  /**
-   * Runs one control operation. The operation ID makes the host's answer
-   * replayable, so a lost connection is resolved by looking the outcome up
-   * rather than by sending the instruction twice.
-   */
   async control<T>(
     path: string,
     payload: Record<string, unknown> = {},
@@ -721,7 +627,6 @@ export class RemoteClient {
     return this.readResult<unknown[]>(REMOTE_API.historySessions);
   }
 
-  /** What each subscription has left, read from the host's local traces (account names left out). */
   usage() {
     return this.readResult<ModelUsageReport>(REMOTE_API.usage);
   }
@@ -774,18 +679,11 @@ export class RemoteClient {
     });
   }
 
-  // Session management (design M5). The host rebuilds each request from these fields and checks
-  // the folder, the agent and the setting itself; the client only names them.
 
   sessionRoots() {
     return this.readResult<RemoteSessionRoot[]>(REMOTE_API.sessionRoots);
   }
 
-  /**
-   * Starts a session. A new GJC session can take longer than an ordinary request to answer, and a
-   * deadline that fires first turns into an unknown outcome the user has to check; the operation
-   * ID still makes a lost answer a lookup, never a second session.
-   */
   createSession(input: RemoteCreateSessionRequest) {
     return this.control<AgentSession>(REMOTE_API.sessions, { input }, { timeoutMs: CREATE_SESSION_TIMEOUT_MS });
   }
@@ -802,14 +700,11 @@ export class RemoteClient {
     return this.control<void>(REMOTE_API.sessionConfig(sessionId), { configId, value });
   }
 
-  // Files and search (design M6). A file is named by its path inside the session's folder, never
-  // an absolute path; the host resolves and checks it, and answers with relative paths only.
 
   workspaceFiles(sessionId: string) {
     return this.readResult<WorkspaceFileIndex>(REMOTE_API.workspaceFiles(sessionId));
   }
 
-  /** One folder of a session; `""` is the session's folder itself. */
   sessionFiles(sessionId: string, directory = "") {
     return this.readResult<SessionDirectoryListing>(withQuery(REMOTE_API.sessionFiles(sessionId), { path: directory }));
   }
@@ -829,11 +724,6 @@ export class RemoteClient {
     return this.readResult<SessionSearchHit[]>(withQuery(REMOTE_API.search, { q: query, scope: "sessions", limit }));
   }
 
-  /**
-   * Another computer's terminals this device may open (mobile M3): an empty list when it has no terminal
-   * access (403) or the host predates them (404), undefined when the host could not be asked, so a caller keeps
-   * what it last knew instead of dropping rows on a dropped connection.
-   */
   async terminals(): Promise<AgentSession[] | undefined> {
     try {
       const body = await this.request<{ sessions?: unknown }>(REMOTE_API.terminals);
@@ -844,10 +734,6 @@ export class RemoteClient {
     }
   }
 
-  /**
-   * Opens one live terminal view's event stream (mobile M4). Frames go to `onFrame` until the stream ends,
-   * then `onEnd` hears the host's refusal when the stream never opened. Closing it from here says nothing.
-   */
   openTerminalStream(
     sessionId: string,
     onFrame: (frame: SseFrame) => void,
@@ -855,8 +741,6 @@ export class RemoteClient {
   ): () => void {
     const controller = new AbortController();
     let closed = false;
-    // A line that died without a word (a phone that changed networks) never ends the read; the host's
-    // heartbeat is how a quiet terminal is told apart from a dead line.
     let silence: ReturnType<typeof setTimeout> | undefined;
     const heard = (): void => {
       if (silence !== undefined) clearTimeout(silence);
@@ -897,7 +781,6 @@ export class RemoteClient {
           }
         }
       } catch {
-        // a dropped line, or this side closing it
       }
       finish();
     })();
@@ -908,7 +791,6 @@ export class RemoteClient {
     };
   }
 
-  /** Types into a live view; the host answers whether this `seq` was typed now or before. */
   terminalInput(sessionId: string, input: { attachId: string; seq: number; data: string }) {
     return this.request<{ applied: boolean; seq: number }>(REMOTE_API.terminalInput(sessionId), {
       method: "POST",
@@ -923,12 +805,10 @@ export class RemoteClient {
     return body.screen;
   }
 
-  /** Can this client reach the host at all: a device token, or an identity grant. */
   private hasAccess(): boolean {
     return this.token !== null || this.via === "tailscale";
   }
 
-  /** Opens the event stream and keeps it open until `closeRealtime`. */
   startRealtime(): void {
     if (!this.hasAccess() || this.closed || this.stream) return;
     void this.openStream();
@@ -967,9 +847,6 @@ export class RemoteClient {
       if (generation !== this.streamGeneration || controller.signal.aborted) return;
       const parser = new SseParser();
       const reader = response.body.getReader();
-      // Aborting the fetch signal alone does not wake a read that is waiting on a
-      // silent stream. Cancelling the reader ends that wait as well, so a forget or
-      // re-pair cannot leave the old body open behind the new credential.
       const cancelReader = () => {
         void reader.cancel().catch(() => undefined);
       };
@@ -980,12 +857,8 @@ export class RemoteClient {
           const { done, value } = await reader.read();
           if (generation !== this.streamGeneration || controller.signal.aborted) return;
           if (done) break;
-          // Any bytes count, heartbeat comments included: they are the only proof
-          // the connection is still there while nothing else is happening.
           this.streamActivityAt = this.now();
           for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
-            // A listener can replace the pairing/stream while dispatching a frame.
-            // Remaining frames from this chunk no longer own revocation authority.
             if (generation !== this.streamGeneration || this.token !== presented) return;
             this.handleFrame(frame);
           }
@@ -995,13 +868,9 @@ export class RemoteClient {
       }
       throw new Error("stream ended");
     } catch {
-      // A closed stream is normal on sleep, network switch, and host restart.
     } finally {
       if (generation === this.streamGeneration && this.stream === controller) {
         this.stream = undefined;
-        // Only a stream that stayed up resets the backoff. A host that accepts and
-        // immediately drops each connection must not look like the first attempt
-        // every time and retry once a second.
         if (this.now() - openedAt >= STABLE_STREAM_MS) this.attempt = 0;
         this.scheduleReconnect(generation);
       }
@@ -1025,17 +894,12 @@ export class RemoteClient {
           sequence < this.lastSeq);
       if (typeof hello.instance === "string") this.serverInstance = hello.instance;
       if (restarted) {
-        // A new host instance restarts its sequence at zero. Keeping the old, larger
-        // cursor would ask for events the new log cannot have and skip its first
-        // window; adopt its sequence and repair state with a snapshot instead.
         if (sequence !== undefined) this.lastSeq = sequence;
         this.requestResync();
       } else if (
         sequence !== undefined &&
         (this.lastSeq === undefined || sequence > this.lastSeq)
       ) {
-        // The host is ahead of us: this is a fresh stream, and the snapshot call
-        // in openStream already covered anything before it.
         this.lastSeq = sequence;
       }
       if (isRemotePermission(hello.device?.permission))
@@ -1109,13 +973,8 @@ export class RemoteClient {
     this.listeners.clear();
   }
 
-  /** Reconnects immediately: used when the app returns to the foreground. */
   async resume(): Promise<void> {
     if (!this.hasAccess() || this.closed) return;
-    // A stream that delivered bytes within the heartbeat window is still
-    // connected; replacing it would only cost a reconnect gap. A stream that
-    // heard nothing for longer may be a socket the phone's sleep killed, so it is
-    // replaced as before.
     if (this.freshStream()) {
       await this.snapshot().catch(() => undefined);
       return;
@@ -1125,7 +984,6 @@ export class RemoteClient {
     this.startRealtime();
   }
 
-  /** A stream that has actually delivered something recently. See `FRESH_STREAM_MS`. */
   private freshStream(): boolean {
     if (!this.stream || this.stream.signal.aborted) return false;
     const at = this.streamActivityAt;
@@ -1145,7 +1003,6 @@ async function readErrorBody(response: Response): Promise<{ code?: string; messa
   }
 }
 
-/** A path with its query string; empty and absent values are left out. */
 function withQuery(path: string, values: Record<string, string | number | undefined>): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(values))
@@ -1177,7 +1034,6 @@ function defaultDeviceName(): string {
   try {
     window.localStorage.setItem(DEVICE_NAME_KEY, name);
   } catch {
-    // Non-fatal.
   }
   return name;
 }

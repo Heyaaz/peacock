@@ -19,13 +19,6 @@ import { RemoteSettingsStore, isTerminalMachineId } from "./settings.js";
 import { TailscaleClient } from "./tailscale.js";
 import type { RemoteTerminalRelay } from "./terminal-relay.js";
 
-/**
- * Owns the lifetime of the remote access server: settings, the device registry,
- * Tailscale Serve, and the event fan-out.
- *
- * The desktop app calls into this from its own process; nothing here imports
- * Electron, so the whole host side can run and be tested under plain Node.
- */
 
 export interface RemoteAccessServiceOptions {
   userDataDirectory: string;
@@ -37,15 +30,10 @@ export interface RemoteAccessServiceOptions {
   devices?: DeviceStore;
   tailscale?: TailscaleClient;
   log?: (message: string) => void;
-  /** The clock a Tailscale summary's age is read on; tests pass their own. */
   now?: () => number;
-  /** The project root a local workspace belongs to, for a phone's new sessions (design M5). */
   projectRoot?: (workspace: string) => Promise<string>;
-  /** The desktop's conversation search, for a phone's search (design M6). */
   search?: () => RemoteSearchSource | undefined;
-  /** Web Push subscriptions and delivery (#305); tests pass one with a fake transport. */
   push?: RemotePush;
-  /** Another computer's terminals, once the mesh exists (mobile design M3/M4); read per request. */
   terminals?: () => RemoteTerminalRelay | undefined;
 }
 
@@ -55,14 +43,8 @@ const UNKNOWN_TAILSCALE: TailscaleSummary = {
   serveEnabled: false,
 };
 
-/** How long a read owner login stays good enough to admit a request. */
 const IDENTITY_TTL_MS = 30_000;
 
-/**
- * How long a read Tailscale summary answers a plain reread. Each read spawns three `tailscale` processes and the open
- * 기기 연결 page rereads every few seconds; what changes the answer from here (switching access, moving the port) and
- * 상태 다시 확인 read afresh instead.
- */
 const TAILSCALE_TTL_MS = 30_000;
 
 export class RemoteAccessService {
@@ -75,13 +57,7 @@ export class RemoteAccessService {
   private readonly webRoot: string;
   private readonly push: RemotePush;
   private server?: RemoteServer;
-  /**
-   * Each session's last published configuration, kept here rather than in a listener: a session's
-   * configuration is published once when it opens, and access switched on (or moved to another port)
-   * after that must still let a phone change its model or effort (design M5).
-   */
   private readonly sessionConfigs = new RemoteSessionConfigs();
-  /** The port whose Serve mapping this app created and still owns. */
   private serveManagedPort?: number;
   private lastError = "";
   private lastTailscale = UNKNOWN_TAILSCALE;
@@ -105,7 +81,6 @@ export class RemoteAccessService {
       if (change.type === "revoked" || change.type === "removed")
         this.log(`remote device access removed: ${change.deviceId}`);
     });
-    // A phone's push subscription lives exactly as long as its pairing (#305).
     this.push =
       options.push ??
       new RemotePush({ filePath: path.join(options.userDataDirectory, "remote-push.json"), log: this.log });
@@ -119,7 +94,6 @@ export class RemoteAccessService {
     return this.devices;
   }
 
-  /** Applies persisted settings. Called once the app is ready. */
   start(): Promise<void> {
     this.starting ??= this.apply().catch((error: unknown) => {
       this.lastError = describe(error);
@@ -128,7 +102,6 @@ export class RemoteAccessService {
     return this.starting;
   }
 
-  /** The host's state; `fresh` asks Tailscale again instead of answering from a recent read. */
   async state(options: { fresh?: boolean } = {}): Promise<RemoteAccessState> {
     await this.start();
     this.lastTailscale = await this.readTailscale(this.settings.get().port, options.fresh === true).catch(() => ({
@@ -155,15 +128,10 @@ export class RemoteAccessService {
     };
   }
 
-  /** 상태 다시 확인: the state with Tailscale asked again. */
   refresh(): Promise<RemoteAccessState> {
     return this.state({ fresh: true });
   }
 
-  /**
-   * The Tailscale summary for `port`: unless `fresh` is asked for, the last one read while it is recent, else the
-   * read already under way; otherwise a new read. A read that lands after a newer one does not replace it.
-   */
   private readTailscale(port: number, fresh: boolean): Promise<TailscaleSummary> {
     const now = this.now();
     const cached = this.tailscaleCache;
@@ -241,14 +209,12 @@ export class RemoteAccessService {
     return this.state();
   }
 
-  /** Terminal access for one device: the device store refuses it for a view-only device. */
   async setDeviceTerminal(deviceId: string, enabled: boolean): Promise<RemoteAccessState> {
     this.devices.setTerminal(deviceId, enabled);
     this.log(`remote device terminal access ${enabled ? "granted" : "removed"}: ${deviceId}`);
     return this.state();
   }
 
-  /** Whether phones with terminal access may open this other computer's shells; kept with the other settings. */
   async setTerminalMachine(machineId: string, allowed: boolean): Promise<RemoteAccessState> {
     if (!isTerminalMachineId(machineId)) throw new Error("Machine ID is invalid");
     const previous = this.settings.get();
@@ -259,7 +225,6 @@ export class RemoteAccessService {
     return this.state();
   }
 
-  /** The stored terminal sessions changed (a phone with access rereads its list). */
   notifyTerminalsChanged(): void {
     this.server?.notifyTerminalsChanged();
   }
@@ -269,13 +234,6 @@ export class RemoteAccessService {
     this.server?.publish(event);
   }
 
-  /**
-   * Wakes the paired phones for a session activity the desktop announces (#305).
-   *
-   * Nothing is sent while remote access is off: the phone could not open the
-   * session anyway, and the user has closed the remote surface. A session hidden
-   * from remote devices is not even named to them.
-   */
   notifyActivity(sessionId: string, category: string): void {
     const kind = remotePushKind(category);
     if (!kind || !this.settings.get().enabled) return;
@@ -292,14 +250,6 @@ export class RemoteAccessService {
     this.server = undefined;
   }
 
-  /**
-   * Serializes settings transitions.
-   *
-   * Starting a listener and disabling remote access are both asynchronous, and
-   * running them side by side let a slow start assign its server after the stop
-   * had already found nothing to stop. Each apply reads the settings when it runs,
-   * so a queued disable always sees the latest desired state.
-   */
   private apply(): Promise<void> {
     const run = (): Promise<void> => this.applyNow();
     const next = this.applying.then(run, run);
@@ -317,9 +267,6 @@ export class RemoteAccessService {
       if (this.serveManagedPort === undefined) this.lastError = "";
       return;
     }
-    // A previous cleanup may have been skipped because the setting changed again
-    // while its enable was in flight. Retry it against the port actually owned
-    // before setting up the new port.
     let cleanupBlocked = false;
     let cleanupError = "";
     if (
@@ -336,13 +283,6 @@ export class RemoteAccessService {
     if (!cleanupBlocked && !this.lastError) await this.ensureServe(settings.port);
   }
 
-  /**
-   * The owner login Serve stamps on a request from one of the owner's devices.
-   *
-   * Re-read at most every 30s: `tailscale status` spawns a process, and a phone
-   * reconnecting must not pay for one per request. An answer that cannot be read
-   * closes identity access rather than leaving the last one open.
-   */
   private async ownerIdentity(): Promise<{ login: string } | undefined> {
     const now = Date.now();
     if (this.identityCache && now - this.identityCache.at < IDENTITY_TTL_MS) {
@@ -384,9 +324,6 @@ export class RemoteAccessService {
     });
     try {
       await server.start();
-      // The user may have disabled remote access (or moved the port) while the
-      // listener was starting. Publishing it then would leave the listener alive
-      // under a disabled setting, so a stale start stops itself.
       const latest = this.settings.get();
       if (this.disposed || !latest.enabled || latest.port !== port) {
         await server.stop().catch(() => undefined);
@@ -415,8 +352,6 @@ export class RemoteAccessService {
       this.serveManagedPort = port;
       const latest = this.settings.get();
       if (this.disposed || !latest.enabled || latest.port !== port) {
-        // Only a confirmed removal releases ownership. If cleanup fails, the
-        // mapping still exists and the next transition has to retry this exact port.
         await this.disableManagedServe(port);
         return;
       }
@@ -427,7 +362,6 @@ export class RemoteAccessService {
     }
   }
 
-  /** Removes the Serve mapping this app created, preserving ownership on failure. */
   private async disableManagedServe(port: number): Promise<boolean> {
     const entries = await this.tailscale.serveEntries().catch(() => []);
     try {

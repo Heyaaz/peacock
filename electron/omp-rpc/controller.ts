@@ -84,54 +84,38 @@ import {
 
 export interface OmpRpcControllerOptions {
   store: OmpRpcSessionStore;
-  /** Where omp is installed (agent-detect.ts). */
   detect(): Promise<AgentAvailability>;
-  /** The environment omp runs with: the allow-listed variables and the login shell's PATH (herdr-core/env.ts). */
   environment(): Promise<Record<string, string>>;
-  /** Starts a process (tests hand in a fake). */
   spawn?(command: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }): RpcProcess;
   emit(event: AgentEvent): void;
-  /** Tells the router this runtime owns a new session. */
   claim?(sessionId: string): void;
   log?(message: string, error?: unknown): void;
-  /** How long omp gets to report ready (tests shorten it). */
   readyTimeoutMs?: number;
-  /** Waits between reads of the session file after a turn (tests shorten them). */
   resyncDelaysMs?: readonly number[];
-  /** Arguments a smoke run adds (`GAJAE_SMOKE_OMP_ARGS`), never the user's own runs. */
   extraArgs?: readonly string[];
-  /** Project command rules that answer an approval without a card (GJC's store). */
   commandRules?: {
     decide(projectPath: string, toolName: string, command: string): Promise<CommandRuleMatch | undefined>;
     add(projectPath: string, prefix: string, decision: CommandRuleDecision): Promise<void>;
   };
-  /** How long a chat stays idle before its recap is asked for (tests shorten it). */
   recapIdleMs?: number;
-  /** Settings › 에이전트 › omp's next-input suggestion; absent means on. Off asks omp nothing. */
   promptSuggestionsEnabled?(): boolean;
-  /** Settings › 에이전트 › omp's todo reminder; absent means on. Off sends omp nothing. */
   todoReminderEnabled?(): boolean;
-  /** Fills a new chat's worktree from its project's settings (copied files, setup script). */
   prepareWorktree?: PrepareWorktree;
-  /** Git for making and taking back a chat's worktree (tests hand in a fake). */
   git?: GitRunner;
 }
 
-/** An approval card waiting for its answer. */
 interface PendingApproval {
   kind: "approval";
   requestId: string;
   sessionId: string;
   client: OmpRpcClient;
   rowId: string;
-  /** The call it was paired with; unset for a card of its own. */
   callId?: string;
   toolName: string;
   command?: string;
   choices: ApprovalChoice[];
 }
 
-/** What one question card of a dialog answers with. */
 type QuestionShape =
   | { kind: "form"; field: FormField }
   | { kind: "ask"; id: string; labels: string[]; multi: boolean }
@@ -139,7 +123,6 @@ type QuestionShape =
   | { kind: "confirm" }
   | { kind: "input" };
 
-/** A dialog of one or more question cards, answered together once every card has its answer. */
 interface PendingQuestion {
   kind: "question";
   requestId: string;
@@ -154,104 +137,62 @@ type PendingUi = PendingApproval | PendingQuestion;
 const YES = "예";
 const NO = "아니요";
 
-/** The approval mode a chat starts omp with when the window chose none: cards need omp to ask. */
 export const DEFAULT_APPROVAL_MODE = "always-ask";
-/** How long a starting omp gets to say it is ready. */
 const READY_TIMEOUT_MS = 30_000;
-/**
- * When the session file is read again after a turn: at once, then a little later while the file
- * has not caught up with what streamed (omp writes an entry as its message ends).
- */
 const RESYNC_DELAYS_MS = [150, 400, 800, 1500, 3000];
 
 const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
 
-/** One chat's process and the turn it is streaming. */
 interface ChatRuntime {
   client?: OmpRpcClient;
   starting?: Promise<OmpRpcClient>;
   live: OmpLiveRows;
   follower: TranscriptFollower;
-  /** The session file's rows as last read. */
   fileRows: TranscriptItem[];
-  /** What the window was last given: the baseline a resync is told against. */
   published?: TranscriptItem[];
-  /** Baseline of the safety-net read (getTranscriptChanges). */
   baseline?: TranscriptItem[];
-  /** Goes up with every live change, for the transcript revision. */
   liveVersion: number;
-  /** A prompt is being worked on (from its acceptance to its prompt_result). */
   working: boolean;
-  /** The count of steps that left the todo list as it was, for the todo reminder (shared/todo-reminder.ts). */
   todoReminder: TodoReminderState;
-  /** The file revision when the turn began, to tell when the file has caught up. */
   turnFileRevision?: string;
   resyncTimer?: ReturnType<typeof setTimeout>;
   resyncAttempt: number;
-  /** The last `get_state` answer. */
   state?: Record<string, unknown>;
   notices: number;
-  /** omp's slash commands (`available_commands_update`). */
   commands?: AgentCommand[];
-  /** Models omp's picker offers (`get_model_picker` with catalog facts from `get_available_models`), read when the chat opens. */
   models?: { value: string; name: string; group: string; catalog: ModelCatalogFacts }[];
-  /** omp's queue of steering and follow-up messages (`queue_update`). */
   queue: { steering: string[]; followUp: string[] };
-  /** A compaction is running. */
   compacting: boolean;
-  /** omp waits to retry a model call. */
   retry?: { attempt: number; maxAttempts?: number; retryAt: number; error?: string };
   stateTimer?: ReturnType<typeof setTimeout>;
-  /** When the running turn began, for the status line. */
   turnStartedAt?: number;
-  /** What the turn does now, as the status line names it. */
   activity?: string;
-  /** How long each thought read back from the file was watched streaming (by file row id). */
   thoughtDurations: Map<string, number>;
-  /** omp's subagents as its progress frames report them (`set_subagent_subscription`). */
   subagents: Map<string, Record<string, unknown>>;
-  /** Calls reading a slash command's `command_output` themselves; the chat shows none meanwhile. */
   readingOutput: number;
-  /** omp's goal as last read. */
   goal?: GoalSnapshot;
-  /** Auto-retry as last set here: `get_state` does not report it. */
   autoRetry?: boolean;
-  /** The row of the user's `!` command omp is running (one at a time, as in omp's TUI). */
   userShell?: string;
   shellRuns: number;
-  /** The idle recap asked for after a finished turn, while the chat stays quiet. */
   recapTimer?: ReturnType<typeof setTimeout>;
-  /** The recap notice on screen; a new submission takes it away. */
   recapRow?: string;
-  /** Bumped when a submission dismisses the recap, so an answer still in flight is dropped. */
   recapEpoch: number;
 }
 
-/** A side question waiting for its answer (`btw`). */
 interface PendingSideQuestion {
   resolve(answer: string): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** What omp's `goal` command does to a goal; it has no "complete". */
 const GOAL_OPERATIONS: GoalOperation[] = ["pause", "resume", "drop"];
 const NO_GOAL: GoalSnapshot = { enabled: false, completed: 0, total: 0, operations: GOAL_OPERATIONS };
 
-/** How long a side question may take. */
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000;
-/**
- * How long a chat stays idle before omp is asked for the recap Tern shows as
- * "while you were away". omp's own TUI waits `recap.idleSeconds` (240s by
- * default); an RPC chat gets the same delay so a finished turn does not cost a
- * second request while the user is still reading it.
- */
 const RECAP_IDLE_MS = 240_000;
 const RECAP_PROMPT =
   "The user stepped away from this session. Summarize where things stand for someone coming back: what was being worked on, what finished, and the next step. 3-5 short bullets, no preamble, no tool calls, in the language the user writes in.";
-/** How many models the composer's picker lists: omp's whole catalog (P4: 286 on this Mac). */
 const MODEL_PICKER_LIMIT = 1000;
-/** omp's chat model roles a picker scope names, in omp's order (config/model-roles.ts). */
 const MODEL_ROLE_NAMES: Readonly<Record<string, string>> = {
   default: "메인",
   smol: "smol",
@@ -265,34 +206,15 @@ const MODEL_ROLE_NAMES: Readonly<Record<string, string>> = {
   memory: "memory",
 };
 
-/**
- * omp chats driven over `omp --mode rpc-ui` (design §10), as a runtime next to GJC and herdr.
- *
- * A session is a Gajae id (`omp-<uuid>`) with the folder it works in and, once omp has started
- * for it, omp's session file. One omp process per chat starts when the chat is opened or sent to
- * and ends with the app; opening the chat again resumes the file (`--resume`). While omp streams,
- * its events become the chat's rows and the window's events (live-rows.ts); when a turn ends the
- * file is read again and the live rows give way to the file's, whose ids stay the same across
- * restarts.
- */
 export class OmpRpcController implements AgentRuntimeController {
   private readonly statuses = new Map<string, SessionStatus>();
   private readonly unread = new Set<string>();
   private readonly revisions = new Map<string, number>();
   private readonly chats = new Map<string, ChatRuntime>();
-  /** Open approval and question dialogs by omp's request id. */
   private readonly pendingUi = new Map<string, PendingUi>();
-  /** Calls an approval was paired with, per chat, so a second prompt pairs with another. */
   private readonly pairedCalls = new Map<string, Set<string>>();
-  /**
-   * What the person answered "for this session" to, per chat. omp holds the grant and has no
-   * call to take it back, so this is a record of the answers given (the row lists it) and
-   * goes when the chat's omp process does.
-   */
   private readonly allowances = new Map<string, SessionAllowance[]>();
-  /** Side questions by omp's record id. */
   private readonly sideQuestions = new Map<string, PendingSideQuestion>();
-  /** Renames that wait for the chat's omp to start. */
   private readonly pendingNames = new Map<string, string>();
   private disposed = false;
   protected readonly log: (message: string, error?: unknown) => void;
@@ -301,7 +223,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.log = options.log ?? ((message, error) => console.error(`omp rpc: ${message}`, error ?? ""));
   }
 
-  // ---- AgentHost
 
   async getConnection(): Promise<BackendConnection> {
     return { state: "connected", backend: "omp-rpc", label: "omp", detail: "RPC", workspace: "" };
@@ -325,7 +246,6 @@ export class OmpRpcController implements AgentRuntimeController {
     const launch = launchOptions("omp", input.launch);
     const agent = await this.options.detect();
     if (!agent.installed) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
-    // everything the chat can be refused for is checked above, so a worktree is made only for one that starts
     const made =
       input.isolation === "worktree"
         ? await createSessionWorktree({
@@ -350,11 +270,9 @@ export class OmpRpcController implements AgentRuntimeController {
     this.options.claim?.(created.id);
     const session = this.row(created);
     this.options.emit({ type: "session.created", session });
-    // only the answer to this call carries what the worktree's setup reported
     return made?.setup ? { ...session, worktreeSetup: made.setup } : session;
   }
 
-  /** Renames the row and omp's session (`set_session_name`), now or when its omp next starts. */
   async renameSession(sessionId: string, title: string): Promise<void> {
     this.options.store.rename(sessionId, title);
     this.emitUpdated(sessionId);
@@ -372,12 +290,10 @@ export class OmpRpcController implements AgentRuntimeController {
     return this.options.store.get(sessionId)?.title;
   }
 
-  /** A chat keeps nothing apart from omp's own session file, so hiding it is deleting the row. */
   hideSession(sessionId: string): void {
     void this.deleteSession(sessionId).catch((error: unknown) => this.log(`could not hide ${sessionId}`, error));
   }
 
-  /** Ends the chat's omp and forgets the chat; omp's session file stays in omp's store, where a terminal can resume it. */
   async deleteSession(sessionId: string): Promise<void> {
     if (!this.options.store.get(sessionId)) return;
     this.stopProcess(sessionId);
@@ -398,7 +314,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.revisions.delete(sessionId);
   }
 
-  // ---- transcript: omp's session file, with the turn omp streams now laid after it
 
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
     if (!this.options.store.get(sessionId)) return [];
@@ -409,7 +324,6 @@ export class OmpRpcController implements AgentRuntimeController {
     if (!this.options.store.get(sessionId)) return EMPTY_PAGE;
     const chat = await this.readFile(sessionId);
     const items = this.composed(chat);
-    // the window now holds this read: later events are what changed after it
     chat.published = items;
     return selectTranscriptPage(items, request);
   }
@@ -434,7 +348,6 @@ export class OmpRpcController implements AgentRuntimeController {
 
   watchTranscripts(): void {}
 
-  /** Opening the chat starts its omp (resuming its file), so its model and commands are known. */
   async refreshSessionContext(sessionId: string): Promise<void> {
     if (!this.options.store.get(sessionId)) return;
     const client = await this.ensureProcess(sessionId);
@@ -449,21 +362,15 @@ export class OmpRpcController implements AgentRuntimeController {
     else this.emitConfig(sessionId);
   }
 
-  /**
-   * Sends a message as a prompt. While a turn works, `/steer <text>` steers it and anything else
-   * is held as omp's follow-up (the composer itself holds a queued message until the turn ends).
-   */
   async sendMessage(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery> {
     const record = this.options.store.get(sessionId);
     if (!record) throw new AgentUnsupportedError("sending messages", sessionId);
     this.dismissRecap(sessionId);
     const text = input.text.trim();
     this.checkAttachments(sessionId, input);
-    // `!command` runs in omp's shell (RPC `bash`), `!!command` keeps its output out of the model's context
     const shell = /^(!!?)([\s\S]*)$/u.exec(text);
     if (shell && shell[2]!.trim() && input.images.length === 0 && input.files.length === 0)
       return this.runUserShell(sessionId, shell[2]!.trim(), shell[1] === "!!");
-    // `/goal` is omp's TUI command; over RPC it is the `goal` command
     const goal = /^\/goal(?:\s+([\s\S]*))?$/u.exec(text);
     if (goal && input.images.length === 0 && input.files.length === 0) return this.goalCommand(sessionId, goal[1]?.trim() ?? "");
     const steer = /^\/steer(?:\s+|$)/u.exec(text);
@@ -472,7 +379,6 @@ export class OmpRpcController implements AgentRuntimeController {
     if (!body && input.images.length === 0 && input.files.length === 0) throw new Error("The message is empty");
     const client = await this.ensureProcess(sessionId);
     const chat = this.chat(sessionId);
-    // the person speaking ends the stale stretch of the todo list the agent was in
     chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
     const images = await this.images(input);
     const message = this.promptText(body, input);
@@ -494,8 +400,6 @@ export class OmpRpcController implements AgentRuntimeController {
       ack = (await prompt.accepted) as { agentInvoked?: unknown } | undefined;
     } catch (error) {
       chat.working = wasWorking;
-      // omp can report a turn this window has not seen yet (its session was opened
-      // or resumed elsewhere). A prompt then bounces; steer or queue it the same way.
       const refusal = error instanceof Error ? error.message : String(error);
       if (!wasWorking && /already processing/iu.test(refusal)) {
         await client.call({ type: steer ? "steer" : "follow_up", message, ...(images ? { images } : {}) });
@@ -507,7 +411,6 @@ export class OmpRpcController implements AgentRuntimeController {
       }
       throw error;
     }
-    // a slash command omp answered itself (`/context`, `/session`): no turn, no prompt_result
     if (ack?.agentInvoked === false) {
       chat.working = wasWorking;
       if (!wasWorking) chat.turnFileRevision = undefined;
@@ -519,7 +422,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return wasWorking && steer ? "steer" : "prompt";
   }
 
-  // ---- subagents (19.1.1 `cancel_subagent`, `steer_subagent`, `get_subagent_messages`)
 
   async cancelSubagent(sessionId: string, subagentId: string): Promise<boolean> {
     const client = this.client(sessionId);
@@ -534,16 +436,13 @@ export class OmpRpcController implements AgentRuntimeController {
     await client.call({ type: "steer_subagent", subagentId, message: message.trim() });
   }
 
-  /** The subagent's session file as omp reads it, its messages cut to what a panel shows. */
   async getSubagentMessages(sessionId: string, subagentId: string): Promise<SubagentMessage[]> {
     const client = await this.ensureProcess(sessionId);
     const data = record(await client.call({ type: "get_subagent_messages", subagentId }));
     return subagentMessages(data.messages);
   }
 
-  // ---- omp's queue (19.1.1 `promote_queued_message`, `remove_queued_message`)
 
-  /** A queued follow-up goes to steering: the running turn reads it at its next step. */
   async promoteQueuedMessage(sessionId: string, text: string): Promise<boolean> {
     const client = this.client(sessionId);
     if (!client) return false;
@@ -557,7 +456,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return data.removed === true;
   }
 
-  // ---- switches (19.1.1 `set_fast_mode`, `set_slow_mode`, `set_auto_compaction`, `set_auto_retry`)
 
   async setRuntimeMode(sessionId: string, mode: RuntimeModeId, enabled: boolean): Promise<void> {
     const client = await this.ensureProcess(sessionId);
@@ -567,7 +465,6 @@ export class OmpRpcController implements AgentRuntimeController {
     await this.refreshState(sessionId, client);
   }
 
-  /** `get_session_stats`: cost, tokens and requests of the session so far (no model call). */
   async getSessionStats(sessionId: string): Promise<SessionUsageStats> {
     const client = await this.ensureProcess(sessionId);
     const data = record(await client.call({ type: "get_session_stats" }));
@@ -590,14 +487,7 @@ export class OmpRpcController implements AgentRuntimeController {
     };
   }
 
-  // ---- the user's shell (19.1.1 `bash`, `abort_bash`)
 
-  /**
-   * A command the user typed as `!command`: omp runs it in the session's folder and records it in
-   * the session (`bashExecution`), into the model's context unless `excluded` (`!!`). omp's RPC
-   * returns the result when it ends, with no output on the way, so the card shows it running until
-   * then, with a stop button (`abort_bash`). One at a time, as omp's TUI allows.
-   */
   private async runUserShell(sessionId: string, command: string, excluded: boolean): Promise<MessageDelivery> {
     const client = await this.ensureProcess(sessionId);
     const chat = this.chat(sessionId);
@@ -619,7 +509,6 @@ export class OmpRpcController implements AgentRuntimeController {
         const { stoppable: _stoppable, ...rest } = change(tool);
         return { ...rest, durationMs: Date.now() - startedAt };
       }));
-      // omp writes the command's record into the session file now, or after the turn it ran beside
       this.scheduleResync(sessionId);
     };
     void client.call<Record<string, unknown>>({ type: "bash", command, ...(excluded ? { excludeFromContext: true } : {}) }, 0).then(
@@ -638,39 +527,29 @@ export class OmpRpcController implements AgentRuntimeController {
     return "prompt";
   }
 
-  /** Stops the user's running `!` command; its card ends as cancelled when omp answers. */
   async abortUserShell(sessionId: string): Promise<void> {
     await this.client(sessionId)?.call({ type: "abort_bash" });
   }
 
-  // ---- the conversation's tree (19.1.1 `get_tree`, `fork`, `branch`)
 
   async getSessionTree(sessionId: string): Promise<SessionTreeEntry[]> {
     const client = await this.ensureProcess(sessionId);
     const [data, branch] = await Promise.all([client.call({ type: "get_tree" }), client.call({ type: "get_branch_messages" })]);
-    // omp's own list of the user messages a rewrite can start from (every branch: getUserMessagesForBranching)
     const onBranch = new Set(
       (Array.isArray(record(branch).messages) ? (record(branch).messages as unknown[]).map(record) : []).flatMap((message) => (string(message.entryId) ? [string(message.entryId)!] : [])),
     );
     return flattenSessionTree(record(data).tree, string(record(data).leafId), onBranch);
   }
 
-  /**
-   * A new chat on a copy of this one, to its end or to `entryId`. omp forks the session it has
-   * open into a new file and moves to it, so the copy is made by an omp of the new chat's own,
-   * started on the source file; the source chat's omp is not touched.
-   */
   async forkSession(input: { sourceSessionId: string; title?: string; entryId?: string }): Promise<AgentSession> {
     const source = this.options.store.get(input.sourceSessionId);
     if (!source) throw new AgentUnsupportedError("forking", input.sourceSessionId);
-    // omp writes its file with the first message; before that there is nothing to copy
     if (!source.sessionFile || !(await exists(source.sessionFile))) throw new Error("This chat has nothing to fork yet");
     const created = this.options.store.create({
       title: input.title?.trim() || `${source.title} (포크)`,
       workspace: source.workspace,
       ...(source.launch ? { launch: source.launch } : {}),
       parentId: source.id,
-      // a fork works in the same folder, so it is in the same worktree
       ...(source.worktree ? { worktree: source.worktree } : {}),
     });
     this.options.store.reportSession(created.id, { sessionFile: source.sessionFile });
@@ -692,11 +571,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return session;
   }
 
-  /**
-   * `navigate_tree`: omp moves the leaf of this chat's tree to `entryId` without writing a line
-   * until the next record, so the file's reader is told the leaf omp now holds (`get_tree`) and
-   * shows that branch only. A user message moves the leaf to before it and hands back its text.
-   */
   async navigateSessionTree(sessionId: string, entryId: string): Promise<string> {
     const client = await this.ensureProcess(sessionId);
     const data = record(await client.call({ type: "navigate_tree", entryId }));
@@ -709,20 +583,13 @@ export class OmpRpcController implements AgentRuntimeController {
     return string(data.editorText) ?? "";
   }
 
-  // ---- the session's folder (git status and changes, as GJC's panel shows them; reads only)
 
-  /** What `git diff HEAD` and the untracked files show in the chat's folder (herdr's workspace-diff). */
   async getDiff(sessionId: string): Promise<DiffSnapshot> {
     const record = this.options.store.get(sessionId);
     if (!record) throw new AgentUnsupportedError("reading changes", sessionId);
     return workspaceDiff(sessionId, record.workspace);
   }
 
-  /**
-   * The chat folder's git status through GJC's own reader. Staging, committing and pushing go
-   * through it too, which allows them only in a managed worktree; an omp chat has none, so they
-   * are refused as they are for a GJC session outside one.
-   */
   private gitScope(sessionId: string): GitScope {
     const record = this.options.store.get(sessionId);
     if (!record) throw new AgentUnsupportedError("git", sessionId);
@@ -753,7 +620,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return sessionWorktreePath(this.gitScope(sessionId), sessionId);
   }
 
-  /** `export_html`: omp renders the session file as one HTML page at the path given. */
   async exportSessionHtml(sessionId: string, outputPath: string): Promise<string> {
     const client = await this.ensureProcess(sessionId);
     const data = record(await client.call({ type: "export_html", outputPath }, 120_000));
@@ -762,9 +628,7 @@ export class OmpRpcController implements AgentRuntimeController {
     return written;
   }
 
-  // ---- goal mode (19.1.1 `goal`: get, create, resume, pause, drop)
 
-  /** omp's goal for the goal row; a chat whose omp is not running reads as the last one seen. */
   async getGoal(sessionId: string): Promise<GoalSnapshot> {
     const client = this.client(sessionId);
     const chat = this.chats.get(sessionId);
@@ -773,13 +637,11 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 
   async operateGoal(sessionId: string, operation: GoalOperation): Promise<GoalSnapshot> {
-    // omp ends a goal itself (its goal tool reports it complete); a host can only drop it
     if (operation === "complete") throw new AgentUnsupportedError("completing a goal", sessionId);
     const client = await this.ensureProcess(sessionId);
     return this.goalSnapshot(sessionId, await client.call({ type: "goal", op: operation }));
   }
 
-  /** `/goal [set] <objective>`, `/goal pause|resume|drop|show` typed in the composer. */
   private async goalCommand(sessionId: string, args: string): Promise<MessageDelivery> {
     const client = await this.ensureProcess(sessionId);
     const [word = "", ...rest] = args.split(/\s+/u);
@@ -800,7 +662,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return "prompt";
   }
 
-  /** omp's goal (`RpcGoalResult`) as the goal row shows it, with the todo list it works through. */
   private goalSnapshot(sessionId: string, data: unknown): GoalSnapshot {
     const goal = record(record(data).goal);
     const objective = string(goal.objective);
@@ -811,7 +672,6 @@ export class OmpRpcController implements AgentRuntimeController {
       const tasks = todoPhases(chat.state?.todoPhases).flatMap((phase) => phase.tasks);
       snapshot = {
         enabled: true,
-        // a goal over its token budget stops like a finished one: only dropping it is left
         mode: status === "paused" ? "paused" : status === "active" ? "active" : "complete",
         objective,
         completed: tasks.filter((task) => task.status === "completed" || task.status === "done").length,
@@ -824,7 +684,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return snapshot;
   }
 
-  /** Stops the running turn (`abort`). */
   async cancelRun(sessionId: string): Promise<void> {
     const client = this.chats.get(sessionId)?.client;
     if (!client || client.exited) return;
@@ -836,22 +695,18 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitUpdated(sessionId);
   }
 
-  /** The session a tool id belongs to: every row id here starts with its session's id. */
   sessionOfTool(toolId: string): string | undefined {
     const sessionId = sessionOfOmpToolId(toolId);
     return sessionId !== undefined && this.options.store.get(sessionId) !== undefined ? sessionId : undefined;
   }
 
-  /** Ends every chat's omp: they end with the app (design §10). */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     for (const sessionId of this.chats.keys()) this.stopProcess(sessionId);
   }
 
-  // ---- the process
 
-  /** The chat's omp, started (resuming its session file) if it is not running. */
   protected ensureProcess(sessionId: string): Promise<OmpRpcClient> {
     if (this.disposed) return Promise.reject(new Error("The app is closing"));
     const chat = this.chat(sessionId);
@@ -876,13 +731,11 @@ export class OmpRpcController implements AgentRuntimeController {
     const client = new OmpRpcClient(child, { log: (message) => this.log(`${sessionId}: ${message}`) });
     const chat = this.chat(sessionId);
     chat.client = client;
-    // a fresh omp holds the file's leaf: a navigation the last one made is gone with it
     chat.follower.setLeaf(undefined);
     client.onFrame((frame) => this.onFrame(sessionId, client, frame));
     client.onExit((info) => this.onExit(sessionId, client, info));
     try {
       await client.waitReady(this.options.readyTimeoutMs ?? READY_TIMEOUT_MS);
-      // protocol 2 puts a frame over 1 MiB back together instead of cutting its strings (P0)
       await client.call({ type: "negotiate_protocol", protocolVersion: 2 }).catch(() => undefined);
       await client.call({ type: "set_event_filter", events: null, messageUpdates: "delta" });
       await this.configure(sessionId, client);
@@ -895,22 +748,18 @@ export class OmpRpcController implements AgentRuntimeController {
     return client;
   }
 
-  /** What a started omp is told before it is used (approvals and questions add theirs). */
   protected async configure(sessionId: string, client: OmpRpcClient): Promise<void> {
     await client.call({ type: "set_ask_dialog", enabled: true }).catch(() => undefined);
-    // a rename made while omp was not running
     const name = this.pendingNames.get(sessionId);
     if (name !== undefined) {
       this.pendingNames.delete(sessionId);
       await client.call({ type: "set_session_name", name }).catch(() => undefined);
     }
-    // subagents report their progress as frames of their own (rpc-subagents.ts)
     await client.call({ type: "set_subagent_subscription", level: "progress" }).catch(() => undefined);
   }
 
   private spawnProcess(binary: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }): RpcProcess {
     if (this.options.spawn) return this.options.spawn(binary, args, options);
-    // Chromium keeps descriptors open without close-on-exec; omp gets only its stdio
     const [command, argv] = withoutInherited(binary, args);
     return spawn(command, argv, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
   }
@@ -921,7 +770,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat?.client?.close();
   }
 
-  /** omp's state: the session file to resume, the model and the context in use. */
   protected async refreshState(sessionId: string, client: OmpRpcClient): Promise<void> {
     const state = record(await client.call({ type: "get_state" }));
     const chat = this.chat(sessionId);
@@ -937,7 +785,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitUpdated(sessionId);
   }
 
-  /** A fresh `get_state` answer: the composer's model and thinking settings follow it. */
   protected onState(sessionId: string, state: Record<string, unknown>): void {
     const queued = record(state.queuedMessages);
     if (Array.isArray(queued.steering) || Array.isArray(queued.followUp))
@@ -948,7 +795,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitConfig(sessionId);
   }
 
-  // ---- frames
 
   private onFrame(sessionId: string, client: OmpRpcClient, frame: RpcFrame): void {
     const chat = this.chats.get(sessionId);
@@ -964,14 +810,12 @@ export class OmpRpcController implements AgentRuntimeController {
         if (!chat.working) {
           chat.working = true;
           chat.turnFileRevision ??= chat.follower.revision();
-          // a run omp began on its own (a session opened or resumed elsewhere) starts with nothing stale
           chat.todoReminder = INITIAL_TODO_REMINDER_STATE;
         }
         chat.turnStartedAt ??= Date.now();
         this.applyStatus(sessionId, "running");
         break;
       case "tool_execution_end":
-        // the todo tool changes the list the status line counts
         if (isTodoToolName(frame.toolName)) this.refreshStateSoon(sessionId, client);
         break;
       case "turn_end":
@@ -989,14 +833,6 @@ export class OmpRpcController implements AgentRuntimeController {
     }
   }
 
-  /**
-   * One model step ended (`turn_end`: the assistant message and its tool results). Counts the steps that
-   * call tools and leave the todo list as it was; the fifth in a row steers omp once, and omp reads the
-   * reminder before its next model call. This lives here and not in the window because the steps are seen
-   * only here: the window may be closed, on another screen or a phone, and it reads the rows, not the steps.
-   * The reminder is a steer, which omp records as a user message; the transcript draws it as a notice
-   * (`todoReminderBody`).
-   */
   private remindStaleTodo(sessionId: string, client: OmpRpcClient, frame: RpcFrame): void {
     const chat = this.chat(sessionId);
     if (this.options.todoReminderEnabled?.() === false) {
@@ -1004,7 +840,6 @@ export class OmpRpcController implements AgentRuntimeController {
       return;
     }
     const message = record(frame.message);
-    // a step cut short by Stop or an error has no next step to remind
     if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return;
     const calls = (Array.isArray(message.content) ? message.content.map(record) : []).filter((block) => block.type === "toolCall");
     const { state, remind } = stepTodoReminder(chat.todoReminder, {
@@ -1012,19 +847,15 @@ export class OmpRpcController implements AgentRuntimeController {
       wroteTodo: calls.some((block) => isTodoToolName(block.name)),
       unfinished: todoUnfinished(todoPhases(chat.state?.todoPhases)),
     });
-    // A reminder that cannot be sent is not one that was given: the stretch stays unreminded, so the
-    // next stale step tries again instead of the stretch going without one for good.
     const sendable = remind && chat.working;
     chat.todoReminder = remind && !sendable ? reminderNotSent(state) : state;
     if (!sendable) return;
     client.call({ type: "steer", message: TODO_REMINDER_MESSAGE }).catch((error: unknown) => {
       this.log(`could not send the todo reminder to ${sessionId}`, error);
-      // omp refused it: the next stale step tries again (a list update meanwhile already restarted the count)
       chat.todoReminder = reminderNotSent(chat.todoReminder);
     });
   }
 
-  /** A UI request omp sends: an approval, a question, a notice, or the close of one of them. */
   protected onUiRequest(sessionId: string, client: OmpRpcClient, frame: RpcFrame): void {
     const requestId = string(frame.id);
     if (!requestId) return;
@@ -1038,7 +869,6 @@ export class OmpRpcController implements AgentRuntimeController {
       }
       case "form": {
         const fields = parseHtmlForm(string(frame.html) ?? "");
-        // a form with nothing to fill in has only its defaults to send
         if (fields.length === 0) {
           client.send({ type: "extension_ui_response", id: requestId, data: {} });
           return;
@@ -1097,12 +927,10 @@ export class OmpRpcController implements AgentRuntimeController {
         return;
       }
       default:
-        // setStatus, setWidget, setTitle, set_editor_text, open_url: nothing the chat shows
         return;
     }
   }
 
-  // ---- approvals
 
   private async requestApproval(sessionId: string, client: OmpRpcClient, requestId: string, title: string, options: string[]): Promise<void> {
     const chat = this.chat(sessionId);
@@ -1135,7 +963,6 @@ export class OmpRpcController implements AgentRuntimeController {
         return;
       }
     }
-    // the call finished while the rules were read: nothing is left to ask
     if (client.exited || (call && chat.live.tool(call.callId)?.endedAt !== undefined)) return;
     const rowId = call?.rowId ?? `${sessionId}:ui:approval-${requestId}`;
     const pending: PendingApproval = { kind: "approval", requestId, sessionId, client, rowId, toolName, choices, ...(call ? { callId: call.callId } : {}), ...(command !== undefined ? { command } : {}) };
@@ -1162,14 +989,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return { name: note ? `${label}\n${note}` : label, requiresConfirmation: allows };
   }
 
-  /**
-   * Answers an approval card with omp's own option, remembering a command prefix for the project
-   * first when asked to. A rule that cannot be saved must not leave omp waiting: the call is
-   * answered either way and the save error is thrown afterwards. omp's select takes only a label,
-   * so a rejection's comment reaches the agent as a steering message, read right after the call
-   * omp refuses ("Tool call denied by user"). A session or grant answer is omp's to remember: it
-   * asks no more for what it covers, whichever window or phone gave the answer.
-   */
   async resolveToolCall(toolId: string, decision: ToolDecision): Promise<void> {
     const { pending, choice } = this.approvalChoice(toolId, decision);
     const allows = choice.option.kind.startsWith("allow");
@@ -1200,7 +1019,6 @@ export class OmpRpcController implements AgentRuntimeController {
     if (ruleFailure) throw ruleFailure;
   }
 
-  /** Notes a "for this session" answer on the chat's row, once however often it is given. */
   private recordAllowance(sessionId: string, allowance: SessionAllowance | undefined): void {
     if (!allowance) return;
     const known = this.allowances.get(sessionId) ?? [];
@@ -1221,7 +1039,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return { pending, choice };
   }
 
-  // ---- questions
 
   private askQuestion(
     sessionId: string,
@@ -1263,10 +1080,6 @@ export class OmpRpcController implements AgentRuntimeController {
       .filter((item): item is QuestionActivity => item.kind === "question" && item.answerable && (item.status === "pending" || item.status === "rejected"));
   }
 
-  /**
-   * Answers one question card. A dialog of several cards (a form with several fields, an ask with
-   * several questions) goes back to omp once every card has its answer.
-   */
   async answerQuestion(sessionId: string, gateId: string, submission: QuestionSubmission): Promise<void> {
     const pending = [...this.pendingUi.values()].find(
       (entry): entry is PendingQuestion => entry.kind === "question" && entry.sessionId === sessionId && entry.cards.some((card) => card.id === gateId),
@@ -1290,9 +1103,7 @@ export class OmpRpcController implements AgentRuntimeController {
     this.settleWaiting(sessionId);
   }
 
-  // ---- dialogs closing
 
-  /** omp closed a dialog (aborted, timed out) or it can no longer be answered. */
   private closeDialog(requestId: string, status: "cancelled" | "closed"): void {
     const pending = this.pendingUi.get(requestId);
     if (!pending) return;
@@ -1319,14 +1130,12 @@ export class OmpRpcController implements AgentRuntimeController {
     this.setStatusNow(sessionId, "waiting", "permission");
   }
 
-  /** The chat waits no more on the user when its last dialog is answered. */
   private settleWaiting(sessionId: string): void {
     if (this.waitingOnUser(sessionId)) return;
     const chat = this.chats.get(sessionId);
     this.setStatusNow(sessionId, chat?.working ? "running" : "idle");
   }
 
-  /** A frame the turn's rows do not cover: commands, the queue, model changes, compaction, retries, notices. */
   protected onOtherFrame(sessionId: string, client: OmpRpcClient, frame: RpcFrame): void {
     const chat = this.chat(sessionId);
     switch (frame.type) {
@@ -1342,7 +1151,6 @@ export class OmpRpcController implements AgentRuntimeController {
           steering: Array.isArray(frame.steering) ? frame.steering.filter((entry): entry is string => typeof entry === "string") : [],
           followUp: Array.isArray(frame.followUp) ? frame.followUp.filter((entry): entry is string => typeof entry === "string") : [],
         };
-        // the row's queue list follows it
         this.bump(sessionId);
         this.emitUpdated(sessionId);
         return;
@@ -1379,12 +1187,10 @@ export class OmpRpcController implements AgentRuntimeController {
         this.emitUpdated(sessionId);
         return;
       case "command_output":
-        // what a slash command omp answers itself printed, unless a call is reading it
         if (chat.readingOutput === 0 && typeof frame.text === "string" && frame.text.trim())
           this.addNotice(sessionId, "omp", stripTerminalControls(frame.text).trimEnd(), "neutral");
         return;
       case "notice":
-        // omp's info notices (MCP tools added, prewalk) are its own bookkeeping
         if ((frame.level === "warning" || frame.level === "error") && typeof frame.message === "string")
           this.addNotice(sessionId, "omp", frame.message, "warning");
         return;
@@ -1406,11 +1212,6 @@ export class OmpRpcController implements AgentRuntimeController {
     }
   }
 
-  /**
-   * omp's model picker as the composer shows it: the picker's own order, recent block and role tags
-   * (`get_model_picker`), with each model's score, speed, context and price from the catalog
-   * (`get_available_models`, P4: `int` on 131 of 286, `tps` on 33).
-   */
   private async loadModels(sessionId: string, client: OmpRpcClient): Promise<void> {
     const [picker, available] = await Promise.all([
       client.call<{ rows?: unknown; recent?: unknown }>({ type: "get_model_picker", limit: MODEL_PICKER_LIMIT }).catch(() => undefined),
@@ -1449,7 +1250,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitConfig(sessionId);
   }
 
-  /** What the turn does now, from its live rows: the running tool, else thinking or writing. */
   private noteActivity(sessionId: string): void {
     const chat = this.chat(sessionId);
     if (!chat.working) return;
@@ -1468,7 +1268,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitUpdated(sessionId);
   }
 
-  /** One subagent's lifecycle or progress frame (`subagent_lifecycle`, `subagent_progress`). */
   private noteSubagent(sessionId: string, payload: Record<string, unknown>): void {
     const id = string(payload.id, payload.subagentId, record(payload.progress).id);
     if (!id) return;
@@ -1476,7 +1275,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.subagents.set(id, { ...(chat.subagents.get(id) ?? {}), ...payload, seenAt: Date.now() });
   }
 
-  /** omp's subagents in this chat: the ones it reported this run, and the ones it still lists. */
   async listSubagents(sessionId: string): Promise<SubagentSnapshot[]> {
     const chat = this.chat(sessionId);
     const client = this.client(sessionId);
@@ -1497,13 +1295,10 @@ export class OmpRpcController implements AgentRuntimeController {
       const hint = string(record(command.input).hint);
       return [{ name, description: string(command.description) ?? "", ...(hint ? { hint } : {}) }];
     });
-    // omp answers `/btw` over RPC (the `btw` command) though its slash list leaves it out (19.1.1)
     if (!commands.some((command) => command.name === "btw"))
       commands.push({ name: "btw", description: "대화에 남기지 않고 묻는 사이드 질문", hint: "<질문>" });
-    // `!` runs a shell command (RPC `bash`): listed so the composer sends it at once, as a control
     if (!commands.some((command) => command.name === "!"))
       commands.push({ name: "!", description: "셸 명령 실행 (!!: 모델 컨텍스트에 넣지 않음)", hint: "<명령>" });
-    // `/goal` is TUI-only in omp; this chat sends it as the `goal` command
     if (!commands.some((command) => command.name === "goal"))
       commands.push({ name: "goal", description: "목표 모드: 목표 정하기, pause, resume, drop", hint: "[set] <목표>" });
     this.chat(sessionId).commands = commands;
@@ -1520,7 +1315,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.stateTimer.unref?.();
   }
 
-  /** The composer's model and thinking settings, from omp's state and its model picker. */
   private emitConfig(sessionId: string): void {
     const options = this.configOptions(sessionId);
     if (options.length > 0) this.options.emit({ type: "session.config", sessionId, options });
@@ -1537,8 +1331,6 @@ export class OmpRpcController implements AgentRuntimeController {
     const known = chat.models ?? [];
     const models = current && !known.some((entry) => entry.value === current) ? [{ value: current, name: string(model.name) ?? id ?? current, group: provider ?? "", catalog: { provider: provider ?? "" } as ModelCatalogFacts }, ...known] : known;
     const options: AgentConfigOption[] = [];
-    // the roles models hold now; over RPC a choice switches this session's model (`set_model` keeps
-    // role assignments as they are), so only the main scope takes one
     const holders = new Map<string, string>();
     for (const entry of known) for (const role of entry.catalog.roles ?? []) if (!holders.has(role.role)) holders.set(role.role, entry.name);
     const scopes = Object.entries(MODEL_ROLE_NAMES)
@@ -1561,7 +1353,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return options;
   }
 
-  // ---- model, thinking, compaction, queue, side questions
 
   async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
     const client = await this.ensureProcess(sessionId);
@@ -1586,18 +1377,12 @@ export class OmpRpcController implements AgentRuntimeController {
     throw new AgentUnsupportedError("GJC's runtime state", sessionId);
   }
 
-  /** `compact`: omp folds the conversation into a summary it records in the session file. */
   async compactSession(sessionId: string): Promise<void> {
     const client = await this.ensureProcess(sessionId);
     await client.call({ type: "compact" }, 0);
     this.scheduleResync(sessionId);
   }
 
-  /**
-   * `/context`: what fills the context window, by category. omp 19.1.1 has no RPC command
-   * for it, but answers the slash command itself, without a model call or a line in the
-   * session file, as one `command_output` frame before the prompt's response.
-   */
   async getContextBreakdown(sessionId: string): Promise<ContextBreakdown | null> {
     const client = await this.ensureProcess(sessionId);
     const chat = this.chat(sessionId);
@@ -1613,7 +1398,6 @@ export class OmpRpcController implements AgentRuntimeController {
       chat.readingOutput -= 1;
     }
     const report = text === undefined ? null : parseContextReport(text);
-    // the same moment's model and auto-compaction setting, and a fresh share for the bar
     await this.refreshState(sessionId, client).catch(() => undefined);
     if (!report) return null;
     const state = this.chats.get(sessionId)?.state ?? {};
@@ -1650,7 +1434,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return queuedMessages(this.chat(sessionId).queue);
   }
 
-  /** Delivers omp's queue now: the running turn stops and the queued messages go in (`abort_and_deliver_queue`). */
   async flushQueuedNow(sessionId: string): Promise<boolean> {
     const client = this.client(sessionId);
     if (!client) return false;
@@ -1663,19 +1446,10 @@ export class OmpRpcController implements AgentRuntimeController {
     await this.client(sessionId)?.call({ type: "abort_retry" });
   }
 
-  /** `/btw`: omp answers from the conversation without adding to it, as `btw_record` frames. */
   async askSideQuestion(sessionId: string, question: string): Promise<string> {
     return this.sideQuestion(await this.ensureProcess(sessionId), question);
   }
 
-  /**
-   * The composer's next-input ghost text. omp's TUI predicts the next message
-   * after a completed turn; over RPC it is one side question, which answers from
-   * the conversation without writing to it. The request and its strict JSON reply
-   * are GJC's (`gjc-sdk-prompt-suggestion.ts`), so both chats suggest alike. Nothing
-   * runs while the setting is off, or unless the chat is idle and already has an
-   * omp, so a suggestion cannot spawn one.
-   */
   async suggestNextInput(sessionId: string): Promise<string | null> {
     if (this.options.promptSuggestionsEnabled?.() === false) return null;
     const client = this.chats.get(sessionId)?.client;
@@ -1701,15 +1475,12 @@ export class OmpRpcController implements AgentRuntimeController {
     });
   }
 
-  /** The open cards of a chat whose turn ended or whose omp went away: nothing will read their answers. */
   protected closeCards(sessionId: string, reason: "ended" | "exited"): void {
     for (const [requestId, pending] of [...this.pendingUi]) if (pending.sessionId === sessionId) this.closeDialog(requestId, "closed");
     this.pairedCalls.delete(sessionId);
-    // omp's grants are in its process: a new one starts with none
     if (reason === "exited" && this.allowances.delete(sessionId)) this.emitUpdated(sessionId);
   }
 
-  /** Whether the chat waits on the user (an approval or a question). */
   protected waitingOnUser(sessionId: string): boolean {
     for (const pending of this.pendingUi.values()) if (pending.sessionId === sessionId) return true;
     return false;
@@ -1727,18 +1498,10 @@ export class OmpRpcController implements AgentRuntimeController {
     if (result.status === "error" && result.error?.message) this.addNotice(sessionId, "작업 실패", result.error.message, "warning");
     this.applyStatus(sessionId, "idle", category);
     this.scheduleResync(sessionId);
-    // omp's own "while you were away" recap is TUI-only. Tern leaves a completion
-    // check instead of asking for a summary once a finished turn stays quiet.
     if (result.status === "completed" && result.agentInvoked) this.scheduleRecap(sessionId, client);
     void this.refreshState(sessionId, client).catch((error: unknown) => this.log(`could not read the state of ${sessionId}`, error));
   }
 
-  /**
-   * Asks for the recap Tern shows once a completed turn has been idle for
-   * `RECAP_IDLE_MS`. The row keeps its check and text but has no "While you were
-   * away" label. Nothing is asked while a turn, a queued message, or a new
-   * submission keeps the chat busy; only one recap per finished turn.
-   */
   private scheduleRecap(sessionId: string, client: OmpRpcClient): void {
     const chat = this.chats.get(sessionId);
     if (!chat) return;
@@ -1774,12 +1537,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.recapTimer = undefined;
   }
 
-  /**
-   * Takes away the recap a finished turn left on screen: the user is back and the
-   * next turn makes it stale. The notice is a live row the file never holds, so the
-   * window is told to drop exactly that row (a tail sync would also drop the echo
-   * the composer just painted for the new prompt).
-   */
   private dismissRecap(sessionId: string): void {
     this.clearRecap(sessionId);
     const chat = this.chats.get(sessionId);
@@ -1820,7 +1577,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.scheduleResync(sessionId);
   }
 
-  /** A notice row of the controller's own: kept after the turn is read back from the file. */
   protected addNotice(
     sessionId: string,
     title: string,
@@ -1844,16 +1600,11 @@ export class OmpRpcController implements AgentRuntimeController {
     return row.id;
   }
 
-  /** Hands the window what changed in the live rows, and keeps the baseline in step. */
   protected emitLive(sessionId: string, events: readonly AgentEvent[]): void {
     if (events.length === 0) return;
     const chat = this.chat(sessionId);
     chat.liveVersion += 1;
     if (chat.published) chat.published = this.composed(chat);
-    // A page read can already show the session file's copy of a prompt before omp's live
-    // message_start arrives (omp writes the prompt first). Announcing the live row then
-    // put the same request on screen twice until the next sync; composed() pairs the two,
-    // so the event is already covered by the file's row.
     const filePrompts = new Map<string, number>();
     for (const item of chat.fileRows) {
       const key = promptKey(item);
@@ -1873,7 +1624,6 @@ export class OmpRpcController implements AgentRuntimeController {
     }
   }
 
-  // ---- resync: the file after a turn
 
   private scheduleResync(sessionId: string): void {
     const chat = this.chat(sessionId);
@@ -1893,11 +1643,6 @@ export class OmpRpcController implements AgentRuntimeController {
     chat.resyncTimer.unref?.();
   }
 
-  /**
-   * Reads the session file again and lets the turn's live rows give way to the file's: the
-   * window hears it as one synced tail. Rows the file never holds (cards, the app's notices) stay.
-   * A file that has not caught up yet (no growth since the turn began) is read again shortly.
-   */
   protected async resync(sessionId: string): Promise<void> {
     const chat = this.chats.get(sessionId);
     if (!chat || chat.working || !this.options.store.get(sessionId)) return;
@@ -1911,15 +1656,12 @@ export class OmpRpcController implements AgentRuntimeController {
       return;
     }
     chat.turnFileRevision = undefined;
-    // a thought watched streaming keeps how long it took once the file's row stands in for it
     const watched = chat.live.items().flatMap((item) => (item.kind === "thought" && isLiveRowId(sessionId, item.id) && item.durationMs !== undefined ? [item.durationMs] : []));
     if (watched.length > 0) {
       const fresh = chat.fileRows.filter((item) => item.kind === "thought" && !(chat.published ?? []).some((known) => known.id === item.id) && !chat.thoughtDurations.has(item.id));
       fresh.slice(-watched.length).forEach((item, index) => chat.thoughtDurations.set(item.id, watched[index]!));
     }
     const fileIds = new Set(chat.fileRows.map((item) => item.id));
-    // a `!` command's card gives way to its record only once the file holds it: omp writes the
-    // session file with the first reply, so a command run before that waits in memory
     const recorded = new Map<string, number>();
     for (const item of chat.fileRows)
       if (item.kind === "tool" && item.userShell && item.command) recorded.set(item.command, (recorded.get(item.command) ?? 0) + 1);
@@ -1938,14 +1680,11 @@ export class OmpRpcController implements AgentRuntimeController {
     for (const event of events) this.options.emit(event);
   }
 
-  /** Whether a live row stays once the file is read back: what the file never holds. */
   protected keepAfterSync(sessionId: string, item: TranscriptItem): boolean {
     if (isLiveRowId(sessionId, item.id)) return false;
-    // a question read back is the ask tool's row in the file; one still open stays
     if (item.kind === "question") return item.answerable && (item.status === "pending" || item.status === "rejected");
     if (item.kind === "tool" && item.id.startsWith(`${sessionId}:ui:`)) return item.status === "approval-required";
     if (item.id.startsWith(`${sessionId}:ui:`)) return true;
-    // a tool row the file does not have yet (a turn cut short) stays only while it waits on the user
     return item.kind === "tool" && item.status === "approval-required";
   }
 
@@ -1957,7 +1696,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return chat;
   }
 
-  /** The file's rows with the live rows the file does not hold yet after them. */
   private composed(chat: ChatRuntime): TranscriptItem[] {
     const fileIds = new Set(chat.fileRows.map((item) => item.id));
     const live = chat.live.items();
@@ -1967,11 +1705,6 @@ export class OmpRpcController implements AgentRuntimeController {
       const watched = replaced.kind === "thought" && replaced.durationMs === undefined ? chat.thoughtDurations.get(replaced.id) : undefined;
       return watched !== undefined && replaced.kind === "thought" ? { ...replaced, durationMs: watched } : replaced;
     });
-    // omp names a prompt twice: the live RPC row (`msg-N`) and the session file's entry
-    // id. Reading the file mid-turn therefore held the file's copy and the live copy at
-    // once, and the same request appeared twice (in the transcript and in the recent
-    // requests). Pair them by what both sides carry and count the file's copies, so two
-    // genuinely repeated requests still keep both their rows.
     const recorded = new Map<string, number>();
     for (const item of chat.fileRows) {
       const key = promptKey(item);
@@ -2022,7 +1755,6 @@ export class OmpRpcController implements AgentRuntimeController {
     return client && !client.exited ? client : undefined;
   }
 
-  /** Attachments go with the prompt: pictures as omp's images, other files named by their path. */
   protected checkAttachments(_sessionId: string, _input: ResolvedMessageInput): void {}
 
   private async images(input: ResolvedMessageInput): Promise<{ type: "image"; data: string; mimeType: string }[] | undefined> {
@@ -2036,11 +1768,6 @@ export class OmpRpcController implements AgentRuntimeController {
     );
   }
 
-  /**
-   * The message as omp takes it: the text, the local path of every attached image
-   * (omp's own blob copy is not something its tools can open), and the path of
-   * each attached file for its tools to read.
-   */
   private promptText(text: string, input: ResolvedMessageInput): string {
     const imagePaths = input.images.flatMap((image) => image.nativePath ? [image.nativePath] : []);
     const images = imagePaths.length > 0
@@ -2050,9 +1777,7 @@ export class OmpRpcController implements AgentRuntimeController {
     return [text, images, ...files].filter(Boolean).join("\n\n");
   }
 
-  // ---- rows
 
-  /** What a chat offers now: omp's RPC chat ceiling (agent-catalog.ts) less what is not wired yet. */
   protected capabilities(_record: OmpRpcSessionRecord): SessionCapabilities {
     const entry = agentCatalogEntry("omp");
     const ceiling = entry.chatCapabilities ?? entry.capabilities;
@@ -2078,7 +1803,6 @@ export class OmpRpcController implements AgentRuntimeController {
     this.revisions.set(sessionId, (this.revisions.get(sessionId) ?? 0) + 1);
   }
 
-  /** What omp's state adds to the row: the model, thinking and context in use. */
   protected rowExtras(session: OmpRpcSessionRecord): Partial<AgentSession> {
     const chat = this.chats.get(session.id);
     const live: Partial<AgentSession> = {
@@ -2143,7 +1867,6 @@ export class OmpRpcController implements AgentRuntimeController {
       accent: "#b48cff",
       ownership: "gajae",
       attachment: "attached",
-      // the chat's own cards answer omp's approvals; no GJC permission mode refuses them
       ...(capabilities.approvals ? { approvalChannel: true } : {}),
       ...(this.allowances.has(record.id) ? { sessionAllowances: [...this.allowances.get(record.id)!] } : {}),
       agentKind: "omp",
@@ -2160,7 +1883,6 @@ export class OmpRpcController implements AgentRuntimeController {
   }
 }
 
-/** omp's command line for a chat: RPC with tool UI, its folder, its session to resume, how it asks. */
 export function ompRpcArgs(record: Pick<OmpRpcSessionRecord, "workspace" | "sessionFile" | "launch">, resume: boolean): string[] {
   return [
     "--mode",
@@ -2173,25 +1895,17 @@ export function ompRpcArgs(record: Pick<OmpRpcSessionRecord, "workspace" | "sess
   ];
 }
 
-/** The session a row id belongs to: the Gajae session id before the first `:`. */
 export function sessionOfOmpToolId(toolId: string): string | undefined {
   const match = new RegExp(`^(${OMP_RPC_SESSION_PREFIX}[0-9a-f-]{36}):`, "u").exec(toolId);
   return match?.[1];
 }
 
-/**
- * Identity of a prompt both the live RPC turn and the session file carry. omp gives the
- * two sides different row ids (`msg-N` while it streams, the entry id once written), so
- * ids cannot tell that they are the same request; the minute it was sent and its text can.
- */
 function promptKey(item: TranscriptItem): string | undefined {
   if (item.kind === "message" && item.role === "user") return `${item.createdAt}\u0000${item.content}`;
-  // the app's todo reminder is a steer omp records as a user message, and the rows draw it as a notice on both sides
   if (item.kind === "notice" && item.title === TODO_REMINDER_TITLE) return `${TODO_REMINDER_TITLE}\u0000${item.createdAt}\u0000${item.content}`;
   return undefined;
 }
 
-/** omp's todo phases (`get_state.todoPhases`) as the status line's checklist. */
 function todoPhases(value: unknown): TodoSnapshotPhase[] {
   return (Array.isArray(value) ? value.map(record) : []).flatMap((phase) => {
     const raw = Array.isArray(phase.tasks) ? phase.tasks : Array.isArray(phase.items) ? phase.items : [];
@@ -2206,20 +1920,10 @@ function todoPhases(value: unknown): TodoSnapshotPhase[] {
   });
 }
 
-/** How much of an entry the tree shows. */
 const TREE_PREVIEW_CHARS = 140;
 
-/**
- * omp's `get_tree` (`SessionTreeNode`: an entry and its children) as the tree view's rows, in
- * reading order: messages, compactions and branch summaries, each with how many branches deep it
- * lies, whether it is on the branch from the root to `leafId`, and which entry that is. omp's
- * bookkeeping entries (model changes, custom records) are left out; their children are not.
- */
 export function flattenSessionTree(value: unknown, leafId: string | undefined, branchable?: ReadonlySet<string>): SessionTreeEntry[] {
   const parents = new Map<string, string | undefined>();
-  // omp nests each entry under the one before it, so a long chat is a chain as deep
-  // as its history. Both passes use an explicit stack: recursing here overflows the
-  // JS stack on a conversation of a few thousand entries.
   const pending: Array<{ nodes: unknown; parent: string | undefined }> = [{ nodes: value, parent: undefined }];
   while (pending.length > 0) {
     const { nodes, parent } = pending.pop()!;
@@ -2248,7 +1952,6 @@ export function flattenSessionTree(value: unknown, leafId: string | undefined, b
   const stack: Array<{ node: Record<string, unknown>; depth: number }> = [];
   const pushLevel = (nodes: unknown, depth: number): void => {
     const list = Array.isArray(nodes) ? nodes.map(record) : [];
-    // the branch the conversation is on reads first; the others indent under the fork point
     const ordered = [...list].sort((left, right) => Number(path.has(string(record(right.entry).id) ?? "")) - Number(path.has(string(record(left.entry).id) ?? "")));
     for (let index = ordered.length - 1; index >= 0; index -= 1)
       stack.push({ node: ordered[index]!, depth: depth + (list.length > 1 && index > 0 ? 1 : 0) });
@@ -2261,7 +1964,6 @@ export function flattenSessionTree(value: unknown, leafId: string | undefined, b
     const message = record(entry.message);
     let row: Omit<SessionTreeEntry, "depth" | "onPath" | "current" | "id"> | undefined;
     if (entry.type === "message" && message.role === "user") {
-      // the app's own todo reminder is no request to branch from
       if (todoReminderBody(textOf(message.content)) === undefined) row = { role: "user", text: preview(textOf(message.content)) };
     } else if (entry.type === "message" && message.role === "assistant") {
       const text = preview(textOf(message.content));
@@ -2281,19 +1983,16 @@ export function flattenSessionTree(value: unknown, leafId: string | undefined, b
       });
     pushLevel(node.children, depth);
   }
-  // the leaf is often a bookkeeping entry: mark the last shown entry on the path as where the chat is
   if (!rows.some((row) => row.current)) {
     const last = [...rows].reverse().find((row) => row.onPath);
     if (last) {
       last.current = true;
-      // that row is not omp's leaf: keep the leaf so a move back restores the hidden entries too
       if (leafId) last.leafId = leafId;
     }
   }
   return rows;
 }
 
-/** omp's switches as `get_state` reports them; auto-retry is not in it (omp's default is on). */
 function runtimeModes(state: Record<string, unknown>, autoRetry: boolean | undefined): RuntimeModeState[] {
   const fast = state.fastModeEnabled === true;
   return [
@@ -2304,19 +2003,15 @@ function runtimeModes(state: Record<string, unknown>, autoRetry: boolean | undef
   ];
 }
 
-/** omp's queue (`queue_update`) as the window lists it: steering first, then follow-ups. */
 function queuedMessages(queue: { steering: string[]; followUp: string[] }): QueuedMessage[] {
   return [
-    // the app's own todo reminder waits there too, but it is not something the person sent or can take back
     ...queue.steering.flatMap((text, index): QueuedMessage[] => (todoReminderBody(text) === undefined ? [{ id: `steer-${index}`, text, mode: "steer", label: text }] : [])),
     ...queue.followUp.map((text, index): QueuedMessage => ({ id: `follow-${index}`, text, mode: "followUp", label: text })),
   ];
 }
 
-/** How much of one message the subagents panel shows. */
 const SUBAGENT_MESSAGE_CHARS = 2000;
 
-/** omp's `AgentMessage`s (`get_subagent_messages`) as the panel's rows: text, tool calls and results. */
 export function subagentMessages(value: unknown): SubagentMessage[] {
   const cut = (text: string) => (text.length > SUBAGENT_MESSAGE_CHARS ? `${text.slice(0, SUBAGENT_MESSAGE_CHARS)}…` : text);
   const textOf = (content: unknown): string =>
@@ -2351,7 +2046,6 @@ export function subagentMessages(value: unknown): SubagentMessage[] {
   });
 }
 
-/** A subagent as the panel lists it, from what omp reported (its snapshot and progress). */
 function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentSnapshot {
   const progress = record(entry.progress);
   const pick = (...keys: string[]): unknown => {
@@ -2393,7 +2087,6 @@ function finite(value: unknown): boolean {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-/** The latest turn of a side-question topic: its last follow-up, or the record itself. */
 function sideTurn(entry: Record<string, unknown>): { status: string; answer: string; error?: string } {
   const followUps = Array.isArray(entry.followUps) ? entry.followUps.map(record) : [];
   const turn = followUps.at(-1) ?? entry;
@@ -2410,7 +2103,6 @@ function dropOptions(tool: ToolActivity): ToolActivity {
   return rest;
 }
 
-/** One card's answer as omp's dialog takes it, or why it cannot be one. */
 function cardAnswer(shape: QuestionShape, submission: QuestionSubmission): { value: unknown; summary: string } | { error: string } {
   const custom = submission.custom?.trim();
   const selected = submission.selected;
@@ -2439,7 +2131,6 @@ function cardAnswer(shape: QuestionShape, submission: QuestionSubmission): { val
   }
 }
 
-/** The `extension_ui_response` body of a dialog whose cards all have their answers. */
 function dialogResponse(pending: PendingQuestion): Record<string, unknown> {
   const answers = pending.cards.map((card) => card.answer!.value);
   switch (pending.method) {

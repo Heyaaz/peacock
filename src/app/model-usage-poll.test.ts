@@ -75,7 +75,6 @@ describe("pollModelUsage", () => {
     await settle();
     expect(read).toHaveBeenCalledTimes(2);
 
-    // later on, the same pair reads again
     await vi.advanceTimersByTimeAsync(10_000);
     wake();
     await settle();
@@ -96,7 +95,6 @@ describe("pollModelUsage", () => {
     await settle();
     expect(read).toHaveBeenCalledTimes(2);
 
-    // a wake-up that comes later is a new look at the window
     await vi.advanceTimersByTimeAsync(1_000);
     document.dispatchEvent(new Event("visibilitychange"));
     await settle();
@@ -148,7 +146,6 @@ describe("pollModelUsage", () => {
     await settle();
     expect(read).toHaveBeenCalledTimes(2);
 
-    // a view that comes back starts a reading of its own
     listen(host);
     await settle();
     expect(read).toHaveBeenCalledTimes(3);

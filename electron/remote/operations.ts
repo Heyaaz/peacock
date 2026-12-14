@@ -44,15 +44,6 @@ import {
 } from "./session-files.js";
 import { remoteSearch, type RemoteSearchSource } from "./remote-search.js";
 
-/**
- * The operations a remote device may run, expressed once for every transport.
- *
- * The host passes the same `AgentRouter` the Electron IPC layer uses, so a
- * phone and the desktop drive one runtime instead of two views of it. What is
- * deliberately *not* here is as important as what is: deletion, compaction, git
- * commits and pushes keep their native confirmation dialog and stay desktop-only.
- * Session creation is here only in the narrow form session-control.ts rebuilds.
- */
 
 export interface RemoteOperationsHost {
   getConnection(): Promise<BackendConnection>;
@@ -71,10 +62,6 @@ export interface RemoteOperationsHost {
   getGitStatus(sessionId: string): Promise<unknown>;
   getDiff(sessionId: string): Promise<unknown>;
   readArtifact(sessionId: string, artifactId: string): Promise<unknown>;
-  /**
-   * What each provider's subscription has left, as the desktop reads it. Absent on a host that cannot read the
-   * providers' traces; the answer goes through `redactModelUsageForRemote` before a device sees it.
-   */
   readModelUsage?(): Promise<ModelUsageReport>;
   sendMessage(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery>;
   steerSession(sessionId: string, input: ResolvedMessageInput): Promise<MessageDelivery>;
@@ -91,34 +78,18 @@ export interface RemoteOperationsHost {
     idempotencyKey: string,
   ): Promise<void>;
   markSessionRead(sessionId: string): Promise<void>;
-  /** A session remote devices must neither see nor drive (a terminal shell, design §5.7). */
   hiddenFromRemote?(sessionId: string): boolean;
-  /** The session a tool id names, when its runtime puts it there (design §5.7). */
   sessionOfTool?(toolId: string): string | undefined;
-  // Session management a control device may ask for (design M5); absent on a host that does not
-  // offer it. The calls only ever receive what session-control.ts rebuilt and checked.
   createSession?(input: CreateSessionInput): Promise<AgentSession>;
   renameSession?(sessionId: string, title: string): Promise<void>;
   setSessionConfig?(sessionId: string, configId: string, value: string): Promise<void>;
-  /** The file names an `@` mention offers in a session's folder (design M6). */
   listWorkspaceFiles?(sessionId: string): Promise<WorkspaceFileIndex>;
 }
 
-/**
- * What some operations read besides the host: records the server keeps and helpers main.ts
- * hands it. Each is optional, and an operation that needs a missing one is refused.
- */
 export interface RemoteOperationContext {
-  /** The project root a local workspace belongs to (the repository's main working tree). */
   projectRoot?: (workspace: string) => Promise<string>;
-  /** The model and effort choices the host last published for a session (`session.config`). */
   configOptions?: (sessionId: string) => readonly AgentConfigOption[] | undefined;
-  /** The desktop's conversation search, read when a phone searches (design M6). */
   search?: () => RemoteSearchSource | undefined;
-  /**
-   * Books a new session against the asking device's rate, after the host has checked the request;
-   * false when the device has started its share this minute (design M5).
-   */
   admitCreation?: () => boolean;
 }
 
@@ -129,32 +100,17 @@ export interface RemoteOperationParams {
   beforeId?: string;
   aroundId?: string;
   gateId?: string;
-  // The phone's file and search reads (design M6), from the query string.
   path?: string;
   query?: string;
   scope?: RemoteSearchScope;
   limit?: number;
 }
 
-/**
- * Per-device state for transcript delta reads.
- *
- * The controller's cache is shared with the desktop and is updated by its own
- * watcher, so a diff against that cache can be empty even though this remote
- * device missed the row. The server keeps what it last sent this device and
- * passes it here instead.
- */
 export interface RemoteTranscriptContext {
   baseline?: readonly TranscriptItem[];
   remember?: (items: readonly TranscriptItem[]) => void;
 }
 
-/**
- * A remote device can attach images inline but cannot hand over native file
- * paths: those are resolved through desktop leases tied to a renderer process
- * that a phone does not have. Rejecting them here keeps a path string from ever
- * reaching the workspace.
- */
 export function remoteMessageInput(value: unknown): ResolvedMessageInput {
   const input = messageInput(value);
   if (input.files.length > 0)
@@ -187,7 +143,6 @@ export async function runRemoteOperation(
 ): Promise<unknown> {
   const sessionId =
     params.sessionId === undefined ? undefined : remoteSessionId(params.sessionId);
-  // refused here, on the desktop, whatever an older remote client asks for
   if (sessionId !== undefined && host.hiddenFromRemote?.(sessionId))
     throw new Error("This session is not available on remote devices");
   switch (operation) {
@@ -246,7 +201,6 @@ export async function runRemoteOperation(
       return host.readArtifact(sessionId!, requiredId(params.artifactId, "Artifact ID"));
     case "usage": {
       if (!host.readModelUsage) throw new Error("Model usage is not available on this host");
-      // redacted here, where the answer is made, so no host can hand a device an account name
       return redactModelUsageForRemote(await host.readModelUsage());
     }
     case "send-message":
@@ -263,7 +217,6 @@ export async function runRemoteOperation(
       return host.cancelRun(sessionId!);
     case "resolve-tool-call": {
       const toolId = requiredId(params.toolId, "Tool call ID");
-      // a tool of a session kept off remote devices is refused like the session itself
       const owner = host.sessionOfTool?.(toolId);
       if (owner !== undefined && host.hiddenFromRemote?.(owner))
         throw new Error("This session is not available on remote devices");
@@ -282,7 +235,6 @@ export async function runRemoteOperation(
     }
     case "mark-read":
       return host.markSessionRead(sessionId!);
-    // Session management (design M5)
     case "session-roots":
       return allowedSessionRoots(host, context.projectRoot);
     case "create-session":
@@ -298,12 +250,9 @@ export async function runRemoteOperation(
       const change = remoteConfigChange(body, context.configOptions?.(sessionId!));
       return host.setSessionConfig(sessionId!, change.configId, change.value);
     }
-    // Files and search (design M6)
     case "workspace-files": {
       if (!host.listWorkspaceFiles) throw new Error("This host does not list files for remote devices");
-      // only a session whose folder a phone may browse offers its names (local, not a broad folder)
       await sessionRoot(host, sessionId!);
-      // the lister's own failure can name the folder's absolute path, which a phone is not sent
       const index = await host.listWorkspaceFiles(sessionId!).catch(() => {
         throw new Error("The session's file names could not be listed");
       });

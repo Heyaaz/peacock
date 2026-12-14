@@ -62,10 +62,6 @@ function harness(options: Record<string, unknown> = {}) {
   return { controller, cli, internals };
 }
 
-/**
- * Writes a session transcript into the agent directory the transcript locator and
- * `listHistorySessions` both scan.
- */
 async function transcriptFile(
   root: string,
   id: string,
@@ -208,7 +204,6 @@ describe("history opening with an unavailable endpoint", () => {
       ]));
       expect(cli.queryItems).toHaveBeenCalledTimes(calls);
 
-      // Explicit recovery still works and removes the read-only warning.
       cli.queryItems.mockResolvedValue([]);
       internals.startTailFollower = vi.fn();
       const resumed = await controller.resumeSession("s1");
@@ -238,7 +233,6 @@ describe("history opening with an unavailable endpoint", () => {
       expect(opened).toMatchObject({ attachment: "terminal-only", status: "running" });
       expect(internals.sessions.get("s1").status).toBe("running");
 
-      // The CLI finishes: the transcript gains the turn's end, and the row follows.
       const done = { type: "message", id: "a2", timestamp: "2026-01-01T00:00:03Z", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] } };
       await writeFile(file, [{ type: "session", id: "s1", cwd: "/repo", timestamp: "2026-01-01T00:00:00Z" }, user, working, { type: "message", id: "r1", timestamp: "2026-01-01T00:00:02.5Z", message: { role: "toolResult", toolCallId: "t1", content: [{ type: "text", text: "ok" }] } }, done].map((row) => JSON.stringify(row)).join("\n") + "\n");
       await internals.republishRunState("s1");
@@ -265,20 +259,15 @@ describe("history opening with an unavailable endpoint", () => {
       internals.locateSharedTranscriptFile = vi.fn(async () => file);
       internals.sessions.set("s1", { ...session(), status: "idle" });
 
-      // A turn that died mid-tool without a stop row reads running, but it is the
-      // snapshot the idle row already settled: rereading it does not revive the row.
       await write([header, user("u0", "old"), toolUse("a-dead")]);
       await internals.readPersistedTranscript("s1");
       await internals.readPersistedTranscript("s1");
       expect(internals.sessions.get("s1").status).toBe("idle");
 
-      // The terminal starts a turn: new rows after the settle lift the row.
       await write([header, user("u0", "old"), toolUse("a-dead"), done, user("u1", "next"), toolUse("a1")]);
       await internals.readPersistedTranscript("s1");
       expect(internals.sessions.get("s1").status).toBe("running");
 
-      // The same holds while this window's own prompt is still awaiting its record:
-      // that prompt owns the status, but not a turn it cannot see.
       internals.updateSessionStatus("s1", "idle");
       internals.activePromptSessions.add("s1");
       await internals.readPersistedTranscript("s1");
@@ -416,7 +405,6 @@ describe("confirmed inactive discovery rows", () => {
       expect(internals.transcripts.get("s1")).toBe(transcript);
       expect(cli.rawGlobal).not.toHaveBeenCalled();
       emit.mockClear();
-      // Reopening this saved row for reading must not be evicted on every poll.
       await controller.listSessions();
       expect(emit.mock.calls.filter(([event]) => event.type === "session.deleted")).toEqual([]);
     } finally { controller.dispose(); }
@@ -518,8 +506,6 @@ describe("0.18.12 tool stream", () => {
         { sessionId: "mine", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 },
         { sessionId: "new-cli-session", live: true, deleted: false, repo: "/repo", endpointGeneration: 1 },
       ] as never);
-      // The broker index carries every live session on the machine; one another
-      // terminal started is not this window's to list until it is opened here.
       expect((await controller.listSessions()).map((row) => row.id)).toEqual(["mine"]);
       expect(cli.listSessions).toHaveBeenCalledTimes(1);
     } finally { controller.dispose(); }
@@ -774,8 +760,6 @@ describe("0.18.12 lifecycle refusal", () => {
     [{ code: "lifecycle_legacy_history_ambiguous" }], "unknown");
 
   it("removes a session whose transcript is already gone without asking GJC to delete it", async () => {
-    // GJC refuses session.delete without the transcript path, so asking left the
-    // row undeletable: "GJC가 세션 삭제 요청의 입력을 거부했습니다".
     const { controller, cli, internals } = harness();
     try {
       internals.sessions.set("s1", session());
@@ -963,8 +947,6 @@ describe("parentSessionOf", () => {
   });
 
   it("reduces a source recorded as a session file path", () => {
-    // GJC has paths that put the *file* here rather than the id, and its own parser
-    // calls the field parentSessionPath for that reason.
     expect(
       parentSessionOf(
         envelope({
@@ -1095,8 +1077,6 @@ describe("protocol-neutral helpers", () => {
 
 describe("GjcSdkController CLI seam", () => {
   it("reports the preset new sessions start from on the connection", async () => {
-    // The composer and the settings dialog label themselves from this field, so a
-    // connection that drops it silently shows the default preset instead.
     const { controller } = harness({ modelPreset: "codex-pro" });
     expect((await controller.getConnection()).modelPreset).toBe("codex-pro");
     const { controller: unconfigured } = harness();
@@ -1168,9 +1148,6 @@ describe("GjcSdkController CLI seam", () => {
     cli.rawGlobal.mockImplementationOnce(async () => {
       throw new Error("terminal_uncertain");
     });
-    // GJC's public row projection does not carry the caller's idempotency key.
-    // The retained session is the new live one whose endpoint is fresher than
-    // the request; the pre-existing row is older and must not be adopted.
     cli.listSessions.mockResolvedValueOnce([]).mockImplementation(async () => [
       { sessionId: "unrelated", live: true, deleted: false, endpointGeneration: 1, repo: "/repo", endpointMtimeMs: Date.now() - 60_000 },
       { sessionId: "recovered", live: true, deleted: false, endpointGeneration: 1, repo: "/repo", endpointMtimeMs: Date.now() },
@@ -1340,7 +1317,6 @@ describe("GjcSdkController CLI seam", () => {
     });
     expect(cli.send).toHaveBeenCalledTimes(1);
     expect(cli.rawControl).not.toHaveBeenCalledWith("s1", "turn.follow_up", expect.anything(), expect.anything());
-    // The request is echoed once, not once per delivery.
     expect(internals.transcripts.get("s1").filter((item: any) => item.role === "user")).toHaveLength(1);
     expect(internals.discoveredRunState).toHaveBeenCalledWith("s1");
     expect(internals.sessions.get("s1")?.status).toBe("running");
@@ -1678,7 +1654,6 @@ describe("GjcSdkController CLI seam", () => {
     (cli.rawControl as any).mockResolvedValue({ turn: "stopped" });
     await controller.cancelRun("s1");
     expect(cli.rawControl).toHaveBeenCalledWith("s1", "turn.abort", { mode: "terminal", scope: "owned", operator: true }, expect.objectContaining({ confirm: true, idempotencyKey: expect.stringMatching(/^gajae-abort-/), repo: "/repo" }));
-    // A host that serves the operator route is never asked twice.
     expect(cli.rawControl).toHaveBeenCalledTimes(1);
   });
 
@@ -1745,7 +1720,6 @@ describe("GjcSdkController CLI seam", () => {
       await expect(controller.cancelRun("s1")).resolves.toBeUndefined();
       expect(internals.sessions.get("s1")?.status).toBe("idle");
       expect(internals.locallyAbortedSessions.has("s1")).toBe(true);
-      // The turn may have ended by itself, so no stop is claimed.
       expect(internals.transcripts.get("s1")).toEqual([]);
     });
 
@@ -1875,8 +1849,6 @@ describe("GjcSdkController CLI seam", () => {
     expect(internals.activePromptAdmissions.get("s1")).toBe(newAdmission);
     expect(internals.activePromptSessions.has("s1")).toBe(true);
     expect(internals.sessions.get("s1")?.status).toBe("running");
-    // The newer run keeps streaming: its message was not finalized, its active
-    // id survived, and no failure notice was appended for the cancelled send.
     expect(streaming.streaming).toBe(true);
     expect(internals.activeAssistantMessages.get("s1")).toBe("assistant-new");
     expect(internals.transcripts.get("s1")).toHaveLength(1);
@@ -1939,8 +1911,6 @@ describe("GjcSdkController CLI seam", () => {
     expect(internals.sessions.get("s1")?.status).toBe("idle");
     expect(internals.activePromptAdmissions.has("s1")).toBe(false);
 
-    // The cancelled send finally learns that its outcome is unknown. That is not
-    // authority to reopen the completed session or its admission.
     settleOld("unknown");
     await expect(oldSend).resolves.toBe("prompt");
     expect(internals.sessions.get("s1")?.status).toBe("idle");
@@ -2010,8 +1980,6 @@ describe("GjcSdkController CLI seam", () => {
     const appended = events.filter(
       (event) => event.type === "transcript.appended",
     );
-    // The last row still matches, but that says nothing about the parallel row
-    // before it: both calls settle independently.
     expect(appended.map((event) => event.item.id)).toEqual(["call-a"]);
     expect(appended[0].item).toMatchObject({
       status: "completed",
@@ -2077,8 +2045,6 @@ describe("GjcSdkController CLI seam", () => {
       index === 0 ? toolRow("call-replaced") : row,
     );
     internals.publishTranscriptSync("s1", previous, next);
-    // A replacement outside the diff window shifts row identity; appended events
-    // cannot describe it, so the renderer must reload a page.
     const transcriptEvents = emit.mock.calls
       .map(([event]) => event)
       .filter(
@@ -2177,7 +2143,6 @@ describe("GjcSdkController CLI seam", () => {
     const { controller, cli, internals } = harness();
     internals.sessions.set("s1", session()); internals.sessionCwds.set("s1", "/repo");
     internals.attachedSessions.add("s1");
-    // The CLI cannot take over either: the transcript is gone by the time it looks.
     internals.locateSharedTranscriptFile = vi.fn().mockResolvedValueOnce("/agent/sessions/x/s1.jsonl").mockResolvedValue(undefined);
     (cli.listSessions as any).mockResolvedValue([
       { sessionId: "s1", repo: "/repo", live: false, deleted: false },
@@ -2218,7 +2183,6 @@ describe("GjcSdkController CLI seam", () => {
     internals.sessions.set("s1", session()); internals.sessionCwds.set("s1", "/repo");
     internals.locateSharedTranscriptFile = vi.fn(async () => "/repo/transcript.jsonl");
     await controller.deleteSession("s1");
-    // A saved transcript with no indexed lifecycle identity has nothing to close.
     expect((cli.rawGlobal as any).mock.calls.map((c: any[]) => c[0])).toEqual(["session.delete"]);
     expect(cli.rawGlobal).toHaveBeenCalledWith(
       "session.delete",
@@ -2246,9 +2210,6 @@ describe("GjcSdkController CLI seam", () => {
   });
 
   it("hides a session locally without calling a delete the SDK cannot confirm", async () => {
-    // gjc/0.18.12 answers session.delete with an unknown outcome and leaves the row
-    // and transcript in place, so hiding must not depend on it: no CLI call, the row
-    // leaves the rail, and the id is recorded as hidden so discovery stays quiet.
     const { controller, cli, internals } = harness();
     const hidden: string[] = [];
     internals.sessionMetadata = { hideSession: (id: string) => hidden.push(id) };
@@ -2265,7 +2226,6 @@ describe("GjcSdkController CLI seam", () => {
     internals.sessions.set("s1", session()); internals.sessionCwds.set("s1", "/repo");
     (cli.listSessions as any).mockRejectedValue(new Error("index unavailable"));
     await expect(controller.deleteSession("s1")).rejects.toThrow(/세션 삭제를 확정하지 못했습니다/u);
-    // No row is no evidence: without the index nothing may be closed or deleted.
     expect(cli.rawGlobal).not.toHaveBeenCalled();
     expect(internals.sessions.get("s1")?.attachment).toBe("recovering");
   });
@@ -2281,8 +2241,6 @@ describe("GjcSdkController CLI seam", () => {
       return [{ sessionId: "s1", repo: "/repo", live: false, deleted: false }];
     });
     await controller.deleteSession("s1");
-    // The directory scan is already in flight when the index answers, so the two
-    // never serialize, and the delete still gets the path that scan resolved.
     expect(locatedWhenIndexAnswered).toBe(1);
     expect(cli.rawGlobal).toHaveBeenCalledWith(
       "session.delete",
@@ -2301,8 +2259,6 @@ describe("GjcSdkController CLI seam", () => {
   });
 
   it("lets go of a session whose transcript is gone instead of asking GJC to resume it", async () => {
-    // GJC refuses a resume without the transcript path, and the window showed
-    // "The operation failed. Its outcome could not be established." for it.
     const { controller, cli, internals } = harness();
     internals.sessions.set("s1", session()); internals.sessionCwds.set("s1", "/repo");
     internals.locateSharedTranscriptFile = vi.fn(async () => undefined);
@@ -2346,8 +2302,6 @@ describe("GjcSdkController CLI seam", () => {
     internals.attachedSessions.add("s1");
     internals.activePromptSessions.add("s1");
     internals.locateSharedTranscriptFile = vi.fn(async () => file);
-    // Simulate a dropped filesystem notification: only the safety-net read can
-    // discover this write while the prompt still owns the session.
     internals.watchSharedTranscript = vi.fn();
     try {
       await writeFile(file, JSON.stringify({ type: "message", id: "u1", message: { role: "user", content: [{ type: "text", text: "question" }] } }) + "\n");
@@ -2508,7 +2462,6 @@ describe("GjcSdkController CLI seam", () => {
     internals.startTailFollower("s1");
     await new Promise((resolve) => setTimeout(resolve, TAIL_WINDOW_MS + 100));
     expect(cli.tail).toHaveBeenCalledTimes(2);
-    // gjc/0.18.12 refuses a live --cursor without the row it stopped at.
     expect((cli.tail as any).mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({ cursor: "checkpoint-1", afterTranscriptId: "row-9" }),
     );
@@ -2538,8 +2491,6 @@ describe("GjcSdkController CLI seam", () => {
       { kind: "turn_end", generation: 7, seq: 42, payload: {} },
     ];
     try {
-      // An initial catch-up read and an identical replay must not resurrect a
-      // completed run or announce a completion for the historical end frame.
       internals.projectTailItems("s1", oldHistory);
       await Promise.resolve();
       await Promise.resolve();
@@ -2590,8 +2541,6 @@ describe("GjcSdkController CLI seam", () => {
     expect(internals.liveEvidenceAt.has("s1")).toBe(false);
     expect(internals.workingPhaseSessions.has("s1")).toBe(false);
 
-    // This historical update carries a newer wall-clock timestamp but its tail
-    // position is behind the established watermark; it must not renew liveness.
     internals.projectTailItems("s1", [
       {
         kind: "session_update",
@@ -2680,7 +2629,6 @@ describe("GjcSdkController CLI seam", () => {
     const follower = internals.tailReads.get("s1");
     await follower;
     expect(cli.tail).toHaveBeenCalledTimes(2);
-    // The session stays attached and the cursor is unchanged across the retry.
     expect((cli.tail as any).mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({ cursor: "checkpoint-1" }),
     );
@@ -2727,8 +2675,6 @@ describe("GjcSdkController CLI seam", () => {
   });
 
   it("nests a listed session under the row its envelope names", async () => {
-    // Lineage is not on the broker row this list reads, so the session's own
-    // envelope supplies it -- this is the wiring that proves a fork arrives nested.
     const root = await mkdtemp(path.join(tmpdir(), "session-lineage-"));
     const previous = process.env.GJC_CODING_AGENT_DIR;
     process.env.GJC_CODING_AGENT_DIR = root;
@@ -2757,7 +2703,6 @@ describe("GjcSdkController CLI seam", () => {
 
       const listed = await controller.listSessions();
       expect(listed.find((row) => row.id === "child")?.parentId).toBe("parent");
-      // A session with no recorded source stays a root rather than inventing one.
       expect(listed.find((row) => row.id === "parent")?.parentId).toBeUndefined();
     } finally {
       controller.dispose();
@@ -2894,7 +2839,6 @@ describe("GjcSdkController CLI seam", () => {
       try {
         const created = await controller.createSession({ runtime: "gjc", workspace: dir, isolation: "worktree", worktreeBranch: "gajae/prepared" });
         expect(order).toEqual(["prepare", "session.create"]);
-        // Git reports the repository by its real path
         expect(prepare.mock.calls[0]![0]).toEqual({
           sourceWorkspace: await realpath(dir),
           path: created.workspace,
@@ -2955,7 +2899,6 @@ describe("GjcSdkController CLI seam", () => {
           prepareWorktree({ settings, sourceRoot: worktree.sourceWorkspace, worktreePath: worktree.path, branch: worktree.branch }),
       });
       cli.rawGlobal.mockImplementation(async (...args: unknown[]) => {
-        // GJC starts in a worktree that is already filled
         expect(await readFile(path.join((args[1] as { cwd: string }).cwd, "from-setup.txt"), "utf8")).toBe("TOKEN=abc");
         return { sessionId: "filled" } as never;
       });
@@ -3011,8 +2954,6 @@ describe("GjcSdkController CLI seam", () => {
   });
 
   it("tracks a named branch that exists only on one remote instead of starting it from HEAD", async () => {
-    // An issue branch pushed from another machine: `-b` made a new branch from
-    // HEAD under the same name, which diverged from the pushed one.
     const parent = await mkdtemp(path.join(tmpdir(), "gajae-remote-issue-branch-"));
     const origin = path.join(parent, "origin");
     const dir = path.join(parent, "clone");
@@ -3051,8 +2992,6 @@ describe("GjcSdkController CLI seam", () => {
       await execFile("git", ["init", "-q", "-b", "main", origin]);
       await commit(origin, "base");
       await execFile("git", ["clone", "-q", origin, dir]);
-      // GitHub keeps a fork pull's head under refs/pull/<n>/head of the base
-      // repository; no branch of the base repository points at it.
       await execFile("git", ["-C", origin, "checkout", "-q", "--detach"]);
       const pullTip = await commit(origin, "fork-change");
       await execFile("git", ["-C", origin, "update-ref", "refs/pull/9/head", pullTip]);
@@ -3110,15 +3049,6 @@ describe("GjcSdkController CLI seam", () => {
   });
 });
 
-/**
- * Runtime-backed slash discovery and the SDK control commands.
- *
- * The palette has two lifetimes: before GJC publishes an
- * `available_commands_update` this window synthesizes dynamic entries from the
- * runtime's own session state, and after it the runtime's list is the authority.
- * These tests pin both, plus the rule that a recognized command whose capability
- * is missing is refused instead of being forwarded as prompt text.
- */
 describe("SDK slash commands", () => {
   const capabilityRows = (...operations: string[]) => [{ operations }];
 
@@ -3208,13 +3138,8 @@ describe("SDK slash commands", () => {
 
       rows = conversation(26);
       rows[11] = assistant(5, "edited response 5");
-      // A watcher refresh can install newer rows before the safety-net request is
-      // made. That cache update is not an acknowledgement that these rows reached
-      // the renderer.
       internals.installTranscript("s1", rows.map((row) => ({ ...row })));
 
-      // Another renderer can request a page without advancing this window's
-      // last-delivered safety baseline either.
       const page = await controller.getTranscriptPage("s1");
       expect(page.items).toHaveLength(40);
       expect(page.items.map((item) => item.id)).toEqual(
@@ -3448,8 +3373,6 @@ describe("SDK slash commands", () => {
       hint?: string;
       description: string;
     }>;
-    // `/skills` is this window's adapter spec for the same capability; the skill
-    // entry is the synthesized one this test is about.
     expect(discovered.map((command) => command.name)).toEqual([
       "skills",
       "skill:ci-green",
@@ -3459,7 +3382,6 @@ describe("SDK slash commands", () => {
       hint: "[instructions]",
     });
 
-    // A skill that disappears from runtime state leaves the palette with it.
     rows["skill.list/state"] = [{ name: "other-skill", description: "Other" }];
     await internals.refreshSdkCommands("s1");
     expect(
@@ -3484,14 +3406,11 @@ describe("SDK slash commands", () => {
       (internals.sessionCommands.get("s1") as Array<{ name: string }>).map((c) => c.name),
     ).toContain("skill:ci-green");
 
-    // An advertised list that names no skills is authority over the synthesized
-    // set: the runtime said this session has none.
     await internals.refreshSdkCommands("s1", []);
     expect(
       (internals.sessionCommands.get("s1") as Array<{ name: string }>).map((c) => c.name),
     ).not.toContain("skill:ci-green");
 
-    // And a new advertised list replaces the previous one whole.
     await internals.refreshSdkCommands("s1", [
       { name: "skill:other", description: "Other" },
     ]);
@@ -3829,8 +3748,6 @@ describe("SDK slash commands", () => {
       .spyOn(controller, "deleteSession")
       .mockResolvedValue(undefined);
 
-    // This is the path a remote control device reaches: no confirmation option,
-    // so the slash form cannot delete behind the desktop's approval boundary.
     await expect(
       controller.sendMessage("s1", {
         text: "/session delete",
@@ -3841,7 +3758,6 @@ describe("SDK slash commands", () => {
     expect(remove).not.toHaveBeenCalled();
     expect(cli.rawControl).not.toHaveBeenCalled();
 
-    // The desktop path confirms first and then passes the explicit option.
     await controller.sendMessage(
       "s1",
       { text: "/session delete", images: [], files: [] },
@@ -3866,7 +3782,6 @@ describe("SDK slash commands", () => {
     expect(compact).not.toHaveBeenCalled();
     expect(cli.rawControl).not.toHaveBeenCalled();
 
-    // The desktop confirms first and then passes the explicit option.
     await controller.sendMessage(
       "s1",
       { text: "/compact", images: [], files: [] },
@@ -3988,7 +3903,6 @@ describe("SDK slash commands", () => {
     );
     expect(cli.send).not.toHaveBeenCalled();
 
-    // A component the runtime would reject is refused here, before the round trip.
     await expect(
       controller.sendMessage("s1", { text: "/reload everything", images: [], files: [] }),
     ).rejects.toThrow(/Unknown reload component: everything/u);
@@ -4084,15 +3998,6 @@ describe("SDK slash commands", () => {
   });
 });
 
-/**
- * Runtime activity visibility.
- *
- * The durable session file is the account a rebuild reads, and it carries less than
- * the runtime does: no plan, no todo store, no reason to keep a custom message the
- * runtime flagged `display: false`. These tests pin that the app keeps the activity
- * it actually observed, that a structured tool result survives the rebuild, and
- * that a todo store which cannot be read never renders as an empty list.
- */
 describe("runtime activity visibility", () => {
   const systemRow = (
     internals: any,
@@ -4129,8 +4034,6 @@ describe("runtime activity visibility", () => {
         display: false,
       },
     ]);
-    // The recorded content is kept, and the recorded customType stays the label:
-    // an unrecognized value is not reclassified into a known kind of activity.
     expect(items).toEqual([
       expect.objectContaining({
         kind: "system",
@@ -4146,9 +4049,7 @@ describe("runtime activity visibility", () => {
         sourceType: "skill-prompt",
       }),
     ]);
-    // Only a row the runtime marked hidden is labeled as hidden.
     expect(items[1]).not.toHaveProperty("runtimeHidden");
-    // A hidden row with no content is still nothing to show.
     expect(items).toHaveLength(2);
   });
 
@@ -4191,9 +4092,7 @@ describe("runtime activity visibility", () => {
     const status = (id: string, turnRunning: boolean) =>
       (sharedTranscriptItems("s1", rows, { turnRunning }).find((item) => item.id === id) as { status?: string }).status;
     expect(status("live", true)).toBe("running");
-    // The abandoned turn's own call stays cancelled.
     expect(status("old", true)).toBe("cancelled");
-    // Once the turn really ended, the unanswered call is not left spinning.
     expect(status("live", false)).toBe("cancelled");
   });
 
@@ -4231,14 +4130,10 @@ describe("runtime activity visibility", () => {
       status: "completed",
     });
     const output = (irc as { output?: string }).output ?? "";
-    // The empty body no longer ends the search: the recorded text is used, and the
-    // structured reply survives as data rather than being interpreted.
     expect(output).toContain("peer-2: running the migration now");
     expect(output).toContain('"messages"');
-    // Credentials inside a retained payload are redacted by the existing helper.
     expect(output).not.toContain("sk-abcdefghijklmnopqrst");
     expect(output).toContain("[REDACTED]");
-    // A result with nothing recorded stays without output instead of inventing one.
     expect(items[1]).not.toHaveProperty("output");
   });
 
@@ -4267,7 +4162,6 @@ describe("runtime activity visibility", () => {
           ],
         },
       });
-      // The plan is a live-only fact: the durable file records no plan at all.
       await internals.refreshTranscriptFromFile("s1");
       const plan = (internals.transcripts.get("s1") as Array<any>).find(
         (item) => item.kind === "plan",
@@ -4277,8 +4171,6 @@ describe("runtime activity visibility", () => {
         "cover it with a test",
       ]);
 
-      // An update that really empties the plan clears the retained entries: the
-      // rebuild must not resurrect the previous list.
       internals.handleSessionUpdate({
         sessionId: "s1",
         update: { sessionUpdate: "plan", entries: [] },
@@ -4324,7 +4216,6 @@ describe("runtime activity visibility", () => {
         sourceType: "todo.list",
       });
       expect(row.content).toContain("- records: 1");
-      // The record itself is shown, not a task schema this window invented.
       expect(row.content).toContain('"title": "Ship it"');
       expect(
         emit.mock.calls.some(
@@ -4333,8 +4224,6 @@ describe("runtime activity visibility", () => {
         ),
       ).toBe(true);
 
-      // The goal counters share that observation; a disabled goal is not a reason
-      // to hide the todo list.
       const goal = await controller.getGoal("s1");
       expect(goal.enabled).toBe(false);
       expect(goal.total).toBe(1);
@@ -4349,7 +4238,6 @@ describe("runtime activity visibility", () => {
       ).length;
       expect(todoListsAfter).toBe(todoListsBefore);
 
-      // A durable rebuild does not delete the source-backed snapshot row.
       await internals.refreshTranscriptFromFile("s1");
       expect(
         (internals.transcripts.get("s1") as Array<{ id: string }>).some(
@@ -4412,10 +4300,8 @@ describe("runtime activity visibility", () => {
     );
     expect(unavailable.content).toContain("not an empty list");
     expect(unavailable.content).not.toContain("- records:");
-    // Nothing successful was observed, so nothing is retained to show as stale.
     expect(internals.sessionTodoSnapshots.get("s1")?.rows).toBeUndefined();
 
-    // A successful read that really returns nothing is an empty list, and says so.
     (cli.queryItems as any).mockResolvedValue([]);
     await internals.readTodoRecords("s1");
     const empty = systemRow(internals);
@@ -4428,8 +4314,6 @@ describe("runtime activity visibility", () => {
     await internals.readTodoRecords("s1");
     expect(systemRow(internals).content).toContain('"title": "Ship it"');
 
-    // The last success is kept and explicitly marked stale -- never shown as the
-    // current store, and never replaced by an empty list.
     (cli.queryItems as any).mockRejectedValue(new Error("provider unreachable"));
     await internals.readTodoRecords("s1");
     const stale = systemRow(internals);
@@ -4452,8 +4336,6 @@ describe("runtime activity visibility", () => {
         }),
     );
     const pending = internals.readTodoRecords("s1");
-    // Let the read reach the mocked runtime before the session is removed, so the
-    // guard is exercised against a read that was genuinely in flight.
     await new Promise((resolve) => setTimeout(resolve, 10));
     internals.removeLocalSession("s1", false);
     release([]);
@@ -4482,16 +4364,7 @@ describe("runtime activity visibility", () => {
   });
 });
 
-/**
- * The durable read is the authoritative account of a session, but it is written after
- * the fact: the live wire shows a streamed reply, reasoning block, or tool card while
- * the file behind it is still catching up. Replacing the transcript with the read
- * dropped those rows, and the shorter-history sync that followed could not re-add
- * them, so reasoning and bash cards appeared only once the turn that produced them
- * finished.
- */
 describe("live rows across a durable rebuild", () => {
-  /** A controller whose session file lives in a private agent directory. */
   async function rebuildHarness() {
     const root = await mkdtemp(path.join(tmpdir(), "live-rows-"));
     const previous = process.env.GJC_CODING_AGENT_DIR;
@@ -4518,14 +4391,6 @@ describe("live rows across a durable rebuild", () => {
   const ids = (internals: any): string[] =>
     rows(internals).map((item) => item.id);
 
-  /**
-   * The session file as the runtime leaves it: newline-terminated records.
-   *
-   * `transcriptFile` ends the file on the last record, and the reader rightly treats a
-   * trailing record without its newline as a write still in progress -- it holds that
-   * line back until the terminator arrives. These tests are about the rows the durable
-   * read carries, so their file is written the way an append leaves it.
-   */
   async function durableFile(
     root: string,
     id: string,
@@ -4578,15 +4443,12 @@ describe("live rows across a durable rebuild", () => {
       await durableFile(root, "s1", [userRow]);
       internals.handleSessionUpdate(messageChunk("m2", "정리했습니다"));
       internals.handleSessionUpdate(thoughtChunk("m3", "무엇을 고칠지 보는 중"));
-      // The file records neither block: the read is the user row and nothing else.
       await internals.refreshTranscriptFromFile("s1");
       expect(ids(internals)).toEqual([
         "shared-message-u1",
         "gjc-message-m2",
         "gjc-thought-m3",
       ]);
-      // Both are still live, so the deltas that follow land on them instead of
-      // starting the blocks again.
       internals.handleSessionUpdate(thoughtChunk("m3", " (계속)"));
       internals.handleSessionUpdate(messageChunk("m2", " — 확인 완료"));
       expect(
@@ -4618,8 +4480,6 @@ describe("live rows across a durable rebuild", () => {
         status: "running",
       });
 
-      // The call and its result reach the file. The card reconciles by the id the
-      // runtime gave the call, so the rebuilt row replaces it rather than joining it.
       await durableFile(root, "s1", [
         userRow,
         {
@@ -4684,11 +4544,8 @@ describe("live rows across a durable rebuild", () => {
       const replies = rows(internals).filter(
         (item) => item.kind === "message" && item.role === "assistant",
       );
-      // Streamed once and recorded once: the terminal row is the block, and the row
-      // the wire named is gone rather than standing beside it.
       expect(replies).toHaveLength(1);
       expect(replies[0].id).toBe("shared-message-a1");
-      // A delta that arrives after the rebuild follows the block, not the dead id.
       internals.handleSessionUpdate(messageChunk("m2", " 확인 완료"));
       expect(
         rows(internals).find((item) => item.id === "shared-message-a1")?.content,
@@ -4716,8 +4573,6 @@ describe("live rows across a durable rebuild", () => {
         "gjc-thought-m3",
       ]);
 
-      // The user stops the run: the reply and the reasoning block stop streaming,
-      // so the rebuild that follows no longer carries them.
       (cli.rawControl as any).mockResolvedValue({ turn: "stopped" });
       await controller.cancelRun("s1");
       await internals.refreshTranscriptFromFile("s1");
@@ -4725,8 +4580,6 @@ describe("live rows across a durable rebuild", () => {
       expect(cancelledNotice).toBeDefined();
       expect(ids(internals)).toEqual(["shared-message-u1", cancelledNotice.id]);
 
-      // A call this window is still working is live in the same way, and the cancel
-      // that cancelled it is what clears the card.
       internals.locallyAbortedSessions.delete("s1");
       internals.handleSessionUpdate(toolCall("call-4"));
       await internals.refreshTranscriptFromFile("s1");
@@ -4738,7 +4591,6 @@ describe("live rows across a durable rebuild", () => {
       await internals.refreshTranscriptFromFile("s1");
       expect(ids(internals)).toEqual(["shared-message-u1", cancelledNotice.id]);
 
-      // A deleted session takes the transcript the rows lived in with it.
       internals.removeLocalSession("s1", false);
       expect(internals.transcripts.has("s1")).toBe(false);
     } finally {
@@ -4747,11 +4599,6 @@ describe("live rows across a durable rebuild", () => {
   });
 
   it("keeps a run-failure notice across a durable rebuild instead of dropping it like a toast", async () => {
-    // A `GJC run failed` notice (id `gjc-error-N`) is appended live the same way
-    // the cancelled notice is, so without a matching entry in the resync's
-    // app-owned allowlist it would vanish the moment a durable rebuild ran --
-    // leaving no more record of the failure than the app-error toast the issue
-    // was about.
     const { controller, internals, root, cleanup } = await rebuildHarness();
     try {
       await durableFile(root, "s1", [userRow]);
@@ -4781,8 +4628,6 @@ describe("live rows across a durable rebuild", () => {
     internals.sessions.set("s1", session());
     internals.sessionCwds.set("s1", "/repo");
     internals.attachedSessions.add("s1");
-    // A live stream returns as soon as it has data. Without a wait after a
-    // non-empty answer the follower re-spawns immediately on every frame.
     (cli.tail as any).mockResolvedValue({
       source: "session",
       terminal: false,
@@ -4800,8 +4645,6 @@ describe("live rows across a durable rebuild", () => {
     internals.sessions.set("s1", session());
     internals.sessionCwds.set("s1", "/repo");
     internals.attachedSessions.add("s1");
-    // A reader that answers at once with nothing: without pacing it is spawned again
-    // immediately, and a shorter window only makes that loop tighter.
     (cli.tail as any).mockResolvedValue({
       source: "session",
       terminal: false,
@@ -4813,7 +4656,6 @@ describe("live rows across a durable rebuild", () => {
       expect.objectContaining({ untilIdle: true, timeoutMs: TAIL_WINDOW_MS }),
     );
     expect(cli.tail).toHaveBeenCalledTimes(1);
-    // Detaching ends the wait rather than holding the follower open.
     internals.stopTailFollower("s1");
     controller.dispose();
   });
@@ -5007,7 +4849,6 @@ describe("shared terminal session control", () => {
     const listed = (await internals.discoverSessions()).map((row: { id: string }) => row.id).sort();
     expect(listed).toEqual(["driven", "ok", "slow"]);
     expect(cli.queryItems).not.toHaveBeenCalledWith("driven", "session.metadata", expect.anything(), expect.anything());
-    // A scan inside the retry interval reuses the proof instead of probing again.
     const probes = (cli.queryItems.mock.calls as unknown as string[][]).filter(([id]) => id === "stale").length;
     await internals.discoverSessions();
     expect((cli.queryItems.mock.calls as unknown as string[][]).filter(([id]) => id === "stale").length).toBe(probes);
@@ -5037,15 +4878,10 @@ describe("shared terminal session control", () => {
     const { controller, cli, internals } = harness();
     internals.sessions.set("s1", { ...session(), ownership: "external", status: "running" });
     internals.attachedSessions.add("s1");
-    // A directly launched TUI host has no indexed lifecycle identity for the broker
-    // route the operator abort needs, while its public metadata route answers.
     cli.rawControl.mockRejectedValue(new SdkCliError("session_unavailable", "no lifecycle authority"));
-    // Resolving true is the assertion that the owned-stop refusal never surfaced: the
-    // renderer releases its held work as a steer instead of reading a blocking error.
     await expect(controller.flushQueuedNow("s1")).resolves.toBe(true);
     expect(cli.queryItems).toHaveBeenCalledWith("s1", "session.metadata", {}, { repo: "/repo" });
     expect(cli.rawControl).toHaveBeenCalledTimes(1);
-    // The refusal is not mistaken for a lost session: the row keeps its controls.
     expect(internals.terminalOnlySessions.has("s1")).toBe(false);
     expect(internals.attachedSessions.has("s1")).toBe(true);
     controller.dispose();
@@ -5057,10 +4893,6 @@ describe("shared terminal session control", () => {
     internals.attachedSessions.add("s1");
     internals.transcripts.set("s1", []);
     cli.rawControl.mockRejectedValue(new SdkCliError("session_unavailable", "no lifecycle authority"));
-    // The transcript is the account of a turn nobody here drove: with nothing in
-    // flight it answers idle, and the row must stay settled. Publishing running
-    // instead made the renderer hand its next message over as a steer, so the text
-    // sat in the queue behind a turn that had already ended.
     internals.discoveredRunState = vi.fn(async () => "idle" as const);
     await expect(controller.flushQueuedNow("s1")).resolves.toBe(true);
     expect(internals.sessions.get("s1")?.status).toBe("idle");
@@ -5073,8 +4905,6 @@ describe("shared terminal session control", () => {
     internals.attachedSessions.add("s1");
     internals.transcripts.set("s1", []);
     cli.rawControl.mockRejectedValue(new SdkCliError("session_unavailable", "no lifecycle authority"));
-    // A turn this window could not stop is still open, so the released work has to
-    // arrive as a steer that its boundary consumes.
     internals.discoveredRunState = vi.fn(async () => "running" as const);
     await expect(controller.flushQueuedNow("s1")).resolves.toBe(true);
     expect(internals.sessions.get("s1")?.status).toBe("running");
@@ -5146,8 +4976,6 @@ describe("shared terminal session control", () => {
         : Promise.resolve({ aborted: true }),
     );
     await expect(controller.cancelRun("s1")).resolves.toBeUndefined();
-    // The fallback is the shape a CLI cancel uses: no mode, scope, or operator key,
-    // and no confirm/idempotency flag either.
     expect(cli.rawControl).toHaveBeenNthCalledWith(2, "s1", "turn.abort", {}, { repo: "/repo" });
     expect(internals.sessions.get("s1").status).toBe("idle");
     expect(internals.terminalOnlySessions.has("s1")).toBe(false);
@@ -5173,8 +5001,6 @@ describe("shared terminal session control", () => {
       (item: { kind: string }) => item.kind === "notice",
     );
     expect(notice?.title).toBe("작업 취소됨");
-    // One short sentence for the limit, not the blocking paragraph the operator
-    // refusal used to be reported with.
     expect(notice?.content).toBe(
       "진행 중인 작업이 취소되어 종료됐습니다. 다만 이 호스트의 백그라운드 작업은 중지 여부가 확인되지 않았습니다.",
     );
@@ -5193,8 +5019,6 @@ describe("shared terminal session control", () => {
       tone: "neutral",
       createdAt: "now",
     };
-    // The rebuilt row already carries the plain sentence, so an operator-route cancel
-    // of the same run adds nothing.
     const settled = harness();
     settled.internals.sessions.set("s1", { ...session(), status: "running" });
     settled.internals.transcripts.set("s1", [{ ...rebuilt }]);
@@ -5202,8 +5026,6 @@ describe("shared terminal session control", () => {
     await settled.controller.cancelRun("s1");
     expect(notices(settled.internals.transcripts.get("s1"))).toHaveLength(1);
     settled.controller.dispose();
-    // A cancel that could not cover owned work states the limit instead of reusing
-    // the earlier sentence that does not mention it.
     const fallback = harness();
     fallback.internals.sessions.set("s1", { ...session(), status: "running" });
     fallback.internals.transcripts.set("s1", [{ ...rebuilt }]);
@@ -5235,8 +5057,6 @@ describe("shared terminal session control", () => {
     expect(internals.sessions.get("s1").status).toBe("running");
     expect(internals.liveRunningSessions.has("s1")).toBe(true);
     expect(internals.workingPhaseSessions.has("s1")).toBe(true);
-    // Nothing was stopped, so nothing announces a cancellation and the window does
-    // not fence the session: live evidence of work elsewhere can still show.
     expect(internals.transcripts.get("s1")).toEqual([]);
     expect(internals.locallyAbortedSessions.has("s1")).toBe(false);
     controller.dispose();
@@ -5256,15 +5076,6 @@ describe("shared terminal session control", () => {
   });
 });
 
-/**
- * A session whose last word is a terminal assistant row reads running for as long as
- * a detached `task` launch marker is still in the transcript, because the job that
- * marker names may still be alive. A job the user pauses or cancels, or one taken
- * down with its process, writes no release row -- `custom_message/async-result` -- so
- * nothing in the file can ever settle it. `runtime.jobs.list` can, and these tests
- * cover that reconciliation, its throttle, and the release rows that must keep
- * working exactly as before.
- */
 describe("detached task launch markers", () => {
   const taskLaunch = (jobId: string) => ({
     type: "message",
@@ -5338,7 +5149,6 @@ describe("detached task launch markers", () => {
     timestamp: "2026-01-01T00:00:03.000Z",
     message: { role: "user", content: [{ type: "text", text: "status?" }] },
   });
-  /** `runtime.jobs.list` answers one wrapper row, the way gjc/0.18.11 does. */
   const jobList = (...running: unknown[]) => [
     { running, recent: [], delivery: { queued: 0, delivering: false } },
   ];
@@ -5349,13 +5159,6 @@ describe("detached task launch markers", () => {
     label: id,
   });
 
-  /**
-   * Ordinary tool activity that pushes a launch marker out of the run-state window.
-   *
-   * `readTranscriptTail` starts at the last 256KB, so a launch row buried under later
-   * rows is invisible to every run-state read while the full-history read that installs
-   * the session still sees it -- the discrepancy the reported session showed.
-   */
   const paddingRows = (count: number) =>
     Array.from({ length: count }, (_, index) => ({
       type: "message",
@@ -5369,7 +5172,6 @@ describe("detached task launch markers", () => {
       },
     }));
 
-  /** One session whose transcript lives in a private agent directory. */
   async function markerHarness(rows: unknown[]) {
     const root = await mkdtemp(path.join(tmpdir(), "async-marker-"));
     const previous = process.env.GJC_CODING_AGENT_DIR;
@@ -5384,7 +5186,6 @@ describe("detached task launch markers", () => {
       cli,
       emit,
       internals,
-      /** Answers `runtime.jobs.list` and nothing else, like the real runtime. */
       jobs: (...running: unknown[]) => {
         (cli.queryItems as any).mockImplementation(
           async (_id: string, query: string) =>
@@ -5407,8 +5208,6 @@ describe("detached task launch markers", () => {
     ]);
     jobs();
     try {
-      // The transcript on its own still reads running: the task was launched and its
-      // release row never came.
       expect(
         persistedTranscriptRunning([taskLaunch("job-1"), terminalStop()]),
       ).toBe(true);
@@ -5416,18 +5215,13 @@ describe("detached task launch markers", () => {
       expect(cli.queryItems).toHaveBeenCalledWith("s1", "runtime.jobs.list", {}, {
         repo: "/repo",
       });
-      // The retired marker is remembered: an unchanged transcript is answered
-      // without asking the runtime again.
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       expect(cli.queryItems).toHaveBeenCalledTimes(1);
-      // A durable rebuild meets the same rows and must not re-arm the latch.
       internals.pendingAsyncWorkSessions.set("s1", ["job-1"]);
       await internals.refreshTranscriptFromFile("s1");
       expect(internals.pendingAsyncWorkSessions.has("s1")).toBe(false);
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       expect(cli.queryItems).toHaveBeenCalledTimes(1);
-      // The row that was stuck at 작업 중 leaves it through the path the transcript
-      // watcher uses.
       internals.sessions.get("s1").status = "running";
       await internals.republishRunState("s1");
       expect(internals.sessions.get("s1").status).toBe("idle");
@@ -5451,8 +5245,6 @@ describe("detached task launch markers", () => {
     try {
       expect(await internals.discoveredRunState("s1")).toBe("running");
       expect(cli.queryItems).toHaveBeenCalledTimes(1);
-      // Polling the same transcript answers from the recorded live set instead of
-      // issuing the query again.
       expect(await internals.discoveredRunState("s1")).toBe("running");
       expect(cli.queryItems).toHaveBeenCalledTimes(1);
     } finally {
@@ -5461,7 +5253,6 @@ describe("detached task launch markers", () => {
   });
 
   it("releases markers the runtime no longer runs, whatever it settles with", async () => {
-    // An entry the runtime still carries but does not call running is not live work.
     const statuses = ["completed", "failed", "cancelled", "paused"];
     for (const status of statuses) {
       const { internals, jobs, cleanup } = await markerHarness([
@@ -5475,8 +5266,6 @@ describe("detached task launch markers", () => {
         await cleanup();
       }
     }
-    // A job that left the live list entirely (finished and reaped, or a process that
-    // is gone) is not work in progress either.
     const { internals, jobs, cleanup } = await markerHarness([
       taskLaunch("job-1"),
       taskLaunch("job-2"),
@@ -5494,7 +5283,6 @@ describe("detached task launch markers", () => {
     } finally {
       await cleanup();
     }
-    // An entry the runtime does not label at all is not evidence that the work ended.
     const unlabelled = await markerHarness([taskLaunch("job-1"), terminalStop()]);
     unlabelled.jobs({ id: "job-1", type: "task" });
     try {
@@ -5513,11 +5301,8 @@ describe("detached task launch markers", () => {
       new SdkCliError("endpoint_stale", "The SDK endpoint is stale or unavailable."),
     );
     try {
-      // An unanswered query is not evidence the work ended or is still running.
       expect(await internals.discoveredRunState("s1")).toBe("unknown");
       expect(await internals.discoveredRunState("s1")).toBe("unknown");
-      // A failed attempt is throttled too, so a broken runtime is not re-queried on
-      // every read.
       expect(cli.queryItems).toHaveBeenCalledTimes(1);
     } finally {
       await cleanup();
@@ -5532,8 +5317,6 @@ describe("detached task launch markers", () => {
     jobs(runningJob("job-1"));
     try {
       expect(await internals.discoveredRunState("s1")).toBe("running");
-      // The user cancels the job from outside. The transcript never changes, so the
-      // next check on the runtime is the only thing that can settle the row.
       jobs();
       const record = internals.asyncJobReconciliations.get("s1");
       internals.asyncJobReconciliations.set("s1", {
@@ -5572,12 +5355,8 @@ describe("detached task launch markers", () => {
       const transcriptSize = (await stat(transcriptPath)).size;
       expect(internals.pendingAsyncWorkSessions.get("s1")).toEqual(["job-1"]);
       expect(await internals.discoveredRunState("s1")).toBe("running");
-      // The live report has gone quiet; the marker is now the sole unresolved
-      // authority, while a fresh live report must continue to keep the row busy.
       internals.liveEvidenceAt.set("s1", Date.now() - LIVE_EVIDENCE_GRACE_MS - 1);
 
-      // Keep session identity, transcript bytes, and the live latch fixed. Only the
-      // runtime's authoritative job list changes after its normal throttle expires.
       const record = internals.asyncJobReconciliations.get("s1");
       internals.asyncJobReconciliations.set("s1", {
         ...record,
@@ -5591,7 +5370,6 @@ describe("detached task launch markers", () => {
       expect(listed.find((row: any) => row.id === "s1")?.status).toBe("idle");
       expect(internals.sessions.get("s1").status).toBe("idle");
 
-      // A failed/unknown runtime answer cannot retire the marker or settle the row.
       internals.sessions.get("s1").status = "running";
       internals.pendingAsyncWorkSessions.set("s1", ["job-1"]);
       internals.liveRunningSessions.add("s1");
@@ -5607,9 +5385,6 @@ describe("detached task launch markers", () => {
   });
 
   it("does not ask the runtime while another reason keeps the session running", async () => {
-    // The user asked a question the transcript has not answered yet: the newest
-    // terminal assistant row is not the newest row, so the markers are not the only
-    // reason this reads running.
     const { cli, internals, jobs, cleanup } = await markerHarness([
       taskLaunch("job-1"),
       terminalStop(),
@@ -5625,11 +5400,6 @@ describe("detached task launch markers", () => {
   });
 
   it("settles a session whose launch markers sit behind every window a run-state read parses", async () => {
-    // The reported session's shape: the detached launches sit under a long run of
-    // later rows, far outside the 256KB tail a run-state read parses. The full-history
-    // read that installs a session latched both markers, every bounded run-state read
-    // after that saw neither and computed idle, and the latch turned that idle back
-    // into running -- so the row never left 작업 중 with no job running.
     const rows = [
       taskLaunch("job-1"),
       taskLaunch("job-2"),
@@ -5639,26 +5409,19 @@ describe("detached task launch markers", () => {
     const { cli, internals, jobs, cleanup } = await markerHarness(rows);
     jobs();
     try {
-      // The transcript on its own reads running: neither launch has a release row.
       expect(persistedTranscriptRunning(rows)).toBe(true);
       const filePath = await internals.locateSharedTranscriptFile("s1");
       const info = await stat(filePath);
       const tail = await readTranscriptTail(filePath, info.size, false);
       if (!tail) throw new Error("the bounded run-state window parsed no rows");
-      // The window the bounded read parses on its own cannot see either marker, so
-      // nothing in it can retire one.
       expect(
         tail.some((row: any) => row?.message?.toolName === "task"),
       ).toBe(false);
       expect(persistedTranscriptRunning(tail)).toBe(false);
-      // The install path reads the whole file: this is where those markers are
-      // known, and where the runtime has to be asked about them.
       await internals.refreshTranscriptFromFile("s1");
       expect(cli.queryItems).toHaveBeenCalledWith("s1", "runtime.jobs.list", {}, {
         repo: "/repo",
       });
-      // Neither job runs any more, so the row leaves 작업 중 rather than holding
-      // markers no read of the current window can even name.
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       expect(internals.pendingAsyncWorkSessions.has("s1")).toBe(false);
       expect(cli.queryItems).toHaveBeenCalledTimes(1);
@@ -5668,9 +5431,6 @@ describe("detached task launch markers", () => {
   });
 
   it("keeps the row running when the job behind an out-of-window launch is still alive", async () => {
-    // The complement of the test above: the window cannot see the launch marker, but
-    // the job it names is still running. A window without that row is not evidence
-    // the work ended, and a real detached task outlives the turn that launched it.
     const rows = [
       taskLaunch("job-1"),
       taskLaunch("job-2"),
@@ -5685,8 +5445,6 @@ describe("detached task launch markers", () => {
       expect(cli.queryItems).toHaveBeenCalledWith("s1", "runtime.jobs.list", {}, {
         repo: "/repo",
       });
-      // Only the job the runtime still reports survives, and it is what the latch and
-      // every later read rest on.
       expect(internals.pendingAsyncWorkSessions.get("s1")).toEqual(["job-1"]);
       expect(
         internals.asyncJobReconciliations.get("s1")?.deadJobIds.has("job-2"),
@@ -5711,8 +5469,6 @@ describe("detached task launch markers", () => {
     );
     try {
       await internals.refreshTranscriptFromFile("s1");
-      // An unanswered query is not evidence the job ended or is still running. Keep
-      // its ID, but do not present it as active work.
       expect(internals.pendingAsyncWorkSessions.get("s1")).toEqual(["job-1"]);
       expect(await internals.discoveredRunState("s1")).toBe("unknown");
       expect(await internals.discoveredRunState("s1")).toBe("unknown");
@@ -5777,11 +5533,7 @@ describe("detached task launch markers", () => {
     ]);
     jobs();
     try {
-      // The marker is retired and the verdict cached against this file size.
       expect(await internals.discoveredRunState("s1")).toBe("idle");
-      // A full-history read from before that job ended left a marker behind that this
-      // file size cannot show. It must not be trusted on its own, and it must not
-      // inherit the cached verdict's age either: the runtime was never asked about it.
       internals.pendingAsyncWorkSessions.set("s1", ["job-old"]);
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       expect(internals.pendingAsyncWorkSessions.has("s1")).toBe(false);
@@ -5797,8 +5549,6 @@ describe("detached task launch markers", () => {
       terminalStop(),
     ]);
     try {
-      // No launch marker and no latch: nothing here needs the runtime, so a finished
-      // turn settles as soon as its terminal row is on disk.
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       expect(cli.queryItems).not.toHaveBeenCalled();
     } finally {
@@ -5807,9 +5557,6 @@ describe("detached task launch markers", () => {
   });
 
   it("keeps the release rows the transcript writes for itself", () => {
-    // A completed detached task, an awaited subagent, and a polled job inspector all
-    // release the launch marker without any query: this is the state machine the
-    // reconciliation must leave alone.
     for (const release of [
       asyncResult("job-1"),
       subagentAwait("job-1"),
@@ -5823,8 +5570,6 @@ describe("detached task launch markers", () => {
         ]),
       ).toBe(false);
     }
-    // An unreleased marker still holds the session open, and a trailing user request
-    // reopens it whatever the markers say.
     expect(
       persistedTranscriptRunning([taskLaunch("job-1"), terminalStop()]),
     ).toBe(true);
@@ -6168,8 +5913,6 @@ describe("todo snapshot phases", () => {
       ]);
       expect(typeof answered.observedAt).toBe("string");
 
-      // A read that fails keeps the last success in `content` but must not leave a
-      // checklist behind: rendered as current it would claim stale rows are live.
       (cli.queryItems as any).mockRejectedValue(new SdkCliError("todo_unavailable", "no route"));
       await internals.readTodoRecords("s1");
       const stale = systemRow(internals);
@@ -6184,15 +5927,6 @@ describe("todo snapshot phases", () => {
   });
 });
 
-/**
- * A live report arms an in-memory latch, and only another report releases it.
- *
- * Discovery also reuses a latched row's status instead of asking the transcript again,
- * so a session whose reports stopped kept the running status its last report set for
- * the life of the process: the sidebar held a finished row in its working group for 16
- * hours while a fresh controller process reading the same transcript reported idle.
- * These tests cover the aging that releases it and the guards that must survive it.
- */
 describe("quiet live evidence", () => {
   const assistantFinal = () => ({
     type: "message",
@@ -6210,14 +5944,9 @@ describe("quiet live evidence", () => {
     timestamp: "2026-01-01T00:00:01.000Z",
     message: { role: "user", content: [{ type: "text", text: "최신화 해줘" }] },
   });
-  /** Evidence older than the grace, and evidence still inside it. */
   const STALE = LIVE_EVIDENCE_GRACE_MS + 1_000;
   const FRESH = LIVE_EVIDENCE_GRACE_MS - 1_000;
 
-  /**
-   * One row left running by a live signal, with its transcript already recording the
-   * end of the turn and the broker listing the session as live.
-   */
   async function quietHarness(
     options: {
       latch?: (target: any) => void;
@@ -6270,8 +5999,6 @@ describe("quiet live evidence", () => {
       evidenceAgeMs: STALE,
     });
     try {
-      // The transcript is the newer account: a fresh controller process reads the same
-      // session as idle, which is what the report against the live app showed.
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       const listed = await list();
       expect(listed.find((row) => row.id === "s1")?.status).toBe("idle");
@@ -6289,8 +6016,6 @@ describe("quiet live evidence", () => {
         internals.compactionStartedAt,
       ])
         expect(latch.has("s1")).toBe(false);
-      // The renderer keeps its own status while it holds the higher revision, so the
-      // settle has to publish a revision that outranks the running row.
       expect(internals.currentRunRevision("s1")).toBeGreaterThan(0);
       expect(emit).toHaveBeenCalledWith({
         type: "session.updated",
@@ -6304,8 +6029,6 @@ describe("quiet live evidence", () => {
   it("keeps a row running inside the grace, so a turn that just started does not flicker", async () => {
     const { internals, list, cleanup } = await quietHarness({ evidenceAgeMs: FRESH });
     try {
-      // The transcript still describes the previous turn for the gap between a turn
-      // starting and its first row reaching disk: the case the grace exists for.
       expect(await internals.discoveredRunState("s1")).toBe("idle");
       expect((await list()).find((row) => row.id === "s1")?.status).toBe("running");
       expect(internals.sessions.get("s1").status).toBe("running");
@@ -6321,8 +6044,6 @@ describe("quiet live evidence", () => {
       activePrompt: true,
     });
     try {
-      // The prompt's own round trip owns the status until it settles, whatever the
-      // transcript says meanwhile.
       const revision = internals.currentRunRevision("s1");
       expect((await list()).find((row) => row.id === "s1")?.status).toBe("running");
       expect(internals.sessions.get("s1").status).toBe("running");
@@ -6364,8 +6085,6 @@ describe("quiet live evidence", () => {
   it("never settles a session whose reports keep arriving", async () => {
     const { internals, list, cleanup } = await quietHarness({ evidenceAgeMs: STALE });
     try {
-      // A live turn reports again inside the window. The report itself restarts the
-      // aging clock, so the transcript never gets to overrule the row.
       internals.patchSessionInfo("s1", {
         sessionUpdate: "session_info_update",
         updatedAt: new Date().toISOString(),
@@ -6386,9 +6105,6 @@ describe("quiet live evidence", () => {
   it("re-derives a row on the refresh after its evidence went quiet", async () => {
     const { internals, list, cleanup } = await quietHarness({ evidenceAgeMs: FRESH });
     try {
-      // The first scan lists the running row and records the scan fingerprint it was
-      // listed at. Nothing else then moves -- no report, no transcript write -- so the
-      // fingerprint itself has to notice that the evidence stopped.
       expect((await list()).find((row) => row.id === "s1")?.status).toBe("running");
       internals.liveEvidenceAt.set("s1", Date.now() - STALE);
       expect((await list()).find((row) => row.id === "s1")?.status).toBe("idle");
@@ -6401,9 +6117,6 @@ describe("quiet live evidence", () => {
   it("settles a row whose revision bump no transcript read ever consumed", async () => {
     const { internals, list, cleanup } = await quietHarness({ evidenceAgeMs: STALE });
     try {
-      // A report advanced the revision, and the transcript read that would have
-      // consumed it was discarded as stale. Preserving a status across that bump is
-      // what pinned the row in the report, so the settle cannot depend on it.
       internals.runRevisions.set("s1", 9);
       internals.sessions.get("s1").runRevision = 9;
       expect((await list()).find((row) => row.id === "s1")?.status).toBe("idle");
@@ -6420,8 +6133,6 @@ describe("quiet live evidence", () => {
       const readRunState = internals.discoveredRunState.bind(internals);
       internals.discoveredRunState = vi.fn(async (sessionId: string) => {
         const status = await readRunState(sessionId);
-        // The revision moved after the verdict was taken, the way a live report
-        // arriving mid-read moves it.
         internals.advanceRunRevision(sessionId);
         return status;
       });
@@ -6438,7 +6149,6 @@ describe("quiet live evidence", () => {
       transcript: false,
     });
     try {
-      // An unreadable or missing transcript is not a verdict that the turn ended.
       expect(await internals.discoveredRunState("s1")).toBeUndefined();
       expect((await list()).find((row) => row.id === "s1")?.status).toBe("running");
       expect(internals.liveRunningSessions.has("s1")).toBe(true);
@@ -6467,8 +6177,6 @@ describe("manual compaction", () => {
       {},
       expect.objectContaining({ timeoutMs: 300_000 }),
     );
-    // The durable compaction record is still the completion receipt; clearing
-    // these markers here made the later record invisible and left the row running.
     expect(internals.compactingSessions.has("s1")).toBe(true);
     expect(internals.sessions.get("s1").phase).toBe("compacting");
     expect(internals.sessions.get("s1").status).toBe("running");

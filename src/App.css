@@ -37,25 +37,15 @@
   overflow: hidden;
   color: var(--text-primary);
   background: var(--bg-app);
-  /* The one place the shell's zoom is set: the terminal host divides it back out (see
-     `.terminal-pane__host`), because xterm and wterm map the mouse to cells with unzoomed
-     cell sizes against zoomed pointer coordinates. */
   --shell-zoom: 1.1;
   zoom: var(--shell-zoom);
-  /* The sidebar's width (src/app/sidebar-layout.ts). `--sidebar-width` is the one the person dragged it
-     to, set on this element by the shell; until then it is the default here. The column is that width
-     held between 180px and 480px or 40% of the window, whichever is less: in CSS, so it follows the
-     window as it is resized without the remembered width being touched. A percentage here is of the
-     shell's own width, which is already net of its zoom. */
   --sidebar-width: 292px;
   --sidebar-column: clamp(180px, var(--sidebar-width), min(480px, 40%));
-  /* What a collapsed sidebar leaves the headers beside the macOS window buttons (x 18..70). */
   --sidebar-collapsed-inset: 104px;
   --sidebar-motion: 200ms;
   --sidebar-ease: cubic-bezier(0.77, 0, 0.175, 1);
   transition: grid-template-columns var(--sidebar-motion) var(--sidebar-ease);
 }
-/* A key or a drag of the edge lands at once; only a click on the button eases (is-sidebar-still). */
 .app-shell.is-sidebar-still {
   --sidebar-motion: 0ms;
 }
@@ -79,7 +69,6 @@
   min-height: 46px;
   -webkit-app-region: drag;
 }
-/* The collapse button sits in the row the window buttons are in, at its far end. */
 .sidebar-titlebar {
   position: relative;
 }
@@ -90,9 +79,6 @@
   -webkit-app-region: no-drag;
 }
 
-/* The grip on the sidebar's right edge (SidebarGrip). It is the width of the column less half of its
-   own, so it straddles the border; it is drawn after every header in the shell, which is what keeps
-   their window-drag regions from covering it. */
 .sidebar-grip {
   position: absolute;
   top: 0;
@@ -123,8 +109,6 @@
   outline: none;
 }
 
-/* The way back to a collapsed sidebar, next to the window buttons. It is a window-drag region itself
-   (the headers beside it leave this space empty) with the button cut out of it. */
 .sidebar-reveal {
   position: absolute;
   top: 0;
@@ -141,22 +125,16 @@
   -webkit-app-region: no-drag;
 }
 
-/* A collapsed sidebar. Under 721px the sidebar is a rail or a drawer, which these do not apply to. */
 @media (min-width: 721px) {
   .app-shell.is-sidebar-collapsed {
     --sidebar-column: 0px;
   }
-  /* Hidden once it has closed, so Tab and a screen reader skip what is not on screen; the width
-     eases first. The border goes at once, or it would stay as a 1px line. */
   .app-shell.is-sidebar-collapsed > .sidebar {
     overflow: hidden;
     visibility: hidden;
     border-right-width: 0;
     transition: visibility 0s linear var(--sidebar-motion);
   }
-  /* The window buttons are over the top left corner now, so each header starts after them. With the
-     connection line showing, that line is what sits beside the buttons (it takes the inset as its
-     own margin, below) and the headers are on the row under it, clear of them: no inset there. */
   .app-shell :is(.chat-header, .inbox-view__header, .parallel-view__header, .project-list__header, .repo-view__header) {
     transition: padding-left var(--sidebar-motion) var(--sidebar-ease);
   }
@@ -169,7 +147,6 @@
   }
 }
 @media (max-width: 720px) {
-  /* `.icon-button` sets its own display further down, so the button is named by its row as well. */
   .sidebar-grip,
   .sidebar-reveal,
   .sidebar-titlebar .sidebar-collapse {
@@ -183,7 +160,6 @@
   gap: 7px;
   padding: 3px 12px 10px;
 }
-/* a device that cannot start a session (a phone) has no + button: one column fewer */
 .sidebar-actions--no-create {
   grid-template-columns: minmax(0, 1fr) 32px;
 }
@@ -230,13 +206,10 @@
   border-radius: 4px;
 }
 
-/* Spacer holding the full scroll height while only the visible rows are mounted. */
 .transcript-window {
   position: relative;
   width: 100%;
 }
-/* Each mounted row is positioned by transform, so the browser never lays out the rows
-   that are scrolled away. */
 .transcript-slot {
   position: absolute;
   top: 0;
@@ -244,24 +217,12 @@
   width: 100%;
   min-width: 0;
 }
-/* The slot is the only thing that spaces blocks apart.
-   Cards used to carry their own bottom margins (18px to 26px, six different rules). In
-   static flow those collapsed together; between absolutely positioned slots they do not,
-   and they were counted once in the slot's measured height and again in its layout, which
-   left gaps between -154px and +81px. */
 .transcript-slot {
   padding-bottom: 18px;
 }
-/* A user request opens a new turn: extra space above it separates "the previous
-   answer" from "this request" so consecutive turns do not read as one continuous
-   block. The first slot is exempt -- there is no previous turn above it to separate
-   from, and the extra gap would only widen the existing top padding. */
 .transcript-slot[data-turn-start="true"]:not([data-index="0"]) {
   padding-top: 22px;
 }
-/* Nothing follows the final block, so its padding would only push the newest message away
-   from the composer. Keyed off an explicit attribute, not `:last-child`: mounted slots are
-   in arbitrary DOM order, so `:last-child` stripped the padding from a random middle row. */
 .transcript-slot[data-last="true"] {
   padding-bottom: 0;
 }
@@ -385,7 +346,6 @@
   border: 1px solid var(--border);
   border-radius: 4px;
 }
-/* Read aloud once per change (dialogs.tsx resultsStatus); nothing to see. */
 .global-search-status {
   position: absolute;
   width: 1px;
@@ -414,7 +374,6 @@
   border: 0;
   border-radius: 8px;
 }
-/* The row the arrow keys are on; a moving pointer moves it too, so one row is lit at a time. */
 .global-search-results > button[aria-selected="true"] {
   color: var(--text-primary);
   background: var(--bg-hover);
@@ -715,7 +674,6 @@
   color: var(--text-primary);
   background: var(--bg-selected);
 }
-/* Project names are folder names, so the section caps would rewrite them. */
 .session-section--project > header {
   letter-spacing: 0;
   text-transform: none;
@@ -753,8 +711,6 @@
   font-size: 10px;
   font-weight: 500;
 }
-/* The project section's new-session button: quiet until the header is hovered,
-   and always visible where a pointer cannot hover. */
 .session-project-add {
   display: inline-flex;
   flex: 0 0 auto;
@@ -816,8 +772,6 @@
   cursor: pointer;
 }
 .session-row--nested {
-  /* A fork reads as belonging to the row above it. The indent is the whole cue:
-     a second border or a background would compete with the group header. */
   padding-left: 22px;
   min-height: 44px;
 }
@@ -946,8 +900,6 @@
 }
 .session-state-dot--running {
   background: var(--success);
-  /* A working row must not rely on hue alone: a bare 6px dot is easy to miss,
-     and a palette can put another state's color right beside this green. */
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 24%, transparent);
 }
 .session-state-dot--compacting {
@@ -977,8 +929,6 @@
 .unread-dot {
   width: 6px;
   height: 6px;
-  /* Blue, not the accent: frost's accent is teal and sits right beside the green
-     working dot, which made the two states look identical. */
   background: var(--info);
   border-radius: 50%;
 }
@@ -1001,8 +951,6 @@
   background: color-mix(in srgb, var(--overlay) 6%, transparent);
   border-radius: var(--radius-sm);
 }
-/* Without these the button keeps the browser's own face, which in the dark theme is
-   a mid gray the inherited tertiary text color disappears into. */
 .sidebar-empty button {
   padding: 5px 12px;
   color: var(--text-primary);
@@ -1013,7 +961,6 @@
 .sidebar-empty button:hover {
   background: var(--bg-hover);
 }
-/* an empty rail's one way forward: the primary action, as the dialog's own buttons look */
 .sidebar-empty .sidebar-empty__new {
   display: inline-flex;
   align-items: center;
@@ -1174,8 +1121,6 @@
 .usage-summary .usage-summary__note {
   color: var(--text-secondary);
 }
-/* Settings > Usage: the report's controls, the stacked bar chart and the group rows.
-   Theme variables only, so light and dark both read; the five series colors come from the theme's accents. */
 .usage-report {
   display: grid;
   min-width: 0;
@@ -1715,8 +1660,6 @@
   opacity: 0.6;
 }
 
-/* What each subscription has left, above the footer's own buttons: a ring per provider
-   with its mark inside, and a card with every window behind it (hover, focus or press). */
 .usage-footer {
   position: relative;
   padding: 2px 4px 4px;
@@ -1763,8 +1706,6 @@
   fill: none;
   stroke: color-mix(in srgb, var(--overlay) 10%, transparent);
 }
-/* Each window's own ring: green with more than half left, yellow at half or less, red at a
-   fifth or less. The yellow is the ring's own; the theme's warning reads brown in light. */
 .usage-ring {
   --usage-ring-high: var(--success);
   --usage-ring-mid: #f2c94c;
@@ -1902,7 +1843,6 @@
   text-align: right;
   white-space: nowrap;
 }
-/* One quiet line under the composer when the session's provider is nearly out (composer-limit-note.tsx). */
 .composer-limit-note {
   margin: 0;
   padding: 7px 12px 0;
@@ -2148,7 +2088,6 @@
   display: none !important;
 }
 .terminal-pane {
-  /* the box the notices over a conversation's terminal are placed against (.app-toasts--pane) */
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -2165,12 +2104,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  /* No padding here: the fit addon measures this box and subtracts only the padding of
-     `.xterm`, so padding on the host gave it a row too many and cut the last one off. */
   padding: 0;
   background: var(--terminal-bg, #282c34);
-  /* Undoes `.app-shell`'s zoom, so the terminal's layout pixels are screen pixels and a
-     pointer position lands on the cell it is over. */
   zoom: calc(1 / var(--shell-zoom, 1));
 }
 .terminal-pane__host .xterm {
@@ -2178,9 +2113,6 @@
   padding: 2px;
   background: var(--terminal-bg, #282c34);
 }
-/* The libghostty renderer: wterm's root is the host. wterm brings its own card look (12px
-   padding, rounded corners, a shadow) and its own fonts, which a terminal pane does not want.
-   It subtracts its own padding when it fits, so a little can stay. */
 .terminal-pane--ghostty .wterm {
   --term-font-family: "Gajae Terminal Mono", Menlo, "Gajae Terminal Symbols", monospace;
   --term-font-size: 14px;
@@ -2189,7 +2121,6 @@
   border-radius: 0;
   box-shadow: none;
 }
-/* Runtime terminal appearance preferences (padding, theme background, font size & line height). */
 .terminal-pane[data-terminal-theme] .terminal-pane__host .xterm {
   padding: var(--terminal-padding, 8px);
 }
@@ -2225,8 +2156,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* New-session dialog: agent picker tiles and the first-screen segmented switch.
-   Theme variables only, so both light and dark dialogs read correctly. */
 .agent-options {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -2442,13 +2371,8 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  /* The column is a share of this box. Reserving the scrollbar's place keeps that share
-     fixed while a growing composer makes the scrollbar come and go; otherwise a narrow
-     window re-wraps the text and the block being read jumps. */
   scrollbar-gutter: stable;
 }
-/* Focused by code when the way back to the newest content is used, so a ring around the whole
-   conversation would only be noise: the arrow keys scroll it, and nothing else is selected. */
 .transcript:focus {
   outline: none;
 }
@@ -2456,9 +2380,6 @@
   width: min(760px, calc(100% - 48px));
   min-width: 0;
   margin: 0 auto;
-  /* The newest message needs the same breathing room from the composer that blocks get
-     from each other (18px at .transcript-slot); at 8px it read as glued to the input. Not
-     matched to the 44px at the top, which is deliberately airier under the header. */
   padding: 44px 0 20px;
   overflow-anchor: none;
 }
@@ -2469,10 +2390,6 @@
   min-width: 0;
   max-width: 100%;
 }
-/* The way back to the newest content: a round arrow that rises into place and sinks away, and,
-   while it is there, a fade at the scroller's foot so words do not run under it. It sits in the
-   pane (not in the scroller), 12px above the scroller's bottom edge, and is always drawn so that it
-   can leave with a transition; while away it is hidden and cannot be reached (inert). */
 .scroll-to-latest {
   position: absolute;
   z-index: 5;
@@ -2503,10 +2420,8 @@
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  /* Rises from one button-height below, and grows to full size on the way. */
   translate: 0 100%;
   scale: 0.95;
-  /* Hidden only once it has sunk away, not at the start of leaving. */
   transition:
     translate 200ms var(--ease-out),
     scale 200ms var(--ease-out),
@@ -2514,8 +2429,6 @@
     background-color 150ms,
     visibility 0s linear 200ms;
 }
-/* While the view is off the newest content, its foot fades out, so the button has clear room. The
-   mask is only here while away: a mask on the scroller would clip anything fixed inside it. */
 @property --transcript-fade {
   syntax: "<length>";
   inherits: false;
@@ -2532,7 +2445,6 @@
   animation: transcript-fade-in 200ms var(--ease-out);
 }
 @media (prefers-reduced-motion: reduce) {
-  /* Fade only: nothing travels or changes size. */
   .scroll-to-latest,
   .scroll-to-latest[data-active="false"] {
     translate: none;
@@ -2550,8 +2462,6 @@
   }
 }
 
-/* Turn rail: a tick per turn in the margin beside the conversation (transcript-rail.tsx). It is
-   hidden until the component has measured a pane wide enough to hold it (data-room). */
 .transcript-rail {
   position: absolute;
   top: 0;
@@ -2672,9 +2582,6 @@
 .message-meta .user-time {
   margin: 0;
 }
-/* Everything but the newest answer keeps its copy button and time out of sight until the pointer
-   or the keyboard is on the message. Only where there is a pointer to bring them out: on a touch
-   screen they stay drawn, since nothing there can hover. */
 @media (hover: hover) {
   .message-meta--on-hover {
     opacity: 0;
@@ -2736,8 +2643,6 @@
   line-height: 1.62;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  /* Korean otherwise breaks between any two syllables and splits words; whole
-     words wrap, and a run too long for a line still breaks (overflow-wrap). */
   word-break: keep-all;
 }
 .message--assistant .message-body {
@@ -2791,8 +2696,6 @@
 .markdown-body li::marker {
   color: var(--text-tertiary);
 }
-/* A GFM task item's checkbox takes the bullet's place, so wrapped lines hang
-   under the text rather than under a bullet and a box side by side. */
 .markdown-body li.task-list-item {
   list-style: none;
 }
@@ -2881,8 +2784,6 @@
   gap: 2px;
 }
 
-/* Diff block: a fenced diff/patch in a reply, drawn as a diff (diff-block.tsx). The rows reuse the
-   inspector's .diff-lines/.diff-line markup and its colours; the frame and tints are this block's. */
 .diff-block > header {
   gap: 8px;
 }
@@ -3118,8 +3019,6 @@
   border-radius: 10px;
 }
 
-/* Image lightbox: a conversation picture opened large (image-lightbox.tsx). The backdrop is
-   dark in both themes, so the toolbar is a light-on-dark pill that does not follow the theme. */
 .lightbox-trigger {
   cursor: zoom-in;
 }
@@ -3205,9 +3104,6 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-/* Names the files a message carried. The prompt keeps those paths in a block
-   addressed to the agent, which the bubble strips, so without this the attachment
-   left no trace the user could see. */
 .message-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -3334,7 +3230,6 @@
 .tool-status--failed {
   color: var(--danger);
 }
-/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
 .tool-status--denied {
   color: var(--text-secondary);
 }
@@ -3388,9 +3283,6 @@
   display: block;
   padding: 6px 9px 0;
   color: var(--text-tertiary);
-  /* Below 10px a secondary label stops reading as text and starts reading as
-     decoration; this line carries the "beginning omitted" fact a user needs to
-     notice, so it stays above that floor rather than the 8.5px badge size. */
   font-size: 10px;
 }
 .tool-output-preview > pre {
@@ -3445,8 +3337,6 @@
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
-/* A paragraph in here has no rule of its own, so it kept the browser's 16px default
-   and the requested-subagent objective rendered larger than the card's own title. */
 .tool-full-details section > p {
   margin: 0;
   color: var(--text-secondary);
@@ -3587,8 +3477,6 @@
   margin-left: auto;
 }
 
-/* Render failures: a card that could not be drawn, and the window's error screen
-   (render-boundary.tsx, transcript-failure.tsx, app-error-boundary.tsx). Theme variables only. */
 .render-failed {
   display: flex;
   min-width: 0;
@@ -4180,8 +4068,6 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Injected channel traffic (IRC, hidden custom messages): one dim line per message
-   with the text one click away, instead of a bordered card per message. */
 .system-card--runtime {
   display: flex;
   min-height: 26px;
@@ -4427,7 +4313,6 @@ button.diff-line-number:hover {
 .turn-fold-failed {
   color: var(--danger);
 }
-/* A refusal is a decision, not a breakage: calm, so only real failures read as red. */
 .turn-fold-denied {
   color: var(--text-secondary);
 }
@@ -4588,8 +4473,6 @@ button.diff-line-number:hover {
   font-size: 12px;
   white-space: nowrap;
 }
-/* The chip body is the pull-back control and has to be a real button for that,
-   which keeps the × beside it a separate one rather than nested inside it. */
 .composer-queue-pull {
   display: flex;
   min-width: 0;
@@ -4627,7 +4510,6 @@ button.diff-line-number:hover {
   display: inline-flex;
   flex: 0 0 auto;
   flex-direction: column;
-  /* Two stacked arrows are taller than one line; keep the chip at its usual height. */
   margin-block: -6px;
 }
 .composer-queue-reorder button {
@@ -4663,7 +4545,6 @@ button.diff-line-number:hover {
 .composer-queue-item--steer em {
   color: var(--warning);
 }
-/* Says that Enter in the empty composer delivers this chip now. */
 .composer-queue-enter {
   flex: 0 0 auto;
   padding: 1px 5px;
@@ -4677,7 +4558,6 @@ button.diff-line-number:hover {
   border: 1px solid color-mix(in srgb, var(--text-tertiary) 45%, transparent);
   border-radius: 5px;
 }
-/* The tap twin of the Enter hint: only a touch screen, which has no Enter to press, draws it. */
 .composer-queue-deliver {
   display: none;
 }
@@ -4772,8 +4652,6 @@ button.diff-line-number:hover {
   border-color: var(--success);
 }
 
-/* Reader keeps long code on a wider measure than the prompt. The same editor
-   stays mounted when the first reply arrives, including its draft and focus. */
 .conversation[data-chat-view="reader"] .composer {
   border-radius: 20px;
   border-color: var(--border-strong);
@@ -4973,7 +4851,6 @@ button.diff-line-number:hover {
 }
 
 .composer-wrap {
-  /* the box the notices over the composer are placed against (.app-toasts--composer) */
   position: relative;
   width: min(820px, calc(100% - 40px));
   margin: 0 auto;
@@ -5009,7 +4886,6 @@ button.diff-line-number:hover {
   border-color: rgba(240, 100, 22, 0.32);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
 }
-/* The transcript keeps a quiet record; the pinned copy is the one to answer. */
 .question-card--settled {
   gap: 4px;
   margin-left: 31px;
@@ -5052,7 +4928,6 @@ button.diff-line-number:hover {
   min-width: 0;
   gap: 8px;
 }
-/* A long prompt scrolls inside the pinned card so the choices stay in view. */
 .question-banner .question-card-text {
   max-height: min(42vh, 420px);
   overflow-y: auto;
@@ -5074,7 +4949,6 @@ button.diff-line-number:hover {
   background: color-mix(in srgb, var(--overlay) 6%, transparent);
   border-radius: 999px;
 }
-/* The listing above the ask: normal weight, its line breaks kept. */
 .question-card-context {
   margin: 0;
   color: var(--text-secondary);
@@ -5690,8 +5564,6 @@ button.diff-line-number:hover {
 .composer-field {
   position: relative;
 }
-/* The prediction sits where the placeholder would. It is not the textarea's value,
-   so it can never be sent, edited or read back as the draft. */
 .composer-ghost {
   position: absolute;
   inset: 0 auto auto 0;
@@ -5760,7 +5632,6 @@ button.diff-line-number:hover {
   color: var(--text-tertiary);
   font-size: 10px;
 }
-/* A terminal agent's chat points at its terminal for what the chat cannot do. */
 .composer-terminal-link {
   display: inline-flex;
   align-items: center;
@@ -6196,11 +6067,7 @@ button.diff-line-number:hover {
   white-space: normal;
 }
 
-/* Takes its own column beside the conversation -- it must never cover the text being
-   read. Overlaying it was tried and hid up to 157px of every visible row.
 
-   The reflow it used to cause is handled at .transcript-column instead, by pinning that
-   column's width so it does not follow the container. */
 .inspector {
   width: 276px;
   flex: 0 0 auto;
@@ -6451,8 +6318,6 @@ button.diff-line-number:hover {
 }
 .inspector-identity {
   display: grid;
-  /* A title with no break opportunity (a file path) would otherwise size the
-     column past the panel and scroll the whole inspector sideways. */
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   padding: 26px 18px 22px;
@@ -6514,9 +6379,6 @@ button.diff-line-number:hover {
 .resume-session-list > button {
   display: grid;
   width: 100%;
-  /* Rows are one line each. Without a zero minimum the long title sets the
-     track width, which pushed the id/time row out of the dialog and left the
-     list scrolling sideways. */
   min-width: 0;
   gap: 3px;
   padding: 9px 11px;
@@ -6801,7 +6663,6 @@ button.diff-line-number:hover {
 .subagent-state--failed {
   background: var(--danger);
 }
-/* A refusal is a decision, not a breakage: a calm dot, so only real failures read as red. */
 .subagent-state--denied {
   background: var(--text-tertiary);
 }
@@ -6817,11 +6678,6 @@ button.diff-line-number:hover {
   backdrop-filter: blur(5px);
   animation: modal-backdrop-in 150ms ease-out;
 }
-/* A modal arrives rather than appears: the veil fades in over 150ms, and the window (the backdrop's
-   one child, whichever dialog it is) fades and grows from 0.98 in the same time. The veil fades by
-   its color and blur, not its opacity: an opacity on the backdrop would fade the window with it, on
-   top of its own fade. `scale` is the individual property, so a dialog's own `transform` is not
-   touched. Only the way in: a modal is taken down at once. */
 @keyframes modal-backdrop-in {
   from {
     background-color: transparent;
@@ -6843,7 +6699,6 @@ button.diff-line-number:hover {
   animation: modal-in 150ms var(--ease-out);
 }
 @media (prefers-reduced-motion: reduce) {
-  /* The window fades and no more: it does not grow. */
   .modal-backdrop > * {
     animation-name: modal-fade-in;
   }
@@ -6926,7 +6781,6 @@ button.diff-line-number:hover {
   font-size: 12px;
   line-height: 1.45;
 }
-/* Back from a GJC page to its card in 에이전트. */
 .settings-back {
   display: inline-flex;
   align-items: center;
@@ -6946,7 +6800,6 @@ button.diff-line-number:hover {
   display: grid;
   gap: 24px;
 }
-/* One titled group of a page (settings-layout.tsx). */
 .settings-section {
   display: grid;
   gap: 8px;
@@ -6987,7 +6840,6 @@ button.diff-line-number:hover {
   background: #ff8a34;
   border: 0;
 }
-/* A path on its own line: monospaced and selectable, cut at the end. */
 .settings-path {
   display: block;
   overflow: hidden;
@@ -7001,7 +6853,6 @@ button.diff-line-number:hover {
   white-space: nowrap;
   user-select: text;
 }
-/* What a group shows when it has nothing in it yet. */
 .settings-empty {
   margin: 0;
   padding: 14px;
@@ -7531,9 +7382,6 @@ button.diff-line-number:hover {
   word-break: break-word;
 }
 
-/* The notices along the bottom of the window (src/app/app-toasts.tsx). They have classes of their own:
-   the crash screen's `.app-error` (above) once shared this name, and with it a fixed position, a red
-   pill and 20px buttons that the crash screen had no use for. */
 .app-toasts {
   position: absolute;
   z-index: 30;
@@ -7543,41 +7391,29 @@ button.diff-line-number:hover {
   align-items: center;
   gap: 8px;
   padding: 0 16px;
-  /* the gap between two of them, and the room beside them, are not theirs to catch a click */
   pointer-events: none;
 }
-/* Over the composer, inside the conversation's column: `.composer-wrap` is the box it is placed against.
-   Two things share this strip and are not the notice's to cover. The composer's menus (the command
-   palette, the folder, mode and model pickers, the settings and todo menus) open upward from it at
-   z-index 12 and above, so the notice sits below them; and the transcript's scroll-to-latest button
-   floats centered 12px above the composer, about 32px tall, so the notice starts above that. */
 .app-toasts--composer {
   right: 0;
   bottom: calc(100% + 52px);
   left: 0;
   z-index: 11;
 }
-/* At the bottom of a terminal (`.terminal-split-container`, or the `.terminal-pane` of a conversation's
-   terminal view), which has no composer. */
 .app-toasts--pane {
   right: 0;
   bottom: 16px;
   left: 0;
 }
-/* In the empty screen's column, under its button, with the browser beside it when one is open. */
 .app-toasts--inline {
   position: static;
   padding: 0;
 }
-/* At the bottom of the main column of the screens with no composer and no side panel: from the
-   sidebar's edge to the window's. */
 .app-toasts--column {
   right: 0;
   bottom: 22px;
   left: var(--sidebar-column);
 }
 @media (max-width: 720px) {
-  /* the sidebar is a 76px rail here, and a drawer over the screen below 561px */
   .app-toasts--column {
     left: 76px;
   }
@@ -7607,8 +7443,6 @@ button.diff-line-number:hover {
   background: var(--bg-panel);
   border-color: var(--border-strong);
 }
-/* An error stays until it is read, so it is shown whole: wrapped, and scrolled once it is taller than
-   a handful of lines, which is as much of the conversation as a notice may take from its column. */
 .app-toast__message {
   min-width: 0;
   max-height: min(144px, 20vh);
@@ -7694,7 +7528,6 @@ button.diff-line-number:hover {
   color: var(--text-tertiary);
   font-size: 13px;
 }
-/* one chip per installed agent: the new-session dialog opens on it */
 .workspace-empty__agents {
   display: flex;
   flex-wrap: wrap;
@@ -7985,10 +7818,6 @@ button.diff-line-number:hover {
     opacity: 0;
   }
 }
-/* Slides in on the compositor. Animating width instead reflowed the shell on every
-   frame -- the transcript beside it was re-laid-out 60 times for one 160ms open, which
-   is what made the panel feel like it stuttered into place. transform and opacity do
-   not touch layout, so the cost no longer scales with how long the session is. */
 @keyframes reveal-inspector {
   from {
     opacity: 0;
@@ -8004,9 +7833,6 @@ button.diff-line-number:hover {
   .app-shell {
     --sidebar-width: 250px;
   }
-  /* Below this width there is no room for a third column, so the panel floats. It is
-     opaque rather than translucent: it is covering the conversation here, and text
-     showing through two layers is unreadable. */
   .inspector,
   .side-panel {
     position: absolute;
@@ -8052,13 +7878,6 @@ button.diff-line-number:hover {
   }
 }
 
-/*
- * Between 561px and 720px the sidebar is a 76px rail: too narrow for the session
- * copy, the section headers and the labelled footer, which would only wrap. Below
- * 561px it is a drawer instead (see the 560px block), and a drawer has the width to
- * be a real session list -- so the rail rules must stop before it, or the phone
- * gets a drawer full of unlabelled rows.
- */
 @media (min-width: 561px) and (max-width: 720px) {
   .sidebar {
     align-items: stretch;
@@ -8097,12 +7916,7 @@ button.diff-line-number:hover {
 
 }
 
-/* ---------------------------------------------------------------------------
-   Remote access
 
-   The desktop host renders the settings panel below; a phone renders the same
-   app with the sidebar as a drawer instead of a column.
-   --------------------------------------------------------------------------- */
 
 .nav-toggle,
 .nav-backdrop {
@@ -8235,14 +8049,7 @@ button.diff-line-number:hover {
   border-radius: var(--radius-sm);
 }
 
-/*
-   Remote access pieces on 기기 연결 (remote-access-panel.tsx)
 
-   Every text block is allowed to wrap inside its own grid track, so a long
-   MagicDNS address cannot widen the dialog or squeeze a control into a vertical
-   stack. Lists and toolbars wrap instead of relying on the window width, because
-   the settings content column is narrower than the window.
-*/
 
 .device-connections :is(.remote-status, .remote-pairing, .remote-advanced__body) p {
   margin: 0;
@@ -8280,7 +8087,6 @@ button.diff-line-number:hover {
   gap: 10px;
 }
 
-/* An on/off control: a real switch, never a squeezed button label. */
 .device-connections .remote-switch {
   display: inline-flex;
   flex: 0 0 auto;
@@ -8343,7 +8149,6 @@ button.diff-line-number:hover {
   transform: translateX(14px);
 }
 
-/* Tailscale's state and the address the phone opens. */
 .device-connections .remote-status__line {
   display: grid;
   grid-template-columns: 10px minmax(0, 1fr);
@@ -8465,7 +8270,6 @@ button.diff-line-number:hover {
   color: var(--text-secondary);
 }
 
-/* Connection codes: same weight for both, and one clear live code. */
 .device-connections .remote-pairing {
   display: grid;
   gap: 13px;
@@ -8538,7 +8342,6 @@ button.diff-line-number:hover {
   height: auto;
 }
 
-/* The loopback port, behind 고급. */
 .device-connections .remote-advanced__body {
   display: flex;
   flex-wrap: wrap;
@@ -8583,7 +8386,6 @@ button.diff-line-number:hover {
   border-color: rgba(240, 100, 22, 0.58);
 }
 
-/* Loading, warning, and error surfaces, anywhere on the page. */
 .device-connections .remote-alert {
   display: flex;
   align-items: flex-start;
@@ -8609,7 +8411,6 @@ button.diff-line-number:hover {
   border-color: rgba(227, 179, 106, 0.34);
 }
 
-/* A notice the person may put away. */
 .device-connections .remote-alert__close {
   flex: 0 0 auto;
   width: 22px;
@@ -8630,12 +8431,6 @@ button.diff-line-number:hover {
 }
 
 @media (max-width: 560px) {
-  /*
-   * In a standalone PWA the page is drawn under the status bar and the home
-   * indicator, so the shell carries both insets once and everything inside it --
-   * the header, the scrolling transcript, the floating drawer and toggle that are
-   * positioned against this box -- is clear of them.
-   */
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
     --shell-zoom: 1;
@@ -8644,12 +8439,9 @@ button.diff-line-number:hover {
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
   }
-  /* The sidebar is a drawer over the screen here, so there is no column for a notice to keep out of. */
   .app-toasts--column {
     left: 0;
   }
-  /* The session list covers the conversation instead of holding a column open;
-     the toggle above it is the only way back to it. */
   .sidebar {
     position: absolute;
     top: 0;
@@ -8666,8 +8458,6 @@ button.diff-line-number:hover {
   }
   .nav-toggle {
     position: absolute;
-    /* Absolute children are placed against the padding box, so the shell's padding
-       does not move this button off the status bar -- it carries the inset itself. */
     top: calc(10px + env(safe-area-inset-top, 0px));
     left: calc(10px + env(safe-area-inset-left, 0px));
     z-index: 20;
@@ -8720,11 +8510,8 @@ button.diff-line-number:hover {
   }
   :root body input,
   :root body textarea {
-    /* Every editable field needs this threshold, not only the composer. */
     font-size: 16px;
   }
-  /* The branch lives in the session title's row, which has no room for it here;
-     the same information is in the drawer's session rows. */
   .chat-branch {
     display: none;
   }
@@ -8741,17 +8528,11 @@ button.diff-line-number:hover {
   .remote-strip {
     top: calc(8px + env(safe-area-inset-top, 0px));
   }
-  /* The drawer spans the whole screen, including the areas the status bar and the
-     home indicator sit on, so it keeps its own insets like the toggle does. */
   .sidebar {
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
   }
-  /*
-   * Shrink the chip labels, not the send button. A scrolling toolbar clips the
-   * popovers above it, so menus are anchored to the composer instead of a chip.
-   */
   .composer-ghost {
     padding: 11px 12px 6px;
     font-size: 16px;
@@ -8761,8 +8542,6 @@ button.diff-line-number:hover {
   }
   .composer textarea {
     padding: 11px 12px 6px;
-    /* iOS Safari zooms focused inputs below 16px, panning the toolbar and send
-       button out of the visual viewport when the keyboard opens. */
     font-size: 16px;
   }
   .composer-toolbar {
@@ -8815,15 +8594,7 @@ button.diff-line-number:hover {
   }
 }
 
-/*
-   Todo snapshot card (the app-owned `todo.list` row)
 
-   The row is a checklist, so the status the runtime reported has to survive as a
-   marker instead of becoming a bullet: an accent ring while work is in progress, a
-   struck-through dim row once it is completed, and nothing filled in for a status
-   this window has never seen. Notes and the observation line stay quiet so the task
-   text is what is read.
-*/
 
 .todo-card .todo-card-counts {
   margin-left: auto;
@@ -8831,9 +8602,6 @@ button.diff-line-number:hover {
   font-size: 10px;
   white-space: nowrap;
 }
-/* One column that never grows past the card: the raw snapshot under 더 보기 holds
-   a JSON line with no break opportunity, and an `auto` track sized to it widened
-   every task row along with it. */
 .todo-card .todo-card-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -8887,8 +8655,6 @@ button.diff-line-number:hover {
 .todo-card .todo-task--unknown .todo-task-content {
   color: var(--text-tertiary);
 }
-/* A pending row and an unrecognized status keep the default row treatment: only the
-   two ends of the work -- running and finished -- are worth a color of their own. */
 .todo-card .todo-task-body {
   display: grid;
   gap: 1px;
@@ -8922,9 +8688,6 @@ button.diff-line-number:hover {
 .todo-card details[open] .todo-task-note-count svg {
   transform: rotate(90deg);
 }
-/* A <details> lays its content out in its own slot, not in the body's grid, and a
-   grid <details> does not hide that content on every engine: each note is a line of
-   its own, and a closed row hides them itself. */
 .todo-card details.todo-task-body > .todo-task-note {
   display: block;
   margin-top: 1px;
@@ -8954,8 +8717,6 @@ button.diff-line-number:hover {
   font-size: 10px;
 }
 
-/* A checkbox is not one of the panel's text fields: the shared `.settings-panel input`
-   box would draw it 170px wide and 30px tall, in the system's blue. */
 .settings-panel input[type="checkbox"],
 .settings-panel label:first-child input[type="checkbox"] {
   flex: 0 0 auto;
@@ -8967,7 +8728,6 @@ button.diff-line-number:hover {
   border-radius: 4px;
 }
 
-/* Settings › 프로젝트: a labelled text box in the panel's row layout. */
 .settings-panel > .project-settings-field {
   display: block;
 }
@@ -9019,10 +8779,7 @@ button.diff-line-number:hover {
   opacity: 0.5;
 }
 
-/* ---- Projects and the repository screen ---------------------------------- */
 
-/* The project selector and its entry point form one bar: the repository button
-   only means something next to the project it would open. */
 .project-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -9055,8 +8812,6 @@ button.diff-line-number:hover {
   background: var(--bg-hover);
 }
 
-/* The repository screen replaces the conversation in the center column, so it
-   owns the scroll area the transcript would have had. */
 .repo-view {
   display: flex;
   min-width: 0;
@@ -9423,7 +9178,6 @@ button.diff-line-number:hover {
   border-radius: var(--radius-sm);
 }
 
-/* 전체 프로젝트 has no single repository, so its entry point opens this list. */
 .project-list {
   display: flex;
   min-width: 0;
@@ -9499,9 +9253,6 @@ button.diff-line-number:hover {
   font-size: 10.5px;
 }
 
-/* The narrow rail (561-720px) hides labels down to icons. The project selector
-   keeps its label because it is the only thing that says which project the rail
-   is showing -- it truncates instead of vanishing. */
 @media (min-width: 561px) and (max-width: 720px) {
   .project-bar {
     grid-template-columns: minmax(0, 1fr);
@@ -9521,9 +9272,6 @@ button.diff-line-number:hover {
   }
 }
 
-/* Notification and running-submit preferences are field-level reads: they apply
-   immediately, so the row keeps its control beside the explanation instead of
-   joining the dialog's whole-object save. */
 .settings-note {
   margin: 0;
   padding: 11px 13px;
@@ -9583,15 +9331,11 @@ button.diff-line-number:hover {
   align-items: center;
   gap: 10px;
 }
-/* The longest sound name is "Submarine"; the panel's 200px field width only
-   pushed the checkbox onto its own line. */
 .settings-panel .notification-controls .dropdown {
   width: 112px;
   flex: 0 0 112px;
 }
 
-/* The inbox spans every project, so its entry sits beside search rather than in
-   the project bar, and its count ignores the project filter. */
 .inbox-entry {
   position: relative;
 }
@@ -9679,8 +9423,6 @@ button.diff-line-number:hover {
   padding: 0;
   list-style: none;
 }
-/* A section is split by project: a header with the project and how many rows it holds
-   (folded ones included), then its rows, then the fold's "N개 더 보기". */
 .inbox-group + .inbox-group,
 .inbox-group + .inbox-more {
   margin-top: 10px;
@@ -9786,8 +9528,6 @@ button.diff-line-number:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
-/* On a phone the drawer's menu button floats over the top-left corner, and there
-   is no keyboard for the shortcut hint. */
 @media (max-width: 560px) {
   .inbox-view__header {
     padding-left: 54px;
@@ -9797,7 +9537,6 @@ button.diff-line-number:hover {
   }
 }
 
-/* Best-of-N: the rail's group row and the comparison. */
 .session-row--parallel .session-row__subtitle svg {
   color: var(--accent-bright);
 }
@@ -9956,7 +9695,6 @@ button.diff-line-number:hover {
   border-left: 0;
 }
 
-/* GJC's settings page: one search field, its count, then a section per group. */
 .gjc-settings-toolbar {
   display: grid;
   gap: 6px;
@@ -10053,8 +9791,6 @@ button.diff-line-number:hover {
 .gjc-settings-apply > span {
   flex: 1 1 auto;
 }
-/* `.settings-panel button` outranks the shared button classes, so the bar restores
-   their size and shape to keep both buttons on the app's common rule. */
 .gjc-settings-apply .button-primary,
 .gjc-settings-apply .button-secondary {
   height: 28px;
@@ -10112,13 +9848,10 @@ button.diff-line-number:hover {
 }
 
 
-/* First-run setup's agent list: the chosen one is marked. */
 .onboarding-agents button[aria-pressed="true"] {
   border-color: var(--accent-bright);
 }
 
-/* omp chat's model catalog picker (model-catalog-picker.tsx): a dense list with a search bar,
-   a scope switch and right-aligned figures. Theme colors only, so light and dark both hold. */
 .model-catalog-picker {
   position: absolute;
   z-index: 16;
@@ -10393,7 +10126,6 @@ button.diff-line-number:hover {
   }
 }
 
-/* P6: omp chat tool cards, status line and subagents panel. Theme colors only. */
 .tool-card-footer {
   display: flex;
   align-items: center;
@@ -10466,7 +10198,6 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Compacting shares the accent's orange; the slower wave marks it as a pause. */
 .gajae-progress-label.is-compacting,
 .turn-status-activity.is-compacting {
   color: transparent;
@@ -10508,10 +10239,6 @@ button.diff-line-number:hover {
 .turn-status-todo > button:hover {
   color: var(--text-primary);
 }
-/* Opened leftward from the line's own right edge: the chip sits at the end of a
-   centered composer, so anchoring to its left side pushed the 360px panel past
-   the window and the shell clipped it. Capping the width at the line keeps the
-   panel inside on narrow windows too. */
 .turn-status-todo-menu {
   position: absolute;
   right: 0;
@@ -10683,7 +10410,6 @@ button.diff-line-number:hover {
   white-space: nowrap;
 }
 
-/* omp's context: the bar above the composer and the "컨텍스트" dialog */
 .context-cat--systemPrompt {
   --context-color: var(--text-secondary);
 }
@@ -10975,7 +10701,6 @@ button.diff-line-number:hover {
   gap: 5px;
 }
 
-/* omp's subagent controls: stop, tell it more, read its conversation */
 .subagent-actions {
   display: flex;
   flex-wrap: wrap;
@@ -11097,7 +10822,6 @@ button.diff-line-number:hover {
   color: var(--danger);
 }
 
-/* omp's own queue above the composer */
 .runtime-queue {
   margin: 0 4px 6px;
 }
@@ -11108,7 +10832,6 @@ button.diff-line-number:hover {
   text-overflow: ellipsis;
 }
 
-/* omp's switches off the context bar */
 .runtime-modes {
   position: relative;
   display: inline-flex;
@@ -11165,7 +10888,6 @@ button.diff-line-number:hover {
   color: var(--warning);
 }
 
-/* the session's usage under the context breakdown */
 .context-dialog-usage {
   margin: 14px 0 6px;
   padding-top: 12px;
@@ -11197,7 +10919,6 @@ button.diff-line-number:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* omp's sign-in in the agents settings */
 .omp-accounts {
   display: grid;
   gap: 8px;
@@ -11376,7 +11097,6 @@ button.diff-line-number:hover {
   border-radius: var(--radius-sm);
 }
 
-/* omp's conversation tree */
 .session-tree-dialog {
   display: grid;
   width: min(640px, 92vw);
@@ -11535,7 +11255,6 @@ button.diff-line-number:hover {
   cursor: default;
 }
 
-/* the strip under the model picker's search: thinking level and GJC's Fast tier */
 .model-catalog-tools {
   display: flex;
   flex-wrap: wrap;
@@ -11623,7 +11342,6 @@ button.diff-line-number:hover {
   font-family: inherit;
 }
 
-/* the user's own shell command on a tool card (omp's `!`) */
 .tool-user-shell {
   margin-left: 6px;
   padding: 1px 6px;
@@ -11657,8 +11375,6 @@ button.diff-line-number:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
-/* Peacock's mark and wordmark: the mark takes the accent of the tile it sits on */
-/* The mark is laid out on its tile's own square (peacock-mark.tsx): it fills the tile. */
 .peacock-mark {
   display: block;
   width: 100%;
@@ -11684,7 +11400,6 @@ button.diff-line-number:hover {
   letter-spacing: 0.12em;
 }
 
-/* ---- Settings › 에이전트: one card per agent, the same parts in the same order ---- */
 .agents-settings {
   display: grid;
   gap: 14px;
@@ -11818,7 +11533,6 @@ button.diff-line-number:hover {
   font-size: 12px;
   font-style: normal;
 }
-/* Sign-in and update rows: a label column, the explanation, then any button. */
 .agent-card__signin {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr) auto;
@@ -11913,7 +11627,6 @@ button.diff-line-number:hover {
   }
 }
 
-/* ---- Settings › 승인 규칙 ---- */
 .approval-mode--unguarded {
   display: inline-flex;
   align-items: center;
@@ -11941,9 +11654,7 @@ button.diff-line-number:hover {
   white-space: nowrap;
 }
 
-/* --- Embedded Browser Pane and Remote File Viewer --- */
 
-/* Embedded side browser & file viewer panes */
 .side-tool-pane {
   width: 440px;
   min-width: 300px;
@@ -12102,7 +11813,6 @@ button.diff-line-number:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* Sidebar remote machine & session styling */
 .session-row--remote.is-remote-offline {
   opacity: 0.68;
 }
@@ -12414,11 +12124,7 @@ button.diff-line-number:hover {
   border: none;
 }
 
-/* --- Connection Map (기기 연결), Terminal Splits, OSC 7501 Banner, Markdown Split Viewer --- */
 
-/* The connection map (devices-map.tsx). Node and hub heights, the gap between nodes, and
-   the column edges match NODE_HEIGHT, NODE_GAP, HUB_HEIGHT and COLUMNS there: each line's
-   ends are computed from them, not measured, so the two must move together. */
 .devices-map {
   container: devices-map / inline-size;
   display: grid;
@@ -12436,7 +12142,6 @@ button.diff-line-number:hover {
 
 .devices-map__canvas {
   position: relative;
-  /* The border is outside the area the lines are drawn in. */
   height: calc(var(--map-height, 110px) + 2px);
   min-width: 0;
   background: var(--bg-card);
@@ -12613,7 +12318,6 @@ button.diff-line-number:hover {
   background: color-mix(in srgb, var(--overlay) 9%, transparent);
 }
 
-/* A line's color is its state; a relay line is dashed and wears a lock. */
 .devices-link {
   color: var(--text-tertiary);
 }
@@ -12645,7 +12349,6 @@ button.diff-line-number:hover {
   stroke-dasharray: 5 4;
 }
 
-/* Moving dots on a connected line, toward this Mac on the left and away from it on the right. */
 .devices-link__flow {
   fill: none;
   stroke: currentColor;
@@ -12675,7 +12378,6 @@ button.diff-line-number:hover {
   pointer-events: none;
 }
 
-/* A node's own short line: shown only where the map's lines are not (the stacked layout). */
 .devices-glyph {
   display: none;
   flex: 0 0 auto;
@@ -12728,7 +12430,6 @@ button.diff-line-number:hover {
   background: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
 }
 
-/* A narrow page: the devices, this Mac and the computers stacked, each node with its own line. */
 @container devices-map (max-width: 520px) {
   .devices-map__header,
   .devices-map__lines,
@@ -12776,7 +12477,6 @@ button.diff-line-number:hover {
   }
 }
 
-/* What opens under the map: a node's detail, or the add-device flow. */
 .device-connections__hint {
   margin: 0;
   padding: 0 2px;
@@ -12941,7 +12641,6 @@ button.diff-line-number:hover {
   margin-bottom: 8px;
 }
 
-/* + 기기 추가 (add-device-flow.tsx). */
 .add-device {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
 }
@@ -13204,7 +12903,6 @@ button.diff-line-number:hover {
   font-size: 11.5px;
 }
 
-/* The QR, code and security code this Mac issued for another computer. */
 .host-offer {
   display: flex;
   flex-wrap: wrap;
@@ -13282,7 +12980,6 @@ button.diff-line-number:hover {
   gap: 6px;
 }
 
-/* 어떻게 연결되나요?: three stages through the relay, then the direct path. */
 .device-how {
   display: grid;
   min-width: 0;
@@ -13446,7 +13143,6 @@ details[open] > summary .device-advanced__chevron {
   line-height: 1.5;
 }
 
-/* 이 Mac 설정, and the folded parts of the page. */
 .device-connections .settings-toggle-row .device-connections__warn {
   color: var(--warning);
 }
@@ -13591,7 +13287,6 @@ details[open] > summary .device-advanced__chevron {
   gap: 6px;
 }
 
-/* The original term (found, revoke, --compromised), as small print beside the plain name. */
 .device-term {
   color: var(--text-tertiary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -13611,9 +13306,7 @@ details[open] > summary .device-advanced__chevron {
   }
 }
 
-/* Terminal split panes */
 .terminal-split-container {
-  /* the box the notices over the terminals are placed against (.app-toasts--pane) */
   position: relative;
   flex: 1;
   min-width: 0;
@@ -13657,7 +13350,6 @@ details[open] > summary .device-advanced__chevron {
   background: var(--surface, rgba(255, 255, 255, 0.02));
 }
 
-/* OSC 7501 attention banner */
 .terminal-pane__attention {
   display: flex;
   align-items: center;
@@ -13682,7 +13374,6 @@ details[open] > summary .device-advanced__chevron {
   color: #60a5fa;
 }
 
-/* Draggable split-pane divider */
 .terminal-split-container.is-resizing {
   user-select: none;
 }
@@ -13738,7 +13429,6 @@ details[open] > summary .device-advanced__chevron {
   height: 2px;
 }
 
-/* Terminal search bar (Cmd+F) */
 .terminal-search-bar {
   position: absolute;
   top: 8px;
@@ -13818,7 +13508,6 @@ details[open] > summary .device-advanced__chevron {
   color: var(--danger, #ee7b7b);
 }
 
-/* Terminal right-click context menu */
 .terminal-context-menu {
   position: fixed;
   z-index: 50;
@@ -13869,7 +13558,6 @@ details[open] > summary .device-advanced__chevron {
   background: var(--border, rgba(255, 255, 255, 0.1));
 }
 
-/* Remote browser localhost badge */
 .browser-pane__remote-badge {
   font-size: 10px;
   padding: 1px 6px;
@@ -13879,7 +13567,6 @@ details[open] > summary .device-advanced__chevron {
   white-space: nowrap;
 }
 
-/* Markdown split preview & numbered code lines */
 .file-pane__md-tabs {
   display: flex;
   gap: 3px;
@@ -13935,7 +13622,6 @@ details[open] > summary .device-advanced__chevron {
   opacity: 0.6;
 }
 
-/* Repeated-call chip: beside the turn's status line while an agent repeats one call with one result */
 .repeat-call-chip {
   display: flex;
   align-items: center;
@@ -13981,7 +13667,6 @@ details[open] > summary .device-advanced__chevron {
   color: var(--danger);
 }
 
-/* One-time nudge: the ask to star Peacock, above the message box until it is answered. */
 .nudge-card {
   display: flex;
   align-items: center;
@@ -14020,7 +13705,6 @@ details[open] > summary .device-advanced__chevron {
   flex: none;
 }
 
-/* The offer to turn notifications on, above the message box (notify-prompt-card.tsx). Theme variables only. */
 .notify-prompt {
   display: flex;
   align-items: center;
@@ -14074,13 +13758,11 @@ details[open] > summary .device-advanced__chevron {
   }
 }
 
-/* Automations: step limit note (#245) */
 .automation-form .automation-note {
   color: var(--text-tertiary);
   font-size: 10px;
 }
 
-/* Automations: one fact per row and five bands (#254) */
 .automation-list article > header {
   align-items: center;
 }
@@ -14125,7 +13807,6 @@ details[open] > summary .device-advanced__chevron {
   }
 }
 
-/* Keyboard shortcut list: the ⌘/ dialog and Settings › 일반 (shortcuts-panel.tsx) */
 .shortcut-list {
   display: grid;
   gap: 16px;
@@ -14240,7 +13921,6 @@ details[open] > summary .device-advanced__chevron {
   overflow: auto;
 }
 
-/* Session rows in the ⌘K search: where the words matched, and the matched words (dialogs.tsx) */
 .global-search-heading {
   margin: 8px 10px 2px;
   color: var(--text-tertiary);
@@ -14256,7 +13936,6 @@ details[open] > summary .device-advanced__chevron {
   background: transparent;
 }
 
-/* ---- Approval card: arguments in words, numbered choices ---- */
 .tool-approval-fields {
   display: grid;
   min-width: 0;
@@ -14316,7 +13995,6 @@ details[open] > summary .device-advanced__chevron {
 .tool-card-approval .permission-keys {
   color: var(--text-tertiary);
 }
-/* The number is drawn, not typed, so a button's text stays the answer alone. */
 .permission-options button[data-key]::before {
   content: attr(data-key);
   display: inline-grid;
@@ -14331,8 +14009,6 @@ details[open] > summary .device-advanced__chevron {
   background: color-mix(in srgb, currentColor 14%, transparent);
   border-radius: 4px;
 }
-/* Only the picked choice carries a ring. The pointer passing over a button keeps its own hover
-   tint, which a ring does not share, so a hovered button never reads as the picked one. */
 .permission-options button[data-picked="true"] {
   box-shadow: 0 0 0 2px rgba(240, 100, 22, 0.6);
 }
@@ -14341,7 +14017,6 @@ details[open] > summary .device-advanced__chevron {
   outline-offset: 2px;
 }
 
-/* ---- What was allowed for this session, above the composer ---- */
 .session-allowances {
   display: flex;
   min-width: 0;
@@ -14380,11 +14055,6 @@ details[open] > summary .device-advanced__chevron {
   background: color-mix(in srgb, var(--overlay) 12%, transparent);
 }
 
-/* --- Remote machine connection line ---
-   One line above the workspace when the remote machine the open session or files panel belongs to
-   is not connected. It takes the update button's shape (.sidebar-update: 32px tinted row, 16px
-   icon, 12px text) in the warning color. The grid gets a row for it only while it shows, so the
-   workspace keeps its own layout the rest of the time. */
 .app-shell.has-connection-banner {
   grid-template-rows: auto minmax(0, 1fr);
 }
@@ -14431,18 +14101,11 @@ details[open] > summary .device-advanced__chevron {
   background: color-mix(in srgb, var(--warning) 14%, transparent);
 }
 @media (max-width: 560px) {
-  /* One column here and the session list is a drawer, so the line spans the screen. */
   .connection-banner {
     grid-column: 1;
   }
 }
 
-/* Resizable side panels: the in-app browser and the inspector (src/app/resizable-split.tsx).
-   The slot is the width the panel is drawn at, and the grip before it takes 4px of its own so it
-   never covers the conversation's scrollbar or the browser's native view. Where the conversation
-   and the panel do not both fit, the slot is laid over the conversation, below the header, and
-   there is no grip. This is judged on the row's width, not the window's, so the panel's own
-   narrow-window rules (@media (max-width: 980px) above) are put back to a plain column here. */
 .side-panel-handle {
   position: relative;
   z-index: 1;
@@ -14501,9 +14164,6 @@ details[open] > summary .device-advanced__chevron {
   background: var(--bg-code);
 }
 
-/* The list of panels (src/app/panel-launcher.tsx): the side slot's content while no panel is open.
-   Wide rows, an icon and a name each, in the middle of the column's height. The panels it lists
-   have a small button in their header to come back to it. */
 .panel-launcher {
   display: flex;
   min-width: 0;
@@ -14532,7 +14192,6 @@ details[open] > summary .device-advanced__chevron {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  /* a little more room below than above: the list reads as centred, not as sunk */
   padding: 20px 16px 64px;
   overflow-y: auto;
 }
@@ -14592,7 +14251,6 @@ details[open] > summary .device-advanced__chevron {
   font: inherit;
   font-size: 11px;
 }
-/* "패널 목록": in the header of a panel the list can open, beside its close button */
 .panel-list-button {
   display: inline-grid;
   width: 28px;
@@ -14611,7 +14269,6 @@ details[open] > summary .device-advanced__chevron {
   color: var(--text-primary);
   background: var(--bg-hover);
 }
-/* headers that space their two ends apart: this one and the close button go to the end together */
 .inspector > header .panel-list-button,
 .diff-panel > header .panel-list-button {
   margin-left: auto;
@@ -14620,9 +14277,6 @@ details[open] > summary .device-advanced__chevron {
   margin-left: 0;
 }
 
-/* Pull request watches (#256): the diff panel's button, the inbox's "찾아온 것" with its thumbs,
-   and the watch list under it. "찾아온 것" sits below the session sections and scrolls by itself,
-   so a long list of findings never pushes approvals out of sight. */
 .pull-watch {
   display: inline-flex;
   flex-wrap: wrap;
@@ -14812,8 +14466,6 @@ details[open] > summary .device-advanced__chevron {
   color: var(--text-secondary);
 }
 
-/* Watch digests (#257): one folded card per digest that went out, and one for the findings
-   waiting for the next digest. */
 .watch-digest__toggle {
   display: flex;
   width: 100%;
@@ -14837,7 +14489,6 @@ details[open] > summary .device-advanced__chevron {
   margin: 0 10px 10px;
 }
 
-/* Approval card: a value that was cut short says so (#250). The command is never cut. */
 .tool-approval-cut {
   display: inline-block;
   margin-left: 6px;
@@ -14853,9 +14504,6 @@ details[open] > summary .device-advanced__chevron {
   border-radius: 4px;
 }
 
-/* Handing the in-app browser to the person and back (#242): the agent's request in the pane's agent
-   bar, the bar while the person has control, the line saying how a request ended, and the app-wide
-   banner for when the pane is not on screen. */
 .side-tool-pane--browser.is-human-driven {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 65%, transparent);
 }
@@ -15007,9 +14655,6 @@ details[open] > summary .device-advanced__chevron {
   cursor: pointer;
 }
 
-/* #242 review: the request's words and the page's title are isolated from the text around them, the
-   line about how a request ended has a close button, and with no session the browser opened for a
-   request sits beside the empty screen. */
 .browser-handoff__reason,
 .browser-handoff__page,
 .browser-handoff__asked,
@@ -15051,7 +14696,6 @@ details[open] > summary .device-advanced__chevron {
   place-content: center;
 }
 
-/* Composer: a long paste held as a tile beside the typed text (#264) */
 .composer-pastes {
   display: flex;
   flex-wrap: wrap;
@@ -15126,7 +14770,6 @@ details[open] > summary .device-advanced__chevron {
   background: color-mix(in srgb, var(--overlay) 12%, transparent);
 }
 
-/* Composer: one line per file that did not attach (#266) */
 .composer-rejected {
   display: flex;
   align-items: flex-start;
@@ -15186,13 +14829,10 @@ details[open] > summary .device-advanced__chevron {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
-/* Composer: the attachment row opens and closes by height instead of in one frame (#272) */
 .composer-collapse {
   overflow: hidden;
   transition: height 0.18s cubic-bezier(0.2, 0, 0, 1);
 }
-/* A block formatting context of its own, so the margins of what is inside count in the height
-   that is measured instead of collapsing out of it. */
 .composer-collapse-content {
   display: flow-root;
 }

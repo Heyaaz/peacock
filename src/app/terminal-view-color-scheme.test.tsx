@@ -49,7 +49,6 @@ class FakeTerminal {
   dispose(): void {}
 
   write(data: string, callback?: () => void): void {
-    // Parse CSI ? <params> [$] <final> sequences relevant to mode 2031 tests.
     const csi = /\x1b\[\?([\d;]*)(\$?)([hlpn])/g;
     let match: RegExpExecArray | null;
     while ((match = csi.exec(data)) !== null) {
@@ -186,15 +185,12 @@ describe("XtermTerminalView color scheme reporting", () => {
 
     expect(fake.starts[0]?.colorScheme).toBe("dark");
 
-    // DECRQM before subscribe -> reset (2)
     fake.emitOutput("\x1b[?2031$p");
     expect(fake.written.map((entry) => entry.data)).toEqual(["\x1b[?2031;2$y"]);
 
-    // Subscribe to mode 2031 -> no unsolicited report (matches Ghostty & spec)
     fake.emitOutput("\x1b[?2031h");
     expect(fake.written).toHaveLength(1);
 
-    // DECRQM after subscribe -> set (1), and CSI ? 996 n answers dark (1)
     fake.emitOutput("\x1b[?2031$p\x1b[?996n");
     expect(fake.written.map((entry) => entry.data)).toEqual([
       "\x1b[?2031;2$y",
@@ -204,7 +200,6 @@ describe("XtermTerminalView color scheme reporting", () => {
 
     fake.written.length = 0;
 
-    // Dark -> Dark (ghostty-dark -> midnight): no redundant CSI ? 997, but hc display facts update
     await act(async () => {
       document.documentElement.dataset.theme = "dark";
       document.documentElement.dataset.palette = "midnight";
@@ -216,7 +211,6 @@ describe("XtermTerminalView color scheme reporting", () => {
 
     fake.written.length = 0;
 
-    // Dark -> Light (midnight -> frost): sends CSI ? 997;2n AND updates hc display facts
     await act(async () => {
       document.documentElement.dataset.theme = "light";
       document.documentElement.dataset.palette = "frost";
@@ -247,10 +241,8 @@ describe("XtermTerminalView color scheme reporting", () => {
     });
     await mountTerminal(fake);
 
-    // Nothing was written back during replay
     expect(fake.written).toEqual([]);
 
-    // Subscription from replay still receives live theme flips
     await act(async () => {
       document.documentElement.dataset.theme = "light";
       await Promise.resolve();

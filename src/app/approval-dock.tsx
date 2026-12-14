@@ -21,30 +21,16 @@ export interface ApprovalDockResolve {
 
 export interface ApprovalDockProps {
   pending: PendingTool[];
-  /** Which pending approval the dock shows and ⌘↵/⌘⌫ answer. */
   focusedId?: string;
-  /** Brings the focused call's own card on screen, and its inspector when it has one. */
   onReveal: (toolId: string) => void;
   onFocusChange: (toolId: string) => void;
-  /**
-   * Makes the dock actionable. Without it the location-only banner is drawn instead, which is
-   * what a terminal agent's chat, with no approval channel of its own, keeps using.
-   */
   onResolveTool?: ApprovalDockResolve;
-  /** Shown in place of the choices when the runtime supplied none, so the reason is not a bare #. */
   autoDenyHint?: { message: string; onOpenSettings?: () => void };
-  /** Who and where is waiting, so a dock over a long conversation still says whose call it is. */
   agentName?: string;
   projectLabel?: string;
   sessionTitle?: string;
 }
 
-/**
- * The actionable approval strip above the composer: the focused waiting call's command or diff and
- * the choices the runtime supplied, where the reply is typed. It repeats the focused card rather
- * than replacing it -- the card keeps its own controls and the banner behaviour -- and it never
- * opens a second approval of its own: `onResolveTool` is the same backend answer the card sends.
- */
 export function ApprovalDock({
   pending,
   focusedId,
@@ -116,8 +102,6 @@ export function ApprovalDock({
         </p>
         <ToolApprovalPreview tool={focused} />
       </div>
-      {/* Keyed by the call, so a comment, a rule prefix and a picked choice never follow the
-          person to the next approval that becomes focused. */}
       <ApprovalDockDecision
         key={`${focused.sessionId}:${focused.id}`}
         tool={focused}
@@ -168,7 +152,6 @@ function ApprovalDockDecision({
     onResolveTool(tool.id, option.optionId, reject ? rejectComment.trim() || undefined : undefined);
   }
 
-  /** The dock owns the choices while it is up, so its arrows and number keys work like the card's did. */
   useApprovalKeys({
     card: dockRef,
     waiting: options.length > 0,

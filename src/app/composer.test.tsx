@@ -77,7 +77,6 @@ interface TestElement {
   };
 }
 
-/** The buttons hold plain text, so a label finds its own element in either form. */
 function childButtons(node: TestElement): TestElement[] {
   const children = Array.isArray(node.props.children)
     ? node.props.children
@@ -110,8 +109,6 @@ function buttonElement(
 
 describe("Composer Fast tier controls", () => {
   it("offers both tiers only when the runtime advertises /fast", () => {
-    // The tier belongs to the runtime, so a backend that publishes no `/fast`
-    // command gets no buttons rather than a control that could never apply.
     expect(render({ commands: [{ name: "model" }, { name: "context" }] })).toBe(
       "",
     );
@@ -134,8 +131,6 @@ describe("Composer Fast tier controls", () => {
   });
 
   it("refuses a press only on a view-only device or while one is in flight", () => {
-    // A running turn is deliberately not one of those reasons: the runtime applies
-    // the tier to the open session, so no running state is passed to this control.
     for (const blocked of [{ readOnly: true }, { busy: true }]) {
       const markup = render(blocked);
       expect(buttonMarkup(markup, "Fast on")).toContain("disabled");
@@ -156,9 +151,6 @@ describe("Composer Fast tier controls", () => {
     );
     off.props.onClick!();
     expect(picks).toEqual([true, false]);
-    // Reaching Fast is the whole contract of these buttons: neither carries a close
-    // or navigation handler, so the model list the popover was opened for is still
-    // there afterwards.
     expect(Object.keys(on.props).filter((key) => key.startsWith("on"))).toEqual([
       "onClick",
     ]);
@@ -174,8 +166,6 @@ describe("requestFastTier", () => {
     };
     await requestFastTier({ fast: true, send, report: () => undefined });
     await requestFastTier({ fast: false, send, report: () => undefined });
-    // Attachments are what decide whether the runtime reads this as its own
-    // service-tier control or as prompt text steered into the open turn.
     expect(sent).toEqual([
       { text: "/fast on", images: [], files: [] },
       { text: "/fast off", images: [], files: [] },
@@ -195,8 +185,6 @@ describe("requestFastTier", () => {
     ).resolves.toBeUndefined();
     expect(reported).toEqual(["service_tier.set is not advertised"]);
 
-    // A runtime that rejects with something other than an Error still has to reach
-    // the composer's error line as text.
     await requestFastTier({
       fast: false,
       send: async () => {
@@ -213,8 +201,6 @@ describe("requestFastTier", () => {
 
 describe("fastTierBusy", () => {
   it("keeps an unfinished request from another session out of this one", () => {
-    // One composer serves every session, so a request sent from a row the user has
-    // left behind must not hold the next row's buttons disabled.
     expect(fastTierBusy({ sessionId: "session-a" }, "session-b")).toBe(false);
     expect(fastTierBusy({ sessionId: "session-b" }, "session-b")).toBe(true);
     expect(fastTierBusy(null, "session-b")).toBe(false);
@@ -249,16 +235,11 @@ describe("prepared attachment drafts", () => {
 
 describe("selectedCommandDraft", () => {
   it("ends the palette query for a skill that advertises no hint", () => {
-    // A hint-less `skill:*` left the textarea on exactly the `/skill:name` value the
-    // palette matched, so the palette stayed open for it and the next Enter
-    // re-selected the skill instead of submitting it.
     expect(selectedCommandDraft("skill:deep-interview")).toBe(
       "/skill:deep-interview ",
     );
     expect(selectedCommandDraft("skill:ralplan")).toBe("/skill:ralplan ");
 
-    // And the skill stays agent work: it is not one of the controls that fire
-    // straight at the runtime, so the draft is what actually gets submitted.
     expect(
       isImmediateSdkCommandSubmission(
         selectedCommandDraft("skill:deep-interview"),
@@ -298,14 +279,6 @@ function composerProps(overrides: Partial<ComposerProps> = {}): ComposerProps {
   };
 }
 
-/**
- * The submit slot's stop control.
- *
- * With an empty draft the slot renders stop, and `running` is the only thing that
- * enables it -- this is where the shell's derived turn state reaches the surface
- * the user reported: a live stop and an "이어서 보내기" send on a session that had
- * already finished.
- */
 function stopButton(markup: string): string {
   const found = markup.match(/<button[^>]*send-button--stop[^>]*>/u)?.[0];
   if (!found) throw new Error("no stop button in the composer markup");
@@ -321,9 +294,6 @@ describe("Composer turn surface", () => {
       );
       expect(stopButton(live)).not.toContain("disabled");
 
-      // A settled turn reads false here even when the transcript still carries a
-      // running tool card, which is the row that used to keep the composer holding
-      // the next message as a steer.
       const settled = renderToStaticMarkup(
         createElement(Composer, composerProps({ running: false })),
       );
@@ -344,11 +314,6 @@ interface TestKeyEvent {
   preventDefault: () => void;
 }
 
-/**
- * A keydown a handler can be driven with. `defaultPrevented` is the field that
- * decides whether the textarea inserts its own newline, so the fake carries it the
- * way the browser would.
- */
 function keyEvent(
   key: string,
   overrides: Partial<
@@ -385,11 +350,6 @@ function enterEvent(
   };
 }
 
-/**
- * One Enter press: the event, the composer state it lands on, and the effects it
- * reaches for. `submit` is the only path from an Enter to `onSend` or to the
- * pending queue, so a submit spy that stays empty covers both.
- */
 function enterPress(overrides: Partial<ComposerEnterEvent> = {}) {
   const key = keyEvent("Enter", { shiftKey: overrides.shiftKey ?? false });
   const input = enterEvent(overrides);
@@ -421,9 +381,6 @@ function heldRequest(
 
 describe("Composer Enter paths", () => {
   it("leaves Shift+Enter during composition to the textarea", () => {
-    // The Korean IME reports the same composing Enter for Shift+Enter as for the
-    // submit gesture, and the commit that follows it fired the armed submit: the
-    // line break queued the draft instead of breaking the line.
     const { key, input, effects } = enterPress({
       shiftKey: true,
       composing: true,
@@ -431,14 +388,9 @@ describe("Composer Enter paths", () => {
     expect(handleComposerEnter(input, effects)).toBe(false);
     expect(effects.submit).not.toHaveBeenCalled();
     expect(effects.arm).not.toHaveBeenCalled();
-    // Anything an earlier Enter armed goes with it: the commit that ends this
-    // composition is the IME closing the new line, not finishing that submit.
     expect(effects.disarm).toHaveBeenCalled();
-    // The default is what inserts the \n into the textarea, so it must survive.
     expect(key.defaultPrevented).toBe(false);
 
-    // The same key on an empty draft is not the interrupt-and-release gesture
-    // either: that plain-Enter meaning would have released the whole queue.
     const empty = enterPress({
       shiftKey: true,
       composing: true,
@@ -542,7 +494,6 @@ describe("Composer queue pull-back", () => {
     ).toBeUndefined();
     expect(event.defaultPrevented).toBe(false);
 
-    // Option+Shift+Arrow selects text, so that chord stays native too.
     const selection = keyEvent("ArrowUp", { altKey: true, shiftKey: true });
     expect(
       consumeQueuePullKey(selection, {
@@ -603,8 +554,6 @@ describe("Composer queue pull-back", () => {
     expect(discards).toEqual(["discard"]);
     expect(pulls).toEqual([]);
 
-    // The real component renders the affordances the smoke tests and the user
-    // actually find: the chip class it always had, its text, and the labelled ×.
     const markup = renderToStaticMarkup(
       createElement(QueueChip, {
         entry: heldRequest("b", "둘째 지시"),
@@ -618,7 +567,6 @@ describe("Composer queue pull-back", () => {
     expect(markup).toContain("둘째 지시");
     expect(markup).toContain('aria-label="대기 항목 버리기"');
 
-    // And the list op the composer runs for that button keeps everything else.
     expect(
       withoutReleasedRequest(
         [heldRequest("a", "첫 지시"), heldRequest("b", "둘째 지시")],
@@ -739,7 +687,6 @@ describe("rejected submission recovery", () => {
       images: [{ id: "image-1", name: "proof.png", mimeType: "image/png", data: "aW1hZ2U=" }],
       files: [],
     };
-    // The old instance is gone before its send rejects.
     publishComposerDraftRecovery(session, input);
     let notifications = 0;
     const unsubscribe = subscribeComposerDraftRecovery(session, () => {
@@ -747,8 +694,6 @@ describe("rejected submission recovery", () => {
     });
     expect(notifications).toBe(0);
 
-    // The new instance already has its own draft. Mount applies the queued
-    // recovery over that draft instead of replacing it.
     const current = {
       value: "new draft",
       images: [{ id: "image-new", name: "new.png", mimeType: "image/png", data: "bmV3" }],
@@ -811,7 +756,6 @@ describe("queue release handoff", () => {
     });
     const release = (async () => {
       await flush;
-      // The instance is unmounted by now; its finally hands the lock back.
       requestQueueReleaseRetry(session, [
         heldRequest("queued-1", "later"),
       ]);
@@ -840,8 +784,6 @@ describe("queue release handoff", () => {
 
 describe("queue release ownership", () => {
   it("stops an unmounted composer from sending the remounted instance's queue", () => {
-    // The old instance's refs still name the session after unmount; only the mount
-    // flag separates it from the instance that restored the same queue.
     expect(canReleaseQueue(false, "session-a", "session-a")).toBe(false);
     expect(canReleaseQueue(true, "session-b", "session-a")).toBe(false);
     expect(canReleaseQueue(true, "session-a", "session-a")).toBe(true);
@@ -887,12 +829,9 @@ describe("session-level queue release", () => {
   it("does not restore a queue the shell released while another session was shown", async () => {
     const request = heldRequest("queued-1", "only once");
     saveComposerQueue("session-a", [request]);
-    // A -> B parks A in the shared snapshot, not in a component-local map.
     expect(parkComposerSession("session-a", [request], "session-b")).toEqual([]);
     await releaseQueuedSession("session-a", async () => undefined);
-    // The shell released A while B was on screen.
     expect(composerQueue("session-a")).toEqual([]);
-    // B -> A restores the authoritative queue, so the completed request stays gone.
     expect(parkComposerSession("session-b", [], "session-a")).toEqual([]);
   });
 

@@ -30,7 +30,6 @@ const attachment = (name: string): FileAttachment => ({
   token: "t".repeat(43),
 });
 
-/** A desktop bridge that prepares anything native and fails the names it is told to. */
 function bridge(failing: string[] = [], native: (file: File) => boolean = () => true) {
   return {
     isNativeFile: vi.fn(native),
@@ -146,7 +145,6 @@ describe("prepareIntake", () => {
       { name: "bad.log", reason: unreadableReason("file") },
       { name: "bad.png", reason: unreadableReason("image") },
     ]);
-    // One call per file, so the host's all-or-nothing batch never decides for several.
     expect(desktop.prepareFiles).toHaveBeenCalledTimes(2);
     expect(desktop.prepareImages).toHaveBeenCalledTimes(2);
   });
@@ -216,7 +214,6 @@ describe("prepareIntake", () => {
   it("gives every image read in its own id, even when they are read in the same millisecond", async () => {
     const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     const pictures = ["a.png", "b.png", "c.png"].map((name) => new File([png], name, { type: "image/png" }));
-    // Prepared one after the other, so a clock reading and a position in the batch used to repeat.
     for (let run = 0; run < 20; run += 1) {
       const result = await prepareIntake({
         files: pictures,

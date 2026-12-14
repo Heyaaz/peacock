@@ -1,10 +1,3 @@
-/**
- * The endpoint of the loopback event stream.
- *
- * `port` and `token` are where it listens and the per-process secret that reaches it;
- * `seq` is the event sequence the renderer must read from, so an event published while
- * its window was still loading is replayed by the stream instead of being lost.
- */
 export interface GjcEventStreamDescriptor {
   port: number;
   token: string;
@@ -74,17 +67,8 @@ export const GJC_IPC = {
   unstageFiles: "agent-control:gjc:unstage-files",
   commitChanges: "agent-control:gjc:commit-changes",
   pushChanges: "agent-control:gjc:push-changes",
-  /** Whether a session's branch has an open pull request, and where a new one would go. */
   findPullRequest: "agent-control:gjc:find-pull-request",
-  /** Opens the pull request of a session's pushed branch, after the person confirms. */
   createPullRequest: "agent-control:gjc:create-pull-request",
-  /**
-   * Hands a window this process launched the endpoint of the event stream. The events
-   * themselves travel over that stream, never over IPC.
-   */
   eventStream: "agent-control:gjc:event-stream",
-  // The name desktop events used to travel on. It stays in the channel set because the
-  // shared unregister loop and the smoke harnesses iterate over this object and
-  // special-case this entry.
   event: "agent-control:gjc:event",
 } as const;

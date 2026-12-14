@@ -180,9 +180,6 @@ export default function App() {
   const language = useLanguage();
   const backend = useAgentBackend();
   const remoteStatus = useRemoteStatus(backend);
-  // What this backend leaves out (a phone cannot delete a session or fork it), and on a view-only device
-  // everything that would change the host: the controls for it are not drawn, rather than drawn to answer
-  // "desktop only" or "view only".
   const viewOnlyDevice = remoteStatus?.permission === "view";
   const can = useMemo(() => backendActionSupport(backend, { viewOnly: viewOnlyDevice }), [backend, viewOnlyDevice]);
   const [connection, setConnection] = useState<BackendConnection>({
@@ -220,7 +217,6 @@ export default function App() {
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"general" | "agents" | "advanced">("general");
-  // A remote client's own small settings sheet (design M7), opened where the desktop opens Settings.
   const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorToolId, setInspectorToolId] = useState<string>();
@@ -233,8 +229,6 @@ export default function App() {
   const [diffOpen, setDiffOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("https://www.google.com/");
-  // Who drives the in-app browser (#242), followed here because the pane is unmounted whenever it is
-  // closed or another view is up, and an agent asks for help whether or not the person is looking.
   const browserBridge = window.agentControlDesktop?.browserPane;
   const {
     handoff: browserHandoff,
@@ -248,14 +242,11 @@ export default function App() {
     machineLabel?: string;
     directory?: string;
     filePath?: string;
-    /** A phone's pane: this session's folder, read through the host (design M6). */
     sessionId?: string;
     rootLabel?: string;
   }>({ open: false });
   const [subagentsOpen, setSubagentsOpen] = useState(false);
-  // The list of panels (panel-launcher.tsx): in the side slot while no panel is, until one is chosen
   const [launcherOpen, setLauncherOpen] = useState(false);
-  // the session whose "컨텍스트" dialog is open (omp's chat)
   const [contextDialogFor, setContextDialogFor] = useState<string | null>(null);
   const loadContextBreakdown = useCallback(
     () =>
@@ -272,7 +263,6 @@ export default function App() {
     [backend, contextDialogFor],
   );
   const closeContextDialog = useCallback(() => setContextDialogFor(null), []);
-  // the session whose "대화 트리" is open (omp's chat)
   const [treeDialogFor, setTreeDialogFor] = useState<string | null>(null);
   const loadSessionTree = useCallback(
     () => (treeDialogFor && backend.getSessionTree ? backend.getSessionTree(treeDialogFor) : Promise.resolve([])),
@@ -280,32 +270,22 @@ export default function App() {
   );
   const closeTreeDialog = useCallback(() => setTreeDialogFor(null), []);
 
-  // Each open is its own request: a second prefill while the dialog is up
-  // remounts it with the new values instead of being dropped.
   const [newSessionRequest, setNewSessionRequest] = useState<{
     prefill?: NewSessionPrefill;
-    /** The agent the request starts on (an empty workspace's agent chip), over the last choice. */
     choice?: NewSessionChoice;
     serial: number;
   } | null>(null);
-  // Bumped for every request this window sends into the open session. The transcript
-  // reads it as "the reader asked for this" and takes the view to the newest content,
-  // which is the one append that may move a view someone had scrolled away from.
   const [sentRequestToken, setSentRequestToken] = useState(0);
   const [resumeOpen, setResumeOpen] = useState(false);
   const [handoffSource, setHandoffSource] = useState<AgentSession | null>(null);
   const [historySessions, setHistorySessions] = useState<HistorySession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
-  // What went wrong stays until it is closed; what the app only mentions goes by itself.
   const [appError, setAppError] = useState("");
   const [appNotice, setAppNotice] = useState("");
   const dismissAppError = useCallback(() => setAppError(""), []);
   const dismissAppNotice = useCallback(() => setAppNotice(""), []);
   useNoticeLifetime(appNotice, dismissAppNotice);
-  // An error that only says something is not offered here (a remote client asking for what only the
-  // desktop does) is shown as an announcement, and goes by itself like one. Its time starts when it
-  // is shown: behind an announcement that is still up it waits, or it would run out unseen.
   const shownNotices = routeAppMessages(appError, appNotice);
   useNoticeLifetime(shownNotices.noticeIsError ? appError : "", dismissAppError);
   const exportSessionHtml = useCallback(
@@ -315,36 +295,20 @@ export default function App() {
     },
     [backend],
   );
-  // A session link that arrived before the first session list waits for it, so a
-  // link that started the app is not reported missing before the list arrives.
   const sessionLinkRef = useRef<{ listed: boolean; waiting?: string }>({
     listed: false,
   });
-  // On a phone the session list is a drawer, not a column: 76px of permanent rail
-  // is a fifth of the screen. Wide windows never see this control.
   const [navOpen, setNavOpen] = useState(false);
-  // Which project the rail is filtered by: the sentinel for the whole rail, or a
-  // canonical project root. It is kept across session picks so the context the user
-  // chose survives the trip into a conversation.
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     ALL_PROJECTS_ID,
   );
-  // The center area shows one of five things. A session pick always returns to the
-  // conversation; the repository screen, the project list, the inbox and a parallel
-  // run's comparison are entered on purpose.
   const [centerView, setCenterView] = useState<CenterView>("conversation");
-  // Best-of-N groups as the main process holds them, and the one the comparison
-  // view shows when the center area is on it.
   const [parallelGroupId, setParallelGroupId] = useState<string | null>(null);
   const [surface, setSurface] = useState<"chat" | "terminal">("chat");
   const [terminalMounted, setTerminalMounted] = useState(false);
-  // A terminal agent's chat keeps its own screen choice per session, starting on its terminal.
   const [agentSurfaces, setAgentSurfaces] = useState<Record<string, SessionSurface>>({});
   const [agentTerminalShown, setAgentTerminalShown] = useState<string | null>(null);
   const surfaceRef = useRef(surface);
-  // The whole object the store answered with is kept, not only the label the sidebar
-  // renders: the reasoning-card preference is a field of it, and a card toggles that
-  // one field through the bridge without touching the rest.
   const [preferences, setPreferences] = useState<AgentControlPreferences>({
     workspace: "",
     workspaceLabel: t("내 작업 공간"),
@@ -352,9 +316,6 @@ export default function App() {
     permissionHandling: "prompt",
     agents: {},
     thoughtsExpanded: false,
-    // A browser has no host preferences to load: its density is the one it kept itself (M7).
-    // The host reads the file first, so its initial frame keeps the older density rather than
-    // flashing Reader at an existing install whose saved mode is about to arrive.
     toolViewMode: window.agentControlDesktop?.settings ? "reasoning" : readPhoneToolViewMode(),
     notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
     desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
@@ -362,19 +323,13 @@ export default function App() {
     runningSubmission: "queue",
   });
   const preferencesRef = useRef(preferences);
-  // A release the footer can install, read at launch and every ten minutes after.
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus | null>(null);
   const [installingAppUpdate, setInstallingAppUpdate] = useState(false);
-  // The card toggle is a stable callback so the memo'd transcript rows keep their
-  // identity, which means it reads the current value through this ref rather than
-  // closing over the render that created it.
   useEffect(() => {
     preferencesRef.current = preferences;
   }, [preferences]);
   const pendingSessions = useRef(new Map<string, Promise<AgentSession>>());
   const selectedIdRef = useRef<string | null>(null);
-  // Rows the user removed while the backend still works on it; a list refresh
-  // in that window must not bring them back.
   const removingSessionIdsRef = useRef(new Set<string>());
   const navigationGenerationRef = useRef(0);
   const revealRequestGenerationRef = useRef(0);
@@ -409,10 +364,6 @@ export default function App() {
 
   const onboardingBridge = window.agentControlDesktop?.onboarding;
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(null);
-  // A Mac that has never run GJC opens on first-run setup. Past that, until every
-  // required tool has been seen working once, the window opens on the environment
-  // check so a fresh install shows what is missing before a session fails on it. A
-  // host without either channel (an older main, a smoke) just skips it.
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -432,8 +383,6 @@ export default function App() {
     };
   }, [onboardingBridge, settingsBridge]);
 
-  // The sign-in flow outside first-run setup: from settings, `/login`, the sidebar
-  // and a failed turn. Setup opening itself takes precedence over it.
   const [loginOpen, setLoginOpen] = useState(false);
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const refreshNeedsSignIn = useCallback(() => {
@@ -468,9 +417,6 @@ export default function App() {
       setReconnecting(false);
     }
   }, [backend]);
-  // A runtime that is not attached has no sessions, no transcripts, and no controls
-  // that can do anything. Rendering the ordinary shell over that state showed an empty
-  // but otherwise normal-looking window, so the failure is given the workspace instead.
   const runtimeUnavailable =
     connection.state === "disconnected" || connection.state === "error";
 
@@ -486,8 +432,6 @@ export default function App() {
     };
   }, []);
 
-  // The background check in the main process records the status; the footer reads
-  // it without asking GitHub again. Ten minutes keeps a long session current.
   useEffect(() => {
     const bridge = window.agentControlDesktop?.settings;
     if (typeof bridge?.getAppUpdateStatus !== "function") return;
@@ -525,15 +469,6 @@ export default function App() {
     });
   }, [installingAppUpdate]);
 
-  /**
-   * Everything the shell holds for a session that is gone: its row, its cached
-   * transcript, and a selection still pointing at it.
-   *
-   * The backend's `session.deleted` event and the optimistic delete the user
-   * confirms both go through here, so the row leaves the sidebar the same way
-   * whichever one arrives first -- and the event that follows an optimistic delete
-   * finds nothing left to move.
-   */
   const forgetSession = useCallback((sessionId: string): void => {
     setSessions((current) => {
       const remaining = current.filter((session) => session.id !== sessionId);
@@ -554,12 +489,7 @@ export default function App() {
     navigationGenerationRef.current += 1;
     setSelectedId(sessionId);
     setNavOpen(false);
-    // A find query scoped to the previous conversation's content has nothing to
-    // do with the one just opened.
     setFindOpen(false);
-    // Picking a session always returns to its conversation, and the project filter
-    // is left exactly as the user set it: the point of the project selector is
-    // that the context outlives any one session.
     setCenterView("conversation");
     setTranscripts((current) =>
       current[sessionId]
@@ -583,7 +513,6 @@ export default function App() {
     setBrowserOpen(true);
   }, []);
 
-  // the banner's "열기" and the help notification: the browser beside the conversation it was left in
   const openBrowserForHandoff = useCallback((): void => {
     setFilesPane((current) => ({ ...current, open: false }));
     setCenterView("conversation");
@@ -603,7 +532,6 @@ export default function App() {
     },
     [backend, selectSession],
   );
-  // A tapped phone notification opens its session (#305), reading the list again first.
   useRemotePushNavigation(remoteBridge ? openRemoteSession : undefined);
 
   const openRemoteFiles = useCallback((machineId: string, machineName: string): void => {
@@ -704,12 +632,9 @@ export default function App() {
   );
 
   const [turnCompletion, setTurnCompletion] = useState<{ sessionId: string }>();
-  // A long turn that ends well is one of the moments a one-time nudge may follow, on any session.
   const noteTurnNudge = useTurnNudges(sessions);
   const onTurnCompleted = useCallback((sessionId: string) => {
     noteTurnNudge(sessionId);
-    // Only the session on screen can show a suggestion, so a background session
-    // finishing never costs a model call.
     if (sessionId === selectedIdRef.current) setTurnCompletion({ sessionId });
   }, [noteTurnNudge]);
   const suggestNextInput = useMemo(
@@ -749,21 +674,12 @@ export default function App() {
 
   const selectedSession =
     sessions.find((session) => session.id === selectedId) ?? null;
-  // A session or the files panel that belongs to a remote machine waits on that machine; the
-  // connection line says so once, and the panel keeps its own errors to itself meanwhile.
   const machineConnection = useMachineConnection(window.agentControlDesktop?.mesh, [
     centerView === "conversation" ? selectedSession?.machineId : undefined,
     filesPane.open ? filesPane.machineId : undefined,
   ]);
   const connectionNotice = machineConnection.notice;
-  // A terminal session has no conversation, so nothing below that reads one
-  // from GJC runs for it; `chatId` is the selection those reads follow. A terminal
-  // agent whose transcript is read (Claude Code, omp) has a chat screen beside its
-  // terminal: its conversation is read, but GJC's own reads (goal, subagents, git,
-  // commands) are not, so `selectedSessionId` leaves it out.
   const terminalRuntime = selectedSession ? runsInTerminal(selectedSession) : false;
-  // a phone reaches no terminal: there an agent whose transcript Gajae reads shows as its chat,
-  // even one (Claude Code) whose window offers only the terminal
   const agentTerminalReachable = backend.terminalSessions === true;
   const agentChat =
     terminalRuntime &&
@@ -777,19 +693,14 @@ export default function App() {
       : null;
   const terminalSession = terminalRuntime && !agentChat ? selectedSession : null;
   const chatId = terminalSession ? null : selectedId;
-  // an omp or Antigravity chat is a conversation like GJC's, with its agent's own features:
-  // GJC's reads (goal, subagents, git) follow what the session says it offers
   const rpcChat =
     selectedSession?.runtime === "omp-rpc" || selectedSession?.runtime === "antigravity-acp"
       ? selectedSession
       : null;
   const ompChat = selectedSession?.runtime === "omp-rpc" ? selectedSession : null;
-  // GJC down takes over the window only where GJC is needed: with nothing selected, or on a
-  // GJC session. Another agent's session stays open, its runtime is not GJC's.
   const gjcOffline = runtimeUnavailable && (!selectedSession || selectedSession.runtime === "gjc");
   const selectedCapabilities = selectedSession ? capabilitiesOf(selectedSession) : null;
   const selectedSessionId = terminalRuntime || !selectedCapabilities?.goal ? undefined : selectedSession?.id;
-  // a terminal session offers the folder's git panel as its catalog entry says, like any other
   const gitSessionId = !selectedCapabilities?.git ? undefined : selectedSession?.id;
   const agentEntry = agentChat ? agentCatalogEntry(agentChat.agentKind ?? "claude") : null;
   const agentSurface =
@@ -798,7 +709,6 @@ export default function App() {
         ? (agentSurfaces[agentChat.id] ?? agentEntry.defaultSurface)
         : "chat"
       : null;
-  // an RPC chat has no terminal of its own here: it always shows its conversation
   const viewSurface = agentSurface ?? (rpcChat ? "chat" : surface);
   const setViewSurface = useCallback(
     (next: SessionSurface): void => {
@@ -806,7 +716,6 @@ export default function App() {
         setSurface(next);
         return;
       }
-      // the agent's terminal stays attached once shown, so switching back to it is instant
       if (agentSurface === "terminal") setAgentTerminalShown(agentChat.id);
       setAgentSurfaces((current) => ({ ...current, [agentChat.id]: next }));
     },
@@ -816,7 +725,6 @@ export default function App() {
   const selectedSessionRef = useRef(selectedSession);
   selectedSessionRef.current = selectedSession;
   selectedIdRef.current = selectedId;
-  // Shortcuts that would steal keys from a terminal check this.
   const shownSurface = terminalSession ? "terminal" : viewSurface;
   useEffect(() => {
     surfaceRef.current = shownSurface;
@@ -876,12 +784,8 @@ export default function App() {
   );
 
   const liveSubagents = useLiveSubagents(backend, selectedSessionId, inspectorOpen);
-  // an omp chat lists its subagents in a panel of its own (P6)
   const ompSubagents = useLiveSubagents(backend, ompChat?.id, subagentsOpen);
 
-  // Read state follows the selection, not the chat: a Claude Code session opens on
-  // its terminal (no chatId), and passing chatId left its finished turns unread
-  // in the sidebar and the inbox until the next reply.
   const { toggleInbox, openInbox, inboxCount } = useInbox(
     backend,
     selectedId,
@@ -892,9 +796,6 @@ export default function App() {
     setCenterView,
   );
 
-  // The main process cannot infer which session a focused window is showing from
-  // focus alone. Naming it lets notifications skip the turn being watched instead
-  // of pinging the user about their own screen.
   useEffect(() => {
     const bridge = window.agentControlDesktop?.settings;
     if (!bridge) return;
@@ -915,12 +816,9 @@ export default function App() {
     syncAppBadge(unreadCount);
   }, [unreadCount]);
 
-  // The folder is read when a session is selected, when one of its turns ends and when the window
-  // gets focus back: a terminal agent's status changes far too often to read it on each change.
   const turnEnds = useTurnEnds(selectedSession?.id, selectedSessionStatus);
   const selectedGit = useGitStatus(backend, gitSessionId, turnEnds);
 
-  // a terminal session's changed files open beside its terminal, and follow its turns
   const diffTargetId = terminalSession ? (selectedCapabilities?.git ? terminalSession.id : null) : chatId;
   const { diff, diffLoading, refreshDiff, followedReads, diffScope, setDiffScope } = useDiff(
     backend,
@@ -976,7 +874,6 @@ export default function App() {
     }
   }
 
-  // The preload object is frozen, so this is one reference for the process's life.
   const repoBridge: RepoDesktopBridge | null =
     window.agentControlDesktop?.repo ?? null;
   const parallelBridge: ParallelDesktopBridge | null =
@@ -999,22 +896,12 @@ export default function App() {
     sessionGrouping.collapsedProjects,
   );
 
-  // Nothing is hidden any more: a request the composer is still holding was never
-  // sent, so it cannot appear here, and anything that did reach GJC is an ordinary
-  // user message.
   const selectedTranscript = selectedId
     ? (transcripts[selectedId] ?? EMPTY_TRANSCRIPT)
     : EMPTY_TRANSCRIPT;
   const selectedDeliveryAttempts = selectedId
     ? messageDeliveryTrackerRef.current!.snapshot(selectedId)
     : [];
-  // Queue state changes when the turn starts or ends, not on every streamed
-  // chunk. Keying this on transcript length re-listed the queue over the shared
-  // GJC connection for each chunk, which is what made sending feel slow.
-  // A permission the agent already withdrew is gone by the time a slow click
-  // arrives, and the backend rejects for it. Dropping that rejection left the
-  // dialog looking answered while nothing had been sent, so it surfaces like
-  // every other action failure.
   const resolveToolCall = useCallback(
     (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => {
       backend
@@ -1040,8 +927,6 @@ export default function App() {
     () => pendingToolApprovals(selectedTranscript),
     [selectedTranscript],
   );
-  // The waiting approval the number keys reach while focus is on no card: the one the banner
-  // above the composer points at, which is the one ⌘↵ answers.
   const activeApprovalId =
     viewSurface === "chat"
       ? (pendingApprovals.find((tool) => tool.id === focusedApprovalId) ?? pendingApprovals[0])?.id
@@ -1050,16 +935,11 @@ export default function App() {
     () => pendingQuestions(selectedTranscript),
     [selectedTranscript],
   );
-  // The call an agent keeps repeating with the same result, offered as a chip beside the turn status.
   const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
-  // One automatic nudge per run, then a stop and a summary request if it continues.
   const repeatedCallGuards = useRef(new Map<string, RepeatedCallGuardState>());
   const composerWrapRef = useRef<HTMLDivElement>(null);
-  // the composer's own handle: what the chip beside the turn status asks of it
   const composerHandleRef = useRef<ComposerHandle>(null);
 
-  // on a narrow window the browser or inspector is laid over the conversation and would hide a
-  // card waiting on the person: it closes once when a card arrives (use-cards-first.ts)
   const waitingCards = useMemo(
     () => waitingCardIds(pendingApprovals, pendingQuestionCards),
     [pendingApprovals, pendingQuestionCards],
@@ -1070,7 +950,6 @@ export default function App() {
     closeBrowser: () => setBrowserOpen(false),
     closeInspector: () => setInspectorOpen(false),
     closeLauncher: () => setLauncherOpen(false),
-    // the agent waits on the person in the browser, or the person drives it: a card does not close it
     browserHeld: handoffHoldsBrowser(browserHandoff),
   });
   const readArtifact = useCallback(
@@ -1135,8 +1014,6 @@ export default function App() {
 
   const openNewSessionDialog = useCallback(
     (prefill?: NewSessionPrefill, choice?: NewSessionChoice): void => {
-      // A second request remounts the dialog, which never runs its own cancel;
-      // the first request's screenshots are given back here instead.
       const abandoned = (newSessionRequestRef.current?.prefill?.images ?? []).flatMap(
         (image) => (image.token ? [image.token] : []),
       );
@@ -1153,8 +1030,6 @@ export default function App() {
     [],
   );
 
-  // ⌘T creates at once, so it reads the same default the dialog's first screen shows:
-  // the agent remembered in Settings → 새 세션, or the first installed one.
   const defaultNewSessionInput = useCallback(
     async (workspace: string, worktreeRoot?: string): Promise<NewSessionInput> => {
       const remembered = preferencesRef.current.newSession;
@@ -1164,7 +1039,6 @@ export default function App() {
         try {
           choice = initialChoice(await listAgents(), remembered);
         } catch {
-          // detection failed: GJC is the one agent a session needs no other program for
         }
       }
       const launch = choice.agentKind === "gjc" ? undefined : preferencesRef.current.agents?.[choice.agentKind]?.launch;
@@ -1178,14 +1052,11 @@ export default function App() {
     [backend],
   );
 
-  // a phone starts sessions only in the folders the host lists (design M5)
   const listSessionRoots = useMemo(
     () => (backend.listSessionRoots ? () => backend.listSessionRoots!() : undefined),
     [backend],
   );
 
-  // Files and search (design M6): a phone reads a local session's folder, its `@` names and the
-  // conversation search through the host, which checks each path and keeps hidden sessions out.
   const globalSearch = useMemo(
     () =>
       backend.searchTranscripts && backend.searchSessions
@@ -1224,7 +1095,6 @@ export default function App() {
     setSessions,
     setSelectedId,
     setTranscripts,
-    // a terminal agent opens on the screen its dialog chose, and that choice comes first next time
     (session, choice) => {
       setAgentSurfaces((current) => ({ ...current, [session.id]: choice.surface }));
     },
@@ -1250,8 +1120,6 @@ export default function App() {
     [backend, resolveSessionId],
   );
 
-  // A terminal agent's message goes straight to its terminal; its row appears once the agent
-  // writes it to its transcript (design §5.5), so nothing is echoed or queued here.
   const sendAgentMessage = useCallback(
     async (sessionId: string, text: string): Promise<MessageDelivery> => {
       const delivery = await backend.sendMessage(sessionId, { text, images: [], files: [] });
@@ -1361,10 +1229,6 @@ export default function App() {
     setResumingId(sessionId);
     setHistoryError("");
     setAppError("");
-    // The picker's job ends once a session is chosen. Keeping it open over the
-    // session it just opened hid the result, and the row exists either way --
-    // openHistorySession creates it before attaching -- so a refused attach is
-    // reported against the visible session rather than inside the dialog.
     setResumeOpen(false);
     setSelectedId(sessionId);
     try {
@@ -1382,7 +1246,6 @@ export default function App() {
     }
   }
 
-  /** Forks a session, at one of omp's entries when `entryId` is given; `rethrow` lets a dialog show the failure. */
   async function forkSession(session: AgentSession, entryId?: string, rethrow = false): Promise<void> {
     const navigationGeneration = navigationGenerationRef.current;
     try {
@@ -1405,11 +1268,6 @@ export default function App() {
     }
   }
 
-  /**
-   * Opens the chosen agent's chat in this folder and sends it the carried
-   * conversation. The host builds the context from the source transcript, so the
-   * window only picks the target.
-   */
   async function handoffSession(
     session: AgentSession,
     targetAgentKind: AgentKindId,
@@ -1445,11 +1303,6 @@ export default function App() {
     setAppError,
   );
 
-  // The sidebar is memoized so a streamed transcript chunk stops re-rendering it,
-  // measured at 1.1-1.7ms per pass. That only holds if its callbacks keep the same
-  // identity, and the handlers above are plain declarations rebuilt on every render.
-  // Routing through a ref means the stable wrappers below always call the current
-  // ones instead of closing over a stale render's state.
   const handlers = {
     forkSession,
     resumeSession,
@@ -1464,10 +1317,6 @@ export default function App() {
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openNewSession = useCallback(
     (workspace?: string) => {
-      // The header's + starts where the user already is, not in the backend's
-      // working directory: the open session's workspace, else the selected
-      // project's root. A remote path is not a local directory, so a remote
-      // session falls back to the project instead of being used as the workspace.
       const target =
         workspace ??
         (selectedSession && !selectedSession.machineId
@@ -1480,17 +1329,12 @@ export default function App() {
     [openNewSessionDialog, selectedSession, activeProject],
   );
   const openSettings = useCallback(() => {
-    // Remote clients do not edit host preferences; the panel that does lives in
-    // the desktop app, where the runtime and workspace it changes also live. A
-    // phone gets its own sheet for what it keeps itself (design M7).
     if (backend.remoteAccess) {
       setPhoneSettingsOpen(true);
       return;
     }
     setSettingsOpen(true);
   }, [backend]);
-  // What only the host's settings answer, such as the permission mode behind an
-  // auto-denied tool: the phone's sheet has none of it, so a phone is told where it is.
   const openHostSettings = useCallback(() => {
     if (backend.remoteAccess) {
       setAppNotice(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
@@ -1515,10 +1359,6 @@ export default function App() {
     void handlersRef.current.renameSession(sessionId, title);
   }, []);
   const closeInspector = useCallback(() => setInspectorOpen(false), []);
-  // The inspector is memoized for the same reason as the sidebar: it is a child of the
-  // shell, so every streamed chunk re-runs it, and it scans the whole transcript to
-  // find the few rows it shows. Its callbacks have to keep their identity or the memo
-  // never holds.
   const resumeSelectedSession = useCallback(() => {
     const id = selectedIdRef.current;
     if (id) void handlersRef.current.resumeSession(id);
@@ -1526,12 +1366,8 @@ export default function App() {
   const openResumePickerStable = useCallback(() => {
     handlersRef.current.openResumePicker();
   }, []);
-  // Stable callbacks: the sidebar is memoized, and a new identity here would redraw
-  // the whole rail on every streamed chunk.
   const changeProject = useCallback((projectId: string) => {
     setSelectedProjectId(projectId);
-    // 전체 프로젝트 is not one repository, so the repository screen has nothing to
-    // show: leaving it open would have to pick a project the user never chose.
     if (projectId === ALL_PROJECTS_ID)
       setCenterView((view) => (view === "repository" ? "conversation" : view));
   }, []);
@@ -1580,8 +1416,6 @@ export default function App() {
     askSideFromComposer,
   } = useSideChat(backend, selectedCommands, commandsLoad !== "ready", surfaceRef, selectedSessionRef);
 
-  // Streaming re-renders the shell on every joined delta. These callbacks stay
-  // the same object so the memoized composer does not run again while a reply grows.
   const composerActionsRef = useRef({
     sendMessage,
     cancelRun,
@@ -1608,7 +1442,6 @@ export default function App() {
     const current = composerActionsRef.current;
     const session = current.session;
     if (!session) return Promise.resolve(undefined);
-    // `/btw` answers in the side panel instead of the conversation.
     const question = current.askSide ? sideQuestionText(input) : undefined;
     if (question !== undefined) {
       current.askSide?.(session.id, question);
@@ -1616,14 +1449,9 @@ export default function App() {
     }
     return current.sendMessage(session.id, input);
   }, []);
-  // A diff review is submitted as if typed into that session's composer, so a
-  // live turn holds or steers it exactly as Enter would.
   const submitReview = useCallback(
     (sessionId: string, text: string): void | Promise<ReviewSendResult> => {
       const target = sessionsRef.current.find((session) => session.id === sessionId) ?? null;
-      // A terminal has no composer to hold a request while a turn runs: the review is typed in as
-      // it would be by hand, and an agent waiting on a dialog does not take it, which the panel
-      // is told so it keeps the comments.
       if (target && runsInTerminal(target))
         return backend
           .sendMessage(sessionId, { text, images: [], files: [] })
@@ -1645,7 +1473,6 @@ export default function App() {
     onComposerConfigChange,
     onComposerCycleThinking,
   } = useComposerCallbacks(composerActionsRef);
-  // a `!` shell command's card stops just that command (omp's `abort_bash`)
   const onStopTool = useCallback(
     (toolId: string) => {
       const sessionId = toolId.split(":")[0];
@@ -1674,8 +1501,6 @@ export default function App() {
 
   const remoteViewOnly = remoteStatus?.permission === "view";
 
-  // The commands the empty conversation names as examples: only those this backend can run, so a phone is
-  // not pointed at `/compact`, `/resume` or `/model` and told "desktop only" when it tries.
   const emptyCommandExamples = (
     ompChat
       ? [can.compactSession && "/compact", can.sessionConfig && "/model"]
@@ -1686,16 +1511,8 @@ export default function App() {
     .filter(Boolean)
     .join(", ");
 
-  // The panels on the right of the conversation, or of a terminal session's terminal. The header holds
-  // one button for them all; it opens the list of panels (panel-launcher.tsx), which stands in the side
-  // slot while no panel is open and is replaced by the one chosen. Which panels a session can open, and
-  // when each is drawn, is what each header button and panel condition said before the list: the two
-  // are kept here, side by side.
-  // A terminal session has one screen and no conversation: of the chat's panels it has the browser, the
-  // files and the changed files, and `viewSurface` (the last choice of some chat) says nothing about it.
   const chatShown = !terminalSession && viewSurface === "chat";
   const sideChatOffered = Boolean(askSideBackend && !agentChat && selectedCapabilities?.sideQuestion);
-  // a terminal session reads the folder's git when its catalog entry says it can (the shell has none)
   const diffOffered = terminalSession
     ? Boolean(selectedCapabilities?.git)
     : !agentChat && (!rpcChat || Boolean(selectedCapabilities?.git));
@@ -1713,7 +1530,6 @@ export default function App() {
     setFilesPane((current) => ({ ...current, open: false }));
     setBrowserOpen(true);
   }, []);
-  // a terminal session on another machine lists that machine's folder (`filesPaneDirectory`)
   const openFilesPanel = useCallback((directory: string, machineId?: string, machineLabel?: string): void => {
     setLauncherOpen(false);
     setBrowserOpen(false);
@@ -1724,7 +1540,6 @@ export default function App() {
       ...(machineLabel ? { machineLabel } : {}),
     });
   }, []);
-  // a phone lists a local session's folder by paths inside it (design M6)
   const openSessionFilesPanel = useCallback((session: { id: string; workspace: string }): void => {
     setLauncherOpen(false);
     setBrowserOpen(false);
@@ -1755,14 +1570,10 @@ export default function App() {
     setBrowserOpen(false);
     setFilesPane((current) => (current.open ? { open: false } : current));
   }, [setSideOpen]);
-  // a panel's way back to the list: it, and any other open, give way to it
   const showPanelList = useCallback((): void => {
     closeSidePanels();
     setLauncherOpen(true);
   }, [closeSidePanels]);
-  // what the list offers this session: a panel only where its own button used to be, and a panel that
-  // is drawn on the conversation's screen only while that screen is up. A terminal session is offered
-  // the browser, the files and the changed files, and neither the tree nor the hand-off.
   const launcherActions: Omit<PanelLauncherProps, "onClose"> =
     selectedSession
       ? {
@@ -1772,7 +1583,7 @@ export default function App() {
                 onOpenFiles: () =>
                   openFilesPanel(selectedSession.workspace, terminalSession?.machineId, terminalSession?.machineName),
               }
-            : // a phone browses only this Mac's folders; another machine's stay on the desktop (design M6)
+            :
               backend.listSessionFiles && !selectedSession.machineId
               ? { onOpenFiles: () => openSessionFilesPanel(selectedSession) }
               : {}),
@@ -1800,8 +1611,6 @@ export default function App() {
       : {};
   const panelListOffered = panelLauncherItems(launcherActions).length > 0;
   const launcherShown = launcherOpen && panelListOffered && !sidePanelsShown;
-  // A panel opened some other way (a link, a tool row, ⌘⇧B), or nothing left to list: the list is done,
-  // and does not come back when that panel is closed again.
   if (launcherOpen && (sidePanelsShown || !panelListOffered)) setLauncherOpen(false);
   const togglePanels = useCallback((): void => {
     if (launcherShown || sidePanelsShown) {
@@ -1810,9 +1619,6 @@ export default function App() {
     } else setLauncherOpen(true);
   }, [closeSidePanels, launcherShown, sidePanelsShown]);
 
-  // ⌘K does more than search: the same words find what the window can do. Actions
-  // are built here, where the panels and the selected session are known; the dialog
-  // only matches and reports the pick.
   const searchActions = useMemo<SearchAction[]>(() => {
     const actions: SearchAction[] = [];
     if (can.createSession) {
@@ -1968,9 +1774,6 @@ export default function App() {
     ],
   );
 
-  // A repeat is only worth a word while its turn runs. Chat runtimes get the
-  // automatic nudge and stop below; terminal sessions keep stopping and steering
-  // as the user's own controls.
   const repeatChip = (() => {
     if (!repeatedCall || !selectedSession || !composerTurnLive(selectedSession, selectedTranscript)) return null;
     const offered = agentCapabilities(selectedSession, remoteViewOnly);
@@ -1983,9 +1786,6 @@ export default function App() {
           ? {
               onSteer: () => {
                 const root = composerWrapRef.current;
-                // A terminal agent's composer types into its terminal as it is. The chat composers
-                // (GJC, omp, Antigravity) read a `/steer ` prefix, which a held draft needs, and the
-                // composer puts it in itself.
                 if (agentChat || !composerHandleRef.current?.focusForSteer()) focusComposerInput(root);
               },
             }
@@ -1994,10 +1794,6 @@ export default function App() {
     );
   })();
 
-  // A chat agent that keeps making one call with one result gets one nudge. If the
-  // same call continues after that nudge, stop the turn and ask for a summary.
-  // Terminal sessions keep the manual chip: their composer types into a TUI, and
-  // an automatic message would be a command in somebody's shell.
   useEffect(() => {
     const session = selectedSession;
     if (!session) return;
@@ -2046,9 +1842,6 @@ export default function App() {
     }
   }, [cancelRun, remoteViewOnly, repeatedCall, selectedSession, selectedTranscript]);
 
-  // Where the notices are drawn: in the column the person is working in, so a side panel beside it
-  // (the in-app browser is a native view, drawn over the page) never covers the button that closes
-  // one. Exactly one of the `renderToasts` calls below answers for a given screen.
   const toastPlacement = appToastPlacement({
     gjcOffline,
     centerView,
@@ -2233,7 +2026,6 @@ export default function App() {
           onSubmitReview={remoteViewOnly ? undefined : submitReview}
         />
       ) : terminalSession && backend.remoteTerminals && (terminalSession.agentKind ?? "shell") === "shell" ? (
-        // another computer's shell on a phone (mobile M3/M4): the desktop's terminal bridge is not there
         <DeferredRemoteTerminalPane
           key={terminalSession.id}
           session={terminalSession}
@@ -2287,7 +2079,6 @@ export default function App() {
                 {...(panelListOffered ? { onBack: showPanelList } : {})}
               />
             ) : launcherShown ? (
-              // in the same slot as in a chat (kind and width), where nothing else is open
               <ResizableSidePanel kind="launcher">
                 <PanelLauncher {...launcherActions} onClose={closeLauncher} />
               </ResizableSidePanel>
@@ -2304,7 +2095,6 @@ export default function App() {
               refreshKey={followedReads + turnEnds}
               scope={diffScope}
               onScopeChange={setDiffScope}
-              // typed into the terminal, so only while the agent reports that it can take it
               onSubmitReview={remoteViewOnly || !selectedCapabilities?.send ? undefined : submitReview}
               {...(panelListOffered ? { onBack: showPanelList } : {})}
             />
@@ -2387,8 +2177,6 @@ export default function App() {
                   retrying:
                     selectedSession.status === "running" && selectedSession.retry !== undefined,
                 }}
-                // The line above the composer owns the turn's clock and step; the
-                // transcript never draws a second working row for plain work.
                 retry={selectedSession.retry}
                 onControlRetry={backend.controlRetry ? controlSelectedRetry : undefined}
                 compacting={selectedSession.phase === "compacting"}
@@ -2417,11 +2205,10 @@ export default function App() {
                 assistantKind={sessionAgentKind(selectedSession)}
                 emptyStateMeta={
                   agentChat
-                    ? // a terminal agent's chat reads its terminal: the app knows neither its model nor its commands
+                    ?
                       { workspace: selectedSession.workspace, recentWorkspaces: [selectedSession.workspace] }
                     : {
                         workspace: selectedSession.workspace,
-                        // before the runtime reports its state, the model menu already knows the model
                         modelDisplay:
                           selectedSession.modelDisplay ??
                           (() => {
@@ -2431,8 +2218,6 @@ export default function App() {
                           })(),
                         modelPending: true,
                         ...(emptyCommandExamples ? { commandExamples: emptyCommandExamples } : {}),
-                        // an RPC chat's folder is its process's: another folder is another session, from 새 세션
-                        // (and a device that cannot start one has no other folder to offer)
                         recentWorkspaces: rpcChat || !can.createSession ? [selectedSession.workspace] : recentWorkspaces,
                         ...(rpcChat || !can.createSession
                           ? {}
@@ -2729,8 +2514,6 @@ export default function App() {
           </div>
         </main>
       ) : (
-        // With no session, the browser opened for an agent's request for help (the banner, the
-        // notification) sits beside the empty screen, which keeps its way to a new session.
         <main
           className={`workspace workspace--empty${browserOpen && browserBridge ? " workspace--with-browser" : ""}`}
         >
@@ -2787,8 +2570,6 @@ export default function App() {
           onHandBack={() => void browserBridge.handBack(browserHandoff.paneId)}
         />
       )}
-      {/* After every header: the window's drag regions are laid in document order, so the grip and the
-          button, which are no-drag, are only clickable where no later header drags over them. */}
       {sidebarLayout.open ? (
         <SidebarGrip
           width={sidebarWidth}
@@ -2810,11 +2591,9 @@ export default function App() {
           onPickAction={runSearchAction}
           onClose={() => setSearchOpen(false)}
           onPick={(target) => {
-            // a terminal agent's hit is a row of its chat view: open that, not its terminal
             const picked = sessions.find((session) => session.id === target.sessionId);
             if (picked && runsInTerminal(picked) && picked.surfaces?.includes("chat"))
               setAgentSurfaces((current) => ({ ...current, [picked.id]: "chat" }));
-            // a title match names no message: it opens the session where it was left
             setRevealTarget(
               target.itemId === undefined
                 ? null
@@ -2826,9 +2605,6 @@ export default function App() {
           }}
         />
       )}
-      {/* One modal at a time. A link that arrives during the first run's
-          environment check waits until it closes: the session it starts needs
-          what the check is reporting on. */}
       {newSessionRequest && !settingsOpen && (
         <NewSessionDialog
           key={newSessionRequest.serial}
@@ -2870,8 +2646,6 @@ export default function App() {
           onClose={() => {
             setSettingsOpen(false);
             setSettingsTab("general");
-            // Choices the dialog saves on change, such as the new-session default,
-            // never pass through onSaved.
             void window.agentControlDesktop?.settings
               .getPreferences()
               .then(setPreferences)
@@ -2914,7 +2688,6 @@ export default function App() {
             refreshNeedsSignIn();
           }}
           onStartConversation={() => {
-            // first-run setup saved the agent new sessions open: the dialog starts on it
             const settingsBridge = window.agentControlDesktop?.settings;
             if (!settingsBridge) {
               openNewSessionDialog();
@@ -2927,25 +2700,17 @@ export default function App() {
           }}
         />
       )}
-      {/* Last, so it sits over every other dialog: ⌘/ works from wherever the user is. */}
       {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
     </LoginHintContext.Provider>
   );
 }
 
-/** What a terminal agent's chat may do here: a view-only remote device sends and stops nothing. */
 function agentCapabilities(session: AgentSession, viewOnly: boolean): SessionCapabilities {
   const capabilities = capabilitiesOf(session);
   return viewOnly ? { ...capabilities, send: false, cancel: false } : capabilities;
 }
 
-/**
- * The directory a file pane opens in. A remote pane lists the other machine, so a
- * local session's workspace is not a path there: open the remote session's own
- * workspace when that session runs on the same machine, and the machine's home
- * otherwise. A local pane keeps the session workspace it always had.
- */
 export function filesPaneDirectory(
   pane: { directory?: string; machineId?: string },
   session: { workspace: string; machineId?: string },

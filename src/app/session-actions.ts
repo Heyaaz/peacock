@@ -13,7 +13,6 @@ export interface SessionActionsContext {
   configOptions: Record<string, AgentConfigOption[]>;
   resolveSessionId: (sessionId: string) => Promise<string>;
   setAppError: (message: string) => void;
-  /** Mentions something that is not a failure; it goes by itself, where an error stays. */
   setAppNotice: (message: string) => void;
   setConfigOptions: Dispatch<SetStateAction<Record<string, AgentConfigOption[]>>>;
   setSessions: Dispatch<SetStateAction<AgentSession[]>>;
@@ -80,7 +79,6 @@ export function createSessionActions(context: SessionActionsContext) {
         await resolveSessionId(sessionId),
       );
       if (!level) {
-        // The model cannot do it: nothing went wrong, so this is said and let go.
         setAppNotice(t("현재 모델은 추론 effort 전환을 지원하지 않습니다."));
       }
     } catch (error) {
@@ -110,9 +108,6 @@ export function createSessionActions(context: SessionActionsContext) {
     sessionId: string,
     title: string,
   ): Promise<void> {
-    // The sidebar commits a rename from Enter or blur, so no caller holds this
-    // promise: a refused rename reached the renderer's unhandled-rejection queue as
-    // its only record. Reporting here also makes the promise it hands back resolve.
     try {
       await backend.renameSession(await resolveSessionId(sessionId), title);
     } catch (error) {

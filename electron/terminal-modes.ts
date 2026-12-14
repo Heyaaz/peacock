@@ -1,11 +1,3 @@
-/**
- * The terminal modes a replay must not lose.
- *
- * A replay is the tail of a shell's output, written into a view that starts empty. A program that
- * turned a mode on or off before the tail begins (bracketed paste, a hidden cursor, the alternate
- * screen, mouse reporting) told the old view and will not tell the new one, so the new view gets
- * the sequences that put it in the same modes first.
- */
 
 type Parse = "ground" | "escape" | "csi" | "private" | "bang";
 
@@ -13,7 +5,6 @@ type AltScreenMode = 47 | 1047 | 1049;
 type MouseProtocolMode = 1000 | 1002 | 1003;
 type MouseEncodingMode = 1005 | 1006 | 1015;
 
-/** Follows DEC private modes (`CSI ? … h/l`) through a stream, across chunk boundaries. */
 export class TerminalModeTracker {
   private cursorVisible = true;
   private applicationCursor = false;
@@ -22,11 +13,9 @@ export class TerminalModeTracker {
   private altScreen: AltScreenMode | null = null;
   private mouseProtocol: MouseProtocolMode | null = null;
   private mouseEncoding: MouseEncodingMode | null = null;
-  /** Where the stream stands in a sequence, carried from chunk to chunk. */
   private parse: Parse = "ground";
   private params = "";
 
-  /** Reads text as the terminal would: `?25l` hides the cursor, RIS and DECSTR put modes back. */
   feed(text: string): void {
     let at = this.parse === "ground" ? text.indexOf("\x1b") : 0;
     while (at !== -1 && at < text.length) {
@@ -46,7 +35,6 @@ export class TerminalModeTracker {
             this.parse = char === "?" ? "private" : char === "!" ? "bang" : "ground";
             break;
           case "bang":
-            // DECSTR: the cursor is shown again and cursor keys are normal
             if (char === "p") {
               this.cursorVisible = true;
               this.applicationCursor = false;
@@ -67,14 +55,12 @@ export class TerminalModeTracker {
     }
   }
 
-  /** A tracker in the same state, to read on from without disturbing this one. */
   clone(): TerminalModeTracker {
     const copy = new TerminalModeTracker();
     Object.assign(copy, this);
     return copy;
   }
 
-  /** The sequences that put a fresh terminal in the modes read so far. Nothing when they are the defaults. */
   restore(): string {
     let sequences = "";
     const set = (mode: number, on = true): void => {
@@ -100,10 +86,6 @@ export class TerminalModeTracker {
     this.mouseEncoding = null;
   }
 
-  /**
-   * `1;1004:1` sets mode 1 and mode 1004: a parameter is a mode, and what follows a colon is
-   * a subparameter of it.
-   */
   private apply(params: string, on: boolean): void {
     for (const param of params.split(";")) {
       const mode = param.split(":")[0]!;

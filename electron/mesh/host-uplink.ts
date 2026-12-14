@@ -29,7 +29,6 @@ import { requireRelayUrl } from "./relay-required.js";
 
 export interface PeacockHostUplinkOptions {
   store: MeshStore;
-  /** Opens a fresh `hc connect` byte transport to this Mac's local herdr-core. */
   openLocalHc: () => Promise<HcTransport>;
   log?: (message: string) => void;
 }
@@ -65,14 +64,9 @@ export class PeacockHostUplink {
 
   startIfEnabled(): void {
     const cfg = this.store.hostUplinkConfig;
-    // An enabled uplink with no address (a hand-edited file) has nowhere to connect; it waits for one.
     if (cfg.enabled && cfg.relayUrl !== "") void this.start(cfg.relayUrl);
   }
 
-  /**
-   * Turning the uplink on needs a relay, the one given or the one already stored, and throws before it changes
-   * anything when there is none. Turning it off, or only saving an address, does not.
-   */
   setConfig(enabled: boolean, relayUrl?: string): HostUplinkState {
     if (enabled) requireRelayUrl(relayUrl ?? this.store.hostUplinkConfig.relayUrl);
     const next = this.store.setHostUplinkConfig({
@@ -88,7 +82,6 @@ export class PeacockHostUplink {
 
   async issuePairing(): Promise<HostUplinkState> {
     const cfg = this.store.hostUplinkConfig;
-    // Checked before the uplink is switched on below, so a missing address leaves it off.
     requireRelayUrl(cfg.relayUrl);
     if (!cfg.enabled) {
       this.store.setHostUplinkConfig({ enabled: true });
@@ -207,7 +200,6 @@ export class PeacockHostUplink {
     this.stop();
   }
 
-  /** The paired devices behind the sessions open now, each once (a device may hold several). */
   private activeDeviceIds(): string[] {
     const ids = new Set<string>();
     for (const session of this.activeSessions) {
@@ -350,7 +342,6 @@ export class PeacockHostUplink {
       this.activeSessions.add(active);
       secured.onClose(() => {
         this.activeSessions.delete(active);
-        // Last seen when it left, so 최근 접속 counts from the end of a long session, not its start.
         this.store.touchPairedDevice(secured.remoteStatic);
       });
     } catch (error) {
@@ -359,7 +350,6 @@ export class PeacockHostUplink {
       try {
         link.close();
       } catch {
-        // ignore
       }
     }
   }

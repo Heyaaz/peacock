@@ -35,7 +35,6 @@ function hostOf(url: string): string {
   }
 }
 
-/** One line: what was asked, and how it ended. */
 function resultLine(request: BrowserHelpRequestView): string {
   const asked = request.reason ? t`요청: ${request.reason}` : t("에이전트의 도움 요청");
   const ended =
@@ -58,7 +57,6 @@ export function BrowserHandoffCard({
 }: {
   control: BrowserPaneControl;
   request: BrowserHelpRequestView | undefined;
-  /** The line about the request that ended last is still due. */
   showResult: boolean;
   onTake: () => void;
   onDecline: () => void;
@@ -139,7 +137,6 @@ export function BrowserHandoffCard({
   return null;
 }
 
-/** The same, outside the pane: it is closed or another view is up, and the person is wanted there. */
 export function BrowserHandoffBanner({
   kind,
   onOpen,

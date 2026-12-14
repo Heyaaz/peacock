@@ -203,16 +203,11 @@ export function useSendMessage(context: SendMessageContext) {
     let rendererEchoId: string | undefined;
     const text = input.text.trim();
     const prompt = text.replace(/^\/(?:steer|queue)(?:\s+|$)/u, "").trim();
-    // A steer waits as a composer chip until the runtime records it, so the
-    // window must not paint the bubble first and make the handoff look landed.
-    // GJC's own local echo still shows one as soon as it accepts the steer.
     const steerSubmission = /^\/steer(?:\s+|$)/u.test(text);
     if (!steerSubmission && prompt && (!text.startsWith("/") || /^\/(?:steer|queue)(?:\s+|$)/u.test(text))) {
       const echo: TranscriptItem = {
         id: `local-prompt-renderer-${crypto.randomUUID()}`,
         sessionId: resolvedSessionId, kind: "message", role: "user", content: prompt,
-        // Same clock format as the controller's rows, so the label does not
-        // change (오후 01:22 -> 13:22) when the confirmed row replaces this one.
         createdAt: new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()),
         streaming: false,
         ...(input.images.length ? { images: input.images } : {}),
@@ -226,9 +221,6 @@ export function useSendMessage(context: SendMessageContext) {
         return next;
       });
     }
-    // Answering the reader is part of sending: the transcript takes the view to the
-    // newest content, so the request they just made and the reply to it appear where
-    // they are looking instead of below a scroll position they had left behind.
     if (
       options.quiet !== true &&
       selectedIdRef.current === resolvedSessionId
@@ -277,19 +269,10 @@ export function useSendMessage(context: SendMessageContext) {
     }
   }
 
-  // A run-failure notice's 다시 시도 button: resends the session's own last request
-  // rather than making the user retype it. Text only -- the transcript does not
-  // keep the original attachments to resend alongside it.
-  // The transcript changes on every streaming chunk. Reading it through a ref keeps
-  // this callback — and the memoized row that receives it — the same across those
-  // chunks. The text is read when the button is pressed, not when the row rendered.
   sendMessageRef.current = sendMessage;
   const retryMessageDelivery = useCallback((attemptId: string): void => {
     const pending = messageDeliveryTrackerRef.current!.beginRetry(attemptId);
     if (!pending) return;
-    // A failed request leaves its optimistic echo behind while the failure row
-    // replaces it. Remove every matching echo before the retry adds a fresh one;
-    // otherwise the old echo resurfaces once the tracker confirms the retry.
     setTranscripts((current) => {
       const items = current[pending.sessionId];
       if (!items) return current;
@@ -299,15 +282,9 @@ export function useSendMessage(context: SendMessageContext) {
           .map((item) => item.id),
       );
       if (removedIds.size === 0) return current;
-      // The page read inside sendMessage preserves rows that arrived after its
-      // read version. A removed echo is not new content; clear its version so
-      // that preservation cannot resurrect it next to the durable row.
       const versions = transcriptItemVersionsRef.current.get(pending.sessionId);
       for (const id of removedIds) versions?.delete(id);
       const remaining = items.filter((item) => !removedIds.has(item.id));
-      // Do not use cacheTranscript here: it deliberately preserves optimistic
-      // echoes that the incoming list does not confirm, which would put the
-      // failed request's echo straight back.
       const next = { ...current, [pending.sessionId]: remaining };
       transcriptsRef.current = next;
       return next;

@@ -21,7 +21,6 @@ import {
 } from "./gjc-sdk-teardown.js";
 import { runtimeEnvironment } from "./runtime-path.js";
 
-/** The controller members the connection state and the CLI client's startup touch. */
 export interface ConnectionHost extends TeardownHost {
   workspace: string;
   configuredExecutable: string | undefined;
@@ -101,28 +100,12 @@ async function ensureStarted(host: ConnectionHost): Promise<void> {
   return host.startup;
 }
 
-/**
- * The CLI client, starting it if this is the first use.
- *
- * Replaces the old `requireConnection`: there is no liveness to check because no
- * process is held between calls.
- */
 export async function requireCli(host: ConnectionHost): Promise<GjcSdkCli> {
   await ensureStarted(host);
   if (!host.cli) throw new Error("GJC SDK session CLI is unavailable");
   return host.cli;
 }
 
-/**
- * Prepares the CLI client.
- *
- * There is nothing to connect to: the broker is started on demand by the CLI
- * itself, and every operation is its own process. "Ready" therefore means the
- * executable resolves and the broker answers a session list -- proof the app can
- * actually reach the runtime, without holding anything open. A runtime crash or
- * upgrade can no longer take the window's connection down with it, because there
- * is no connection to lose.
- */
 async function start(host: ConnectionHost): Promise<void> {
   const generation = ++host.generation;
   host.startupSessionRows = undefined;
@@ -150,7 +133,6 @@ async function start(host: ConnectionHost): Promise<void> {
       host.modelPreset,
     );
   } catch {
-    /* built-in profiles resolve their own defaults */
   }
   host.modelPresetThinking = profileThinking;
   const cli = new GjcSdkCli({
@@ -159,8 +141,6 @@ async function start(host: ConnectionHost): Promise<void> {
     env: runtimeEnvironment(),
     timeoutMs: STARTUP_TIMEOUT_MS,
   });
-  // The broker index doubles as the reachability check: it fails closed with a
-  // typed operational error when the broker cannot be started at all.
   const beforeIndex = await brokerIndexRevision();
   const rows = await cli.listSessions({ scope: "all" });
   const afterIndex = await brokerIndexRevision();
@@ -181,8 +161,6 @@ async function start(host: ConnectionHost): Promise<void> {
   queueMicrotask(() => {
     void host.recoverOwnedSessions();
   });
-  // Version is informational. Waiting for it held the first paint behind a
-  // second process after the broker had already answered.
   void publishRuntimeVersion(host, cli, generation);
 }
 

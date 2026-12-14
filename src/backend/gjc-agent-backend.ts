@@ -59,10 +59,6 @@ export class GjcAgentBackend implements AgentBackend {
   });
   private disposed = false;
 
-  /**
-   * Terminal sessions live in the app, not in GJC, so their list, rename, and
-   * delete go to the terminal bridge; every other call is a GJC session's.
-   */
   constructor(bridge: GjcDesktopBridge, terminal?: TerminalDesktopBridge) {
     this.bridge = bridge;
     this.terminal = terminal;
@@ -92,8 +88,6 @@ export class GjcAgentBackend implements AgentBackend {
       this.bridge.listSessions(),
       this.terminal?.listSessions().catch(() => []) ?? [],
     ]);
-    // herdr sessions reach the GJC list through the main process's router too; the terminal
-    // bridge's row is the one this window shows
     const terminalIds = new Set(terminals.map((session) => session.id));
     return [...sessions.filter((session) => !terminalIds.has(session.id)), ...terminals];
   }
@@ -110,7 +104,6 @@ export class GjcAgentBackend implements AgentBackend {
         ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
       });
     }
-    // an omp or Antigravity chat is a session of the main process's router, like GJC's
     if (input.runtime !== "gjc" && input.runtime !== "omp-rpc" && input.runtime !== "antigravity-acp")
       return Promise.reject(new Error("Hermes is not connected yet"));
     return this.bridge.createSession(input);
@@ -141,7 +134,6 @@ export class GjcAgentBackend implements AgentBackend {
   }
 
   confirmSessionRemoval(sessionId: string, action: "delete" | "hide"): Promise<boolean> {
-    // A terminal session has no history to keep, so hiding one is deleting it.
     if (this.terminal && isTerminalSessionId(sessionId))
       return this.terminal.confirmSessionRemoval(sessionId);
     return this.bridge.confirmSessionRemoval(sessionId, action);

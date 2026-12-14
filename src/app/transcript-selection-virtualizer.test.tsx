@@ -19,11 +19,6 @@ function message(id: string, content: string): TranscriptItem {
 
 const ITEMS = Array.from({ length: 6 }, (_, index) => message(`m-${index}`, `row ${index}`));
 
-/**
- * The virtualizer holds the view still when rows above it change size, by scrolling. With a
- * selection held, that correction toward the top must not read as the reader scrolling up and
- * end the hold that gives the view back.
- */
 describe("a selection held while the virtualizer corrects the scroll position", () => {
   let root: Root | undefined;
   let host: HTMLDivElement | undefined;
@@ -36,7 +31,6 @@ describe("a selection held while the virtualizer corrects the scroll position", 
   beforeEach(() => {
     slotHeight = 140;
     vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-    // happy-dom lays nothing out. Give the virtualizer a 400px viewport and rows it can measure.
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 800 });
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
@@ -94,7 +88,6 @@ describe("a selection held while the virtualizer corrects the scroll position", 
         scrollTop = Number(value);
       },
     });
-    // What the browser does with a programmatic scroll: the position moves, an event follows.
     element.scrollTo = ((options: ScrollToOptions) => {
       scrollTop = Number(options.top);
     }) as typeof element.scrollTo;
@@ -107,8 +100,6 @@ describe("a selection held while the virtualizer corrects the scroll position", 
       document.getSelection()?.selectAllChildren(element);
     });
 
-    // The rows above the view turn out shorter than their estimates; the virtualizer scrolls up
-    // to keep what is in view where it was.
     slotHeight = 100;
     await paint([...ITEMS]);
     await paint([...ITEMS.slice(0, 5), message("m-5", "row 5 again")]);

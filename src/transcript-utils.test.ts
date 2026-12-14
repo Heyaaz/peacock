@@ -169,8 +169,6 @@ describe("currentTurnWork", () => {
     );
     expect(thought).toMatchObject({ kind: "thinking" });
     expect(gajaeEmoticonFor("thinking")).toBe("coding");
-    // The old default was "응답 대기 중". A running turn with nothing live yet
-    // is the agent thinking, not a paused wait.
     expect(currentTurnWork([user], { status: "running" })).toMatchObject({
       kind: "thinking",
     });
@@ -351,7 +349,6 @@ describe("currentTurnWork", () => {
       GAJAE_PROGRESS_ROW_HEIGHT,
     );
 
-    // Opening a finished session never watched here must not invent a duration.
     expect(
       resolveTurnProgress(items, { status: "idle" }, "session-1", undefined, 5_000).progress,
     ).toBeNull();
@@ -429,7 +426,6 @@ describe("currentTurnWork", () => {
       deny: { optionId: "no", name: "Reject" },
       allow: { optionId: "yes", name: "Allow" },
     });
-    // Still held: approval does not resume the clock.
     expect(approval.progress && elapsedTurnMs(approval.progress.clock, 9_000)).toBe(3_000);
   });
 
@@ -523,10 +519,6 @@ describe("copyableMessageText", () => {
 
 describe("attachmentSummaryText", () => {
   it("names the attached images so the bubble shows what was sent", () => {
-    // The prompt carries the paths inside a block addressed to the agent, and the
-    // bubble strips that block. With only a thumbnail left, an attachment the model
-    // did read looked like it was never sent -- and a path-only attachment showed
-    // nothing at all.
     expect(
       attachmentSummaryText(
         'inspect this\n\n<local-images>\n- "/tmp/shot.png"\n- "/tmp/two.png"\n</local-images>\nThe user attached these images. You MUST inspect every image with the read tool before responding.',
@@ -690,12 +682,6 @@ describe("mergeTranscriptItem", () => {
     }) as unknown as TranscriptItem;
 
   it("keeps a running tool call running when a rescan reports no outcome", () => {
-    // The live connection reports a tool call the moment it starts. A transcript rescan
-    // rebuilds the same row from the persisted file, where the broker writes no status on
-    // a tool block at all -- verified against a live session: 55 blocks, none with one --
-    // so a call still in flight comes back with nothing but the fact it was never
-    // resolved. Replacing the row wholesale let that overwrite 상태 and the card flipped to
-    // a finished state while the tool was still working.
     const merged = mergeTranscriptItem(
       [tool("call-1", "running")],
       tool("call-1", "cancelled"),
@@ -705,8 +691,6 @@ describe("mergeTranscriptItem", () => {
   });
 
   it("accepts a real outcome for a running tool call", () => {
-    // The guard above must not freeze a card: a rescan that carries an actual result still
-    // settles the row.
     expect(
       mergeTranscriptItem(
         [tool("call-1", "running")],
@@ -748,8 +732,6 @@ describe("mergeTranscriptItem", () => {
   });
 
   it("replaces a republished item instead of duplicating it", () => {
-    // A rescan re-sends a tool row when it finishes. Appending it again put the
-    // same call in the transcript twice.
     const items = [message("a", "one"), message("b", "running")];
     const merged = mergeTranscriptItem(items, message("b", "done"));
     expect(merged.map((i) => i.id)).toEqual(["a", "b"]);
@@ -762,10 +744,6 @@ describe("mergeTranscriptItem", () => {
   });
 
   it("keeps the local thumbnails when the persisted rebuild replaces the row", () => {
-    // Only this window holds the image bytes: the app reads the file and echoes the
-    // bubble with inline base64, while the persisted transcript stores just the path
-    // inside the prompt text. The rebuild therefore arrives with no `images`, and
-    // replacing the row wholesale erased the thumbnail the user had just seen.
     const local = {
       kind: "message",
       id: "local-prompt-1",
@@ -809,10 +787,6 @@ describe("mergeTranscriptItem", () => {
   });
 
   it("retires the streamed copy when the persisted rebuild of the same reply arrives", () => {
-    // The live stream names a reply `gjc-message-<messageId>`; the persisted
-    // rebuild names the same reply `shared-message-<rowId>`. An id-only match
-    // appended the rebuild as a new row, so one reply rendered twice -- once
-    // above and once below the tool card it wrapped.
     const items = [
       message("gjc-message-m1", "답이 나왔습니다."),
       message("call-1", "tool"),
@@ -837,9 +811,6 @@ describe("mergeTranscriptItem", () => {
   });
 
   it("retires the echoed request when its persisted rebuild arrives", () => {
-    // Aborting a turn republishes the tail, so the request the window echoed as
-    // `local-prompt-` met its `shared-message-` rebuild through the appended
-    // path and rendered as two identical bubbles.
     const echo = {
       ...message("local-prompt-9", "음 좀 고셔진거 같네"),
       role: "user" as const,
@@ -1008,9 +979,6 @@ describe("cacheTranscript", () => {
     ).toBe(false);
   });
   it("keeps a controller-echoed prompt or steer until the sync confirms it", () => {
-    // The controller echoes its own bubbles as `local-prompt-`; a persisted
-    // transcript sync that has not caught up yet must not erase them, or a
-    // just-sent message vanishes for seconds mid-turn.
     const echo = {
       ...message,
       id: "local-prompt-7",
@@ -1037,10 +1005,6 @@ describe("cacheTranscript", () => {
   });
 
   it("drops the echo when the confirming remote row was already on screen", () => {
-    // The persisted sync publishes the remote user row first, then a rescan
-    // republishes the same history. The echo has to retire against that already
-    // known row; requiring a newly seen id pinned it forever and the request
-    // rendered as two identical bubbles.
     const remote = {
       ...message,
       id: "shared-message-user-1",
@@ -1305,8 +1269,6 @@ describe("cacheTranscript", () => {
       "shared-message-old",
       "shared-message-new",
     ]);
-    // The old request keeps its own image, and the repeated request gets the
-    // image from the echo rather than losing it to the historical row.
     expect(
       settled["session-1"].map((item) =>
         item.kind === "message" ? item.images?.[0]?.name : undefined,
@@ -1409,8 +1371,6 @@ describe("summarizeToolRun", () => {
     expect(refused.failedCount).toBe(1);
     expect(refused.deniedCount).toBe(2);
     expect(refused.allCompleted).toBe(false);
-    // A refusal alone is no failure, but the call did not happen: the run is not "all completed",
-    // so it stays open for the hint a rule's refusal carries.
     const alone = summarizeToolRun([toolOf("e"), { ...toolOf("f"), status: "denied" }]);
     expect(alone.failedCount).toBe(0);
     expect(alone.deniedCount).toBe(1);
@@ -1493,7 +1453,6 @@ describe("groupTranscriptItems", () => {
     expect(blocks.map((block) => block.kind === "tools" && block.items.length)).toEqual([
       20, 20, 20, 1,
     ]);
-    // The block boundary is a chunk, not a new run: the cards remain in source order.
     const ids = blocks.flatMap((block) =>
       block.kind === "tools" ? block.items.map((entry) => entry.id) : [],
     );
@@ -1666,52 +1625,32 @@ describe("shouldFollowTranscript", () => {
     );
 
   it("leaves a small deliberate scroll up alone", () => {
-    // The bug this encodes, measured with real wheel events on a ~1200-block session:
-    // one notch moves 109px, the follow threshold is a third of a 477px viewport (159px),
-    // so the view was still "near the bottom" and the 120ms settle timer pulled it back.
-    // Net movement was 0px -- the scroll simply did not happen as far as the user could
-    // tell. Two notches (198px) cleared the threshold and worked, which is why this only
-    // showed up on small scrolls.
     expect(at(109, true)).toBe(false);
     expect(at(40, true)).toBe(false);
-    // A few fractional pixels are a landing, not a reading position: browser zoom and
-    // scrollTop rounding can leave the visual bottom 2-3px away.
     expect(at(TRANSCRIPT_BOTTOM_EPSILON_PX + 1, true)).toBe(false);
     expect(at(TRANSCRIPT_BOTTOM_EPSILON_PX, true)).toBe(true);
   });
 
   it("still absorbs the estimation error from unmounted rows", () => {
-    // Rows above the viewport are unmounted, so the scroll height is an estimate and a
-    // drag to the end can land a couple hundred pixels short. That is not a scroll away,
-    // and reading it as one leaves a blank band under the newest message with the
-    // 최신 내용으로 button stuck on screen.
     expect(at(200, false)).toBe(true);
     expect(at(158, false)).toBe(true);
     expect(at(0, false)).toBe(true);
   });
 
   it("resumes following once the view is back at the bottom", () => {
-    // Scrolling back down has to re-arm following, or new messages stop arriving in view
-    // for the rest of the session.
     expect(at(0, true)).toBe(true);
     expect(at(1, true)).toBe(true);
   });
 
   it("keeps a genuine scroll away from following", () => {
-    // Past one viewport nothing can explain the distance as estimation error.
     expect(at(2_000, false)).toBe(false);
     expect(at(478, false)).toBe(false);
-    // And with a gesture behind it, any distance counts.
     expect(at(400, true)).toBe(false);
   });
 });
 
 describe("transcriptScrollIntent", () => {
   it("reverses an upward scroll intent as soon as the user heads back down", () => {
-    // Keeping the earlier upward gesture active until an exact 0-1px landing left the
-    // 최신 내용으로 chip stuck when a trackpad coasted to 2-40px from the bottom.
-    // Direction reversal is the intent: once the wheel heads toward the latest content,
-    // virtualization slack may finish the last few pixels for it.
     expect(transcriptScrollIntent(true, 109)).toBe(false);
     expect(transcriptScrollIntent(true, 1)).toBe(false);
   });
@@ -1773,10 +1712,6 @@ describe("mergeDiscoveredSessions", () => {
   });
 
   it("adds newly discovered CLI sessions while keeping live local state", () => {
-    // The named concern is that a refresh must not discard what this window
-    // tracks about an open row. Status is excluded: the main process already
-    // decides whether a row's own turn or its transcript is the authority, so
-    // preferring the on-screen copy here only re-pinned a stale value.
     expect(
       mergeDiscoveredSessions(
         [{ ...session("open", "running"), model: "opus" }],
@@ -1792,8 +1727,6 @@ describe("mergeDiscoveredSessions", () => {
   });
 
   it("keeps a row that appeared after the listing began, which the listing could not know", () => {
-    // A terminal agent session arrives by event while a slow first discovery is still
-    // running; the discovery answer predates it and must not take it off the rail.
     const listedSince = 1_000;
     expect(
       mergeDiscoveredSessions(
@@ -1809,8 +1742,6 @@ describe("mergeDiscoveredSessions", () => {
   });
 
   it("keeps the focused session when a refresh momentarily misses it", () => {
-    // Losing the open conversation from the list moves focus to another session,
-    // so a refresh that does not report it must not drop it.
     expect(
       mergeDiscoveredSessions(
         [session("open", "running"), session("other", "idle")],
@@ -1831,9 +1762,6 @@ describe("mergeDiscoveredSessions", () => {
   });
 
   it("takes the status discovery derived from the transcript", () => {
-    // Discovery reads run state from the session's transcript, which is the only
-    // account of work another process is driving. Preferring the on-screen value
-    // pinned a row to whatever it was listed as, so a working session read 완료.
     expect(
       mergeDiscoveredSessions(
         [session("a", "idle")],
@@ -1858,9 +1786,6 @@ describe("mergeDiscoveredSessions", () => {
   });
 
   it("refuses a discovered run state older than the live revision", () => {
-    // listSessions can answer with idle N after a live running N+1 already
-    // arrived. The rendered row rejects it; the queue release must use the same
-    // freshness rule instead of observing the stale idle.
     expect(discoveryRevisionIsFresh(2, 1)).toBe(false);
     expect(discoveryRevisionIsFresh(2, 2)).toBe(true);
     expect(discoveryRevisionIsFresh(2, 3)).toBe(true);
@@ -1908,7 +1833,6 @@ describe("selectionAfterFirstList", () => {
   it("keeps a session the user opened before the first list answered without it", () => {
     const late = [{ id: "gjc-1", unread: true, title: "old" }];
     expect(selectionAfterFirstList(late, "omp-new", [{ id: "omp-new" }])).toBe("omp-new");
-    // nothing chosen yet, or a choice that is gone: the first list decides
     expect(selectionAfterFirstList(late, null, [])).toBe("gjc-1");
     expect(selectionAfterFirstList(late, "gone", [])).toBe("gjc-1");
   });

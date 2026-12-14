@@ -46,7 +46,6 @@ export function useTranscriptStore(backend: AgentBackend) {
   const initialPageReadsRef = useRef(new Map<string, Promise<TranscriptPage | undefined>>());
   const transcriptPageInFlightRef = useRef(new Set<string>());
   const transcriptEventVersionsRef = useRef(new Map<string, number>());
-  /** Last revision applied by the 5s safety net, per session. */
   const transcriptRevisionsRef = useRef(new Map<string, string>());
   const transcriptItemVersionsRef = useRef(new Map<string, Map<string, number>>());
   const transcriptRequestEventVersionsRef = useRef(new Map<string, Map<string, number>>());
@@ -288,9 +287,6 @@ export function useTranscriptStore(backend: AgentBackend) {
       );
       return;
     }
-    // The latest view is a synchronization window: a revision stat can prove
-    // that nothing changed, and a changed revision only needs the delta. The
-    // bounded page remains the fallback when the backend cannot answer.
     if (backend.getTranscriptRevision && backend.getTranscriptChanges) {
       try {
         const revision = await backend.getTranscriptRevision(sessionId);
@@ -315,7 +311,6 @@ export function useTranscriptStore(backend: AgentBackend) {
           return;
         }
       } catch {
-        // Fall through to the bounded page read.
       }
     }
     await readTranscriptPage(sessionId, undefined, "tail", { kind: "latest" });

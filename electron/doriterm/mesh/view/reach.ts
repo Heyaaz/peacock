@@ -1,5 +1,3 @@
-// The reachability of a DAG as one bitset per record. Bitsets are indexed by arrival, so a grown record set extends
-// them instead of rebuilding them.
 
 import { DagError } from "./dag-error.js";
 
@@ -9,10 +7,6 @@ const EMPTY_BITS: Bits = new Uint32Array(0);
 
 export const bitAt = (bits: Bits, i: number): boolean => ((bits[i >>> 5] ?? 0) & (1 << (i & 31))) !== 0;
 
-/**
- * A past-closed set of one Reach as its arrival bits: membership and size, n/32 words instead of a Set of ids. Records
- * appended later are never in it (their bits lie past its words), so it stays exact as the history grows.
- */
 export class PastBits {
   readonly size: number;
   readonly #reach: Reach;
@@ -36,7 +30,6 @@ export class PastBits {
   }
 }
 
-/** Append-only ancestry: `inPast(of, id)` is `id ∈ past(of)`, in constant time, for every record appended so far. */
 export class Reach {
   readonly #arrival = new Map<string, number>();
   readonly #rows: Bits[] = [];
@@ -54,7 +47,6 @@ export class Reach {
     return this.#arrival.get(id);
   }
 
-  /** Adds a record whose prev records were all appended before it; a prev that was not is a broken caller. */
   append(id: string, prev: readonly string[]): number {
     this.#lastOf = undefined;
     this.#lastAt = -1;
@@ -79,7 +71,6 @@ export class Reach {
     return i;
   }
 
-  /** past(id) ∪ {id} as a bitset (a fresh copy). */
   closed(id: string): Bits {
     const at = this.#arrival.get(id);
     const out = new Uint32Array(this.#words);
@@ -92,7 +83,6 @@ export class Reach {
     return out;
   }
 
-  /** past(a) ∩ past(b) as bits. */
   common(a: string, b: string): PastBits {
     const aAt = this.#arrival.get(a);
     if (aAt === undefined) return this.#emptyPast;

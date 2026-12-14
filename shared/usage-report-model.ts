@@ -10,16 +10,7 @@ import type {
   UsageReportTotals,
 } from "./usage-report.js";
 
-/**
- * The pure half of the usage report: which days a range covers, how days fold into weeks and
- * months, which groups the chart names, and what the exported file holds.
- *
- * A day is a `YYYY-MM-DD` string. Calendar arithmetic runs on those strings in UTC, so it cannot
- * be moved by a daylight-saving change; only `localDayStart` reads the machine's zone, once, to
- * say which instants a day covers.
- */
 
-/** How many groups the chart names; every other group is drawn together as one. */
 export const TOP_GROUP_COUNT = 5;
 
 const DAY_MS = 86_400_000;
@@ -48,10 +39,6 @@ export function addUsageTotals(target: UsageReportTotals, source: UsageReportTot
   target.cost += source.cost;
 }
 
-/**
- * The interval a range opens on when none is chosen: days for a week or a month, weeks for a
- * quarter, months for a year, so the chart has between 7 and 30 bars.
- */
 export function defaultUsageInterval(range: UsageReportRange): UsageReportInterval {
   if (range === "90d") return "week";
   if (range === "12m") return "month";
@@ -67,18 +54,15 @@ function dayOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** The day `count` days after `day` (before, when negative). */
 export function addDays(day: string, count: number): string {
   return dayOf(dayMs(day) + count * DAY_MS);
 }
 
-/** The calendar day of an instant in this machine's zone. */
 export function localDay(date: Date): string {
   const pad = (value: number, width = 2): string => String(value).padStart(width, "0");
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** The instant a local day begins, in this machine's zone. */
 export function localDayStart(day: string): number {
   const [year, month, date] = day.split("-").map(Number);
   return new Date(year ?? 1970, (month ?? 1) - 1, date ?? 1).getTime();
@@ -86,11 +70,6 @@ export function localDayStart(day: string): number {
 
 const RANGE_DAYS: Record<Exclude<UsageReportRange, "12m">, number> = { "7d": 7, "30d": 30, "90d": 90 };
 
-/**
- * The local days a range covers, today included. A number of days ends today and starts that many
- * days back. Twelve months are twelve calendar months, this one among them, so a monthly chart
- * never opens on a month that is cut short.
- */
 export function usageRangeDays(range: UsageReportRange, now: Date): { from: string; to: string } {
   const to = localDay(now);
   if (range === "12m") {
@@ -104,12 +83,10 @@ export function usageRangeDays(range: UsageReportRange, now: Date): { from: stri
   return { from: addDays(to, -(RANGE_DAYS[range] - 1)), to };
 }
 
-/** The instants a range covers: from the first day's start up to, not including, the day after the last. */
 export function usageRangeBounds(days: { from: string; to: string }): { fromMs: number; toMs: number } {
   return { fromMs: localDayStart(days.from), toMs: localDayStart(addDays(days.to, 1)) };
 }
 
-/** The first day of the period `day` falls in: the day itself, its Monday, or the first of its month. */
 export function bucketStart(day: string, interval: UsageReportInterval): string {
   if (interval === "day") return day;
   if (interval === "month") return `${day.slice(0, 7)}-01`;
@@ -124,13 +101,11 @@ function lastDayOfMonth(first: string): string {
 }
 
 export interface UsagePeriodSpan {
-  /** The period's own first day, which `start` is when the range cuts it short. */
   bucket: string;
   start: string;
   end: string;
 }
 
-/** The periods that tile `from`..`to`: weeks start on Monday, and the ends of the range cut the first and last. */
 export function usagePeriodSpans(from: string, to: string, interval: UsageReportInterval): UsagePeriodSpan[] {
   const spans: UsagePeriodSpan[] = [];
   let start = from;
@@ -145,7 +120,6 @@ export function usagePeriodSpans(from: string, to: string, interval: UsageReport
   return spans;
 }
 
-/** One log row already summed over one local day and one group. */
 export interface UsageDayRow extends UsageReportTotals {
   day: string;
   key: string;
@@ -158,10 +132,6 @@ function lastSegment(folder: string): string {
   return (index >= 0 ? trimmed.slice(index + 1) : trimmed) || folder;
 }
 
-/**
- * What a group is called: a model by its name, a project by the last segment of its folder (the
- * whole path as `title`), an agent role as GJC wrote it. The window words the roles itself.
- */
 export function groupDisplay(
   groupBy: UsageReportGroupBy,
   key: string,
@@ -172,11 +142,6 @@ export function groupDisplay(
   return { name: name || key };
 }
 
-/**
- * Groups that would read the same get told apart: one model served by several providers
- * (`gpt-6.1-sol` through two gateways) says which provider, and two projects with the same folder
- * name say their parent folder too.
- */
 export function distinctGroupNames(groupBy: UsageReportGroupBy, groups: UsageReportGroup[]): UsageReportGroup[] {
   if (groupBy === "agent") return groups;
   const seen = new Map<string, number>();
@@ -201,10 +166,6 @@ function compareGroups(left: UsageReportGroup, right: UsageReportGroup): number 
   );
 }
 
-/**
- * Folds the per-day rows into the report a query asks for. Every period of the range is present,
- * empty ones included, and the groups are ranked by total tokens, largest first.
- */
 export function buildUsageReport(
   rows: readonly UsageDayRow[],
   query: UsageReportQuery,
@@ -266,26 +227,18 @@ export function buildUsageReport(
 export interface UsageChartBar {
   start: string;
   end: string;
-  /** Tokens of each charted group in this period, in the order of `UsageChartModel.top`. */
   segments: number[];
-  /** Tokens of every group the chart does not name. */
   other: number;
   total: number;
 }
 
 export interface UsageChartModel {
-  /** The largest groups that used any tokens, in rank order: they own the chart's colors. */
   top: UsageReportGroup[];
   hasOther: boolean;
   bars: UsageChartBar[];
-  /** The tallest bar. */
   max: number;
 }
 
-/**
- * The chart's bars: each period's tokens split between the largest groups of the whole range and
- * the rest, so a bar's pieces always add up to the period's total.
- */
 export function usageChartModel(
   report: Pick<UsageReportAvailable, "groups" | "periods">,
   topCount = TOP_GROUP_COUNT,
@@ -316,7 +269,6 @@ export function usageChartModel(
   };
 }
 
-/** A round top for the value axis and the ticks up to it, about `target` steps apart. */
 export function axisTicks(max: number, target = 4): { top: number; ticks: number[] } {
   if (!(max > 0) || !Number.isFinite(max)) return { top: 1, ticks: [0, 1] };
   const rough = max / target;
@@ -327,22 +279,16 @@ export function axisTicks(max: number, target = 4): { top: number; ticks: number
   return { top: count * step, ticks: Array.from({ length: count + 1 }, (_, index) => index * step) };
 }
 
-/** One CSV cell: quoted when it needs it, and defanged when a spreadsheet would read it as a formula. */
 export function csvCell(value: string | number): string {
   if (typeof value === "number") return String(value);
   const text = /^[=+\-@\t\r]/u.test(value) ? `'${value}` : value;
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-/** CSV text with a byte-order mark, so a spreadsheet reads the Korean headings as UTF-8. */
 export function toCsv(rows: readonly (readonly (string | number)[])[]): string {
   return `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }
 
-/**
- * The report as CSV rows: one for each group in each period it made requests in. `input` is the
- * input that was not cached, so the token columns add up to the total.
- */
 export function usageReportCsvRows(
   report: Pick<UsageReportAvailable, "groups" | "periods">,
   headers: readonly string[],

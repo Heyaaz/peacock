@@ -37,7 +37,6 @@ export function Dropdown<T extends string>({
     };
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      // Consumed, so a dialog hosting this menu closes only after the menu is gone.
       event.preventDefault();
       setOpen(false);
     };
@@ -145,7 +144,6 @@ export function MessageCopyButton({
   onCopied,
 }: {
   text: string;
-  /** Called once the text is on the clipboard, never when the copy was refused. */
   onCopied?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -172,7 +170,6 @@ export function MessageCopyButton({
   );
 }
 
-/** Only `header`/`hunk` rows carry no line number; everything else does. */
 function diffLineNumberLabel(line: {
   oldLineNumber?: number;
   newLineNumber?: number;
@@ -240,14 +237,10 @@ function DiffFileBlock({
   );
 }
 
-/** How many diff lines a card shows before "모두 보기". */
 const DIFF_PREVIEW_LINES = 12;
 
 export function DiffView({ diff, path }: { diff: string; path?: string }) {
   const files = parseDiffFiles(diff);
-  // Single-file diffs (the common case: one edit/write tool call) default open,
-  // the way the collapsed-but-single summary always behaved. Multiple files
-  // default collapsed so a multi-file diff does not take over the screen.
   const singleFile = files.length <= 1;
   return (
     <>

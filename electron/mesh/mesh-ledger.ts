@@ -86,7 +86,6 @@ export class MeshLedgerService {
     return this.summary();
   }
 
-  /** Creates a self-signed CardBody for this machine to join another mesh. */
   createJoinCard(meshId: string, inviterSignPub: string, name?: string): Signed {
     const id = this.store.hostIdentity;
     const cardBody: CardBody = {
@@ -104,7 +103,6 @@ export class MeshLedgerService {
     return signCard(cardBody, id.sign.secretKey);
   }
 
-  /** Admits a signed member card (e.g. from a peer Windows PC or Mac) into this mesh. */
   admitCard(card: Signed): MeshLedgerSummary {
     if (this.records.length === 0) this.foundMesh();
     const id = this.store.hostIdentity;
@@ -131,10 +129,6 @@ export class MeshLedgerService {
     return { added: this.records.length - before, summary: this.summary() };
   }
 
-  /**
-   * Revokes a member by `signPub`. When `reason === "compromised"`, automatically gathers
-   * and revokes every member transitively admitted by `signPub` (subtree revocation).
-   */
   revokeMember(signPub: string, reason: RevokeReason = "revoke"): MeshLedgerSummary {
     if (this.records.length === 0) throw new Error("Mesh has not been founded yet");
     const view = viewOf(this.records);
@@ -143,7 +137,6 @@ export class MeshLedgerService {
     }
     const targets = new Set<string>([signPub]);
     if (reason === "compromised") {
-      // BFS over admitter lineage to include every downstream machine admitted by the compromised key
       let changed = true;
       while (changed) {
         changed = false;
@@ -193,7 +186,6 @@ export class MeshLedgerService {
     return this.summary();
   }
 
-  /** Resets the local mesh ledger (leave mesh). */
   leaveMesh(): MeshLedgerSummary {
     this.records = [];
     this.persist();
@@ -291,7 +283,6 @@ export class MeshLedgerService {
         );
       }
     } catch {
-      // fresh ledger
     }
     return [];
   }

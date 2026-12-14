@@ -1,7 +1,4 @@
-/* The phone's own sheets and fields (design M5-M7): kept beside the components that use them, so
-   the remote client's additions do not grow App.css. */
 
-/* A sheet rises from the bottom on a phone and sits as a small dialog on a wider window. */
 .phone-settings-sheet {
   width: min(440px, calc(100vw - 40px));
   padding: 20px;
@@ -73,7 +70,6 @@
   }
 }
 
-/* The new-session dialog's folder list on a phone (design M5). */
 .new-session-field__note {
   margin: 0;
   color: var(--text-tertiary);

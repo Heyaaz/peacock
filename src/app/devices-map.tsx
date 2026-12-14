@@ -3,24 +3,7 @@ import { Laptop, Lock, Monitor, MonitorSmartphone, Plus, Smartphone } from "luci
 import { t } from "../i18n";
 import { mapHeight, mapLinks, type LinkPath, type LinkTone, type MapNode, type MapNodeKind } from "./device-connections-model";
 
-/**
- * The connection map of 기기 연결: this Mac in the middle, the devices that reach it on
- * the left, the other computers it reaches on the right, and one line per connection.
- *
- * A line says two things at a glance. Its stroke is the path: solid for a direct
- * Tailscale connection, dashed with a lock for one through the relay server (encrypted
- * end to end, so the server cannot read it). Its color is the state: green connected,
- * yellow connecting, red a problem, grey idle or off. A connected line carries moving
- * dots, which stop for reduced motion.
- *
- * The layout is computed rather than measured: every node has the same height, so each
- * line's ends follow from the node's index, and only the canvas width is read (to keep
- * the SVG's units in pixels, so dashes are not stretched). A narrow page stacks the
- * columns instead (a container query in App.css), and each node then shows its own
- * small line.
- */
 
-/** The width assumed until the canvas is measured (and in markup rendered without a DOM). */
 const ASSUMED_WIDTH = 640;
 
 const percent = (fraction: number): number => Math.round(fraction * 1000) / 10;
@@ -29,10 +12,8 @@ export interface DevicesMapProps {
   deviceName: string;
   incoming: readonly MapNode[];
   computers: readonly MapNode[];
-  /** The selected node's key, `"self"` for this Mac, or null. */
   selected: string | null;
   onSelect: (key: string) => void;
-  /** An empty column's button: the add-device flow, opened at that kind of device. */
   onAdd: (kind: "phone" | "computer") => void;
 }
 
@@ -166,7 +147,6 @@ function NodeIcon({ kind }: { kind: MapNodeKind }) {
   return <Laptop size={15} aria-hidden="true" />;
 }
 
-/** A node's own short line, for the stacked layout where the map's lines are not drawn. */
 export function LinkGlyph({ path, tone, legend = false }: { path: LinkPath; tone: LinkTone; legend?: boolean }) {
   return (
     <span
@@ -181,7 +161,6 @@ export function LinkGlyph({ path, tone, legend = false }: { path: LinkPath; tone
   );
 }
 
-/** What the strokes and colors mean, under the map. */
 function MapLegend() {
   const tones: Array<[LinkTone, string]> = [
     ["connected", t("연결됨")],

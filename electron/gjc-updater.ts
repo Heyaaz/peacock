@@ -10,17 +10,6 @@ const UP_TO_DATE_PATTERN = /up[ -]to[ -]date|latest version|no updates?/iu
 
 type UpdateRunner = (executable: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
 
-/**
- * Reads `gjc update --check` output.
- *
- * The command has no `--json` mode (confirmed on gjc/0.15.3), so its human text is the
- * only signal there is. That makes the order of evidence matter: a named version is a
- * fact the command stated, while the up-to-date phrase is a summary line that can be
- * left over from a progress step or a cached notice. Letting the phrase veto the named
- * version reported "no update" for output that offered one, which hid the update from
- * the user. A concrete version therefore wins, and the phrase only decides when no
- * version was offered.
- */
 export function parseGjcUpdateCheck(output: string): GjcUpdateStatus {
   const currentVersion = output.match(VERSION_PATTERN)?.[1]
   if (!currentVersion) throw new Error('GJC 업데이트 확인 결과에서 현재 버전을 읽지 못했습니다.')
@@ -43,10 +32,6 @@ export async function installGjcUpdate(executable: string, runner: UpdateRunner 
 }
 
 async function run(executable: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
-  // The updater receives the bare name `gjc` when no explicit path is configured.
-  // A Finder launch inherits only the system PATH, so it must spawn with the same
-  // interpreter/install directories as the session controller or every update
-  // check fails with ENOENT on a normally installed GJC.
   const result = await execFile(executable, args, {
     timeout: 5 * 60_000,
     maxBuffer: 4 * 1024 * 1024,

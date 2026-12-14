@@ -2,10 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-/** The rules of `.app-shell` and the sidebar's layout in the stylesheet, which jsdom cannot lay out. */
 const css = readFile(path.resolve(__dirname, "../App.css"), "utf8");
 
-/** The body of the first rule whose selector is exactly `selector`. */
 function rule(source: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const match = source.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`, "u"));
@@ -42,9 +40,7 @@ describe("a collapsed sidebar", () => {
     const block = source.match(/@media \(min-width: 721px\) \{([\s\S]*?)\n\}\n@media/u)?.[1];
     expect(block).toBeDefined();
     expect(block).toContain(".app-shell.is-sidebar-collapsed {\n    --sidebar-column: 0px;");
-    // hidden once closed, so Tab and a screen reader skip it; the border would stay a 1px line
     expect(block).toMatch(/\.is-sidebar-collapsed > \.sidebar \{[^}]*visibility: hidden;[^}]*border-right-width: 0;[^}]*\}/u);
-    // every header that can sit under the window buttons starts after them
     for (const header of [".chat-header", ".inbox-view__header", ".parallel-view__header", ".project-list__header", ".repo-view__header"])
       expect(block).toContain(header);
     expect(block).toContain("padding-left: var(--sidebar-collapsed-inset);");
@@ -53,13 +49,10 @@ describe("a collapsed sidebar", () => {
   it("gives the headers no inset while the connection line is up, which sits beside the window buttons instead", async () => {
     const source = await css;
     const block = source.match(/@media \(min-width: 721px\) \{([\s\S]*?)\n\}\n@media/u)?.[1] ?? "";
-    // every rule that moves a header over by the inset is held to the shell without the line
     const insets = [...block.matchAll(/([^{}]+)\{\s*padding-left: var\(--sidebar-collapsed-inset\);\s*\}/gu)];
     expect(insets).toHaveLength(1);
     expect(insets[0]![1]).toContain(".app-shell.is-sidebar-collapsed:not(.has-connection-banner)");
-    // the line takes the inset as its own margin, so it clears the buttons where the headers do not
     expect(block).toMatch(/\.is-sidebar-collapsed > \.connection-banner \{\s*margin-left: var\(--sidebar-collapsed-inset\);/u);
-    // and the shell wears the class the rule is held to
     expect(source).toContain(".app-shell.has-connection-banner {");
   });
 
@@ -70,10 +63,9 @@ describe("a collapsed sidebar", () => {
 
   it("hides its controls below 721px, where there is no such sidebar", async () => {
     const source = await css;
-    const hidden = source.match(/@media \(max-width: 720px\) \{\s*\/\*[^*]*\*\/\s*([^}]*)\{\s*display: none;/u)?.[1];
+    const hidden = source.match(/@media \(max-width: 720px\) \{\s*([^}]*)\{\s*display: none;/u)?.[1];
     expect(hidden).toContain(".sidebar-grip");
     expect(hidden).toContain(".sidebar-reveal");
-    // named by its row as well: `.icon-button` sets its own display further down the file
     expect(hidden).toContain(".sidebar-titlebar .sidebar-collapse");
   });
 });
@@ -81,9 +73,7 @@ describe("a collapsed sidebar", () => {
 describe("sidebar state dots", () => {
   it("gives working a non-hue cue and keeps unread clear of the green working dot", async () => {
     const source = await css;
-    // A 6px green dot alone disappears beside another state of a similar hue.
     expect(rule(source, ".session-state-dot--running")).toContain("box-shadow:");
-    // Frost's accent is teal; unread uses the palette's blue instead.
     expect(rule(source, ".unread-dot")).toContain("background: var(--info)");
   });
 

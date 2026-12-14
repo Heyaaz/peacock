@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-// wterm's stylesheet (its package exports it as `@wterm/dom/css` too, which TypeScript cannot resolve)
 import "@wterm/dom/src/terminal.css";
 import type { WTerm } from "@wterm/dom";
 import {
@@ -46,13 +45,9 @@ export interface GhosttyTerminalViewProps {
   active: boolean;
   hidden: boolean;
   session?: string;
-  /** Opens a Cmd/Ctrl+clicked terminal URL in Peacock's embedded browser pane (Shift opens system browser). */
   onOpenUrl?: (url: string) => void;
-  /** Opens a Cmd/Ctrl+clicked file path from terminal output in Peacock's read-only File Viewer. */
   onOpenFilePath?: (filePath: string) => void;
-  /** The notices to draw over the bottom of this terminal, inside it and so beside the panels next to it. */
   toasts?: ReactNode;
-  /** Called if libghostty WASM / WebGL2 initialization fails so the host can fall back to xterm.js. */
   onFallbackToXterm?: () => void;
   isSplit?: boolean;
   onSplitHorizontal?: () => void;
@@ -64,7 +59,6 @@ type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error
 
 let nextGhosttyToken = 100_000;
 
-/** A row's text and the cell column each character sits in: a wide character is one character and two cells. */
 function readRowCells(term: WTerm, row: number): CellText {
   const bridge = term.bridge;
   if (!bridge || row < 0 || row >= bridge.getRows()) return cellText([]);
@@ -139,7 +133,6 @@ export function GhosttyTerminalView({
   const [notice, setNotice] = useState("");
   const [attention, setAttention] = useState<TerminalAttentionEvent | null>(null);
 
-  // Built-in WTerm search state (Cmd+F)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -147,7 +140,6 @@ export function GhosttyTerminalView({
   const [searchActiveIndex, setSearchActiveIndex] = useState(-1);
   const [searchLimited, setSearchLimited] = useState(false);
 
-  // Context menu state
   const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
 
   useEffect(() => {
@@ -178,7 +170,6 @@ export function GhosttyTerminalView({
     }
   }, [hidden]);
 
-  // Run WTerm native search when query or case sensitivity changes
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -226,7 +217,6 @@ export function GhosttyTerminalView({
     let removeAttention = (): void => undefined;
     let destroyWterm = (): void => undefined;
     let removeDomListeners = (): void => undefined;
-    /** The shell runs on a remote machine, where a path from this computer means nothing. */
     let remote = false;
 
     const gate = createOutputGate({
@@ -296,8 +286,6 @@ export function GhosttyTerminalView({
       };
       termRef.current = term;
 
-      // Output pipeline: IPC -> OutputGate -> OutputPacer (16 KiB/frame + DEC 2026 hold)
-      //                  -> KittyPngTranscoder (PNG f=100 -> RGBA f=32) -> WTerm.write
       const kittyPng = new KittyPngTranscoder((bytes) => {
         if (!disposed) term.write(bytes);
       });
@@ -316,7 +304,6 @@ export function GhosttyTerminalView({
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
 
-      // Capture-phase key handler for Peacock terminal shortcuts + Korean 2-set Ctrl chords
       const onKeyDown = (event: KeyboardEvent): void => {
         const hangulCtrl = ctrlChordFromHangulKey(event);
         if (hangulCtrl !== null) {
@@ -327,7 +314,6 @@ export function GhosttyTerminalView({
         }
         const action = terminalKeyAction(event);
         if (!action) {
-          // On a Mac, Option+B types "∫" and wterm would send ESC then that. Meta is ESC then the key's own character.
           const kittyKeys = (term.bridge?.kittyKeyboardFlags?.() ?? 0) !== 0;
           const meta = kittyKeys ? null : optionMetaSequence(event);
           if (meta === null) return;
@@ -341,7 +327,6 @@ export function GhosttyTerminalView({
         if (action.kind === "send") {
           keySender.send(action.data);
         } else if (action.kind === "clear") {
-          // RIS / clear screen & scrollback
           term.write("\u001b[2J\u001b[3J\u001b[H");
         } else if (action.kind === "selectAll") {
           void term.selectAll();
@@ -356,8 +341,6 @@ export function GhosttyTerminalView({
         }
       };
 
-      // Cmd/Ctrl+click opens URLs in Peacock's embedded browser pane (Shift -> external browser)
-      // and file paths in Peacock's read-only File Viewer pane.
       const onClick = (event: MouseEvent): void => {
         if (!(event.metaKey || event.ctrlKey)) return;
         const coords = cellCoordsFromMouseEvent(host, term, event);
@@ -377,7 +360,6 @@ export function GhosttyTerminalView({
         onOpenFilePathRef.current?.(resolveTerminalFilePath(match.text, liveCwdRef.current));
       };
 
-      // Files dropped on the terminal and images pasted into it go in as paths, not to the chat composer.
       const removeFileInput = attachTerminalFileInput(host, {
         pathForFile: (file) => bridge.pathForFile(file),
         savePastedImage: (mimeType, data) => bridge.savePastedImage(mimeType, data),
@@ -505,7 +487,6 @@ export function GhosttyTerminalView({
     };
   }, [cwd, epoch, session]);
 
-  // Apply theme, font size, line height, and padding live without restarting the shell
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -514,7 +495,6 @@ export function GhosttyTerminalView({
     return () => cancelAnimationFrame(frame);
   }, [appearance.fontSize, appearance.lineHeight, appearance.padding, resolvedTheme]);
 
-  // Keep herdr-core's display facts (OSC 10/11/12) in sync when the theme changes without a focus cycle
   useEffect(() => {
     const id = liveIdRef.current;
     if (!id || backendRef.current !== "hc") return;

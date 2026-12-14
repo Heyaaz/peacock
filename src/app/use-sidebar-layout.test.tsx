@@ -11,7 +11,6 @@ import { useSidebarLayout, type SidebarLayout } from "./use-sidebar-layout";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
-/** The layout the hook gave the host in its last render. */
 const latest: { layout?: SidebarLayout } = {};
 const layout = (): SidebarLayout => latest.layout!;
 let frames: Array<() => void> = [];
@@ -48,7 +47,6 @@ async function mount(): Promise<void> {
   });
 }
 
-/** The frame the browser draws next, and the one after it. */
 async function drawFrames(count = 1): Promise<void> {
   for (let drawn = 0; drawn < count; drawn += 1) {
     const due = frames;
@@ -92,7 +90,6 @@ describe("a toggle from the keyboard", () => {
     await act(async () => layout().toggle({ instant: true }));
     expect(layout().open).toBe(false);
     expect(layout().still).toBe(true);
-    // not on the frame the width changes in, nor the one after it
     await drawFrames();
     expect(layout().still).toBe(true);
     await drawFrames();

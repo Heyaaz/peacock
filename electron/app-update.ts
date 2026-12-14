@@ -11,7 +11,6 @@ export interface GithubRepository {
   repo: string;
 }
 
-/** The slice of `fetch` the release check uses, so tests and Electron's `net.fetch` fit. */
 export type ReleaseFetch = (
   url: string,
   init: { headers: Record<string, string>; signal: AbortSignal },
@@ -20,12 +19,6 @@ export type ReleaseFetch = (
 const RELEASE_TIMEOUT_MS = 10_000;
 const VERSION_TAG = /^v?\d+\.\d+\.\d+/u;
 
-/**
- * The GitHub repository named by package.json's `repository` field.
- *
- * package.json is the one place the repository is written down, so the release
- * check reads it instead of carrying a second copy that could drift.
- */
 export function githubRepository(
   repository: unknown,
 ): GithubRepository | undefined {
@@ -43,13 +36,6 @@ export function githubRepository(
   return { owner: match[1]!, repo: match[2]! };
 }
 
-/**
- * Asks GitHub for the latest published release and compares it with this build.
- *
- * Every failure lands in `unknown`. A private repository answers 404 to an
- * unauthenticated client exactly like one with no release yet, so the two are the
- * same state here.
- */
 export async function checkLatestRelease(input: {
   currentVersion: string;
   repository: GithubRepository | undefined;
@@ -82,8 +68,6 @@ export async function checkLatestRelease(input: {
     return unknown("unreachable");
   }
   if (response.status === 404) return unknown("not-found");
-  // Unauthenticated API calls get 60 an hour per address, and GitHub answers an
-  // exhausted quota with 403 as often as with 429.
   if (response.status === 403 || response.status === 429)
     return unknown("rate-limited");
   if (response.status < 200 || response.status >= 300)
@@ -120,13 +104,6 @@ export async function checkLatestRelease(input: {
   };
 }
 
-/**
- * The macOS archive the in-app updater installs, plus its published checksum.
- *
- * Only this repository's own `releases/download` URLs qualify, and the checksum
- * must be published beside the archive, so a release cannot point the updater at
- * an unrelated file.
- */
 export function releaseAsset(
   release: Record<string, unknown>,
   repository: GithubRepository,
@@ -167,19 +144,11 @@ export interface AppUpdateMonitorOptions {
   currentVersion: string;
   repository: GithubRepository | undefined;
   fetch: ReleaseFetch;
-  /** The newest version already announced, kept across launches. */
   announced: { get(): string | undefined; set(version: string): void };
   notify(update: AvailableAppUpdate): void;
   now?: () => number;
 }
 
-/**
- * Holds the last release check and announces each newer version exactly once.
- *
- * A version counts as announced once the user has been shown it, by a
- * notification or by a check they ran themselves, so the next automatic check
- * stays quiet about it.
- */
 export class AppUpdateMonitor {
   private latest: AppUpdateStatus;
   private inFlight: Promise<AppUpdateStatus> | undefined;
@@ -193,7 +162,6 @@ export class AppUpdateMonitor {
     return this.latest;
   }
 
-  /** `notify` decides whether a newly found version raises a notification. */
   check(options: { notify: boolean }): Promise<AppUpdateStatus> {
     this.inFlight ??= this.run(options.notify).finally(() => {
       this.inFlight = undefined;
@@ -201,10 +169,6 @@ export class AppUpdateMonitor {
     return this.inFlight;
   }
 
-  /**
-   * Checks once shortly after launch and then on an interval, whenever `enabled`
-   * says so at that moment, so turning the preference off needs no restart.
-   */
   startAutomaticChecks(
     enabled: () => boolean,
     schedule: { firstDelayMs: number; intervalMs: number },
@@ -230,8 +194,6 @@ export class AppUpdateMonitor {
     const announced = this.options.announced.get();
     if (announced && compareGjcVersions(status.latestVersion, announced) <= 0)
       return status;
-    // The release was read; failing to record that it was shown must not turn the
-    // check into a failure. The cost is announcing it again after a relaunch.
     try {
       this.options.announced.set(status.latestVersion);
     } catch (error) {

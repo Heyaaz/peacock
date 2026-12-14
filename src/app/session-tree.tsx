@@ -13,10 +13,8 @@ const ROLE_LABEL: Record<SessionTreeEntry["role"], string> = {
 
 type Loaded = { state: "loading" } | { state: "ready"; entries: SessionTreeEntry[] } | { state: "failed"; error: string };
 
-/** Past this many entries the tree opens on its turns; the rest is one click away. */
 const LONG_TREE = 80;
 
-/** A row the summary view keeps: a message of yours, a divider, a retry label, or where the chat is. */
 function summaryRow(entry: SessionTreeEntry): boolean {
   return (
     entry.role === "user" ||
@@ -32,12 +30,6 @@ function errorText(error: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, "");
 }
 
-/**
- * "대화 트리": the conversation's entries as omp keeps them, branches indented under the point
- * they left, the current branch marked. Any entry: move the conversation there, in the same file
- * (the chat then shows that branch only). A message of yours: rewrite it (the conversation moves to
- * before it, its text in the composer), or fork a new chat that ends there.
- */
 export function SessionTreeDialog({
   load,
   onFork,
@@ -47,9 +39,7 @@ export function SessionTreeDialog({
 }: {
   load: () => Promise<SessionTreeEntry[]>;
   onFork?: (entry: SessionTreeEntry) => Promise<unknown>;
-  /** Moves the conversation to the entry; a user message's text goes to the composer. */
   onNavigate?: (entry: SessionTreeEntry) => Promise<unknown>;
-  /** Moves to omp's exact leaf when the tree can only show the position as an approximate row. */
   onNavigateLeaf?: (leafId: string) => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -57,7 +47,6 @@ export function SessionTreeDialog({
   const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  /** Leaves this dialog moved away from, newest last: the way back to where the chat was. */
   const [trail, setTrail] = useState<string[]>([]);
   useEffect(() => {
     let current = true;
@@ -90,12 +79,7 @@ export function SessionTreeDialog({
   };
   const allEntries = loaded.state === "ready" ? loaded.entries : [];
   const current = allEntries.find((entry) => entry.current);
-  /** omp's leaf, including the bookkeeping or notice entry the tree cannot show as a row. */
   const currentLeaf = current ? (onNavigateLeaf ? (current.leafId ?? current.id) : current.id) : undefined;
-  /**
-   * Moves the chat and reloads the tree in place, so another branch is one more click
-   * rather than a closed dialog. The leaf left behind goes on the trail for `goBack`.
-   */
   const navigate = async (busyId: string, work: () => Promise<unknown>): Promise<boolean> => {
     setBusy(busyId);
     setError("");

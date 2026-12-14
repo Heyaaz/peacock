@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GlobalSearchResult } from "../../shared/productivity-ipc";
 import { GlobalSearchDialog } from "./dialogs";
 
-/** The search dialog on a phone (design M6) asks the host, which answers with visible sessions only. */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

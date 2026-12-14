@@ -1,25 +1,3 @@
-/**
- * Walks first-run setup through the real app on a Mac that has never seen GJC: a
- * throwaway HOME (so no gjc on any lookup path), userData and GJC agent dir. Setup
- * opens on the agent choice (P5); GJC is one of the agents, not a requirement.
- *
- * `--agent=claude`: chooses Claude Code instead (the installed `claude`, linked
- * into a directory first on PATH) and creates its first session: no GJC install, no
- * sign-in, and the session's terminal starts in this run's own herdr-core. Claude
- * Code only starts; nothing is sent to a model.
- *
- * Default: the release download is served from here, as a stand-in `gjc` that
- * speaks GJC's install, `models` and `auth-broker login` contracts. The app's own
- * path does the rest: checksum, install into ~/.local/bin, reconnect, an API-key
- * sign-in answered over stdin, the provider's model profile saved, and the first
- * conversation dialog.
- *
- * `--real-gjc`: downloads the real latest release and starts a real Claude login,
- * stopping at GJC's question and cancelling it. No credential is entered.
- *
- * Both modes stub `shell.openExternal`, so no browser opens. Run after a build:
- * `npm run desktop:onboarding-smoke [-- --real-gjc] [--keep]` (`--keep` leaves the screenshots).
- */
 const { spawn } = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
@@ -34,12 +12,9 @@ else setImmediate(drive)
 function launch() {
   const appPath = path.resolve(__dirname, '..')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gajae-onboarding-smoke-'))
-  // herdr-core keeps its sockets under HOME (~/.local/state/herdr-core); a HOME inside
-  // TMPDIR makes them longer than a socket path may be, so HOME gets a short folder.
   const home = fs.mkdtempSync('/tmp/goh-')
   const agent = process.argv.find((argument) => argument.startsWith('--agent='))?.slice('--agent='.length) ?? 'gjc'
   if (agent !== 'gjc' && agent !== 'claude') throw new Error(`unknown --agent=${agent}`)
-  // Agents come first on PATH from here: only the one this run chooses, linked in.
   const bin = path.join(root, 'bin')
   fs.mkdirSync(bin)
   if (agent === 'claude') {
@@ -85,15 +60,10 @@ function launch() {
   const timer = setTimeout(() => child.kill('SIGTERM'), 600_000)
   child.on('exit', (code) => {
     clearTimeout(timer)
-    // The installed GJC starts its own broker and SDK helpers, which outlive the
-    // app, as does herdr-core with the agent in it. Every one of them runs from this
-    // run's throwaway folders: GJC from its HOME, hc from its userData, the agent from
-    // its PATH link.
     for (const folder of [root, home])
       try {
         require('node:child_process').execFileSync('/usr/bin/pkill', ['-f', folder])
       } catch {
-        // pkill exits 1 when nothing matched.
       }
 
     console.log(JSON.stringify(report ?? { error: 'no report' }, null, 2))
@@ -105,8 +75,6 @@ function launch() {
   })
 }
 
-// A stand-in for the release binary: GJC's --version, `models` before and after a
-// credential exists, and `auth-broker login zai` reading its key over readline.
 const FAKE_GJC = `#!/bin/sh
 agent="$GJC_CODING_AGENT_DIR"
 case "$1" in
@@ -165,7 +133,6 @@ function drive() {
   shell.openExternal = async (url) => {
     opened.push(url)
   }
-  // the folder picker answers with this run's project instead of a native dialog
   const project = path.join(root, 'project')
   fs.mkdirSync(project, { recursive: true })
   const { dialog } = require('electron')
@@ -207,7 +174,6 @@ function drive() {
       return true;
     })()`)
   const shot = async (name) => {
-    // capturePage returns the last composited frame, which can predate the DOM change.
     await wait(500)
     const image = await window().webContents.capturePage()
     fs.writeFileSync(path.join(root, `${name}.png`), image.toPNG())
@@ -222,8 +188,6 @@ function drive() {
   const readJson = (name) =>
     JSON.parse(fs.readFileSync(path.join(process.env.GAJAE_USER_DATA_DIR, name), 'utf8'))
 
-  // Claude Code chosen on a Mac without GJC: setup ends at once and the first session
-  // opens on Claude Code's terminal, in this run's project folder.
   async function claudeSession(agents, pick) {
     const claudeRow = agents.find((candidate) => candidate.name === 'Claude Code')
     assert(claudeRow && !claudeRow.disabled, 'Claude Code found')
@@ -253,7 +217,6 @@ function drive() {
     assert(gjcRows.every((row) => !row.required), `GJC's checks are not required: ${JSON.stringify(gjcRows)}`)
     step('environment', { ready: report.ready, rows: report.rows.map((row) => `${row.id}:${row.status}${row.required ? '' : ' (optional)'}`) })
     assert(report.ready, 'environment ready without GJC')
-    // the project folder comes from the stubbed picker
     assert(
       await run('(() => { const b = [...document.querySelectorAll(".new-session-dialog button")].find((x) => x.textContent.includes("선택…")); b?.click(); return Boolean(b); })()'),
       'folder picker',
@@ -263,7 +226,6 @@ function drive() {
       'project folder chosen',
     )
     await shot('1-new-session')
-    // the same dialog in the light theme: its controls must use theme colors, not dark literals
     await run('document.documentElement.dataset.theme = "light"')
     await shot('1b-new-session-light')
     await run('document.documentElement.dataset.theme = "dark"')
@@ -289,7 +251,6 @@ function drive() {
       60_000,
     )
     step('terminal', screen.replace(/\s+/gu, ' ').trim().slice(0, 160))
-    // GJC is neither installed nor chosen: no GJC connection state shows in the rail
     const footer = await run('document.querySelector(".sidebar-footer")?.textContent ?? ""')
     assert(footer.trim() === '설정' && !footer.includes('연결 중'), `the rail's footer holds only 설정, got ${footer}`)
     step('footer', footer)

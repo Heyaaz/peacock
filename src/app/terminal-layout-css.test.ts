@@ -4,7 +4,6 @@ import { TERMINAL_OPTIONS } from "./terminal-ghostty";
 
 const css = readFileSync("src/App.css", "utf8");
 
-/** The declarations of the first rule with exactly this selector, at the start of a line. */
 function rule(selector: string, from = 0): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const match = new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, "mu").exec(css.slice(from));
@@ -33,7 +32,6 @@ describe("the terminal inside the zoomed app shell", () => {
 
   it("gives the libghostty renderer the terminal's font and takes wterm's card look away", () => {
     const wterm = rule(".terminal-pane--ghostty .wterm");
-    // the same stack xterm is given
     expect(wterm).toContain(`--term-font-family: ${TERMINAL_OPTIONS.fontFamily};`);
     expect(wterm).toMatch(new RegExp(`--term-font-size:\\s*${TERMINAL_OPTIONS.fontSize}px;`, "u"));
     expect(wterm).toMatch(/--term-line-height:\s*1;/u);

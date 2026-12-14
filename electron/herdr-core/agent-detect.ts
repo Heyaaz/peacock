@@ -12,7 +12,6 @@ import type { AgentKindId } from "../../shared/agent-contract.js";
 import type { AgentAvailability } from "../../shared/terminal-ipc.js";
 import { hostText } from "../host-text.js";
 
-/** Runs an agent's version flag; `searchPath` is the PATH it runs with. */
 export type VersionRunner = (binary: string, args: readonly string[], searchPath?: string) => Promise<string | null>;
 
 const runVersion: VersionRunner = (binary, args, searchPath) =>
@@ -25,12 +24,6 @@ const runVersion: VersionRunner = (binary, args, searchPath) =>
     );
   });
 
-/**
- * The PATH a version flag runs with (P6): the executable's own folder, the login shell's PATH, then
- * this process's. An agent installed as a script (codex is `#!/usr/bin/env node`) needs its
- * interpreter, which a Finder-launched app's PATH does not have; npm and Homebrew put it next to
- * the script, and the user's shell knows where it is otherwise.
- */
 export function versionSearchPath(binary: string, loginPath: string | undefined, processPath: string | undefined): string {
   const seen = new Set<string>();
   return [path.dirname(binary), ...(loginPath ?? "").split(path.delimiter), ...(processPath ?? "/usr/bin:/bin").split(path.delimiter)]
@@ -38,7 +31,6 @@ export function versionSearchPath(binary: string, loginPath: string | undefined,
     .join(path.delimiter);
 }
 
-/** The first dotted version in what a version flag printed ("2.1.331 (Claude Code)", "omp v19.1.1"). */
 export function parseAgentVersion(output: string): string | undefined {
   return /\d+\.\d+(?:\.\d+)?/u.exec(output)?.[0];
 }
@@ -55,22 +47,14 @@ async function executable(file: string): Promise<{ mtimeMs: number } | undefined
 }
 
 export interface AgentDetectorOptions {
-  /** Directories to search, in order: this process's PATH, then the login shell's. */
   searchPath: () => Promise<readonly string[]>;
   home: string;
   version?: VersionRunner;
   catalog?: readonly AgentCatalogEntry[];
-  /** The executable the settings name for an agent: it wins over every search. */
   executableOf?: (id: AgentKindId) => string | undefined;
-  /** The login shell's PATH, for running version flags (see versionSearchPath). */
   loginPath?: () => Promise<string | undefined>;
 }
 
-/**
- * Finds each terminal agent as an absolute path: hc reads a bare `argv[0]` as one of its own
- * templates, and a Finder-launched app's PATH has none of the user's folders. A version answer is
- * kept per executable and its modification time, so a reinstall is noticed and nothing else re-runs.
- */
 export class AgentDetector {
   private readonly versions = new Map<string, { mtimeMs: number; version: string | null }>();
   private readonly catalog: readonly AgentCatalogEntry[];
@@ -88,7 +72,6 @@ export class AgentDetector {
   async detect(id: AgentKindId): Promise<AgentAvailability> {
     const entry = this.catalog.find((candidate) => candidate.id === id);
     if (!entry) return { id, name: id, installed: false, reason: hostText("알 수 없는 에이전트입니다") };
-    // the login shell is always there; the terminal decides which one
     if (entry.binaries.length === 0) return { id, name: entry.name, installed: true };
     const configured = this.options.executableOf?.(id);
     if (configured) {

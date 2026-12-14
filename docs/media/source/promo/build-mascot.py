@@ -4,7 +4,6 @@ from PIL import Image
 
 root = Path(__file__).resolve().parents[4]
 src = Image.open(root / "src/assets/peacock-icon.png").convert("RGBA")
-# The icon sits on a transparent margin; crop to the tile, as a square.
 left, top, right, bottom = src.getchannel("A").getbbox()
 side = max(right - left, bottom - top)
 cx, cy = (left + right) // 2, (top + bottom) // 2

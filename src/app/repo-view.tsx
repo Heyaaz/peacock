@@ -43,23 +43,9 @@ import { getLanguage, t } from "../i18n";
 import { ciLabel, githubFailureText } from "./github-labels";
 
 
-/**
- * The project-scoped repository screen.
- *
- * One project, three questions: what is on disk (branch, worktrees, changed file
- * counts), what is on GitHub (issues, pull requests, CI), and which session is
- * working in which worktree. Nothing on this screen writes: staging, committing,
- * pushing and opening a pull request stay on the session-scoped `DiffPanel`, which
- * owns the managed-worktree rules and asks before it touches a branch.
- *
- * The state-bearing shell is `RepoView`; the panels below it render straight from
- * their props, so every state a user can hit -- rejected IPC, the six GitHub
- * failures, loading, empty, populated -- can be rendered without an Electron bridge.
- */
 
 export type RepoViewTab = "overview" | "issues" | "pulls" | "branches";
 
-/** Local state first, then the two remote lists, then everything that exists locally. */
 const REPO_TABS: readonly RepoViewTab[] = [
   "overview",
   "issues",
@@ -80,27 +66,11 @@ export function repoTabLabel(tab: RepoViewTab): string {
   }
 }
 
-/**
- * One bridge read, as the body renders it.
- *
- * `failed` carries text rather than an error: a rejected promise is an IPC failure,
- * which is a different thing from the `GithubQuery` failure state a query answered
- * with, and `humanErrorMessage` is what keeps a credential that reached the message
- * off the screen.
- */
 export type RepoLoad<T> =
   | { status: "loading" }
   | { status: "ready"; value: T }
   | { status: "failed"; error: string };
 
-/**
- * A GitHub query that could not answer.
- *
- * The sentence names the cause, because each cause has a different fix, and the
- * redacted reason the query reported follows in parentheses when there is one: a
- * repository this account cannot see and a refused API call read the same way in
- * the sentence alone, and only one of them is worth retrying.
- */
 function githubFailureSentence(failure: GithubFailure): string {
   const detail = "detail" in failure ? failure.detail : "";
   return detail
@@ -112,7 +82,6 @@ function GithubFailureNotice({ failure }: { failure: GithubFailure }): ReactNode
   return <p className="repo-error">{githubFailureSentence(failure)}</p>;
 }
 
-/** What a start button can begin: a session for an issue, or one for a failing CI. */
 export type SessionStartTarget =
   | { kind: "issue"; issue: GithubIssueDetail }
   | { kind: "ci"; target: CiTarget; runs: number[] };
@@ -124,12 +93,6 @@ function sessionStartKey(target: SessionStartTarget): string {
     : `branch:${target.target.branch}`;
 }
 
-/**
- * The start in progress, or the reason the last one could not begin. A missing or
- * logged-out `gh`, or a folder that is not a repository, keeps the button disabled
- * beside the sentence: clicking again cannot change it. Anything else, such as a
- * run still in progress or a dropped connection, leaves the button to try again.
- */
 export type SessionStartState =
   | { key: string; status: "preparing" }
   | { key: string; status: "blocked"; reason: string; retry: boolean };
@@ -148,7 +111,6 @@ function SessionStartButton({
   target: SessionStartTarget;
   label: string;
   control: SessionStartControl;
-  /** Known before any click: why this start cannot work at all. */
   unavailable?: string;
 }) {
   const key = sessionStartKey(target);
@@ -180,7 +142,6 @@ function ciStartUnavailable(ci: RepoCiSummary): string | undefined {
     : undefined;
 }
 
-/** Sessions already started from this issue or pull; opening one beats starting another. */
 function LinkedSessions({
   sessions,
   onOpenSession,
@@ -208,7 +169,6 @@ function LinkedSessions({
   );
 }
 
-/** The overview's list of sessions started from GitHub work, with what each came from. */
 function WorkLinkRows({
   sessions,
   onOpenSession,
@@ -259,7 +219,6 @@ export function reviewLabel(review: GithubReviewState): string {
   }
 }
 
-/** One review's own state, which is not the pull's rolled-up `review`. */
 const REVIEW_ENTRY_LABELS: Record<GithubReview["state"], string> = {
   approved: "승인",
   "changes-requested": "변경 요청",
@@ -289,18 +248,10 @@ const MERGEABLE_LABELS: Record<GithubPullDetail["mergeable"], string> = {
   unknown: "확인 중",
 };
 
-/** `1.0` is a count written as if it were measured; `1` is the same count. */
 function trimTrailingZero(value: string): string {
   return value.endsWith(".0") ? value.slice(0, -2) : value;
 }
 
-/**
- * Counts in Korean units.
- *
- * A repository can report five figures of issues and the same five figures of pull
- * requests, and a five-digit badge is wider than the card holding it. The exact
- * number is what the tooltip is for; the badge stays one glyph run wide.
- */
 export function formatRepoCount(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0";
   const count = Math.trunc(value);
@@ -309,12 +260,6 @@ export function formatRepoCount(value: number): string {
   return t`${trimTrailingZero((count / 10_000).toFixed(1))}만`;
 }
 
-/**
- * Starts one bridge read and reports its outcome.
- *
- * `isActive` is the effect's cleanup flag: a read that lands after the user moved to
- * another tab or another project must not write over the state of the new one.
- */
 function startRead<T>(
   apply: (state: RepoLoad<T>) => void,
   start: () => Promise<T>,
@@ -343,7 +288,6 @@ export interface RepoOverviewPanelProps {
   onOpenSession: (sessionId: string) => void;
   onOpenDiff: (session: AgentSession) => void;
   onOpenUrl?: (url: string) => void;
-  /** Absent where sessions cannot be created from here. */
   start?: SessionStartControl;
 }
 
@@ -373,9 +317,6 @@ export function RepoOverviewPanel({
           </p>
         )}
         {repository.error && <p className="repo-error">{repository.error}</p>}
-        {/* Both sentences say nothing was read here, so they never appear
-            together: Git refusing the path is the only reason this project has
-            no repository, and a failed read reports itself instead. */}
         {!repository.repository && !repository.error && (
           <p className="repo-empty">{t("Git 저장소가 아닙니다.")}</p>
         )}
@@ -450,9 +391,6 @@ export function RepoBranchesPanel({
   onOpenSession,
   onOpenDiff,
 }: RepoBranchesPanelProps) {
-  // A snapshot that read nothing has nothing to draw, and two empty cards would
-  // claim the repository has no branches and no worktrees when the read is what
-  // did not happen.
   if (!repository.repository)
     return repository.error ? (
       <p className="repo-error">{repository.error}</p>
@@ -494,8 +432,6 @@ export function RepoBranchesPanel({
             ))}
           </ul>
         )}
-        {/* An empty list beside a failed read would state a fact the read did
-            not establish. */}
         {repository.branches.length === 0 && !repository.error && (
           <p className="repo-empty">{t("브랜치가 없습니다.")}</p>
         )}
@@ -504,13 +440,6 @@ export function RepoBranchesPanel({
   );
 }
 
-/**
- * The worktree rows both local tabs show.
- *
- * A worktree is where the work is, so the row carries the sessions that live in it
- * and the way into their changed files; a worktree nothing is running in is still a
- * row, it simply has no chip and no diff to open.
- */
 function WorktreeRows({
   worktrees,
   sessions,
@@ -577,7 +506,6 @@ function WorktreeRows({
 
 export interface RepoIssuesPanelProps {
   query: GithubQuery<GithubIssueSummary[]>;
-  /** Null until a row is picked; the list behind it is kept meanwhile. */
   detail: RepoLoad<GithubQuery<GithubIssueDetail>> | null;
   onSelect: (number: number) => void;
   onBack: () => void;
@@ -705,7 +633,6 @@ export function RepoPullsPanel({
   );
 }
 
-/** The back control lives with the detail it leaves, not with the list. */
 function DetailHeader({ onBack }: { onBack: () => void }) {
   return (
     <header className="repo-detail__header">
@@ -912,27 +839,17 @@ function PullDetailBody({
 }
 
 export interface RepoViewProps {
-  /** The selected project. */
   project: { root: string; name: string };
-  /** Every session of this project, in rail order. */
   sessions: AgentSession[];
-  /** Required to reuse the existing change-file panel. */
   backend: AgentBackend;
-  /** Null in a renderer with no desktop bridge (browser/remote client). */
   bridge: RepoDesktopBridge | null;
   onOpenSession: (sessionId: string) => void;
-  /**
-   * Opens the new-session dialog with these values; the session is created only
-   * when the user confirms there. Absent, the screen offers no way to start one.
-   */
   onStartSession?: (prefill: NewSessionPrefill) => void;
   onClose: () => void;
   onError: (message: string) => void;
-  /** Sends a diff review to the session: through its composer's rules, or into its terminal. */
   onSubmitReview?: (sessionId: string, text: string) => void | Promise<ReviewSendResult | void>;
 }
 
-/** Which session's changed files are open, and what has arrived for it. */
 export interface ChangesView {
   projectRoot: string;
   requestId: number;
@@ -942,7 +859,6 @@ export interface ChangesView {
   error: string;
 }
 
-/** A cached selection is actionable only in the project that opened it. */
 export function changesForProject(
   changes: ChangesView | null,
   projectRoot: string,
@@ -950,7 +866,6 @@ export function changesForProject(
   return changes?.projectRoot === projectRoot ? changes : null;
 }
 
-/** A fetched detail is visible only while its list selection is active. */
 export function detailForSelection<T>(
   selection: number | null,
   detail: T | null,
@@ -995,9 +910,6 @@ export function RepoView({
   const [startState, setStartState] = useState<SessionStartState | null>(null);
   const projectRootRef = useRef(project.root);
 
-  // The rail can switch projects under this screen. Nothing read for the previous
-  // root may stand in for the new one while it loads, so every read starts over --
-  // including the tabs the user is not looking at.
   useEffect(() => {
     projectRootRef.current = project.root;
     setRepository({ status: "loading" });
@@ -1012,9 +924,6 @@ export function RepoView({
     setStartState(null);
   }, [project.root]);
 
-  // One read per tab, keyed by the project the tab is reading. A tab the user comes
-  // back to re-reads: the local repository moves while the screen is open, and the
-  // GitHub lists have no push channel to refresh them from.
   useEffect(() => {
     if (!bridge) return;
     const root = project.root;
@@ -1130,17 +1039,12 @@ export function RepoView({
     );
   }
 
-  /**
-   * Reads what the dialog needs -- the worktrees as they are now, and for a CI the
-   * failed log -- then hands the values to the dialog. Nothing is created here.
-   */
   function startSession(target: SessionStartTarget): void {
     if (!bridge || !onStartSession) return;
     const root = project.root;
     const key = sessionStartKey(target);
     setStartState({ key, status: "preparing" });
     type Blocked = { blocked: string; retry: boolean };
-    // A failed Git read can pass; a folder that is not a repository stays one.
     const outsideGit = (repository: RepositorySnapshot): Blocked => ({
       blocked: repository.error ?? t("Git 저장소가 아니어서 worktree를 만들 수 없습니다."),
       retry: repository.error !== undefined,
@@ -1186,16 +1090,12 @@ export function RepoView({
   function selectTab(next: RepoViewTab): void {
     setTab(next);
     setStartState(null);
-    // A detail and a diff belong to the tab they were opened from; carrying either
-    // into another tab would show something the user did not ask for here.
     setIssueNumber(null);
     setPullNumber(null);
     setChanges(null);
   }
 
   function tabBody(): ReactNode {
-    // Project props can change before the reset effect runs. Never let the old
-    // project's selection or diff be actionable during that render.
     const currentChanges = changesForProject(changes, project.root);
     if (currentChanges)
       return (
@@ -1221,10 +1121,6 @@ export function RepoView({
           return <p className="repo-error">{repository.error}</p>;
         if (repository.status === "loading")
           return <p className="repo-view__status">{t("불러오는 중…")}</p>;
-        // A failed GitHub read is one card's problem, not the whole screen's: the
-        // local repository has already answered, and hiding it behind the same
-        // paragraph would take away the branch and worktree state the user can
-        // still act on.
         if (github.status === "failed")
           return (
             <>
@@ -1311,8 +1207,6 @@ export function RepoView({
     }
   }
 
-  // The header needs the local snapshot for the GitHub URL, so it is drawn from
-  // whatever local read has landed -- the overview or the branches tab.
   const webUrl =
     repository.status === "ready" ? (repository.value.remote?.webUrl ?? "") : "";
 
@@ -1343,8 +1237,6 @@ export function RepoView({
           <ArrowLeft size={14} />
           {t("대화로 돌아가기")} </button>
       </header>
-      {/* The tabs are the only thing that starts a read, so a renderer without the
-          desktop bridge gets the notice and no way to ask for one. */}
       {bridge && (
         <nav className="repo-view__tabs">
           {REPO_TABS.map((id) => (
@@ -1372,8 +1264,6 @@ export function RepoView({
   );
 }
 
-// GitHub sends ISO timestamps. The row shows the same short age the Inbox uses, and
-// the exact time stays on hover. Anything that does not parse is shown as given.
 function relativeRepoTime(value: string): string {
   const at = Date.parse(value);
   return Number.isFinite(at) ? elapsedLabel(at, Date.now()) : value;

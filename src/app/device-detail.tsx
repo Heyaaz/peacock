@@ -31,12 +31,6 @@ import { relayLabel } from "./relay-label";
 import { remoteAddress, useCopyFeedback, type RemoteAccess } from "./remote-access";
 import { ConnectionSwitch } from "./remote-access-panel";
 
-/**
- * What opens under the connection map when a node is pressed: the node's state, when it
- * was last connected, its security code (to compare with the other screen), and what can
- * be done with it. Internal identifiers (Host ID, the relay address, herdr-core's
- * version) wait behind 자세히.
- */
 
 function when(value: string | undefined): string {
   if (!value) return t("아직 없음");
@@ -99,7 +93,6 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-/** One on/off row of the detail (a terminal switch), its label naming the switch for a screen reader. */
 function SwitchRow({
   label,
   checked,
@@ -124,7 +117,6 @@ function SwitchRow({
   );
 }
 
-/** A security code in full, with a copy button: the thing to compare with the other screen. */
 function SecurityCode({ value }: { value: string }) {
   const { copied, copyError, copy } = useCopyFeedback();
   if (!value) return <span className="device-detail__muted">{t("아직 없음")}</span>;
@@ -145,7 +137,6 @@ function SecurityCode({ value }: { value: string }) {
   );
 }
 
-/** 자세히: the identifiers someone debugging a connection asks for, and nobody else needs. */
 function MoreDetails({ rows }: { rows: Array<[string, ReactNode]> }) {
   const shown = rows.filter(([, value]) => value !== undefined && value !== null && value !== "");
   if (shown.length === 0) return null;
@@ -211,7 +202,6 @@ function MachineDetail({
   const pending = busy !== null;
   const [terminals, setTerminals] = useState<RemoteTerminalSummary[] | null>(null);
   const node = machineNode(machine);
-  // The host's switch for this computer's shells on phones; only where the host has terminal switches.
   const setTerminalMachine = remote?.state ? remote.actions.setTerminalMachine : undefined;
   const terminalAllowed = (remote?.state?.terminalMachines ?? []).includes(machine.id);
 
@@ -408,7 +398,6 @@ function PhoneDetail({
           aria-label={t`${device.name} 접근 해제`}
           disabled={pending}
           onClick={() =>
-            // Closed only once the host has let it go: a refusal keeps the detail, with the reason above the map.
             void remote.actions.revokeDevice(device.id).then((done) => {
               if (done) onRevoked();
             })

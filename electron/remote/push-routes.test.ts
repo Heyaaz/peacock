@@ -12,11 +12,6 @@ import { RemoteServer } from "./server.js";
 import { RemoteAccessService } from "./service.js";
 import { RemoteSettingsStore } from "./settings.js";
 
-/**
- * The push routes and the host's decision to push (#305), end to end on a real
- * loopback server. The push service itself is a recording fake: nothing here
- * reaches the network.
- */
 
 const directories: string[] = [];
 const servers: RemoteServer[] = [];
@@ -55,7 +50,6 @@ function recordingTransport() {
   };
 }
 
-/** Push routes never reach the runtime; a host that refuses everything proves it. */
 function host(hidden: ReadonlySet<string> = new Set()): RemoteOperationsHost {
   return new Proxy({} as RemoteOperationsHost, {
     get(_target, property) {
@@ -120,7 +114,6 @@ function call(
   });
 }
 
-/** A request as Serve forwards it from the owner's own device: no token, a login header. */
 function ownerRequest(base: Served, method: string, endpoint: string, body?: unknown): Promise<number> {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -267,7 +260,6 @@ async function service(options: { enabled?: boolean; hidden?: string[] } = {}) {
   return { service: value, devices, push, requests: recorder.requests, deviceId: device.id, folder };
 }
 
-/** notifyActivity does not wait for delivery; the fake transport answers on the next turns. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("RemoteAccessService push", () => {

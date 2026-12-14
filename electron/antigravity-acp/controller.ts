@@ -82,7 +82,6 @@ import { ANTIGRAVITY_ACP_SESSION_PREFIX, type AntigravityAcpSessionRecord, type 
 export interface AntigravityAcpControllerOptions {
   store: AntigravityAcpSessionStore;
   detect(): Promise<AgentAvailability>;
-  /** The environment `agy acp` runs with: the allow-listed variables and the login shell's PATH. */
   environment(): Promise<Record<string, string>>;
   spawn?(command: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }): AcpProcess;
   emit(event: AgentEvent): void;
@@ -105,14 +104,12 @@ interface PendingApproval {
   resolve(response: { outcome: AcpPermissionOutcome }): void;
 }
 
-/** One field of an `elicitation/create` form, shown as a question card. */
 interface PendingAskField {
   cardId: string;
   field: AcpElicitationField;
   value?: unknown;
 }
 
-/** A question form the agent is waiting on; answered field by field from the cards. */
 interface PendingAsk {
   key: string;
   fields: Map<string, PendingAskField>;
@@ -145,15 +142,8 @@ interface AcpChat {
   revision: number;
   replaying: boolean;
   working: boolean;
-  /** `session/prompt` requests in flight for the open turn: the main prompt and any steers. */
   activePrompts: number;
-  /** The main prompt's outcome; a steer finishing later must not decide the turn's status. */
   turnOutcome?: TurnOutcome;
-  /**
-   * Steers sent into the open turn that agy has not visibly taken up yet. agy says
-   * nothing when it reads one, so its user row waits for the agent's next step;
-   * until then the composer shows it as waiting.
-   */
   unreadSteers: ResolvedMessageInput[];
   cancelRequested: boolean;
   turnStartedAt?: number;
@@ -165,13 +155,9 @@ interface AcpChat {
   streamingThoughts: Set<string>;
   pending: Map<string, PendingApproval>;
   queued: ResolvedMessageInput[];
-  /** Question forms the agent is waiting on, by its request id. */
   elicit: Map<string, PendingAsk>;
-  /** Card ids for question forms, monotonic so a form's id is always a valid gate id. */
   askSeq: number;
-  /** The running turn was interrupted on purpose, so its end is not a failure. */
   interrupted?: boolean;
-  /** The agent wrote assistant text during this turn (a final message is not missing). */
   turnSpoke: boolean;
   plan?: PlanActivity;
   terminals: Map<string, AcpTerminal>;
@@ -179,10 +165,8 @@ interface AcpChat {
 
 const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
-/** The composer's running-turn choice, carried as the message's leading command. */
 const SUBMISSION_COMMAND = /^\/(steer|queue)(?:\s+|$)/u;
 
-/** Splits the composer's `/steer` or `/queue` command off the text the agent should read. */
 function submissionOf(input: ResolvedMessageInput): {
   input: ResolvedMessageInput;
   mode?: "steer" | "queue";
@@ -196,7 +180,6 @@ function submissionOf(input: ResolvedMessageInput): {
   };
 }
 
-/** The follow-up queue as the window lists it, with the same labels a sent message gets. */
 function queuedRows(queue: readonly ResolvedMessageInput[]): QueuedMessage[] {
   return queue.map((input, index) => {
     const text =
@@ -206,7 +189,6 @@ function queuedRows(queue: readonly ResolvedMessageInput[]): QueuedMessage[] {
   });
 }
 
-/** The labelled choices an elicitation field offers, with the value behind each label. */
 function elicitationChoices(field: AcpElicitationField): { label: string; value: string }[] {
   if (field.type === "boolean")
     return [
@@ -226,14 +208,12 @@ function elicitationChoices(field: AcpElicitationField): { label: string; value:
   return [];
 }
 
-/** The card text for one form field: the form's message, the field's description, then its title. */
 function elicitationQuestion(message: string, name: string, field: AcpElicitationField): string {
   const title = field.title?.trim() || name;
   const description = field.description?.trim();
   return [message, ...(description ? [description] : []), ...(title === message ? [] : [title])].join("\n");
 }
 
-/** One field's answer as the form takes it, from the card's selection or free text. */
 function elicitationAnswer(
   field: AcpElicitationField,
   submission: QuestionSubmission,
@@ -263,10 +243,8 @@ function elicitationAnswer(
   return { value: raw, summary };
 }
 
-/** How the window reports a finished turn: a clean end, a stop that needs attention, or an error. */
 interface TurnOutcome {
   failed: boolean;
-  /** `setStatus` activity: `completed` pings as done, `message` as a new reply, none for a user stop. */
   activity?: "completed" | "failed" | "message";
   notice?: string;
   tone?: NoticeActivity["tone"];
@@ -274,17 +252,11 @@ interface TurnOutcome {
 
 const TURN_ENDED: TurnOutcome = { failed: false, activity: "completed" };
 
-/**
- * ACP's stop reasons, as the window shows them. `end_turn` is the agent deciding
- * it is done; the limits mean the work may not be, and saying "completed" there
- * would hide that from the user.
- */
 function turnOutcome(reason: string): TurnOutcome {
   switch (reason) {
     case "end_turn":
       return TURN_ENDED;
     case "cancelled":
-      // The user's own stop: no ping, and not a failure.
       return { failed: false };
     case "max_tokens":
       return {
@@ -391,7 +363,6 @@ function configOptionValues(option: AcpConfigOption): string[] {
   );
 }
 
-/** The highest offered effort at or below the request, else the lowest offered. */
 function nearestEffort(requested: string, offered: readonly string[]): string | undefined {
   if (offered.includes(requested)) return requested;
   const rank = EFFORT_ORDER.indexOf(requested);
@@ -441,7 +412,6 @@ function toAgentConfigOption(option: AcpConfigOption): AgentConfigOption {
   };
 }
 
-/** A permission card's answer, resolved when the window or phone chooses one. */
 function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -450,17 +420,6 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   return { promise, resolve };
 }
 
-/**
- * Antigravity chats driven over the Antigravity CLI's ACP server (`agy acp`), as a
- * runtime next to GJC and herdr.
- *
- * A session is a Gajae id (`agy-<uuid>`) with the folder it works in and, once
- * `agy` has started for it, the agent's ACP session id. One `agy acp` process per
- * chat starts when the chat is opened or sent to and ends with the app; opening
- * the chat again loads its history with `session/load`. The agent's own session
- * file is its history; this controller keeps the rows of the current process and
- * replaces them when the agent replays history on load.
- */
 export class AntigravityAcpController implements AgentRuntimeController {
   private readonly statuses = new Map<string, SessionStatus>();
   private readonly unread = new Set<string>();
@@ -474,7 +433,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.log = options.log ?? ((message, error) => console.error(`antigravity acp: ${message}`, error ?? ""));
   }
 
-  // ---- AgentHost
 
   async getConnection(): Promise<BackendConnection> {
     return { state: "connected", backend: "antigravity-acp", label: "Antigravity", detail: "ACP", workspace: "" };
@@ -593,12 +551,9 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return queuedRows(chat.queued);
   }
 
-  /** Delivers the queue now: the running turn is cancelled and its first message opens the next one. */
   async flushQueuedNow(sessionId: string): Promise<boolean> {
     const chat = this.chats.get(sessionId);
     if (!chat || !chat.working) return false;
-    // A steer agy has not taken up yet goes first: the cancel takes its in-flight
-    // prompt down with the turn, and it opens the next turn instead.
     if (chat.unreadSteers.length > 0) chat.queued.unshift(...chat.unreadSteers.splice(0));
     if (chat.queued.length === 0) return false;
     chat.cancelRequested = false;
@@ -618,13 +573,7 @@ export class AntigravityAcpController implements AgentRuntimeController {
     const client = await this.ensureProcess(sessionId);
     if (chat.working && mode === "steer") {
       const prompt = await this.promptBlocks(chat, message);
-      // Read before the running-turn check below would steer a turn that ended
-      // during the read; this one opens the next turn instead.
       if (chat.working) {
-        // agy forwards a second `session/prompt` into the turn that is running,
-        // which is its steer: the turn keeps its work and takes the new instruction.
-        // Its user row waits until agy takes it up, so a steer still waiting for the
-        // next step does not look like it already landed.
         chat.unreadSteers.push(message);
         void this.steerPrompt(chat, client, prompt);
         return "steer";
@@ -634,8 +583,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
       return "prompt";
     }
     if (chat.working) {
-      // The next message waits for this turn, rather than being dropped while
-      // the composer can still send it.
       chat.queued.push(message);
       return "prompt";
     }
@@ -645,7 +592,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return "prompt";
   }
 
-  /** Sends a steer into the running turn; the turn ends when this and the main prompt both answer. */
   private async steerPrompt(chat: AcpChat, client: AcpClient, prompt: AcpContentBlock[]): Promise<void> {
     if (!chat.acpSessionId) return;
     chat.activePrompts += 1;
@@ -665,13 +611,11 @@ export class AntigravityAcpController implements AgentRuntimeController {
     if (!chat) return;
     chat.queued = [];
     chat.cancelRequested = true;
-    // A cancelled turn must not leave the commands it started running.
     this.stopCurrentTurn(chat);
     if (!chat.client || chat.client.exited || !chat.acpSessionId) return;
     this.setStatus(sessionId, "idle");
   }
 
-  /** Cancels the running prompt: its approvals, questions and terminals close first, then the agent is told. */
   private stopCurrentTurn(chat: AcpChat): void {
     chat.interrupted = true;
     this.settleTurnDependents(chat);
@@ -680,7 +624,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     chat.client.notify("session/cancel", { sessionId: chat.acpSessionId });
   }
 
-  /** Closes approvals and question forms that belonged to a turn which is over. */
   private settleTurnDependents(chat: AcpChat): void {
     for (const pending of chat.pending.values()) {
       pending.resolve({ outcome: { outcome: "cancelled" } });
@@ -690,7 +633,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.cancelQuestions(chat);
   }
 
-  /** Answers every open question form as cancelled and settles its cards. */
   private cancelQuestions(chat: AcpChat): void {
     if (chat.elicit.size === 0) return;
     for (const ask of [...chat.elicit.values()]) {
@@ -710,7 +652,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.emitUpdated(sessionId);
   }
 
-  // ---- questions
 
   async listPendingQuestions(sessionId: string): Promise<QuestionActivity[]> {
     const chat = this.chats.get(sessionId);
@@ -744,7 +685,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.setStatus(sessionId, chat.working ? "running" : "idle");
   }
 
-  /** Antigravity has no goal mode; the answer keeps the window's goal poll settled. */
   getGoal(_sessionId: string): Promise<GoalSnapshot> {
     return Promise.resolve({ enabled: false, completed: 0, total: 0 });
   }
@@ -755,7 +695,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     for (const sessionId of [...this.chats.keys()]) this.stopProcess(sessionId);
   }
 
-  // ---- approvals and git
 
   sessionOfTool(toolId: string): string | undefined {
     const match = new RegExp(`^(${ANTIGRAVITY_ACP_SESSION_PREFIX}[0-9a-f-]{36}):`, "u").exec(toolId);
@@ -833,17 +772,14 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return sessionWorktreePath(this.gitScope(sessionId), sessionId);
   }
 
-  /** The folder's files, for the composer's `@` palette. */
   listWorkspaceFiles(sessionId: string): Promise<WorkspaceFileIndex> {
     return this.workspaceFiles.list(this.chatFor(sessionId).record.workspace);
   }
 
-  /** The real file an `@` mention names; refused when it points outside the workspace. */
   resolveWorkspaceFile(sessionId: string, relativePath: string): Promise<string> {
     return resolveWorkspaceFile(this.chatFor(sessionId).record.workspace, relativePath);
   }
 
-  // ---- model, effort and mode
 
   async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
     const client = await this.ensureProcess(sessionId);
@@ -873,12 +809,10 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return next;
   }
 
-  /** `/compact` is the CLI's own command; the agent compacts its own context. */
   async compactSession(sessionId: string): Promise<void> {
     await this.deliver(sessionId, { text: "/compact", images: [], files: [] }, "steer");
   }
 
-  // ---- process and ACP methods
 
   private async ensureProcess(sessionId: string): Promise<AcpClient> {
     const chat = this.chatFor(sessionId);
@@ -924,7 +858,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
         clientCapabilities: {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
-          // Answering the agent's question forms is what fills the question cards.
           elicitation: { form: {} },
         },
         clientInfo: { name: "Peacock" },
@@ -949,7 +882,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
           chat.acpSessionId = chat.record.acpSessionId;
           this.applySessionState(chat, loaded);
         } catch (error) {
-          // Whatever the failure, the rows this window already had come back.
           chat.items = previous;
           chat.messages.clear();
           chat.thoughts.clear();
@@ -959,9 +891,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
             this.log(`could not load ${sessionId}`, error);
             throw error;
           }
-          // The agent no longer holds this conversation (pruned, or saved by
-          // another app). Keep the rows and open a new one, so the chat keeps
-          // working instead of failing every send.
           chat.acpSessionId = undefined;
           chat.record.acpSessionId = undefined;
           this.log(`could not load ${sessionId}; opening a new agent conversation`, error);
@@ -1105,7 +1034,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
           );
         return;
       default:
-        // Compaction, subagent and extension updates have no card in this chat yet.
         return;
     }
   }
@@ -1114,8 +1042,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     const block = update.content;
     if (!block || Array.isArray(block) || block.type !== "text" || !block.text) return;
     if (role === "assistant") chat.turnSpoke = true;
-    // A background task can wake the agent outside a prompt; those chunks are not
-    // a live turn, so nothing must stay marked streaming with no turn to settle it.
     const live = role === "assistant" && chat.working;
     const key = update.messageId ?? `${chat.turnSeq}:${role}`;
     const id = `${chat.record.id}:msg:${key}`;
@@ -1174,11 +1100,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     if (live) chat.streamingThoughts.add(id);
   }
 
-  /**
-   * A background task or subagent woke the agent outside a prompt. The turn the
-   * user started is over, but this reply is new: mark it unread and ping, so a
-   * session does not look finished while the agent still has something to say.
-   */
   private announceBackground(chat: AcpChat): void {
     if (this.unread.has(chat.record.id)) return;
     this.setStatus(chat.record.id, this.statuses.get(chat.record.id) ?? "idle", "message");
@@ -1257,7 +1178,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.bump(chat.record.id);
   }
 
-  // ---- the turn
 
   private async runPrompt(sessionId: string, client: AcpClient, prompt: AcpContentBlock[]): Promise<void> {
     const chat = this.chatFor(sessionId);
@@ -1289,29 +1209,20 @@ export class AntigravityAcpController implements AgentRuntimeController {
     } finally {
       chat.activePrompts = Math.max(0, chat.activePrompts - 1);
       chat.turnOutcome = outcome;
-      // A steer is another `session/prompt` in this same turn. The first reply
-      // ending must not mark the session idle while that request is still open.
       if (chat.activePrompts === 0) await this.finishTurn(sessionId, chat, client);
     }
   }
 
-  /** Closes the turn once every prompt belonging to it has answered. */
   private async finishTurn(sessionId: string, chat: AcpChat, client: AcpClient): Promise<void> {
-    // agy answered the steer's prompt, so it read it even if it wrote nothing
-    // after; a cancelled turn never reached it, and the composer's chip goes with it.
     if (chat.cancelRequested) chat.unreadSteers = [];
     else this.landSteers(chat);
     for (const id of [...chat.streamingMessages]) this.settleMessage(chat, id);
     for (const id of [...chat.streamingThoughts]) this.settleThought(chat, id);
-    // An approval or form the agent left open ended with this turn.
     this.settleTurnDependents(chat);
     const outcome = chat.turnOutcome ?? TURN_ENDED;
     const next = chat.cancelRequested ? undefined : chat.queued.shift();
     if (!chat.cancelRequested) {
-      // A limit or refusal explains why a turn that looks over may not be done.
       if (outcome.notice) this.addNotice(chat, "Antigravity", outcome.notice, outcome.tone ?? "neutral");
-      // Nothing follows and the agent never wrote a closing message: say the
-      // turn is over, so a silent stop cannot read as the window losing the work.
       else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
         this.addNotice(chat, "Antigravity", "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
     }
@@ -1321,15 +1232,11 @@ export class AntigravityAcpController implements AgentRuntimeController {
     chat.turnOutcome = undefined;
     this.options.store.touch(sessionId);
     if (next) {
-      // The chat stays running: a steer, a flush or a queue that was already
-      // waiting opens its turn here, so it never passes through idle.
       try {
         const body = await this.promptBlocks(chat, next);
         this.appendUser(chat, next);
         void this.runPrompt(sessionId, this.chatFor(sessionId).client ?? client, body);
       } catch (error) {
-        // A queued message whose attachments cannot be read must not leave the
-        // chat looking busy with no turn behind it.
         chat.working = false;
         this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
         this.setStatus(sessionId, "failed", "failed");
@@ -1363,7 +1270,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return blocks;
   }
 
-  /** agy started a new step after a steer: the steer has been taken up, so its user row goes in first. */
   private landSteers(chat: AcpChat): void {
     if (chat.replaying) return;
     for (const steer of chat.unreadSteers.splice(0)) this.appendUser(chat, steer);
@@ -1393,7 +1299,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     this.appendItem(chat, row);
   }
 
-  // ---- permissions
 
   private async onPermissionRequest(sessionId: string, client: AcpClient, params: AcpRequestPermissionRequest): Promise<{ outcome: AcpPermissionOutcome }> {
     const chat = this.chats.get(sessionId);
@@ -1451,10 +1356,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return undefined;
   }
 
-  /**
-   * A question form from the agent (`elicitation/create`, form mode): one card per
-   * field, answered from this window, and sent back as `accept` with every value.
-   */
   private onElicitation(
     sessionId: string,
     client: AcpClient,
@@ -1465,7 +1366,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     if (!chat || chat.client !== client)
       return Promise.reject(new AcpError("This session's agent is not running", -32002));
     const mode = typeof params?.mode === "string" ? params.mode : undefined;
-    // Only forms are advertised in `initialize`, and an unadvertised mode is invalid.
     if (mode !== "form") return Promise.reject(new AcpError(`Unsupported elicitation mode: ${mode ?? "none"}`, -32602));
     const message = typeof params.message === "string" && params.message.trim() ? params.message.trim() : "Antigravity asks a question";
     const schema: AcpElicitationSchema =
@@ -1538,7 +1438,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     return {};
   }
 
-  /** ACP terminals: the agent's shell command runs as a client process, with bounded output. */
   private createTerminal(sessionId: string, request: unknown): { terminalId: string } {
     const value = record(request);
     const command = text(value.command);
@@ -1566,7 +1465,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
       if (bytes.byteLength <= limit) return;
       terminal.truncated = true;
       let start = bytes.byteLength - limit;
-      // keep the tail on a UTF-8 character boundary, not in the middle of one
       while (start < bytes.byteLength && (bytes[start]! & 0xc0) === 0x80) start += 1;
       terminal.output = bytes.subarray(start).toString("utf8");
     };
@@ -1633,7 +1531,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     chat.terminals.clear();
   }
 
-  // ---- session state and rows
 
   private applySessionState(chat: AcpChat, result: AcpNewSessionResult | AcpLoadSessionResult): void {
     if (Array.isArray(result.configOptions)) chat.configs = result.configOptions;
@@ -1695,7 +1592,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
   private emitCommands(sessionId: string): void {
     const chat = this.chats.get(sessionId);
     if (!chat) return;
-    // An empty answer is still an answer: the composer's palette stops waiting.
     this.options.emit({ type: "session.commands", sessionId, commands: chat.commands });
   }
 
@@ -1780,7 +1676,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     if (record) this.options.emit({ type: "session.updated", session: this.row(record) });
   }
 
-  // ---- transcript rows
 
   private chatFor(sessionId: string): AcpChat {
     const record = this.options.store.get(sessionId);
@@ -1832,8 +1727,6 @@ export class AntigravityAcpController implements AgentRuntimeController {
     chat.items.push(item);
     this.indexItem(chat, item);
     this.bump(chat.record.id);
-    // History replay is published once, when `session/load` finishes: the window re-reads
-    // the transcript then instead of applying rows it already has.
     if (!chat.replaying) this.options.emit({ type: "transcript.appended", item });
   }
 

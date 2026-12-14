@@ -13,11 +13,6 @@ import {
   parseEnvelope,
 } from "./gjc-sdk-cli.js";
 
-/**
- * Every fixture in this file is a real response captured from gjc/0.18.11, so the
- * parsing contract is pinned to the CLI the app actually ships against rather
- * than to a hand-written guess.
- */
 
 function cli(
   responses: string[] | ((args: string[]) => string),
@@ -132,16 +127,11 @@ describe("error classification", () => {
   });
 
   it("treats an uncoded create receipt as unverified rather than refused", () => {
-    // GJC answers a create it could not confirm without a code, so the envelope parser
-    // reports `operation_failed`; reading that as a refusal rejected a session the
-    // broker had already created (observed in the live smoke: the probe session was
-    // listed live while this error was thrown).
     const uncertain = new SdkCliError(
       "operation_failed",
       "The operation failed. Its outcome could not be established.",
     );
     expect(isLifecycleUncertain(uncertain)).toBe(true);
-    // The same code with a definite refusal stays a failure.
     expect(
       isLifecycleUncertain(
         new SdkCliError("operation_failed", "The operation failed."),
@@ -245,7 +235,6 @@ describe("GjcSdkCli.listSessions", () => {
       JSON.stringify({ ok: true, result: { sessions: [] } }),
     ]);
     await client.listSessions();
-    // The 0.18.11 default scope is `repo`, which fails outside a checkout.
     expect(calls[0]?.slice(0, 7)).toEqual([
       "sdk",
       "session",
@@ -284,9 +273,6 @@ describe("GjcSdkCli.listSessions", () => {
   });
 
   it("surfaces the CLI's stderr when an unsupported flag prints usage to stdout", async () => {
-    // A stale gjc (0.15.2) prints its usage to stdout for --scope and puts the
-    // actual reason on stderr. Reporting only "response was not valid JSON" hid
-    // the fact that the app had resolved the wrong executable.
     const directory = await mkdtemp(join(tmpdir(), "gjc-sdk-old-cli-"));
     const executable = join(directory, "gjc");
     try {
@@ -299,8 +285,6 @@ describe("GjcSdkCli.listSessions", () => {
         executable,
         repo: directory,
         env: process.env,
-        // The child exits immediately, but a loaded parallel suite can take longer
-        // than one second to schedule it; the assertion is about stderr, not timing.
         timeoutMs: 3_000,
       });
       await expect(client.listSessions()).rejects.toThrowError(
@@ -444,7 +428,6 @@ describe("GjcSdkCli.promptStatus", () => {
     expect(status.status).toBe("failed");
     expect(status.completed).toBe(true);
     expect(status.error?.code).toBe("agent_error");
-    // No startedAt: the agent never ran this prompt.
     expect(status.started).toBe(false);
   });
 
@@ -497,7 +480,6 @@ describe("GjcSdkCli.tail", () => {
     ]);
     const tail = await client.tail("s1");
     expect(tail.terminal).toBe(true);
-    // 0.18.11 reports the resumable token as the envelope cursor.
     expect(tail.checkpointToken).toBe("ck1");
     expect(tail.items.map((item) => item.kind)).toEqual([
       "turn_start",
@@ -507,7 +489,6 @@ describe("GjcSdkCli.tail", () => {
     expect(args).toContain("--all-events");
     expect(args).toContain("--until-idle");
     expect(args).toContain("--timeout-ms");
-    // Exact-session verbs resolve from the session ID; 0.18.11 ignores --repo there.
     expect(args).not.toContain("--repo");
   });
 
@@ -517,7 +498,6 @@ describe("GjcSdkCli.tail", () => {
     ]);
     await client.tail("s1", { cursor: "ck1", afterTranscriptId: "row-9" });
     expect(calls[0]?.[calls[0].indexOf("--cursor") + 1]).toBe("ck1");
-    // A live resume without its transcript boundary is a usage error on gjc/0.18.12.
     expect(calls[0]?.[calls[0].indexOf("--after-transcript-id") + 1]).toBe("row-9");
   });
   it("surfaces tail_timeout as a typed error because items are discarded", async () => {
@@ -553,13 +533,11 @@ describe("GjcSdkCli.rawControl", () => {
     expect(result).toEqual({ turn: "stopped" });
     const args = calls[0] ?? [];
     const payload = JSON.parse(args[args.indexOf("--json-input") + 1] ?? "{}");
-    // The host rejects any terminal-abort field outside mode/scope/operator.
     expect(payload).toEqual({ mode: "terminal", scope: "owned", operator: true });
     expect(payload).not.toHaveProperty("confirm");
     expect(payload).not.toHaveProperty("idempotencyKey");
     expect(args).toContain("--confirm");
     expect(args[args.indexOf("--idempotency-key") + 1]).toBe("gajae-abort-uuid");
-    // 0.18.11 rejects the raw control verb when --repo is present.
     expect(args).not.toContain("--repo");
     expect(args).toContain("--json");
   });
@@ -680,7 +658,6 @@ describe("GjcSdkCli.rawGlobal", () => {
     expect(args[args.indexOf("--idempotency-key") + 1]).toMatch(
       /^gajae-session-create-/u,
     );
-    // 0.18.11 rejects the raw global verb when --repo or --confirm is present.
     expect(args).not.toContain("--repo");
     expect(args).not.toContain("--confirm");
     expect(args).toContain("--json");

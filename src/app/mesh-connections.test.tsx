@@ -33,7 +33,6 @@ function state(relayUrl: string, defaultRelayUrl: string, enabled = false): Mesh
   };
 }
 
-/** Mounts the hook and hands back the latest value it returned. */
 async function hook(bridge: Partial<MeshDesktopBridge>): Promise<{ current: () => MeshConnections; unmount: () => void }> {
   let latest: MeshConnections | null = null;
   const report = (value: MeshConnections | null): void => {
@@ -97,10 +96,8 @@ describe("useMesh", () => {
       await act(async () => void (await mesh.current().setAllowed(true)));
       expect(setHostUplink).toHaveBeenLastCalledWith({ enabled: true, relayUrl: undefined });
       await act(async () => mesh.current().setRelayDraft("  wss://typed.example "));
-      // Saving the address keeps the switch where the host last left it (on, here).
       await act(async () => void (await mesh.current().saveRelay()));
       expect(setHostUplink).toHaveBeenLastCalledWith({ enabled: true, relayUrl: "wss://typed.example" });
-      // Switching off leaves the saved address alone, whatever is typed in the field.
       await act(async () => mesh.current().setRelayDraft("wss://half.typ"));
       await act(async () => void (await mesh.current().setAllowed(false)));
       expect(setHostUplink.mock.lastCall).toEqual([{ enabled: false }]);
@@ -158,7 +155,6 @@ describe("useMesh", () => {
     try {
       expect(mesh.current().relayNotice).toBe(true);
       expect(dismissRelayNotice).toHaveBeenCalledOnce();
-      // The host no longer reports it, but this visit keeps showing it until it is closed.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });

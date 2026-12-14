@@ -4,10 +4,6 @@ import type { GlobalSearchResult } from "../../shared/productivity-ipc.js";
 import type { SessionSearchHit } from "../../shared/session-search.js";
 import { readQueryParams, remoteSearch, takesReadQuery } from "./remote-search.js";
 
-/**
- * A phone's search (design M6): rows of hidden or unlisted sessions are dropped before the answer
- * is cut to the phone's limit, and the query string carries only what each read takes.
- */
 
 const session = (id: string): AgentSession => ({ id, title: id, workspace: "/w", runtime: "gjc", status: "idle" }) as AgentSession;
 
@@ -36,7 +32,6 @@ describe("remoteSearch", () => {
   };
 
   it("filters out hidden and unlisted sessions before it applies the limit", async () => {
-    // the newest rows all belong to sessions a phone cannot see
     const rows = [
       ...Array.from({ length: 30 }, (_, index) => row("shell", index)),
       ...Array.from({ length: 30 }, (_, index) => row("deleted", index)),
@@ -45,7 +40,6 @@ describe("remoteSearch", () => {
     const source = { searchTranscripts: vi.fn(async () => rows), searchSessions: vi.fn(async () => []) };
     const result = await remoteSearch(host, source, "words", "transcripts", 3);
     expect(result).toEqual([row("seen", 0), row("seen", 1), row("seen", 2)]);
-    // asked for more than the phone wants, so the visible rows are still reached
     expect(source.searchTranscripts).toHaveBeenCalledWith("words", 100);
   });
 

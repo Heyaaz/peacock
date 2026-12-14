@@ -71,7 +71,6 @@ describe("the panel button", () => {
     expect(button.getAttribute("aria-label")).toBe("패널 열기·닫기");
     expect(button.getAttribute("title")).toBe("패널 열기·닫기");
     expect(button.querySelector("svg")).not.toBeNull();
-    // chat, terminal, and this one, last: no other icon button is left
     const buttons = actionButtons();
     expect(buttons).toHaveLength(3);
     expect(buttons.slice(0, 2).map((node) => node.textContent)).toEqual(["채팅", "터미널"]);
@@ -114,7 +113,6 @@ describe("the panel button", () => {
     ])
       expect(host.querySelector(`[title="${title}"]`)).toBeNull();
     expect(host.querySelector('[title^="사이드 채팅"]')).toBeNull();
-    // these marks live on the list's entries now (panel-launcher.tsx)
     expect(host.querySelector("[data-handoff]")).toBeNull();
     expect(host.querySelector("[data-session-info]")).toBeNull();
   });

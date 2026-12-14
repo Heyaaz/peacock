@@ -15,7 +15,6 @@
 export interface OutputGate {
   push(bytes: number): void;
   ack(bytes: number): void;
-  /** Drops the backlog and resumes the reader. Used when the view goes away. */
   reset(): void;
 }
 
@@ -57,7 +56,5 @@ export function createOutputGate(options: {
   };
 }
 
-/** Pause the reader once a quarter megabyte is waiting on the emulator. */
 export const TERMINAL_OUTPUT_HIGH_WATER = 256 * 1024;
-/** Resume once the backlog has drained to this. */
 export const TERMINAL_OUTPUT_LOW_WATER = 64 * 1024;

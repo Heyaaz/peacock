@@ -4,11 +4,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 interface WindowView {
-  /** The new-session dialog. The request a link hands over is not shown in it: it waits in the new session's composer. */
   dialog: { workspace: string } | null;
-  /** What the selected session's composer holds. */
   composer: string;
-  /** The settings dialog, which a first run opens on the environment check. */
   settings: boolean;
   notice: string | null;
   selected: string | null;
@@ -17,12 +14,6 @@ interface WindowView {
 const link = (pathAndQuery: string) => `peacock://${pathAndQuery}`;
 const query = (values: Record<string, string>) => new URLSearchParams(values).toString();
 
-/**
- * Drives peacock:// links through the main process's real `open-url` and
- * `second-instance` handlers against the mock backend, and checks what the
- * window shows. The first link is sent before the app is ready, the way macOS
- * delivers the link that launched it.
- */
 export function startDeepLinkSmoke(): void {
   const workspace = app.getAppPath();
   const timeout = setTimeout(() => {
@@ -86,8 +77,6 @@ async function waitFor(label: string, accept: (state: WindowView) => boolean): P
   while (Date.now() < deadline) {
     try {
       last = await view();
-      // Two modals at once leave the link's dialog under the other one, with its
-      // autofocused field taking the keys typed into the one on top.
       if (last.dialog && last.settings)
         throw new StackedDialogs(JSON.stringify(last));
       if (accept(last)) {
@@ -96,7 +85,6 @@ async function waitFor(label: string, accept: (state: WindowView) => boolean): P
       }
     } catch (error) {
       if (error instanceof StackedDialogs) throw error;
-      // The window may be between documents; the next poll reads it again.
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -114,10 +102,6 @@ async function dismissDialog(): Promise<void> {
   await waitFor("dialog closed", (state) => state.dialog === null);
 }
 
-/**
- * Creates the session the link's dialog offers (the sample backend makes it at once) and
- * checks that the request the link carried waits in its composer, unsent.
- */
 async function createFromDialog(label: string, prompt: string): Promise<void> {
   await click('.new-session-dialog button[type="submit"]');
   await waitFor(label, (state) => state.dialog === null && state.composer === prompt);

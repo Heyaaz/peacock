@@ -2,11 +2,8 @@ import { CloseCode, type Unsubscribe } from "../../crypto/index.js";
 import type { Signed } from "../records/types.js";
 import { parseLine } from "./line-parse.js";
 
-/** Section 5.2: every mesh stream line is at most 256 KiB, LF included. */
 export const MAX_LINE_BYTES = 256 * 1024;
-/** Unread lines a session holds before it closes with 4400: a reader takes each line on the next microtask. */
 export const MAX_QUEUED_LINES = 256;
-/** Unread bytes a session holds before it closes with 4400, the same bound the secure link keeps on its plaintext. */
 export const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 
 export type MeshLine =
@@ -16,10 +13,6 @@ export type MeshLine =
       readonly mesh: string;
       readonly heads: readonly string[];
       readonly n: Readonly<Record<string, number>>;
-      /**
-       * The mesh-file formats this host reads. Absent means it did not say, which a readiness check must treat as "no"
-       * rather than assume support; an older peer ignores the field entirely (design of #942).
-       */
       readonly reads?: readonly number[] | undefined;
     }
   | { readonly t: "want"; readonly hashes: readonly string[] }
@@ -42,14 +35,11 @@ export type MeshLine =
 
 export type LineType = MeshLine["t"];
 
-/** What each side of a join reads first (section 4.4): the inviter a card, the joiner the offer; or a refusal. */
 export const INVITER_EXPECTS: readonly LineType[] = ["card", "refused"];
 export const JOINER_EXPECTS: readonly LineType[] = ["offer", "refused"];
 export const ROSTER_EXPECTS: readonly LineType[] = ["card", "leave", "resume", "refused"];
-/** What a sync session reads (section 5.2): heads and counters, asks, records, the end of a batch, or a refusal. */
 export const SYNC_EXPECTS: readonly LineType[] = ["hello", "want", "records", "done", "refused"];
 
-/** The decrypted session as the mesh stream sees it. */
 export interface LineLink {
   send(bytes: Uint8Array): void;
   onData(listener: (bytes: Uint8Array) => void): Unsubscribe;
@@ -59,10 +49,8 @@ export interface LineLink {
 
 const encoder = new TextEncoder();
 
-/** A protocol violation differs from a dropped transport: it must not keep a resumable join anchor. */
 export class MeshProtocolError extends Error {}
 
-/** The welcome's `records` lines: as many records per line as fit {@link MAX_LINE_BYTES}, in the given order. */
 export function recordLines(records: readonly Signed[], maxBytes = MAX_LINE_BYTES): MeshLine[] {
   const frame = encoder.encode(`${JSON.stringify({ t: "records", records: [] })}\n`).byteLength;
   const lines: MeshLine[] = [];
@@ -82,14 +70,7 @@ export function recordLines(records: readonly Signed[], maxBytes = MAX_LINE_BYTE
   return lines;
 }
 
-/**
- * LF-terminated JSON lines over a session (section 10.2). A line over the limit or malformed closes the session with
- * 4400, and so does a known line the protocol state does not expect (see {@link expect}) and a reader that falls
- * {@link MAX_QUEUED_LINES} or {@link MAX_QUEUED_BYTES} behind; a line of an unknown type is skipped. `next` rejects
- * once the session closed with nothing left to read.
- */
 export class MeshLines {
-  /** Resolves with the reason once the session closed or the lines were detached. */
   readonly ended: Promise<Error>;
   readonly #link: LineLink;
   readonly #queue: { readonly line: MeshLine; readonly bytes: number }[] = [];
@@ -112,12 +93,10 @@ export class MeshLines {
     ];
   }
 
-  /** Why the lines ended (the session closed, or they were detached); undefined while they are open. */
   get closed(): Error | undefined {
     return this.#closed;
   }
 
-  /** The line types the protocol state consumes from now on; any other known line closes the session with 4400. */
   expect(...types: LineType[]): void {
     this.#expected = new Set(types);
     const stray = this.#queue.find(({ line }) => !this.#expected.has(line.t));
@@ -142,7 +121,6 @@ export class MeshLines {
     return waiter.promise;
   }
 
-  /** Tells the peer why with a `refused` line, if the session is still open, then closes it with `code`. */
   refuse(code: number, reason: string): void {
     if (this.#closed === undefined) this.send({ t: "refused", reason });
     this.close(code, reason);
@@ -153,7 +131,6 @@ export class MeshLines {
     this.#link.close(code, reason);
   }
 
-  /** The join is over: stops reading the session, which stays open for whoever serves it next. */
   detach(): void {
     for (const unsubscribe of this.#unsubscribe) unsubscribe();
     this.#end(new Error("the join is over"));
@@ -193,7 +170,6 @@ export class MeshLines {
     return true;
   }
 
-  /** Closes 4400 on a line the protocol state does not take; what was queued before it goes too, unread. */
   #unexpected(type: LineType): false {
     this.#queue.length = 0;
     this.#queuedBytes = 0;

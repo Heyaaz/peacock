@@ -38,90 +38,49 @@ import {
 
 export type UplinkState =
   | { readonly state: "connecting"; readonly attempt: number }
-  /** The challenge answer is sent; the relay closes with 4403 if it is wrong. */
   | { readonly state: "answered" }
-  /** The uplink closed and redials; `reason` is the close frame's text, empty when the socket died without one. */
   | { readonly state: "waiting"; readonly code: number; readonly reason: string; readonly retryInMs: number }
-  /** The uplink stopped for good; `reason` is the final close frame's text, or the host's own for `stop()`. */
   | { readonly state: "stopped"; readonly code: number; readonly reason: string };
 
-/**
- * A session the uplink refused with CLOSE 4429 because a contract cap was full: an OPEN while 8 sessions wait for the
- * host's first DATA (`pending_cap`), or a first DATA while 32 sessions are active (`active_cap`). The host enforces the
- * caps so that a relay that ignores them cannot make it allocate sessions without bound.
- */
 export interface SessionRefusal {
   readonly sessionId: number;
   readonly reason: "pending_cap" | "active_cap";
 }
 
 export interface UplinkOptions {
-  /** e.g. `https://relay.example.com`. */
   readonly relayUrl: string;
   readonly signer: HostSigner;
-  /** Called for every client session the relay opens; the link ends when the client leaves or the uplink drops. */
   readonly onSession: (session: SessionLink) => void;
   readonly onState?: (state: UplinkState) => void;
-  /** Called for every session refused over the session caps; the refused session allocates nothing. */
   readonly onRefused?: (refusal: SessionRefusal) => void;
-  /** Called for an active mesh line closed with 4429 to admit a device at the active cap (#3488). */
   readonly onEvicted?: (sessionId: number) => void;
-  /**
-   * The relay refused this connection's signed PAIR_SLOT, so a slot went unsigned for that request (#22): told at most
-   * once per connection. Clients of contract v1.9 refuse an unsigned slot, so this names an outdated relay.
-   */
   readonly onUnsignedPairSlot?: (slot: string) => void;
   readonly createSocket?: CreateSocket;
   readonly random?: () => number;
   readonly pingIntervalMs?: number;
-  /** How long the uplink may hear nothing, not even a `pong`, before it counts as lost; default {@link UPLINK_SILENCE_MS}. */
   readonly silenceMs?: number;
-  /** The clocks the uplink's wake watch reads (#3485); tests pass fake time. */
   readonly wakeClock?: WakeClock;
-  /** Ask the relay for session credit (contract v1.4); default true. */
   readonly credit?: boolean;
-  /** The host's relay passes (contract v1.6): with them the uplink asks for passes and presents proofs. */
   readonly proofs?: RelayProofs | undefined;
-  /** Optional traffic bucket (`?traffic=test` or `?traffic=internal`); omitted for normal end-user uplinks. */
   readonly traffic?: TrafficClass | undefined;
-  /**
-   * Batch mux frames both ways (contract v1.13, `?batch=1`); default false, since a relay older than v1.13 ignores the
-   * query and refuses the BATCH frames the host would send. Frames sent within one `batchWindowMs` leave as one message; 0 (the default) batches the
-   * frames of one task.
-   */
   readonly batch?: boolean;
   readonly batchWindowMs?: number;
 }
 
-/** One socket's way out for mux frames, and its acks for what came in. */
 interface Wire {
   readonly ws: WebSocket;
   arrived(bytes: number): void;
-  /** False when the socket can no longer carry the frame. */
   send(frame: Uint8Array<ArrayBuffer>): boolean;
 }
 
-/**
- * Reconnecting cannot fix these: another uplink for this host took over. A 4403 is not one of them: the relay sends it
- * for an answer that came too late as well as for a wrong key, and this host's key never changes while it runs, so a
- * redial with backoff answers a fresh challenge instead of leaving the host off the relay until a restart (#2669).
- */
 const FINAL_CODES: ReadonlySet<number> = new Set([CloseCode.UplinkReplaced]);
 const CONNECTING = 0;
-/** How long a pair-slot request waits for the relay's reply; a host's stop waits this long to release its slot. */
 export const PAIR_SLOT_REPLY_TIMEOUT_MS = 10_000;
-/** An uplink that stayed up this long after answering redials within one backoff floor, then backs off from the bottom. */
 const STABLE_MS = 30_000;
-/**
- * Two missed `pong`s and some slack: the relay answers every 30 s `ping` at once, and reaps an uplink it has not heard
- * from for 90 s, so a host that hears nothing for 75 s redials before the relay's reap has been in effect for long (#2378).
- */
 export const UPLINK_SILENCE_MS = 75_000;
 
-/** The host's one connection to the relay, carrying every client session multiplexed by sessionId. */
 export class Uplink {
   readonly hostId: string;
-  /** Resolves with the close code once the uplink stops for good: `stop()` or 4409. */
   readonly stopped: Promise<number>;
   readonly #options: UplinkOptions;
   readonly #url: string;
@@ -136,11 +95,9 @@ export class Uplink {
   #stopDeadline: (() => void) | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #attempt = 0;
-  /** The backoff step for the next failure; a stable uplink's quick redial does not use one up. */
   #step = 0;
   #answeredAt: number | undefined;
   #pairSlot: string | undefined;
-  /** Whether this connection already told onUnsignedPairSlot. */
   #toldUnsigned = false;
   #pairSlotQueue: Promise<void> = Promise.resolve();
   #done = false;
@@ -169,10 +126,6 @@ export class Uplink {
     return uplink;
   }
 
-  /**
-   * Registers a pairing slot (the typed code's first 3 characters) so a client with only the code can find this
-   * host. "taken" means another host holds the slot: draw a new code. Rejects if the uplink is not connected.
-   */
   registerPairSlot(slot: string, noiseStaticPub: Uint8Array, expiresAt: number): Promise<PairSlotResult> {
     return this.#onePairSlotRequest(async () => {
       const outcome = await this.#signedPairSlotRequest(slot, noiseStaticPub, expiresAt);
@@ -181,11 +134,6 @@ export class Uplink {
     });
   }
 
-  /**
-   * Every registration is sent in the signed form of contract v1.9 first: the host's signature over its slot, Noise key
-   * and the offer's expiry (#22). A relay older than v1.9 acks it Malformed; then this request alone is sent unsigned,
-   * so the next registration tries the signed form again and a relay updated meanwhile gets it.
-   */
   async #signedPairSlotRequest(slot: string, noiseStaticPub: Uint8Array, expiresAt: number): Promise<PairSlotResult> {
     const signature = await this.#options.signer.sign(pairSlotStatement(slot, noiseStaticPub, expiresAt));
     try {
@@ -200,10 +148,6 @@ export class Uplink {
     }
   }
 
-  /**
-   * Releases the host's registered slot (an empty PAIR_SLOT), e.g. once pairing succeeded or expired. The relay keeps
-   * the slot per host, so this works across reconnects; a new process passes `slot` from its own pairing state.
-   */
   clearPairSlot(slot: string | undefined = this.#pairSlot): Promise<void> {
     return this.#onePairSlotRequest(async () => {
       if (slot === undefined) return;
@@ -212,7 +156,6 @@ export class Uplink {
     });
   }
 
-  /** Runs PAIR_SLOT operations one at a time, so each reply answers the request that is actually waiting. */
   #onePairSlotRequest<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.#pairSlotQueue.then(operation);
     this.#pairSlotQueue = result.then(
@@ -237,7 +180,6 @@ export class Uplink {
     return ws;
   }
 
-  /** Closes the uplink and every session on it, and stops reconnecting. */
   stop(): void {
     this.#finish(CloseCode.Normal, "host stopping");
   }
@@ -275,8 +217,6 @@ export class Uplink {
     };
     this.#stopPings = keepAlive(ws, this.#options.pingIntervalMs ?? PING_INTERVAL_MS);
     const silenceMs = this.#options.silenceMs ?? UPLINK_SILENCE_MS;
-    // A half-open socket never fires close: the uplink drops it and redials as if the relay had closed it (#2378), within
-    // seconds of waking when the machine slept (#3485).
     this.#stopDeadline = watchLiveness(ws, silenceMs, this.#options.wakeClock, (reason) => {
       this.#stopPings?.();
       closeSocket(ws, CloseCode.IdleTimeout, "no answer from the relay");
@@ -307,10 +247,6 @@ export class Uplink {
     this.#options.onState?.({ state: "answered" });
   }
 
-  /**
-   * Handles one relay message; every message is acked on arrival, a BATCH as a whole, and each session bounds its own
-   * backlog. A BATCH is decoded completely before any of its frames is handled, so a malformed one handles none.
-   */
   #message(wire: Wire, bytes: Uint8Array): void {
     const { ws } = wire;
     let frames: MuxFrame[];
@@ -379,17 +315,14 @@ export class Uplink {
     this.#options.onSession(link);
   }
 
-  /** Active sessions by class, for host status. */
   sessionCounts(): SessionCounts {
     return countSessions(this.#activeSessions());
   }
 
-  /** Sessions the host has sent DATA on, oldest first; the rest are pending (contract "Session admission"). */
   #activeSessions(): SessionLink[] {
     return [...this.#sessions.values()].filter((session) => session.answered);
   }
 
-  /** Its CLOSE goes out before the device's first DATA, so the relay has freed the slot when that DATA arrives. */
   #evict(session: SessionLink): void {
     session.close(CloseCode.RateLimited, "the host made room for a device");
     this.#options.onEvicted?.(session.sessionId);
@@ -402,8 +335,6 @@ export class Uplink {
     this.#batcher = undefined;
     this.#pairSlots.failAll(`the uplink closed with ${code} before the relay answered`);
     if (FINAL_CODES.has(code)) return this.#finish(code, reason);
-    // A 4403 refused the answer, so the uplink never authenticated and was never stable, however long ago it answered:
-    // a key the relay keeps refusing climbs the backoff to 30 s instead of earning the quick redial (#2669).
     const stable =
       code !== CloseCode.RelayAuthFailed &&
       this.#answeredAt !== undefined &&
@@ -419,7 +350,6 @@ export class Uplink {
     if (!stable || rateLimited) this.#step += 1;
     this.#options.onState?.({ state: "waiting", code, reason, retryInMs });
     this.#timer = setTimeout(() => this.#connect(), retryInMs);
-    // Last, so a session's throwing close listener cannot cancel the reconnect.
     this.#endSessions(code);
   }
 
@@ -440,10 +370,8 @@ export class Uplink {
     this.#stopPings?.();
     this.#stopDeadline?.();
     this.#pairSlots.failAll("the uplink stopped");
-    // Frames sessions already sent leave before the close that ends them.
     this.#batcher?.flush();
     this.#batcher = undefined;
-    // A socket still connecting is closed too; otherwise it could authenticate after the stop.
     if (ws !== undefined && (ws.readyState === CONNECTING || isOpen(ws))) ws.close(CloseCode.Normal, "host stopping");
     this.#options.onState?.({ state: "stopped", code, reason });
     this.#stop.resolve(code);

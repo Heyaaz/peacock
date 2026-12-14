@@ -19,7 +19,6 @@ export function isImmediateSdkCommandSubmission(
   hasAttachments: boolean,
 ): boolean {
   if (hasAttachments) return false;
-  // a runtime that runs `!command` itself (omp) lists "!": a control, not a prompt
   if (/^!/u.test(content.trim())) return commands.some((command) => command.name === "!");
   const name = /^\/([^\s]+)(?:\s|$)/u.exec(content.trim())?.[1]?.toLowerCase();
   return (
@@ -32,13 +31,6 @@ export function isImmediateSdkCommandSubmission(
 
 export type LiveTurnSubmissionMode = "queue" | "steer";
 
-/**
- * Chooses queue or steer for a submission made while a turn is live.
- *
- * Explicit prefixes always win. Once something is held, a plain submission
- * joins the same queue so the order the user built is preserved; only an empty
- * queue lets the configured default take effect.
- */
 export function liveTurnSubmissionMode(
   content: string,
   runningSubmission: LiveTurnSubmissionMode,
@@ -51,11 +43,6 @@ export function liveTurnSubmissionMode(
   return runningSubmission;
 }
 
-/**
- * The draft with `/steer ` in front, so what the person adds reaches the running turn at once.
- * A draft already marked `/steer` stays as it is, and one marked `/queue` is changed to
- * `/steer` (the person is asking to steer), so the prefix never doubles.
- */
 export function withSteerPrefix(draft: string): string {
   const text = draft.trimStart();
   const marked = /^\/(?:steer|queue)(?:\s+|$)/u.exec(text);
@@ -127,7 +114,6 @@ export function compactToolCommand(
       if (typeof command === "string") fullText = command;
     }
   } catch {
-    // Keep the original command text.
   }
   const normalized = fullText.replace(/\s+/g, " ").trim();
   if (normalized.length <= maxCharacters)
@@ -147,13 +133,6 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/**
- * One image read straight into the message, for a file with no native path to lease.
- *
- * The id is what removing, keying and discarding the attachment go by, so it is unique on its own:
- * a clock reading with a position in the batch repeated whenever two images were read in the same
- * millisecond, which is every batch whose files are prepared one after the other.
- */
 export async function inlineImageAttachment(file: File): Promise<ImageAttachment> {
   if (!IMAGE_MIME_TYPES.has(file.type))
     throw new Error(`${file.name} is not a supported PNG, JPEG, WebP, or GIF image`);
@@ -212,11 +191,6 @@ export function composerQueuePreview(
   return { text, mode: explicitSteer ? "steer" : "followUp" };
 }
 
-// The composer owns its pending queue outright: a request is held here and is
-// never handed to GJC until the user releases it, so nothing has to be inferred
-// from transcript text or from a server-side listing. GJC has no notion of a
-// waiting steer -- turn.steer is consumed by the open turn immediately -- which
-// is why every attempt to reconcile these chips against a remote queue failed.
 export interface PendingRequest {
   id: string;
   text: string;
@@ -224,19 +198,9 @@ export interface PendingRequest {
   label: string;
   images: ImageAttachment[];
   files: FileAttachment[];
-  /** A rejected send may already have been accepted. Only the user may resubmit it. */
   blocked?: true;
-  /** Claimed by a release, but still visible until delivery is acknowledged. */
   sending?: true;
-  /**
-   * A steer already handed to the runtime. It stays visible, read-only, until the
-   * runtime records the message in the transcript; it is never released or resent.
-   */
   delivered?: true;
-  /**
-   * Names of attachments a restored queue could not bring back. The entry stays
-   * blocked until the person pulls it back and attaches them again.
-   */
   missingAttachments?: string[];
 }
 
@@ -244,9 +208,6 @@ export function normalizeComposerText(value: string): string {
   return value.replace(/\s+/gu, " ").trim();
 }
 
-// A release hands requests over one at a time, oldest first, and drops an entry
-// only once its send resolves. Returning the remaining queue keeps that rule
-// testable without driving the composer through the DOM.
 export function withoutReleasedRequest(
   pending: readonly PendingRequest[],
   releasedId: string,
@@ -257,22 +218,10 @@ export function withoutReleasedRequest(
 export function nextRequestToRelease(
   pending: readonly PendingRequest[],
 ): PendingRequest | undefined {
-  // A blocked or in-flight request holds every release, wherever it sits.
-  // Delivered steers are already with the runtime, so they never block or join
-  // the release order.
   if (pending.some((entry) => entry.blocked || entry.sending)) return undefined;
   return pending.find((entry) => !entry.delivered);
 }
 
-// Hand held requests over one at a time, oldest first.
-//
-// The queue lives behind a ref because the loop awaits between sends, and React
-// only refreshes a ref on render -- which lands after the await. Reading the
-// rendered value re-selected the request that was just sent and steered it a
-// second time. Claim the visible entry before awaiting, then remove it only
-// after acceptance; another release cannot overtake an in-flight head.
-// A rejected send does not prove that the runtime never accepted it. Preserve its
-// text but block further releases until the user reviews/removes the request.
 export async function releaseRequests(queue: {
   canSend: () => boolean;
   read: () => readonly PendingRequest[];
@@ -294,10 +243,6 @@ export async function releaseRequests(queue: {
   }
 }
 
-// Submitting the same draft twice must produce two independent entries, while a
-// duplicated event for one keystroke must not. The composer clears the textarea
-// synchronously so a repeated read yields an empty draft, and this helper keeps
-// that contract observable: an empty draft never enqueues.
 export function appendPendingRequest(
   pending: readonly PendingRequest[],
   request: PendingRequest,
@@ -306,10 +251,6 @@ export function appendPendingRequest(
   return [...pending, request];
 }
 
-/**
- * Whether one held request can swap with its neighbour. A blocked entry never
- * moves and is never jumped: it holds every release until the user reviews it.
- */
 export function canMoveRequest(
   pending: readonly PendingRequest[],
   id: string,
@@ -323,7 +264,6 @@ export function canMoveRequest(
     !pending[from]!.delivered && !pending[to]!.delivered;
 }
 
-/** Swap one held request with its neighbour so it is released earlier or later. */
 export function moveRequest(
   pending: readonly PendingRequest[],
   id: string,
@@ -336,19 +276,8 @@ export function moveRequest(
   return moved;
 }
 
-/** Which held request a pull gesture takes: an end of the queue, or one clicked chip. */
 export type QueuePullTarget = "newest" | "oldest" | { id: string };
 
-/**
- * The pull an Option+Arrow keydown asks for, if it asks for one.
- *
- * Option+ArrowUp reaches for the request the user queued last, Option+ArrowDown
- * for the one that has been waiting longest, so repeated presses walk the queue
- * from either end. The keydown is only consumed when a pull can actually happen:
- * over an empty queue the native caret movement has to survive, and a release in
- * flight has already claimed the entry it is sending, so pulling beside it would
- * race that loop.
- */
 export function consumeQueuePullKey(
   event: {
     key: string;
@@ -374,13 +303,6 @@ export function consumeQueuePullKey(
   return target;
 }
 
-/**
- * Take one held request out of the queue.
- *
- * The caller owns the returned list and writes it back through the queue's own
- * channel; nothing here mutates the array it was given, so a release loop holding
- * a live snapshot is never rewritten under itself.
- */
 export function pullQueuedRequest(
   pending: readonly PendingRequest[],
   target: QueuePullTarget,
@@ -401,15 +323,6 @@ export function pullQueuedRequest(
   };
 }
 
-/**
- * Compose the draft a pulled request restores.
- *
- * The queue stores the body with its `/steer` prefix already stripped, so a steer
- * has to be spelled out again -- and at the *head* of the draft, which is the only
- * place the submit path looks for it -- or re-submitting would quietly downgrade
- * the request to a follow-up. Anything already typed stays where it is, with the
- * pulled text on the line after it, and the entry's attachments come back too.
- */
 export function restorePulledDraft(
   draft: ComposerDraft,
   entry: PendingRequest,
@@ -425,24 +338,12 @@ export function restorePulledDraft(
   };
 }
 
-// One physical Enter can reach submit() from the form handler and from an IME
-// composition callback in the same input frame. Those are the same submission, so
-// the second is dropped. A deliberate resend is always further apart than one
-// frame, and pressing Enter twice quickly on *different* text is never suppressed.
 export const SUBMISSION_DEDUPE_MS = 120;
 
-// How long an Enter pressed mid-composition waits for the IME to commit. The
-// commit for that keystroke lands within a frame or two; anything later is a
-// different edit and must not be submitted on the earlier Enter's behalf.
 export const IME_COMMIT_WINDOW_MS = 400;
 
-// How long after a commit a second Enter is still read as the IME's own delivery
-// of the Enter that ended the composition, rather than as a fresh keypress.
 export const IME_FOLLOWUP_WINDOW_MS = 100;
 
-// Whether a keydown still belongs to an IME: mid-composition (any of the signals
-// the Korean IME raises, keyCode 229 included) or the second delivery of the
-// Enter that just ended one.
 export function imeOwnsKey(input: {
   isComposing: boolean;
   keyCode: number;
@@ -458,12 +359,6 @@ export function imeOwnsKey(input: {
   );
 }
 
-// Whether an IME commit may submit on behalf of an earlier Enter.
-//
-// The Korean IME delivers Enter while the final syllable is still composing, so
-// the submission has to wait for the commit that follows. It must not wait
-// indefinitely: a commit arriving much later belongs to text typed after that
-// Enter, and submitting it sends a message the user never asked to send.
 export function imeCommitSubmits(
   armedAt: number | undefined,
   now: number,
@@ -485,7 +380,6 @@ export function isDuplicateSubmission(
   );
 }
 
-/** Unsent composer contents belonging to one session. */
 export interface ComposerDraft {
   value: string;
   images: ImageAttachment[];
@@ -500,15 +394,6 @@ export function isEmptyDraft(draft: ComposerDraft): boolean {
   );
 }
 
-/**
- * Park a session's unsent draft.
- *
- * The composer is a single mounted component shared by every session, so its text
- * state survives a session switch and would otherwise show up in -- and be sent
- * from -- whichever session the user moved to. Drafts are stored per session id
- * instead, and an empty draft is removed rather than stored so a session never
- * holds an empty entry.
- */
 export function parkDraft(
   drafts: Map<string, ComposerDraft>,
   sessionId: string,
@@ -519,7 +404,6 @@ export function parkDraft(
   return drafts;
 }
 
-/** The draft to show for a session, or an empty one when it has never typed. */
 export function restoreDraft(
   drafts: Map<string, ComposerDraft>,
   sessionId: string,

@@ -14,66 +14,35 @@ import type { EstablishedSession, SessionInfo } from "./session-info.js";
 import { acceptResume, type ResumableSession, resumeOn } from "./session-resume.js";
 import type { Transport } from "./transport.js";
 
-/** Unread plaintext a session holds for a listener before it closes with 4408 instead of buffering more. */
 export const MAX_HELD_BYTES = 4 * 1024 * 1024;
-/** The WebSocket normal close: how a link a session has left is let go. */
 const NORMAL_CLOSE = 1000;
-/** WebSocket 1001: the peer said it is going away (a host shutting down), so its close is meant, not a drop. */
 const GOING_AWAY = 1001;
 const goingAway = (error: Error): boolean => closeCodeOf(error) === GOING_AWAY;
 
-/** A ByteLink whose bytes travel as Noise transport records over another ByteLink. */
 export interface SecureLink extends ByteLink, SessionInfo {
-  /** Encrypts and flushes `bytes` immediately at 0 ms, bypassing any burst batching window. */
   sendImmediate?(bytes: Uint8Array): void;
-  /** Flushes any buffered Noise records to the current link immediately. */
   flush?(): void;
 }
 
-/**
- * The session `secureLink` establishes, which outlives the link it runs on (contract v1.11 "Session resume"): once
- * `allowResume` was called, a link that drops detaches the session instead of closing it, and `resume` (the initiator)
- * or `accept` (the responder) carries it on over a new link.
- */
 export interface SecureSession extends SecureLink {
   readonly recordBatching: boolean;
   sendImmediate(bytes: Uint8Array): void;
   flush(): void;
   readonly closed: boolean;
-  /** The link the records travel over now; undefined while detached. */
   readonly link: ByteLink | undefined;
   readonly detached: boolean;
-  /** Records sent and opened so far: the position a resume carries. */
   readonly counters: RecordCounters;
   readonly resumeKeys: ResumeKeys;
-  /** From now on a link that drops detaches the session for a resume; without this call it closes it, as before. */
   allowResume(): void;
   onDetached(listener: (reason: Error) => void): Unsubscribe;
-  /** Runs `listener` with each new link the session is carried on over, right after it is bound. */
   onLink(listener: (link: ByteLink) => void): Unsubscribe;
-  /** Resolves once a link carries the session, at once while one does. */
   attached(): Promise<void>;
-  /** The link under the session is gone or silent: detaches when a resume is allowed and reports whether it did. */
   lost(reason: Error): boolean;
-  /** Ends the session as failed with `reason` (a resume that could not be made), closing any link it still has. */
   abandon(reason: Error): void;
-  /**
-   * Initiator: carries the detached session on over `link`, a fresh socket to the same host. Rejects, with the link
-   * closed and the session still detached, when the host refuses, answers wrongly or does not answer within `timeoutMs`.
-   */
   resume(link: ByteLink, timeoutMs?: number): Promise<void>;
-  /**
-   * Responder: answers `request` (the first message on `link`, `pending` what followed it) and carries the session on
-   * over `link`; false refuses it and leaves the session as it was.
-   */
   accept(link: ByteLink, request: Uint8Array, pending?: readonly Uint8Array[]): boolean;
 }
 
-/**
- * The established session. Data that arrives before the first `onData` listener is held and handed to it, so no
- * byte is lost between the handshake resolving and the caller subscribing. Every chunk passes through that queue, so
- * a record that arrives while a listener runs is delivered after the chunks already waiting.
- */
 export interface SecuredLinkBatchOptions {
   readonly windowMs?: number;
   readonly maxBatchBytes?: number;
@@ -101,12 +70,10 @@ export class SecuredLink implements SecureSession, ResumableSession {
   readonly #ring = new RecordRing();
   readonly #held: Uint8Array[] = [];
   #link: ByteLink | undefined;
-  /** Listeners on a link this session bound itself (a resumed one); the handshake link's are the handshake's own. */
   #bound: readonly Unsubscribe[] = [];
   #attached: PromiseWithResolvers<void> | undefined;
   #resumable = false;
   #sent = 0;
-  /** `#sent` when the session last detached: records numbered from here on were never on a link the peer read. */
   #detachedAt = 0;
   #resumeGeneration = 0;
   #received = 0;
@@ -211,9 +178,6 @@ export class SecuredLink implements SecureSession, ResumableSession {
         if (this.#closed) return;
         this.#ring.push(record);
         this.#sent += 1;
-        // A record sent while detached is gone from the ring: the peer can never have opened it, so the session cannot be
-        // resumed exactly and does not wait to be. Older records leaving the ring decide nothing here; the peer most likely
-        // opened them, and the resume exchange checks its position against what the ring still holds.
         if (this.#link === undefined && this.#ring.first > this.#detachedAt) {
           return this.fail(new SecureLinkError(CloseCode.IdleTimeout, "too much data while detached"));
         }
@@ -257,12 +221,10 @@ export class SecuredLink implements SecureSession, ResumableSession {
     link?.close(code, reason);
   }
 
-  /** Hands bytes that arrived inside the handshake (IK early data) to the first data listener. */
   hold(bytes: Uint8Array): void {
     this.#enqueue(bytes);
   }
 
-  /** Feeds one wire message (one Noise record, or a negotiated record batch); any failure closes with 4400. */
   receive(wireBytes: Uint8Array): void {
     if (this.#closed) return;
     if (!this.recordBatching) {
@@ -295,7 +257,6 @@ export class SecuredLink implements SecureSession, ResumableSession {
     this.#drain();
   }
 
-  /** Records the failure first, so a link that reports its close synchronously cannot replace it. */
   fail(error: SecureLinkError): void {
     if (this.#closed) return;
     const link = this.#link;
@@ -303,11 +264,6 @@ export class SecuredLink implements SecureSession, ResumableSession {
     link?.close(error.code, error.message);
   }
 
-  /**
-   * The link under the session closed with `error` (undefined: a normal close). A link other than the current one is a
-   * former one, whose late close means nothing. A link that failed while a resume is allowed detaches the session; a
-   * close the peer meant ends it: a normal one, or going away, which a host sends as it shuts down.
-   */
   linkClosed(error: Error | undefined, link?: ByteLink): void {
     if (this.#closed) return;
     if (link !== undefined && link !== this.#link) return;
@@ -370,10 +326,6 @@ export class SecuredLink implements SecureSession, ResumableSession {
     for (const batch of packRecordBatches(records, this.#maxBatchBytes)) link.send(batch);
   }
 
-  /**
-   * Carries the session on over `link`: what arrived on it before this session listened is opened first, then its
-   * records come here as they arrive, and its close is this session's to judge. A former link still open is closed.
-   */
   rebind(link: ByteLink, pending: readonly Uint8Array[] = []): void {
     const former = this.#link;
     this.#batcher?.clear();
@@ -410,7 +362,6 @@ export class SecuredLink implements SecureSession, ResumableSession {
     if (this.#heldBytes > MAX_HELD_BYTES) this.fail(new SecureLinkError(CloseCode.IdleTimeout, "too much unread data"));
   }
 
-  /** Emits held chunks in order; a listener that closes the link stops the rest. */
   #drain(): void {
     if (this.#draining) return;
     this.#draining = true;

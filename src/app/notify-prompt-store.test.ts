@@ -18,7 +18,6 @@ function allOn(): NotificationPreferences {
   return structuredClone(DEFAULT_NOTIFICATION_PREFERENCES);
 }
 
-/** A desktop window whose host holds these preferences. */
 function desktop(preferences: NotificationPreferences = allOn()): ReturnType<typeof vi.fn> {
   const getPreferences = vi.fn().mockResolvedValue({ notificationPreferences: preferences });
   (window as { agentControlDesktop?: Desktop }).agentControlDesktop = {
@@ -31,7 +30,6 @@ beforeEach(() => {
   window.localStorage.clear();
   forgetNotifyPromptState();
   desktop();
-  // The desktop window has no permission handler, so it always reads granted.
   vi.stubGlobal("Notification", { permission: "granted" });
 });
 
@@ -53,15 +51,12 @@ describe("notify prompt store", () => {
     armNotifyPrompt();
     expect(getNotifyPromptSnapshot().armed).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);
-    // Armed already: nothing more to say.
     armNotifyPrompt();
     expect(listener).toHaveBeenCalledTimes(1);
     stop();
   });
 
   it("is armed on the first task even with the notifications on and permission granted", () => {
-    // The defaults have all three on and the desktop window reads "granted" whatever macOS was
-    // asked, so neither is a reason to skip the offer: only an answer is.
     armNotifyPrompt();
     expect(getNotifyPromptSnapshot()).toEqual({ answered: null, armed: true });
     expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBeNull();
@@ -91,7 +86,6 @@ describe("notify prompt store", () => {
     armNotifyPrompt();
     expect(getNotifyPromptSnapshot().armed).toBe(false);
 
-    // A new page reads the answer back.
     forgetNotifyPromptState();
     expect(getNotifyPromptSnapshot().answered).toBe("later");
     armNotifyPrompt();

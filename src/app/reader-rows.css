@@ -1,4 +1,3 @@
-/* Reader density: one compact row per tool call. Loaded once from transcript-reader.tsx. */
 .reader-run {
   display: flex;
   min-width: 0;
@@ -153,7 +152,6 @@ button.reader-tool-row {
   overflow-wrap: anywhere;
 }
 
-/* A compact reasoning row: one line until the window-wide preference opens it. */
 .thought-card--reader {
   margin: 0;
   background: transparent;

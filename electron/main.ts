@@ -158,9 +158,6 @@ const {
   terminalSmokeMode,
   deepLinkSmokeMode,
 } = rendererLaunchConfig(app.isPackaged);
-// Every smoke runs on a throwaway userData so it never reads or writes the real
-// profile. Only the live gjc-smoke keeps the GJC agent dir, because it needs a
-// real GJC profile; an explicit GJC_CODING_AGENT_DIR is honored everywhere.
 if (!app.isPackaged && (smokeMode || terminalSmokeMode || deepLinkSmokeMode)) {
   if (!process.env.GAJAE_USER_DATA_DIR?.trim()) {
     process.env.GAJAE_USER_DATA_DIR = mkdtempSync(path.join(tmpdir(), "gajae-smoke-"));
@@ -173,14 +170,10 @@ const mockBackend =
   !app.isPackaged &&
   !developmentUrl &&
   (mockSmokeMode || terminalSmokeMode || deepLinkSmokeMode) &&
-  // the agent smoke reads the real rail, where terminal sessions show their status
   !process.argv.some((argument) => argument.startsWith("--hc-agent-smoke="));
 
 app.setName("Peacock");
-// PEACOCK_USER_DATA_DIR, or GAJAE_USER_DATA_DIR from before the rename (scripts and smokes set it)
 const isolatedUserData = (process.env.PEACOCK_USER_DATA_DIR?.trim() || process.env.GAJAE_USER_DATA_DIR?.trim()) ?? "";
-// The data folder moved with the rename (design §11): the installed app copies `Agent Control`
-// into `Peacock` once, verified, and keeps the old folder. A run from source copies nothing.
 let userDataMigration: UserDataMigration | undefined;
 if (isolatedUserData && path.isAbsolute(isolatedUserData)) {
   app.setPath("userData", path.resolve(isolatedUserData));
@@ -192,7 +185,6 @@ if (isolatedUserData && path.isAbsolute(isolatedUserData)) {
     log: (message) => console.log(`userData migration: ${message}`),
   });
   if (userDataMigration.kind === "legacy-running") {
-    // a throwaway folder: nothing of this launch may land in either data folder
     app.setPath("userData", mkdtempSync(path.join(tmpdir(), "peacock-wait-")));
     dialog.showErrorBox(
       "Gajae를 먼저 종료하세요 · Quit Gajae first",
@@ -204,9 +196,6 @@ if (isolatedUserData && path.isAbsolute(isolatedUserData)) {
     app.setPath("userData", userDataMigration.userData);
   }
 }
-// The lock lives in userData, so it is taken only after that path is final: an
-// isolated GAJAE_USER_DATA_DIR run has its own lock. The UI smokes skip it so a
-// developer's running Gajae cannot make them exit before they start.
 if (!smokeMode && !terminalSmokeMode && !app.requestSingleInstanceLock()) {
   console.log("Peacock is already running; the launch was handed to it.");
   app.exit(0);
@@ -218,13 +207,7 @@ const menuBarIconPath = app.isPackaged
   ? path.join(process.resourcesPath, "peacock-menubar-Template.png")
   : path.join(app.getAppPath(), "src/assets/peacock-menubar-Template.png");
 const userDataDirectory = app.getPath("userData");
-// Search index, session metadata, artifacts, and automations all live under this
-// directory, and Electron only creates it lazily. A first launch on a clean
-// machine therefore opened SQLite against a path that did not exist yet and the
-// process died before any window appeared.
 mkdirSync(userDataDirectory, { recursive: true });
-// User files must never be rooted in the read-only packaged app.asar. Documents
-// is a real filesystem directory in both development and packaged launches.
 const settingsStore = new SettingsStore(userDataDirectory, app.getPath("documents"));
 const preferences = settingsStore.get();
 setHostLanguage(preferences.language);
@@ -237,59 +220,30 @@ const workspace = validDirectory(requestedWorkspace)
   ? path.resolve(requestedWorkspace)
   : preferences.workspace;
 const sessionMetadata = new SessionMetadataStore(userDataDirectory);
-// The repository screen reads Git and GitHub on demand. `gh` is resolved the way the
-// CLI itself would be, with GJC_BIN's precedent for a packaged app that has to name
-// an absolute path.
 const repoService = new RepoService({
   ghExecutable: process.env.GAJA_GH_BIN || undefined,
 });
-// Where each session's latest turn began, noticed from the status changes every runtime broadcasts.
-// It is declared before the runtimes that emit those events; a throwaway index a dead process left
-// behind is removed once at start.
 const turnBaselines = new TurnBaselines();
 void turnBaselines.sweepStale().catch(() => undefined);
-// A rule belongs to the project's main working tree, so the sessions of a project
-// and of its worktrees share it. So do the project's settings.
 const projectRootOf = async (projectPath: string): Promise<string> =>
   (await repoService.resolveProjects([projectPath]))[0]?.root ?? projectPath;
 const commandRules = new CommandRuleStore(userDataDirectory, projectRootOf);
 const projectSettings = new ProjectSettingsStore(userDataDirectory, projectRootOf);
 const attachmentStore = new AttachmentStore();
 let productivityService: ProductivityService | undefined;
-// Declared before the controller so the event fan-out below can reach it; the
-// instance itself is created once the controller exists.
 let remoteAccess: RemoteAccessService | undefined;
-// Another computer's terminals for the remote server (mobile M3/M4): the mesh is created further down, so the
-// server reaches it through a thunk, as it does the workspace.
 let remoteTerminalRelay: RemoteTerminalRelay | undefined;
-// Declared here because the event fan-out and window lookups below run before it exists.
 let quickInput: QuickInputWindow | undefined;
-// Best-of-N groups learn that an attempt finished from the same events.
 let parallelRuns: ParallelRunService | undefined;
-// The desktop windows read runtime events over this loopback stream now instead of an
-// IPC push. Constructing it only allocates the process secret; the listener starts with
-// the first window.
 const desktopEvents = new DesktopEventStream((message) =>
   console.log(`desktop events: ${message}`),
 );
 
-// The most recent notification this process handed to macOS. The smoke run
-// asserts against it so "the app sends the notification" is a checked fact.
 let lastNotification: { body: string; at: number } | undefined;
-/** The last few announcements handed to macOS, for the smokes that check one was. */
 const shownNotifications: ShownNotification[] = [];
-// The session notices on screen. A press opens the session through the deep-link queue, so each is
-// kept until it is answered (session-notice.ts).
 const sessionNotifications = new NotificationHolder<Notification>();
-// Each window names the session it is showing. Main uses it to suppress the
-// notification for a turn the user is already watching, which window focus
-// alone cannot tell: a focused window may be showing a different session.
 const viewedSessions = new Map<number, string>();
-// The menu bar item and the Dock badge need a ready app; events before that are
-// folded into the first render.
 let renderDesktopStatus: ((state: DesktopIntegrationState) => void) | undefined;
-// Power management, the menu bar and the Dock follow the same events the windows
-// do, so they agree with the rail about which sessions are working.
 const desktopIntegration = new DesktopIntegration({
   power: powerSaveBlocker,
   preferences: preferences.desktopIntegration,
@@ -331,7 +285,6 @@ function appBundlePath(executable: string): string | undefined {
 
 const runExecFile = promisify(execFile);
 
-/** Downloads the release the monitor found, swaps this bundle and quits so the helper can reopen it. */
 async function installAppUpdate(): Promise<AppUpdateInstallResult> {
   const status = appUpdates.status();
   if (status.state !== "available") throw new Error("설치할 새 버전이 없습니다.");
@@ -370,7 +323,6 @@ async function installAppUpdate(): Promise<AppUpdateInstallResult> {
   return result;
 }
 
-/** A development run cannot replace itself, so it keeps the release page and no install asset. */
 function installableStatus(status: AppUpdateStatus): AppUpdateStatus {
   if (app.isPackaged || status.state !== "available" || !status.asset) return status;
   const { asset: _asset, ...rest } = status;
@@ -382,12 +334,8 @@ function broadcastAgentEvent(event: AgentEvent): void {
     productivityService?.invalidateSearch(sessionId);
   });
   const windows = appWindows();
-  // The windows on this machine read the same events from the loopback stream. Nothing
-  // is pushed over IPC as well: a second delivery path is how one event becomes two.
   desktopEvents.publish(event);
   desktopIntegration.observe(event);
-  // The remote devices watch the same runtime, so they see the same events the
-  // desktop windows do rather than a separately polled view.
   remoteAccess?.publish(event);
   parallelRuns?.observe(event);
   turnBaselines.observe(event);
@@ -400,19 +348,14 @@ function broadcastAgentEvent(event: AgentEvent): void {
   );
   if (!announcesSessionActivity(event.category, focused, viewingSession))
     return;
-  // A recovered connection has no toggle of its own; it is the same incidental
-  // "there is new activity" ping as a message.
   const preference =
     settingsStore.get().notificationPreferences[
       event.category === "recovered" ? "message" : event.category
     ];
   if (!preference.enabled) return;
-  // Paired phones hear about the outcomes this Mac announces, on the same terms (#305). The checks
-  // below are about this Mac's own notification center, so they do not hold a phone's push back.
   remoteAccess?.notifyActivity(event.sessionId, event.category);
   if (!Notification.isSupported()) return;
   const delivery = notificationDelivery(preference);
-  // the agent in the title: with several agents at work, who finished matters as much as what
   const tracked = desktopIntegration.state().sessions.find((session) => session.id === event.sessionId);
   const agent = tracked ? sessionAgentKind(tracked) : undefined;
   const notification = new Notification({
@@ -421,14 +364,10 @@ function broadcastAgentEvent(event: AgentEvent): void {
     silent: delivery.silent,
     ...(delivery.sound ? { sound: delivery.sound } : {}),
   });
-  // A press opens the session the notice is about, as a menu bar row does, not just the window (#275).
   openSessionOnClick(notification, event.sessionId, {
     holder: sessionNotifications,
     open: openSessionInWindow,
   });
-  // A notification that macOS refuses to deliver is invisible to the user and
-  // was previously invisible here too. Recording the outcome is what makes the
-  // announcement verifiable instead of assumed.
   notification.on("failed", (_event, error) => {
     console.error("Notification delivery failed:", error);
   });
@@ -445,28 +384,18 @@ function broadcastAgentEvent(event: AgentEvent): void {
   });
 }
 
-/**
- * The session windows, without the quick input window.
- *
- * That one is hidden rather than closed, so "the first window" or "no window left"
- * would otherwise count it.
- */
 function appWindows(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter(
     (window) => !quickInput?.owns(window),
   );
 }
 
-/** The focused session window, else the first one, else a new one. */
 function sessionWindow(): BrowserWindow {
   const focused = BrowserWindow.getFocusedWindow();
   if (focused && !focused.isDestroyed() && !quickInput?.owns(focused)) return focused;
   return appWindows()[0] ?? createWindow();
 }
 
-// peacock:// (and gajae://) links wait here until a window has loaded: macOS delivers the link of a
-// cold launch before the app is ready, and with every window closed it arrives
-// while there is none.
 const pendingDeepLinks: SessionShortcut[] = [];
 const loadedRenderers = new WeakSet<WebContents>();
 
@@ -518,15 +447,12 @@ function sendSessionShortcut(shortcut: SessionShortcut): void {
   window.webContents.send(DESKTOP_IPC.sessionShortcut, shortcut);
 }
 
-// A menu bar click or a press on a session notice takes the deep-link queue: it may have to create
-// the window, and the queue already waits for that window to load before sending.
 function openSessionInWindow(sessionId: string): void {
   pendingDeepLinks.push({ type: "open", sessionId });
   deliverDeepLinks();
 }
 
 async function loadedWindow(window: BrowserWindow): Promise<BrowserWindow> {
-  // A window this call had to create has no listener yet.
   if (window.webContents.isLoading())
     await new Promise<void>((resolve) =>
       window.webContents.once("did-finish-load", () => resolve()),
@@ -534,11 +460,6 @@ async function loadedWindow(window: BrowserWindow): Promise<BrowserWindow> {
   return window;
 }
 
-/**
- * Opens the new-session dialog in the main window with what the quick input
- * collected. The screenshots are issued to that window the way a picked image
- * would be, so its composer sends them through the ordinary attachment path.
- */
 async function handOffQuickInput(handoff: QuickInputHandoff): Promise<void> {
   const window = sessionWindow();
   revealWindow(window);
@@ -559,7 +480,6 @@ async function handOffQuickInput(handoff: QuickInputHandoff): Promise<void> {
 }
 
 function installApplicationMenu(): void {
-  // The accelerators come from the shortcut registry, so the menu and the shortcut list agree.
   const sessionItems: MenuItemConstructorOptions[] = shortcutAccelerators(
     "selectSession",
   ).map((accelerator, index) => ({
@@ -590,7 +510,6 @@ function installApplicationMenu(): void {
   );
 }
 
-// a new worktree is filled from its project's settings: copied files, then the setup script
 const prepareProjectWorktree: PrepareWorktree = async (worktree) =>
   prepareWorktree({
     settings: await projectSettings.get(worktree.sourceWorkspace),
@@ -609,18 +528,14 @@ const gjcController = new GjcSdkController({
   artifactDirectory: path.join(userDataDirectory, "artifacts"),
   emit: broadcastAgentEvent,
 });
-// Every session call goes through the router. Until another runtime registers,
-// it hands each one to the GJC controller unchanged.
 const agentRouter = new AgentRouter(gjcController);
 export const ipcSecurity = new IpcSecurity(
   !app.isPackaged && (smokeMode || terminalSmokeMode) ? async () => true : overlayDestructiveConfirmation,
 );
-// What becomes of a session's own worktree when the user deletes the session, whichever runtime ran it.
 const sessionWorktrees = new SessionWorktreeRemoval({
   listSessions: () => agentRouter.listSessions(),
   confirm: (event, content) => ipcSecurity.confirm(event, content),
 });
-// The one component that writes to GitHub; RepoService stays reads only.
 const pullRequests = new PullRequestService({
   ghExecutable: process.env.GAJA_GH_BIN || undefined,
 });
@@ -632,9 +547,6 @@ const unregisterGjcIpc = registerGjcIpcHandlers(
   pullRequests,
   turnBaselines,
 );
-// One authorized invoke hands a window this process launched the event stream endpoint.
-// It goes through the same sender verification every gjc channel uses, so a frame or
-// window this process did not open cannot read the token.
 const unregisterEventStreamIpc = (() => {
   ipcMain.handle(
     GJC_IPC.eventStream,
@@ -722,11 +634,9 @@ const unregisterSettingsIpc = registerSettingsIpcHandlers(
       const current = settingsStore.get();
       const report = await checkEnvironment(
         hostEnvironmentContext({
-          // The same overrides the runtime controller starts with.
           gjcExecutable: gjcExecutableOf(current, process.env) || undefined,
           modelPreset:
             process.env.AGENT_CONTROL_GJC_PRESET?.trim() || current.modelPreset,
-          // GJC and what it needs are required only while it is the agent new sessions open
           gjcRequired: current.newSession?.agentKind === "gjc",
         }),
       );
@@ -734,8 +644,6 @@ const unregisterSettingsIpc = registerSettingsIpcHandlers(
         desktopState.update({ environmentReady: true });
       return report;
     },
-    // A scripted smoke drives the shell itself; a launch modal over it would be
-    // in the way of what it checks, and it is nobody's first run.
     due: () =>
       !smokeMode &&
       !terminalSmokeMode &&
@@ -743,8 +651,6 @@ const unregisterSettingsIpc = registerSettingsIpcHandlers(
       !desktopState.get().environmentReady,
   },
   quickInputShortcut,
-  // The menu bar is drawn before the window resolves the language, and redraws
-  // otherwise only on a session change.
   () => renderDesktopStatus?.(desktopIntegration.state()),
   (changes) => gjcController.applyLiveSettings(changes),
   commandRules,
@@ -756,7 +662,6 @@ const unregisterSettingsIpc = registerSettingsIpcHandlers(
         if (typeof record.from === "string" && typeof record.migratedAt === "string")
           migration = { from: record.from, migratedAt: record.migratedAt, files: Number(record.files) || 0, bytes: Number(record.bytes) || 0 };
       } catch {
-        // no move recorded: a fresh install, or a run from source
       }
       const legacy = path.join(app.getPath("appData"), LEGACY_USER_DATA_NAME);
       return {
@@ -781,8 +686,6 @@ const unregisterSettingsIpc = registerSettingsIpcHandlers(
       if (failure) throw new Error(failure);
     },
   },
-  // A development run is not a bundle in Applications; swapping it would replace
-  // Electron's own app, so only a packaged app offers the in-app update.
   app.isPackaged ? installAppUpdate : undefined,
   projectSettings,
 );
@@ -796,11 +699,7 @@ const unregisterProductivityIpc =
   registerProductivityIpcHandlers(productivityService, ipcSecurity);
 const unregisterAutomationIpc =
   registerAutomationIpcHandlers(automationService, ipcSecurity);
-// The notifications of watches that are on screen. macOS reports a click to the object that showed
-// the notification, so each one is kept until it is answered (notification-holder.ts).
 const watchNotifications = new NotificationHolder<Notification>();
-// Pull request watches (#256) look at GitHub only while the app runs; the timer starts once
-// the app is ready, below. Every window hears each change, the inbox and the diff panel alike.
 const watchService = new WatchService({
   directory: path.join(userDataDirectory, "watches"),
   ghExecutable: process.env.GAJA_GH_BIN || undefined,
@@ -808,8 +707,6 @@ const watchService = new WatchService({
     for (const window of BrowserWindow.getAllWindows())
       if (!window.isDestroyed()) window.webContents.send(WATCH_IPC.changed, state);
   },
-  // An immediate watch's finding, or a digest (#257). Pressing it brings the app forward with the
-  // inbox open, through the deep-link queue, which waits for a window that has to be created.
   announce: (notice) => {
     if (!Notification.isSupported()) return;
     const text = noticeText(notice);
@@ -831,8 +728,6 @@ const watchService = new WatchService({
   log: (message) => console.log(`watch: ${message}`),
 });
 const unregisterWatchIpc = registerWatchIpcHandlers(watchService, ipcSecurity);
-// What each subscription has left, read from local traces (Codex rollouts, Claude's status line,
-// `agy -p /usage`). The window's rings and a paired phone's read the same thing.
 const readHostModelUsage = () =>
   readModelUsage({
     resolveAntigravity: async () => (await agentDetector.detect("antigravity")).binary,
@@ -842,21 +737,16 @@ remoteAccess = new RemoteAccessService({
   webRoot: path.join(app.getAppPath(), "dist/web"),
   version: app.getVersion(),
   workspace: () => workspace,
-  // a phone has no traces of its own to read: the host reads them, kept for half a minute so the
-  // devices that poll share one read of the files
   host: withModelUsage(agentRouter, cachedModelUsage(readHostModelUsage)),
   terminals: () => remoteTerminalRelay,
   log: (message) => console.log(`remote access: ${message}`),
-  // a phone's new session starts at a project root, as the rail groups this Mac's sessions (design M5)
   projectRoot: projectRootOf,
-  // a phone searches through the desktop's own index; the server keeps rows of hidden sessions back (design M6)
   search: () => productivityService,
 });
 const unregisterRemoteIpc = registerRemoteIpcHandlers(remoteAccess, ipcSecurity);
 const unregisterRepoIpc = registerRepoIpcHandlers(repoService, ipcSecurity);
 parallelRuns = new ParallelRunService({
   store: sessionMetadata,
-  // GJC's attempts go through the router as before; a terminal agent's (P6) start and wait in herdr
   host: {
     createSession: (input) => agentRouter.createSession(input),
     sendMessage: (sessionId, input) => agentRouter.sendMessage(sessionId, input),
@@ -881,7 +771,6 @@ const unregisterParallelIpc = registerParallelIpcHandlers(parallelRuns, ipcSecur
 const unregisterOnboardingIpc = registerOnboardingIpcHandlers(
   new OnboardingService({
     enabled: !smokeMode && !terminalSmokeMode && !deepLinkSmokeMode,
-    // A required environment check that passed once means GJC was already set up.
     isDone: () => {
       const state = desktopState.get();
       return Boolean(state.onboarded || state.environmentReady);
@@ -899,8 +788,6 @@ const unregisterOnboardingIpc = registerOnboardingIpcHandlers(
     },
     applyModelPreset: async (modelPreset) => {
       const saved = settingsStore.save({ ...settingsStore.get(), modelPreset });
-      // The credential and the profile are saved; a runtime that fails to
-      // reattach reports that on its own connection state.
       await applyRuntimePreferences(saved).catch(() => false);
     },
     openExternal: async (url) => {
@@ -915,13 +802,11 @@ const unregisterOnboardingIpc = registerOnboardingIpcHandlers(
   ipcSecurity,
 );
 const terminalSessions = new TerminalSessionStore(userDataDirectory);
-/** `--hc-terminal-smoke=<phase>`: one run of scripts/hc-terminal-smoke.mjs, next to --terminal-smoke. */
 const hcTerminalSmokePhase = app.isPackaged
   ? undefined
   : process.argv
       .find((argument) => argument.startsWith("--hc-terminal-smoke="))
       ?.slice("--hc-terminal-smoke=".length);
-/** `--hc-agent-smoke=<phase>`: one run of scripts/hc-agent-smoke.mjs. */
 const hcAgentSmokePhase = app.isPackaged
   ? undefined
   : process.argv
@@ -935,12 +820,9 @@ const hcSession = hcSessionName(
 );
 let hcEnvironment: Promise<Record<string, string>> | undefined;
 let loginPath: Promise<string> | undefined;
-/** The login shell's PATH (a Finder launch has none of the user's folders), asked once. */
 function userLoginPath(): Promise<string> {
   return (loginPath ??= corePath(process.env));
 }
-// Terminal sessions' shells run in herdr-core, which outlives the app. Without it (another
-// platform, no bundle, a core that fails) a session falls back to an in-app shell.
 const locateHcBinary = async (): Promise<{ binary: string; version: number[] | null }> => {
   const override = process.env.GAJAE_HC_BIN?.trim();
   if (override) return { binary: override, version: await readHcVersion(override) };
@@ -953,23 +835,18 @@ const hcCore =
   process.platform === "darwin"
     ? new HcCore({
         session: hcSession,
-        // a smoke core this run named is its own to stop; one the caller named is the caller's
         disposable: hcSmokeRun && !process.env.GAJAE_HC_SESSION?.trim(),
         locate: locateHcBinary,
         environment: () => hcCoreEnvironment(),
       })
     : undefined;
-// Agents are looked for on this process's PATH, then the login shell's (a Finder launch has none of
-// the user's folders), then where their installers put them.
 const agentDetector = new AgentDetector({
   searchPath: async () => [
     ...(process.env.PATH ?? "").split(path.delimiter),
     ...(hcCore ? ((await hcCoreEnvironment()).PATH ?? "").split(path.delimiter) : []),
   ],
   home: homedir(),
-  // version flags run with the login shell's PATH too: a script-installed agent needs its interpreter
   loginPath: async () => (hcCore ? (await hcCoreEnvironment()).PATH : undefined),
-  // an executable set in the settings wins (GJC's: GJC_BIN, then its setting)
   executableOf: (id) =>
     (id === "gjc" ? gjcExecutableOf(settingsStore.get(), process.env) : settingsStore.get().agents[id]?.executable) || undefined,
 });
@@ -979,8 +856,6 @@ function hcCoreEnvironment(): Promise<Record<string, string>> {
   ));
 }
 let herdrAgents: HerdrAgentController | undefined;
-// Hooks the agents run report on a socket the app listens on; the relay, the settings and the
-// token stay in userData, so agents started before a restart keep reporting after it.
 const agentHooks = hcCore
   ? new AgentHooks(path.join(userDataDirectory, "agent-hooks"), (message, channel) => {
       if (herdrAgents) herdrAgents.onHook(message, channel);
@@ -988,8 +863,6 @@ const agentHooks = hcCore
     })
   : undefined;
 let agentHooksReady = false;
-// The approval smoke runs Claude Code apart from the user's own settings (their hooks, auto mode and
-// allow rules answer dialogs on their own): GAJAE_SMOKE_CLAUDE_ARGS, read only in that smoke.
 const smokeClaudeArgs = hcAgentSmokePhase ? (process.env.GAJAE_SMOKE_CLAUDE_ARGS?.split(" ").filter(Boolean) ?? []) : [];
 const hcTerminals = hcCore
   ? new HcSessionTerminals(hcCore, terminalSessions, async (record) => {
@@ -1003,7 +876,6 @@ herdrAgents =
         store: terminalSessions,
         core: hcCore,
         endTerminal: (record) => hcTerminals.kill(record),
-        // a parallel run's attempt starts its terminal with no window: open it and let go at once
         startTerminal: async (record) => {
           const handle = await hcTerminals.open({
             record,
@@ -1024,12 +896,10 @@ herdrAgents =
         emit: (event) => broadcastAgentEvent(event),
         claim: (sessionId) => agentRouter.claimSession(sessionId, "herdr"),
         home: homedir(),
-        // a phone with terminal access rereads its list when a terminal session goes (mobile M4)
         onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
       })
     : undefined;
 if (herdrAgents) agentRouter.registerRuntime("herdr", herdrAgents);
-// omp's chat screen is its own RPC process per session (design §10); the processes end with the app.
 const ompRpcSessions = new OmpRpcSessionStore(userDataDirectory);
 const ompRpc = new OmpRpcController({
   store: ompRpcSessions,
@@ -1041,11 +911,9 @@ const ompRpc = new OmpRpcController({
   claim: (sessionId) => agentRouter.claimSession(sessionId, "omp-rpc"),
   promptSuggestionsEnabled: () => settingsStore.get().agents.omp?.promptSuggestions !== false,
   todoReminderEnabled: () => settingsStore.get().agents.omp?.todoReminder !== false,
-  // the agent smoke runs omp apart from the user's own extras (prewalk): GAJAE_SMOKE_OMP_ARGS, read only there
   extraArgs: hcAgentSmokePhase ? (process.env.GAJAE_SMOKE_OMP_ARGS?.split(" ").filter(Boolean) ?? []) : [],
 });
 agentRouter.registerRuntime("omp-rpc", ompRpc);
-// Antigravity's chat is its ACP server (`agy acp`), one process per chat, ending with the app.
 const antigravityAcp = new AntigravityAcpController({
   store: new AntigravityAcpSessionStore(userDataDirectory),
   detect: () => agentDetector.detect("antigravity"),
@@ -1056,13 +924,10 @@ const antigravityAcp = new AntigravityAcpController({
   claim: (sessionId) => agentRouter.claimSession(sessionId, "antigravity-acp"),
 });
 agentRouter.registerRuntime("antigravity-acp", antigravityAcp);
-// A window may read it at any time; the Antigravity answer is cached in the reader because
-// running its CLI is the only expensive part.
 const unregisterModelUsageIpc = (() => {
   ipcMain.handle(MODEL_USAGE_IPC.read, ipcSecurity.guarded(readHostModelUsage));
   return () => ipcMain.removeHandler(MODEL_USAGE_IPC.read);
 })();
-// omp's sign-in in the settings: an omp of its own with no session, started when asked
 const ompAccounts = new OmpAccounts({
   detect: () => agentDetector.detect("omp"),
   environment: () => userLoginPath().then((pathValue) => agentEnvironment(process.env, pathValue)),
@@ -1096,7 +961,6 @@ const browserPaneViews = new BrowserPaneViews(
   {
     onClosed: (id) => browserCdpGateway?.revoke(id),
     getAgentControl: (id) => browserCdpGateway?.grantInfo(id),
-    // typing or clicking on a page the agent asked for help with is taking it (#242)
     onPersonInput: (id) => browserCdpGateway?.personInput(id),
   },
 );
@@ -1112,14 +976,7 @@ browserCdpGateway = new PaneCdpGateway(
     log: (message) => console.error(message),
   },
 );
-// An agent's request for help in the browser (#242): kept, so its click still arrives, until the
-// request no longer waits, and then closed (browser-help-notice.ts).
 const browserHelpNotices = new HelpNotices<Notification>();
-/**
- * Tells a person who cannot see the pane (the app behind another, the pane closed or covered) that the
- * agent is waiting on them. Pressing it brings the app forward with the browser open, through the
- * deep-link queue, which waits for a window that has to be created. In view, the card says it.
- */
 function announceBrowserHelp(id: string, requestId: string, reason: string): void {
   if (!Notification.isSupported()) return;
   if (appWindows().some((window) => window.isFocused()) && browserPaneViews.isShowing(id)) return;
@@ -1138,7 +995,6 @@ const routedTerminals = new RoutedTerminalProvider(hcTerminals, remoteMachines, 
 remoteTerminalRelay = new MeshTerminalRelay({
   store: terminalSessions,
   connect: (machineId) => remoteMachines.connect(machineId),
-  // a phone's live view attaches to what runs there and never starts or ends a terminal (mobile M4)
   provider: routedTerminals,
 });
 const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
@@ -1150,14 +1006,12 @@ const unregisterMeshIpc = registerMeshIpcHandlers(ipcSecurity, {
   terminalSessions,
   browserViews: browserPaneViews,
   browserCdp: browserCdpGateway,
-  // a phone with terminal access rereads its list when a computer's terminal is added here
   onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
 });
 const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
   store: terminalSessions,
   provider: routedTerminals,
   worktrees: sessionWorktrees,
-  // a phone with terminal access rereads its list when a terminal goes from here
   onSessionsChanged: () => remoteAccess?.notifyTerminalsChanged(),
   ...(herdrAgents
     ? {
@@ -1170,7 +1024,6 @@ const terminalIpc = registerTerminalIpcHandlers(ipcSecurity, {
       }
     : {}),
 });
-/** Quits from a smoke: views let go of their shells first, and a smoke's own core stops. */
 function exitWithTerminals(code: number): void {
   terminalIpc.disposeAll();
   meshHostUplink.dispose();
@@ -1212,8 +1065,6 @@ function createWindow(): BrowserWindow {
   );
   terminalIpc.bindWindow(window);
   ipcSecurity.register(window, expectedUrl);
-  // Bind this window to the stream before its document can load, so an event published
-  // while it is still loading is replayed to its preload instead of being lost.
   void desktopEvents
     .start(`window:${window.webContents.id}`)
     .catch((error) =>
@@ -1237,12 +1088,6 @@ function createWindow(): BrowserWindow {
 
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
-    // Escape is deliberately not forwarded from here. This handler runs before the
-    // renderer sees the key and cannot tell a rename editor or a dialog field from
-    // the transcript, so re-sending every Escape as an abort cancelled runs the user
-    // was still typing into. The renderer owns the key instead: its DOM handler checks
-    // the target and the open surfaces before cancelling. Explicit aborts still use
-    // DESKTOP_IPC.abortRun.
   });
 
   window.webContents.on("will-navigate", (event, url) => {
@@ -1265,9 +1110,6 @@ function createWindow(): BrowserWindow {
         console.error("Renderer smoke test timed out");
         app.exit(1);
       },
-      // The renderer sequence alone spends over 11s in deliberate waits (IME
-      // commits, streaming, queue release), so a 10s budget failed on timing
-      // rather than on any assertion.
       gjcSmokeMode ? 60_000 : 30_000,
     );
 
@@ -1420,10 +1262,6 @@ function createWindow(): BrowserWindow {
             path.join(artifactDirectory, "gjc-ui-smoke.png"),
             image.toPNG(),
           );
-          // The point of the desktop app is that a finished turn is announced by
-          // it, so the live run records whether this process actually handed a
-          // completion notification to macOS. The mock smoke cannot check this:
-          // its backend runs in the renderer and never reaches the main process.
           await writeFile(
             path.join(artifactDirectory, "gjc-ui-smoke-report.json"),
             `${JSON.stringify(
@@ -1441,7 +1279,6 @@ function createWindow(): BrowserWindow {
           path.join(artifactDirectory, "ui-smoke.png"),
           image.toPNG(),
         );
-        // the same screen in both themes, for a look at the identity (design §11)
         const captureThemes = async (name: string): Promise<void> => {
           const before = await window.webContents.executeJavaScript("document.documentElement.dataset.theme ?? ''");
           for (const theme of ["dark", "light"]) {
@@ -2077,20 +1914,17 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
-  // shells and agents started from here on get a UTF-8 LANG in this language when a Dock launch left none
   setShellAppLocale(app.getLocale());
   void remoteAccess?.start();
   void agentHooks
     ?.start()
     .then(() => {
       agentHooksReady = true;
-      // agents started by Gajae before the move still run its relay: it now reaches this app
       if (userDataMigration?.kind === "migrated" && agentHooks.redirectRelay(path.join(userDataMigration.legacy, "agent-hooks", "relay.sh")))
         console.log("userData migration: the old folder's hook relay now reaches this app");
     })
     .catch((error: unknown) => console.error("Agent hook channel could not start", error));
   herdrAgents?.start();
-  // only a core that already runs is checked: connecting would start one
   if (hcCore?.isRunning())
     void hcTerminals
       ?.reconcile()
@@ -2104,21 +1938,17 @@ app.whenReady().then(() => {
     .catch((error) =>
       console.error("Automation scheduler initialization failed", error),
     );
-  // A smoke run must not reach GitHub on its own.
   if (!smokeMode && !terminalSmokeMode) {
     watchService.start();
     powerMonitor.on("resume", () => watchService.wake());
   }
   installApplicationMenu();
-  // Sessions the runtime reported before the first event still count as working.
   void agentRouter
     .listSessions()
     .then((sessions) => desktopIntegration.seed(sessions))
     .catch((error) =>
       console.error("Desktop integration could not read sessions", error),
     );
-  // Packaged builds show the bundle's Icon Composer icon; nativeImage cannot
-  // read .icns, so overriding it here would fall back to the legacy icon.
   if (process.platform === "darwin" && !app.isPackaged)
     app.dock?.setIcon(nativeImage.createFromPath(appIconPath));
   renderDesktopStatus = desktopStatusRenderer(
@@ -2133,8 +1963,6 @@ app.whenReady().then(() => {
     settingsStore.get().desktopIntegration.quickInputShortcut,
   );
   createWindow();
-  // A development build is not a release anyone installed, so it only checks when
-  // asked from settings.
   if (app.isPackaged)
     appUpdates.startAutomaticChecks(
       () => settingsStore.get().desktopIntegration.checkAppUpdates,
@@ -2174,7 +2002,6 @@ app.on("before-quit", () => {
   browserPaneViews.dispose();
   terminalIpc.disposeAll();
   terminalIpc.unregister();
-  // the core and its shells keep running; only a smoke run's own core stops
   herdrAgents?.dispose();
   agentHooks?.stop();
   hcCore?.dispose();

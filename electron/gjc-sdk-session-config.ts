@@ -12,13 +12,11 @@ import {
   thinkingOptionsForModelCatalog,
 } from "./gjc-sdk-foundation.js";
 
-/** GJC settings with a control that changes them on a live session. */
 const LIVE_SETTING_CONTROLS: Readonly<Record<string, SdkControlOperation>> = {
   "compaction.enabled": "compaction.auto.set",
   "retry.enabled": "retry.auto.set",
 };
 
-/** The controller members the model, config and context usage reads touch. */
 export interface SessionConfigHost {
   readonly modelProfiles: Map<string, AgentConfigOptionValue[]>;
   readonly modelPreset: AgentControlPreferences["modelPreset"];
@@ -108,19 +106,7 @@ export function captureSessionState(
   });
 }
 
-/**
- * Builds this session's config options from the session-scoped SDK config.
- *
- * The model/thinking selectors behind `/model` and Shift+Tab read these values.
- * The
- * session's own `config.list/get` is the authoritative source, and it answers the
- * session's real preset rather than a process-wide launch flag.
- */
 export async function refreshSessionConfigOptions(host: SessionConfigHost, sessionId: string): Promise<void> {
-  // The model picker cannot open until this finishes. Reading the session row
-  // and the profile catalog in one round instead of two, and carrying the
-  // profiles into the first emitted option, is what removes both the extra CLI
-  // process and the empty picker that was on screen while the second read ran.
   const [row, profiles] = await Promise.all([
     sessionConfigRow(host, sessionId),
     loadModelProfiles(host, sessionId),
@@ -137,8 +123,6 @@ export async function refreshSessionConfigOptions(host: SessionConfigHost, sessi
   const thinking =
     typeof row.thinking === "string" && row.thinking ? row.thinking : undefined;
   const mode = typeof row.mode === "string" && row.mode ? row.mode : undefined;
-  // Concrete models come from the slower catalog read below. Carrying the last
-  // answer keeps the picker's model list filled while that read runs again.
   const previousModel = host.sessionConfig
     .get(sessionId)
     ?.find((option) => option.category === "model" || option.id === "model");
@@ -203,12 +187,9 @@ export async function refreshSessionConfigOptions(host: SessionConfigHost, sessi
       : []),
   ];
   captureSessionState(host, sessionId, options, mode);
-  // The catalog answer (display label and the model's own thinking choices) is
-  // advisory: paint the picker now and let those details arrive after it opens.
   void refreshModelCapabilities(host, sessionId);
 }
 
-/** The runtime's model profile catalog, or undefined when it cannot answer. */
 async function loadModelProfiles(
   host: SessionConfigHost,
   sessionId: string,
@@ -257,7 +238,6 @@ async function loadModelProfiles(
   }
 }
 
-/** One row of the session's own config, or undefined when it cannot answer. */
 export async function sessionConfigRow(
   host: SessionConfigHost,
   sessionId: string,
@@ -279,13 +259,6 @@ export async function sessionConfigRow(
   }
 }
 
-/**
- * Reconciles the session's reported model/thinking/mode after a change.
- *
- * The session-scoped SDK config is the only thing that answers what the session
- * itself runs, so a restored session reports its own model instead of the
- * app-wide default.
- */
 export async function refreshSessionSettings(host: SessionConfigHost, sessionId: string): Promise<void> {
   try {
     const row = await sessionConfigRow(host, sessionId);
@@ -300,9 +273,6 @@ export async function refreshSessionSettings(host: SessionConfigHost, sessionId:
         : undefined;
     const mode =
       typeof row.mode === "string" && row.mode ? row.mode : undefined;
-    // A host that reports the session's service tier here is read too: /fast
-    // inverts this value, and guessing the direction is how a scoped fast tier
-    // gets silently downgraded.
     const serviceTier =
       typeof row.serviceTier === "string" && row.serviceTier
         ? row.serviceTier
@@ -344,18 +314,9 @@ export async function refreshSessionSettings(host: SessionConfigHost, sessionId:
       });
     }
   } catch {
-    // A session that cannot answer a config query keeps the values it already had.
   }
 }
 
-/**
- * Adds the selected model's catalog details (display label, thinking choices).
- *
- * The picker is already open and usable from config/profile reads; this is the
- * slower `models.list/current` follow-up and must not delay it. The selected
- * preset is re-read after the query so a switch made meanwhile cannot wear the
- * previous model's label.
- */
 export async function refreshModelCapabilities(host: SessionConfigHost, sessionId: string): Promise<void> {
   const existing = host.sessionConfig.get(sessionId);
   if (!existing || existing.length === 0) return;
@@ -412,7 +373,6 @@ async function modelCapabilities(
   thinkingOptions?: AgentConfigOptionValue[];
   modelDisplay?: string;
   models?: AgentConfigOptionValue[];
-  /** The concrete model in use; the catalog marks one only when no profile is active. */
   current?: string;
 }> {
   try {
@@ -436,13 +396,6 @@ async function modelCapabilities(
   }
 }
 
-/**
- * Context usage for a session, at most one query in flight per session.
- *
- * Every transcript write asks for this. Several subagents writing at once can
- * otherwise spawn a burst of redundant usage lookups, so a request that arrives
- * while one is running joins it instead of adding another.
- */
 export function refreshContextUsage(
   host: SessionConfigHost,
   sessionId: string,
@@ -499,7 +452,6 @@ async function queryContextUsage(host: SessionConfigHost, sessionId: string): Pr
       });
     }
   } catch {
-    // Usage is advisory and must not block session attachment or prompting.
   }
 }
 
@@ -523,9 +475,6 @@ export function patchSessionRuntime(
 ): void {
   const session = host.sessions.get(sessionId);
   if (!session) return;
-  // A turn re-asserts the same runtime state repeatedly (status already running,
-  // unchanged usage percent). Every emit is an IPC broadcast that re-renders the
-  // renderer's whole session subtree, so a patch that changes nothing is dropped.
   const changed = Object.entries(patch).some(
     ([key, value]) => session[key as keyof AgentSession] !== value,
   );
@@ -593,14 +542,9 @@ export async function setSessionConfig(
       host.emitEvent({ type: "session.config", sessionId, options: updated });
     }
     await refreshSessionSettings(host, sessionId);
-    // The profile catalog does not change when one profile is selected; only the
-    // selected model's catalog details do. Read those after the receipt instead
-    // of making the switch wait on a second profile list.
     void refreshModelCapabilities(host, sessionId);
     return;
   }
-  // Any other selector is a session config value; `config.patch` is the control
-  // operation that sets one, and the session's own config is re-read after.
   await host.ensureAttached(sessionId, false);
   await host.controlSession(sessionId, "config.patch", {
     patch: { [configId]: value },
@@ -628,11 +572,6 @@ export async function cycleThinking(host: SessionConfigHost, sessionId: string):
   return level;
 }
 
-/**
- * GJC reloads `config.yml` only in its terminal TUI, so a session hosted
- * through the SDK keeps the old value until a control changes it. The file is
- * already written, which makes this best effort per session.
- */
 export async function applyLiveSettings(host: SessionConfigHost, changes: readonly GjcSettingChange[]): Promise<void> {
   const controls = changes.flatMap((change) => {
     const operation = LIVE_SETTING_CONTROLS[change.key];
@@ -648,7 +587,6 @@ export async function applyLiveSettings(host: SessionConfigHost, changes: readon
         for (const { operation, on } of controls)
           if (operations.has(operation)) await host.controlSession(sessionId, operation, { on });
       } catch {
-        // The setting is saved; this session picks it up when it restarts.
       }
     }),
   );

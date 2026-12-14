@@ -4,20 +4,6 @@ import path from 'node:path'
 import { GJC_IPC } from '../dist-electron/shared/gjc-ipc.js'
 import { SETTINGS_IPC } from '../dist-electron/shared/settings-ipc.js'
 
-/**
- * Renders the shell against a runtime that cannot be reached and asserts the window
- * says so.
- *
- * This app's claim is that its screen is the source of truth about the agent, so a
- * failed runtime must never look like a healthy idle one. Before this was fixed the
- * renderer swapped in the mock backend whenever the connection was not `connected`,
- * and that backend reports `state: "connected"` -- so a dead GJC produced a green dot,
- * four fabricated session rows, and a working composer over transcripts that never
- * happened. Unit tests can pin the selection code, but only a real render proves what
- * a user actually sees, which is why this runs in Electron.
- *
- * Run through `npm run verify`. Exits non-zero on any regression.
- */
 const appPath = path.resolve(import.meta.dirname, '..')
 const FAILURE_DETAIL = 'spawn /nonexistent/gjc ENOENT'
 
@@ -38,9 +24,6 @@ app.whenReady().then(async () => {
   }, 30_000)
 
   try {
-    // Only what the shell asks for at boot is answered, and the runtime reports itself
-    // unreachable. Anything the shell calls beyond this would be reaching for data a
-    // disconnected window has no business showing.
     ipcMain.handle(GJC_IPC.getConnection, () => connectionFailure)
     ipcMain.handle(GJC_IPC.reconnect, () => connectionFailure)
     ipcMain.handle(GJC_IPC.listSessions, () => [])
@@ -53,7 +36,6 @@ app.whenReady().then(async () => {
       gjcExecutable: '',
     }))
     ipcMain.handle(SETTINGS_IPC.checkGjcUpdate, () => {
-      // An unreachable runtime cannot answer an update check either.
       throw new Error('GJC is unavailable')
     })
 
@@ -96,7 +78,6 @@ app.whenReady().then(async () => {
     require(report.showsFailureHeadline, 'Window did not state that the runtime is unreachable')
     require(report.showsRuntimeDetail, 'Window hid the underlying runtime failure')
     require(report.hasReconnectAction, 'Offline screen offered no way to reconnect')
-    // The regression itself: fabricated data standing in for a failed runtime.
     require(report.fabricatedSessionRows === 0, `Fabricated ${report.fabricatedSessionRows} session rows for an unreachable runtime`)
     require(!report.claimsConnected, 'Unreachable runtime was reported as connected')
     require(!report.rendersComposer, 'Composer rendered for a session that cannot receive input')

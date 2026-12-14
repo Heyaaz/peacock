@@ -48,12 +48,10 @@ describe("TranscriptFollower", () => {
     await follower.sync({ path: first, format: "claude" });
     expect(await follower.sync({ path: second, format: "claude" })).toBe(true);
     expect(follower.items().map((item) => item.id)).toEqual([`${SID}:u2`]);
-    // replaced under the same name (a new inode)
     writeFileSync(path.join(directory, "c.jsonl"), prompt("u3", "three"));
     renameSync(path.join(directory, "c.jsonl"), second);
     expect(await follower.sync({ path: second, format: "claude" })).toBe(true);
     expect(follower.items().map((item) => item.id)).toEqual([`${SID}:u3`]);
-    // cut short in place
     writeFileSync(second, prompt("u4", "4"));
     await follower.sync({ path: second, format: "claude" });
     expect(follower.items().map((item) => item.id)).toEqual([`${SID}:u4`]);

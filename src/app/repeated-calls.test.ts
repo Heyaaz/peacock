@@ -116,7 +116,6 @@ describe("detectRepeatedCalls", () => {
         call({ status: "running", output: undefined, command: JSON.stringify({ command: "git status" }) }),
       ]),
     ).toBeNull();
-    // An unanswered approval is not a result to compare.
     expect(detectRepeatedCalls([user(), ...repeat(2), call({ status: "approval-required", output: undefined })])).toBeNull();
   });
 

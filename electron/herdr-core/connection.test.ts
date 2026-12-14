@@ -14,7 +14,6 @@ import {
 
 const HELLO = { generation: 1, framed: true, version: "0.1.18", core: { id: "c1", name: "mac" }, methods: ["hello"], features: ["framed", "attach"] };
 
-/** A core that answers hello, then each call with what `answer` returns for it. */
 class ScriptedCore implements HcTransport {
   readonly readable: AsyncIterable<Uint8Array>;
   readonly calls: { method: string; params: unknown }[] = [];
@@ -50,7 +49,6 @@ class ScriptedCore implements HcTransport {
     try {
       this.controller.close();
     } catch {
-      // already closed
     }
     this.ended(0);
   }

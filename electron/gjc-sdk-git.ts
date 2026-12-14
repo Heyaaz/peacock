@@ -2,7 +2,6 @@ import path from "node:path";
 import type { AgentSession, GitStatusSnapshot } from "../shared/agent-contract.js";
 import { execFile, gitBranchFromHeader, safeGitPath } from "./gjc-sdk-foundation.js";
 
-/** The controller state a Git panel call reads to find a session's repository. */
 export interface GitScope {
   readonly workspace: string;
   readonly sessions: ReadonlyMap<string, AgentSession>;
@@ -14,10 +13,6 @@ export async function getGitStatus(
   sessionId: string,
 ): Promise<GitStatusSnapshot> {
   const workspace = scope.sessionCwds.get(sessionId) ?? scope.workspace;
-  // A session can live in a directory that is not a repository at all. `git status`
-  // exits non-zero there, and that rejection reached the IPC handler as an
-  // unhandled error every time the panel polled. No repository is a state, not a
-  // failure, so it is reported as one.
   let result: { stdout: string };
   try {
     result = await execFile(
@@ -68,11 +63,6 @@ export async function getGitStatus(
   };
 }
 
-/**
- * The folder of the worktree this app made for a session, when the session is
- * working in it. Anything that changes a repository for a session (commits,
- * pushes, pull requests) works only there, so this one rule decides it.
- */
 export function managedWorktreePath(
   session: Pick<AgentSession, "workspace" | "worktree"> | undefined,
 ): string | undefined {
@@ -86,7 +76,6 @@ export function managedWorktreePath(
   return worktree.path;
 }
 
-/** The worktree a session works in, when this app made it for the session; no path ever comes from the window. */
 export function sessionWorktreePath(scope: GitScope, sessionId: string): string | undefined {
   return managedWorktreePath(scope.sessions.get(sessionId));
 }
@@ -152,23 +141,14 @@ export async function commitChanges(
     throw new Error("Commit message is required and bounded");
   return mutateGit(scope, sessionId, ["commit", "-m", text]);
 }
-/** A push that has not finished in this long is stuck on the network, not working. */
 const PUSH_TIMEOUT_MS = 120_000;
-/** Branches that are taken for the default one when the clone does not record which it is. */
 const CONVENTIONAL_DEFAULT_BRANCHES: readonly string[] = ["main", "master"];
 
-/**
- * Whether a plain `git push` would update the branch's own upstream.
- *
- * A worktree branch made from `origin/main` tracks `origin/main`, and pushing it
- * under `push.default=simple` fails; such a branch needs its own first push.
- */
 export function pushesToUpstream(branch: string, upstream: string | undefined): boolean {
   if (!branch || !upstream) return false;
   return upstream.slice(upstream.indexOf("/") + 1) === branch;
 }
 
-/** Where a push of this branch goes, for the question the person is asked first. */
 export function pushDestination(git: { branch: string; upstream?: string }): {
   destination: string;
   firstPush: boolean;
@@ -181,11 +161,9 @@ export function pushDestination(git: { branch: string; upstream?: string }): {
 export interface PushPlan {
   branch: string;
   firstPush: boolean;
-  /** The arguments of `git push`, after the command's own name. */
   args: string[];
 }
 
-/** The branch the clone knows `origin` to treat as its default, if it records one. */
 async function recordedDefaultBranch(root: string): Promise<string | undefined> {
   try {
     const { stdout } = await execFile("git", [
@@ -203,14 +181,6 @@ async function recordedDefaultBranch(root: string): Promise<string | undefined> 
   }
 }
 
-/**
- * What a push of the worktree's branch would do, or why it must not happen.
- *
- * The repository's default branch is never pushed from here: it is where finished
- * work lands through a pull request, not where a session's work goes. A branch
- * with its own upstream is pushed as it is; any other gets its first push, which
- * names the remote and sets the upstream so the next push is a plain one.
- */
 export async function planPush(root: string): Promise<PushPlan> {
   const branch = (
     await execFile("git", ["-C", root, "branch", "--show-current"])
@@ -254,7 +224,6 @@ export async function pushChanges(
   const plan = await planPush(root);
   await execFile("git", ["-C", root, ...plan.args], {
     timeout: PUSH_TIMEOUT_MS,
-    // There is no terminal to answer a credential prompt; fail instead of waiting for one.
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
   return getGitStatus(scope, sessionId);

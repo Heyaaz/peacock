@@ -39,29 +39,17 @@ export const SETTINGS_IPC = {
   revealDataFolder: "agent-control:settings:reveal-data-folder",
 } as const;
 
-/** What Settings › 고급 shows about this installation: the data folder, its move, herdr-core. */
 export interface SystemInfo {
   appVersion: string;
-  /** The data folder this run uses (`~/Library/Application Support/Peacock`). */
   userData: string;
-  /** The record the first launch wrote when it copied Gajae's folder (design §11). */
   migration?: { from: string; migratedAt: string; files: number; bytes: number };
-  /** Gajae's folder, still there when it was not deleted by hand. */
   legacyUserData?: string;
-  /** herdr-core, where terminal sessions run; absent off macOS. */
   herdrCore?: { session: string; running: boolean; bundledVersion: string; version?: string };
 }
 
-/** What the new-session dialog needs to know about the folder it is about to start in. */
 export interface WorkspaceInspection {
-  /** A folder holding far more than one project: home, Documents, Desktop, Downloads, or the root. */
   broad: boolean;
-  /** Whether the folder is inside a git repository. */
   git: boolean;
-  /**
-   * Set when the folder's project starts new sessions in a new worktree by default (Settings ›
-   * 프로젝트): the project's main working tree, which the worktree is made from.
-   */
   newSessionWorktreeRoot?: string;
 }
 
@@ -71,7 +59,6 @@ export const DESKTOP_IPC = {
   sessionShortcut: "gajae:shortcut:session",
 } as const;
 
-/** Values the new-session dialog opens with. The prompt is only ever placed in the composer, never sent. */
 export type NewSessionPrefill = {
   workspace?: string;
   title?: string;
@@ -80,25 +67,16 @@ export type NewSessionPrefill = {
   worktreeBranch?: string;
   worktreeBranchExisting?: boolean;
   worktreePull?: WorktreePull;
-  /** `workspace` is the repository's main checkout, where the user's own uncommitted work lives. */
   mainCheckout?: true;
   workLink?: SessionWorkLink;
-  /** Already issued to the receiving window, so its composer can send them as its own. */
   images?: ImageAttachment[];
 };
 
-/** Why a gajae:// link was refused. `session` also covers an id the window does not know. */
 export type InvalidLinkReason =
   | { kind: "path"; path: string }
   | { kind: "prompt"; limit: number }
   | { kind: "session" };
 
-/**
- * `new` without a prefill creates a session at once (⌘T). With a prefill it opens
- * the dialog instead, so text that arrived from outside waits for the user. `inbox`
- * opens the inbox, for a watch notification the person pressed (#257). `browser` opens the
- * in-app browser, for an agent's request for help the person pressed (#242).
- */
 export type SessionShortcut =
   | { type: "new"; prefill?: NewSessionPrefill }
   | { type: "open"; sessionId: string }

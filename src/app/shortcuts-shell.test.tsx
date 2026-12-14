@@ -153,7 +153,6 @@ describe("⌘/ inside the shell", () => {
     await mount(createElement(App));
     await vi.waitFor(() => expect(probe.transcript).not.toBeNull());
 
-    // the chord needs ⌘: a bare slash is just a character
     await press({ key: "/" });
     expect(shortcutsDialog()).toBeNull();
 
@@ -161,7 +160,6 @@ describe("⌘/ inside the shell", () => {
     expect(shortcutsDialog()).not.toBeNull();
     expect(shortcutsDialog()!.textContent).toContain("⌘K");
 
-    // ⌘/ again closes it
     await press({ key: "/", code: "Slash", metaKey: true });
     expect(shortcutsDialog()).toBeNull();
 
@@ -171,7 +169,6 @@ describe("⌘/ inside the shell", () => {
     expect(shortcutsDialog()).toBeNull();
     expect(probe.cancelled).toEqual([]);
 
-    // with the list gone, Escape is the abort gesture again
     await press({ key: "Escape", code: "Escape" });
     expect(probe.cancelled).toEqual(["s"]);
   });

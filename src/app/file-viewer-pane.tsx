@@ -23,37 +23,22 @@ import { PanelListButton } from "./panel-launcher";
 import { writeClipboard } from "./remote-access";
 import { MarkdownBody } from "./transcript-markdown";
 
-/**
- * Where a pane reads when it is not the desktop's own bridge: a phone reads a local session's
- * folder through the host (design M6). Paths are relative to that folder, `""` being the folder
- * itself, so the pane cannot climb above it and never shows an absolute path.
- */
 export interface FileViewerSource {
-  /** Shown where the desktop shows the folder's absolute path, which a phone is never sent. */
   rootLabel: string;
   listFiles(directory: string): Promise<FileListing>;
   readFile(filePath: string): Promise<RemoteFileContentResult>;
 }
 
-/** A folder as the pane lists it; `truncated` when the host sent only the first entries. */
 type FileListing = RemoteFileListResult & { truncated?: boolean };
 
 export interface FileViewerPaneProps {
-  /** Undefined reads the local Mac; a machineId reads from that paired remote machine via E2EE herdr-core. */
   machineId?: string;
   machineLabel?: string;
   initialDirectory?: string;
-  /** When set (e.g., Cmd+clicking a path in a terminal), opens this file immediately in the viewer. */
   initialFilePath?: string;
-  /**
-   * The machine is not connected and the shell's connection line says so. The pane keeps its
-   * own read errors to itself while it is set, and reads again once the machine is back.
-   */
   connectionLost?: boolean;
   onClose: () => void;
-  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
-  /** Reads through this instead of the desktop bridge; `machineId` and `initialDirectory` are then unused. */
   source?: FileViewerSource;
 }
 
@@ -144,8 +129,6 @@ export function FileViewerPane({
     }
   }, [initialFilePath, loadFile]);
 
-  // What failed while the machine was away is read again when it answers, so the pane fills in
-  // by itself instead of keeping an error the connection line already explained.
   const waitedRef = useRef(false);
   useEffect(() => {
     if (connectionLost) {
@@ -168,7 +151,6 @@ export function FileViewerPane({
   const goParent = (): void => {
     if (!listing) return;
     if (source) {
-      // a relative path's parent is as far up as it goes: the session folder itself
       if (!listing.directory) return;
       const cut = listing.directory.lastIndexOf("/");
       void loadDirectory(cut < 0 ? "" : listing.directory.slice(0, cut));
@@ -189,7 +171,6 @@ export function FileViewerPane({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
-      // ignore
     }
   };
 

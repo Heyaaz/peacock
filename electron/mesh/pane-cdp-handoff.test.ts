@@ -69,7 +69,6 @@ describe("pane-cdp-handoff", () => {
     for (const type of ["keyDown", "rawKeyDown", "char", "mouseDown", "touchStart"]) {
       expect(isPersonInput(type)).toBe(true);
     }
-    // scrolling to read the page leaves 거절 on the card
     for (const type of ["mouseMove", "mouseEnter", "mouseLeave", "keyUp", "mouseUp", "mouseWheel", "gestureScrollBegin", "undefined"]) {
       expect(isPersonInput(type)).toBe(false);
     }
@@ -78,7 +77,6 @@ describe("pane-cdp-handoff", () => {
     expect(typed).toMatchObject({ control: "human_control", epoch: 1, frozen: start, request: { acceptedAt: 5 } });
     expect(expiryDelay(typed, 5, timing)).toBeUndefined();
     expect(expire(typed, login, 1_000_000, timing)).toBe(typed);
-    // the agent driving, or the person already holding the page: input changes nothing
     expect(personInput(INITIAL_HANDOFF, start, 0)).toBe(INITIAL_HANDOFF);
     expect(personInput(typed, start, 6)).toBe(typed);
     const declined = decline(requestHelp(INITIAL_HANDOFF, ask("r2"), start, 0, timing), start, 1, timing);
@@ -111,7 +109,6 @@ describe("pane-cdp-handoff", () => {
     const taken = takeControl(INITIAL_HANDOFF, start, 0);
     expect(taken).toMatchObject({ control: "human_control", epoch: 1, frozen: start });
     expect(taken.request).toBeUndefined();
-    // asked while held: the request starts taken
     const asked = requestHelp(taken, ask("r1"), start, 5, timing);
     expect(helpReply(asked, "r1", 5, timing)).toMatchObject({ state: "human_control", control: "human_control" });
     const back = handBack(asked, login, 9);
@@ -187,7 +184,6 @@ describe("pane-cdp-handoff", () => {
       reattach: true,
       url: login.url,
     });
-    // a take without a request does not bring up the last, ended one, and the window stops showing it
     const retaken = takeControl(back, login, 3);
     expect(retaken.request?.superseded).toBe(true);
     expect(requestView(retaken)).toMatchObject({ id: "r1", state: "ended", superseded: true });

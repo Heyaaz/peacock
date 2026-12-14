@@ -56,7 +56,6 @@ describe("a fenced diff block in a reply", () => {
     expect(view.querySelector(".diff-line--hunk code")?.textContent).toBe("@@ -3,3 +3,3 @@ function a() {");
     expect(view.querySelector(".diff-line--add code")?.textContent).toBe("+new");
     expect(view.querySelector(".diff-line--del .diff-line-number")?.textContent).toBe("4");
-    // The surrounding prose is still prose, and the plain code block is gone.
     expect(view.textContent).toContain("설명입니다.");
     expect(view.querySelector("pre")).toBeNull();
   });

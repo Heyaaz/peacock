@@ -3,7 +3,6 @@ import type { TranscriptItem } from "../../../shared/agent-contract.js";
 import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TAG, TODO_REMINDER_TITLE } from "../../../shared/todo-reminder.js";
 import { createOmpTranscriptParser, ompLineMayHoldRow } from "./omp-transcript.js";
 
-// Synthetic records in the shape omp 19.x writes (pi's session format; no real transcript is copied here).
 const SID = "terminal-omp";
 const AT = "2026-11-24T03:03:29.928Z";
 const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
@@ -178,7 +177,6 @@ describe("omp's user shell records", () => {
 });
 
 describe("omp's tree", () => {
-  // root c0 → u1 (first question) → a1; u1 rewritten: c0 → u2 → a2 (the leaf, written last)
   const BRANCHED =
     HEAD +
     entry("u1", "c0", { role: "user", content: [{ type: "text", text: "first question" }] }) +
@@ -200,7 +198,6 @@ describe("omp's tree", () => {
     parser.write(BRANCHED);
     parser.setLeaf?.("a1");
     expect(texts(parser.items())).toEqual(["first question", "old answer"]);
-    // a navigation to a first prompt leaves nothing on the path
     parser.setLeaf?.("c0");
     expect(texts(parser.items())).toEqual([]);
     parser.setLeaf?.("a1");
@@ -230,7 +227,6 @@ describe("omp's tree", () => {
     );
     expect(items.map((item) => item.kind)).toEqual(["message", "tool", "notice"]);
     expect(items[2]).toMatchObject({ id: `${SID}:e3`, kind: "notice", title: TODO_REMINDER_TITLE, content: TODO_REMINDER_BODY, tone: "neutral" });
-    // the reminder was not a new prompt, so the call it came in the middle of still gets its result
     expect(items[1]).toMatchObject({ kind: "tool", status: "completed", output: "# Demo" });
     expect(items.filter((item) => item.kind === "message" && item.role === "user")).toHaveLength(1);
   });

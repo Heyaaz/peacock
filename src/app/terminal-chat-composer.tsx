@@ -9,24 +9,14 @@ import { humanErrorMessage } from "./format";
 export interface TerminalChatComposerProps {
   session: AgentSession;
   capabilities: SessionCapabilities;
-  /** The agent's name ("Claude Code"), for the hints. */
   agentName: string;
   onSend: (text: string) => Promise<MessageDelivery>;
   onCancel: () => Promise<void>;
   onOpenTerminal: () => void;
-  /** An approval card is waiting: it, or the agent's own dialog, answers. */
   approvalPending?: boolean;
-  /** False on a phone, which reaches no terminal. */
   terminalReachable?: boolean;
 }
 
-/**
- * The composer of a terminal agent's chat (design §5.5). What is typed goes into the agent's
- * terminal through herdr-core, so it is text only, and nothing waits in a queue here: the agent
- * takes a message sent while it works the way it takes one typed then. GJC's own controls (model,
- * goals, compaction, side questions, suggestions, attachments) are not offered. Nothing is shown
- * in the conversation until the agent writes the message to its transcript.
- */
 export function TerminalChatComposer({
   session,
   capabilities,
@@ -63,7 +53,6 @@ export function TerminalChatComposer({
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
     if (event.key !== "Enter" || event.shiftKey) return;
-    // an Enter that commits an IME composition is not a send
     if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     void submit();

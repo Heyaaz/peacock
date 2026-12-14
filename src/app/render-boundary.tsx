@@ -11,9 +11,7 @@ import { sameResetKeys } from "./render-failure";
  */
 
 interface GuardProps {
-  /** For the console: which card failed. */
   name: string;
-  /** What the card draws from. When it changes, a card that failed is drawn again. */
   resetKeys?: readonly unknown[];
   fallback: ReactNode;
   children?: ReactNode;
@@ -33,12 +31,10 @@ class Guard extends Component<GuardProps, GuardState> {
 
   static getDerivedStateFromProps(props: GuardProps, state: GuardState): Partial<GuardState> | null {
     if (sameResetKeys(props.resetKeys, state.keys)) return null;
-    // New input: a row is often half-written while its call streams, so a failure is not final.
     return { keys: props.resetKeys, failed: false };
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo): void {
-    // The failure is kept out of the conversation and kept for whoever fixes it.
     console.error("[peacock] a card failed to render:", this.props.name, error, info.componentStack);
   }
 
@@ -47,11 +43,6 @@ class Guard extends Component<GuardProps, GuardState> {
   }
 }
 
-/**
- * A boundary around one card, one message's formatting or one diagram. `fallback` is drawn in its
- * place when drawing throws. It is guarded in turn, so a fallback built from the same data that
- * broke the card ends as the plain line below instead of taking the conversation down.
- */
 export function CardBoundary({
   name,
   resetKeys,
@@ -78,7 +69,6 @@ export function CardBoundary({
   );
 }
 
-/** The last line a failed card can show: it names nothing, so nothing in it can fail. */
 export function PlainFailureLine() {
   return (
     <p className="render-failed" role="note" data-render-failed="plain">
@@ -88,7 +78,6 @@ export function PlainFailureLine() {
   );
 }
 
-/** A message whose formatting failed, as the text it was written in. */
 export function PlainTextFallback({ text }: { text: string }) {
   return (
     <div className="render-failed-text" data-render-failed="text">

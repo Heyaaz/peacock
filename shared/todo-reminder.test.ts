@@ -16,7 +16,6 @@ import {
 
 const STALE: TodoReminderStep = { calledTools: true, wroteTodo: false, unfinished: true };
 
-/** 스텝을 차례로 먹여, 리마인더가 나간 스텝의 번호(1부터)를 모은다. */
 function run(steps: readonly TodoReminderStep[], from: TodoReminderState = INITIAL_TODO_REMINDER_STATE) {
   let state = from;
   const reminded: number[] = [];
@@ -62,7 +61,6 @@ describe("stepTodoReminder", () => {
   it("counts nothing while no item is left to do", () => {
     const done: TodoReminderStep = { calledTools: true, wroteTodo: false, unfinished: false };
     expect(run(repeat(done, 12)).reminded).toEqual([]);
-    // finishing the list mid-way throws away the count of the stretch before it
     expect(run([...repeat(STALE, 4), done, ...repeat(STALE, 4)]).reminded).toEqual([]);
   });
 
@@ -104,7 +102,6 @@ describe("todoReminderBody", () => {
   it("recognizes the message the app sends and returns its body", () => {
     expect(TODO_REMINDER_MESSAGE.startsWith(TODO_REMINDER_TAG)).toBe(true);
     expect(todoReminderBody(TODO_REMINDER_MESSAGE)).toBe(TODO_REMINDER_BODY);
-    // omp may hand the text back with whitespace around it
     expect(todoReminderBody(`  ${TODO_REMINDER_MESSAGE} \n`)).toBe(TODO_REMINDER_BODY);
   });
 
@@ -112,7 +109,6 @@ describe("todoReminderBody", () => {
     expect(todoReminderBody("todo를 갱신해 줘")).toBeUndefined();
     expect(todoReminderBody(`먼저 ${TODO_REMINDER_TAG}`)).toBeUndefined();
     expect(todoReminderBody("")).toBeUndefined();
-    // the tag alone, or the tag with words the app never sent, is the person's message
     expect(todoReminderBody(TODO_REMINDER_TAG)).toBeUndefined();
     expect(todoReminderBody(`${TODO_REMINDER_TAG} 다른 문구`)).toBeUndefined();
     expect(todoReminderBody(`${TODO_REMINDER_MESSAGE} 그리고 하나 더`)).toBeUndefined();
@@ -125,7 +121,6 @@ describe("reminderNotSent", () => {
     expect(given.state).toEqual({ stale: 5, reminded: true });
     const retried = reminderNotSent(given.state);
     expect(retried).toEqual({ stale: 5, reminded: false });
-    // the next stale step is the one that reminds
     expect(stepTodoReminder(retried, STALE)).toEqual({ state: { stale: 6, reminded: true }, remind: true });
   });
 

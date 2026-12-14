@@ -1,10 +1,3 @@
-/**
- * A byte-bounded LRU for inline image data URLs.
- *
- * A count-only cap let 64 screenshots at the 12 MiB per-image limit hold about
- * 1 GiB of base64 in the main process. Entries are evicted oldest-first until
- * both the byte and entry budgets fit; a hit refreshes recency.
- */
 export class ImageDataUrlCache {
   private readonly entries = new Map<
     string,
@@ -51,12 +44,10 @@ export class ImageDataUrlCache {
     this.bytes = 0;
   }
 
-  /** Exposed for focused cache tests. */
   get size(): number {
     return this.entries.size;
   }
 
-  /** Exposed for focused cache tests. */
   get byteLength(): number {
     return this.bytes;
   }

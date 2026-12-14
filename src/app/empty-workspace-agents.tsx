@@ -4,11 +4,6 @@ import type { AgentAvailability } from "../../shared/terminal-ipc";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 
-/**
- * The agents installed here, one chip each, for the empty workspace: a click opens the
- * new-session dialog on that agent. Nothing renders until the host answers, or where it
- * cannot list agents (a remote device, the sample data).
- */
 export function EmptyWorkspaceAgents({ onPick }: { onPick: (agentKind: AgentKindId) => void }) {
   const [agents, setAgents] = useState<AgentAvailability[]>([]);
   useEffect(() => {

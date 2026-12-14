@@ -5,7 +5,6 @@
 import { randomBytes } from "node:crypto";
 import { CdpError, notFound, personHolds, routeOf } from "./pane-cdp-policy.js";
 
-/** The slice of Electron's `Debugger` a session uses, attached to the pane's own web contents. */
 export interface PaneDebugger {
   sendCommand(method: string, params?: object, sessionId?: string): Promise<unknown>;
   on(event: "message", listener: DebuggerListener): void;
@@ -24,17 +23,12 @@ export interface PaneTarget {
   title(): string;
 }
 
-/**
- * What a session asks its grant (#242): whether the agent is off the page (it asked for help, or a
- * person took it), the epoch that changes each time it goes off, and the answers to `Peacock.*`.
- */
 export interface PaneCdpControl {
   epoch(): number;
   held(): boolean;
   peacock(method: string, params: Record<string, unknown>): Promise<unknown>;
 }
 
-/** A session with no grant behind it: never held, and no `Peacock.*`. */
 const UNHELD: PaneCdpControl = {
   epoch: () => 0,
   held: () => false,
@@ -45,15 +39,6 @@ const opaqueId = (): string => randomBytes(16).toString("hex").toUpperCase();
 
 type Emit = (message: Record<string, unknown>) => void;
 
-/**
- * One agent's CDP session on one browser pane: the agent sees exactly one target (the pane's page),
- * every id it sees is opaque so nothing leaks real Electron target ids, and nested sessions
- * (out-of-process iframes/workers) are mapped both ways under the policy allowlist.
- *
- * While the page is held (#242) the agent may not attach, nothing is forwarded or delivered, and a
- * command still running when the hold began ends at once with a -32010 error; whatever it returns
- * later, or however it fails, is dropped.
- */
 export class PaneCdpSession {
   readonly #debugger: PaneDebugger;
   readonly #page: PaneTarget;
@@ -61,10 +46,8 @@ export class PaneCdpSession {
   readonly #targetId = opaqueId();
   readonly #sessions = new Map<string, string>();
   readonly #nested = new Map<string, string>();
-  /** The page session each nested one was attached under. */
   readonly #parents = new Map<string, string>();
   readonly #control: PaneCdpControl;
-  /** Ends a command still waiting on the page with -32010: called for each one when the page is held. */
   readonly #cuts = new Set<() => void>();
   readonly #listener: DebuggerListener;
   #discover = false;
@@ -138,8 +121,6 @@ export class PaneCdpSession {
     try {
       attached = await this.#guarded(attaching, epoch);
     } catch (error) {
-      // The page was held while the session was opening: one that opens after all is let go before
-      // the agent sees it.
       void attaching
         .then((late) => {
           const real: unknown = typeof late === "object" && late !== null ? Reflect.get(late, "sessionId") : undefined;
@@ -165,10 +146,6 @@ export class PaneCdpSession {
     return { sessionId };
   }
 
-  /**
-   * `work`, started at `epoch`, unless the page is held first: then it ends at once with -32010, and
-   * whatever it answers later, a result or a failure, is dropped. A detached session may never answer.
-   */
   async #guarded<T>(work: Promise<T>, epoch: number): Promise<T> {
     let cut = (): void => undefined;
     const held = new Promise<never>((_resolve, reject) => {
@@ -252,13 +229,11 @@ export class PaneCdpSession {
     try {
       if (typeof id !== "number" || typeof method !== "string") throw new CdpError(-32600, "Invalid request");
       const params = typeof given === "object" && given !== null ? (given as Record<string, unknown>) : {};
-      // Peacock's own commands work with or without a page session, and while a person holds the page.
       if (method.startsWith("Peacock.")) {
         const route = routeOf(method, params, false);
         if (route instanceof CdpError) throw route;
         return reply({ result: await this.#control.peacock(method, params) });
       }
-      // Every session was let go when the page was held: anything on one waits for the person.
       if (this.#control.held() && sessionId !== undefined) throw personHolds();
       const real = sessionId === undefined ? undefined : (this.#sessions.get(sessionId) ?? this.#nested.get(sessionId));
       if (sessionId !== undefined && real === undefined) {
@@ -268,7 +243,6 @@ export class PaneCdpSession {
       if (route instanceof CdpError) throw route;
       if (route === "emulate") return reply({ result: await this.#emulate(method, params, sessionId) });
       const forwarded = method === "Target.setAutoAttach" ? { ...params, flatten: true } : params;
-      // started before the page was held: what it saw or did is not handed to the agent
       const result = (await this.#guarded(this.#debugger.sendCommand(method, forwarded, real), this.#control.epoch())) ?? {};
       return reply({ result });
     } catch (error) {
@@ -277,11 +251,6 @@ export class PaneCdpSession {
     }
   }
 
-  /**
-   * The page is held (the agent asked for help, or a person took it): every command still waiting on
-   * it ends with -32010, every session this client opened is let go at once, and the client is told
-   * with `Target.detachedFromTarget`, nested sessions first. The page itself stays.
-   */
   yieldToPerson(): Promise<void> {
     if (this.#closed) return Promise.resolve();
     for (const cut of [...this.#cuts]) cut();
@@ -302,18 +271,15 @@ export class PaneCdpSession {
     for (const [outward] of pages) {
       this.#emit({ method: "Target.detachedFromTarget", params: { sessionId: outward, targetId: this.#targetId } });
     }
-    // Nested sessions were attached under a page session and go with it.
     return Promise.allSettled(
       pages.map(([, real]) => this.#debugger.sendCommand("Target.detachFromTarget", { sessionId: real })),
     ).then(() => undefined);
   }
 
-  /** An event of Peacock's own, such as `Peacock.controlChanged`. */
   notify(method: string, params: Record<string, unknown>): void {
     if (!this.#closed) this.#emit({ method, params });
   }
 
-  /** Ends every session this client opened; the page and other clients are untouched. */
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;

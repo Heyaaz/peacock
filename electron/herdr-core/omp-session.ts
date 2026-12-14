@@ -10,11 +10,6 @@ import { open, readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-/**
- * omp's agent directory as Gajae starts it. Profiles (`OMP_PROFILE`, `PI_PROFILE`) and
- * `PI_CODING_AGENT_DIR` never reach a terminal Gajae starts (the core's env allow-list), and Gajae
- * passes no `--profile` or `--session-dir`, so its omp keeps the default store.
- */
 export function ompAgentDirectory(home: string): string {
   return path.join(home, ".omp", "agent");
 }
@@ -27,11 +22,6 @@ const canonical = (folder: string): string => {
   }
 };
 
-/**
- * omp's folder names for a cwd (@oh-my-pi/pi-coding-agent 17.4.1 src/session/session-paths.ts): a
- * folder below home is `-<relative>`, below the temp dir `-tmp-<relative>`, anywhere else pi's
- * legacy name (`--<path>--`), which older sessions keep. omp compares canonical paths.
- */
 export function ompSessionFolders(cwd: string, home: string, tmp = os.tmpdir()): string[] {
   const under = (prefix: string, base: string, target: string): string | null => {
     const rel = path.posix.relative(base, target);
@@ -50,7 +40,6 @@ export function ompSessionFolders(cwd: string, home: string, tmp = os.tmpdir()):
   return [...new Set(keys.filter((key): key is string => key !== null))];
 }
 
-/** An omp transcript's `session` header (it may follow a `title` line). */
 export async function ompSessionHeader(file: string): Promise<{ id: string; cwd?: string; timestamp?: string } | undefined> {
   let text: string;
   try {
@@ -75,13 +64,11 @@ export async function ompSessionHeader(file: string): Promise<{ id: string; cwd?
         ...(typeof entry.timestamp === "string" ? { timestamp: entry.timestamp } : {}),
       };
     } catch {
-      // a torn or non-JSON line
     }
   }
   return undefined;
 }
 
-/** The terminal a process runs on (`ttys012`), from ps. */
 export function ttyOfProcess(pid: number): Promise<string | undefined> {
   return new Promise((resolve) => {
     if (!Number.isSafeInteger(pid) || pid <= 1) {
@@ -95,12 +82,6 @@ export function ttyOfProcess(pid: number): Promise<string | undefined> {
   });
 }
 
-/**
- * The transcript an omp process writes, as its terminal breadcrumb names it
- * (`<agent>/terminal-sessions/<tty>`: its cwd, the session file, then the cwd's stat). The file
- * belongs to whichever omp last ran on that terminal, so only one written since `since` (the
- * terminal's start) and naming `cwd` counts; omp rewrites it when it moves to another session.
- */
 export async function ompBreadcrumb(
   pid: number,
   options: { home: string; cwd: string; since: number; tty?: (pid: number) => Promise<string | undefined> },
@@ -122,10 +103,6 @@ export async function ompBreadcrumb(
   }
 }
 
-/**
- * The newest omp transcript of `cwd` begun since `since` whose header names that cwd, leaving
- * out the ones other sessions already follow: the fallback when no breadcrumb names one.
- */
 export async function newestOmpSession(
   cwd: string,
   options: { home: string; since: number; exclude?: ReadonlySet<string>; tmp?: string },
@@ -150,7 +127,6 @@ export async function newestOmpSession(
         const started = Number.isFinite(info.birthtimeMs) && info.birthtimeMs > 0 ? info.birthtimeMs : info.mtimeMs;
         if (info.isFile() && started >= options.since - 2000) candidates.push({ file, mtimeMs: info.mtimeMs });
       } catch {
-        // gone meanwhile
       }
     }
   }

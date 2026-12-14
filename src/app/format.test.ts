@@ -16,10 +16,6 @@ describe("humanErrorMessage", () => {
   });
 
   it("masks credentials that reached an error message", () => {
-    // Errors are surfaced verbatim in the UI, and a failure from a lower layer
-    // carries whatever was on the wire. A rejected auth header put the token itself
-    // on screen. The main process already redacts what it writes to artifacts; this
-    // is the same guarantee for what the user is shown.
     const masked = [
       "Request rejected: Bearer sk-abc123def456ghi789",
       "invalid key sk-proj-abcdefgh12345678",
@@ -38,8 +34,6 @@ describe("humanErrorMessage", () => {
   });
 
   it("keeps the file path a failure is about", () => {
-    // Redaction must not eat the detail that makes an error actionable: the user
-    // needs to know which file could not be opened.
     const output = humanErrorMessage(
       new Error("ENOENT: no such file or directory, open '/tmp/project/main.ts'"),
     );
@@ -48,8 +42,6 @@ describe("humanErrorMessage", () => {
   });
 
   it("still translates the messages it recognizes", () => {
-    // The redaction pass runs before the known-message checks, so it must not break
-    // the matching those rely on.
     expect(humanErrorMessage(new Error("operation aborted"))).toBe(
       "작업이 취소되었습니다.",
     );
@@ -127,7 +119,6 @@ describe("parseDiffFiles", () => {
 
 describe("toolStatusLabel", () => {
   it("tells a refused call from a failed one", () => {
-    // Both used to say 실패, so a call the person turned down looked like one that broke.
     expect(toolStatusLabel("denied")).toBe("거절함");
     expect(toolStatusLabel("failed")).toBe("실패");
     expect(toolStatusLabel("denied")).not.toBe(toolStatusLabel("failed"));

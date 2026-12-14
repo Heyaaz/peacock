@@ -20,7 +20,6 @@ describe("relayLabel", () => {
   it("names an absent relay as the default only when there is one", () => {
     expect(relayLabel(undefined, DEFAULT)).toBe("기본 중계 서버");
     expect(relayLabel("", DEFAULT)).toBe("기본 중계 서버");
-    // No default relay (MeshState.defaultRelayUrl is ""): nothing is set up yet.
     expect(relayLabel("", "")).toBe("아직 설정 안 됨");
     expect(relayLabel(undefined, undefined)).toBe("아직 설정 안 됨");
   });

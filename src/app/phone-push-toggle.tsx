@@ -24,16 +24,7 @@ import {
 import { ConnectionSwitch } from "./remote-access-panel";
 import "./phone-push.css";
 
-/**
- * The phone's notification switch (#305), one row of the phone settings sheet.
- *
- * Besides on and off it has to explain the cases where it cannot work: a phone
- * browser tab on iOS (push only reaches a home-screen app), a browser without
- * push, notices blocked in the OS, and a phone the host admitted by its Tailscale
- * login, which cannot hold a subscription until it is paired with a code.
- */
 
-/** The host refuses push to the owner's tailnet identity with 403; every other device gets further. */
 function isIdentityRefusal(failure: unknown): boolean {
   return failure instanceof RemoteRequestError && failure.status === 403;
 }
@@ -49,9 +40,7 @@ function failureText(failure: unknown, turningOn: boolean): string {
 
 export interface PhonePushToggleProps {
   client: PushHostClient;
-  /** Pairs this browser with a code, for a phone the host let in by its Tailscale login. */
   bridge?: Pick<RemoteAccessBridge, "pair">;
-  /** Tests pass a fixed browser; the app reads the real one. */
   environment?: PushEnvironment;
   browser?: PushBrowser;
 }
@@ -62,14 +51,11 @@ export function PhonePushToggle({ client, bridge, environment, browser }: PhoneP
   const push = useMemo(() => browser ?? browserPush(), [browser]);
   const availability = pushAvailability(env);
   const labelId = useId();
-  /** null until this browser's subscription has been read. */
   const [subscribed, setSubscribed] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [needsPairing, setNeedsPairing] = useState(false);
-  /** Bumped by a pairing, so the key and the subscription are read again under the new token. */
   const [pairings, setPairings] = useState(0);
-  // Read ahead of the tap: after the permission prompt, iOS wants the subscription to follow without a network wait.
   const hostKey = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -85,8 +71,6 @@ export function PhonePushToggle({ client, bridge, environment, browser }: PhoneP
       const subscription = await currentPushSubscription(push).catch(() => undefined);
       if (!active) return;
       setSubscribed(subscription !== undefined);
-      // Subscribing is idempotent, so the host relearns a phone it lost track of (paired
-      // again, or its file restored) every time the sheet opens.
       if (subscription && key) void registerWithHost(client, subscription).catch(() => undefined);
     })();
     return () => {
@@ -94,7 +78,6 @@ export function PhonePushToggle({ client, bridge, environment, browser }: PhoneP
     };
   }, [availability, client, push, pairings]);
 
-  // The worker shows the sentences it was last given, so a language change hands it new ones.
   useEffect(() => {
     if (!subscribed) return;
     void push
@@ -112,7 +95,6 @@ export function PhonePushToggle({ client, bridge, environment, browser }: PhoneP
     const turningOn = !subscribed;
     setBusy(true);
     setNotice("");
-    // enablePush asks for permission before its first await, so the prompt stays inside this tap.
     const work = turningOn ? enablePush(client, push, hostKey.current) : disablePush(client, push);
     void work
       .then(
@@ -173,7 +155,6 @@ export function PhonePushToggle({ client, bridge, environment, browser }: PhoneP
   );
 }
 
-/** A pairing code field for a phone that came in by its Tailscale login and has no token yet. */
 function PushPairing({ bridge, onPaired }: { bridge: Pick<RemoteAccessBridge, "pair">; onPaired: () => void }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -226,12 +207,7 @@ function PushPairing({ bridge, onPaired }: { bridge: Pick<RemoteAccessBridge, "p
   );
 }
 
-/**
- * The row as the phone settings sheet places it: the switch on the remote
- * client, nothing on the desktop, where macOS notifications have their own settings.
- */
 export function PhonePushSetting() {
-  // read without the hook's throw: a sheet drawn outside a backend (its own tests) has no phone to notify
   const backend = useContext(BackendContext);
   if (!(backend instanceof RemoteAgentBackend)) return null;
   return <PhonePushToggle client={backend.client} bridge={backend.remoteAccess} />;

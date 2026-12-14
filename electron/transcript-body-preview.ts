@@ -108,10 +108,6 @@ function projectField(
   };
 }
 
-/**
- * Creates a bounded outbound view of settled tool bodies without changing the
- * authoritative transcript row used to resolve full content later.
- */
 export function projectTranscriptItemForDelivery(
   item: TranscriptItem,
 ): TranscriptItem {
@@ -134,10 +130,6 @@ function staleArtifactError(artifactId: string): Error {
   return new Error(`Stale transcript body artifact reference: ${artifactId}`);
 }
 
-/**
- * Resolves only synthetic transcript-body references from the current full
- * transcript rows. Other artifact namespaces remain the caller's responsibility.
- */
 export function resolveTranscriptBodyArtifact(
   sessionId: string,
   artifactId: string,

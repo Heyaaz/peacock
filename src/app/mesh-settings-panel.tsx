@@ -4,18 +4,7 @@ import { t } from "../i18n";
 import { shortFingerprint, type MeshConnections } from "./mesh-connections";
 import { useCopyFeedback } from "./remote-access";
 
-/**
- * The relay-server side of 기기 연결, as drawn: the signed list of trusted devices (under
- * 고급) and the field for this Mac's relay server address. The state behind them is
- * `useMesh` (mesh-connections.ts).
- */
 
-/**
- * 고급 › 기기 신뢰 목록: the signed list of devices this Mac trusts (Ed25519 records).
- *
- * The actions carry plain names; the original terms (found, revoke, --compromised) stay
- * as small print for whoever knows the CLI.
- */
 export function DeviceTrustList({ mesh }: { mesh: MeshConnections }) {
   const { bridge, state, busy, run } = mesh;
   const pending = busy !== null;
@@ -170,11 +159,6 @@ export function DeviceTrustList({ mesh }: { mesh: MeshConnections }) {
   );
 }
 
-/**
- * The relay server address this Mac goes on the relay with. Blank means the default
- * when there is one; with no default there is nothing to fall back on, and the
- * placeholder shows the shape of an address instead.
- */
 export function RelayAddressField({ mesh, labelledBy }: { mesh: MeshConnections; labelledBy?: string }) {
   const state = mesh.state;
   const hasDefault = Boolean(state?.defaultRelayUrl.trim());

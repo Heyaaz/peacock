@@ -3,10 +3,6 @@ import { bytesEqual, concatBytes, utf8 } from "./encoding.js";
 import { ed25519FromSecret, hostIdOf } from "./identity.js";
 import { KEM_ID_LENGTH, KEM_PUBLIC_LENGTH, kemIdOf } from "./noise/kem.js";
 
-/**
- * A host's suite record (contract v1.14 "Post-quantum key exchange"): fixed binary, signed with the host's Ed25519
- * signing key, carrying that key so a paired device verifies it against the hostId it already stores.
- */
 export interface SuiteRecord {
   readonly hostId: string;
   readonly signPub: Uint8Array;
@@ -19,7 +15,6 @@ export interface SuiteRecord {
   readonly kemKey: Uint8Array;
 }
 
-/** What a host signs: the key fields \`signPub\` and \`kemId\` are derived from its secrets, never given. */
 export type SuiteRecordInput = Omit<SuiteRecord, "signPub" | "kemId">;
 
 export type SuiteRecordRefusal = "length" | "version" | "host" | "signature" | "fields" | "kem-id" | "stale";
@@ -48,9 +43,7 @@ const at = {
 const KEM_KEY_AT = at.kemId + KEM_ID_LENGTH;
 const BODY_LENGTH = KEM_KEY_AT + KEM_PUBLIC_LENGTH;
 
-/** 1349 bytes: the record has one fixed layout. */
 export const SUITE_RECORD_LENGTH = BODY_LENGTH + SIGNATURE_LENGTH;
-/** The most a record may take on the wire; a message 2 bound counts it at this size. */
 export const SUITE_RECORD_MAX = 1536;
 
 const refuse = (reason: SuiteRecordRefusal): SuiteRecordResult => ({ ok: false, reason });
@@ -82,11 +75,6 @@ export function encodeSuiteRecord(input: SuiteRecordInput, signSecret: Uint8Arra
   return concatBytes(body, ed25519.sign(concatBytes(SIGNED_LABEL, body), signSecret));
 }
 
-/**
- * Reads a record for the host a device knows as \`expect.hostId\`. It is refused unless its signing key hashes to that
- * hostId and the record names it, the signature verifies under that key, its fields keep the contract, its kemId is its
- * key's id, and its seq is not below \`expect.minSeq\`, the last one this device accepted.
- */
 export function readSuiteRecord(
   bytes: Uint8Array,
   expect: { readonly hostId: string; readonly minSeq?: number | undefined },
@@ -131,5 +119,4 @@ export function readSuiteRecord(
   };
 }
 
-/** A record's static ML-KEM key may serve a session-pq dial only before the record expires. */
 export const usableForSessionPq = (record: SuiteRecord, now: number): boolean => now < record.expiresAt;

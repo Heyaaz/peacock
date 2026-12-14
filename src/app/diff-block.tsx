@@ -13,7 +13,6 @@ import {
 
 const MARKS = { add: "+", del: "-", context: " ", hunk: "" } as const;
 
-/** +N −M, each in its colour, named in words for a screen reader. */
 function DiffCounts({ added, removed }: { added: number; removed: number }) {
   if (!added && !removed) return null;
   return (
@@ -31,7 +30,6 @@ function fileStatus(file: DiffFile): string | null {
   return null;
 }
 
-/** A file's own header, inside a diff of several: its path, what happened to it, its counts. */
 function FileHeader({ file }: { file: DiffFile }) {
   const status = fileStatus(file);
   return (
@@ -59,7 +57,6 @@ function Row({ row }: { row: DiffRow }) {
   );
 }
 
-/** How many digits the widest line number in the diff has, for the gutter. */
 function gutterDigits(diff: ParsedDiff): number {
   let largest = 0;
   for (const file of diff.files)
@@ -67,15 +64,6 @@ function gutterDigits(diff: ParsedDiff): number {
   return largest > 0 ? String(largest).length : 0;
 }
 
-/**
- * A fenced `diff` or `patch` block in a reply, drawn as a diff: the file it changes and its
- * +N −M in a header with the copy button, added and removed lines tinted, hunk headers
- * set apart, and a long diff folded after its first rows.
- *
- * The rows are the markup the inspector's DiffPanel draws (`.diff-lines`, `.diff-line`), so
- * the two read alike; the frame is the code block's own. Copying takes the block's text as
- * written, not the drawn rows.
- */
 export function DiffBlock({ text, diff }: { text: string; diff: ParsedDiff }) {
   const [expanded, setExpanded] = useState(false);
   const folded = useMemo(() => foldedDiff(diff, DIFF_FOLD_ROWS), [diff]);

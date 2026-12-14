@@ -4,19 +4,12 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-/** One hook call an agent made, as the relay delivered it. */
 export interface HookMessage {
-  /** The hook (`SessionStart`, `UserPromptSubmit`, `Stop`, …). */
   event: string;
-  /** The Gajae session the agent runs in (`GAJAE_SESSION_ID` in its terminal). */
   session?: string;
   payload: Record<string, unknown>;
 }
 
-/**
- * The hooks Claude Code reports through the relay: its session and turns (P2), and its tool calls
- * and approvals (P4). PermissionRequest is the one that waits for an answer.
- */
 export const CLAUDE_HOOK_EVENTS = [
   "SessionStart",
   "UserPromptSubmit",
@@ -28,32 +21,21 @@ export const CLAUDE_HOOK_EVENTS = [
   "PermissionRequest",
 ] as const;
 
-/** The hook that waits for Gajae's decision on an approval and prints it. */
 export const APPROVAL_HOOK_EVENT = "PermissionRequest";
-/**
- * How long Gajae holds an approval request open (seconds). Claude Code draws its own dialog while
- * the hook waits (measured, design §5.6), so the agent is never held by it: this is only how long a
- * card can still answer. The hook's own timeout is a little longer, so Gajae lets go first.
- */
 export const APPROVAL_WAIT_SECONDS = 600;
 const APPROVAL_HOOK_TIMEOUT_SECONDS = APPROVAL_WAIT_SECONDS + 20;
 
-/** What a hook that waits is answered with, and told when the agent lets go of it. */
 export interface HookChannel {
-  /** Answers the hook (one line) and closes it; an empty answer is no decision. */
   reply(answer: string): void;
-  /** True once the hook went away (answered, timed out, or killed). */
   readonly closed: boolean;
   onClose(listener: () => void): void;
 }
 
-/** Leaves room under macOS's 104-byte sun_path for the NUL and a margin. */
 const SOCKET_PATH_LIMIT = 100;
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const EVENT_NAME = /^[A-Za-z]{1,64}$/u;
 
-/** The first socket path that fits: the app's data folder, else a short per-user one in TMPDIR. */
 export function pickSocketPath(directory: string, temporary: string = tmpdir()): string {
   const candidates = [
     path.join(directory, "h.sock"),
@@ -68,18 +50,6 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/**
- * The relay every hook runs: `/bin/sh` and `/usr/bin/nc -U`, both always on macOS. It sends one
- * line (token, hook, Gajae session, the hook's JSON with its line breaks removed) and always exits 0,
- * so an app that is not listening never holds the agent up (P0.5 spike). JSON strings escape their
- * own line breaks, so removing raw ones leaves the payload intact.
- *
- * An approval (`PermissionRequest`) waits for Gajae's answer and prints it. macOS's nc closes the
- * connection as soon as its input ends, so the input stays open, a newline every 0.2s (which Gajae
- * ignores), until Gajae answers and closes; then the next newline ends the loop, and the hook. Only a decision in
- * Claude Code's hook format is printed: anything else, no app, or a closed socket is no decision,
- * and the agent's own dialog stands.
- */
 export function relayScript(socketPath: string, tokenFile: string): string {
   return [
     "#!/bin/sh",
@@ -101,10 +71,6 @@ export function relayScript(socketPath: string, tokenFile: string): string {
   ].join("\n");
 }
 
-/**
- * `--settings` for Claude Code: each reported hook runs the relay with its own name, for every
- * tool (no matcher). The approval hook gets a timeout past Gajae's own wait.
- */
 export function claudeHookSettings(relayPath: string): Record<string, unknown> {
   const hook = (event: string) => [
     {
@@ -234,7 +200,6 @@ export default function gajaeApprovals(pi) {
 `;
 }
 
-/** A relay line, if it carries this app's token and a well-formed hook; null otherwise. */
 export function parseHookLine(line: string, token: string): HookMessage | null {
   let value: unknown;
   try {
@@ -260,7 +225,6 @@ function sameToken(given: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** A waiting hook's connection as a channel: one answer, then closed. */
 function socketChannel(socket: net.Socket): HookChannel {
   const listeners: (() => void)[] = [];
   let closed = false;
@@ -270,7 +234,6 @@ function socketChannel(socket: net.Socket): HookChannel {
     for (const listener of listeners.splice(0)) listener();
   };
   socket.on("close", close);
-  // the relay ends its input only when it gives up (its loop ran out): nothing will read an answer
   socket.on("end", () => socket.destroy());
   return {
     reply(answer: string) {
@@ -295,17 +258,11 @@ function writePrivate(file: string, content: string, mode: number): void {
   renameSync(temporary, file);
 }
 
-/**
- * The hook channel: a relay script, Claude Code settings and a token kept in the app's data folder
- * (0700 folder, 0600 files) so agents started before a restart keep reporting after it, and a
- * unix socket at a fixed short path the app listens on while it runs.
- */
 export class AgentHooks {
   readonly directory: string;
   readonly socketPath: string;
   readonly relayPath: string;
   readonly claudeSettingsPath: string;
-  /** omp's approval extension (`-e <file>`). */
   readonly ompExtensionPath: string;
   private readonly tokenPath: string;
   private token = "";
@@ -324,23 +281,16 @@ export class AgentHooks {
     this.tokenPath = path.join(directory, "token");
   }
 
-  /**
-   * Points a relay left in another data folder (the one before the rename, design §11) at this
-   * socket, so agents started with that folder's hooks, still running in herdr-core, keep reaching
-   * this app. Only a relay that is there is rewritten; call it after `start`.
-   */
   redirectRelay(relayPath: string): boolean {
     if (!existsSync(relayPath)) return false;
     writePrivate(relayPath, relayScript(this.socketPath, this.tokenPath), 0o700);
     return true;
   }
 
-  /** Whether the app is listening: hooks reach it and an approval can be answered. */
   get listening(): boolean {
     return this.server?.listening === true;
   }
 
-  /** Writes the relay and settings (keeping the token), then listens. */
   async start(): Promise<void> {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     chmodSync(this.directory, 0o700);
@@ -353,11 +303,9 @@ export class AgentHooks {
     writePrivate(this.claudeSettingsPath, `${JSON.stringify(claudeHookSettings(this.relayPath), null, 2)}\n`, 0o600);
     writePrivate(this.ompExtensionPath, ompApprovalExtension(this.relayPath), 0o600);
     mkdirSync(path.dirname(this.socketPath), { recursive: true, mode: 0o700 });
-    // a socket left by an app that did not get to close it would refuse the bind
     try {
       unlinkSync(this.socketPath);
     } catch {
-      // nothing there
     }
     const server = net.createServer((socket) => {
       let buffered = Buffer.alloc(0);
@@ -368,10 +316,8 @@ export class AgentHooks {
         socket.off("data", onData);
         const message = end === -1 ? null : parseHookLine(buffered.subarray(0, end).toString("utf8"), this.token);
         buffered = Buffer.alloc(0);
-        // an approval waits on this connection for its answer; every other hook is done
         if (!message || message.event !== APPROVAL_HOOK_EVENT) socket.end();
         if (!message) return;
-        // what the relay sends after its line (a newline a second) only keeps the line open
         if (message.event === APPROVAL_HOOK_EVENT) socket.resume();
         try {
           this.onMessage(message, message.event === APPROVAL_HOOK_EVENT ? socketChannel(socket) : undefined);
@@ -400,7 +346,6 @@ export class AgentHooks {
     try {
       unlinkSync(this.socketPath);
     } catch {
-      // already gone
     }
   }
 }

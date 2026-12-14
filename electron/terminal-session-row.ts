@@ -4,10 +4,6 @@ import type { AgentSession, SessionCapabilities, SessionStatus } from "../shared
 import type { TerminalSessionRecord } from "../shared/terminal-ipc.js";
 import { recentLabel, timestampMs } from "./gjc-sdk-model.js";
 
-/**
- * A terminal session as a session row, owned and attached by this app. A shell has no status of its
- * own; an agent's comes from what it reports (herdr-core's 7501 records and its hooks).
- */
 export function terminalAgentSession(
   record: TerminalSessionRecord,
   live: { status?: SessionStatus; unread?: boolean; runRevision?: number; capabilities?: SessionCapabilities } = {},
@@ -31,9 +27,6 @@ export function terminalAgentSession(
     ownership: "gajae",
     attachment: "attached",
     agentKind,
-    // A terminal session is its terminal in the window. omp's and Antigravity's chats are
-    // sessions of their own; the transcript still feeds search and the phone, which reaches no
-    // terminal.
     surfaces: agent.chatRuntime ? ["terminal"] : [...agent.surfaces],
     ...(live.capabilities ? { capabilities: live.capabilities } : {}),
     ...(record.worktree ? { worktree: { ...record.worktree } } : {}),

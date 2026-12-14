@@ -95,7 +95,6 @@ describe("WatchService", () => {
     expect(state.watches[0]).toMatchObject({ baselined: true, lastCheckedAt: new Date(T0).toISOString() });
     expect(state.findings).toEqual([]);
 
-    // not due yet: no gh call
     now = T0 + HOUR / 2;
     await watches.tick();
     expect(calls).toHaveLength(1);
@@ -258,7 +257,7 @@ describe("WatchService", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const watches = service({ startDelayMs: 1_000, wakeDelayMs: 500, tickMs: 60_000 });
     await watches.setEnabled(false);
-    watches.wake(); // not started: nothing
+    watches.wake();
     watches.start();
     await watches.setEnabled(true);
     await watches.create({ repo: "acme/widgets", number: 12, title: "" });
@@ -302,7 +301,6 @@ describe("delivery", () => {
     expect(
       notices[0].kind === "findings" && notices[0].findings.map((finding) => finding.check ?? finding.reviewer),
     ).toEqual(["build", "alice"]);
-    // the same state again tells nothing
     now = T0 + 2 * HOUR;
     answers.push(
       pull({
@@ -329,7 +327,6 @@ describe("delivery", () => {
       "lint",
       "test",
     ]);
-    // the next look that finds one more failure is one more notice, of that one
     now = T0 + 2 * HOUR;
     answers.push(
       pull({
@@ -397,7 +394,6 @@ describe("delivery", () => {
     );
     expect(state.nextDigestAt).toBe(new Date(T0 + 8 * HOUR).toISOString());
 
-    // nothing waiting: the clock moves and nobody is told
     now = T0 + 8 * HOUR;
     answers.push(
       pull({
@@ -494,7 +490,6 @@ describe("an ended watch turned back on", () => {
     await watches.tick();
     expect((await watches.read()).watches[0]).toMatchObject({ status: "ended", endReason: "merged" });
 
-    // reopened a day later, after two reviews and a failing check
     now = T0 + 25 * HOUR;
     await watches.resume(created.id);
     expect((await watches.read()).watches[0]).toMatchObject({ status: "active", baselined: false });
@@ -504,7 +499,6 @@ describe("an ended watch turned back on", () => {
     expect(notices).toEqual([]);
     expect((await watches.read()).watches[0].baselined).toBe(true);
 
-    // the look after that is compared with the one just made
     now = T0 + 26 * HOUR;
     answers.push(pull({ reviews: reviewsOf("r1", "r2", "r3", "r4"), statusCheckRollup: [check("build", "FAILURE")] }));
     await watches.tick();
@@ -548,7 +542,6 @@ describe("an ended watch turned back on", () => {
 describe("loading the watch files", () => {
   it("tries again after a load that failed, instead of keeping the failure", async () => {
     const blocked = path.join(directory, "blocked");
-    // a file where the watch directory should be: the first load cannot make the directory
     await writeFile(blocked, "not a directory");
     const watches = service({ directory: blocked });
     await expect(watches.read()).rejects.toThrow();
@@ -565,7 +558,6 @@ describe("loading the watch files", () => {
     await writeFile(config, '{"enabled": false, "digestCa');
     const logs: string[] = [];
     const watches = service({ log: (message) => logs.push(message) });
-    // in memory the defaults hold: watching is on
     expect(await watches.read()).toMatchObject({ enabled: true });
     expect(logs.some((message) => message.includes("config.json"))).toBe(true);
     await watches.create({ repo: "acme/widgets", number: 12, title: "" });
@@ -574,7 +566,6 @@ describe("loading the watch files", () => {
     now = T0 + 25 * HOUR;
     answers.push(pull());
     await watches.tick();
-    // neither the digest clock at load nor a digest rewrote it
     expect(await readFile(config, "utf8")).toBe('{"enabled": false, "digestCa');
     expect(await readdir(directory)).not.toContain("config.json.corrupt");
   });
@@ -588,7 +579,6 @@ describe("loading the watch files", () => {
     expect(await readFile(`${config}.corrupt`, "utf8")).toBe("{ not json");
     expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({ enabled: false });
     expect((await service().read()).enabled).toBe(false);
-    // from here on it is an ordinary file
     await watches.setDigestCadence("daily");
     expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({ enabled: false, digestCadence: "daily" });
   });

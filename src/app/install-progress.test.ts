@@ -3,7 +3,6 @@ import { bytesPerSecond, timeLeftText, trackSpeed, type SpeedSample } from "./in
 
 const MB = 1_000_000;
 
-/** Readings of a download at `mbPerSecond`, one every `everyMs`, for `seconds`. */
 function download(mbPerSecond: number, seconds: number, everyMs = 1000): SpeedSample[] {
   let samples: SpeedSample[] = [];
   for (let at = 0; at <= seconds * 1000; at += everyMs)
@@ -26,7 +25,6 @@ describe("bytesPerSecond", () => {
 
 describe("trackSpeed", () => {
   it("forgets what is older than the window, so the speed follows the connection", () => {
-    // 10 MB/s for 10 s, then 1 MB/s: after 20 s only the slow stretch is left
     let samples = download(10, 10);
     for (let second = 11; second <= 30; second += 1)
       samples = trackSpeed(samples, { at: second * 1000, bytes: 100 * MB + (second - 10) * MB });
@@ -47,13 +45,11 @@ describe("trackSpeed", () => {
   });
 
   it("counts a stall longer than the window against the speed, not as an unknown", () => {
-    // 50 MB by 5 s, then nothing until 30 s: 10 MB over the 25 s since the last reading before the window
     const samples = trackSpeed(download(10, 5), { at: 30_000, bytes: 60 * MB });
     expect(bytesPerSecond(samples)).toBeCloseTo((10 * MB) / 25);
   });
 
   it("keeps the speed known all through a long download with progress at every chunk, as the installer reports it", () => {
-    // 50 ms apart for 40 s: the first reading ages out of the window at 10 s, then again and again
     let samples: SpeedSample[] = [];
     const unknownAt: number[] = [];
     for (let at = 0; at <= 40_000; at += 50) {
@@ -62,7 +58,6 @@ describe("trackSpeed", () => {
       if (at >= 2000) expect(bytesPerSecond(samples)).toBeCloseTo(5 * MB);
     }
     expect(unknownAt).toEqual([]);
-    // and the list stays short however many chunks came
     expect(samples.length).toBeLessThanOrEqual(25);
   });
 });

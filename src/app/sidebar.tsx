@@ -68,7 +68,6 @@ function machineStatusLabel(status: MachineConnectionStatus): string {
   return t("오프라인");
 }
 
-/** What a closed family reports instead of the rows it is holding back. */
 function familySummaryLabel(
   hidden: number,
   summary: SessionFamilySummary | null,
@@ -82,7 +81,6 @@ function familySummaryLabel(
   return [`${noun} ${hidden} hidden`, ...counts].join(" · ");
 }
 
-/** A Best-of-N group's own row: it opens the comparison, its attempts nest below. */
 export function ParallelGroupRow({
   group,
   updatedAt,
@@ -154,13 +152,6 @@ export function ParallelGroupRow({
   );
 }
 
-/**
- * The selector's rows: 전체 프로젝트 first, then local projects, then remote machines.
- *
- * Two repositories can share a directory name, so duplicated local names carry their
- * parent directory; remote machine entries are clearly prefixed so they never masquerade
- * as local folders.
- */
 export function projectSelectorOptions(projects: readonly ProjectGroup[]): {
   value: string;
   label: string;
@@ -184,17 +175,11 @@ export function projectSelectorOptions(projects: readonly ProjectGroup[]): {
   ];
 }
 
-/** The directory above a path, or the path itself when it has no parent. */
 function parentDirectoryName(root: string): string {
   const parts = root.split("/").filter(Boolean);
   return parts.length > 1 ? parts[parts.length - 2]! : root;
 }
 
-/**
- * Escape belongs to whichever inline editor is open: it closes that field instead
- * of reaching the app-wide Escape handler, which would cancel the session running
- * under the field the user is still typing in.
- */
 export function consumeEscapeKey(event: {
   key: string;
   preventDefault: () => void;
@@ -208,22 +193,16 @@ export function consumeEscapeKey(event: {
 
 export interface SessionRowProps {
   session: AgentSession;
-  /** Live connection status of the session's remote machine, when known. */
   machineStatus?: MachineConnectionStatus;
   shortcutNumber?: number;
   selected: boolean;
   renaming: boolean;
   renameValue: string;
-  /** The compact rail: one line per row, with the agent worn at its start. */
   compact?: boolean;
-  /** Set where the section header already says it: a subtitle repeating the project name. */
   hideSubtitle?: boolean;
-  /** Nesting depth under a family head: 0 for a root row. */
   depth?: number;
-  /** Set on a family head: the rows it is holding back while it is closed. */
   hidden?: number;
   hiddenSummary?: SessionFamilySummary | null;
-  /** Set on a family head: opens and closes the forks under it. */
   familyOpen?: boolean;
   onToggleFamily?: () => void;
   onSelect: () => void;
@@ -390,8 +369,6 @@ export function SessionRow({
             aria-label={t("터미널 세션")}
           />
         ) : unreadMark && session.status === "idle" && session.phase !== "compacting" ? (
-          // One mark per row: a resting session with news shows the news in the
-          // state dot's place rather than a grey dot with a blue one under it.
           <span className="unread-dot unread-dot--state" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         ) : (
           <span
@@ -401,8 +378,6 @@ export function SessionRow({
             title={stateLabel}
           />
         )}
-        {/* A remote row and a shell wear their machine/terminal mark above, so the
-            compact rail adds the state those marks would otherwise hide. */}
         {compact &&
           (isRemote || session.agentKind === "shell") &&
           (session.status !== "idle" || session.phase === "compacting") && (
@@ -414,8 +389,6 @@ export function SessionRow({
             />
           )}
         {shortcutNumber !== undefined && <kbd>⌘{shortcutNumber}</kbd>}
-        {/* A working, waiting or failed agent row already says something is
-            happening; only the machine and terminal marks leave room for news. */}
         {unreadMark && (isRemote || session.agentKind === "shell") && (
           <span className="unread-dot" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         )}
@@ -427,81 +400,49 @@ export function SessionRow({
 export interface SidebarProps {
   sessions: AgentSession[];
   selectedId: string | null;
-  /** Every project (and remote machine) the rail can filter by, in selector order. */
   projects: ProjectGroup[];
-  /** The active selector value: `ALL_PROJECTS_ID`, a project root, or `remote:<machineId>`. */
   projectId: string;
   onProjectChange: (projectId: string) => void;
-  /** Opens the repository screen; only offered for one selected local project. */
   onOpenRepository: () => void;
-  /** Opens the project list, which is what 전체 프로젝트 can offer instead. */
   onOpenProjects: () => void;
-  /** Sessions across every project that wait on the user or finished unseen. */
   inboxCount: number;
   inboxOpen: boolean;
   onToggleInbox: () => void;
-  /** Right-click helpers: the browsable GitHub page and the local folder. */
   onOpenProjectGithub: () => void;
   onOpenProjectFolder: () => void;
   searchQuery: string;
   onSearchChange: (query: string) => void;
   onSearchOpen: () => void;
   onSelect: (sessionId: string) => void;
-  /**
-   * What the rail offers is what it is given: a callback a backend cannot honour (a phone cannot start,
-   * rename, fork, resume, delete or hide a session) is left out, and the button or menu item for it is not
-   * drawn, instead of being drawn to answer "desktop only".
-   */
-  /** Opens the new-session dialog, in the given project root when one is named. */
   onCreate?: (workspace?: string) => void;
   onFork?: (session: AgentSession) => void;
   onResume?: (session: AgentSession) => void;
   onRename?: (sessionId: string, title: string) => void;
   onDelete?: (session: AgentSession) => void;
   onHide?: (session: AgentSession) => void;
-  /** Saves a session as an HTML page, where its runtime can (omp's chat). */
   onExportHtml?: (session: AgentSession) => void;
-  /** Opens the settings window; absent where the window has none to open (a phone). */
   onSettings?: () => void;
-  /** Where the rings read the limits when the window has no desktop bridge of its own (a phone). */
   usage?: ModelUsageDesktopBridge;
-  /** A newer Peacock release; the footer offers to install it beside Settings. */
   appUpdate?: AppUpdateStatus;
   onInstallAppUpdate?: () => void;
   installingAppUpdate?: boolean;
-  /** Best-of-N groups whose attempts the rail nests under one row. */
   parallelGroups?: readonly ParallelGroup[];
-  /** The group the comparison view is showing, so its row reads as selected. */
   openParallelGroupId?: string | null;
   onOpenParallelGroup?: (groupId: string) => void;
   grouping: SessionGrouping;
   onGroupingChange: (grouping: SessionGrouping) => void;
-  /** Set when the rail sections by project or machine; the shell numbers ⌘ digits from it too. */
   projectOf?: (session: AgentSession) => SessionProjectRef | undefined;
   collapsedProjects: ReadonlySet<string>;
   onToggleProject: (projectId: string) => void;
-  /** Paired remote mesh machines for live status dots and quick remote actions. */
   remoteMachines?: readonly RemoteMachineSummary[];
-  /** Opens a new remote terminal or attaches an existing one on a paired machine. */
   onOpenRemoteTerminal?: (machineId: string, terminalAddress?: string) => void;
-  /** Lists live terminals currently running on a paired machine for quick attach. */
   onListRemoteTerminals?: (machineId: string) => Promise<RemoteTerminalSummary[]>;
-  /** Connects or reconnects a paired remote machine. */
   onConnectMachine?: (machineId: string) => void;
-  /** Disconnects a paired remote machine. */
   onDisconnectMachine?: (machineId: string) => void;
-  /** Opens the remote file viewer scoped to a paired machine. */
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
-  /** Folds the sidebar away; the button for it sits in the row the macOS window buttons are in. */
   onToggleSidebar?: () => void;
 }
 
-/**
- * The session list.
- *
- * Memoized because a streamed transcript chunk changes state the shell owns, which
- * re-runs every child. The shell keeps every callback prop stable for this to hold.
- */
 function SidebarView({
   sessions,
   selectedId,
@@ -548,7 +489,6 @@ function SidebarView({
   onToggleSidebar,
 }: SidebarProps) {
   useLanguage();
-  /** `<html data-layout="compact">` on a desktop window: one search field, drawn in the footer. */
   const compact = useCompactSidebarLayout();
   const [contextMenu, setContextMenu] = useState<
     | { kind: "session"; session: AgentSession; x: number; y: number }
@@ -603,7 +543,6 @@ function SidebarView({
     model.shortcuts.map((session, index) => [session.id, index + 1]),
   );
 
-  // Paired machines that don't already have their own remote-machine section header in `model.groups`.
   const sectionMachineIds = useMemo(
     () =>
       new Set(
@@ -694,8 +633,6 @@ function SidebarView({
     if (value) onRename?.(sessionId, value);
   }
 
-  // What a session's context menu holds, decided once so the menu is never opened empty and never
-  // draws an entry the rail was given no way to honour.
   const offersFork = (session: AgentSession): boolean => Boolean(onFork) && capabilitiesOf(session).fork;
   const offersResume = (session: AgentSession): boolean => Boolean(onResume) && session.attachment !== "attached";
   const offersExport = (session: AgentSession): boolean => Boolean(onExportHtml) && capabilitiesOf(session).exportHtml;
@@ -726,8 +663,6 @@ function SidebarView({
     sectionName?: string,
   ) {
     const { session, parallelGroup } = node;
-    // The compact project section already names the project; a row whose subtitle is
-    // that same name would say it again in every line.
     const hideSubtitle =
       compact &&
       section?.kind === "project" &&
@@ -772,7 +707,6 @@ function SidebarView({
         }
         onSelect={() => onSelect(session.id)}
         onContextMenu={(event) => {
-          // nothing to offer: the browser's own menu is not ours to take away
           if (!offersSessionMenu(session)) return;
           event.preventDefault();
           onSelect(session.id);
@@ -920,7 +854,6 @@ function SidebarView({
         )}
       </div>
 
-      {/* without the + button the grid has one column fewer, or the search field stops short of the edge */}
       <div
         className={[
           "sidebar-actions",
@@ -930,7 +863,6 @@ function SidebarView({
           .filter(Boolean)
           .join(" ")}
       >
-        {/* the compact rail gives the search field the footer, where Tern draws its filter */}
         {!compact && (
           <SessionSearchField
             query={searchQuery}
@@ -1190,10 +1122,6 @@ function SidebarView({
 
         {sessions.length === 0 && remoteMachines.length === 0 && (
           <div className="sidebar-empty">
-            {/* The icon says what is missing, not what to do about it: an empty rail has no
-                conversation, an empty project has no folder's worth of them. The magnifier is the
-                search field's, and nothing here was searched for (the rail is filtered by project,
-                never by the query). */}
             <span className="sidebar-empty__icon" aria-hidden="true">
               {projectId === ALL_PROJECTS_ID ? <MessageSquare size={16} /> : <FolderOpen size={16} />}
             </span>

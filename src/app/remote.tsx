@@ -10,14 +10,6 @@ import { PeacockMark, PeacockWordmark } from "./peacock-mark";
 import { t } from "../i18n";
 
 
-/**
- * The phone-side shell: pairing first, then a status strip.
- *
- * A remote client is only useful once the host trusts it, so an unpaired or
- * revoked device sees the pairing screen instead of an empty session list.
- * A scanned QR arrives as `#pair=<code>` in the fragment, which never reaches the
- * server, and is cleared from the address bar before the code is sent.
- */
 
 export function remoteGateNeeded(status: RemoteClientStatus | null): boolean {
   return status === null || status.state !== "connected";
@@ -60,8 +52,6 @@ export function RemoteGate({
     const scanned = readPairingCodeFromHash(window.location.hash);
     if (!scanned || submitted.current) return;
     submitted.current = true;
-    // Drop the code from the address bar before using it: browser history,
-    // screenshots, and shared links should not carry a pairing secret.
     window.history.replaceState(
       null,
       "",

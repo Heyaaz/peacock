@@ -72,14 +72,12 @@ async function mount(overrides: Partial<ComposerProps> = {}) {
   };
 }
 
-/** The focus is handed back on the next frame, as after a send. */
 async function nextFrame(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
 }
 
-/** The desktop app on a pointer that can hover: where the focus may be handed back. */
 function inDesktopApp(hover: boolean = true): void {
   Object.defineProperty(window, "agentControlDesktop", {
     configurable: true,
@@ -144,7 +142,6 @@ describe("composer after a model or reasoning pick", () => {
         entry.textContent?.includes("gpt-b") || entry.textContent?.includes("GPT B"),
       );
       expect(row).toBeDefined();
-      // The pressed row holds the focus, as a click leaves it, and goes with the menu.
       await act(async () => {
         row!.setAttribute("tabindex", "-1");
         row!.focus();
@@ -185,8 +182,6 @@ describe("composer after a model or reasoning pick", () => {
   });
 
   it("leaves the focus where it is for a thinking level picked inside the open model menu", async () => {
-    // That menu stays open for the next choice (the model, or Fast): taking the focus from it would
-    // close nothing but would pull the person out of the menu they are still using.
     const test = await mount();
     try {
       await act(async () => test.node.querySelector<HTMLButtonElement>(".composer-model > button")!.click());

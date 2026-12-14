@@ -7,8 +7,6 @@ const execFile = promisify(execFileCallback)
 
 export type ConfigRunner = (executable: string, args: string[]) => Promise<{ stdout: string }>
 
-// Settings that only shape the terminal UI, plus `sdk.*`, whose broker deadlines
-// the app's own session control depends on.
 const HIDDEN_ROOTS = new Set([
   'autocompleteMaxVisible', 'clearOnShrink', 'collapseChangelog', 'colorBlindMode',
   'display', 'emojiAutocomplete', 'hideThinkingBlock', 'mouse', 'sdk',
@@ -46,10 +44,6 @@ export async function listGjcSettings(executable: string, runner: ConfigRunner =
   return editableGjcSettings(JSON.parse(stdout))
 }
 
-/**
- * Applies only changes to keys the current listing offers, with a value of the
- * listed type, so the renderer cannot reach hidden or secret settings.
- */
 export async function applyGjcSettings(
   executable: string,
   changes: readonly GjcSettingChange[],

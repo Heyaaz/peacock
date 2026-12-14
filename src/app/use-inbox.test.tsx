@@ -44,7 +44,6 @@ describe("useInbox", () => {
     }
     await act(async () => root.render(createElement(Probe, { session: claudeTerminal(false) })));
     expect(markSessionRead).toHaveBeenCalledTimes(1);
-    // Claude finishes a turn while the person is looking at its terminal.
     await act(async () => root.render(createElement(Probe, { session: claudeTerminal(true) })));
     expect(markSessionRead).toHaveBeenCalledTimes(2);
     expect(markSessionRead).toHaveBeenLastCalledWith("claude-1");

@@ -11,15 +11,12 @@ import type { TranscriptItem } from "./agent-contract.js";
  * because its folder name matches.
  */
 
-/** Shorter queries match too much to be worth a scan. */
 export const MIN_SESSION_SEARCH_CHARS = 2;
 
-/** How much of a message the digest keeps: the search is bounded, a pasted log is not read whole. */
 export const SESSION_DIGEST_TEXT_LIMIT = 4000;
 
 export type SessionSearchField = "title" | "firstMessage" | "lastMessage";
 
-/** The order hits are listed in: the title is the strongest sign the session is the one wanted. */
 export const SESSION_SEARCH_FIELDS: readonly SessionSearchField[] = ["title", "firstMessage", "lastMessage"];
 
 export interface DigestMessage {
@@ -27,18 +24,14 @@ export interface DigestMessage {
   text: string;
 }
 
-/** What the search keeps of one session. */
 export interface SessionDigest {
   sessionId: string;
   title: string;
   workspace: string;
-  /** The first message the user sent. */
   firstMessage?: DigestMessage;
-  /** The last message in the conversation, whoever said it. */
   lastMessage?: DigestMessage;
 }
 
-/** A matched word, with the text around it: `before` + `match` + `after` reads as one line. */
 export interface MatchPreview {
   before: string;
   match: string;
@@ -50,20 +43,14 @@ export interface SessionSearchHit {
   sessionTitle: string;
   workspace: string;
   field: SessionSearchField;
-  /** The message to bring into view; the title has none. */
   itemId?: string;
   preview: MatchPreview;
 }
 
-/** The words of a query, lowercased: the units the transcript search and this one both match on. */
 export function searchTerms(query: string): string[] {
   return (String(query).toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) || []).slice(0, 12);
 }
 
-/**
- * The words to look for, or none when the query is too short to search sessions with: at
- * least one word has to be two characters long.
- */
 export function sessionSearchTerms(query: string): string[] {
   const terms = searchTerms(query);
   return terms.some((term) => Array.from(term).length >= MIN_SESSION_SEARCH_CHARS) ? terms : [];
@@ -73,10 +60,6 @@ function clip(text: string): string {
   return text.length > SESSION_DIGEST_TEXT_LIMIT ? text.slice(0, SESSION_DIGEST_TEXT_LIMIT) : text;
 }
 
-/**
- * The digest of a session's transcript: the user's first message and the last message.
- * Rows with no text, and tool, thought and notice rows, do not count as messages.
- */
 export function sessionDigest(
   session: { id: string; title: string; workspace: string },
   items: readonly TranscriptItem[],
@@ -98,11 +81,6 @@ function escapeRegExp(text: string): string {
 const PREVIEW_BEFORE = 24;
 const PREVIEW_AFTER = 72;
 
-/**
- * The line to show for a match: the earliest of `terms` in `text`, with a little before and
- * after it. Undefined unless every term is in the text, the rule the transcript search uses
- * too. Case is ignored, and the match keeps the text's own spelling.
- */
 export function matchPreview(text: string, terms: readonly string[]): MatchPreview | undefined {
   if (terms.length === 0) return undefined;
   const flat = text.replace(/\s+/gu, " ").trim();
@@ -116,7 +94,6 @@ export function matchPreview(text: string, terms: readonly string[]): MatchPrevi
   const matchEnd = first.index + first.length;
   let start = Math.max(0, first.index - PREVIEW_BEFORE);
   let end = Math.min(flat.length, matchEnd + PREVIEW_AFTER);
-  // never cut an emoji or another surrogate pair in half
   if (start > 0 && isLowSurrogate(flat.charCodeAt(start))) start += 1;
   if (end < flat.length && isHighSurrogate(flat.charCodeAt(end - 1))) end -= 1;
   return {
@@ -134,10 +111,6 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
-/**
- * Where a session matches: its title, its first user message, its last message, each at most
- * once, in that order. A session with a single message reports it as the first message only.
- */
 export function matchSessionDigest(digest: SessionDigest, terms: readonly string[]): SessionSearchHit[] {
   const hit = (
     field: SessionSearchField,
@@ -167,15 +140,10 @@ export function matchSessionDigest(digest: SessionDigest, terms: readonly string
   ];
 }
 
-/** Hits ordered by where they matched, the order of sessions kept within each place. */
 export function orderSessionHits(hits: readonly SessionSearchHit[]): SessionSearchHit[] {
   return SESSION_SEARCH_FIELDS.flatMap((field) => hits.filter((hit) => hit.field === field));
 }
 
-/**
- * Transcript hits that are not already listed as a session hit: the first or last message
- * that matched shows up once, under its session, not a second time among the rows.
- */
 export function withoutSessionHits<T extends { sessionId: string; itemId: string }>(
   rows: readonly T[],
   hits: readonly SessionSearchHit[],

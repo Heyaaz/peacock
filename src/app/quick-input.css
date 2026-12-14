@@ -16,7 +16,6 @@ html:has(.quick-input) body {
   flex-direction: column;
   gap: 8px;
   padding: 14px 14px 10px;
-  /* The frameless window has no title bar, so the panel itself moves it. */
   -webkit-app-region: drag;
 }
 
@@ -48,7 +47,6 @@ html:has(.quick-input) body {
   display: flex;
   flex: 0 0 auto;
   gap: 7px;
-  /* Room for the remove buttons, which sit above the thumbnails' top edge. */
   padding: 5px 5px 0 0;
   overflow-x: auto;
   overflow-y: hidden;

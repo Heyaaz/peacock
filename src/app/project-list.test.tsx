@@ -66,9 +66,6 @@ describe("ProjectList", () => {
   });
 
   it("marks the active project and withholds the repository screen from a non-repository", () => {
-    // A plain directory still holds sessions, so it is listed -- but it has no
-    // branches, worktrees or remote to show, and offering 레포 보기 would open a
-    // screen that could only apologise.
     const listed = markup(
       [
         project("gajae-bot", "/Users/me/work/gajae-bot", true, []),

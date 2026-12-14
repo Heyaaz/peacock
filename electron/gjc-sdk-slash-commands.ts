@@ -33,7 +33,6 @@ type SlashControlOperation =
   | "auth.login"
   | "btw.ask";
 
-/** The controller members a slash command reads or drives. */
 export interface SlashCommandHost {
   readonly workspace: string;
   readonly sessions: ReadonlyMap<string, AgentSession>;
@@ -67,16 +66,6 @@ export interface SlashCommandHost {
   renameSession(sessionId: string, title: string): Promise<void>;
 }
 
-/**
- * Asks GJC a side question from the session's own context. GJC answers without a
- * turn and stores nothing, so this may run while a turn is live.
- */
-/**
- * GJC gives a /btw answer up to 120 s (`BTW_STREAM_TOTAL_TIMEOUT_MS`). The CLI's
- * default 8 s request budget gave up first on any slower answer and reported only
- * that the outcome was uncertain, so the call waits a little past GJC's own limit
- * and a slow answer ends in GJC's timeout message instead.
- */
 const SIDE_QUESTION_TIMEOUT_MS = 125_000;
 
 export async function askSideQuestion(
@@ -127,9 +116,6 @@ export async function executeSdkSlashCommand(
   );
   if (!spec) return false;
   const operations = await host.sdkOperations(sessionId);
-  // A recognized command whose capability this runtime does not advertise is
-  // refused rather than forwarded as prompt text: the same characters would reach
-  // the model as a user request for work GJC just said it cannot dispatch.
   if (!spec.operations.some((operation) => operations.has(operation)))
     throw new Error(
       `/${name} is unavailable in this GJC runtime (${spec.operations.join(" and ")} not advertised)`,
@@ -187,9 +173,6 @@ export async function executeSdkSlashCommand(
     case "btw": {
       if (!args) throw new Error("Usage: /btw <question>");
       const reply = await askSideQuestion(host, sessionId, args);
-      // The runtime answers from this session's own context and keeps nothing:
-      // the reply is an app-owned row like every other SDK command output, so
-      // the GJC transcript this window mirrors never gains the side question.
       const question = args
         .split("\n")
         .map((line) => `> ${line}`)
@@ -310,10 +293,6 @@ export async function executeSdkSlashCommand(
       const verb = (args || "toggle").toLowerCase();
       if (!["toggle", "on", "off", "status"].includes(verb))
         throw new Error("Usage: /fast [toggle|on|off|status]");
-      // The window only knows the tier the session reported (its transcript's
-      // last `service_tier_change` or a tier this window set itself), and GJC
-      // resolves that intent per provider. Every branch below therefore reports
-      // the configured tier, never a claim that the provider honored it.
       const current = host.sessions.get(sessionId)?.serviceTier;
       const enabled =
         current !== undefined && SDK_FAST_SERVICE_TIERS.has(current);
@@ -321,9 +300,6 @@ export async function executeSdkSlashCommand(
         return output(
           [
             "## Fast mode",
-            // A session that never recorded a tier reports none, and none means
-            // no fast intent. The line says which of the two it is instead of
-            // presenting an unread tier as a state the runtime confirmed.
             `- Intent: ${enabled ? "on" : current ? "off" : "off (no tier reported)"}`,
             `- Configured tier: ${current ?? "none reported"}`,
             "- Configured intent only: GJC decides per provider and model whether a",
@@ -331,10 +307,6 @@ export async function executeSdkSlashCommand(
           ].join("\n"),
         );
       const enable = verb === "on" ? true : verb === "off" ? false : !enabled;
-      // A toggle has to know the tier it is inverting: the runtime's own tier can
-      // come from the user's global serviceTier setting, so guessing "off" would
-      // silently downgrade a scoped tier. Ask the session's config once, and
-      // refuse rather than flip a state this window cannot read.
       const tierSource =
         verb === "toggle" && current === undefined
           ? ((await host.sessionConfigRow(sessionId))?.serviceTier as
@@ -352,8 +324,6 @@ export async function executeSdkSlashCommand(
             : "priority"
           : SDK_SERVICE_TIER_OFF;
       const result = await control("service_tier.set", { tier });
-      // Mirror what the runtime recorded, including the "none" that stands for a
-      // cleared tier, so the next status reads off instead of unknown.
       host.patchSessionRuntime(sessionId, { serviceTier: tier });
       return output(
         `Fast mode ${enable ? "enabled" : "disabled"} (configured tier: ${tier}).\n${sdkCommandJson(result ?? { tier })}`,
@@ -396,16 +366,9 @@ export async function executeSdkSlashCommand(
         requested.length > 0
           ? [...new Set(requested)]
           : [...SDK_RELOAD_COMPONENTS];
-      // gjc/0.18.11 validates this list and then reloads the whole session
-      // (`AgentSession.reload`); the per-component split is the runtime's to
-      // apply, so the reply reports what was requested and what it answered.
       const result = await control("runtime.reload", { components });
-      // A reload re-reads skills, extensions, and config from disk, so the
-      // palette this window derived from the old ones is stale the moment it
-      // succeeds. Rebuild both sides of the session's reported surface.
       await Promise.all([
         host.refreshSdkCommands(sessionId),
-        // This reads the session config and the model profile list together.
         host.refreshSessionConfigOptions(sessionId).catch(() => undefined),
       ]);
       return output(

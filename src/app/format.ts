@@ -10,21 +10,10 @@ import { isDefaultSessionTitle } from "../../shared/session-title";
 import type { ParallelGroup } from "../../shared/parallel-run";
 
 
-/**
- * Masks credentials that reached an error message.
- *
- * Errors here are surfaced verbatim in the UI, and a failure from a lower layer
- * carries whatever was on the wire: a rejected `Bearer` header, an `sk-` key, a
- * command line with a token in it. The main process already redacts what it writes
- * to artifacts; this is the same guarantee for what the user is shown.
- */
 function redactCredentials(value: string): string {
   return value
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}/giu, `$1${t("[삭제됨]")}`)
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, t("[삭제됨]"))
-    // The value runs to the closing quote or delimiter, not to the first space: a
-    // header like `"authorization": "Token abcdef"` carries the secret in a second
-    // word, and stopping at the space left it on screen.
     .replace(
       /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,"'}]+)/giu,
       `$1${t("[삭제됨]")}`,
@@ -63,7 +52,6 @@ function translateHostError(message: string): string {
   return message;
 }
 
-/** The user declined the host's confirmation: their answer, not a failure to report. */
 export function isDeclinedConfirmation(error: unknown): boolean {
   return /Operation cancelled/u.test(error instanceof Error ? error.message : String(error));
 }
@@ -101,7 +89,6 @@ export function httpUrls(value: string, limit = 3): string[] {
   return [...new Set(value.match(HTTP_URL_PATTERN) ?? [])].slice(0, limit);
 }
 
-/** A span of time at the precision a running turn needs: `45초`, `2분 10초`, `1시간 5분`. */
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
@@ -112,10 +99,6 @@ export function formatDuration(ms: number): string {
   return t`${seconds}초`;
 }
 
-/**
- * Whether a running phrase is the runtime compacting its context. omp and GJC word it
- * differently and either may arrive already translated, so this matches the wording.
- */
 export function isCompactingLabel(value: string): boolean {
   return /compact(?:ing)? session context|context\s*압축 중/iu.test(value);
 }
@@ -156,7 +139,6 @@ export function directoryName(value: string): string {
   return value.split("/").filter(Boolean).at(-1) ?? (value || "Workspace");
 }
 
-/** The backend stores the default draft title in Korean; display it in the UI language. */
 export function sessionTitleText(title: string): string {
   return isDefaultSessionTitle(title) ? t("새 세션") : title;
 }
@@ -189,20 +171,15 @@ export function subagentLabel(tool: ToolActivity): string {
         return String(input[key]);
     }
   } catch {
-    // Fall back to the title the stream sent when raw input is partial or truncated.
   }
   return tool.description || t("서브 에이전트");
 }
 
 export function toolStatusLabel(status: ToolActivity["status"]): string {
-  // A queued call is not work in progress: GJC leaves a tool pending for seconds
-  // before it starts, and saying 작업 중 for that stretch claimed work had begun.
   if (status === "pending") return t("대기 중");
   if (status === "running") return t("작업 중");
   if (status === "completed" || status === "approved") return t("완료");
   if (status === "failed") return t("실패");
-  // A call the person (or a rule) refused did not break: it was not run. Calling it 실패 sent
-  // someone looking for an error that was never there, so it gets its own word.
   if (status === "denied") return t("거절함");
   if (status === "cancelled") return t("취소됨");
   return t("승인 대기");
@@ -239,13 +216,6 @@ export interface DiffLine {
 
 const HUNK_HEADER_PATTERN = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u;
 
-/**
- * Parses one file's unified diff body into typed, line-numbered rows.
- *
- * `+++`/`---` file headers are their own `header` kind rather than `added`/
- * `removed`: counting them as content lines inflated every summary's +/- count
- * by one whenever a diff carried its standard file headers.
- */
 export function parseDiffLines(diff: string): DiffLine[] {
   let oldLine = 0;
   let newLine = 0;
@@ -295,11 +265,6 @@ export interface DiffFileSection {
 
 const FILE_HEADER_PATTERN = /^diff --git a\/(.+) b\/(.+)$/u;
 
-/**
- * Splits a (possibly multi-file) unified diff into per-file sections so a diff
- * covering several files can collapse one file at a time instead of rendering
- * every hunk as a single undifferentiated block.
- */
 export function parseDiffFiles(diff: string): DiffFileSection[] {
   const rawLines = diff.split("\n");
   const sections: { path?: string; raw: string[] }[] = [];
@@ -340,7 +305,6 @@ const STORY_STATUS_LABELS: Record<string, () => string> = {
   superseded: () => t("대체됨"),
 };
 
-/** A status gjc 0.19.0 does not send is shown as the runtime wrote it. */
 export function storyStatusLabel(status: string): string {
   return Object.hasOwn(STORY_STATUS_LABELS, status)
     ? STORY_STATUS_LABELS[status]!()

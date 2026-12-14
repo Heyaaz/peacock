@@ -28,7 +28,6 @@ export interface GlobalSearchResult {
 export interface ProductivityDesktopBridge {
   previewLink(url: string): Promise<LinkPreview>
   searchTranscripts(query: string, limit?: number): Promise<GlobalSearchResult[]>
-  /** Sessions whose title, first message or last message matches; none for a query under two characters. */
   searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]>
   rebuildSearch(): Promise<void>
 }

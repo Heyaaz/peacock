@@ -1,20 +1,8 @@
-/**
- * Keeps a notification that is on screen reachable until it has been answered.
- *
- * macOS reports a click to the object that showed the notification. One that nothing refers to
- * any more (a local that went out of scope when the handler returned) can be collected before
- * then, and its click is lost: the banner is pressed and nothing opens. So whoever shows a
- * notification whose click matters hands it here; it is let go when it is clicked, closed or
- * fails to show. The count is capped, because a notification that is swiped away from the
- * Notification Center may never report that it closed.
- */
 
-/** The part of Electron's `Notification` this needs. */
 export interface HoldableNotification {
   once(event: "click" | "close" | "failed", listener: () => void): unknown;
 }
 
-/** How many unanswered notifications are kept; the oldest is let go first. */
 export const HELD_NOTIFICATION_LIMIT = 50;
 
 export class NotificationHolder<T extends HoldableNotification> {

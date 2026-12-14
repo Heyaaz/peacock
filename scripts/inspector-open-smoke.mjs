@@ -1,29 +1,3 @@
-// Proves three things about a long session that no unit test can hold, because all of
-// them are layout properties of a real render:
-//
-//   1. The detail panel gets its own column instead of covering the transcript. Making
-//      it an overlay was tried as a performance fix: it removed a 65ms reflow but hid up
-//      to 157px of every visible row, cutting sentences off mid-line.
-//   2. The transcript is virtualized. Keeping ~800 entries and 20,000 nodes live is what
-//      made every width change re-wrap the whole document in one frame. Only rows near
-//      the viewport may be mounted.
-//   3. The model popover scrolls its own options. It is the tallest popover in the app
-//      and the only one whose contents can outgrow it: at 37 profiles an unconstrained
-//      menu is clamped by its max-height while the option list itself never overflows,
-//      so the profiles past the clip cannot be reached at any window size.
-//   4. Toggling that panel keeps the transcript where it was reading. The width change
-//      re-wraps every block and throws every measured row height away, so the view has to
-//      hold the block the viewport top sits on -- or, when it was following, the bottom.
-//   5. A small downward wheel notch, inside the slack band under the newest content, moves
-//      the view by a notch and leaves it there, and submitting a prompt hands the view back
-//      to the newest content. Both corrections that keep the newest content in view are
-//      deferred (80ms of chase, 120ms of settle timer), so this is the one case a scripted
-//      scrollTop cannot stand in for: the intent comes from real input, and what arrives
-//      afterwards on its own (a streamed reply under a reader who scrolled away) may not
-//      move them.
-//
-// Below 980px there is no room for a third column, so the panel is deliberately an
-// overlay; there it must be fully opaque instead of clear of the text.
 import './smoke-isolation.mjs'
 import { app, BrowserWindow } from 'electron'
 import path from 'node:path'
@@ -36,12 +10,7 @@ const failAfter = setTimeout(() => {
   app.exit(1)
 }, 90_000)
 
-// Enough entries that a non-virtualized transcript is obvious, and enough that the
-// estimated scroll height is far off the real one -- the error is what made returning to
-// the bottom land short. At 400 the estimate was close enough to hide that bug.
 const SEEDED_ITEMS = 1200
-// Must match estimateSize in transcript.tsx: a row still reserved at exactly this height
-// is one the virtualizer never measured.
 const ESTIMATED_ROW_PX = 140
 
 const probe = `(async (seeded, ESTIMATED_ROW_PX) => {
@@ -216,9 +185,6 @@ function check(result) {
   if (result.error) return [`error: ${result.error}`]
   const failures = []
 
-  // Virtualization: a windowful of rows, not the whole session. The bound is a multiple
-  // of what is actually on screen rather than the seeded total -- a transcript that drops
-  // only its last few rows is still paying to lay out hundreds.
   const allowedSlots = Math.max(result.visibleRows * 6, 30)
   if (result.mountedSlots > allowedSlots) {
     failures.push(
@@ -228,12 +194,10 @@ function check(result) {
   }
   if (result.visibleRows === 0) failures.push('no transcript rows on screen')
 
-  // The transcript must open on the newest message, which is the whole point of the view.
   if (!result.atBottom) {
     failures.push(`transcript sits ${result.bottomGapPx}px above the newest message`)
   }
 
-  // ...and must get back there after scrolling away, without the follow button sticking.
   if (Math.abs(result.gapAfterReturnPx) > 60) {
     failures.push(
       `returning to the bottom landed ${result.gapAfterReturnPx}px short`,
@@ -242,16 +206,12 @@ function check(result) {
   if (result.followButtonAfterReturn) {
     failures.push('최신 내용으로 button still showing after returning to the bottom')
   }
-  // A negative value means the last row is cut off under the composer. Too small and the
-  // newest message reads as glued to it: the gap has to be at least the 18px that
-  // separates blocks from each other, or the last one looks attached to the input.
   if (result.blankBelowContentPx > 120 || result.blankBelowContentPx < 16) {
     failures.push(
       `${result.blankBelowContentPx}px between the last message and the composer`,
     )
   }
 
-  // Blocks sit flush against each other: no stacking, no ragged spacing.
   if (result.overlappingBlocks > 0) {
     failures.push(
       `${result.overlappingBlocks} blocks overlap by up to ${result.worstBlockOverlapPx}px`,
@@ -262,25 +222,20 @@ function check(result) {
       `${result.unmeasuredRows} rows positioned on the size estimate instead of measured`,
     )
   }
-  // The slot's own padding is the only spacing, so anything much beyond it is a stray gap.
   if (result.worstBlockGapPx > 24) {
     failures.push(`${result.worstBlockGapPx}px gap between blocks`)
   }
-  // And it must be the same gap everywhere, not alternating.
   if (result.blockGapSpreadPx > 6) {
     failures.push(
       `block spacing varies by ${result.blockGapSpreadPx}px instead of being uniform`,
     )
   }
 
-  // A zero-width column means the measurement missed the element, not that the layout is
-  // correct; without this the overlap checks below would pass vacuously.
   if (result.columnWidth <= 100) {
     failures.push(`reading column measured ${result.columnWidth}px wide`)
   }
 
   if (result.windowWidth >= 980) {
-    // Wide enough for a third column: the panel must be clear of the text.
     if (result.overlappingRows > 0) {
       failures.push(
         `panel covers ${result.overlappingRows} rows (${result.worstOverlapPx}px)`,
@@ -290,7 +245,6 @@ function check(result) {
       failures.push('reading column extends past the panel edge')
     }
   } else if (!result.panelOpaque) {
-    // Narrow: the panel is an overlay by design, so it must not be see-through.
     failures.push('narrow-window panel overlays the transcript while translucent')
   }
 
@@ -299,13 +253,6 @@ function check(result) {
   return failures
 }
 
-// The model popover with an install-sized profile list. It is the tallest popover in
-// the app and the only one whose contents can outgrow it, which is what broke: the
-// option list grew the menu past its max-height, overflow: hidden clipped the menu, and
-// the list itself never overflowed -- so the profiles past the clip could not be reached
-// at any window size. The mock backend ships six profiles, so the list is padded to an
-// install-sized one (a real config has around 37), then scrolled with real wheel input:
-// a list that is clipped and one that scrolls look identical to a scripted scrollTop.
 const MODEL_PROFILES = 37
 const WHEEL_STEP_PX = 200
 
@@ -400,17 +347,8 @@ const readModelMenuProbe = `(async () => {
 })()`
 
 const BOTTOM_TOLERANCE_PX = 60
-// Rendered pixels, and the whole point of the check: the same block has to stay at the
-// same place on screen. A block that moved to a different offset is a different sentence
-// under the reader's eye, which is the jump being asserted against.
 const HISTORY_TOLERANCE_PX = 4
 
-// Opening and closing the detail panel changes the reading width, which re-wraps every
-// block and discards every measured row height: the view then has to keep the block the
-// viewport top sits on, and its offset, or stay at the bottom when it was following. Only
-// a real click on the panel button (and, to open, on the list's session info entry) produces
-// that reflow, and nothing may scroll the transcript between a case's before and after
-// readings -- doing so would mask the jump.
 const toggleProbe = `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const transcript = document.querySelector('.transcript');
@@ -506,8 +444,6 @@ function checkToggles(cases, reflow) {
   if (cases.error) return [`panel toggle: ${cases.error}`]
   const failures = []
   const widthCheck = (label, before, after, expectWider) => {
-    // Without a real width change there is no re-wrap, and the case would pass on an
-    // overlay that never reflowed the text at all.
     if (!reflow) return
     const changed = expectWider ? after.width > before.width + 20 : after.width < before.width - 20
     if (!changed) {
@@ -570,24 +506,8 @@ function checkToggles(cases, reflow) {
   return failures
 }
 
-// The reported bug: typing in the composer made the blocks shake. Typing grows the
-// composer, the composer takes its height from the transcript, and the transcript's
-// scrollbar state flips as the two heights cross. The restoration was watching the
-// column's clientWidth, which a scrollbar changes by its own width -- the column is a
-// percentage of the scroller's content box -- so every flick ran a multi-frame anchored
-// restoration on top of the keyboard, reading as the blocks jumping up and down.
-//
-// Two facts are measured. First, the space the transcript was given does not move while
-// the scrollbar flickers, so nothing re-wraps and nothing may run: the restoration writes
-// its correction into `scrollTop` from inside a frame loop, and that is what `restores`
-// counts. Second, the two blocks under the reader's eye keep their offsets. The composer
-// is grown the way typed lines grow it -- the same height rule the composer applies to
-// itself, past the 196px where it starts scrolling its own text -- so the height that
-// makes the scrollbar flicker is real rather than scripted.
 const TYPED_LINES =
   'typing into the composer while the scrollbar flickers must not move the blocks below '.repeat(24)
-// Matches the composer's own ceiling (composer.tsx): past this its textarea scrolls
-// instead of growing, so the transcript keeps the height it had.
 const COMPOSER_MAX_HEIGHT_PX = 196
 const TYPING_SETTLE_MS = 250
 
@@ -752,8 +672,6 @@ const typingProbe = `(async (typed, settleMs, maxComposerPx) => {
 function checkTyping(result) {
   if (result.error) return [`typing: ${result.error}`]
   const failures = []
-  // Without a composer that actually grew there is no height change and the case would
-  // pass on a still frame. More typed text than 196px of it is what guarantees that.
   if (result.composerScrollHeight <= COMPOSER_MAX_HEIGHT_PX) {
     failures.push(
       `typing: the typed text is too short to grow the composer ` +
@@ -765,8 +683,6 @@ function checkTyping(result) {
       `typing: the composer did not grow (${result.textareaHeightBefore}px throughout)`,
     )
   }
-  // The scrollbar flicker is the point of the case: the column's clientWidth moves while
-  // the space the transcript was given does not.
   if (result.columnWidth === result.columnWidthAfter) {
     failures.push(
       `typing: the flicker did not reach the column (${result.columnWidth}px throughout)`,
@@ -790,64 +706,19 @@ function checkTyping(result) {
   return failures
 }
 
-// The report: a reader a little above the newest content scrolls down one notch and the view
-// jumps all the way to the bottom.
-//
-// One notch lands inside the slack that unmounted rows need -- a whole viewport of it, because
-// a drag to the end can land hundreds of pixels short of an estimated total -- so the position
-// on its own reads as "already near the bottom". What separates the two is the reading intent,
-// and it used to be cleared by any downward delta: the notch switched following back on, and
-// the deferred corrections (80ms of follow chase, 120ms of settle timer) carried the view the
-// rest of the way. The intent is a latch now, so the notch is measured as one gesture: it moves
-// the view by a notch, and nothing moves it the rest of the way.
-//
-// The other half is the request. Following the newest content is what a reader working at the
-// bottom of a session wants, and the send is the gesture that asks for it: it hands the view
-// back -- latch cleared, following resumed, the view on the newest block -- because the request
-// and the reply to it have to appear where the reader is looking. Only the request may do that,
-// which is what the rest of the case measures: the reply then streams in under a reader who
-// scrolled away, and their block and its offset have to survive every chunk of it.
-//
-// The gestures have to be real input: a scripted scrollTop carries no intent, and the intent is
-// half of what is being measured. The notches go through the same debugger path as the model
-// menu's, interleaved with the snapshots from here.
 const FOLLOW_NOTCH_PX = 120
-// Notches up until the reader is inside the slack band. Capped so a transcript that will not
-// scroll fails as a case instead of looping.
 const FOLLOW_UP_STEPS = 5
-// How much of the band to aim for. Deep enough that an unfixed decision would carry the view
-// a long way from the text it is reading, shallow enough to stay inside the band -- which is a
-// whole viewport, so the two ends of the range are far apart.
 const FOLLOW_BAND_TARGET = 0.7
 const FOLLOW_WHEEL_SETTLE_MS = 260
-// Past the two corrections that did the jumping: 80ms of follow chase and 120ms of settle
-// timer, plus a measurement pass for the rows the gesture mounted.
 const FOLLOW_JUMP_SETTLE_MS = 900
-// What the send gets to reach the newest content before that counts as having failed, and how
-// often the page reads the position while it does. The requirement is that the submit *ends* on
-// the newest content, not that it is there by a given frame: the hand-back writes the bottom
-// over a few frames while the composer and the request's own row are still settling, so it is
-// read as a bounded poll on the page's own clock and the latency it took comes back with the
-// verdict. Short of the mock backend's own reply block (360ms after the submit), so a run that
-// passes is the request handing the view over before the reply arrives under it.
 const FOLLOW_SEND_POLL_MS = 700
 const FOLLOW_SEND_POLL_STEP_MS = 25
-// Notches up after the send. Two, because the send has just put the view on the newest content
-// and this is the gesture that takes it off again.
 const FOLLOW_AWAY_NOTCHES = 2
 const FOLLOW_AWAY_NOTCH_GAP_MS = 40
 const FOLLOW_AWAY_SETTLE_MS = 200
-// Past the mock backend's own reply, which streams its last delta 1490ms after the submit
-// (its block at 360ms, then deltas at 650, 1070 and 1490ms). Measured from the submit, so the
-// reader is scrolled away for the chunks of it, and the window they sit through is reported
-// with the verdict instead of being left implicit.
 const FOLLOW_STREAM_END_MS = 1700
-// The same budget the scripted return to the bottom gets in the first pass: the correction
-// closes the estimate gap over a few measurement frames.
 const FOLLOW_LATEST_SETTLE_MS = 1600
 
-// Opens the session and hands back the point to wheel at: the middle of the transcript, clear
-// of the sticky 최신 내용으로 button at its bottom edge.
 const followSetupProbe = `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   for (let i = 0; i < 80 && !document.querySelector('.session-row'); i += 1) await wait(100);
@@ -869,10 +740,6 @@ const followSetupProbe = `(async () => {
   };
 })()`
 
-// The reading state, read the same way at every step of the case -- including from inside the
-// send's own poll, which needs the same numbers on the page's own clock. Layout pixels
-// throughout: the position, the gap under it, the block the viewport top edge is on -- which is
-// the text the reader is looking at -- and when it was read.
 const followReading = `(() => {
   const transcript = document.querySelector('.transcript');
   if (!transcript) return { error: 'transcript is missing', atMs: performance.now() };
@@ -924,13 +791,6 @@ const followReading = `(() => {
 
 const followSnapshotProbe = followReading + '()'
 
-// Submits a prompt the way the composer is submitted -- the native value setter, then a real
-// click on its send button -- so the view is handed the newest content by the gesture the app
-// answers, and the reply that arrives under the reader is a real arrival rather than a scripted
-// edit. The text is more than the composer's own ceiling, so the send does not also change the
-// transcript's height before it is submitted. The send is then read where it happens: the poll
-// runs on the page's own clock until the view is on the newest content or its budget is gone,
-// and the latency that took, the reading it ended on, and when the click landed all come back.
 const followPromptProbe = `(async (pollMs, stepMs) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const read = () => ${followReading}();
@@ -968,8 +828,6 @@ const followPromptProbe = `(async (pollMs, stepMs) => {
   return { submitted: true, startedAtMs, clickedAtMs, convergedAtMs, readings, state };
 })(${FOLLOW_SEND_POLL_MS}, ${FOLLOW_SEND_POLL_STEP_MS})`
 
-// The other half of the requirement: asking for the newest content outright hands the view
-// back, so the latch above may not leave the reader stuck short of it.
 const followLatestProbe = `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const chip = [...document.querySelectorAll('button')].find((b) =>
@@ -995,24 +853,15 @@ async function runFollowCase(win, wheel) {
     before = await snapshot()
   }
 
-  // The gesture from the report: one notch back down, then nothing until every timer the
-  // transcript runs has had its say.
   await wheel(setup.centerX, setup.centerY, FOLLOW_NOTCH_PX)
   await new Promise((r) => setTimeout(r, FOLLOW_JUMP_SETTLE_MS))
   const afterNotch = await snapshot()
 
-  // The request. The probe owns the click and polls for the view on the newest content on its
-  // own clock, so what is left here is the reader: back off the bottom through real notches
-  // while the reply is still streaming in under them.
   const sentAt = Date.now()
   const prompted = await win.webContents.executeJavaScript(followPromptProbe)
   const afterSend = prompted.error ? prompted : prompted.state
-  // The case's own clock for the reply, timed from the click rather than from the submit
-  // probe's round trip: the page reported when inside the probe the click landed.
   const clickAt = sentAt + (prompted.clickedAtMs ?? 0) - (prompted.startedAtMs ?? 0)
 
-  // A reader who asked for the newest content and then started reading an older block. Real
-  // notches, because an upward gesture is what takes the view off the bottom.
   for (let step = 0; step < FOLLOW_AWAY_NOTCHES; step += 1) {
     await wheel(setup.centerX, setup.centerY, -FOLLOW_NOTCH_PX)
     await new Promise((r) => setTimeout(r, FOLLOW_AWAY_NOTCH_GAP_MS))
@@ -1020,7 +869,6 @@ async function runFollowCase(win, wheel) {
   await new Promise((r) => setTimeout(r, FOLLOW_AWAY_SETTLE_MS))
   const scrolledAway = await snapshot()
 
-  // The rest of the reply, arriving under a reader who is not following it.
   await new Promise((r) =>
     setTimeout(r, Math.max(0, FOLLOW_STREAM_END_MS - (Date.now() - clickAt))),
   )
@@ -1028,8 +876,6 @@ async function runFollowCase(win, wheel) {
 
   const latest = await win.webContents.executeJavaScript(followLatestProbe)
   const afterButton = latest.error ? latest : await snapshot()
-  // Page-clock distances from the click, so the numbers in the verdict read against the reply's
-  // own timing: its block at 360ms, its deltas at 650, 1070 and 1490ms.
   const sinceClick = (reading) =>
     reading.atMs === undefined || prompted.error ? null : Math.round(reading.atMs - prompted.clickedAtMs)
   const awayAtMs = sinceClick(scrolledAway)
@@ -1043,8 +889,6 @@ async function runFollowCase(win, wheel) {
     afterStream,
     latest,
     afterButton,
-    // What the assertions above rest on: how long the send took to reach the newest content,
-    // when the reader left the bottom, and how much of the reply's stream they were off it for.
     timing: {
       sendToNewestMs: prompted.convergedAtMs ?? null,
       awayAtMs,
@@ -1064,9 +908,6 @@ function checkFollowJump(follow) {
   const before = follow.before
   const afterNotch = follow.afterNotch
 
-  // The case is the position one notch leaves the reader at: inside the slack band, so an
-  // unfixed decision reads it as "near the bottom" -- and a wheel has to have claimed the
-  // view, or the intent the case is about was never set.
   if (!(before.gap > 40 && before.gap < before.clientHeight)) {
     failures.push(
       `small downward scroll: the view is not inside the slack band ` +
@@ -1080,9 +921,6 @@ function checkFollowJump(follow) {
     )
   }
 
-  // One notch down means one notch down. A view that lands on the bottom, and a view that does
-  // not move at all, are both the gesture being ignored -- the band is what the jump is made
-  // of, so an unfixed decision moves the view most of the way to the newest content.
   const notchDownPx = Math.round(afterNotch.scrollTop - before.scrollTop)
   if (notchDownPx < FOLLOW_NOTCH_PX * 0.5 || notchDownPx > FOLLOW_NOTCH_PX * 2) {
     failures.push(
@@ -1101,18 +939,12 @@ function checkFollowJump(follow) {
     )
   }
 
-  // The request: the send is the gesture that says the reader is done with the block they were
-  // on, so it has to leave the view on the newest content with the way back gone.
   if (follow.prompted.error) {
     failures.push(`sent request: ${follow.prompted.error}`)
   } else if (!follow.afterSend || follow.afterSend.error) {
     failures.push('sent request: the reading position could not be read')
   } else {
     const sent = follow.afterSend
-    // The request's own bubble lands in the transcript right after the send, and the reply
-    // after it, so the distance to the bottom is read on the DOM the reader is looking at. The
-    // reading is the one the poll ended on: the send has to *end* on the newest content, and
-    // how long it took to get there is reported, not asserted away.
     if (sent.gap > BOTTOM_TOLERANCE_PX) {
       failures.push(
         `sent request: the view stayed where it was instead of the newest content ` +
@@ -1128,11 +960,6 @@ function checkFollowJump(follow) {
     }
   }
 
-  // The reader who scrolled away while the reply streamed -- the regression this case was
-  // written for. Its chunks land below the viewport, so the block at the viewport top and its
-  // offset both have to survive them, and with them the 80ms chase and the 120ms settle timer
-  // the request just started. Painted geometry, not scrollTop: re-measuring the rows the
-  // arriving chunks mount moves the position without moving what the reader is looking at.
   if (!follow.scrolledAway || follow.scrolledAway.error) {
     failures.push('reading while the reply streamed: the reading position could not be read')
   } else if (!follow.afterStream || follow.afterStream.error) {
@@ -1147,8 +974,6 @@ function checkFollowJump(follow) {
           'newest content (최신 내용으로 is not showing)',
       )
     }
-    // A block under the reader that nobody can name is not a position, and the reply growing
-    // is what has to leave it where it is.
     if (!away.entry || !after.entry) {
       failures.push('reading while the reply streamed: no block at the viewport top to compare')
     } else if (after.entry.id !== away.entry.id) {
@@ -1187,7 +1012,6 @@ function checkFollowJump(follow) {
     }
   }
 
-  // ...and the reader can always say "newest content" and get it.
   if (follow.latest.error) {
     failures.push(`newest content: ${follow.latest.error}`)
   } else if (!follow.afterButton || follow.afterButton.error) {
@@ -1209,14 +1033,11 @@ function checkModelMenu(opened, scrolled) {
   if (scrolled.error) return [`model menu: ${scrolled.error}`]
   const failures = []
 
-  // Padding the list is the harness's job; if React re-rendered it away the numbers
-  // below would pass on a short list and quietly stop covering the bug.
   if (opened.optionCount < MODEL_PROFILES || scrolled.optionCount < MODEL_PROFILES) {
     failures.push(
       `model list padding was lost (${opened.optionCount}/${scrolled.optionCount} of ${MODEL_PROFILES} rows)`,
     )
   }
-  // A menu that runs off screen cannot be pointed at, let alone scrolled.
   if (opened.menuTop < 0 || opened.menuBottom > opened.viewportHeight + 1) {
     failures.push(
       `model menu runs off screen (${opened.menuTop}..${opened.menuBottom} of ${opened.viewportHeight})`,
@@ -1228,15 +1049,12 @@ function checkModelMenu(opened, scrolled) {
         `${Math.round(opened.menuMaxHeight * opened.appZoom)}px cap`,
     )
   }
-  // The list has to be shorter than its contents: equal heights are the reported bug,
-  // where the menu clipped the list instead of giving it something to scroll.
   if (opened.scrollRange <= 0) {
     failures.push(
       `model list does not scroll: ${opened.listClientHeight}px box for ` +
         `${opened.listContentHeight}px of ${opened.optionCount} profiles`,
     )
   }
-  // ...and it has to stay inside the menu rather than running past the clipped edge.
   if (scrolled.listBottom > scrolled.menuBottom + 1) {
     failures.push(
       `model list runs ${scrolled.listBottom - scrolled.menuBottom}px past the menu edge`,
@@ -1245,7 +1063,6 @@ function checkModelMenu(opened, scrolled) {
   if (scrolled.listTop < opened.headerBottom - 1) {
     failures.push('model list overlaps the menu header')
   }
-  // The header owns its own row, so scrolling the list must not move or clip it.
   if (Math.abs(scrolled.headerTop - opened.headerTop) > 1) {
     failures.push(
       `menu header moved ${scrolled.headerTop - opened.headerTop}px while the list scrolled`,
@@ -1274,22 +1091,6 @@ function checkModelMenu(opened, scrolled) {
   return failures
 }
 
-// The composer's Enter is owned by one handler, and one branch of it is a refusal:
-// Shift+Enter has to reach the textarea un-prevented, or the draft has no way to grow a
-// line. That refusal is what a queued request used to hide behind -- the same handler
-// submits a plain Enter by holding the request behind the open turn, and treating the
-// Shift+Enter signal as that submit queued the line break the user was only making. The
-// two halves are measured together here: the keydown that must not be claimed (plain,
-// mid-composition, and inside the follow-up window a commit leaves behind), the keydown
-// that must still be claimed, and the two ways a held request comes back out -- ⌥↑ pulls
-// it into the draft, the chip's × throws it away without touching what is being typed.
-// A handler-level test covers the decision; only a real renderer covers the keydown path
-// the decision is reached through, the queue strip it renders, and whether the composer
-// reads a live turn at the moment the gesture lands.
-//
-// The turn the queue needs is the rail's own running session. The mock's streamed replies
-// end after ~1.5s of chunks, which is shorter than this sequence, and the queue releases
-// itself the moment a turn ends -- so a turn that is only starting is no basis for it.
 const RUNNING_SESSION_TITLE = 'Codex router cleanup'
 
 const composerGesturesProbe = `(async (runningTitle) => {
@@ -1472,20 +1273,12 @@ function checkComposerGestures(result) {
   const failures = []
   const texts = result.texts
 
-  // The turn is the whole basis of the case: the queue releases itself the moment a turn
-  // ends, so a gesture landing after that would be measuring an empty composer rather than
-  // a held request. The three readings are the two renderings of the send slot -- the stop
-  // button while the draft is empty and the 이어서 보내기 arrow beside a draft -- so both
-  // are the state a gesture landed on, not a state assumed before the first one.
   if (!result.start.live || !result.afterPull.live || !result.final.live) {
     failures.push(
       'composer gestures: the turn ended while the gestures ran (the queue releases itself when it does)',
     )
   }
 
-  // The three keydowns that must not be the composer's. `notCanceled` is the textarea's own
-  // answer; the draft is what a submit would have taken away, and a chip is what it would
-  // have left behind.
   const shiftStates = [
     ['plain', result.shiftPlain, result.afterShiftPlain],
     ['mid-composition', result.shiftComposing, result.afterShiftComposing],
@@ -1512,9 +1305,6 @@ function checkComposerGestures(result) {
     }
   }
 
-  // The guard against the cheap fix, an Enter that stops being handled at all: the settled
-  // keydown has to be claimed, and behind an open turn claiming it means the request is
-  // held -- the chip with the typed text on it and the emptied draft together.
   if (!result.plainEnter.defaultPrevented) {
     failures.push(
       'composer gestures: a plain Enter was left to the textarea instead of submitting the draft',
@@ -1533,8 +1323,6 @@ function checkComposerGestures(result) {
     )
   }
 
-  // ⌥↑ pulls the newest held request out and into the draft. Consuming the keydown is part
-  // of it: the caret has nowhere to go while the queue is what is being reached for.
   if (!result.pullKeydown.defaultPrevented) {
     failures.push(
       'composer gestures: Alt+ArrowUp was left to the textarea instead of pulling the queued request',
@@ -1553,8 +1341,6 @@ function checkComposerGestures(result) {
     )
   }
 
-  // The chip's × removes exactly its own entry, and the draft beside it is none of its
-  // business -- the failure is either a chip that survived or a draft that did not.
   if (result.beforeDiscard.chips !== result.start.chips + 1 || result.beforeDiscard.chipTexts[0] !== texts.discarded) {
     failures.push(
       `composer gestures: the chip to discard was not on the queue ` +
@@ -1580,10 +1366,6 @@ function checkComposerGestures(result) {
     )
   }
 
-  // The composition pair. The keydown is claimed the moment it lands (the submit waits for
-  // the commit) and the chip may only exist after the commit -- so the two readings
-  // document where the submission came from, and they are what says the follow-up window
-  // above was a real window rather than a handler this renderer never reaches.
   if (!result.imeComposingEnter.defaultPrevented) {
     failures.push(
       'composer gestures: an Enter pressed mid-composition was left to the textarea',
@@ -1610,16 +1392,9 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(root, 'dist', 'index.html'), {
     query: { backend: 'mock', seedTranscript: String(SEEDED_ITEMS) },
   })
-  // Not 1.0 on purpose. getBoundingClientRect is scaled by zoom while the offsets rows
-  // are positioned with are not, so measuring with the rect recorded every row too tall
-  // and left ragged gaps between blocks -- invisible at 100%, which is why this bug
-  // reached the screen.
   win.webContents.setZoomFactor(1.1)
   await new Promise((r) => setTimeout(r, 300))
 
-  // Wheel events go through the debugger protocol rather than sendInputEvent: the
-  // latter needs the window focused, and this smoke runs off screen with show: false.
-  // Input.dispatchMouseEvent coordinates are CSS pixels of the viewport.
   win.webContents.debugger.attach('1.3')
   const wheel = (x, y, deltaY) =>
     win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
@@ -1632,7 +1407,6 @@ app.whenReady().then(async () => {
     })
 
   const failures = []
-  // A wide window (own column) and a narrow one (deliberate overlay) exercise both rules.
   for (const [width, height] of [
     [1400, 900],
     [1000, 820],
@@ -1644,14 +1418,9 @@ app.whenReady().then(async () => {
     console.log(JSON.stringify(result))
     for (const failure of check(result)) failures.push(`${width}px: ${failure}`)
 
-    // The model popover is measured at the same sizes. Wheel input, not a scripted
-    // scrollTop: only the wheel proves the gesture is claimed by the list instead of
-    // passing through the clipped menu to the transcript behind it.
     const opened = await win.webContents.executeJavaScript(openModelMenuProbe)
     console.log(JSON.stringify(opened))
     if (!opened.error) {
-      // Enough steps to reach the end from where it starts; the cap keeps a pathological
-      // range from eating the smoke's timeout instead of failing on the assertion.
       const steps = Math.min(Math.ceil(opened.scrollRange / WHEEL_STEP_PX) + 3, 40)
       for (let i = 0; i < steps; i += 1) {
         await wheel(opened.listCenterX, opened.listCenterY, WHEEL_STEP_PX)
@@ -1667,9 +1436,6 @@ app.whenReady().then(async () => {
     }
   }
 
-  // The panel toggle on its own. The passes above prove the geometry at each width; these
-  // click the toggle and prove the view keeps its place across the reflow it causes, once
-  // at a width where the panel takes its own column and once where it overlays.
   for (const [width, height] of [
     [1400, 900],
     [880, 780],
@@ -1682,29 +1448,17 @@ app.whenReady().then(async () => {
       failures.push(`${width}px: ${failure}`)
     }
 
-    // Typing is measured at the same sizes. 880px is where the reading column is no
-    // longer capped at 760px, so a scrollbar flicker reaches it; 1400px is the wide case
-    // where the restoration must stay out of the keyboard's way for its own reasons.
     const typing = await win.webContents.executeJavaScript(typingProbe)
     console.log(JSON.stringify(typing))
     for (const failure of checkTyping(typing)) failures.push(`${width}px: ${failure}`)
   }
 
-  // The follow case, at the wide size and after the passes above. It is the only case that
-  // submits a prompt of its own, and the mock backend answers with a streamed reply, so the
-  // transcript is a few blocks longer afterwards -- which moves where the cases above measure
-  // the reader in the seeded content. That is a change to their subject, not to this one, so
-  // this case runs after all of them rather than inside the loop.
   win.setSize(1400, 900)
   await new Promise((r) => setTimeout(r, 900))
   const follow = await runFollowCase(win, wheel)
   console.log(JSON.stringify(follow))
   for (const failure of checkFollowJump(follow)) failures.push(`1400px: ${failure}`)
 
-  // The composer gestures. The case selects the rail's running session, so the queue it
-  // fills belongs to a session no other case reads, and the transcript every case above
-  // measures is left as they left it. Last for the same reason: nothing below depends on
-  // which session is open.
   win.setSize(1400, 900)
   await new Promise((r) => setTimeout(r, 900))
   const gestures = await win.webContents.executeJavaScript(composerGesturesProbe)

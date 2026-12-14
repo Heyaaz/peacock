@@ -63,16 +63,10 @@ export interface InspectorProps {
   resuming?: boolean;
   onResume?: () => void;
   onClose: () => void;
-  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
   revealToolId?: string;
 }
 
-/**
- * What a tool call reads as in a work card. A refused call is not a breakage: it gets its own word
- * and a calm dot where a failure is red. The snapshot's own statuses stay what the runtime reports
- * (a refusal is "failed" there), so the card knows a refusal by a flag of its own.
- */
 type InspectorWork = SubagentSnapshot & { refused?: boolean };
 
 function toolWorkStatus(status: ToolActivity["status"]): Pick<InspectorWork, "status" | "refused"> {
@@ -114,14 +108,6 @@ const InspectorWorkCard = memo(function InspectorWorkCard({
   );
 });
 
-/**
- * Session detail panel.
- *
- * Memoized, and its subagent list derived through useMemo, because the panel is a child
- * of the shell: every streamed chunk changes shell state and re-runs this whole subtree.
- * The panel shows a handful of rows but scans the entire transcript to find them, and
- * that scan was repeating on chunks that could not affect it.
- */
 function InspectorView({
   session,
   transcript,
@@ -231,7 +217,6 @@ export function GoalProgressRow({
 }: {
   goal: GoalSnapshot;
   busy: boolean;
-  /** Pauses, resumes, completes or drops the goal; absent where the backend cannot (a phone), and the row only reports. */
   onOperate?: (operation: GoalOperation) => void;
 }) {
   const [listOpen, setListOpen] = useState(false);
@@ -363,7 +348,6 @@ export function GoalProgressRow({
   );
 }
 
-/** One session's slice of the diff panel; another session's slice is never read. */
 type SessionScoped<T> = { sessionId: string; value: T };
 
 function scoped<T>(
@@ -374,7 +358,6 @@ function scoped<T>(
   return state?.sessionId === sessionId ? state.value : fallback;
 }
 
-/** Rows picked for a new comment, by line key so a refresh of the same diff keeps them. */
 type LineSelection = { fileId: string; anchor: string; focus: string };
 
 type ParsedFile = { file: ChangedFile; lines: DiffLine[] };
@@ -466,18 +449,10 @@ export function DiffPanel({
   loading: boolean;
   onRefresh: () => void;
   onClose: () => void;
-  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
-  /** What the diff is of; the choice is offered only where `onScopeChange` is given and the host says a turn can be read alone. */
   scope?: DiffScope;
   onScopeChange?: (scope: DiffScope) => void;
-  /**
-   * Hands the formatted review on; omitted where sending is not allowed. A conversation takes it
-   * through its composer's rules and answers at once. A terminal answers when the agent has taken
-   * it or refused it: the comments are cleared only once it has.
-   */
   onSubmitReview?: (sessionId: string, text: string) => void | Promise<ReviewSendResult | void>;
-  /** Changes when the folder is worth reading again (a turn ended); the git status is read again. */
   refreshKey?: number;
 }) {
   const sessionIdRef = useRef(session.id);
@@ -501,9 +476,6 @@ export function DiffPanel({
   );
   const [reviewState, setReviewState] = useState<SessionScoped<{ sending: boolean; error: string }> | null>(null);
   const commitMessageRevision = useRef(0);
-  // Git state, selection and the commit draft belong to the session that made
-  // them: a late answer for the previous session is dropped and the old file list
-  // can never address the new session's repository.
   const git = scoped(gitState, session.id, null);
   const selected = scoped(selectionState, session.id, [] as string[]);
   const commitMessage = scoped(draftState, session.id, "");
@@ -550,7 +522,6 @@ export function DiffPanel({
     let next: LineSelection | null = { fileId: parsed.file.id, anchor: key, focus: key };
     if (current?.fileId === parsed.file.id) {
       const from = rowIndex(parsed.lines, current.anchor);
-      // A range never leaves its hunk; a shift-click outside it starts over.
       if (extend && from >= 0 && reviewAnchor(parsed.file.path, parsed.lines, from, rowIndex(parsed.lines, key)))
         next = { ...current, focus: key };
       else if (!extend && current.anchor === key && current.focus === key) next = null;
@@ -586,7 +557,6 @@ export function DiffPanel({
     const pending = reviewComments(sessionId);
     if (!onSubmitReview || pending.length === 0) return;
     const sent = (): void => {
-      // only what was sent goes: a comment added while it was being sent is still to be sent
       const handed = new Set(pending.map((comment) => comment.id));
       saveReviewComments(sessionId, reviewComments(sessionId).filter((comment) => !handed.has(comment.id)));
       setEditState({ sessionId, value: null });
@@ -717,8 +687,6 @@ export function DiffPanel({
     git?.files
       .filter((file) => file.workingTree !== " " && file.workingTree !== ".")
       .map((file) => file.path) ?? [];
-  // A branch with no upstream is pushed for the first time (the host sets the upstream); one that has
-  // its own is pushed only when it is ahead of it.
   const pushable = Boolean(git?.branch) && (!git?.upstream || git.ahead > 0);
   return (
     <aside className="diff-panel">
@@ -755,7 +723,6 @@ export function DiffPanel({
               className="diff-scope__option"
               type="button"
               aria-pressed={scope === "turn"}
-              // nothing to compare with: off, and the reason is shown, not guessed at
               disabled={diff.turn.state !== "ready" && scope !== "turn"}
               title={diff.turn.state === "unavailable" ? turnDiffReasonText(diff.turn) : undefined}
               onClick={() => onScopeChange("turn")}

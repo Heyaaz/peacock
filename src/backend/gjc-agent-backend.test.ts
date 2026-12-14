@@ -510,7 +510,6 @@ describe("GjcAgentBackend", () => {
     await expect(backend.getDiff("s")).resolves.toMatchObject({
       sessionId: "s",
     });
-    // the scope goes through when it is asked for, and a plain read stays a plain read
     const getDiff = vi.spyOn(bridge, "getDiff");
     await backend.getDiff("s");
     expect(getDiff.mock.lastCall).toEqual(["s"]);

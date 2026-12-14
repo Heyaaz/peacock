@@ -27,9 +27,7 @@ export interface InboxViewProps {
   sessions: readonly AgentSession[];
   projects: readonly ProjectGroup[];
   transcripts: Readonly<Record<string, readonly TranscriptItem[] | undefined>>;
-  /** The desktop's automation service; absent in the remote client. */
   automations?: AutomationDesktopBridge;
-  /** The desktop's pull request watches, for "찾아온 것"; absent in the remote client. */
   watch?: WatchDesktopBridge;
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
@@ -55,15 +53,6 @@ function stateClass(item: InboxItem): string {
     : item.session.status;
 }
 
-/**
- * Everything across every project that is waiting on the user, failed, finished
- * unseen, or still running, in one list: each section by project, the first few rows of
- * the first few projects shown and the rest opened in place.
- *
- * Opening a session goes through the shell's own selection, which is what marks it
- * read; an automation run has no conversation to open, so its row unfolds the
- * output instead.
- */
 export function InboxView({
   sessions,
   projects,
@@ -81,7 +70,6 @@ export function InboxView({
   }>({ automations: [], runs: [] });
   const [automationError, setAutomationError] = useState(false);
   const [openRun, setOpenRun] = useState<string | null>(null);
-  // Which folds the user opened: a section's project list, or one project's rows.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -157,7 +145,6 @@ export function InboxView({
             else setOpenRun(runOpen ? null : item.run.id);
           }}
         >
-          {/* One mark per row, as in the sidebar: news takes a resting dot's place. */}
           {item.kind === "session" && item.session.unread && stateClass(item) === "idle" ? (
             <span className="unread-dot" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
           ) : (

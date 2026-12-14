@@ -99,31 +99,11 @@ import {
   type TerminalStartRequest,
 } from "../shared/terminal-ipc.js";
 
-/**
- * The desktop event stream.
- *
- * Runtime events do not travel over IPC any more: the main process serves them from a
- * loopback HTTP response as Server-Sent Events, and this preload is its only client. The
- * window keeps calling `onEvent` exactly as it did, so nothing above the bridge knows the
- * delivery changed.
- *
- * The fetch lives here instead of in the renderer because the renderer's Content
- * Security Policy forbids every network destination (`connect-src 'none'`), while a
- * sandboxed preload runs in an isolated world whose requests are not subject to the
- * document's policy. The stream is authenticated with a per-process secret that main
- * hands out over the authorized `GJC_IPC.eventStream` channel.
- *
- * A frame can also be a resync notice. The server's replay buffer is bounded, so a window
- * whose cursor fell out of it is told a gap exists rather than being left to believe its
- * view is complete. The notice is logged: this window rebuilds state through the ordinary
- * IPC reads, and there is no snapshot call to refresh from here.
- */
 const DESKTOP_STREAM_RETRY_MS = 1000;
 const DESKTOP_STREAM_MAX_RETRY_MS = 15_000;
 
 const eventListeners = new Set<(event: AgentEvent) => void>();
 let eventStreamEndpoint: Promise<GjcEventStreamDescriptor | null> | undefined;
-/** The one attach/read/retry loop, so two subscribers can never open two streams. */
 let eventStreamTask: Promise<void> | undefined;
 let eventStreamAbort: AbortController | undefined;
 let eventStreamRetryMs = DESKTOP_STREAM_RETRY_MS;
@@ -169,12 +149,6 @@ function stopEventStream(): void {
   eventStreamAbort = undefined;
 }
 
-/**
- * Attaches once and keeps re-attaching while the window has listeners.
- *
- * Each attempt reads from the last frame this window saw, so a stream that dropped is
- * resumed instead of restarted, and the server answers with the frames in between.
- */
 async function runEventStream(): Promise<void> {
   for (;;) {
     if (eventListeners.size === 0) return;
@@ -186,16 +160,11 @@ async function runEventStream(): Promise<void> {
       continue;
     }
     if (!eventStreamAttached) {
-      // The first attach reads from the cursor main took when this window was created, so
-      // an event published while the document was still loading is delivered rather than
-      // lost; a reload starts from the current position instead of replaying history.
       eventStreamLastId = descriptor.seq;
       eventStreamAttached = true;
     }
     const controller = new AbortController();
     eventStreamAbort = controller;
-    // An incomplete SSE frame belongs to this response only. Replaying it into
-    // the next response can corrupt an otherwise complete replayed frame.
     let pending = "";
     try {
       const response = await fetch(
@@ -221,7 +190,6 @@ async function runEventStream(): Promise<void> {
       if (!controller.signal.aborted)
         console.error("Desktop event stream failed", error);
     } finally {
-      // Drop the truncated tail when this particular connection ends.
       pending = "";
       if (eventStreamAbort === controller) eventStreamAbort = undefined;
     }
@@ -232,7 +200,6 @@ async function runEventStream(): Promise<void> {
   }
 }
 
-/** Frames are separated by a blank line; the trailing partial frame is kept. */
 function dispatchEventFrames(pending: string): string {
   let rest = pending;
   for (;;) {
@@ -276,19 +243,11 @@ function handleEventFrame(frame: string): void {
     try {
       listener(event);
     } catch (error) {
-      // One broken listener must not end the stream for the others.
       console.error("Desktop event listener failed", error);
     }
   }
 }
 
-/**
- * Sessions the renderer is actually showing or holding in its transcript cache.
- *
- * A replay gap used to read every session's transcript. The cache keeps three,
- * so the rest of that work was discarded. Unset means the renderer has not
- * reported a cache yet, and the gap still reads every session.
- */
 let watchedTranscriptIds: ReadonlySet<string> | undefined;
 let watchedTranscriptKey: string | undefined;
 
@@ -600,12 +559,6 @@ const productivity: ProductivityDesktopBridge = Object.freeze({
     ipcRenderer.invoke(PRODUCTIVITY_IPC.searchSessions, query, limit),
   rebuildSearch: () => ipcRenderer.invoke(PRODUCTIVITY_IPC.rebuildSearch),
 });
-/**
- * The project and repository surface.
- *
- * Every call here is read-only; the one exception is handing an https link to the
- * OS browser, which is why the main process validates that URL again on arrival.
- */
 const repo: RepoDesktopBridge = Object.freeze({
   resolveProjects: (paths: string[]) =>
     ipcRenderer.invoke(REPO_IPC.resolveProjects, paths),
@@ -635,7 +588,6 @@ const automations: AutomationDesktopBridge = Object.freeze({
     ipcRenderer.invoke(AUTOMATION_IPC.listRuns, automationId),
   runNow: (id: string) => ipcRenderer.invoke(AUTOMATION_IPC.runNow, id),
 });
-/** Pull request watches (#256); the main process does every read and keeps the files. */
 const watch: WatchDesktopBridge = Object.freeze({
   read: () => ipcRenderer.invoke(WATCH_IPC.read),
   create: (input: PullWatchInput) => ipcRenderer.invoke(WATCH_IPC.create, input),
@@ -793,8 +745,6 @@ const onboarding: OnboardingDesktopBridge = Object.freeze({
     return () => ipcRenderer.removeListener(ONBOARDING_IPC.event, wrapped);
   },
 });
-// Main sends a gajae:// link once the document has loaded, which can be before the
-// app has subscribed. The link waits here instead of being dropped.
 let sessionShortcutListener: ((shortcut: SessionShortcut) => void) | undefined;
 const unheardSessionShortcuts: SessionShortcut[] = [];
 ipcRenderer.on(

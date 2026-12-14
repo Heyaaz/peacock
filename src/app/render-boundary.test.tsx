@@ -56,7 +56,6 @@ describe("CardBoundary", () => {
     expect(host.querySelector("#before")?.textContent).toBe("before");
     expect(host.querySelector("#instead")?.textContent).toBe("instead");
     expect(host.querySelector("#after")?.textContent).toBe("after");
-    // The failure is told to the console, not to the conversation.
     expect(logged).toHaveBeenCalledWith(
       "[peacock] a card failed to render:",
       "card",
@@ -83,12 +82,10 @@ describe("CardBoundary", () => {
     expect(host.querySelector("#instead")).not.toBeNull();
     const afterFirst = attempts;
 
-    // The same input again does not draw it a second time.
     await render(view(false, ["v1"]));
     expect(attempts).toBe(afterFirst);
     expect(host.querySelector("#instead")).not.toBeNull();
 
-    // New input: drawn again, and this time it works.
     await render(view(true, ["v2"]));
     expect(host.querySelector("#drawn")).not.toBeNull();
     expect(host.querySelector("#instead")).toBeNull();
@@ -120,7 +117,6 @@ describe("plain fallbacks", () => {
 
 describe("markdown", () => {
   it("shows the source text when the document cannot be drawn", async () => {
-    // react-markdown refuses anything but a string, which is how a bad row reaches it.
     await render(
       createElement(
         "div",
@@ -208,7 +204,6 @@ describe("transcript rows", () => {
   });
 
   it("shows a failed message row's text and still draws the other rows", async () => {
-    // An image entry of the wrong shape throws in the message row itself, past the markdown boundary.
     await render(
       createElement(
         "div",

@@ -8,10 +8,6 @@ import { selectTranscriptPage } from "../../shared/transcript-page";
 import type { TranscriptPageRequest } from "../../shared/agent-contract";
 import type { AgentEvent, AgentSession } from "../backend/types";
 
-/**
- * A phone paired to watch: whatever its backend could start, rename or change, the host would refuse it, so
- * the rail and the composer draw none of it. The phone's own settings sheet stays.
- */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,7 +38,6 @@ vi.mock("../backend/use-agent-backend", () => {
         forget: () => undefined,
         refresh: async () => undefined,
       },
-      // the remote backend after the merge: new sessions, titles, model and effort are its own
       unsupportedActions: new Set(["removeSession", "forkSession", "resumeSession", "compactSession", "cycleThinking", "goalControl", "gitWrite"]),
       usage: undefined,
       getConnection: async () => ({

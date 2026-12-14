@@ -88,7 +88,6 @@ describe("FileViewerPane while its machine is away", () => {
     install(listFiles);
     const { container, setLost } = await mount(true);
     await setLost(false);
-    // One retry on return, not a loop.
     expect(listFiles).toHaveBeenCalledTimes(2);
     expect(container.querySelector(".browser-pane__error")?.textContent).toBe("no such directory");
   });

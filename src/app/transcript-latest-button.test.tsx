@@ -92,7 +92,6 @@ describe("the way back to the newest content", () => {
   });
 
   it("is drawn but out of reach while the view follows the newest content", async () => {
-    // Kept in the page (not mounted on demand) so it can leave with a transition as it arrives with one.
     await render();
     expect(button()?.dataset.active).toBe("false");
     expect(button()?.hasAttribute("inert")).toBe(true);
@@ -106,7 +105,6 @@ describe("the way back to the newest content", () => {
     expect(button()?.dataset.active).toBe("true");
     expect(button()?.hasAttribute("inert")).toBe(false);
     expect(host?.querySelector(".transcript")?.getAttribute("data-away")).toBe("true");
-    // Beside the scroller: inside it, the foot's fade would fade the button too.
     expect(host?.querySelector(".transcript")?.contains(button())).toBe(false);
 
     await act(async () => button()?.click());
@@ -116,8 +114,6 @@ describe("the way back to the newest content", () => {
   });
 
   it("keeps the focus in the conversation when the button is pressed, since it is out of reach afterwards", async () => {
-    // Pressed from the keyboard (or clicked), the button holds the focus. It goes inert once the view
-    // follows again, and a focus left on it fell to <body>: the next key went nowhere.
     await render();
     await act(async () => host?.querySelector<HTMLButtonElement>(".transcript-rail__mark")?.click());
     await wait(50);
@@ -144,8 +140,6 @@ describe("the way back to the newest content", () => {
   });
 
   it("is focusable only while the button's press has left the focus on it, and not otherwise", async () => {
-    // Focusable at rest, a click in the conversation would take the focus off <body> and the number
-    // keys of an approval card, which read it, would stop answering.
     await render();
     const scroller = host?.querySelector(".transcript");
     expect(scroller?.hasAttribute("tabindex")).toBe(false);
@@ -156,7 +150,6 @@ describe("the way back to the newest content", () => {
     await wait(100);
     expect(document.activeElement).toBe(scroller);
     expect(scroller?.getAttribute("tabindex")).toBe("-1");
-    // And not for longer than the focus is there.
     const elsewhere = document.createElement("input");
     document.body.append(elsewhere);
     await act(async () => elsewhere.focus());
@@ -191,7 +184,7 @@ describe("the way back to the newest content, stylesheet", () => {
   });
 
   it("only fades for reduced motion: nothing travels or changes size", () => {
-    const block = /@media \(prefers-reduced-motion: reduce\) \{\s*\/\* Fade only[^*]*\*\/([\s\S]*?)\n\}\n/u.exec(css)?.[1] ?? "";
+    const block = /@media \(prefers-reduced-motion: reduce\) \{\s*\.scroll-to-latest,([\s\S]*?)\n\}\n/u.exec(css)?.[0] ?? "";
     expect(block).toMatch(/translate: none/u);
     expect(block).toMatch(/scale: 1/u);
     expect(block).not.toMatch(/translate 200ms/u);

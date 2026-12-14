@@ -18,12 +18,6 @@ function statusText(status: QuickInputShortcutStatus | null): string {
   }
 }
 
-/**
- * The global shortcut row of the desktop tab.
- *
- * The status is read back from main after every save, because only the system
- * knows whether the keys could be taken.
- */
 export function QuickInputShortcutRow({
   bridge,
   value,
@@ -66,7 +60,6 @@ export function QuickInputShortcutRow({
         </small>
         {value && (
           <input
-            // Keyed by the saved value so a save or a toggle replaces the draft.
             key={value}
             aria-label={t("단축키")}
             defaultValue={value}

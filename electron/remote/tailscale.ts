@@ -1,19 +1,6 @@
 import { execFile } from "node:child_process";
 import type { TailscaleSummary } from "../../shared/remote-protocol.js";
 
-/**
- * Tailscale detection and Serve wiring.
- *
- * The HTTP server only ever listens on loopback. Reaching it from a phone means
- * Tailscale Serve proxies `https://<machine>.<tailnet>.ts.net/` to that loopback
- * port, so the checks here answer three separate questions the settings panel
- * shows separately: is Tailscale installed, is this machine connected to the
- * tailnet, and does a Serve mapping point at our port.
- *
- * `tailscale serve reset` wipes *every* serve mapping on the machine, including
- * ones the owner set up for other services. Turning our mapping off therefore
- * refuses to touch anything but a configuration we can prove is only ours.
- */
 
 export interface CommandResult {
   stdout: string;
@@ -38,10 +25,6 @@ export const defaultCommandRunner: CommandRunner = (file, args) =>
             : error
               ? 1
               : 0;
-        // A binary that cannot be spawned reports nothing on stderr, so the caller
-        // could not tell "not installed" from "answered nothing" and a machine
-        // without Tailscale read as one whose status was merely unreadable. The spawn
-        // error names it, ENOENT included.
         const failureText =
           (stderr ?? "").trim() ||
           (error instanceof Error ? error.message : "");
@@ -56,7 +39,6 @@ export interface ServeEntry {
   proxy: string;
 }
 
-/** `tailscale serve status --json` is a tree of hosts, paths, and proxies. */
 export function parseServeStatus(value: unknown): ServeEntry[] {
   if (!value || typeof value !== "object") return [];
   const web = (value as { Web?: unknown }).Web;
@@ -88,7 +70,6 @@ export interface TailscaleStatusFields {
   version?: string;
 }
 
-/** `tailscale status --json`, reduced to the fields the panel reports. */
 export function parseTailscaleStatus(value: unknown): TailscaleStatusFields {
   if (!value || typeof value !== "object") return {};
   const root = value as {
@@ -110,14 +91,6 @@ export function parseTailscaleStatus(value: unknown): TailscaleStatusFields {
   };
 }
 
-/**
- * The login that owns this node, when Tailscale names one.
- *
- * `tailscale serve` stamps a request from a person's device with this same login,
- * so a request that came from the local tailscaled and carries it is the owner's
- * own device rather than a stranger. A tagged node names no person and a stopped
- * daemon proves nothing, so both answer undefined.
- */
 export function ownerLoginFromStatus(value: unknown): string | undefined {
   if (!value || typeof value !== "object") return undefined;
   const root = value as {
@@ -138,7 +111,6 @@ export function serveTargetFor(port: number): string {
   return `http://127.0.0.1:${port}`;
 }
 
-/** True when a Serve mapping already proxies the loopback port we serve on. */
 export function servingPort(entries: ServeEntry[], port: number): ServeEntry | undefined {
   const target = serveTargetFor(port);
   return entries.find((entry) => entry.proxy.replace(/\/$/u, "") === target);
@@ -167,7 +139,6 @@ export class TailscaleClient {
     }
   }
 
-  /** The owner login, or undefined when Tailscale cannot name one for this node. */
   async identity(): Promise<{ login: string } | undefined> {
     const login = ownerLoginFromStatus(await this.runJson(["status", "--json"]));
     return login ? { login } : undefined;
@@ -231,8 +202,6 @@ export class TailscaleClient {
     }
     const removed = await this.run(["serve", `--https=${SERVING_PORT}`, "off"]);
     if (removed.code === 0) return removed;
-    // Older builds have no per-port switch; reset is safe here because the parse
-    // above proved the whole serve config is this one mapping.
     return this.run(["serve", "reset"]);
   }
 

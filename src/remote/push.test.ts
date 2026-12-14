@@ -26,7 +26,6 @@ function env(overrides: Partial<PushEnvironment>): PushEnvironment {
   return { userAgent: ANDROID, maxTouchPoints: 5, standalone: false, pushCapable: true, ...overrides };
 }
 
-/** The host's key as it would arrive: 65 bytes, base64url. */
 const HOST_KEY = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]).toString("base64url");
 const OTHER_KEY = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 9)]).toString("base64url");
 

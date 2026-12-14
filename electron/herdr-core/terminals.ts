@@ -15,9 +15,7 @@ import { CoreAttachSession } from "./attach-session.js";
 import type { HcConnection, HelloInfo } from "./connection.js";
 import type { Terminal } from "./hc-api.generated.js";
 
-/** Every terminal Gajae starts carries its session id here, so the next start can find it. */
 export const SESSION_LABEL = "gajae.session";
-/** The agent the terminal runs (`shell` for terminal sessions). */
 export const AGENT_LABEL = "gajae.agent";
 
 export interface TerminalBindingStore {
@@ -29,7 +27,6 @@ export interface TerminalBindingStore {
   ): void;
 }
 
-/** A session's command when nobody says otherwise: the login shell. */
 export async function shellLaunch(): Promise<LaunchPlan> {
   const shell = loginShellPlan()[0];
   if (!shell) throw new Error("No login shell to run");
@@ -39,11 +36,9 @@ export async function shellLaunch(): Promise<LaunchPlan> {
 export interface HcCoreAccess {
   connection(): Promise<HcConnection>;
   readonly core: HelloInfo | undefined;
-  /** Whether a core already runs; asking never starts one. */
   isRunning?(): boolean;
 }
 
-/** What a CLOSE says about how the stream ended. */
 function endOf(code: number | null, reason: Record<string, unknown> | null | undefined) {
   const why = typeof reason?.reason === "string" ? reason.reason : undefined;
   const signal = typeof reason?.signal === "number" ? reason.signal : undefined;
@@ -51,14 +46,9 @@ function endOf(code: number | null, reason: Record<string, unknown> | null | und
   if (typeof code === "number") return { exitCode: code, ...(signal === undefined ? {} : { signal }) };
   if (finished || why === "killed" || why === "exited" || why === "server_stop")
     return { exitCode: signal === undefined ? 0 : 128 + signal, ...(signal === undefined ? {} : { signal }) };
-  // exit_code null without an end: the line dropped (a reconnect, not an exit 0)
   return { exitCode: 0, disconnected: true };
 }
 
-/**
- * Terminal sessions' shells in herdr-core: one hc terminal per session, labelled with the session
- * id and recorded with the core it lives on, attached to by every view that shows it.
- */
 export class HcSessionTerminals implements SessionTerminalProvider {
   constructor(
     private readonly core: HcCoreAccess,
@@ -81,7 +71,6 @@ export class HcSessionTerminals implements SessionTerminalProvider {
       console.log(`[herdr open] ${record.id} restart=${request.restart} bound=${address ?? "-"} live=${terminal ? "yes" : "no"}`);
     if (!terminal) {
       const plan = await this.launch(record);
-      // hc reads a bare argv[0] as one of its templates: the program is always a path
       if (!plan.argv[0]?.startsWith("/")) throw new Error("A terminal program must be an absolute path");
       const cols = clampTerminalDimension(request.cols ?? 80);
       const rows = clampTerminalDimension(request.rows ?? 24);
@@ -103,14 +92,12 @@ export class HcSessionTerminals implements SessionTerminalProvider {
 
   async kill(record: TerminalSessionRecord): Promise<void> {
     const recorded = this.store.get(record.id) ?? record;
-    // nothing to end, and connecting would start a core just to find that out
     if (!recorded.terminalAddress && this.core.isRunning?.() === false) return;
     const hc = await this.core.connection();
     const coreId = this.core.core?.core.id;
     const current = this.store.get(record.id) ?? record;
     const addresses = new Set<string>();
     if (current.terminalAddress && current.coreId === coreId) addresses.add(current.terminalAddress);
-    // a start that never got recorded still carries the label
     for (const terminal of await this.labelled(hc, true))
       if (terminal.labels[SESSION_LABEL] === record.id) addresses.add(terminal.address);
     for (const address of addresses) await this.end(hc, address);
@@ -129,10 +116,6 @@ export class HcSessionTerminals implements SessionTerminalProvider {
     return ended;
   }
 
-  /**
-   * Squares the store with the core at startup: a labelled terminal whose session is gone is
-   * an orphan and ends; a finished one is removed; a session whose terminal is gone forgets it.
-   */
   async reconcile(): Promise<{ orphans: number; forgotten: number }> {
     const hc = await this.core.connection();
     const coreId = this.core.core?.core.id;
@@ -180,7 +163,6 @@ export class HcSessionTerminals implements SessionTerminalProvider {
     return terminal;
   }
 
-  /** Ends a terminal's program if it still runs, then removes the finished terminal. */
   private async end(hc: HcConnection, address: string): Promise<void> {
     await hc.call("terminal.kill", { terminal: address }, 15_000).catch(() => undefined);
     await hc.call("terminal.rm", { terminal: address }).catch(() => undefined);
@@ -215,7 +197,6 @@ export class HcSessionTerminals implements SessionTerminalProvider {
         } else if (frame.t === "r") {
           const nextCols = clampTerminalDimension(frame.c);
           const nextRows = clampTerminalDimension(frame.r);
-          // a same-size RESIZE would make this viewer hc's active one for nothing
           if (nextCols === cols && nextRows === rows) return;
           cols = nextCols;
           rows = nextRows;

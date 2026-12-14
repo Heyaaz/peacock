@@ -18,11 +18,6 @@ export interface TerminalSearchResult {
 
 const DEFAULT_MAX_MATCHES = 2000;
 
-/**
- * Finds all non-overlapping matches across terminal buffer lines.
- * Used by `xterm.js` (and unit-tested directly); `libghostty WASM` uses
- * `@wterm/dom`'s built-in incremental `WTerm.search()` for plain text.
- */
 export function findTerminalMatches(
   lines: readonly string[],
   query: string,
@@ -87,7 +82,6 @@ export function findTerminalMatches(
   return { matches, limited };
 }
 
-/** Moves the active search match index forward (+1) or backward (-1), wrapping around. */
 export function stepSearchIndex(current: number, count: number, direction: 1 | -1): number {
   if (count <= 0) return -1;
   if (current < 0 || current >= count) return direction === 1 ? 0 : count - 1;

@@ -12,20 +12,8 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-/**
- * How much of a rollout or usage file is read.
- *
- * Both files are append-only and already large (a rollout passed 100 MB here), so
- * only the end is read: the last token_count of a rollout and the last few hours
- * of Claude's status-line captures lie within it.
- */
 const TAIL_BYTES = 512 * 1024;
 
-/**
- * Running the Antigravity CLI is the expensive part (a few seconds, a process each
- * time), while its windows move at the pace of a turn. Ten minutes of cache keeps a
- * one-minute window poll from spawning it every minute.
- */
 const ANTIGRAVITY_CACHE_MS = 10 * 60_000;
 
 function readTail(file: string, bytes = TAIL_BYTES): string {
@@ -66,12 +54,10 @@ function isoFromSeconds(value: unknown): string | undefined {
 function isoFromText(value: unknown): string | undefined {
   if (typeof value !== "string" || !value) return undefined;
   const date = new Date(value);
-  // Antigravity sends the epoch as its "no reset" answer; it is not a date to show.
   if (Number.isNaN(date.getTime()) || date.getUTCFullYear() <= 1970) return undefined;
   return date.toISOString();
 }
 
-/** A rolling window named by how long it lasts, which is what the three providers meter. */
 function kindOfMinutes(minutes: number): ModelUsageWindow["kind"] {
   if (minutes > 0 && minutes <= 360) return "five_hour";
   if (minutes >= 1440) return "weekly";
@@ -93,12 +79,6 @@ function windowOf(
   };
 }
 
-/**
- * Codex's own account of its windows, from a session rollout's `token_count` event.
- *
- * Every event carries the latest reading, so the last one in the file is the
- * current state even though it was written before the turn finished.
- */
 export function parseCodexRollout(
   lines: readonly string[],
 ): { limit: string; windows: ModelUsageWindow[]; recordedAt?: string } | undefined {
@@ -136,7 +116,6 @@ export function parseCodexRollout(
   return undefined;
 }
 
-/** The newest rollout files, day by day, which is where the freshest windows are. */
 export function newestRolloutFiles(root: string, limit: number): string[] {
   const directories = (parent: string): string[] => {
     try {
@@ -170,7 +149,6 @@ export function newestRolloutFiles(root: string, limit: number): string[] {
   return files;
 }
 
-/** One status-line capture: the five-hour and weekly windows, and any scoped model limit. */
 export function parseClaudeUsage(
   lines: readonly string[],
   signedInAs?: string,
@@ -220,12 +198,6 @@ export function parseClaudeUsage(
   return { rows: rows.map((entry) => entry.row), ...(recordedAt ? { recordedAt } : {}) };
 }
 
-/**
- * Antigravity's `/usage` answer: one tab-separated line per window, grouped by the
- * models it covers.
- *
- *   Gemini Models  Weekly Limit Remaining  97%  2026-12-08T23:40:29Z
- */
 export function parseAntigravityUsage(text: string): ModelUsageRow[] {
   const rows: ModelUsageRow[] = [];
   const byLabel = new Map<string, ModelUsageRow>();
@@ -252,7 +224,6 @@ export function parseAntigravityUsage(text: string): ModelUsageRow[] {
 
 export interface ModelUsageOptions {
   home?: string;
-  /** The Antigravity CLI, resolved the way its sessions are. */
   resolveAntigravity?: () => Promise<string | undefined>;
   now?: () => number;
 }
@@ -274,7 +245,6 @@ async function readCodexUsage(home: string): Promise<ModelUsageSource | undefine
         ...(parsed.recordedAt ? { recordedAt: parsed.recordedAt } : {}),
       };
     } catch {
-      /* an unreadable rollout does not stop the next one */
     }
   }
   return undefined;
@@ -283,16 +253,11 @@ async function readCodexUsage(home: string): Promise<ModelUsageSource | undefine
 async function readClaudeUsage(home: string): Promise<ModelUsageSource | undefined> {
   const configDirectory = process.env["CLAUDE_CONFIG_DIR"] || path.join(home, ".claude");
   const history = path.join(configDirectory, "usage-history");
-  // The month rolls over: the previous month's last captures are better than no row.
   const now = new Date();
   const months = [
     now.toISOString().slice(0, 7),
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 7),
   ];
-  // Which of several sign-ins Claude Code is on now, so the rail can lead with it
-  // instead of with whichever account happens to be closest to a limit.
-  // Claude Code keeps the sign-in beside its config directory, not inside it: with
-  // `CLAUDE_CONFIG_DIR` set the file moves with the directory.
   const settingsFile = process.env["CLAUDE_CONFIG_DIR"]
     ? path.join(configDirectory, ".claude.json")
     : path.join(home, ".claude.json");
@@ -302,7 +267,6 @@ async function readClaudeUsage(home: string): Promise<ModelUsageSource | undefin
     const oauth = record(settings?.["oauthAccount"]);
     if (typeof oauth?.["emailAddress"] === "string") signedInAs = oauth["emailAddress"];
   } catch {
-    /* an unknown sign-in leaves every account equal */
   }
   for (const month of months) {
     let parsed: ReturnType<typeof parseClaudeUsage>;
@@ -324,11 +288,6 @@ async function readClaudeUsage(home: string): Promise<ModelUsageSource | undefin
 }
 
 let antigravityCache: { executable: string; at: number; source: ModelUsageSource } | undefined;
-/**
- * The CLI runs that are under way, per executable. A read that finds the cache empty or stale
- * waits for the run already going instead of starting its own: `agy -p /usage` takes up to 25
- * seconds, and every window that asks while it runs would otherwise start another.
- */
 const antigravityRuns = new Map<string, Promise<ModelUsageSource>>();
 
 function readAntigravityUsage(
@@ -370,12 +329,6 @@ async function runAntigravityUsage(
   return source;
 }
 
-/**
- * Every provider's last known windows.
- *
- * A provider that has no local trace reports why instead of disappearing, so an
- * empty row reads as "nothing recorded yet" rather than "no such subscription".
- */
 export async function readModelUsage(options: ModelUsageOptions = {}): Promise<ModelUsageReport> {
   const home = options.home ?? homedir();
   const now = options.now ?? Date.now;

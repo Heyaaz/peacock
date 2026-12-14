@@ -62,7 +62,6 @@ describe("DesktopIntegration power", () => {
     });
     expect(integration.preventingSleep()).toBe(true);
 
-    // A second working session does not take a second assertion.
     integration.observe({
       type: "session.created",
       session: session("b", { status: "starting" }),

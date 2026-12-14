@@ -20,15 +20,10 @@ import {
 
 export interface TranscriptRailProps {
   turns: readonly TranscriptTurn[];
-  /** The id of the turn being read. */
   activeId: string | null;
   onJump: (turn: TranscriptTurn) => void;
 }
 
-/**
- * Redraws only when what the rail shows has changed. The transcript re-renders on every
- * streamed chunk and rebuilds its turns each time.
- */
 export function sameRail(a: TranscriptRailProps, b: TranscriptRailProps): boolean {
   return a.activeId === b.activeId && a.onJump === b.onJump && sameTurns(a.turns, b.turns);
 }
@@ -41,22 +36,11 @@ function focusVisible(element: HTMLElement): boolean {
   }
 }
 
-/**
- * A rail in the margin beside the conversation: a tick per turn, the one being read drawn
- * longer. Resting on a tick (or reaching it with the arrow keys) previews its turn -- what the
- * person sent and the start of the answer -- and choosing it goes there.
- *
- * It is drawn only once there is more than one turn to move between, and only in a pane wide
- * enough to hold it clear of the messages; it takes its parent as the pane and measures that.
- * Only the tick being read is a tab stop, and the arrow keys move along the rest: a long
- * conversation would otherwise put a hundred stops between the transcript and the composer.
- */
 export const TranscriptRail = memo(function TranscriptRail({
   turns,
   activeId,
   onJump,
 }: TranscriptRailProps) {
-  // The rail redraws only when its props change, so a change of language is read here.
   useLanguage();
   const visible = turns.length >= TRANSCRIPT_RAIL_MIN_TURNS;
   const navRef = useRef<HTMLElement>(null);
@@ -76,8 +60,6 @@ export const TranscriptRail = memo(function TranscriptRail({
     return () => observer.disconnect();
   }, [visible]);
 
-  // A long conversation's rail scrolls; keep the tick being read on it. Set on the list itself:
-  // scrollIntoView would move every scrollable ancestor as well.
   useEffect(() => {
     const list = listRef.current;
     if (!list || activeId === null) return;
@@ -98,7 +80,6 @@ export const TranscriptRail = memo(function TranscriptRail({
     if (!nav) return;
     const tick = event.currentTarget.getBoundingClientRect();
     const box = nav.getBoundingClientRect();
-    // Centered on the tick, and kept clear of the rail's own ends so the card is never cut off.
     const top = Math.min(Math.max(tick.top - box.top + tick.height / 2, 56), Math.max(56, box.height - 56));
     setPreview({ id: turn.id, top });
   }

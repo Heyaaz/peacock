@@ -42,7 +42,6 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-/** A fetch double that records every request and routes by path. */
 function recorder(
   routes: (call: Call) => Response | undefined | Promise<Response | undefined>,
 ) {
@@ -83,7 +82,6 @@ function streamResponse(chunks: string[], options: { keepOpen?: boolean } = {}):
   });
 }
 
-/** A stream that stays open, then closes after `ms` on the active clock. */
 function streamClosingAfter(ms: number): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -163,8 +161,6 @@ describe("reconnect backoff", () => {
         if (call.url.includes(REMOTE_API.events)) {
           openedAt.push(Date.now());
           streams += 1;
-          // The first stream ends at once; later ones stay up long enough to count
-          // as a healthy connection.
           return streams === 1 ? streamResponse([]) : streamClosingAfter(40_000);
         }
         if (call.url.includes(REMOTE_API.state)) return jsonResponse(200, snapshotBody);
@@ -178,8 +174,6 @@ describe("reconnect backoff", () => {
       });
       client.startRealtime();
       await vi.advanceTimersByTimeAsync(45_000);
-      // 0: dropped at once, so the retry waits 100ms. 100: this one stays up 40s
-      // and resets the backoff, so its close waits 100ms again, not 200ms.
       expect(openedAt).toEqual([0, 100, 40_200]);
       client.dispose();
     } finally {
@@ -205,7 +199,6 @@ describe("pairing", () => {
     expect(client.getStatus()).toMatchObject({ state: "connected", permission: "control" });
     expect(calls[0].url).toBe(`https://mac.tailnet.ts.net${REMOTE_API.pair}`);
     expect(calls[0].body).toMatchObject({ code: "ABCD2345" });
-    // The code never travels in a URL.
     expect(calls[0].url).not.toContain("ABCD2345");
     client.dispose();
   });
@@ -291,8 +284,6 @@ describe("pairing", () => {
     await expect(second).resolves.toBeUndefined();
     expect(storage.value).toBe(newest);
 
-    // The first answer lands after the newest credential is established. It has no
-    // authority to replace it.
     pending[0]!(
       jsonResponse(200, {
         token: "o".repeat(43),
@@ -360,7 +351,6 @@ describe("authenticated requests", () => {
     const snapshot = await client.snapshot();
     expect(snapshot.device.name).toBe("iPhone");
     expect(calls[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
-    // The token is never part of the URL, so it cannot land in an access log.
     expect(calls[0].url).not.toContain(TOKEN);
     client.dispose();
   });
@@ -510,8 +500,6 @@ describe("control operations", () => {
   });
 
   it("looks the outcome up instead of resending after the connection dropped", async () => {
-    // First attempt: the connection dies with no answer. The host *did* run it,
-    // so the recorded outcome is what the client must report.
     const storage = memoryStorage(TOKEN);
     let attempts = 0;
     const { fetchImpl, calls } = recorder((call) => {
@@ -583,8 +571,6 @@ describe("control operations", () => {
     expect(failure).toBeInstanceOf(RemoteRequestError);
     expect((failure as RemoteRequestError).code).toBe("unknown-outcome");
     expect((failure as RemoteRequestError).uncertain).toBe(true);
-    // The POST is never repeated: only the recorded-outcome lookup follows it,
-    // and that lookup is subject to the same deadline.
     expect(posts).toBe(1);
     expect(lookups).toBe(1);
     client.dispose();
@@ -677,8 +663,6 @@ describe("event stream", () => {
       if (call.url.includes(REMOTE_API.events)) {
         urls.push(call.url);
         const frame = `event: agent\ndata: ${JSON.stringify({ seq: 4, event: { type: "session.deleted", sessionId: "s-1" } })}\n\n`;
-        // The host closes the first stream (laptop slept, network switched); the
-        // client must come back asking for what it missed.
         return urls.length === 1
           ? streamResponse([frame])
           : streamResponse([frame], { keepOpen: true });
@@ -694,7 +678,6 @@ describe("event stream", () => {
     });
     client.startRealtime();
     await vi.waitFor(() => expect(urls).toHaveLength(1));
-    // The first stream ends, the client reconnects with the sequence it reached.
     await vi.waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 });
     expect(urls[1]).toContain("since=4");
     client.dispose();
@@ -762,12 +745,9 @@ describe("event stream", () => {
       reconnect: { minDelayMs: 1, maxDelayMs: 2, jitter: () => 0 },
     });
     client.startRealtime();
-    // Stream 1 ends after its frames, stream 2 after the new host's hello, so the
-    // third connection is the one that shows which cursor the client kept.
     await vi.waitFor(() => expect(urls).toHaveLength(3), { timeout: 2000 });
     expect(urls[1]).toContain("since=6");
     await vi.waitFor(() => expect(resyncs).toBe(1));
-    // The old cursor (6) is gone: the next connection resumes from the new host's 0.
     expect(urls[2]).toContain("since=0");
     client.dispose();
   });
@@ -802,8 +782,6 @@ describe("event stream", () => {
       reconnect: { minDelayMs: 1, maxDelayMs: 2, jitter: () => 0 },
     });
     client.startRealtime();
-    // The snapshot reports control; the hello's view permission proves the frame
-    // arrived, which is the liveness this test depends on.
     await vi.waitFor(() => expect(client.permission).toBe("view"), { timeout: 2000 });
     const statesBefore = states;
     await client.resume();
@@ -832,7 +810,6 @@ describe("event stream", () => {
     });
     client.startRealtime();
     await vi.waitFor(() => expect(streams).toBe(1), { timeout: 2000 });
-    // Longer than the heartbeat window with no bytes: the socket may be gone.
     clock = 60_000;
     await client.resume();
     await vi.waitFor(() => expect(streams).toBe(2), { timeout: 2000 });
@@ -978,7 +955,6 @@ describe("event stream", () => {
     const failure = await pending;
     expect(failure).toBeInstanceOf(RemoteRequestError);
     expect((failure as RemoteRequestError).code).toBe("stale-auth");
-    // The late response did not overwrite the pairing state.
     expect(client.getStatus().state).toBe("pairing");
     client.dispose();
   });
@@ -1078,9 +1054,6 @@ describe("tailnet identity access", () => {
 
 describe("pairing while a request is in flight", () => {
   it("keeps the token a late refusal would have dropped", async () => {
-    // The app boots by asking for a snapshot with no token. A refusal that arrives
-    // after the user's code landed is about the token the client no longer holds;
-    // acting on it would undo the pairing and show the pairing screen again.
     const storage = memoryStorage(null);
     let release = () => {};
     const gate = new Promise<void>((resolve) => {

@@ -10,26 +10,19 @@ interface ModelControlsProps {
   thinkingOption: AgentConfigOption | undefined;
   modelDisplay: string | undefined;
   currentEffort: string;
-  /** null: the context share is shown elsewhere (the turn status line), so it is left out here. */
   usagePercent: number | null | undefined;
   fastMode: boolean;
   fastBusy: boolean;
   readOnly: boolean;
-  /**
-   * Whether the model and effort can be changed from here. A device that cannot (a phone: the host takes no
-   * such request) still shows what the session runs on, as text, and draws no picker to open.
-   */
   selectable?: boolean;
   commands: AgentCommand[];
   configMenu: string | null;
   onToggleMenu: (id: string) => void;
   onSelectConfig: (configId: string, value: string) => void;
-  /** Changes a setting and leaves the menu open (the thinking level inside the model picker). */
   onChangeConfig?: (configId: string, value: string) => void;
   onSetFastTier: (fast: boolean) => Promise<void>;
 }
 
-/** The strip under the model picker's search: the thinking level, and GJC's Fast tier pair. */
 function PickerTools({
   thinkingOption,
   fast,
@@ -80,10 +73,8 @@ export function ModelControls({
   onChangeConfig,
   onSetFastTier,
 }: ModelControlsProps) {
-  // a catalog-backed menu is omp's, whose switches sit off the context bar; GJC's keeps its Fast pair here
   const catalogBacked = modelOption.options?.some((choice) => choice.catalog) ?? false;
 
-  // what the session runs on: the model, how hard it thinks, how much of its context is used
   const summary = (
     <>
       <strong>
@@ -122,10 +113,6 @@ export function ModelControls({
   );
   return (
             <span className="composer-model">
-              {/* Left enabled during a run: this popover is where the Fast tier is
-                  switched, and the runtime applies a tier to the open session. A
-                  model change mid-turn is refused by the runtime and surfaced by the
-                  shell, which is better than hiding both controls until the turn ends. */}
               {selectable ? (
                 <button
                   type="button"

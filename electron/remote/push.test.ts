@@ -27,7 +27,6 @@ function pushFile(): string {
   return path.join(directory, "remote-push.json");
 }
 
-/** A browser's subscription: its own P-256 key pair and auth secret, as PushSubscription.toJSON() gives them. */
 function browserSubscription(endpoint = `https://web.push.apple.com/QF${randomBytes(6).toString("hex")}`) {
   const ecdh = createECDH("prime256v1");
   ecdh.generateKeys();
@@ -44,7 +43,6 @@ function browserSubscription(endpoint = `https://web.push.apple.com/QF${randomBy
   };
 }
 
-/** The phone's side of RFC 8291, written out separately so the test does not share the host's code. */
 function decrypt(body: Buffer, browser: { privateKey: Buffer; publicKey: Buffer; auth: Buffer }): string {
   const salt = body.subarray(0, 16);
   const recordSize = body.readUInt32BE(16);
@@ -248,7 +246,6 @@ describe("RemotePush delivery", () => {
     const payload = JSON.parse(decrypt(request.body, browser));
     expect(payload).toEqual({ kind: "completed", sessionId: "s-1" });
     expect(Object.keys(payload).sort()).toEqual(["kind", "sessionId"]);
-    // Nothing readable leaves the host: the body is ciphertext end to end.
     expect(request.body.includes(Buffer.from("s-1"))).toBe(false);
   });
 
@@ -366,7 +363,6 @@ describe("createPushTransport", () => {
     const redirector = await listen((_request, response) =>
       response.writeHead(307, { Location: `${target.url}/elsewhere` }).end(),
     );
-    // Plain HTTP here only so the test needs no certificate; the real transport is https.request.
     const transport = createPushTransport(httpRequest);
     const result = await transport({
       endpoint: new URL(`${redirector.url}/push`),

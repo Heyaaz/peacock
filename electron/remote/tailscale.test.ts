@@ -71,9 +71,6 @@ describe("tailscale summary", () => {
   });
 
   it("names a missing binary through the real runner", async () => {
-    // The shipped runner is the one that sees ENOENT, and it reports no stderr for a
-    // spawn that never started: the message has to come from the error, or every
-    // machine without Tailscale reads as one whose status cannot be read.
     const client = new TailscaleClient({ binary: "gajae-missing-tailscale-binary" });
     const summary = await client.summary(8791);
     expect(summary.installed).toBe(false);
@@ -185,8 +182,6 @@ describe("tailscale identity", () => {
   });
 
   it("answers nothing a request could be trusted with otherwise", async () => {
-    // A tagged node names no person, a stopped daemon proves nothing about who is
-    // asking, and a login the status does not carry is not a login.
     expect(
       ownerLoginFromStatus({ BackendState: "Running", Self: { UserID: 4 }, User: {} }),
     ).toBeUndefined();

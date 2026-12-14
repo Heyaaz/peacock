@@ -92,19 +92,11 @@ function EnvironmentRow({
   );
 }
 
-/**
- * Whether this Mac has the tools the app relies on, with the command for anything missing.
- *
- * This panel only looks: every fix is a command for the user to run, except
- * signing in, which opens the app's own flow. The one install the app does itself,
- * GJC on a Mac without it, is first-run setup's explicit step with its own progress.
- */
 export function EnvironmentCheckPanel({
   bridge,
   onLogin,
 }: {
   bridge: Pick<SettingsDesktopBridge, "checkEnvironment"> | undefined;
-  /** Opens the sign-in flow; the one fix here that is not a command to copy. */
   onLogin?: () => void;
 }) {
   const [report, setReport] = useState<EnvironmentReport | null>(null);

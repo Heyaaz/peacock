@@ -19,7 +19,6 @@ afterEach(() => {
   setLanguageMode("ko");
 });
 
-/** One callback per entry the list can hold, so a test can say which of them it offers. */
 function callbacks() {
   return {
     onOpenBrowser: vi.fn(),
@@ -79,7 +78,6 @@ describe("the panels the list offers", () => {
   });
 
   it("offers a terminal agent's chat none of GJC's own panels", async () => {
-    // what the shell hands a Claude Code chat: the browser and the files, and the hand-off to another agent
     const all = callbacks();
     await mount({ onOpenBrowser: all.onOpenBrowser, onOpenFiles: all.onOpenFiles, onHandoff: all.onHandoff });
     expect(ids()).toEqual(["browser", "files", "handoff"]);
@@ -147,7 +145,6 @@ describe("choosing an entry", () => {
     const entry = items().find((button) => button.dataset.launcherItem === id)!;
     await act(async () => entry.click());
     for (const [name, mock] of Object.entries(all)) expect(mock).toHaveBeenCalledTimes(name === callback ? 1 : 0);
-    // closing the list is the shell's to do, along with opening the panel
     expect(onClose).not.toHaveBeenCalled();
   });
 });
@@ -242,7 +239,6 @@ describe("the way back from a panel", () => {
     expect(button.getAttribute("aria-label")).toBe("패널 목록");
     expect(button.getAttribute("title")).toBe("패널 목록");
     expect(button.classList.contains("panel-list-button")).toBe(true);
-    // not an .icon-button: the smoke scripts reach a panel's close button as the first one
     expect(button.classList.contains("icon-button")).toBe(false);
     await act(async () => button.click());
     expect(onClick).toHaveBeenCalledTimes(1);

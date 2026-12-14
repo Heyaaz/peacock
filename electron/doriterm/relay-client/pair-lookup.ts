@@ -12,14 +12,11 @@ import {
   SIGN_PUB_BYTES,
 } from "./wire/index.js";
 
-/** What the relay says is pairing on a slot. Untrusted: the psk and the fingerprint check authenticate it. */
 export interface PairSlotRecord {
   readonly hostId: string;
   readonly noiseStaticPub: Uint8Array;
   readonly signPub: Uint8Array;
-  /** Present when the host registered the signed form (contract v1.9): the offer's expiry, ms since the epoch. */
   readonly expiresAt?: number;
-  /** With `expiresAt`: the host's Ed25519 signature over `pairSlotStatement`, as the relay stored it. */
   readonly slotSig?: Uint8Array;
 }
 
@@ -34,18 +31,13 @@ export class PairLookupError extends Error {
 }
 
 export interface PairLookupOptions {
-  /** e.g. `https://relay.example.com`. */
   readonly relayUrl: string;
-  /** The code as typed, e.g. `ab3k 9xqz`; only its slot is sent. */
   readonly code: string;
-  /** Cancels the lookup, e.g. when the person leaves the pairing screen. */
   readonly signal?: AbortSignal;
   readonly fetch?: (url: string, init?: { readonly signal?: AbortSignal }) => Promise<Response>;
-  /** The client's clock, for the signed expiry's bounds; Date.now by default. */
   readonly now?: () => number;
 }
 
-/** The relay is often configured by its WebSocket URL; the lookup is plain HTTP(S) on the same host. */
 function httpUrl(relayUrl: string): string {
   return relayUrl.replace(/^ws(s?):\/\//i, "http$1://");
 }
@@ -74,27 +66,19 @@ async function parseRecord(body: unknown): Promise<PairSlotRecord | undefined> {
   const expiresAt = field(body, "expiresAt");
   const sig = field(body, "slotSig");
   if (expiresAt === undefined && sig === undefined) return { hostId, noiseStaticPub, signPub };
-  // The signed form's two fields come together; one alone, or either out of shape, is a malformed answer.
   const slotSig = typeof sig === "string" ? fromBase64Url(sig) : undefined;
   if (!isPairSlotExpiry(expiresAt) || slotSig?.byteLength !== PAIR_SLOT_SIGNATURE_BYTES) return undefined;
   return { hostId, noiseStaticPub, signPub, expiresAt, slotSig };
 }
 
-/** How long an offer lives (PAIRING_TTL_MS in @doriface/crypto), and the clock difference a client allows either way. */
 export const PAIR_OFFER_TTL_MS = 10 * 60 * 1000;
 export const PAIR_SLOT_CLOCK_ALLOWANCE_MS = 10 * 60 * 1000;
 
-/** Why a v1.9 client refuses an answer without the host's signature: the host or its relay predates v1.9 (#22). */
 export const UNSIGNED_SLOT_REASON =
   "this host did not sign its pairing key: it or its relay is older than v1.9; update doriface-host and its relay, or use its link or QR code";
 
 export type PairSlotVerdict = "signed" | "unsigned" | "bad-signature" | "expired" | "too-far-ahead";
 
-/**
- * Whether the host named by `record` signed its Noise key for `slot` (#22): an Ed25519 signature by `signPub` over
- * `pairSlotStatement(slot, noiseStaticPub, expiresAt)`, with `expiresAt` no more than the allowance in the past and no
- * more than one offer TTL plus the allowance ahead of `now`, by the client's clock.
- */
 export function pairSlotVerdict(record: PairSlotRecord, slot: string, now: number): PairSlotVerdict {
   const { expiresAt, slotSig } = record;
   if (expiresAt === undefined || slotSig === undefined) return "unsigned";
@@ -118,16 +102,10 @@ const VERDICT_REASONS: Readonly<Record<Exclude<PairSlotVerdict, "signed">, strin
   "too-far-ahead": "the relay's pairing answer expires too far ahead; check this computer's clock and the host's",
 };
 
-/** The reason a client shows for a verdict other than "signed". */
 export function pairSlotRefusal(verdict: Exclude<PairSlotVerdict, "signed">): string {
   return VERDICT_REASONS[verdict];
 }
 
-/**
- * Finds the host pairing on a typed code's slot. Undefined when no host holds the slot; throws PairLookupError for
- * a malformed code, a rate limit (429), an answer that does not parse or whose signPub does not hash to hostId, or (contract v1.9, #22)
- * an answer the named host did not sign for this slot within its lifetime (502, with the reason).
- */
 export async function lookupPairSlot(options: PairLookupOptions): Promise<PairSlotRecord | undefined> {
   const now = options.now ?? Date.now;
   const code = normalizePairCode(options.code);

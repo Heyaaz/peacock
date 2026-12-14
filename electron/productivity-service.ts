@@ -9,15 +9,6 @@ import { runsInTerminal, type AgentSession, type TranscriptItem } from '../share
 import type { GlobalSearchResult, LinkPreview } from '../shared/productivity-ipc.js'
 import { matchSessionDigest, orderSessionHits, searchTerms, sessionDigest, sessionSearchTerms, type SessionDigest, type SessionSearchHit } from '../shared/session-search.js'
 
-/**
- * Opens the search database, rebuilding it if the file on disk is unusable.
- *
- * This index is derived data: every row is reconstructed from the transcripts on
- * demand. A corrupt file used to throw out of the constructor, and the call site
- * runs at module scope during startup, so a damaged cache took the whole app down
- * and no window opened at all. Losing the cache costs one rebuild; losing the app
- * costs the user everything.
- */
 const SEARCH_SCHEMA = `CREATE TABLE IF NOT EXISTS productivity_search (
       itemId TEXT NOT NULL,
       sessionId TEXT NOT NULL,
@@ -41,16 +32,11 @@ const SEARCH_SCHEMA = `CREATE TABLE IF NOT EXISTS productivity_search (
     )`
 
 function openSearchDatabase(dbPath: string): DatabaseSync {
-  // `DatabaseSync` opens lazily, so a damaged file is only reported when the first
-  // statement runs. Applying the schema here is what actually proves the file is
-  // usable; checking only the constructor would let the failure escape later.
   try {
     const db = new DatabaseSync(dbPath)
     db.exec(SEARCH_SCHEMA)
     return db
   } catch (error) {
-    // Keep the damaged file for diagnosis rather than destroying evidence, and drop
-    // any previous quarantine so this cannot grow without bound.
     try {
       rmSync(`${dbPath}.corrupt`, { force: true })
       renameSync(dbPath, `${dbPath}.corrupt`)
@@ -67,33 +53,19 @@ function openSearchDatabase(dbPath: string): DatabaseSync {
 export interface ProductivitySource {
   listSessions(): Promise<AgentSession[]>
   getTranscript(sessionId: string): Promise<TranscriptItem[]>
-  /**
-   * What a terminal agent's transcript holds now (P6). Its file grows while no window
-   * follows it, and nothing announces that, so search compares this before answering.
-   */
   getTranscriptRevision?(sessionId: string): Promise<string | undefined>
 }
 
-/**
- * What search reads (P6): GJC's conversations and the terminal agents with a chat
- * view (Claude Code, omp), read from their own transcript files. A shell, or an
- * agent with no transcript reader (codex), has nothing to index.
- */
 export function searchable(session: AgentSession): boolean {
   if (!runsInTerminal(session)) return true
   const kind = session.agentKind ?? 'shell'
   return kind !== 'shell' && agentCatalogEntry(kind).transcript
 }
 
-/**
- * Whether a session's rows can change while no window follows it: a terminal agent's transcript
- * file, an omp RPC chat's session file (design §10), and an Antigravity ACP chat's own rows.
- */
 function followsTranscriptFile(session: AgentSession): boolean {
   return runsInTerminal(session) || session.runtime === 'omp-rpc' || session.runtime === 'antigravity-acp'
 }
 
-/** How often search looks at the terminal agents' transcripts for unannounced growth. */
 const FOLLOW_CHECK_MS = 1000
 
 export interface LinkResponse {
@@ -150,10 +122,6 @@ function validHostname(hostname: string): boolean {
   return h.includes('.') && h !== 'localhost' && !h.endsWith('.localhost') && !h.endsWith('.local') && !h.endsWith('.internal') && !h.endsWith('.home.arpa') && !h.endsWith('.test') && !h.endsWith('.invalid') && !h.endsWith('.example')
 }
 
-/**
- * Decodes one numeric HTML reference. Out-of-range and surrogate values become the
- * replacement character, as browsers do, instead of throwing out of the preview.
- */
 function decodeCodePoint(value: number): string {
   if (!Number.isFinite(value) || value < 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return '\uFFFD'
   return String.fromCodePoint(value)
@@ -190,13 +158,10 @@ export class ProductivityService {
   private readonly transport: LinkTransport
   private readonly db: DatabaseSync
   private searchStale = true
-  /** Sessions whose rows must be replaced on the next rebuild. */
   private searchDirtySessions = new Set<string>()
-  /** A global invalidation cannot be answered by session-level replacement. */
   private searchFullRebuild = true
   private searchGeneration = 0
   private searchRebuild?: Promise<void>
-  /** The revision each terminal agent's rows were indexed at. */
   private readonly indexedRevisions = new Map<string, string | undefined>()
   private lastFollowCheck = 0
 
@@ -300,17 +265,11 @@ export class ProductivityService {
           for (const item of items) {
             const text = displayText(item)
             insert.run(item.id, session.id, session.title, session.workspace, item.kind, text, `${session.title} ${session.workspace} ${item.kind} ${text}`.toLocaleLowerCase())
-            // A large history used to be inserted in one synchronous pass, blocking the
-            // Electron main thread for the whole rebuild. Yielding between bounded
-            // chunks keeps typing and streaming responsive; the transaction still makes
-            // the index swap atomic.
             if (++inserted % 200 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
           }
           const digest = sessionDigest(session, items)
-          // The workspace is left out on purpose: a session is found by its own words, not because its folder matches.
           insertDigest.run(session.id, digest.title, digest.workspace, digest.firstMessage?.itemId ?? null, digest.firstMessage?.text ?? null, digest.lastMessage?.itemId ?? null, digest.lastMessage?.text ?? null, [digest.title, digest.firstMessage?.text, digest.lastMessage?.text].filter(Boolean).join('\n').toLocaleLowerCase())
         }
-        // A dirty session that disappeared from discovery has no rows left to index.
         if (!full) for (const sessionId of dirty) if (!present.has(sessionId)) {
           remove.run(sessionId)
           removeDigest.run(sessionId)
@@ -320,8 +279,6 @@ export class ProductivityService {
         this.searchStale = this.searchGeneration !== generation || this.searchFullRebuild || this.searchDirtySessions.size > 0
       } catch (error) { this.db.exec('ROLLBACK'); throw error }
     } catch (error) {
-      // The snapshot failed before any rows were swapped; keep that work queued for
-      // the retry instead of silently losing the invalidation.
       if (full) this.searchFullRebuild = true
       for (const sessionId of dirty) this.searchDirtySessions.add(sessionId)
       this.searchStale = true
@@ -329,20 +286,13 @@ export class ProductivityService {
     }
   }
 
-  /** A session's rows, noting the revision a terminal agent's transcript was read at. */
   private async indexedTranscript(session: AgentSession): Promise<TranscriptItem[]> {
-    // read before the rows: growth during the read is seen by the next check, not lost
     const revision = followsTranscriptFile(session) ? await this.source.getTranscriptRevision?.(session.id) : undefined
     const items = await this.source.getTranscript(session.id)
     if (followsTranscriptFile(session)) this.indexedRevisions.set(session.id, revision)
     return items
   }
 
-  /**
-   * Marks the terminal agents whose transcript moved on since it was indexed (P6). GJC
-   * announces every change as an event; a terminal agent's file only announces itself
-   * while a window follows it.
-   */
   private async checkFollowedTranscripts(): Promise<void> {
     const revisionOf = this.source.getTranscriptRevision?.bind(this.source)
     if (!revisionOf || Date.now() - this.lastFollowCheck < FOLLOW_CHECK_MS) return
@@ -354,31 +304,18 @@ export class ProductivityService {
     }
   }
 
-  /** Brings the index up to date before a search reads it. */
   private async ensureSearchIndex(): Promise<void> {
-    // only a source with terminal agents waits on the check; GJC's alone starts its rebuild at once
     if (this.source.getTranscriptRevision && Date.now() - this.lastFollowCheck >= FOLLOW_CHECK_MS)
       await this.checkFollowedTranscripts()
-    // A failed rebuild leaves the stale flag set and propagates the error. Reporting
-    // an empty or old index as a successful search would make a broken source look
-    // like "no matches"; the caller must be able to distinguish the two.
     if (this.searchStale) await this.rebuildSearch()
   }
 
-  /**
-   * The sessions whose title, first user message or last message holds every word of
-   * `query`, each with the place it matched and the text around the match. A query of
-   * one character finds nothing. Reads the per-session digest, not the transcript rows,
-   * so the answer is bounded by the number of sessions.
-   */
   async searchSessions(query: string, limit = 20): Promise<SessionSearchHit[]> {
     const terms = sessionSearchTerms(query)
     if (!terms.length) return []
     await this.ensureSearchIndex()
     const bounded = Math.max(1, Math.min(50, Number.isFinite(limit) ? Math.floor(limit) : 20))
     const where = terms.map(() => 'instr(searchText, ?) > 0').join(' AND ')
-    // The SQL pass only narrows by the words; matchSessionDigest decides per field, since
-    // words found in different fields of one session are not a match.
     const rows = this.db.prepare(`SELECT sessionId,title,workspace,firstItemId,firstText,lastItemId,lastText FROM productivity_session_digest WHERE ${where} ORDER BY rowid DESC LIMIT ?`).all(...terms, SESSION_SEARCH_CANDIDATES) as Array<Record<string, string | null>>
     const hits = rows.flatMap((row) => matchSessionDigest(digestOf(row), terms))
     return orderSessionHits(hits).slice(0, bounded)
@@ -394,7 +331,6 @@ export class ProductivityService {
   }
 }
 
-/** How many sessions the word filter hands to the per-field match; the answer is cut to the caller's limit after it. */
 const SESSION_SEARCH_CANDIDATES = 500
 
 function digestOf(row: Record<string, string | null>): SessionDigest {

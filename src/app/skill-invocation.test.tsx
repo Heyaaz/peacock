@@ -6,7 +6,6 @@ import { SKILL_ARGS_VIEW, SkillInvocation, type SkillArgsView } from "./skill-ac
 
 const LONG = "Verify only. ".repeat(40);
 
-/** `long` makes the arguments take several lines whether clamped or not. */
 function layout(long: boolean) {
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(long ? 160 : 20);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
