@@ -11,6 +11,14 @@ import {
   type TranscriptViewportAnchor,
 } from "./transcript";
 
+// happy-dom defines element geometry on different levels of the prototype chain.
+function owner(name: string): HTMLElement {
+  let proto: object | null = HTMLDivElement.prototype;
+  while (proto && !Object.getOwnPropertyDescriptor(proto, name)) proto = Object.getPrototypeOf(proto);
+  if (!proto) throw new Error(`no prototype defines ${name}`);
+  return proto as HTMLElement;
+}
+
 class NoopResizeObserver {
   observe(): void {}
   unobserve(): void {}
@@ -172,13 +180,6 @@ describe("gesture window follow latch", () => {
     // that element only exists inside the commit being tested.
     const tops = new WeakMap<Element, number>();
     const scroller = (element: Element): boolean => element.classList.contains("transcript");
-    // happy-dom defines these on different levels of the element prototype chain.
-    const owner = (name: string): HTMLElement => {
-      let proto: object | null = HTMLDivElement.prototype;
-      while (proto && !Object.getOwnPropertyDescriptor(proto, name)) proto = Object.getPrototypeOf(proto);
-      if (!proto) throw new Error(`no prototype defines ${name}`);
-      return proto as HTMLElement;
-    };
     vi.spyOn(owner("scrollHeight"), "scrollHeight", "get").mockImplementation(function (this: Element) {
       return scroller(this) ? 3_000 : 0;
     });
@@ -206,6 +207,51 @@ describe("gesture window follow latch", () => {
       const element = host?.querySelector(".transcript");
       if (!(element instanceof HTMLElement)) throw new Error("transcript did not mount again");
       expect(element.scrollTop).toBe(3_000 - 400);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("lays a transcript that mounts again out on the heights its rows were measured at", async () => {
+    // Opening a session that shows its terminal unmounts the transcript. Coming back on the
+    // row estimate put the bottom a screen above the newest message in a real session.
+    const scroller = (element: Element): boolean => element.classList.contains("transcript");
+    // The scroller is as tall as the layout the virtualizer committed, so the first bottom
+    // written after mounting shows which heights that layout used.
+    const writes: number[] = [];
+    vi.spyOn(owner("offsetHeight"), "offsetHeight", "get").mockImplementation(function (this: Element) {
+      if (scroller(this)) return 400;
+      return this.classList.contains("transcript-slot") ? 700 : 0;
+    });
+    vi.spyOn(owner("offsetWidth"), "offsetWidth", "get").mockImplementation(function (this: Element) {
+      return scroller(this) ? 600 : 0;
+    });
+    vi.spyOn(owner("clientHeight"), "clientHeight", "get").mockImplementation(function (this: Element) {
+      return scroller(this) ? 400 : 0;
+    });
+    vi.spyOn(owner("scrollHeight"), "scrollHeight", "get").mockImplementation(function (this: Element) {
+      if (!scroller(this)) return 0;
+      return Number.parseFloat(this.querySelector<HTMLElement>(".transcript-window")?.style.height ?? "") || 0;
+    });
+    vi.spyOn(owner("scrollTop"), "scrollTop", "set").mockImplementation(function (this: Element, value: number) {
+      if (scroller(this)) writes.push(Number(value));
+    });
+    vi.spyOn(owner("getBoundingClientRect"), "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const height = scroller(this) ? 400 : 0;
+      return { top: 0, bottom: height, left: 0, right: 600, width: 600, height, x: 0, y: 0, toJSON: () => ({}) };
+    });
+    try {
+      const rows = [message("h-1", "one"), message("h-2", "two"), message("h-3", "three")];
+      await render(rows);
+      expect(host?.querySelector<HTMLElement>(".transcript-window")?.style.height).toBe("2100px");
+      await act(async () => {
+        root?.unmount();
+      });
+      root = undefined;
+      host?.remove();
+      writes.length = 0;
+      await render(rows);
+      expect(writes.filter((top) => top > 0)[0]).toBe(2_100 - 400);
     } finally {
       vi.restoreAllMocks();
     }
