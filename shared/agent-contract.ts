@@ -1118,6 +1118,7 @@ export interface SubagentSnapshot {
   startedAtMs?: number;
   recent?: string;
   sessionFile?: string;
+  toolItemId?: string;
 }
 
 export type GoalOperation = "pause" | "resume" | "complete" | "drop";

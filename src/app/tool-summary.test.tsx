@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ToolActivity, TranscriptItem } from "../backend/types";
 import { Transcript, TranscriptItemView } from "./transcript";
 import { ToolCard } from "./transcript-tool-card";
+import { LiveSubagentToolsContext } from "./live-subagent-tools";
+import { statusLabel } from "./format";
 
 const noop = () => undefined;
 
@@ -27,6 +29,28 @@ function card(row: ToolActivity): string {
 const PATCH =
   "*** Begin Patch\n*** Update File: src/calc.js\n@@\n-return a - b;\n+return a + b;\n*** End Patch";
 const DIFF = "@@ -1,3 +1,3 @@\n 1|function add(a, b) {\n-2|  return a - b;\n+2|  return a + b;\n 3|}";
+
+describe("a task call whose subagents run in the background", () => {
+  const spawned = tool({ id: "session-1:call-task", name: "task", status: "completed", output: "Spawned 2 background agents using task." });
+  const render = (live: ReadonlySet<string>) =>
+    renderToStaticMarkup(
+      createElement(LiveSubagentToolsContext.Provider, { value: live }, createElement(ToolCard, { tool: spawned, onResolve: noop })),
+    );
+
+  it("reads as running in the background while its subagents run, and as done after", () => {
+    const running = render(new Set(["session-1:call-task"]));
+    expect(running).toContain("tool-status--running");
+    expect(running).toContain("백그라운드 실행 중");
+    const done = render(new Set());
+    expect(done).toContain("tool-status--completed");
+    expect(done).not.toContain("백그라운드 실행 중");
+  });
+
+  it("labels an idle session with live subagents as running them", () => {
+    expect(statusLabel("idle", "subagents")).toBe("서브에이전트 실행 중");
+    expect(statusLabel("running", "subagents")).toBe("작업 중");
+  });
+});
 
 describe("tool card default view shows what the tool did, not its JSON", () => {
   it("edit shows the diff and none of the patch or result JSON", () => {

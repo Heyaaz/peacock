@@ -61,6 +61,12 @@ import type {
 } from "./sidebar-model";
 import { t, useLanguage } from "../i18n";
 
+function stateDotKind(session: Pick<AgentSession, "status" | "phase">): string {
+  if (session.phase === "compacting") return "compacting";
+  if (session.phase === "subagents" && session.status === "idle") return "running";
+  return session.status;
+}
+
 function machineStatusLabel(status: MachineConnectionStatus): string {
   if (status === "connected") return t("연결됨");
   if (status === "connecting") return t("연결 중…");
@@ -368,11 +374,11 @@ export function SessionRow({
             role="img"
             aria-label={t("터미널 세션")}
           />
-        ) : unreadMark && session.status === "idle" && session.phase !== "compacting" ? (
+        ) : unreadMark && session.status === "idle" && session.phase !== "compacting" && session.phase !== "subagents" ? (
           <span className="unread-dot unread-dot--state" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         ) : (
           <span
-            className={`session-state-dot session-state-dot--${session.phase === "compacting" ? "compacting" : session.status}`}
+            className={`session-state-dot session-state-dot--${stateDotKind(session)}`}
             role="img"
             aria-label={stateLabel}
             title={stateLabel}
@@ -380,9 +386,9 @@ export function SessionRow({
         )}
         {compact &&
           (isRemote || session.agentKind === "shell") &&
-          (session.status !== "idle" || session.phase === "compacting") && (
+          (session.status !== "idle" || session.phase === "compacting" || session.phase === "subagents") && (
             <span
-              className={`session-state-dot session-state-dot--${session.phase === "compacting" ? "compacting" : session.status}`}
+              className={`session-state-dot session-state-dot--${stateDotKind(session)}`}
               role="img"
               aria-label={stateLabel}
               title={stateLabel}
