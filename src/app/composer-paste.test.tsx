@@ -66,7 +66,6 @@ async function type(textarea: HTMLTextAreaElement, text: string): Promise<void> 
   });
 }
 
-/** Fires a paste and answers whether the composer took it over from the textarea. */
 async function paste(
   textarea: HTMLTextAreaElement,
   clipboard: { text?: string; files?: File[] },
@@ -165,7 +164,6 @@ describe("composer paste", () => {
       await click(test.node.querySelector(".paste-tile-remove"));
       expect(tiles(test.node)).toEqual([]);
       expect(test.textarea().value).toBe("");
-      // Nothing is left to send.
       expect(test.node.querySelector(".send-button:not(.send-button--stop)")).toBeNull();
     } finally {
       await test.close();
@@ -204,8 +202,6 @@ describe("composer paste", () => {
   });
 
   it("treats a draft holding a paste like one with an attachment, not as a command", async () => {
-    // `/review` alone is fired at the runtime at once, even in a running turn; with a paste beside
-    // it the draft is a prompt, held for the turn's end like one with a picture.
     const test = await mount({ running: true, commands: [{ name: "review", description: "Review a target" }] });
     try {
       await type(test.textarea(), "/review src");
@@ -223,7 +219,6 @@ describe("composer paste", () => {
     try {
       await paste(test.textarea(), { text: `!ls\n${LONG}` });
       await press(test.textarea(), "Enter");
-      // Held for the turn's end like any message, not fired at once as a `!command`.
       expect(test.send).not.toHaveBeenCalled();
       expect(test.node.querySelector(".composer-queue-items")?.textContent).toContain("!ls");
     } finally {

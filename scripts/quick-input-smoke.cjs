@@ -1,18 +1,3 @@
-/**
- * Drives the global quick input through the real app: the real globalShortcut, the
- * real quick input window and its sender guard, the hand-off to the main window,
- * and the shortcut's registration states as the settings channel reports them.
- *
- * Run with `npm run desktop:quick-input-smoke` after a build. Under Node it launches
- * the built app (`electron .`) against an unreachable runtime and a throwaway user
- * data directory, with this same file loaded into the app's main process through
- * NODE_OPTIONS. There it watches what main does and steers it. Exits non-zero on
- * any regression.
- *
- * `screencapture -i` waits for a person to pick a region, so the capture tool is
- * replaced by one that writes a PNG made here. Everything after the file exists is
- * the app's own path.
- */
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -34,7 +19,6 @@ function launch() {
     path.join(userData, 'agent-control-settings.json'),
     JSON.stringify({ workspace: project }),
   )
-  // Past the first-run environment check, which would otherwise open over the shell.
   fs.writeFileSync(
     path.join(userData, 'agent-control-desktop-state.json'),
     JSON.stringify({ environmentReady: true }),
@@ -48,8 +32,6 @@ function launch() {
       NODE_OPTIONS: `--require ${__filename}`,
       GAJAE_USER_DATA_DIR: userData,
       GJC_BIN: '/nonexistent/gjc',
-      // The session index is read from disk without the binary; this machine's real
-      // sessions are not this smoke's to list.
       GJC_CODING_AGENT_DIR: path.join(root, 'gjc-agent'),
       QUICK_INPUT_SMOKE_ROOT: root,
       QUICK_INPUT_SMOKE_PROJECT: project,
@@ -159,8 +141,6 @@ function drive() {
         settingsCall(`setDesktopIntegration(${JSON.stringify({ ...preferences.desktopIntegration, quickInputShortcut })})`)
       await save('')
       assert(!globalShortcut.isRegistered(accelerator), 'turning it off releases the keys')
-      // macOS lets two apps hold the same keys, so the refusal main can see is a
-      // registration it does not own; this process holds them the way one would.
       step('another holder takes the keys', register(accelerator, () => undefined))
       await save(accelerator)
       const taken = step('status while another holder has the keys', await settingsCall('quickInputShortcutStatus()'))

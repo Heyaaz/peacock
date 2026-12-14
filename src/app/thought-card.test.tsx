@@ -7,13 +7,6 @@ import type { ThoughtActivity } from "../../shared/agent-contract";
 import { AssistantNameContext } from "./assistant-name";
 import { TranscriptItemView } from "./transcript";
 
-/**
- * The reasoning card reads one window-wide preference.
- *
- * The card used to own its open flag, so it started collapsed, forgot the choice when
- * the row was replaced, and a second card had to be opened again. These cases pin the
- * preference down: the prop decides, and the card has no state to shadow it with.
- */
 function thoughtItem(overrides: Partial<ThoughtActivity>): ThoughtActivity {
   return {
     id: "gjc-thought-1",
@@ -45,7 +38,6 @@ describe("thought card", () => {
     expect(markup).toContain("thought-card");
     expect(markup).toContain("thought-content");
     expect(markup).toContain("먼저 실패하는 테스트를 확인합니다");
-    // The toggle keeps its label pair and offers the way back out.
     expect(markup).toContain("접기");
     expect(markup).not.toContain("펼치기");
   });
@@ -54,7 +46,6 @@ describe("thought card", () => {
     const markup = render(thoughtItem({}), false);
 
     expect(markup).toContain("thought-card");
-    // without a session's agent the card names no brand
     expect(markup).toContain("<strong>에이전트</strong>");
     expect(markup).not.toContain("Gajae");
     expect(markup).toContain("추론");
@@ -91,10 +82,6 @@ describe("thought card", () => {
   });
 
   it("keeps no local state that could shadow the preference", () => {
-    // A card-owned flag cannot be seen in static markup -- it only shows up as the
-    // second render disagreeing with the first, and every case here renders once. The
-    // source is checked instead so the state cannot come back unnoticed, and because
-    // the button is the only other place the flag could hide.
     const source = readFileSync(
       path.resolve(import.meta.dirname, "transcript-item-view.tsx"),
       "utf8",
@@ -112,8 +99,6 @@ describe("thought card", () => {
   });
 
   it("threads the preference and the toggle down to the card", () => {
-    // The memo'd row is what makes a global toggle reach every card, so both props have
-    // to be part of its input rather than a value read from somewhere else.
     const source = readFileSync(
       path.resolve(import.meta.dirname, "transcript-item-view.tsx"),
       "utf8",

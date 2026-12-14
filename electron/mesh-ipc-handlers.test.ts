@@ -22,7 +22,6 @@ vi.mock("electron", () => ({
   },
 }));
 
-/** The real wrapper only checks the sender; the test calls the handler directly. */
 const security = {
   guarded: (handler: (...args: unknown[]) => unknown) => handler,
 } as unknown as IpcSecurity;
@@ -41,9 +40,6 @@ function fixture() {
   return { pairByLink, disconnect };
 }
 
-// `IpcSecurity.guarded` calls the handler with the IPC event first. The mesh
-// handlers are written payload-first, so the wrapper must drop that event;
-// passing it through made every pairing call fail with "Missing link".
 describe("mesh IPC payloads", () => {
   it("hands pairing the link instead of the IPC event", async () => {
     const { pairByLink } = fixture();
@@ -76,8 +72,6 @@ describe("mesh IPC payloads", () => {
 });
 
 
-// #293: no shared default relay, so the window starts with an empty address and the handlers refuse the actions that
-// need one until the user enters it.
 describe("mesh IPC without a relay address", () => {
   const MESSAGE = "중계 서버 주소를 먼저 입력해 주세요.";
   const directories: string[] = [];
@@ -123,7 +117,6 @@ describe("mesh IPC without a relay address", () => {
 
   it("says once that an update switched the uplink off for the old shared relay", async () => {
     const { call } = realFixture((directory) => {
-      // An older build's file: the uplink on with the old default, and no clearing done yet.
       new MeshStore(directory);
       const file = path.join(directory, "doriterm-mesh.json");
       const state = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;

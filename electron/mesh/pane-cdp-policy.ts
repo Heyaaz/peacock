@@ -3,14 +3,7 @@
  * apps/desktop/src/main/pane-cdp-policy.ts
  */
 
-/**
- * What an agent may send to a browser pane. `Target.*` and `Browser.getVersion` are answered by the session
- * itself, never forwarded, because Electron's debugger can list and attach the app's own window and every other view.
- * Page commands allow DOM/Input/Page/Runtime/Network inspection minus cookie reads and file uploads.
- * `Peacock.*` is Peacock's own: asking the person for help (#242).
- */
 
-/** Commands answered here: the one page is the whole browser the agent sees. */
 const EMULATED = new Set([
   "Browser.getVersion",
   "Target.setDiscoverTargets",
@@ -24,10 +17,8 @@ const EMULATED = new Set([
   "Target.createTarget",
 ]);
 
-/** Peacock's own commands, answered by the gateway with or without a page session (pane-cdp-handoff.ts). */
 export const PEACOCK_METHODS: ReadonlySet<string> = new Set(["Peacock.requestHelp", "Peacock.helpStatus"]);
 
-/** Commands forwarded to the agent's own child session on the page. */
 export const PAGE_METHODS: ReadonlySet<string> = new Set([
   "DOM.describeNode",
   "DOM.enable",
@@ -86,10 +77,6 @@ export class CdpError extends Error {
 
 export const notFound = (method: string): CdpError => new CdpError(-32601, `'${method}' wasn't found`);
 
-/**
- * A command refused, or a result dropped, because a person holds the page. Not -32001 ("Session not
- * found"), so an agent can tell "wait for the person" from "your session is gone".
- */
 export const HUMAN_CONTROL_CODE = -32010;
 
 export const personHolds = (): CdpError =>
@@ -109,7 +96,6 @@ const webPage = (url: unknown): boolean => {
   }
 };
 
-/** How a command is handled; `onPage` is true when it names the agent's page session or one nested under it. */
 export function routeOf(
   method: string,
   params: Record<string, unknown>,

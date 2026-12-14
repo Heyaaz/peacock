@@ -16,18 +16,11 @@ function appUpdateSummary(status: AppUpdateStatus): string {
   }
 }
 
-/**
- * The Gajae release status in the desktop tab.
- *
- * A failed check is shown as "cannot check" and nothing else: the release may be
- * unpublished or the network down, and neither is something to fix from here.
- */
 export function AppUpdateRow({
   bridge,
 }: {
   bridge:
     | (Pick<SettingsDesktopBridge, "getAppUpdateStatus" | "checkAppUpdate"> & {
-        /** Absent on a host from before in-app updates. */
         installAppUpdate?: SettingsDesktopBridge["installAppUpdate"];
       })
     | undefined;
@@ -56,7 +49,6 @@ export function AppUpdateRow({
     try {
       setStatus(await bridge.checkAppUpdate());
     } catch {
-      // The previous status stays; a refused check is not news.
     } finally {
       setChecking(false);
     }
@@ -68,7 +60,6 @@ export function AppUpdateRow({
     try {
       await bridge.installAppUpdate();
     } catch {
-      // The app stays open and the button returns to its idle label.
       setInstalling(false);
     }
   }

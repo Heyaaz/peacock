@@ -4,14 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { SystemNoticeActivity } from "../../shared/agent-contract";
 import { TranscriptItemView } from "./transcript";
 
-/**
- * Injected runtime activity as the transcript renders it.
- *
- * These rows are the CLI's own channel traffic (IRC, hidden custom messages) and the
- * notices a compaction or an update writes. The reader asked for one dim line per
- * channel message instead of a card each, so the collapsed rendering is asserted here:
- * what is on screen, what stays one click away, and the labels that must not come back.
- */
 function noticeItem(
   overrides: Partial<SystemNoticeActivity>,
 ): SystemNoticeActivity {
@@ -53,13 +45,9 @@ describe("runtime activity rows", () => {
 
     expect(markup).toContain("system-card--runtime");
     expect(markup).toContain("irc:incoming");
-    // The message itself identifies the row; the channel prefix is not repeated on
-    // screen, and the label the reader struck out is gone from every path.
     expect(markup).not.toContain("런타임 활동");
     expect(markup).toContain("[IRC 16-TodoCardUI → you]");
     expect(markup).toContain('title="[IRC 16-TodoCardUI → you]');
-    // Collapsed: only the first line is laid out (the rest is behind the title
-    // attribute and the toggle), and one click opens the full message.
     const collapsed = /class="runtime-row-text"[^>]*>([^<]*)</u.exec(markup);
     expect(collapsed?.[1]).toBe("[IRC 16-TodoCardUI → you]");
     expect(markup).toContain("더 보기");
@@ -78,7 +66,6 @@ describe("runtime activity rows", () => {
     expect(markup).not.toContain("system-card--runtime");
     expect(markup).toContain("Compaction");
     expect(markup).not.toContain("런타임 활동");
-    // The provenance is still named, just without the runtime-activity headline.
     expect(markup).toContain("compaction");
     expect(markup).toContain("더 보기");
   });

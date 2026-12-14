@@ -10,22 +10,15 @@ import { SettingsSection } from "./settings-layout";
 
 type Bridge = Pick<SettingsDesktopBridge, "listProjectSettings" | "setProjectSettings">;
 
-/** A project the panel offers, by its main working tree. */
 export interface ProjectChoice {
   root: string;
 }
 
-/**
- * Settings › 프로젝트: what a project does when a session gets its own worktree. Settings
- * live in the desktop host, next to the other per-project records, so a renderer without
- * that bridge (the remote web client) can neither read nor change them.
- */
 export function ProjectSettingsPanel({
   bridge,
   projects,
 }: {
   bridge: Bridge | undefined;
-  /** The repositories the window knows; a project that has saved settings is offered too. */
   projects: readonly ProjectChoice[];
 }) {
   const [entries, setEntries] = useState<ProjectSettingsEntry[] | null>(null);
@@ -94,7 +87,6 @@ export function ProjectSettingsPanel({
       });
       setNote(t("저장했습니다."));
     } catch (cause) {
-      // declining the host's confirmation of the script is an answer, not a failure
       if (!isDeclinedConfirmation(cause)) setError(humanErrorMessage(cause));
     } finally {
       setSaving(false);

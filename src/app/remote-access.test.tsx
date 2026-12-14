@@ -26,7 +26,6 @@ function state(overrides: Partial<RemoteAccessState> = {}): RemoteAccessState {
   };
 }
 
-/** Mounts the hook and hands back the latest value it returned. */
 async function hook(bridge: Partial<RemoteDesktopBridge>): Promise<{ current: () => RemoteAccess; unmount: () => void }> {
   let latest: RemoteAccess | null = null;
   const report = (value: RemoteAccess | null): void => {

@@ -86,7 +86,6 @@ describe("usage rings", () => {
       "claude",
       "codex",
     ]);
-    // two rings each: five-hour outside, weekly inside, each colored by its own window
     const arcs = (id: string) =>
       [...ringOf(container, id)!.querySelectorAll(".usage-ring__arc")].map((arc) => arc.getAttribute("class"));
     expect(arcs("claude")).toEqual([
@@ -101,7 +100,6 @@ describe("usage rings", () => {
       "Claude, 5시간 54% 남음, 주간 5% 남음",
       "Codex, 5시간 78% 남음, 주간 32% 남음",
     ]);
-    // no words beside the rings
     expect(container.querySelector(".usage-footer")?.textContent).toBe("");
     expect(container.querySelector(".usage-card")).toBeNull();
   });
@@ -201,7 +199,6 @@ describe("usage rings", () => {
     expect(card.textContent).toContain("Fable");
     expect(card.textContent).toContain("74% 남음");
     expect(card.textContent).toContain("12분 전 기록");
-    // one account: no account line needed
     expect(card.querySelector(".usage-card__row-name")).toBeNull();
   });
 
@@ -220,7 +217,6 @@ describe("usage rings", () => {
         },
       ],
     });
-    // the rings follow the signed-in account, not the one closest to a limit
     expect(ringOf(container, "claude")?.className).not.toContain("usage-ring--low");
     expect(ringWindows({ id: "claude", label: "Claude", rowKind: "account", rows: [
       { label: "a", active: true, windows: [{ kind: "five_hour", remainingPercent: 98 }, { kind: "weekly", remainingPercent: 50 }] },

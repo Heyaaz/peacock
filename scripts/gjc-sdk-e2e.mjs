@@ -8,9 +8,6 @@ import { GjcSdkController } from '../dist-electron/electron/gjc-sdk-controller.j
 
 const execFile = promisify(execFileCallback)
 const executable = process.env.GJC_BIN || 'gjc'
-// The default preset is codex-medium; this override keeps the harness runnable on a
-// machine whose default provider credentials are not usable, the same way main.ts
-// honours AGENT_CONTROL_GJC_PRESET for the app itself.
 const modelPreset = process.env.AGENT_CONTROL_GJC_PRESET?.trim() || undefined
 const requestedWorkspace = process.env.AGENT_CONTROL_WORKSPACE?.trim()
 const temporaryWorkspace = !requestedWorkspace
@@ -44,9 +41,6 @@ const controller = new GjcSdkController({
 })
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// Each verified surface is announced as it passes: this suite runs for minutes and
-// covers several independent surfaces, so a later failure must not hide the ones
-// that already held.
 const step = (message) => console.log(`ok ${message}`)
 
 async function deadline(promise, timeoutMs, label) {
@@ -78,7 +72,6 @@ function assertSupportedVersion(stdout) {
 
 async function rawGlobal(operation, input) {
   try {
-    // The raw global verb takes no --repo in gjc/0.18.11; passing one is a usage error.
     const result = await execFile(
       executable,
       [
@@ -118,8 +111,6 @@ async function waitForDeleted(sessionId, label) {
       return !row || row.deleted === true
     }, 15_000, label)
   } catch (error) {
-    // Report the evidence the predicate saw: an unknown-outcome lifecycle call
-    // preserves the row on purpose, and the row is what says why.
     const row = await brokerRow(sessionId).catch(() => undefined)
     throw new Error(
       `${error.message}; broker row ${JSON.stringify({
@@ -197,8 +188,6 @@ try {
     throw new Error(`Unexpected GJC response: ${assistantText || '<empty>'}`)
   }
 
-  // A real tool boundary makes the busy window stable enough to prove persistent
-  // steering. The durable transcript must contain the steered result.
   const steerEventStart = events.length
   const steeredPrompt = controller.sendMessage(session.id, {
     text: 'Use the bash tool to run `sleep 15`, then reply with exactly SLEPT.',
@@ -233,14 +222,6 @@ try {
     return text.includes('STEERED') ? text : undefined
   }, 45_000, 'durable steer result')
 
-  // Stop must be a confirmed terminal owned abort. It must reach idle and the
-  // durable transcript must stop changing; no process signal is involved.
-  //
-  // gjc/0.18.11 cannot confirm one over the broker route: it answers
-  // `{turn:"no_active_turn", terminal:"terminal_no_effect"}` while the turn is
-  // verifiably running and the run continues (see docs/development.md, "Known limitation on
-  // 0.18.11"). That is recorded as a failure, but only after the remaining
-  // lifecycle checks have run, so one unavailable surface does not hide the rest.
   const failures = [];
   const abortEventStart = events.length;
   const abortPrompt = controller.sendMessage(session.id, {
@@ -257,9 +238,6 @@ try {
     10_000,
     'the abort probe to start',
   );
-  // A user sees the turn before pressing Stop. The host registers the active
-  // submission just after the local running event, so give the probe the same
-  // realistic interval instead of racing broker acceptance.
   await wait(2_000);
   let abortConfirmed = false;
   try {
@@ -288,8 +266,6 @@ try {
       failures.push(`confirmed terminal abort left session status ${abortedRow?.status}`);
     }
   } else {
-    // The run the app could not stop keeps going on its own; let it reach its own
-    // end before the lifecycle checks below so they run against a quiet session.
     await deadline(abortPrompt.catch(() => undefined), 180_000, 'unconfirmed abort prompt settlement');
     await waitFor(
       async () => {
@@ -301,8 +277,6 @@ try {
     );
   }
 
-  // Close the runtime, then prove the controller re-hosts the same transcript with
-  // the public lifecycle resume global.
   await deadline(rawGlobal('session.close', { sessionId: session.id }), 30_000, 'session.close')
   await waitFor(async () => (await brokerRow(session.id))?.live !== true, 15_000, 'session.close')
   await deadline(controller.resumeSession(session.id), 45_000, 'session.resume')
@@ -325,12 +299,6 @@ try {
   await waitForDeleted(forked.id, 'fork deletion evidence')
   step('fork closed and deleted')
   forked = undefined
-  // Deleting a session whose durable state includes tool execution does not land on
-  // gjc/0.18.11: `session.delete` answers `operation_failed` with
-  // `outcomeCertainty: unknown` and the broker row stays `live:false, deleted:false`
-  // (reproduced with a single `printf` bash turn; a session that only replied deletes
-  // cleanly). The controller therefore preserves the transcript and reports it, which
-  // is what this records -- after the remaining checks have run.
   const deletedId = session.id
   try {
     await deadline(controller.deleteSession(deletedId), 45_000, 'session close-then-delete')

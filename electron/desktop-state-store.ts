@@ -1,23 +1,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-/**
- * What the main process remembers on its own behalf, as opposed to what the user
- * chose.
- *
- * Kept out of the preferences file on purpose: the renderer saves its whole
- * desktop-integration object, so a value the host wrote there would be overwritten
- * by the next toggle from a window that read it earlier.
- */
 export interface DesktopState {
-  /** The newest Gajae version the user has already been told about. */
   announcedAppVersion?: string
-  /**
-   * Every required environment check has passed once. Until then the check opens
-   * at launch; after that it lives only in settings.
-   */
   environmentReady?: boolean
-  /** First-run setup finished or was dismissed; it does not open again. */
   onboarded?: boolean
 }
 

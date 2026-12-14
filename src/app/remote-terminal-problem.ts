@@ -1,7 +1,6 @@
 import type { RemoteTerminalViewEnd } from "../../shared/remote-protocol";
 import { t } from "../i18n";
 
-/** Why a read of another computer's terminal failed, as the person reads it: the host's status says which case. */
 export function remoteTerminalProblem(error: unknown): string {
   const status = (error as { status?: unknown } | null)?.status;
   if (status === 409) return t("데스크톱에서 먼저 이 터미널을 여세요.");
@@ -12,7 +11,6 @@ export function remoteTerminalProblem(error: unknown): string {
   return error instanceof Error && error.message ? error.message : t("터미널 화면을 읽지 못했습니다.");
 }
 
-/** Why a live view of another computer's terminal ended (mobile M4), as the person reads it. */
 export function remoteTerminalEndMessage(end: RemoteTerminalViewEnd): string {
   switch (end.kind) {
     case "exited":

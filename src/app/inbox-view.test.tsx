@@ -274,7 +274,6 @@ describe("Inbox inside the shell", () => {
     expect(inbox()).toBeNull();
     expect(probe.cancelled).toEqual([]);
 
-    // The same key in the conversation is still the abort gesture.
     await press({ key: "Escape", code: "Escape" });
     expect(probe.cancelled).toEqual(["s"]);
   });
@@ -413,20 +412,17 @@ describe("InboxView project groups", () => {
 
     const alpha = groupBox("alpha");
     expect(alpha.querySelector("header span")?.textContent).toBe("alpha");
-    // The header counts the folded rows too.
     expect(alpha.querySelector("header small")?.textContent).toBe("5");
     expect(sectionRows("waiting")).toHaveLength(5);
     expect(alpha.querySelectorAll(".inbox-row")).toHaveLength(3);
     expect(groupBox("beta").querySelectorAll(".inbox-row")).toHaveLength(2);
     expect(groupBox("beta").querySelector(".inbox-more")).toBeNull();
-    // The section header and the view's total count everything.
     expect(inbox()!.querySelector('[data-section="waiting"] > header small')?.textContent).toBe("7");
     expect(inbox()!.querySelector(".inbox-view__header small")?.textContent).toContain("7");
 
     await act(async () => moreButton(alpha, "2개 더 보기").click());
     expect(alpha.querySelectorAll(".inbox-row")).toHaveLength(5);
     expect(alpha.querySelector(".inbox-more")).toBeNull();
-    // Opening one group leaves the others alone.
     expect(groupBox("beta").querySelectorAll(".inbox-row")).toHaveLength(2);
   });
 
@@ -442,7 +438,6 @@ describe("InboxView project groups", () => {
         (node) => node.textContent,
       );
     expect(names()).toEqual(["a", "b", "c"]);
-    // Folded projects still count: five rows, five on the section header.
     expect(waitingSection.querySelector(":scope > header small")?.textContent).toBe("5");
 
     await act(async () => moreButton(waitingSection, "프로젝트 2개 더 보기").click());
@@ -456,7 +451,6 @@ describe("InboxView project groups", () => {
 
     const boxes = () => [...inbox()!.querySelectorAll<HTMLElement>('[data-section="waiting"] .inbox-group')];
     expect(boxes().map((box) => box.querySelector("header span")?.textContent)).toEqual(["app", "app"]);
-    // told apart by their paths, which the name's tooltip carries
     expect(boxes().map((box) => box.querySelector("header span")?.getAttribute("title"))).toEqual([
       "/work/client-a/app",
       "/work/client-b/app",

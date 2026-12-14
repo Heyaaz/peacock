@@ -3,16 +3,9 @@ import { compactToolCommand, compactToolText, type CompactText } from "../compos
 import { t } from "../i18n";
 import { humanRuntimeText } from "./format";
 
-/**
- * What a tool card shows by default: what the tool did, never the JSON it was
- * called with. The raw input and output stay behind 상세 내용 보기.
- */
 export interface ToolSummary {
-  /** A shell command, shown as code. */
   command?: string;
-  /** The file a tool touched, with what was read or written of it. */
   target?: { path?: string; detail?: string };
-  /** Path a diff is labelled with when the stream did not report one. */
   diffPath?: string;
   output?: CompactText;
 }
@@ -28,7 +21,6 @@ const OUTPUT_DETAILS_SEPARATOR = "\n\ndetails\n";
 const TRUNCATED_OUTPUT_STUB = /^\[Output truncated/u;
 const PATCH_FILE_HEADER = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gmu;
 
-/** The window receives a long tool body as a cut-off preview ending in this note. */
 const BODY_PREVIEW_NOTE = /\s*\[Preview truncated; full content available as artifact\]$/u;
 const JSON_STRING_FIELD = /"([\w-]+)"\s*:\s*"((?:[^"\\]|\\.)*)/gu;
 
@@ -41,10 +33,6 @@ function decodeJsonString(raw: string): string {
   }
 }
 
-/**
- * The string fields that arrived before a preview cut the JSON off. The first
- * occurrence of a key wins, and a value the cut ran through keeps what arrived.
- */
 function previewRecord(text: string): Record<string, unknown> {
   const record: Record<string, unknown> = {};
   for (const match of text.matchAll(JSON_STRING_FIELD)) {
@@ -62,7 +50,6 @@ export function parseToolInput(command: string | undefined): ToolInput {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
       return { record: parsed as Record<string, unknown>, text };
   } catch {
-    // A plain-text command is already readable.
   }
   if (text.startsWith("{") && BODY_PREVIEW_NOTE.test(text))
     return { record: previewRecord(text.replace(BODY_PREVIEW_NOTE, "")), text };
@@ -81,11 +68,6 @@ function isStructuredJson(text: string): boolean {
   }
 }
 
-/**
- * The tool's own words. The structured `details` that follows a result's text is
- * data for the raw view, and a payload with no text in it is JSON that says
- * nothing to a person, so neither is shown here.
- */
 function readableOutput(raw: string | undefined): CompactText | undefined {
   if (!raw) return undefined;
   const separator = raw.startsWith("details\n") ? 0 : raw.indexOf(OUTPUT_DETAILS_SEPARATOR);
@@ -100,7 +82,6 @@ function stringField(record: Record<string, unknown> | undefined, key: string): 
   return typeof value === "string" && value ? value : undefined;
 }
 
-/** `src/a.ts:12-40,60-70` into the path and the line ranges that were asked for. */
 function splitPathRange(value: string): { path: string; range?: string } {
   const match = /^(.*?):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)$/u.exec(value);
   return match?.[1] ? { path: match[1], range: match[2] } : { path: value };
@@ -154,7 +135,6 @@ function bashSummary(_tool: ToolActivity, input: ToolInput, output: CompactText 
   };
 }
 
-/** A tool this window has no summary for shows its input only when it is not JSON. */
 function genericSummary(_tool: ToolActivity, input: ToolInput, output: CompactText | undefined): ToolSummary {
   const command = input.record ? undefined : input.text;
   return {
@@ -175,8 +155,6 @@ export function summarizeTool(tool: ToolActivity): ToolSummary {
   const output = readableOutput(tool.output);
   const summary = (SUMMARIZERS[tool.name] ?? genericSummary)(tool, input, output);
   if (tool.diff) return { ...summary, output: undefined };
-  // What is being approved has to be readable before it runs, even for a tool whose
-  // finished card shows only a path.
   const proposed = stringField(input.record, "input") ?? input.text;
   if (tool.status === "approval-required" && !summary.command && proposed)
     return { ...summary, command: compactToolCommand(proposed).preview };

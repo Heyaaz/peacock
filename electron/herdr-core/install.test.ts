@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { installHerdrCore, type BundleCopier, type VersionReader } from "./install.js";
 import { HC_BUNDLE, bundleBinary } from "./version.js";
 
-/** A fake Herdr Core.app whose binary is a text file naming its version. */
 function bundle(root: string, version: string): string {
   const app = path.join(root, `src-${version}`, HC_BUNDLE);
   mkdirSync(path.dirname(bundleBinary(app)), { recursive: true });

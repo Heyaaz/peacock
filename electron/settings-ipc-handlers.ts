@@ -42,7 +42,6 @@ const FILE_MIME_TYPES: Readonly<Record<string, string>> = {
   '.config': 'text/plain', '.properties': 'text/plain',
 }
 
-/** Electron's own answer decides alongside $HOME, since the default workspace comes from `app.getPath('documents')`. */
 function knownBroadFolders(): string[] {
   const reported = ['home', 'documents', 'desktop', 'downloads'].flatMap((name) => {
     try {
@@ -59,14 +58,12 @@ export async function pickerDirectory(candidate: unknown, fallbackDirectory?: st
     try {
       if ((await stat(candidate)).isDirectory()) return path.resolve(candidate)
     } catch {
-      // Fall through when a previous workspace or attachment directory vanished.
     }
   }
   const fallback = fallbackDirectory ?? app?.getPath?.('downloads') ?? homedir()
   try {
     if ((await stat(fallback)).isDirectory()) return path.resolve(fallback)
   } catch {
-    // Home is the final local fallback.
   }
   return app?.getPath?.('home') ?? homedir()
 }
@@ -91,14 +88,12 @@ export async function imageAttachment(filePath: string, store: AttachmentStore, 
           : 'image/jpeg'
     const metadata = { name: path.basename(filePath), mimeType, size: before.size, mtimeMs: before.mtimeMs }
     const record = await store.issue(senderId, 'image', filePath, metadata)
-    // Unique by itself: a clock reading and a position repeat when images are prepared one at a time.
     return { id: `image-${randomUUID()}`, name: metadata.name, mimeType, token: record.token, data: buffer.toString('base64') }
   } finally {
     await handle.close()
   }
 }
 
-/** Issues every file or none: tokens already issued are revoked when one fails. */
 export async function imageAttachments(filePaths: readonly string[], store: AttachmentStore, senderId: number): Promise<ImageAttachment[]> {
   const prepared: ImageAttachment[] = []
   try {
@@ -165,8 +160,6 @@ export function registerSettingsIpcHandlers(
     if (typeof workspace !== 'string' || !path.isAbsolute(workspace)) return { broad: false, git: false }
     const broad = isBroadWorkspace(workspace, knownBroadFolders())
     const git = await isGitRepository(workspace)
-    // a project that starts new sessions in a worktree by default says so here, with the
-    // main working tree the worktree is made from: one answer for the dialog and for ⌘T
     const project = git && projectSettings ? await projectSettings.lookup(workspace).catch(() => undefined) : undefined
     return { broad, git, ...(project?.settings.newSessionWorktree ? { newSessionWorktreeRoot: project.root } : {}) }
   }))
@@ -229,9 +222,6 @@ export function registerSettingsIpcHandlers(
       detail: detail === undefined ? undefined : confirmationText(detail, 'Confirmation detail', 2000),
     })))
   ipcMain.handle(SETTINGS_IPC.setWorkspaceLabel, security.guarded((_event, label: unknown) => store.setWorkspaceLabel(label)))
-  // A reading preference, not a runtime change: it is saved on its own so toggling a
-  // reasoning card never raises the whole-settings confirmation a savePreferences
-  // call would.
   ipcMain.handle(SETTINGS_IPC.setThoughtsExpanded, security.guarded((_event, expanded: unknown) => {
     if (typeof expanded !== 'boolean') throw new Error('Thought card expansion must be a boolean')
     return store.setThoughtsExpanded(expanded)
@@ -253,7 +243,6 @@ export function registerSettingsIpcHandlers(
   }))
   ipcMain.handle(SETTINGS_IPC.setRunningSubmission, security.guarded((_event, value: unknown) =>
     store.setRunningSubmission(value)))
-  // read again where they are used: the agent detector, the environment check, onboarding
   ipcMain.handle(SETTINGS_IPC.setNewSession, security.guarded((_event, value: unknown) =>
     store.setNewSession(value)))
   ipcMain.handle(SETTINGS_IPC.setAgentPreferences, security.guarded((_event, agentKind: unknown, value: unknown) =>
@@ -279,8 +268,6 @@ export function registerSettingsIpcHandlers(
   ipcMain.handle(SETTINGS_IPC.listGjcSettings, security.guarded(() => listGjcSettings(executable())))
   ipcMain.handle(SETTINGS_IPC.applyGjcSettings, security.guarded(async (event, changes: unknown) => {
     const parsed = gjcSettingChanges(changes)
-    // `gjc config set` changes what every GJC session does, the terminal's
-    // included, so the batch is confirmed once rather than per toggle.
     await security.authorizeDestructive(event, {
       message: 'GJC 설정을 바꿀까요?',
       detail: [
@@ -310,8 +297,6 @@ export function registerSettingsIpcHandlers(
       const fault = projectSettingsFault(value)
       if (fault) throw new Error(fault)
       const next = parseProjectSettings(value)
-      // The script runs commands whenever a worktree of this project is made, so a new or
-      // changed one is shown to the user before it is saved, as the host's own prompt.
       if (next.setupScript && next.setupScript !== (await projectSettings.get(projectPath)).setupScript) {
         await security.authorizeDestructive(event, {
           message: 'setup 스크립트를 저장할까요? 이 프로젝트의 새 worktree를 만들 때마다 실행됩니다.',
@@ -334,8 +319,6 @@ export function registerSettingsIpcHandlers(
   }))
   if (appUpdates) {
     ipcMain.handle(SETTINGS_IPC.getAppUpdateStatus, security.guarded(() => appUpdates.status()))
-    // The user is looking at the answer, so it is shown in the panel rather than
-    // announced again as a notification.
     ipcMain.handle(SETTINGS_IPC.checkAppUpdate, security.guarded(() => appUpdates.check({ notify: false })))
     if (installAppUpdate) {
       ipcMain.handle(SETTINGS_IPC.installAppUpdate, security.guarded(async (event) => {

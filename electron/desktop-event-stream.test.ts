@@ -8,12 +8,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentEvent } from "../shared/agent-contract.js";
 import { DesktopEventStream, EVENT_BUFFER_LIMIT } from "./desktop-event-stream.js";
 
-/**
- * These tests drive the stream over real loopback sockets: the acceptance question is
- * whether a client sees frames while the response is still open, whether the secret is
- * actually required, and whether a dropped client is really dropped. A mocked request
- * object could not answer any of them.
- */
 
 const WAIT_MS = 3000;
 const POLL_MS = 10;
@@ -22,7 +16,6 @@ function event(id: string): AgentEvent {
   return { type: "session.deleted", sessionId: id };
 }
 
-/** One real SSE client, reading whole frames off the socket as they arrive. */
 class StreamClient {
   readonly frames: string[] = [];
   readonly names: string[] = [];
@@ -76,7 +69,6 @@ class StreamClient {
     await this.tracker.waitUntil(() => this.ended, "the response to end");
   }
 
-  /** Destroys the socket the way a window that is closed mid-stream would. */
   close(): void {
     this.response.destroy();
   }
@@ -98,7 +90,6 @@ class StreamClient {
     this.data.push(data.join("\n"));
   }
 }
-/** Waits for a condition, rechecking on every notification and by polling in between. */
 class StopTracker {
   private readonly waiters = new Set<() => void>();
 
@@ -124,7 +115,6 @@ class StopTracker {
 }
 
 interface StreamOptions {
-  /** `null` sends no Authorization header at all. */
   token?: string | null;
   path?: string;
   since?: number;
@@ -162,7 +152,6 @@ function openStream(
   });
 }
 
-/** Sends bytes the HTTP client would refuse to construct, and reads the status line. */
 function rawRequest(port: number, payload: string): Promise<number> {
   return new Promise<number>((resolve, reject) => {
     const socket = createConnection({ host: "127.0.0.1", port });
@@ -184,7 +173,6 @@ function rawRequest(port: number, payload: string): Promise<number> {
   });
 }
 
-/** Whether a fresh listener can take the port, i.e. whether close() released it. */
 function portIsFree(port: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const server = createNetServer();
@@ -221,8 +209,6 @@ describe("the desktop event stream", () => {
 
     stream.publish(event("first"));
     await client.waitForFrames(1);
-    // The frame is already here and the response is still open: a response buffered
-    // until it ends, or one JSON document holding every event, could show neither.
     expect(client.ended).toBe(false);
     expect(JSON.parse(client.data[0])).toEqual(event("first"));
 
@@ -243,8 +229,6 @@ describe("the desktop event stream", () => {
     const descriptor = await stream.start("window:1");
     const missing = await openStream(stream, { token: null });
     const wrong = await openStream(stream, { token: "not-the-process-secret" });
-    // The secret is only ever read from the header; a query string is where it would
-    // end up in logs and history.
     const queryString = await openStream(stream, {
       token: null,
       path: `/events?token=${descriptor.token}`,
@@ -260,7 +244,6 @@ describe("the desktop event stream", () => {
     expect(JSON.parse(missing.body)).toMatchObject({
       error: { code: "unauthorized" },
     });
-    // A name that merely resolves to loopback gets no further than the host gate.
     const rebound = await openStream(stream, { host: "gajae.example" });
     await rebound.waitForEnd();
     expect(rebound.status).toBe(403);
@@ -270,8 +253,6 @@ describe("the desktop event stream", () => {
   it("answers a Host header that cannot be a URL base instead of crashing the listener", async () => {
     const stream = createStream();
     await stream.start("window:1");
-    // Parsing the request target against `http://${host}` used to throw
-    // ERR_INVALID_URL out of the createServer callback and end the whole process.
     const malformed = await openStream(stream, { host: "[" });
     await malformed.waitForEnd();
     expect(malformed.status).toBe(403);
@@ -279,7 +260,6 @@ describe("the desktop event stream", () => {
       error: { code: "forbidden" },
     });
 
-    // The same listener still accepts the next valid request and fans out events.
     const client = await openStream(stream);
     expect(client.status).toBe(200);
     stream.publish(event("after-malformed-host"));
@@ -311,8 +291,6 @@ describe("the desktop event stream", () => {
     });
     await preflight.waitForEnd();
     expect(preflight.status).toBe(204);
-    // The development renderer is served from another loopback port, so its fetch of
-    // this stream is cross-origin and carries the bearer header.
     expect(preflight.headers["access-control-allow-origin"]).toBe("*");
     expect(String(preflight.headers["access-control-allow-headers"])).toContain(
       "Authorization",
@@ -336,14 +314,12 @@ describe("the desktop event stream", () => {
       () => stream.clientCount === 1,
       "the closed client to leave the fan-out",
     );
-    // Writing to the window that just vanished must not throw in the publisher.
     expect(() => stream.publish(event("after"))).not.toThrow();
     await kept.waitForFrames(2);
     expect(JSON.parse(kept.data[1])).toEqual(event("after"));
     kept.close();
   });
 
-/** Attaches a raw socket that never reads, the way a stuck window would. */
 function openSilentStream(
   stream: DesktopEventStream,
 ): Promise<ReturnType<typeof createConnection>> {
@@ -356,8 +332,6 @@ function openSilentStream(
       socket.write(
         `GET /events HTTP/1.1\r\nHost: 127.0.0.1:${descriptor.port}\r\nAuthorization: Bearer ${descriptor.token}\r\n\r\n`,
       );
-      // No data handler: the receive buffer fills and the server must not queue
-      // frames for it forever.
       socket.pause();
       resolve(socket);
     });
@@ -382,8 +356,6 @@ function openSilentStream(
       () => stream.clientCount === 0,
       "the stalled client to be dropped",
     );
-    // The frames stay in the replay buffer, so the client's reconnect can resume
-    // from its cursor instead of losing the work.
     expect(stream.bufferedFrameCount).toBeGreaterThan(0);
     stalled.destroy();
   });
@@ -393,8 +365,6 @@ function openSilentStream(
     await stream.start("window:1");
     for (const id of ["one", "two", "three"]) stream.publish(event(id));
 
-    // The oldest buffered frame is sequence 1 and the newest is 3, so a client sitting
-    // at 1 must receive exactly the two it missed.
     const client = await openStream(stream, { since: 1 });
     await client.waitForFrames(2);
     expect(client.ids).toEqual([2, 3]);
@@ -402,8 +372,6 @@ function openSilentStream(
       event("two"),
       event("three"),
     ]);
-    // The next frame follows the replayed ones, so the replay delivered the frames the
-    // client was missing and nothing else.
     stream.publish(event("four"));
     await client.waitForFrames(3);
     expect(client.ids).toEqual([2, 3, 4]);
@@ -414,9 +382,6 @@ function openSilentStream(
   it("replays frames past the output cap in order, at the socket's pace", async () => {
     const stream = createStream();
     await stream.start("window:1");
-    // A whole-history sync of a long session is a single frame over the 1 MiB cap.
-    // The replay used to drop the client on it, and every reconnect asked for the
-    // same frame again, so the window never received another event.
     stream.publish(event("x".repeat(1536 * 1024)));
     for (const id of ["two", "three", "four"])
       stream.publish(event("y".repeat(600 * 1024)));
@@ -438,7 +403,6 @@ function openSilentStream(
     const tracker = new StopTracker();
     await tracker.waitUntil(() => stream.clientCount === 1, "the client to attach");
     stream.publish(event("x".repeat(1536 * 1024)));
-    // Published in the same tick, while the large frame is still queued.
     stream.publish(event("after"));
     await client.waitForFrames(2);
     expect(client.ids).toEqual([1, 2]);
@@ -462,14 +426,11 @@ function openSilentStream(
       seq: EVENT_BUFFER_LIMIT + 1,
     });
 
-    // The live stream carries on from the resync position.
     stream.publish(event("after"));
     await behind.waitForFrames(2);
     expect(JSON.parse(behind.data[1])).toEqual(event("after"));
     behind.close();
 
-    // A position the buffer still covers replays without one: 1002 events were published
-    // and the buffer holds the newest 1000, so position 1000 is still reachable.
     const covered = await openStream(stream, { since: EVENT_BUFFER_LIMIT });
     await covered.waitForFrames(2);
     expect(covered.ids).toEqual([
@@ -487,8 +448,6 @@ function openSilentStream(
     await expect(stream.start("window:1")).rejects.toThrow(
       /already listening for window:1/u,
     );
-    // A later window reuses the one listener instead of opening a second port, and a
-    // second process instance gets a secret of its own.
     const secondWindow = await stream.start("window:2");
     expect(secondWindow.port).toBe(descriptor.port);
     expect(secondWindow.token).toBe(descriptor.token);
@@ -507,7 +466,6 @@ function openSilentStream(
   it("hands a window the cursor taken when it was created, then the current position", async () => {
     const stream = createStream();
     const created = await stream.start("window:1");
-    // Published while the window's document is still loading.
     stream.publish(event("while-loading"));
     const attach = await stream.descriptorFor("window:1");
     expect(attach.seq).toBe(created.seq);
@@ -515,8 +473,6 @@ function openSilentStream(
     await client.waitForFrames(1);
     expect(JSON.parse(client.data[0])).toEqual(event("while-loading"));
 
-    // A reload starts from the current position instead of replaying what the window
-    // already showed.
     const reload = await stream.descriptorFor("window:1");
     expect(reload.seq).toBe(1);
     client.close();

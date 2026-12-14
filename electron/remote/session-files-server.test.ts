@@ -9,11 +9,6 @@ import { DeviceStore } from "./devices.js";
 import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteServer } from "./server.js";
 
-/**
- * Files and search from a phone (design M6) through the real server: what a view-only device may
- * read, the sessions whose folders are never read, the query strings refused, and a search whose
- * hidden rows are gone before the limit.
- */
 
 const directories: string[] = [];
 const servers: RemoteServer[] = [];

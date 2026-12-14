@@ -55,8 +55,6 @@ describe("settings preference loading", () => {
     const edited = { ...fallback, modelPreset: "custom-profile" };
 
     expect(mergeInitialPreferences(edited, loaded, ["modelPreset"])).toEqual({
-      // The stored workspace, executable and permission mode survive an edit to
-      // an unrelated field instead of being replaced by the fallback draft.
       preferences: { ...loaded, modelPreset: "custom-profile" },
       original: loaded,
     });
@@ -90,8 +88,6 @@ describe("settings preference loading", () => {
 
 describe("settings save gate", () => {
   it("does not save before the initial read succeeds", () => {
-    // A failed or pending read leaves the draft on fallback values; saving it
-    // would overwrite every stored setting the user did not touch.
     expect(canSavePreferences(true, false, true, false)).toBe(false);
     expect(canSavePreferences(true, false, true, true)).toBe(true);
   });
@@ -190,13 +186,11 @@ describe("settings dialog language", () => {
         onInstallUpdate: () => undefined,
       }),
     );
-    // it opens on General, the page with the window's own preferences
     expect(markup).toContain("General");
     expect(markup).toContain("Agents");
     expect(markup).toContain("Appearance");
     expect(markup).toContain("Notifications");
     expect(markup).not.toContain("모양");
-    // the shortcut list is on the same page, translated like the rest
     expect(markup).toContain("Keyboard shortcuts");
     expect(markup).toContain("⌘/ opens this list from anywhere.");
     expect(markup).toContain("Search all conversations");
@@ -270,7 +264,6 @@ describe("settings AI sign-in entry", () => {
       expect(markup).toContain(`data-agent="${kind}"`);
     expect(markup.match(/class="agent-card"/gu)).toHaveLength(5);
     expect(markup).toContain('list="gjc-model-profiles"');
-    // GJC's catalog, MCP, skills, usage and automations hang off its card
     expect(markup).toContain("세부 설정");
     expect(markup).toContain("자동화");
   });
@@ -278,8 +271,6 @@ describe("settings AI sign-in entry", () => {
 
 describe("settings reasoning-card toggle", () => {
   it("applies the window's preference at once instead of waiting in the runtime save", async () => {
-    // A whole-object save no longer carries display fields, so a checkbox that only
-    // edited the draft would never reach the store.
     const onToggleThoughtsExpanded = vi.fn();
     const bridge = window as unknown as { agentControlDesktop?: unknown };
     bridge.agentControlDesktop = {
@@ -732,7 +723,6 @@ describe("settings appearance and terminal renderer", () => {
   });
 
   it("picks the terminal renderer on the general page", async () => {
-    // A stored choice, so the starting value does not hang on whether the test DOM has WebGL2.
     window.localStorage.setItem("peacock.terminalRenderer", "xterm");
     const host = document.createElement("div");
     document.body.append(host);

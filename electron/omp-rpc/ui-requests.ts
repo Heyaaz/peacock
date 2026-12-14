@@ -1,25 +1,12 @@
-/**
- * omp's RPC UI requests as the chat's cards (design §10): tool approvals (`select` with an
- * "Allow tool:" title), the ask tool's HTML `form`, an extension's `ask`, `select`, `confirm`,
- * `input` and `editor` dialogs. Only reading and answering lives here; the controller keeps them.
- */
 import type { PermissionOption } from "../../shared/agent-contract.js";
 import type { LiveToolCall } from "./live-rows.js";
 
-// ---- approvals
 
-/** The tool an approval prompt asks about (omp 19.1.1 tools/approval.ts `approvalHeader`). */
 export function approvalToolName(title: string): string | undefined {
   const match = /^Allow tool: (\S+)/u.exec(title);
   return match?.[1];
 }
 
-/**
- * The running call an approval prompt is about. RPC prompts carry no call id (P0), so the prompt
- * is matched by content: a call of the tool it names, started and not finished nor paired yet,
- * whose argument values (each one's first line) all appear in the prompt; among those the oldest.
- * With none, the oldest unpaired call of that tool.
- */
 export function pairApproval(title: string, calls: readonly LiveToolCall[], paired: ReadonlySet<string>): LiveToolCall | undefined {
   const toolName = approvalToolName(title);
   if (!toolName) return undefined;
@@ -27,7 +14,6 @@ export function pairApproval(title: string, calls: readonly LiveToolCall[], pair
     .filter((call) => call.name === toolName && !paired.has(call.callId))
     .sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0));
   const lines = title.split("\n").slice(1).map((line) => line.trim());
-  // a value omp prints as a whole line (`Command: <it>`) beats one found inside another line
   const rank = (call: LiveToolCall): number => {
     const values = argumentLines(call.input);
     if (values.length > 0 && values.every((value) => lines.some((line) => line === value || line.endsWith(`: ${value}`)))) return 2;
@@ -50,28 +36,18 @@ function argumentLines(input: Record<string, unknown>): string[] {
   for (const value of Object.values(input)) {
     if (typeof value !== "string") continue;
     const first = value.split("\n", 1)[0]!.trim();
-    // omp cuts long values in its prompt; a line that long is compared by its start
     if (first) lines.push(first.slice(0, 200));
   }
   return lines;
 }
 
-/** One choice of an approval card and the omp option label it answers with. */
 export interface ApprovalChoice {
   option: PermissionOption;
   label: string;
 }
 
-/**
- * The choices a card offers for omp's approval options (19.1.1 tools/approval.ts
- * `approvalChoiceLabels`): this call ("Approve", or "Approve Once" beside grants), the whole tool
- * for this session ("Approve <tool> for this session", which omp offers for a prompt its approval
- * mode raised), the `always-ask-cached` grants ("Approve Directory: <folder>", "Approve File" or
- * "Approve", each also as "Always …"), and "Deny". Each answers with omp's own label.
- */
 export function approvalChoices(options: readonly string[]): ApprovalChoice[] {
   const choices: ApprovalChoice[] = [];
-  // with grants on offer "Approve" is the target grant and "Approve Once" this call; without, "Approve" is this call
   const hasOnce = options.includes("Approve Once");
   for (const label of options) {
     if (label === (hasOnce ? "Approve Once" : "Approve")) {
@@ -115,7 +91,6 @@ export function approvalChoices(options: readonly string[]): ApprovalChoice[] {
   return choices;
 }
 
-/** The prompt's lines after its header, as the card's summary of a call it could not pair. */
 export function approvalDetail(title: string): string {
   return title
     .split("\n")
@@ -126,7 +101,6 @@ export function approvalDetail(title: string): string {
     .slice(0, 200);
 }
 
-// ---- HTML forms (the ask tool, omp 19.1.1 `ui.formDialog`)
 
 export interface FormChoiceOption {
   value: string;
@@ -141,7 +115,6 @@ export type FormField =
       name: string;
       label: string;
       multi: boolean;
-      /** A `<select>`: only its options answer. A radio or checkbox group also takes free text ("Other"). */
       select: boolean;
       other: boolean;
       required: boolean;
@@ -174,17 +147,10 @@ function decode(text: string): string {
 
 const clean = (text: string): string => text.replace(/\s+/gu, " ").trim();
 
-/**
- * The fields of an ask form, in order, with the question each one asks: its `<label>`, else the
- * fieldset's `<legend>`, else the text before it. A lenient reading of the HTML omp's own form
- * parser takes (`<fieldset>`, `<label>`, radio and checkbox groups, `<select>`, `<textarea>`,
- * text inputs); hidden inputs are omp's to fill in.
- */
 export function parseHtmlForm(html: string): FormField[] {
   const fields: FormField[] = [];
   const groups = new Map<string, Extract<FormField, { kind: "choice" }>>();
   const labelsFor = new Map<string, string>();
-  // first pass: <label for="id">text</label>
   for (const match of html.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/giu)) {
     const target = attributes(match[1]!).get("for");
     if (target) labelsFor.set(target, clean(decode(match[2]!.replace(/<[^>]*>/gu, " "))));
@@ -238,7 +204,6 @@ export function parseHtmlForm(html: string): FormField[] {
       } else if (labelDepth > 0) {
         labelDepth -= 1;
         if (labelDepth === 0) {
-          // a radio or checkbox inside a label is named by that label's text
           const said = clean(labelText);
           for (const entry of labelInputs) if (entry.option && said) entry.option.label = said;
           for (const entry of labelInputs) if (!entry.option && entry.field.kind === "text" && said && !entry.field.label) entry.field.label = said;
@@ -332,14 +297,12 @@ export function parseHtmlForm(html: string): FormField[] {
       }
     }
   }
-  // a radio or checkbox group of two or more without its own "Other" also takes free text
   for (const field of fields)
     if (field.kind === "choice" && !field.select && field.options.length >= 2)
       field.other = !field.options.some((entry) => /^\s*other\b/iu.test(entry.label));
   return fields.filter((field) => field.name).map((field) => (field.kind === "text" && !field.label ? { ...field, label: field.name.replace(/[_-]+/gu, " ") } : field));
 }
 
-/** What a form field's answer is under omp's form rules, or why it cannot be. */
 export function formValue(
   field: FormField,
   selected: readonly string[],

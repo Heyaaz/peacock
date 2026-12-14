@@ -1,18 +1,12 @@
-// membership(S, eff) of contract v1.5 "Membership": from the effective records of S to the view (members,
-// revoked keys, Noise keys, admitter lineage, names). It reads every record type but ack, so the engine decides only
-// those statuses before calling it, and the view it returns has no `eff`: a caller that needs eff adds it.
 
 import { fallbacks } from "../names.js";
 import { type Dag, isAdmission, type Rec, type RecordSet, subjectsOf } from "./dag.js";
 import type { Status } from "./status.js";
 
-/** The view the rules read: everything membership() decides, without the set's effective records. */
 export interface MemberView {
-  /** Every key with a governing admission, in the canonical order of those admissions. A mesh has no member cap. */
   readonly members: readonly string[];
   readonly revoked: readonly string[];
   readonly noise: ReadonlyMap<string, string>;
-  /** signPub -> its Noise key, for the members whose key a rekey changed: the rest hold their governing card's. */
   readonly rekeyed: ReadonlyMap<string, string>;
   readonly admitter: ReadonlyMap<string, string>;
   readonly governing: ReadonlyMap<string, string>;
@@ -21,12 +15,6 @@ export interface MemberView {
   readonly restoredOld: ReadonlyMap<string, number>;
 }
 
-/**
- * What the rules read of a view: revoked keys, every member's governing admission (its keys are the members, in member
- * order) and the Noise keys a rekey changed. A ViewCache keeps one of these per record and per context, so it holds one
- * entry per member and leaves out what the governing card already says (the member list, the other Noise keys) and
- * what only the full view reports (admitter, names, hostIds).
- */
 export type RuleView = Pick<MemberView, "revoked" | "governing" | "rekeyed" | "restoredOld">;
 
 export const ruleViewOf = (v: MemberView): RuleView => ({
@@ -40,7 +28,6 @@ export interface EngineView extends MemberView {
   readonly eff: ReadonlySet<string>;
 }
 
-/** The maximal records of a list in canonical order (none of the others has it in its past); ties by smallest id. */
 function latest(dag: Dag, recs: readonly Rec[]): Rec | undefined {
   const maximal: Rec[] = [];
   for (let i = recs.length - 1; i >= 0; i--) {
@@ -61,7 +48,6 @@ function group(recs: readonly Rec[], keysOf: (r: Rec) => readonly string[]): Rea
   return out;
 }
 
-/** Each admitted key's governing admission (the first effective one after every effective revoke of it), in order. */
 function governingAdmissions(
   dag: Dag,
   order: readonly Rec[],

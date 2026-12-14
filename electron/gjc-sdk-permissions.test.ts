@@ -7,8 +7,6 @@ import { CommandRuleStore } from "./command-rule-store.js";
 import type { PendingPermission, PermissionResponse } from "./gjc-sdk-model.js";
 import { PermissionChannels } from "./gjc-sdk-permissions.js";
 
-// A stand-in for `gjc sdk serve --stdio`: lists whatever STATE holds, and records
-// every request frame.
 const RELAY = `#!/usr/bin/env node
 const fs = require("node:fs");
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
@@ -66,7 +64,6 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-// Each poll talks to a spawned relay; a loaded test run needs more than the 1 s default.
 const WAIT = { timeout: 10_000 };
 const setState = (value: unknown) => writeFile(state, JSON.stringify(value));
 const controls = async () =>
@@ -112,7 +109,6 @@ describe("GJC's approval channel", () => {
         { sessionId: "s1", id: "req-1", optionId: "reject_once", comment: "Keep the build folder" },
       ]),
     WAIT);
-    // Still listed until GJC settles it: asked once, not again.
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(asked).toHaveLength(1);
   });

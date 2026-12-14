@@ -9,27 +9,20 @@ import type { MeshLine, MeshLines } from "./lines.js";
 import { byDeadline, JoinRefused } from "./refused.js";
 
 export interface JoinerContext {
-  /** The target's proof of being a mesh invite ({@link meshInviteOf}): a device link or a hostId never gets this far. */
   readonly invite: MeshInvite;
   readonly identity: MemberIdentity;
   readonly own: OwnCard;
-  /** What the card says this member is; absent writes a version 1 card, which is a machine. */
   readonly kind?: MemberKind | undefined;
-  /** The member this joiner dialed: the hostId and Noise key it authenticated in the handshake. */
   readonly dialed: { readonly hostId: string; readonly noisePub: Uint8Array };
-  /** Milliseconds since the epoch by which the offer and the whole welcome must have arrived. */
   readonly deadline: number;
-  /** Stores a checked welcome as this member's mesh; false when another mesh appeared meanwhile and wins. */
   readonly adopt: (records: readonly Signed[]) => boolean | Promise<boolean>;
   readonly log: (line: string) => void;
 }
 
-/** An offer lives at most {@link PAIRING_TTL_MS}, and its pending join expires with it; a minute more is for the welcome. */
 export const JOIN_DEADLINE_MS = PAIRING_TTL_MS + 60_000;
 
 export type Offer = Extract<MeshLine, { t: "offer" }>;
 
-/** Public keys only: a browser may hold the private signing key as a non-extractable CryptoKey. */
 export interface WelcomeContext {
   readonly identity: {
     readonly sign: { readonly publicKey: Uint8Array };
@@ -39,11 +32,6 @@ export interface WelcomeContext {
   readonly dialed: JoinerContext["dialed"];
 }
 
-/**
- * Reads `records` lines until `done`, then expects nothing more; a `refused` line ends the join with the inviter's
- * reason, and more records than a mesh may hold close the session with 4400. The bytes are bounded by the parser:
- * every record it admits is at most 2048 bytes of body and 86 characters of signature.
- */
 async function welcome(lines: MeshLines, records: Signed[] = []): Promise<readonly Signed[]> {
   const line = await lines.next();
   if (line.t === "done") {
@@ -62,14 +50,6 @@ function tooLarge(lines: MeshLines, reason: string): never {
   throw new JoinRefused(reason);
 }
 
-/**
- * Section 4.4 step 5: every record passes the door in order; exactly one found, whose id is the offered mesh; the
- * dialed member is in the view with the hostId and Noise key this member authenticated; and this member is in the
- * view with its current Noise key. Whoever admitted it: the door already proved that the card its membership rests on
- * is signed by this member's own key, so it is its own card (the one just sent, or one an earlier attempt sent when
- * that attempt's welcome was lost: step 3's idempotent re-join, through any member, even after the admitter left).
- * Trusts nothing else in the welcome.
- */
 export function checkWelcome(records: readonly Signed[], offer: Offer, ctx: WelcomeContext): void {
   const stored: Signed[] = [];
   for (const record of records) {
@@ -119,13 +99,6 @@ export function checkWelcome(records: readonly Signed[], offer: Offer, ctx: Welc
   }
 }
 
-/**
- * The joiner's side of section 4.4 on an open mesh session: answers the offer with this member's card for exactly
- * that mesh, inviter and nonce, checks the welcome, and hands it to `adopt` (a mesh that appeared meanwhile wins and
- * the join fails). A failure closes 4401 (4400 when the inviter sent a malformed or unexpected line) and stores
- * nothing; otherwise the join's parser lets go of the session, which stays open for whoever serves it next. Resolves
- * with the mesh id.
- */
 export async function runJoiner(lines: MeshLines, ctx: JoinerContext): Promise<string> {
   try {
     return await byDeadline(join(lines, ctx), ctx.deadline, "the inviting member did not welcome this host in time");

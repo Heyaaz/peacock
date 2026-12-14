@@ -23,7 +23,6 @@ interface LoginState {
   questions: Question[];
 }
 
-/** What a running login shows: the browser link, its instructions and progress, and what it asks. */
 function LoginPanel({
   bridge,
   login,
@@ -98,11 +97,6 @@ function LoginPanel({
   );
 }
 
-/**
- * omp's sign-in in the agents settings: the providers omp can sign in to, which it
- * holds a credential for, a login (OAuth in the browser, a pasted code when omp asks)
- * and a logout the host confirms. No token reaches the window.
- */
 export function OmpAccountsSection({ bridge }: { bridge: OmpAccountsDesktopBridge }) {
   const [providers, setProviders] = useState<OmpLoginProvider[] | null>(null);
   const [error, setError] = useState("");
@@ -197,7 +191,6 @@ export function OmpAccountsSection({ bridge }: { bridge: OmpAccountsDesktopBridg
         <ul className="omp-accounts-list">
           {providers
             .filter((provider) => {
-              // omp knows ~100 providers: the signed-in ones, and the rest on request
               if (provider.authenticated || login?.providerId === provider.id) return true;
               if (!others) return false;
               const needle = query.trim().toLowerCase();

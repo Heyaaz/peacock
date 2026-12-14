@@ -32,7 +32,6 @@ import { statsRevision } from "./gjc-sdk-files.js";
 import { projectTranscriptItemForDelivery } from "./transcript-body-preview.js";
 import path from "node:path";
 
-/** The controller members transcript reads, installs and sync publication touch. */
 export interface TranscriptStoreHost {
   readonly activePromptSessions: Set<string>;
   readPersistedTranscript(
@@ -153,10 +152,6 @@ export interface TranscriptStoreHost {
 }
 
 export async function getTranscript(host: TranscriptStoreHost, sessionId: string): Promise<TranscriptItem[]> {
-  // A prompt owned by this window still writes its durable transcript. Reading
-  // only the memory cache here made the safety net certify stale rows with the
-  // file's new revision after a watcher notification was missed. Keep the live
-  // rows through installTranscript, but actually read the file on this path too.
   if (host.activePromptSessions.has(sessionId)) {
     const persisted = await host.readPersistedTranscript(sessionId);
     if (persisted)
@@ -168,8 +163,6 @@ export async function getTranscript(host: TranscriptStoreHost, sessionId: string
       const shared = await host.readSharedTranscript(sessionId);
       if (shared.length > 0) {
         const installed = host.installTranscript(sessionId, shared);
-        // Local history is readable before the runtime finishes inspecting its
-        // endpoint, profiles and settings. Hydrate those independently.
         host.refreshTranscriptAttachment(sessionId);
         return installed.map(cloneTranscriptItem);
       }
@@ -209,8 +202,6 @@ export async function getTranscript(host: TranscriptStoreHost, sessionId: string
     host.removeLocalSession(sessionId, true);
     return [];
   }
-  // Model profiles are loaded when the session is attached. Reading them again
-  // here made every safety-net body fetch spawn `models.profiles.list`.
   return (host.transcripts.get(sessionId) ?? []).map(cloneTranscriptItem);
 }
 
@@ -226,7 +217,6 @@ export async function getTranscriptPage(
   };
 }
 
-/** Safety-net read using the session's bounded desktop snapshot as its baseline. */
 export async function getTranscriptChanges(host: TranscriptStoreHost, sessionId: string): Promise<TranscriptChange> {
   const items = await host.getTranscript(sessionId);
   const previous = host.desktopTranscriptBaselines.get(sessionId);
@@ -265,16 +255,6 @@ export function invalidateDesktopTranscript(host: TranscriptStoreHost, sessionId
   host.emitEvent({ type: "transcript.invalidated", sessionId });
 }
 
-/**
- * Revision of the transcript the safety net compares.
- *
- * The file half is a stat: inode, size, nanosecond mtime, and ctime. The tail
- * is this process's run generation and transcript epoch, so an in-memory plan,
- * todo, or streamed row changes the revision before the file does. A stat alone
- * pinned the old body to a new mtime when the sample happened after the read,
- * and it missed memory that had moved on while the file had not. ctime is what
- * catches an in-place rewrite that restores both size and mtime.
- */
 export async function getTranscriptRevision(host: TranscriptStoreHost, sessionId: string): Promise<string | undefined> {
   const memory = `${host.currentRunRevision(sessionId)}:${host.transcriptEpoch.get(sessionId) ?? 0}`;
   const filePath = await host.locateSharedTranscriptFile(sessionId);
@@ -288,7 +268,6 @@ export async function getTranscriptRevision(host: TranscriptStoreHost, sessionId
   }
 }
 
-/** Marks an in-memory transcript change the durable file has not caught up to. */
 export function noteTranscriptEpoch(host: TranscriptStoreHost, sessionId: string): void {
   host.transcriptEpoch.set(
     sessionId,
@@ -302,8 +281,6 @@ export async function readSharedTranscript(
 ): Promise<TranscriptItem[]> {
   const persisted = await host.readPersistedTranscript(sessionId);
   if (persisted) return persisted;
-  // No session file yet: ask the session for its retained transcript instead. The
-  // file is the durable account and wins whenever it exists.
   const rows = await host.querySessionItems(
     sessionId,
     "transcript.list",
@@ -380,9 +357,6 @@ export async function readPersistedTranscript(
       generation === host.generation &&
       host.sessions.has(sessionId)
     ) {
-      // This is a monotonic fact from the durable transcript, not a verdict about
-      // the active run revision. Record it before any await so an older live phase
-      // arriving from live events cannot overtake the file completion receipt.
       const previous = host.compactionRecordWatermark.get(sessionId);
       if (
         previous === undefined ||
@@ -394,18 +368,10 @@ export async function readPersistedTranscript(
         );
     }
     const persistedTurn = persistedTurnState(envelopes);
-    // A full read is the only read that sees every launch row and every release row,
-    // so it is where a session's detached work is settled: a job paused, cancelled,
-    // or taken down with its process writes no release row, and its launch marker
-    // would otherwise stay in the file forever. The bounded run-state read may never
-    // meet the rows that name those markers, so nothing else asks about them.
     const pendingAsyncJobIds = await host.reconciledAsyncJobIds(
       sessionId,
       persistedTurn.pendingAsyncJobIds,
     );
-    // A marker a reconciliation retired is not work again just because this read met
-    // the same rows, and a marker it kept is still work however settled the rows here
-    // look -- only the runtime can say that job ended.
     const jobsQuerySucceeded =
       host.asyncJobReconciliations.get(sessionId)?.querySucceeded === true;
     const unverifiedPendingMarkers =
@@ -419,13 +385,6 @@ export async function readPersistedTranscript(
     const transcriptRunning = persistedTurn.pendingAsyncWorkOnly
       ? jobsQuerySucceeded && pendingAsyncJobIds.length > 0
       : persistedTurn.running;
-    // A new compaction record is the durable completion receipt for the requested
-    // cycle. It outranks a live `compacting` phase because that phase can remain
-    // stuck in the in-memory marker when no separate idle update is delivered.
-    // A stale launch marker the runtime has already retired is not a live turn, and
-    // an older compaction record is not a receipt for the cycle that just started.
-    // An unanswered job list is not a receipt either: compaction stays up until the
-    // background work can be checked.
     const baseline = host.compactionRecordBaseline.get(sessionId);
     const compactionCompleted =
       host.compactingSessions.has(sessionId) &&
@@ -443,12 +402,6 @@ export async function readPersistedTranscript(
       (host.workingPhaseSessions.has(sessionId) &&
         !host.runtimeIdleSessions.has(sessionId) &&
         !compactionCompleted);
-    // A transcript that has not changed since the live signal reported work is the
-    // same snapshot that signal already superseded, so it carries no news. Once the
-    // file grows and still reports no active turn, it has observed the work end and
-    // becomes the newer account. A terminal-owned session never sends
-    // gjcRunning:false, so this is sufficient evidence for that kind of session. A
-    // cycle that did emit a working phase also needs runtime idle before it settles.
     const seenSize = host.liveRunningDigests.get(sessionId);
     const transcriptAdvanced =
       seenSize !== undefined && info.size !== seenSize;
@@ -471,9 +424,6 @@ export async function readPersistedTranscript(
         host.runtimeIdleSessions.delete(sessionId);
         host.patchSessionRuntime(sessionId, { phase: undefined });
       }
-      // This read saw every row, so its account of what the session still owes
-      // replaces the latch rather than merging with it: a marker these rows no
-      // longer name has been released, and a bounded read must not resurrect it.
       host.recordPendingAsyncWork(sessionId, pendingAsyncJobIds);
     }
     const effectiveModel = persistedModelState(envelopes);
@@ -484,12 +434,6 @@ export async function readPersistedTranscript(
     ) {
       host.patchSessionRuntime(sessionId, effectiveModel);
     }
-    // A terminal-owned session gets no live phase report, so the transcript is the
-    // only place its finished compaction is recorded.
-    // `compactionCompleted` was handled before computing turnRunning so the
-    // completion receipt can settle status in this same transcript read.
-    // Read before any branch below so every read of an idle row records the size
-    // it settled at, whichever branch then runs.
     const startedNewWork =
       lifecycleCurrent &&
       host.transcriptStartedNewWork(sessionId, info.size, transcriptRunning);
@@ -503,16 +447,6 @@ export async function readPersistedTranscript(
       if (status === "unknown") {
         if (current !== "unknown") host.updateSessionStatus(sessionId, "unknown");
       } else if (status === "idle") {
-        // The transcript is written after the fact, so it reads idle for the gap
-        // between a turn starting and its first row reaching disk. That snapshot is
-        // older than the live signal and must not overrule it.
-        //
-        // A transcript that records the turn's own stop reason is different: it is
-        // evidence the turn ended, not evidence it never started. A terminal-owned
-        // session never receives gjcRunning:false, so refusing this too left the row
-        // running for the rest of the session.
-        // The terminal row predates a newly accepted compaction. Only a new
-        // compaction record or a live non-compacting phase can release it.
         if (
           (!host.compactingSessions.has(sessionId) || compactionCompleted) &&
           (transcriptAdvanced || !host.liveRunningSessions.has(sessionId))
@@ -522,9 +456,6 @@ export async function readPersistedTranscript(
           host.liveEvidenceAt.delete(sessionId);
           host.transcriptRunningSessions.delete(sessionId);
           host.discoveredRunStates.delete(sessionId);
-          // The transcript has observed the work end, which outranks the last phase
-          // GJC reported: leaving the marker set would keep rejecting every later
-          // idle report and strand the row at 진행 중.
           host.workingPhaseSessions.delete(sessionId);
           host.runtimeIdleSessions.delete(sessionId);
           host.updateSessionStatus(sessionId, "idle");
@@ -538,15 +469,8 @@ export async function readPersistedTranscript(
         host.updateSessionStatus(sessionId, "running");
       }
     } else if (startedNewWork) {
-      // A prompt this window sent owns the row's status, but only for work it can
-      // see. A turn that started while it waits -- a steer, or work typed into the
-      // terminal -- reports no live start under gjc/0.18.12, so nothing else lifts
-      // a row settled idle before it: the progress row then followed each tool
-      // card in and out, reading 완료 between them for the whole turn.
       host.updateSessionStatus(sessionId, "running");
     }
-    // A session owned by a terminal never attaches here, so its own transcript is the
-    // only place that states which model it is actually running.
     const model = lastReportedModel(rows);
     if (model && host.sessions.get(sessionId)?.modelDisplay !== model) {
       host.patchSessionRuntime(sessionId, {
@@ -576,21 +500,13 @@ export function watchSharedTranscript(host: TranscriptStoreHost, sessionId: stri
           setTimeout(() => {
             host.sharedSessionRefreshTimers.delete(sessionId);
             if (host.disposed) return;
-            // A detach closes this watcher; a callback already queued must not
-            // resurrect the transcript it just released.
             if (host.sharedSessionWatchers.get(sessionId) !== watcher) return;
             const previousItems = host.transcripts.get(sessionId);
             void host.readPersistedTranscript(sessionId).then((items) => {
               if (!items || host.disposed) return;
               const installed = host.installTranscript(sessionId, items);
               host.publishTranscriptSync(sessionId, previousItems, installed);
-              // External terminal sessions do not publish usage events to this
-              // renderer. Re-query after transcript changes so the first response
-              // following compaction replaces the pending usage indicator immediately.
               void host.refreshContextUsage(sessionId);
-              // A terminal-only row outside discovery has no run-state watcher of
-              // its own, and the transcript read above never promotes idle to
-              // running. Without this its status stays where it was opened.
               if (host.terminalOnlySessions.has(sessionId))
                 void host.republishRunState(sessionId);
             });
@@ -604,17 +520,9 @@ export function watchSharedTranscript(host: TranscriptStoreHost, sessionId: stri
     });
     host.sharedSessionWatchers.set(sessionId, watcher);
   } catch {
-    // Initial transcript loading still works when the filesystem cannot be watched.
   }
 }
 
-/**
- * Publish a transcript rescan as the items that actually changed.
- *
- * Ordinary changes go out as individual rows. When a rescan cannot be expressed
- * as appended or changed rows, invalidate the renderer's bounded snapshot so it
- * can reload a fresh page instead of shipping the full history over IPC.
- */
 export function publishTranscriptSync(
   host: TranscriptStoreHost,
   sessionId: string,
@@ -623,7 +531,6 @@ export function publishTranscriptSync(
 ): void {
   const invalidate = (): void => invalidateDesktopTranscript(host, sessionId);
 
-  // No prior history, or a shorter one because compaction rewrote it.
   if (!previous || previous.length > items.length) {
     invalidate();
     return;
@@ -631,30 +538,15 @@ export function publishTranscriptSync(
   const dirtyRows = host.dirtyTranscriptRows.get(sessionId);
   const snapshots = host.toolSnapshots.get(sessionId);
 
-  // A row can also disappear without the history getting shorter: a live row the
-  // rebuild recorded under its own id, or one the ended turn never recorded. An
-  // appended event cannot take a row away, so a history that dropped one must
-  // invalidate the renderer's snapshot and let it reload a bounded page.
   const present = new Set(items.map((item) => item.id));
   if (previous.some((item) => !present.has(item.id))) {
     invalidate();
     return;
   }
 
-  // Rows already published can still change -- a tool call gains its result, a
-  // streamed message settles -- and parallel calls settle out of order, so an
-  // unchanged row after a changed one proves nothing. The scan checks every row
-  // in the bounded window and collects each difference instead of stopping at
-  // the first row that happens to still match.
   const shared = Math.min(previous.length, items.length);
   const windowStart = Math.max(0, shared - TRANSCRIPT_RESCAN_WINDOW);
   const changedIndices: number[] = [];
-  // The durable transcript is append-only. A row can still change in place when
-  // a tool result lands on an old call row, so an id-only tail check missed
-  // parallel completions (#97). Compare a bounded recent window plus rows that
-  // live edits marked dirty or that still have a live tool snapshot; every
-  // other row is immutable once written. Identity changes cannot be expressed
-  // as appended items, so they still invalidate the whole view.
   for (let index = 0; index < shared; index += 1) {
     const before = previous[index];
     const after = items[index];
@@ -672,14 +564,12 @@ export function publishTranscriptSync(
     }
     if (!sameTranscriptItem(before, after)) changedIndices.push(index);
   }
-  // Additions after the shared prefix are always new rows.
   for (let index = shared; index < items.length; index += 1)
     changedIndices.push(index);
   if (changedIndices.length === 0) {
     host.dirtyTranscriptRows.delete(sessionId);
     return;
   }
-  // For many changed rows, invalidation avoids a burst of events.
   if (changedIndices.length > 16) {
     invalidate();
     return;
@@ -694,10 +584,6 @@ export function publishTranscriptSync(
   host.dirtyTranscriptRows.delete(sessionId);
 }
 
-/**
- * Inline the GJC blob store bytes so an image a tool read, or a prompt carried,
- * renders in the transcript.
- */
 export async function resolveToolImages(host: TranscriptStoreHost, items: TranscriptItem[]): Promise<void> {
   const blobDirectory = path.join(
     path.resolve(
@@ -752,22 +638,6 @@ export async function resolveToolImages(host: TranscriptStoreHost, items: Transc
   );
 }
 
-/**
- * Install a transcript read as this session's account, keeping what only this
- * process observed.
- *
- * A durable read is authoritative over recorded rows, but it cannot speak for a
- * live plan, for a todo snapshot this window queried, or for a row the live wire
- * produced while the file that records it was still behind: a streamed reply, a
- * reasoning block, or a tool card whose call has not been written yet. Replacing
- * the transcript wholesale deleted those rows, and the sync that followed carried
- * a shorter history -- which the renderer reads as a rewrite -- so a streamed
- * block vanished until the turn that produced it finished and the file caught up.
- *
- * A retained row goes back to the position it held, is retired rather than
- * duplicated the moment the read accounts for its block, and is dropped when the
- * read shows the turn it belongs to ended without recording it.
- */
 export function installTranscript(
   host: TranscriptStoreHost,
   sessionId: string,
@@ -794,8 +664,6 @@ export function installTranscript(
   }
   const previous = host.transcripts.get(sessionId) ?? [];
   const ids = new Set(items.map((item) => item.id));
-  // App-owned views the durable read never carries: the plan the runtime reported
-  // and the todo snapshot this window queried.
   const appOwned = [
     host.sessionPlans.get(sessionId),
     host.sessionTodoSnapshots.get(sessionId)?.row,
@@ -825,10 +693,6 @@ export function installTranscript(
     if (!isLiveOnlyRow(row) && !pendingUserEcho) continue;
     const twin = durableTwinOf(items, row);
     if (twin) {
-      // The block this row streamed is now recorded under the read's own id, so
-      // the deltas still addressed to the id the wire invented are handed to the
-      // row that holds it. Without that they would find no row to append to and
-      // the rest of the block would be dropped.
       if (host.activeAssistantMessages.get(sessionId) === row.id)
         host.activeAssistantMessages.set(sessionId, twin.id);
       if (host.activeThoughts.get(sessionId) === row.id)
@@ -866,11 +730,6 @@ export async function refreshTranscriptFromFile(host: TranscriptStoreHost, sessi
   host.publishTranscriptSync(sessionId, previous, installed);
 }
 
-/**
- * Notes the transcript size at the moment live work was reported. A read failure
- * leaves no baseline, which makes the next transcript snapshot authoritative --
- * the safe direction, since the alternative is a row stuck on running.
- */
 export async function rememberLiveRunningTranscriptSize(
   host: TranscriptStoreHost,
   sessionId: string,
@@ -882,11 +741,9 @@ export async function rememberLiveRunningTranscriptSize(
     if (host.liveRunningSessions.has(sessionId))
       host.liveRunningDigests.set(sessionId, info.size);
   } catch {
-    // No baseline recorded: the transcript wins next time.
   }
 }
 
-/** Counts compactions already recorded on disk, or reports an unavailable baseline. */
 export async function persistedCompactionCount(
   host: TranscriptStoreHost,
   sessionId: string,
@@ -899,20 +756,10 @@ export async function persistedCompactionCount(
       await host.readTranscriptEnvelopes(filePath, info),
     );
   } catch {
-    // Zero means the transcript was read and contained no compactions. Treating
-    // an I/O failure as zero lets any historical record falsely finish new work.
     return undefined;
   }
 }
 
-/**
- * The transcripts the renderer currently holds.
- *
- * Opening a session attaches it and starts a tail reader and a tool observer.
- * The renderer keeps only three transcripts, so sessions outside this set are
- * released after a grace period instead of keeping those processes for the rest
- * of the app's lifetime. A running turn is always retained.
- */
 export function watchTranscripts(host: TranscriptStoreHost, sessionIds: readonly string[]): void {
   const next = new Set(
     sessionIds.filter((sessionId): sessionId is string =>

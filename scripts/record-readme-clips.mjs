@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * Records the README media from the renderer running on the built-in mock backend
- * (`?backend=mock&sample=readme`, the English sample in src/backend/mock-sample-readme.ts).
- * Nothing here touches real sessions or ~/.gjc, and no Electron app is started.
- *
- *   CLIP_PORT=5198 PLAYWRIGHT_CORE=... CHROME=... FFMPEG=... \
- *     node scripts/record-readme-clips.mjs [scene ...]
- *
- * Start the dev server first: `npx vite --port 5198 --strictPort`.
- * Scenes: the feature clips (feature-*.gif), `demo` (demo.gif, demo.mp4) and the two stills
- * (`question-dark`, `done-light`). With no argument every scene is recorded.
- * A clip is back-to-back screenshots taken from the moment its `run` begins, encoded
- * to a GIF in docs/media. The new-session dialog and the empty window offer every agent only
- * where the desktop app runs terminals, so the agent scenes hand those two screens a
- * stand-in for the host's agent list (`AGENTS`); nothing else in the page sees it.
- */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,17 +11,14 @@ const port = process.env.CLIP_PORT ?? "5198";
 const outDir = process.env.CLIP_OUT ?? join(root, "docs", "media");
 const workDir = process.env.CLIP_WORK ?? join(tmpdir(), "peacock-readme-clips");
 const ffmpeg = process.env.FFMPEG ?? "ffmpeg";
-// Wide enough for the model picker (726px) to open without scrolling the window.
 const WIDTH = 1200;
 const HEIGHT = 713;
 const GIF_WIDTH = 960;
 const GIF_FPS = 14;
 const SCALE = Number(process.env.CLIP_SCALE ?? 1);
-// The demo is recorded larger and shrunk for its GIF; its stills are 1.25x of this.
 const DEMO_WIDTH = 1280;
 const DEMO_HEIGHT = 760;
 
-// What the scripted request says: keep in step with DEMO_REQUEST in the sample.
 const DEMO_REQUEST = /DEMO_REQUEST = "([^"]+)"/u.exec(
   readFileSync(join(root, "src", "backend", "mock-sample-readme.ts"), "utf8"),
 )?.[1];
@@ -56,7 +37,6 @@ const { chromium } = requirePlaywright(process.env.PLAYWRIGHT_CORE ?? "playwrigh
 
 const hold = (ms) => new Promise((done) => setTimeout(done, ms));
 
-// A ring that follows the pointer, since a video does not draw the OS cursor.
 const POINTER = `(() => {
   const ring = document.createElement("div");
   ring.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;background:rgba(240,100,22,.3);border:2px solid #ff9238;left:-60px;top:-60px;transition:transform .12s";
@@ -66,10 +46,6 @@ const POINTER = `(() => {
   addEventListener("mouseup", () => { ring.style.transform = "scale(1)"; }, true);
 })();`;
 
-/**
- * English UI, the theme the scene wants and, for the agent scenes, a host stand-in. Only
- * the files that list agents see it; the rest of the page keeps running as a plain browser.
- */
 function pageSetup({ language, theme, agents }) {
   localStorage.setItem("gajae:language", language);
   localStorage.setItem("gajae:theme", theme);
@@ -147,7 +123,6 @@ const scenes = {
         await press(page, dialog.locator(".agent-options label", { hasText: name }));
         await hold(1300);
         if (name === "Oh My Pi") {
-          // omp offers its own chat next to the terminal
           await press(page, dialog.locator(".session-kind-switch").getByText("Chat", { exact: true }));
           await hold(1200);
         }
@@ -282,7 +257,6 @@ const scenes = {
     ready: (page) => sessionRow(page, SESSIONS.notes).waitFor(),
     async setup(page) {
       await openSession(page, SESSIONS.notes);
-      // The picker opens a few pixels wider than the window and would scroll the shell sideways.
       await page.addStyleTag({
         content: ".app-shell { overflow-x: clip !important; } .model-catalog-picker { left: -24px !important; }",
       });
@@ -352,7 +326,6 @@ const scenes = {
   },
 };
 
-/** Screenshots the page back to back until stopped; each frame keeps its capture time. */
 function startCapture(page, dir) {
   const frames = [];
   let running = true;
@@ -446,7 +419,6 @@ async function recordFeature(browser, name) {
   console.log(`${scene.out}  ${size(gif)}  ${(capture.length / 1000).toFixed(1)} s  captured ${fps} fps`);
 }
 
-/** Types the scripted request into the retry session and returns once it runs. */
 async function sendDemoRequest(page) {
   await openSession(page, SESSIONS.retry);
   await hold(1800);
@@ -501,7 +473,6 @@ async function recordDemo(browser) {
   console.log(`demo.gif ${size(gif)}, demo.mp4 ${size(mp4)}  ${(capture.length / 1000).toFixed(1)} s  captured ${fps} fps`);
 }
 
-/** A still of the scripted request at the point `until` names, at 1.25x. */
 async function recordStill(browser, { out, theme, until }) {
   const { context, page } = await newPage(browser, {
     query: "sample=readme",
@@ -520,7 +491,6 @@ async function recordStill(browser, { out, theme, until }) {
     await answerDemoQuestion(page);
     await finishedDemo(page);
     await hold(1800);
-    // open the turn's work log and the goal's tasks, so the still shows what the run did
     await page.getByText("Work log", { exact: true }).click();
     await hold(600);
     await page.getByText("Make the router client resilient", { exact: true }).click();

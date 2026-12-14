@@ -52,9 +52,6 @@ function gateRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-// The row gjc 0.19.0 lists for the ralplan final-plan ask: `questionToGate`
-// (modes/shared/agent-wire/deep-interview-gate.ts) with
-// `workflowGate: { stage: "ralplan", kind: "approval" }` (tools/ask.ts).
 function ralplanApprovalGate(overrides: Record<string, unknown> = {}) {
   const labels = ["Refine further", "Approve execution via ultragoal", "Stop here"];
   return gateRow({
@@ -196,7 +193,6 @@ describe("workflow question mapping", () => {
     expect(
       questionFromGateRecord("s1", ralplanApprovalGate({ stage: "deep-interview" })),
     ).toBeUndefined();
-    // The decision-schema builder (`approvalGate`) carries no ask stage_state.
     expect(
       questionFromGateRecord("s1", ralplanApprovalGate({
         context: { title: "Approve the plan?" },

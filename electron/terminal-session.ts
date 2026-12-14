@@ -67,9 +67,7 @@ export interface PtyProcess {
 }
 
 export interface LoginShellOptions {
-  /** The app's locale (`ko`, `en-US`), for the UTF-8 LANG a launch without one gets. */
   locale?: string;
-  /** The resolved terminal background, for CLI auto themes. */
   colorScheme?: TerminalColorScheme;
   cwd?: string;
   cols?: number;
@@ -121,10 +119,6 @@ export class LoginShellSession {
     });
   }
 
-  /**
-   * Applies one control frame. Unknown frames and input after exit are ignored
-   * so a late renderer message cannot throw in the main process.
-   */
   handle(frame: TerminalControlFrame): void {
     if (this.exited || this.disposed) return;
     if (frame.t === "i") {
@@ -153,22 +147,18 @@ export class LoginShellSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    // A paused reader still needs to observe the child going away.
     try {
       this.pty.resume();
     } catch {
-      // The process is already gone.
     }
     try {
       this.pty.kill();
     } catch {
-      // The process is already gone.
     }
     this.killTimer = setTimeout(() => {
       try {
         this.pty.kill("SIGKILL");
       } catch {
-        // The process is already gone.
       }
     }, 2000);
     this.killTimer.unref?.();
@@ -217,10 +207,6 @@ function defaultSpawn(
   return spawnNative(file, args, options);
 }
 
-/**
- * The environment of an in-app shell: this process's, as a terminal. A launch from the Dock has
- * no LANG (see {@link withUtf8Locale}); without one the shell would run in the C locale.
- */
 export function ptyEnvironment(
   source: NodeJS.ProcessEnv,
   cwd: string,

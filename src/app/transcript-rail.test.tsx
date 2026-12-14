@@ -42,7 +42,6 @@ describe("TranscriptRail", () => {
     onJump = vi.fn(),
   ): Promise<HTMLDivElement> {
     host = document.createElement("div");
-    // The rail measures its parent as the pane.
     Object.defineProperty(host, "offsetWidth", { configurable: true, get: () => paneWidth });
     document.body.append(host);
     root = createRoot(host);
@@ -52,7 +51,6 @@ describe("TranscriptRail", () => {
     return host;
   }
 
-  // React reads mouseenter off mouseover, so that is what a pointer coming in dispatches.
   async function hover(element: Element | undefined): Promise<void> {
     await act(async () => {
       element?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));

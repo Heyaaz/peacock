@@ -1,10 +1,7 @@
 import { IDLE_TIMEOUT_MS, PING, PONG } from "./wire/index.js";
 
-/** The clocks and timers a wake watch reads; tests pass fake time. */
 export interface WakeClock {
-  /** Wall time in ms (`Date.now`): jumps forward over a real suspend, and moves on NTP or a manual change. */
   wall(): number;
-  /** Monotonic time in ms (`performance.now`): runs through a stopped process, and on Linux and macOS stops in a suspend. */
   mono(): number;
   every(ms: number, tick: () => void): () => void;
   after(ms: number, fire: () => void): () => void;
@@ -24,23 +21,13 @@ export const systemWakeClock: WakeClock = {
 };
 
 export const WAKE_TICK_MS = 2_000;
-/** A tick this much later than due on either clock means the machine slept, the process was stopped, or the clock moved. */
 export const WAKE_JUMP_MS = 10_000;
-/** How long the one ping after a wake may go unanswered before the link counts as lost. */
 export const WAKE_PROBE_MS = 3_000;
 
 export type WatchedSocket = Pick<WebSocket, "readyState" | "send" | "addEventListener" | "removeEventListener">;
 
 const OPEN = 1;
 
-/**
- * Calls `onLost` when `ws` cannot have survived a sleep (#3485). A timer ticks every 2 s; a tick more than 10 s late on
- * the wall clock or the monotonic clock is a wake. Monotonic time that ran on past the relay's 90 s reap (a stopped
- * process, or a suspend on a system whose monotonic clock runs through it) means the relay has already dropped the
- * socket, so it is lost at once. Any other wake, a wall-clock change without sleep included, sends one `ping` and loses
- * the socket only when no `pong` came back within 3 s: a healthy link costs one ping and nothing else. The relay sees a
- * ping or a fresh connection, both of which it already handles, so the wire is unchanged.
- */
 export function watchWake(
   ws: WatchedSocket,
   onLost: (reason: string) => void,

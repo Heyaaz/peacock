@@ -2,12 +2,6 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { GeneratedFilePreview } from "../shared/agent-contract.js";
 
-/**
- * Reads a generated file for the preview pane.
- *
- * The requested path is resolved against the session workspace and must remain
- * inside it; the extension decides which bounded encoding is safe to send.
- */
 export async function previewGeneratedFile(
   workspaceDirectory: string,
   requestedPath: string,

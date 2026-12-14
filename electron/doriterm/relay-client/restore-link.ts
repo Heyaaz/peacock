@@ -4,12 +4,10 @@ import { WebSocketLink } from "./websocket-link.js";
 import { HOST_ID_PATTERN } from "./wire/identity.js";
 
 interface RestoreLinkOptions {
-  /** As for every relay socket: the default honours the proxy variables a Bun deployment sets. */
   readonly createSocket?: CreateSocket;
   readonly timeoutMs?: number;
 }
 
-/** Open only the separately budgeted relay route. Never fall back to an ordinary client socket. */
 export async function restoreLink(
   relayUrl: string,
   hostId: string,
@@ -27,7 +25,6 @@ export async function restoreLink(
     await promise;
     return link;
   } catch (error) {
-    // The link closes only an open wire, so a handshake the relay never completes is ended here.
     if (wire.readyState === WebSocket.CONNECTING) wire.close();
     link.close();
     throw error;
@@ -38,7 +35,6 @@ export async function restoreLink(
   }
 }
 
-/** Subscribe before writing so a fast peer cannot race the reply. */
 export async function readRestoreMessage(
   link: ByteLink,
   expected: number,

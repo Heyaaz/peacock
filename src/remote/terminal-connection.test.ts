@@ -3,10 +3,6 @@ import { REMOTE_API, type RemoteTerminalViewEnd } from "../../shared/remote-prot
 import { RemoteClient, RemoteRequestError, type SseFrame, type TokenStorage } from "./client";
 import { inputChunk, isAutomaticReply, openRemoteTerminal } from "./terminal-connection";
 
-/**
- * A phone's live view of another computer's terminal (mobile M4), on the phone's side: typing goes one request
- * at a time, in order, never twice; the stream's frames and refusals become the view's ends.
- */
 
 afterEach(() => {
   vi.useRealTimers();
@@ -144,7 +140,6 @@ describe("openRemoteTerminal", () => {
   it("never splits a surrogate pair between two requests", async () => {
     const live = view();
     live.frame("hello", { attachId: ATTACH, cols: 80, rows: 24 });
-    // the 8192nd code unit is the first half of an emoji
     const paste = `${"x".repeat(8191)}😀${"y".repeat(10)}`;
     live.connection.send(paste);
     live.posts[0]!.resolve({ applied: true, seq: 1 });
@@ -152,7 +147,6 @@ describe("openRemoteTerminal", () => {
     const sent = live.posts.map((post) => post.input.data);
     expect(sent).toEqual(["x".repeat(8191), `😀${"y".repeat(10)}`]);
     expect(sent.join("")).toBe(paste);
-    // no request ends on a first half or starts on a second
     expect(sent.some((part) => /[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/u.test(part))).toBe(false);
   });
 

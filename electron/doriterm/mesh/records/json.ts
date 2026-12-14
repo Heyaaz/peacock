@@ -1,4 +1,3 @@
-// I-JSON (RFC 7493) as the door needs it: well-formed text, no duplicate member names, every number a safe integer.
 
 export type JsonObject = Readonly<Record<string, unknown>>;
 
@@ -12,7 +11,6 @@ function onlySafeIntegers(value: unknown): boolean {
   return true;
 }
 
-/** Scans text that already parsed as JSON for an object with the same member name twice (after unescaping). */
 function hasDuplicateMember(text: string): boolean {
   const objects: (Set<string> | undefined)[] = [];
   let expectName = false;

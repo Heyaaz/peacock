@@ -38,18 +38,12 @@ function bindScroll(element: HTMLElement) {
   });
 }
 
-/**
- * A reveal (a mark on the turn rail, a search hit) is a request that is carried out once. A
- * reply streaming under it rebuilds the rows on every chunk, and that must not start the request
- * over: it would never finish, and every chunk would pull the view back to the target.
- */
 describe("a reveal while the reply streams", () => {
   let root: Root | undefined;
   let host: HTMLDivElement | undefined;
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-    // A frame is 16ms, as it is on screen: the reveal runs for a few hundred ms of real time.
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
       setTimeout(() => callback(performance.now()), 16) as unknown as number,
     );
@@ -101,7 +95,6 @@ describe("a reveal while the reply streams", () => {
     return {
       scroller,
       scrolls,
-      /** A chunk of the reply arrives every frame. */
       stream: async (chunks: number) => {
         for (let index = 0; index < chunks; index += 1) {
           reply += " 더";

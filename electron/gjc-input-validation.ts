@@ -18,16 +18,8 @@ import { normalizeRulePrefix } from "../shared/command-rules.js";
 import { safeBranchName, safeModelPreset } from "../shared/parallel-run.js";
 import { checkedPullRequestInput } from "../shared/pull-request.js";
 import type { PullRequestInput } from "../shared/pull-request.js";
+import type { ModelSettingsChange } from "../shared/model-settings.js";
 
-/**
- * Input validation shared by the Electron IPC surface and the remote access
- * server.
- *
- * Both entry points accept the same renderer-shaped payloads, and both must
- * reject the same things: unbounded strings, control characters, renderer-
- * supplied native paths, mismatched attachment metadata. Keeping one copy means
- * a fix to a validation rule cannot land on only one of the two doors.
- */
 
 export function requiredString(value: unknown, label: string): string {
   const hasControlCharacter =
@@ -66,11 +58,6 @@ export function attachmentName(value: unknown): string {
   return value;
 }
 
-/**
- * What a terminal or chat session may ask of its folder: to run in it as it is, or in a new
- * worktree of its repository on a branch of its own. A branch that must already exist, and a
- * fork's pull request, are GJC's.
- */
 export function terminalIsolation(candidate: {
   isolation?: unknown;
   worktreeBranch?: unknown;
@@ -90,10 +77,6 @@ export function terminalIsolation(candidate: {
   };
 }
 
-/**
- * A terminal session (herdr): an agent other than GJC, or a shell, in a folder as it is or in
- * a new worktree, with launch options its agent takes and a screen it has.
- */
 function herdrSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
   const agentKind = candidate.agentKind === undefined ? "shell" : candidate.agentKind;
   if (!isAgentKindId(agentKind) || agentKind === "gjc") throw new Error("Terminal session agent is invalid");
@@ -122,7 +105,6 @@ function herdrSessionInput(candidate: Record<string, unknown>): CreateSessionInp
   };
 }
 
-/** An omp RPC chat (design §10): omp, in a folder as it is or in a new worktree, with the launch options omp takes. */
 function ompRpcSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
   if (candidate.agentKind !== undefined && candidate.agentKind !== "omp") throw new Error("An omp chat runs omp");
   if (candidate.title !== undefined && typeof candidate.title !== "string") throw new Error("Session title must be a string");
@@ -148,7 +130,6 @@ function ompRpcSessionInput(candidate: Record<string, unknown>): CreateSessionIn
   };
 }
 
-/** An Antigravity ACP chat: Antigravity, in a folder as it is or in a new worktree, with its launch options. */
 function antigravityAcpSessionInput(candidate: Record<string, unknown>): CreateSessionInput {
   if (candidate.agentKind !== undefined && candidate.agentKind !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
   if (candidate.title !== undefined && typeof candidate.title !== "string") throw new Error("Session title must be a string");
@@ -191,7 +172,6 @@ export function createSessionInput(value: unknown): CreateSessionInput {
     surface?: unknown;
     launch?: unknown;
   };
-  // an older window names a terminal session's runtime `terminal`; `hermes` is the mock backend's only
   const runtime = normalizeRuntimeKind(candidate.runtime);
   if (runtime === "herdr") return herdrSessionInput(candidate);
   if (runtime === "omp-rpc") return ompRpcSessionInput(candidate);
@@ -277,7 +257,6 @@ export function createSessionInput(value: unknown): CreateSessionInput {
 function parseWorktreePull(value: unknown): WorktreePull | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { remote, number } = value as { remote?: unknown; number?: unknown };
-  // The remote name reaches `git fetch` as an argument, so it may not look like an option.
   if (
     typeof remote !== "string" ||
     remote.length > 100 ||
@@ -384,7 +363,6 @@ function optionalQuestionText(value: unknown, label: string): string | undefined
   return value;
 }
 
-/** Shared IPC/remote shape checks; authority is validated against the live question. */
 export function questionSubmission(value: unknown): QuestionSubmission {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Question answer is required");
@@ -464,7 +442,6 @@ export function toolDecision(value: unknown): ToolDecision {
   };
 }
 
-/** The title and body of a pull request, from a payload that is only as trustworthy as the window. */
 export function pullRequestInput(value: unknown): PullRequestInput {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Pull request must be an object");
@@ -475,6 +452,67 @@ export function pullRequestInput(value: unknown): PullRequestInput {
   if (typeof candidate.title !== "string" || typeof candidate.body !== "string")
     throw new Error("Pull request title and body must be strings");
   return checkedPullRequestInput({ title: candidate.title, body: candidate.body });
+}
+
+const MODEL_ROLE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
+const MODEL_PRESET_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
+const MODEL_THINKING = /^[a-z]{2,16}$/u;
+
+function modelRoleId(value: unknown): string {
+  const role = requiredString(value, "Model role");
+  if (!MODEL_ROLE_ID.test(role)) throw new Error("Model role is invalid");
+  return role;
+}
+
+function modelSelectorList(value: unknown, label: string, max: number): string[] {
+  if (!Array.isArray(value) || value.length > max) throw new Error(`${label} must be a list of at most ${max} models`);
+  return value.map((entry) => requiredString(entry, "Model"));
+}
+
+export function modelSettingsChange(value: unknown): ModelSettingsChange {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Model settings change must be an object");
+  const candidate = value as Record<string, unknown>;
+  const only = (...keys: string[]): void => {
+    for (const key of Object.keys(candidate)) if (key !== "type" && !keys.includes(key)) throw new Error("Model settings change contains an unknown field");
+  };
+  switch (candidate.type) {
+    case "role": {
+      only("role", "model", "thinking");
+      const thinking = candidate.thinking;
+      if (thinking !== undefined && thinking !== null && (typeof thinking !== "string" || !MODEL_THINKING.test(thinking)))
+        throw new Error("Thinking level is invalid");
+      return {
+        type: "role",
+        role: modelRoleId(candidate.role),
+        model: candidate.model === null ? null : requiredString(candidate.model, "Model"),
+        ...(thinking === undefined ? {} : { thinking }),
+      };
+    }
+    case "fallbacks":
+      only("role", "chain");
+      return { type: "fallbacks", role: modelRoleId(candidate.role), chain: modelSelectorList(candidate.chain, "Fallback chain", 16) };
+    case "cycle": {
+      only("order");
+      if (!Array.isArray(candidate.order) || candidate.order.length > 32) throw new Error("Model cycle must be a list of at most 32 roles");
+      return { type: "cycle", order: candidate.order.map(modelRoleId) };
+    }
+    case "compaction": {
+      only("model", "tokens");
+      const tokens = candidate.tokens;
+      if (tokens !== null && (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0 || tokens > 1_000_000_000))
+        throw new Error("Compaction tokens must be a positive whole number or null");
+      return { type: "compaction", model: requiredString(candidate.model, "Model"), tokens };
+    }
+    case "save-preset":
+    case "apply-preset": {
+      only("name");
+      const name = requiredString(candidate.name, "Preset name");
+      if (!MODEL_PRESET_NAME.test(name)) throw new Error("Preset name is invalid");
+      return { type: candidate.type, name };
+    }
+    default:
+      throw new Error("Unknown model settings change");
+  }
 }
 
 export function gitPaths(value: unknown): string[] {

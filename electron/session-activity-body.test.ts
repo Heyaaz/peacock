@@ -9,8 +9,6 @@ import {
 
 describe("announcesSessionActivity", () => {
   it("announces a finished turn even while the window has focus", () => {
-    // A long run usually ends while the user is reading something else on
-    // screen, so a focused window must not swallow another session's outcome.
     expect(announcesSessionActivity("completed", true, false)).toBe(true);
     expect(announcesSessionActivity("failed", true, false)).toBe(true);
     expect(announcesSessionActivity("permission", true, false)).toBe(true);
@@ -35,8 +33,6 @@ describe("announcesSessionActivity", () => {
 
 describe("sessionActivityBody", () => {
   it("names the session that finished", () => {
-    // "백그라운드 작업이 완료되었습니다." gave no clue which of several running
-    // sessions to open.
     expect(
       sessionActivityBody({ title: "gjc-bot", category: "completed" }),
     ).toBe("gjc-bot: 작업을 마쳤습니다.");

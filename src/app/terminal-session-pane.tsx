@@ -14,7 +14,6 @@ const MIN_SPLIT_RATIO = 0.2;
 const MAX_SPLIT_RATIO = 0.8;
 const DEFAULT_SPLIT_RATIO = 0.5;
 
-/** Remembers each session's split direction across session switches during the app run. */
 const sessionSplits = new Map<string, SplitDirection>();
 
 export function clearRememberedSplits(): void {
@@ -40,17 +39,9 @@ function writeSplitRatio(ratio: number): void {
   try {
     window.localStorage.setItem(SPLIT_RATIO_KEY, String(Math.round(clampRatio(ratio) * 1000) / 1000));
   } catch {
-    // ignore storage errors
   }
 }
 
-/**
- * A terminal session in place of a conversation: its title, folder, and terminal.
- * Supports draggable side-by-side / top-bottom split panes (remembered per session), and, beside
- * the terminal, the embedded browser pane, the read-only file viewer, the git diff panel and the
- * list of panels that opens them. The header holds one button for those panels (the shell decides
- * what it does, as in the chat's header); the split buttons stay, because splitting is the terminal's own.
- */
 export function TerminalSessionPane({
   session,
   git = null,
@@ -66,25 +57,15 @@ export function TerminalSessionPane({
   splitEnabled = false,
 }: {
   session: AgentSession;
-  /** The folder's git status, when the session offers it. */
   git?: GitStatusSnapshot | null;
-  /** Whether the session offers the changed-files panel at all. */
   changedFiles?: boolean;
   diffOpen?: boolean;
-  /** The changed-files panel, drawn while the session offers it and `diffOpen`. */
   panel?: ReactNode;
-  /** Notices scoped to the terminal pane, drawn inside the terminals' box so side panels cannot cover them. */
   toasts?: ReactNode;
-  /** Whether a panel or the list of panels is open on the right: the panel button is pressed then. */
   panelsOpen?: boolean;
-  /**
-   * Opens the list of panels, or closes the panels that are open (panel-launcher.tsx). Absent where
-   * the session has nothing to open, and then the header has no panel button.
-   */
   onTogglePanels?: () => void;
   onOpenUrl?: (url: string) => void;
   onOpenFilePath?: (filePath: string) => void;
-  /** The browser, the file viewer or the list of panels, whichever the shell has up beside the terminal. */
   extraPanel?: ReactNode;
   splitEnabled?: boolean;
 }) {
@@ -208,11 +189,6 @@ export function TerminalSessionPane({
         )}
       </header>
       <div className="workspace-body">
-        {/*
-          One structure for every split, so choosing or closing a split never moves the first terminal
-          to a different place in the tree (React would unmount it, and its shell view with it). Only
-          the resizer and second pane come and go.
-        */}
         <div
           ref={containerRef}
           className={`terminal-split-container terminal-split-container--${split}${resizing ? " is-resizing" : ""}`}

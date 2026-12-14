@@ -1,21 +1,18 @@
 import { PayloadError } from "./payloads.js";
 import { SUITE_RECORD_MAX } from "./suite-record.js";
 
-/** The first byte of a client's first message (contract v1.3 "Session kinds"). */
 export const SessionKind = { Session: 0x01, PairCode: 0x02, PairLink: 0x03 } as const;
 export type SessionKind = (typeof SessionKind)[keyof typeof SessionKind];
 
 export const SID_LENGTH = 16;
 export const SHARE_LENGTH = 32;
 
-/** Inclusive byte bounds of a client's first message, kind byte included (contract v1.3 "Message sizes"). */
 const FIRST_BOUNDS: Readonly<Record<SessionKind, readonly [number, number]>> = {
   [SessionKind.Session]: [105, 4449],
   [SessionKind.PairCode]: [164, 401],
   [SessionKind.PairLink]: [116, 353],
 };
 
-/** The host's first message: Noise message 2 (an ephemeral key, a line and its tag), after `Yb` for pair-code. */
 const REPLY_MAX = 304;
 const REPLY_MIN = 32 + 16;
 
@@ -31,7 +28,6 @@ export type FirstMessage =
       readonly noise: Uint8Array;
     };
 
-/** Splits a client's first message by its kind byte; an unknown kind or a size outside the kind's bounds throws. */
 export function splitFirstMessage(bytes: Uint8Array): FirstMessage {
   const kind = bytes[0];
   if (!isSessionKind(kind)) throw new PayloadError("unknown session kind");
@@ -43,10 +39,6 @@ export function splitFirstMessage(bytes: Uint8Array): FirstMessage {
   return { kind, sid, ya, noise: bytes.subarray(1 + SID_LENGTH + SHARE_LENGTH) };
 }
 
-/**
- * Checks the host's first message size for `kind`: a pair-code reply carries a 32-byte share before message 2, and a
- * reply to a message 1 that carried `"pq":1` may carry a suite record after its line (contract v1.14).
- */
 export function checkReplySize(
   kind: SessionKind,
   bytes: Uint8Array,

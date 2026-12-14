@@ -11,7 +11,6 @@ import {
   type TranscriptViewportAnchor,
 } from "./transcript";
 
-// happy-dom defines element geometry on different levels of the prototype chain.
 function owner(name: string): HTMLElement {
   let proto: object | null = HTMLDivElement.prototype;
   while (proto && !Object.getOwnPropertyDescriptor(proto, name)) proto = Object.getPrototypeOf(proto);
@@ -177,9 +176,6 @@ describe("gesture window follow latch", () => {
   });
 
   it("opens rows that come back from the empty state on the newest one in the same commit", async () => {
-    // An evicted transcript is read again, so the conversation passes through the empty
-    // state and mounts a new scroll element. Geometry is stubbed on the prototype because
-    // that element only exists inside the commit being tested.
     const tops = new WeakMap<Element, number>();
     const scroller = (element: Element): boolean => element.classList.contains("transcript");
     vi.spyOn(owner("scrollHeight"), "scrollHeight", "get").mockImplementation(function (this: Element) {
@@ -215,11 +211,7 @@ describe("gesture window follow latch", () => {
   });
 
   it("lays a transcript that mounts again out on the heights its rows were measured at", async () => {
-    // Opening a session that shows its terminal unmounts the transcript. Coming back on the
-    // row estimate put the bottom a screen above the newest message in a real session.
     const scroller = (element: Element): boolean => element.classList.contains("transcript");
-    // The scroller is as tall as the layout the virtualizer committed, so the first bottom
-    // written after mounting shows which heights that layout used.
     const writes: number[] = [];
     vi.spyOn(owner("offsetHeight"), "offsetHeight", "get").mockImplementation(function (this: Element) {
       if (scroller(this)) return 400;
@@ -260,8 +252,6 @@ describe("gesture window follow latch", () => {
   });
 
   describe("reading position across sessions", () => {
-    // Every row is 700px in a 400px viewport. Rows sit at their transforms, and the scroller
-    // and its content report the positions a real layout would.
     function stubLayout(): void {
       const tops = new WeakMap<Element, number>();
       const scroller = (element: Element): boolean => element.classList.contains("transcript");
@@ -351,7 +341,6 @@ describe("gesture window follow latch", () => {
         const back = await show("read-1", first);
         expect(back.scrollTop).toBe(2_150);
         expect(back.dataset.away).toBe("true");
-        // The session that was left on its newest message opens on it again.
         expect((await show("read-2", second)).scrollTop).toBe(3_500 - 400);
       } finally {
         vi.restoreAllMocks();
@@ -390,8 +379,6 @@ describe("gesture window follow latch", () => {
       element.dispatchEvent(new WheelEvent("wheel", { deltaY: -24, bubbles: true, cancelable: true }));
       element.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
-    // happy-dom does not perform layout for the virtualizer, so provide the mounted
-    // row geometry the real scroller reports before a user asks to load its prefix.
     const slot = document.createElement("div");
     slot.className = "transcript-slot";
     slot.dataset.index = "0";

@@ -27,7 +27,6 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-/** A repository whose `origin` is a bare repository next to it, so a push really happens. */
 function repositoryWithRemote(options: { recordHead?: boolean } = {}): { repo: string; remote: string } {
   const parent = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-push-")));
   sandboxes.push(parent);
@@ -102,7 +101,6 @@ describe("pushing a session's branch", () => {
 
   it.each([[true], [false]])("never pushes the default branch (origin/HEAD recorded: %s)", async (recordHead) => {
     const { repo, remote } = repositoryWithRemote({ recordHead });
-    // a worktree on a second branch is made while the main working tree is on main, so check main out there
     git(repo, "checkout", "-q", "-b", "elsewhere");
     const worktreePath = path.join(path.dirname(repo), "on-main");
     git(repo, "worktree", "add", "-q", worktreePath, "main");
@@ -114,7 +112,6 @@ describe("pushing a session's branch", () => {
 
   it("takes the recorded default branch over the conventional names", async () => {
     const { repo, remote } = repositoryWithRemote();
-    // the remote says its default is trunk: main is then an ordinary branch, and trunk is the protected one
     git(repo, "push", "-q", "origin", "main:trunk");
     git(repo, "fetch", "-q", "origin");
     git(repo, "remote", "set-head", "origin", "trunk");

@@ -13,19 +13,12 @@ import {
   type TodoStatus,
 } from "./todo-status";
 
-// Constructing a DateTimeFormat costs more than formatting with one, and every todo
-// snapshot carries the observation time it was read at. Same 24-hour shape the
-// controller labels its own observations with, so the two read alike.
 const TODO_CLOCK_LABEL = new Intl.DateTimeFormat("en", {
   hour: "2-digit",
   minute: "2-digit",
   hour12: false,
 });
 
-/**
- * The compact counts line: only the statuses the runtime actually reported, and a status
- * this window cannot name counted as other instead of being folded into one of the four.
- */
 function todoCountsText(tasks: TodoSnapshotTask[]): string {
   const counts = new Map<TodoStatus | "other", number>();
   for (const task of tasks) {
@@ -40,32 +33,17 @@ function todoCountsText(tasks: TodoSnapshotTask[]): string {
   }).join(" · ");
 }
 
-/** 24-hour clock time of an observation, in the same format the controller labels
- * observations with. A stamp that does not parse labels nothing rather than throwing
- * inside a transcript row. */
 function todoObservedLabel(observedAt: string | undefined): string {
   const parsed = observedAt ? Date.parse(observedAt) : Number.NaN;
   return Number.isFinite(parsed) ? TODO_CLOCK_LABEL.format(parsed) : "";
 }
 
-/**
- * The app-owned todo snapshot (`sourceType: "todo.list"`) as a checklist.
- *
- * The row used to render the controller's report of itself -- source, observation time,
- * how many records came back -- plus the snapshot's JSON, which said nothing about the
- * work. Each item is a row here, marked by the status the runtime gave it, and the
- * snapshot text stays behind 더 보기 so the record itself is not hidden. A task's
- * notes are a running log the agent appends to, so a row shows only the task and
- * opens its notes on demand.
- */
 export function TodoCard({
   item,
 }: {
   item: Extract<TranscriptItem, { kind: "system" }>;
 }) {
   const [expanded, setExpanded] = useState(false);
-  // A phase the runtime reported empty is dropped: it would be a heading with nothing
-  // under it, and a snapshot with no items at all gets one line instead of a list.
   const phases = (item.todoPhases ?? []).filter(
     (phase) => (phase.tasks ?? []).length > 0,
   );

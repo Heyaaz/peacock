@@ -14,7 +14,6 @@ export function useMessageDelivery(
   const messageDeliveryTrackerRef = useRef<MessageDeliveryTracker | null>(null);
   if (!messageDeliveryTrackerRef.current)
     messageDeliveryTrackerRef.current = new MessageDeliveryTracker({
-      // The transcript now holds the text, so a steer's waiting chip is spent.
       onDelivered: ({ sessionId, input }) =>
         acknowledgeDeliveredSteer(sessionId, messageDeliveryRequestText(input)),
     });

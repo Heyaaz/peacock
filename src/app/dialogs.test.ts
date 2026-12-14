@@ -57,9 +57,6 @@ describe("sessionSummaryLine", () => {
   });
 
   it("cuts a long first request down to one readable line", () => {
-    // A session title is the whole first request, which runs to hundreds of
-    // characters. Left alone it widened the row and pushed the id/time line out
-    // of the dialog.
     const long =
       "운영 서버 이전을 해야하거든 ? [신규 클라우드 서버] CPU : 8vcore RAM : 16G SSD : 200G IP ADDRESS : 1.2.3.4 이런 스펙으로 옮기려고 하는데 어떤 순서로 진행하면 좋을지 알려줘";
     const summary = sessionSummaryLine(long);

@@ -11,7 +11,6 @@ function render(agentKind: AgentKindId | null): string {
   return renderToStaticMarkup(createElement(AgentMark, { agentKind }));
 }
 
-/** The label beside this mark already names the agent; the mark itself has to say which one. */
 describe("AgentMark", () => {
   it("draws the agent's own mark, not a shared bot", () => {
     for (const kind of ["omp", "gjc", "claude", "codex", "antigravity", "shell"] as const)

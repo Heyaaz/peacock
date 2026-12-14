@@ -132,7 +132,6 @@ describe("describeApprovalInput", () => {
       const [other] = describeApprovalInput(call("run", { [key]: command })).fields;
       expect(other?.value, key).toBe(command);
     }
-    // a shell tool's plain-text input is its command too
     expect(describeApprovalInput(call("bash", command)).fields[0]).toMatchObject({ key: "command", value: command });
   });
 

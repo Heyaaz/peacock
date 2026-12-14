@@ -1,19 +1,8 @@
-/**
- * Sends the bytes of a terminal shortcut after any IME text the emulator is still committing.
- *
- * xterm.js (and wterm) send the text of a finished Hangul composition from a 0 ms timeout after
- * `compositionend`, so a shortcut written straight from `keydown` overtakes it: typing "ㅋㅋ" and
- * pressing Shift+Enter sent "ㅋ", the newline, then the second "ㅋ". This sender queues the bytes
- * and writes them from its own 0 ms timeout, scheduled after the emulator's: while a composition
- * is open it waits for `compositionend`, which reaches the host in the bubble phase after the
- * emulator's own textarea listener has queued its send.
- */
 export interface CompositionAwareSender {
   send(data: string): void;
   dispose(): void;
 }
 
-/** How long a queued shortcut waits for a `compositionend` that never comes. */
 const COMPOSITION_FALLBACK_MS = 150;
 
 export function createCompositionAwareSender(

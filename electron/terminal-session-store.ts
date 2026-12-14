@@ -9,17 +9,14 @@ import {
   type TerminalSessionRecord,
 } from "../shared/terminal-ipc.js";
 
-/** Where a session's shell runs in herdr-core. */
 export interface TerminalBinding {
   coreId: string;
   terminalAddress: string;
 }
 
 const TERMINAL_ADDRESS = /^[A-Za-z0-9_./-]{1,128}$/u;
-/** An agent's own session id: Claude Code's are UUIDs. */
 const AGENT_SESSION_REF = /^[A-Za-z0-9_-]{1,128}$/u;
 
-/** What an agent reported about its own session. */
 export interface AgentSessionReport {
   agentSessionRef?: string;
   transcriptPath?: string;
@@ -27,10 +24,6 @@ export interface AgentSessionReport {
 
 const TITLE_LIMIT = 200;
 
-/**
- * Terminal sessions the user made in this app, newest first. GJC's broker has
- * no record of them, so this file is the only list there is.
- */
 export class TerminalSessionStore {
   private readonly filePath: string;
   private sessions: TerminalSessionRecord[];
@@ -42,7 +35,6 @@ export class TerminalSessionStore {
     this.filePath = path.join(userDataDirectory, "terminal-sessions.json");
     const { sessions, migrated } = this.read();
     this.sessions = sessions;
-    // Records from before herdr-core name no agent; they were all shells.
     if (migrated) this.write();
   }
 
@@ -59,7 +51,6 @@ export class TerminalSessionStore {
     input: Omit<TerminalSessionCreateInput, "isolation" | "worktreeBranch"> & {
       launch?: AgentLaunchOptions;
       agentSessionRef?: string;
-      /** The worktree the session's `workspace` is the folder of. */
       worktree?: ManagedWorktree;
       coreId?: string;
       terminalAddress?: string;
@@ -103,7 +94,6 @@ export class TerminalSessionStore {
     this.write();
   }
 
-  /** Records what the agent said about its own session; returns whether anything changed. */
   reportAgentSession(sessionId: string, report: AgentSessionReport): boolean {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
     if (!session) return false;
@@ -129,7 +119,6 @@ export class TerminalSessionStore {
     return changed;
   }
 
-  /** Records where the session's shell runs in herdr-core, or forgets it. */
   bindTerminal(sessionId: string, binding: TerminalBinding | undefined): void {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
     if (!session) return;

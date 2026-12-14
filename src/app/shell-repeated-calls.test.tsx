@@ -82,7 +82,6 @@ vi.mock("../backend/use-agent-backend", () => {
 });
 vi.mock("./sidebar", () => ({ Sidebar: () => null }));
 vi.mock("./composer", () => ({
-  // the shell asks the composer for "tell the turn which way to go" through its handle
   Composer: ({ ref }: { ref?: Ref<{ focusForSteer: () => boolean }> }) => {
     useImperativeHandle(
       ref,
@@ -243,7 +242,6 @@ describe("the repeated-call chip in the shell", () => {
     await mount();
     await act(async () => steerButton().click());
     expect(composer.steered).toBe(1);
-    // the chip no longer writes the textarea itself: the draft is the composer's
     expect(input().value).toBe("");
   });
 
@@ -278,7 +276,6 @@ describe("the repeated-call chip in the shell", () => {
     expect(server.sent[0]).toContain("/steer");
     expect(server.sent[0]).toContain("Peacock");
 
-    // The nudge reaches the transcript, so the detector starts a new streak.
     server.items = [
       ask,
       call("c1"),

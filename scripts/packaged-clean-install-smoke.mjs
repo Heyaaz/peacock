@@ -1,6 +1,3 @@
-// Verifies the actual packaged application with an empty user-data directory.
-// This catches first-launch failures hidden by the developer machine's persisted
-// workspace, model, and runtime settings.
 import { spawn, execFileSync } from 'node:child_process'
 import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import net from 'node:net'
@@ -93,8 +90,6 @@ const child = spawn(appBinary, [`--remote-debugging-port=${port}`], {
     GAJAE_USER_DATA_DIR: userData,
     GJC_CODING_AGENT_DIR: agentDirectory,
     GJC_BIN: gjc,
-    // A packaged asar is an existing file but not a legal workspace. The app must
-    // reject it and use a real fresh default directory.
     AGENT_CONTROL_WORKSPACE: packagedAsar,
     VITE_DEV_SERVER_URL: 'https://attacker.invalid',
   },
@@ -127,11 +122,8 @@ try {
     throw new Error(`Packaged app trusted VITE_DEV_SERVER_URL: ${report.location}`)
   if (report.hasPathBridge)
     throw new Error('Packaged preload still exposes native attachment paths')
-  // The check keeps opening at launch exactly until every required row has been
-  // ok once, and every row the app cannot vouch for carries the command that fixes it.
   if (report.environmentCheckDue !== !report.environment?.ready)
     throw new Error(`Environment check due=${report.environmentCheckDue} disagrees with ready=${report.environment?.ready}`)
-  // The bun row appears only when the located GJC is a `#!/usr/bin/env bun` script.
   const environmentIds = report.environment?.rows?.map((row) => row.id).join(',')
   if (!['bun,gjc,model-preset,gh,tailscale', 'gjc,model-preset,gh,tailscale'].includes(environmentIds))
     throw new Error(`Environment check reported unexpected rows: ${environmentIds}`)

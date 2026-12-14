@@ -23,19 +23,6 @@ import type {
   RepositorySnapshot,
 } from "../shared/repo-ipc.js";
 
-/**
- * Read-only Git and GitHub reads for the repository screen.
- *
- * Every command here answers a question; nothing stages, commits, pushes, resets
- * or deletes. `gh` is asked only to read, and its own keyring owns the
- * credential, so no value this module produces can carry one. The helpers it
- * exports (`readRemote`, `githubQuery`, `readGhJson`, the failure classifier) are
- * reads too; `pull-request-service.ts` reuses them for the one thing that writes to
- * GitHub, so that this class never has to. A GitHub failure is
- * a state (`GithubQuery`) rather than a thrown error because the screen has to
- * say *which* failure it was: "no remote", "not GitHub", "no gh", "not logged
- * in" and "offline" need different fixes from the person reading.
- */
 
 export interface CommandResult {
   stdout: string;
@@ -43,16 +30,9 @@ export interface CommandResult {
 }
 
 export interface CommandOptions {
-  /**
-   * Keep only this many trailing bytes of stdout. The output is read as it
-   * streams, so it may be any size; without it a large output fails the command.
-   */
   keepTail?: number;
-  /** Replaces the runner's own limit for this one command. */
   timeoutMs?: number;
-  /** Added to the environment the command inherits. */
   env?: Readonly<Record<string, string>>;
-  /** The directory the command runs in; the app's own when absent. */
   cwd?: string;
 }
 
@@ -63,15 +43,10 @@ export type CommandRunner = (
 ) => Promise<CommandResult>;
 
 export interface RepoServiceOptions {
-  /** Git binary; defaults to the one on PATH. */
   gitExecutable?: string;
-  /** GitHub CLI binary; defaults to the one on PATH. */
   ghExecutable?: string;
-  /** The command runner; the shipped one spawns real processes. */
   run?: CommandRunner;
-  /** Clock used for cache expiry and `refreshedAt`. */
   now?: () => number;
-  /** How long one path's project root answer is reused. */
   resolveCacheMs?: number;
 }
 
@@ -79,24 +54,8 @@ const GIT_TIMEOUT = 10_000;
 const GH_TIMEOUT = 25_000;
 const MAX_BUFFER = 4 * 1024 * 1024;
 const DEFAULT_RESOLVE_CACHE_MS = 5000;
-/**
- * Git processes one RepoService may run at once.
- *
- * The rail asks about as many paths as it has workspaces, and a refresh can run
- * while the previous one is still going. Without a gate that became one process
- * per worktree per refresh; a repository with many linked worktrees could starve
- * the app of file descriptors and processes. Eight keeps the fan-out useful while
- * bounding it.
- */
 const MAX_GIT_PROCESSES = 8;
 
-/**
- * A FIFO gate that reserves a released permit for the next waiter.
- *
- * Decrementing a counter before waking a waiter leaves the slot briefly visible,
- * so a new caller can take it and the woken waiter can push the count over the
- * limit. Resolving the waiter without changing the count transfers ownership.
- */
 export class BoundedProcessGate {
   private active = 0;
   private readonly queue: Array<() => void> = [];
@@ -121,31 +80,15 @@ export class BoundedProcessGate {
     };
   }
 }
-/** A retry is only for a failure the machine can recover from by itself. */
 const TRANSIENT_GIT_FAILURE = /\b(?:EAGAIN|EMFILE|ENFILE|ENOMEM|EBUSY|ETIMEDOUT)\b/u;
 const DETAIL_LIMIT = 200;
 const GITHUB_HOST = "github.com";
 
-/** Token shapes that must never survive into a message the screen shows. */
 const CREDENTIAL =
   /(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})/gu;
 
-/**
- * Git's own refusals for a path that is not inside a working tree.
- *
- * They are the only Git failures that mean "this path is not a repository"; every
- * other failure is a repository the read could not reach, which is a different
- * thing to report.
- */
 const NOT_A_REPOSITORY = /not a git repository|not a working tree|must be run in a work tree/iu;
 
-/**
- * Whether a Git failure is about resources rather than the path.
- *
- * A spawn that ran out of file descriptors or memory says nothing about whether
- * the path is a repository, so caching it as "outside Git" would hide the project
- * for the whole cache window and repeat the same starvation.
- */
 function isTransientGitFailure(error: unknown): boolean {
   const code = (error as { code?: unknown } | undefined)?.code;
   return (
@@ -154,16 +97,6 @@ function isTransientGitFailure(error: unknown): boolean {
   );
 }
 
-/**
- * The shipped runner.
- *
- * `execFile` reports a failed spawn through the error and a refused command
- * through stderr, and both have to arrive as one rejection a human can read. The
- * message is built here rather than taken from Node's exec message format, and
- * a spawn that never happened keeps its `code` so ENOENT is still recognizable.
- * A `gh` call crosses the network and gets the longer budget; a local Git read
- * never needs it.
- */
 export function defaultCommandRunner(ghExecutable: string): CommandRunner {
   return (file, args, options) =>
     new Promise<CommandResult>((resolve, reject) => {
@@ -242,13 +175,6 @@ function commandFailure(
   return failure;
 }
 
-/**
- * `git worktree list --porcelain` is a sequence of blank-line separated blocks,
- * and the first block is the main working tree. Every block opens with its
- * `worktree` line, so the blocks are followed as attributes of the latest one
- * and anything else on the output (a detached marker, a `bare` marker, a stray
- * line) is simply ignored.
- */
 export function parseWorktreeList(stdout: string): RepoWorktree[] {
   const worktrees: RepoWorktree[] = [];
   let current: RepoWorktree | undefined;
@@ -281,14 +207,6 @@ export function parseWorktreeList(stdout: string): RepoWorktree[] {
   return worktrees;
 }
 
-/**
- * How many entries `git status --porcelain=v1 -z` reported.
- *
- * Each entry is `<XY> <path>` followed by a NUL, and a rename or a copy appends
- * the original path as one more field, so counting fields would report a single
- * renamed file as two changes. The rename letter is read from the index column,
- * which is where Git puts it, and the field that follows it is skipped.
- */
 export function countStatusEntries(stdout: string): number {
   const fields = stdout.split("\0");
   let entries = 0;
@@ -306,7 +224,6 @@ export function countStatusEntries(stdout: string): number {
   return entries;
 }
 
-/** The parts of a GitHub remote the repository screen needs. */
 export interface GithubRemote {
   host: string;
   owner: string;
@@ -318,7 +235,6 @@ export interface GithubRemote {
 const REMOTE_SCHEMES = new Set(["https:", "http:", "ssh:", "git:"]);
 const SCP_REMOTE = /^(?:[^/@:]+@)?([^/@:]+):(?!\/)(.+)$/u;
 
-/** Remove URL userinfo before a remote URL crosses the repository screen boundary. */
 function publicRemoteUrl(url: string): string {
   if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(url)) {
     try {
@@ -327,22 +243,11 @@ function publicRemoteUrl(url: string): string {
       parsed.password = "";
       return parsed.toString().replace(/\/$/u, url.endsWith("/") ? "/" : "");
     } catch {
-      // Preserve malformed remotes; normal parsing still decides whether they
-      // can be identified, and the output sanitizer below handles known forms.
     }
   }
   return url.replace(/^([^/@:]+)@([^/@:]+):(?!\/)/u, "$2:");
 }
 
-/**
- * A remote URL reduced to its GitHub parts.
- *
- * Only github.com itself counts. GitHub Enterprise serves the same URL shapes on
- * another host, and the screen has to report "비GitHub remote" there instead of
- * linking to a repository nobody asked about. A nested group (`owner/sub/name`)
- * is not a GitHub repository either, and neither is `www.github.com`, which is
- * why the host is compared whole rather than by suffix.
- */
 export function parseGithubRemote(url: string): GithubRemote | undefined {
   const trimmed = url.trim();
   if (!trimmed) return undefined;
@@ -383,14 +288,6 @@ const FAILING_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", 
 const FAILING_STATES = new Set(["FAILURE", "ERROR"]);
 const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
 
-/**
- * One check entry, whichever shape it arrived in.
- *
- * A check run carries `status` + `conclusion`; a status context carries `state`.
- * A status that is set but not COMPLETED is still running, and a status this
- * build has never seen lands there too — fail closed, because a check nobody
- * understands is not a passing check.
- */
 export function entryOutcome(entry: unknown): "failing" | "pending" | "passing" {
   const source = asRecord(entry);
   const status = upper(source.status);
@@ -403,10 +300,6 @@ export function entryOutcome(entry: unknown): "failing" | "pending" | "passing" 
 
 const ACTIONS_RUN = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/(\d+)(?:[/?#]|$)/u;
 
-/**
- * The Actions run a check belongs to. The rollup names its page `detailsUrl`, the
- * REST check run `details_url`, and a status context `targetUrl`.
- */
 function actionsRunId(entry: unknown): number | undefined {
   const source = asRecord(entry);
   for (const key of ["detailsUrl", "details_url", "targetUrl", "target_url"]) {
@@ -434,11 +327,6 @@ function summarize(entries: readonly unknown[]): RepoCiSummary {
   return { state, total, failing, pending, failedRuns };
 }
 
-/**
- * The end of a log within `limit` bytes, starting at a whole line.
- *
- * A failed step prints its error last, so the end is the part worth keeping.
- */
 export function logTail(log: string, limit: number): { text: string; truncated: boolean } {
   const bytes = Buffer.from(log, "utf8");
   if (bytes.length <= limit) return { text: log, truncated: false };
@@ -447,12 +335,10 @@ export function logTail(log: string, limit: number): { text: string; truncated: 
   return { text: lineStart >= 0 ? tail.slice(lineStart + 1) : tail, truncated: true };
 }
 
-/** The default branch's `check_runs` array. */
 export function summarizeCheckRuns(entries: readonly unknown[]): RepoCiSummary {
   return summarize(entries);
 }
 
-/** A pull's `statusCheckRollup`, which mixes check runs and status contexts. */
 export function summarizeRollup(entries: readonly unknown[]): RepoCiSummary {
   return summarize(entries);
 }
@@ -462,24 +348,11 @@ export interface GithubFailureClassification {
   detail: string;
 }
 
-/**
- * The wording a shell uses when the binary itself is missing, as a backstop to
- * the spawn error's code. `not found` on its own is not that wording: `gh` prints
- * GitHub's 404 as `gh: Not Found (HTTP 404)`, which is a repository the signed-in
- * account cannot see, so classifying it as a missing CLI would name the wrong fix.
- */
 const NO_CLI = /ENOENT|command not found|not recognized as an internal or external command/iu;
 const UNAUTHENTICATED = /gh auth login|not logged|authentication|Bad credentials|HTTP 401|401 Unauthorized/iu;
 const UNREACHABLE =
   /could not resolve host|no such host|dial tcp|network is unreachable|connection refused|i\/o timeout|timed out|timeout|proxy|TLS handshake|HTTP 50[0-9]|HTTP 429|rate limit/iu;
 
-/**
- * Which failure state an error is.
- *
- * The states exist because the screen has to tell them apart: a missing CLI, a
- * CLI that is not logged in, a network that cannot reach GitHub, and an API that
- * refused the query. The detail carries a redacted reason and never a token.
- */
 export function classifyGithubFailure(error: unknown): GithubFailureClassification {
   const message = errorText(error);
   const code = (error as { code?: unknown } | null | undefined)?.code;
@@ -496,7 +369,6 @@ export function classifyGithubFailure(error: unknown): GithubFailureClassificati
   return { state: "error", detail: reason || "GitHub 정보를 읽지 못했습니다." };
 }
 
-/** Everything an error can say. The environment is never read here. */
 export function errorText(error: unknown): string {
   if (typeof error === "string") return error;
   if (!error || typeof error !== "object") return "";
@@ -507,13 +379,6 @@ export function errorText(error: unknown): string {
   return parts.filter((part, index) => parts.indexOf(part) === index).join(" ");
 }
 
-/**
- * A one-line, bounded, credential-free version of a diagnostic.
- *
- * Errors arrive from Git, from `gh` and from the network, and any of them can
- * quote a token or a wall of stderr; this is what the screen is allowed to show.
- * The ellipsis is part of the budget: the whole detail is at most 200 characters.
- */
 export function redactDetail(text: string): string {
   const collapsed = text.replace(CREDENTIAL, "[redacted]").replace(/\s+/gu, " ").trim();
   return collapsed.length > DETAIL_LIMIT
@@ -664,7 +529,6 @@ function parsePullDetail(value: unknown): GithubPullDetail {
       return {
         author: text(asRecord(review.author), "login"),
         state: reviewOutcome(text(review, "state")),
-        // Absent `submittedAt` stays absent: a pending review has not been sent.
         ...(submittedAt ? { submittedAt } : {}),
       };
     }),
@@ -678,17 +542,8 @@ export const PULL_FIELDS =
 const PULL_DETAIL_FIELDS =
   "number,title,state,isDraft,url,author,headRefName,baseRefName,reviewDecision,updatedAt,createdAt,body,mergeable,additions,deletions,changedFiles,statusCheckRollup,reviews,isCrossRepository";
 
-/** Runs one Git command in a directory. `RepoService` gates it; another caller may run it as it is. */
 export type GitRead = (args: readonly string[], cwd: string) => Promise<CommandResult>;
 
-/**
- * The remote the screen reports and links.
- *
- * `origin` is the convention for the repository a person means, so it wins
- * even when another remote is listed first. A remote with no URL is omitted.
- * A caller that already knows which remote it means names it: that remote or
- * none, never another one in its place.
- */
 export async function readRemote(
   git: GitRead,
   root: string,
@@ -712,10 +567,6 @@ export async function readRemote(
     : { name, url: publicUrl };
 }
 
-/**
- * Every GitHub read starts from the same two questions: which remote, and is
- * it GitHub. Only then is `gh` asked.
- */
 export async function githubQuery<T>(
   remoteOf: () => Promise<RepositoryRemote | undefined>,
   query: (owner: string, name: string) => Promise<T>,
@@ -724,7 +575,6 @@ export async function githubQuery<T>(
   try {
     remote = await remoteOf();
   } catch (error) {
-    // The remote itself could not be read, which says nothing about `gh`.
     return { state: "error", detail: redactDetail(errorText(error)) || "원격 저장소를 읽지 못했습니다." };
   }
   if (!remote) return { state: "no-remote" };
@@ -737,7 +587,6 @@ export async function githubQuery<T>(
   }
 }
 
-/** One `gh` call whose answer is JSON; an answer that is not JSON is a failure that quotes its start. */
 export async function readGhJson(
   run: CommandRunner,
   ghExecutable: string,
@@ -777,14 +626,6 @@ export class RepoService {
     this.resolveCacheMs = options.resolveCacheMs ?? DEFAULT_RESOLVE_CACHE_MS;
   }
 
-  /**
-   * The project root behind each asked path, one answer per input.
-   *
-   * Failures are answers too: a workspace outside Git keeps its own path as its
-   * root, because the sessions of such a workspace still have to live somewhere
-   * in the rail. Nothing here throws, so no session can be lost to a directory
-   * that moved or a Git that is not installed.
-   */
   async resolveProjects(paths: readonly string[]): Promise<ProjectPathResolution[]> {
     const asked = [...new Set(paths.map((entry) => entry.trim()))];
     const resolved = new Map<string, ProjectPathResolution>();
@@ -793,8 +634,6 @@ export class RepoService {
         resolved.set(trimmed, await this.resolveProject(trimmed));
       }),
     );
-    // A repeated path repeats its entry: the renderer indexes this list against
-    // the workspaces it asked about.
     return paths.map((inputPath) => {
       const trimmed = inputPath.trim();
       const entry = resolved.get(trimmed);
@@ -805,9 +644,6 @@ export class RepoService {
   private async resolveProject(trimmed: string): Promise<ProjectPathResolution> {
     const cached = this.resolutions.get(trimmed);
     if (cached && this.now() - cached.at < this.resolveCacheMs) return cached.resolution;
-    // A rail refresh and the refresh that follows it can ask about the same
-    // workspace before the first answer lands. Both share one lookup instead of
-    // spawning the same Git twice.
     const pending = this.pendingResolutions.get(trimmed);
     if (pending) return pending;
     const lookup = this.lookupProject(trimmed).then(({ resolution, cacheable }) => {
@@ -836,33 +672,16 @@ export class RepoService {
           cacheable: true,
         };
       } catch (error) {
-        // Resource exhaustion is not an answer about the path. Give the machine
-        // one chance to recover under the process gate, and never persist the
-        // failure: a temporary EMFILE must not read as "outside Git" for the
-        // cache window.
         if (attempt === 0 && isTransientGitFailure(error)) {
           await new Promise((resolve) => setTimeout(resolve, 25));
           continue;
         }
-        // Other failures are cached: a workspace outside Git is asked about on
-        // every rail refresh, and hearing "not a repository" again is not worth
-        // a process spawn.
         return { resolution: outside, cacheable: !isTransientGitFailure(error) };
       }
     }
   }
 
-  /**
-   * The local repository behind a project root.
-   *
-   * Outside Git is a state rather than a failure: the project exists and its
-   * sessions are where they were, it simply has nothing to draw. A read that
-   * fails *inside* a repository is reported through `error` so the screen does
-   * not show a half-read repository as if it were the whole truth.
-   */
   async readRepository(root: string): Promise<RepositorySnapshot> {
-    // Opening and refreshing the repository panel can overlap. A shared read
-    // keeps one worktree fan-out per root in flight at a time.
     const pending = this.pendingReads.get(root);
     if (pending) return pending;
     const read = this.readRepositoryNow(root);
@@ -884,10 +703,6 @@ export class RepoService {
       worktrees = parseWorktreeList(listed.stdout);
     } catch (error) {
       worktrees = [];
-      // Git refusing the path is the same as the path being outside Git only
-      // when Git says so. A missing binary, a `safe.directory` refusal or a
-      // permission error would otherwise be drawn as a project that has no
-      // repository, which asks the user to fix the wrong thing.
       if (!NOT_A_REPOSITORY.test(errorText(error)))
         failure = redactDetail(errorText(error)) || "저장소를 읽지 못했습니다.";
     }
@@ -905,15 +720,12 @@ export class RepoService {
       return empty;
     }
     const failures: string[] = [];
-    // The change counts, the branch list and the remote answer independent
-    // questions, so they are asked at once instead of in a chain of round trips.
     const [changed, branches, remote] = await Promise.all([
       Promise.all(worktrees.map((worktree) => this.changedEntries(worktree.path))),
       this.guarded<RepoBranch[]>("브랜치 목록", failures, () => this.listBranches(root, worktrees), []),
       this.guarded<RepositoryRemote | undefined>("원격", failures, () => this.readRemote(root), undefined),
     ]);
     changed.forEach((count, index) => {
-      // Absent means "could not read", which is not the same as clean.
       if (count !== undefined) worktrees[index].changed = count;
     });
     const snapshot: RepositorySnapshot = {
@@ -932,7 +744,6 @@ export class RepoService {
     return snapshot;
   }
 
-  /** `git status --porcelain` entries for one working tree, or undefined. */
   private async changedEntries(worktreePath: string): Promise<number | undefined> {
     try {
       const status = await this.git(["status", "--porcelain=v1", "-z"], worktreePath);
@@ -942,13 +753,6 @@ export class RepoService {
     }
   }
 
-  /**
-   * Local branches, each with the worktree that has it checked out.
-   *
-   * The upstream column comes along because Git prints these two fields in one
-   * cheap call; the screen only shows names and checkouts. A detached HEAD is a
-   * synthetic `(HEAD detached at …)` row, not a branch.
-   */
   private async listBranches(root: string, worktrees: readonly RepoWorktree[]): Promise<RepoBranch[]> {
     const listed = await this.git(["branch", "--format=%(refname:short)%09%(upstream:short)"], root);
     const branches = new Map<string, RepoBranch>();
@@ -965,7 +769,6 @@ export class RepoService {
     return [...branches.values()].sort((left, right) => left.name.localeCompare(right.name));
   }
 
-  /** The remote the screen reports and links; see `readRemote`. */
   private readRemote(root: string): Promise<RepositoryRemote | undefined> {
     return readRemote((args, cwd) => this.git(args, cwd), root);
   }
@@ -989,8 +792,6 @@ export class RepoService {
       const [issues, pulls, checks] = await Promise.all([
         this.ghJson(["api", `search/issues?q=repo:${fullName}+is:issue+is:open&per_page=1`]),
         this.ghJson(["api", `search/issues?q=repo:${fullName}+is:pr+is:open&per_page=1`]),
-        // A repository whose default branch is missing would build an empty
-        // path; HEAD is the commit that branch points at.
         this.ghJson(["api", `repos/${fullName}/commits/${defaultBranch || "HEAD"}/check-runs?per_page=100`]),
       ]);
       return {
@@ -1075,12 +876,6 @@ export class RepoService {
     );
   }
 
-  /**
-   * The failed steps' log of the given Actions runs, each run cut to an equal share
-   * of `REPO_FAILED_LOG_LIMIT`. A run whose log cannot be read is listed with the
-   * reason, and the others are still read. GitHub already masks secrets in run logs; the
-   * credential pattern is applied once more because the text becomes a prompt.
-   */
   async readFailedLog(root: string, runIds: readonly number[]): Promise<GithubQuery<GithubFailedLog>> {
     return this.githubQuery(root, async (owner, name) => {
       const repository = `${owner}/${name}`;
@@ -1093,16 +888,12 @@ export class RepoService {
         const url = `https://${GITHUB_HOST}/${repository}/actions/runs/${id}`;
         let stdout: string;
         try {
-          // One byte over the share lets logTail tell a cut log from a whole one.
           ({ stdout } = await this.run(
             this.ghExecutable,
             ["run", "view", String(id), "--repo", repository, "--log-failed"],
             { keepTail: share + 1 },
           ));
         } catch (error) {
-          // No gh, no login or no network fails every run the same way; that is
-          // the query's answer. Anything else belongs to this run, typically one
-          // still in progress, which gh refuses until it completes.
           if (classifyGithubFailure(error).state !== "error") throw error;
           firstFailure ??= error;
           runs.push({ id, url, skipped: redactDetail(errorText(error)) || "로그를 읽지 못했습니다." });
@@ -1127,12 +918,6 @@ export class RepoService {
     }
   }
 
-  /**
-   * A read that can fail without sinking the snapshot.
-   *
-   * What did work is still returned; the failure is named so the screen reports
-   * it instead of drawing an empty list as if the repository simply had none.
-   */
   private async guarded<T>(
     part: string,
     failures: string[],

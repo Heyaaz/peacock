@@ -1,15 +1,5 @@
 import { PAIR_SLOT_LENGTH, PAIR_SLOT_PATTERN } from "./pair-code.js";
 
-/**
- * Relay <-> host multiplexing frame: `[type u8][sessionId u32 LE][payload]`.
- * OPEN has no payload, the 3 slot characters for a pairing session, or the single byte `01` for an anonymous restore
- * session the relay accepted on its source-budgeted `/v1/restore` route; DATA carries opaque bytes; CLOSE carries a u16
- * LE close code. PAIR_SLOT and PAIR_SLOT_ACK are control frames on sessionId 0; their payloads are in pair-slot.ts.
- * CREDIT carries a u32 LE count of session bytes the peer consumed (credit.ts); only peers that opted in see it.
- * PASS (sessionId 0) carries the relay's clock and a pass relay to host, and is empty host to relay (a request); only
- * uplinks dialed with `?pass=1` see it (pass.ts).
- * BATCH (sessionId 0) carries several frames in one message; only uplinks dialed with `?batch=1` see it (batch.ts).
- */
 
 export const MuxType = {
   Open: 1,
@@ -55,7 +45,6 @@ export function muxHeader(type: MuxType, sessionId: number, payloadBytes: number
   return out;
 }
 
-/** OPEN for a session; `pairSlot` marks an IKpsk2 pairing session dialed with `?pair=<slot>`. */
 export function encodeOpen(sessionId: number, pairSlot?: string): Uint8Array<ArrayBuffer> {
   if (pairSlot === undefined) return muxHeader(MuxType.Open, sessionId, 0);
   if (!PAIR_SLOT_PATTERN.test(pairSlot)) throw new MuxError(`${JSON.stringify(pairSlot)} is not a pairing slot`);
@@ -64,7 +53,6 @@ export function encodeOpen(sessionId: number, pairSlot?: string): Uint8Array<Arr
   return out;
 }
 
-/** The relay emits this only for a source-budgeted `/v1/restore` upgrade. It is not client data. */
 export function encodeRestoreOpen(sessionId: number): Uint8Array<ArrayBuffer> {
   const out = muxHeader(MuxType.Open, sessionId, 1);
   out[MUX_HEADER_BYTES] = 1;
@@ -84,7 +72,6 @@ export function encodeClose(sessionId: number, code: number): Uint8Array<ArrayBu
   return out;
 }
 
-/** The host's pass request: an empty PASS frame on sessionId 0. */
 export const encodePassRequest = (): Uint8Array<ArrayBuffer> => muxHeader(MuxType.Pass, 0, 0);
 
 export function encodeCredit(sessionId: number, bytes: number): Uint8Array<ArrayBuffer> {
@@ -103,7 +90,6 @@ function decodeOpen(sessionId: number, payload: Uint8Array): MuxFrame {
   return { type: MuxType.Open, sessionId, pairSlot };
 }
 
-/** Decodes one frame. DATA payloads are zero-copy views of `bytes`. */
 export function decodeMux(bytes: Uint8Array): MuxFrame {
   if (bytes.byteLength < MUX_HEADER_BYTES) throw new MuxError(`frame of ${bytes.byteLength} bytes has no header`);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

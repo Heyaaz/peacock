@@ -1,12 +1,3 @@
-/**
- * Korean names and descriptions for GJC's own settings.
- *
- * Translated from the labels and descriptions in GJC 0.19.2's settings schema
- * (`packages/coding-agent/src/config/settings-schema.ts`). `en` is the schema's
- * English label, or a name read off the key where the schema has none. A key GJC
- * has no description for gets a name only; nothing is invented for it. A key
- * missing here shows its raw key and GJC's own text.
- */
 export const GJC_SETTING_TEXT: Readonly<
   Record<string, { ko: string; en?: string; description?: string }>
 > = {
@@ -254,7 +245,6 @@ export const GJC_SETTING_TEXT: Readonly<
   "web_search.timeout": { ko: "웹 검색 제한 시간 (초)", en: "Web Search Timeout", description: "웹 검색 요청 하나의 제한 시간(초)입니다 (기본 300)" },
 };
 
-/** Names for the first key segment the panel groups by. */
 export const GJC_SETTING_GROUP_TEXT: Readonly<
   Record<string, { ko: string; en: string }>
 > = {

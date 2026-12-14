@@ -1,13 +1,5 @@
 import type { TranscriptChange, TranscriptItem } from "./backend/types";
 
-/**
- * Revision that is safe to remember for a body just read.
- *
- * The sample taken before the read and the sample taken after it have to be the
- * same. A revision observed only after the read can belong to a write the body
- * missed, and the next poll would treat that newer revision as current and skip
- * the change forever.
- */
 export function stableTranscriptRevision(
   before: string | undefined,
   after: string | undefined,
@@ -31,14 +23,6 @@ function asTranscriptChange(
   return Array.isArray(loaded) ? { kind: "full", items: loaded } : loaded;
 }
 
-/**
- * Safety-net read of one selected transcript.
- *
- * A known revision that is still current skips the body. Otherwise the body is
- * read between two revision samples, and the revision is returned only when
- * those samples match. A backend may return a patch of changed rows instead of
- * the whole conversation.
- */
 export async function readTranscriptForSafetyNet(options: {
   knownRevision: string | undefined;
   readRevision?: () => Promise<string | undefined>;

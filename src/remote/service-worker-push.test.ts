@@ -3,11 +3,6 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
-/**
- * web/sw.js as a phone runs it, in a sandbox with fake Cache Storage, clients and
- * notifications (#305). The worker is plain JavaScript outside the app bundle, so
- * this is the only place its push and click handling is checked.
- */
 
 const SOURCE = readFileSync("web/sw.js", "utf8");
 const ORIGIN = "https://mac.tailnet-abcd.ts.net";

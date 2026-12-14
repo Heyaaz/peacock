@@ -1,13 +1,4 @@
-/**
- * One `agy acp` process, spoken to over its stdio.
- *
- * ACP is JSON-RPC 2.0 over newline-delimited JSON: requests from this side wait
- * for a matching id, notifications are handed to the session's update handler,
- * and requests from the agent (permissions, file access) are answered by the
- * handler the controller installs. The process ends with the chat.
- */
 
-/** The process the client talks to: a child process, or a fake in tests. */
 export interface AcpProcess {
   readonly pid?: number | undefined;
   readonly stdin: {
@@ -22,7 +13,6 @@ export interface AcpProcess {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-/** A JSON-RPC error the agent returned, or one this client answers with. */
 export class AcpError extends Error {
   constructor(
     message: string,
@@ -34,7 +24,6 @@ export class AcpError extends Error {
   }
 }
 
-/** The process ended (or never started) while something waited on it. */
 export class AcpExitError extends Error {
   constructor(message: string) {
     super(message);
@@ -42,11 +31,8 @@ export class AcpExitError extends Error {
   }
 }
 
-/** The longest line kept while waiting for its end. */
 const MAX_LINE_BYTES = 80 * 1024 * 1024;
-/** How long a request waits unless the caller says otherwise. */
 export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
-/** How much stderr is kept to explain an exit. */
 const STDERR_TAIL = 4000;
 
 export type AcpRequestHandler = (method: string, params: unknown, id: string | number) => Promise<unknown>;
@@ -106,7 +92,6 @@ export class AcpClient {
     return this.exitInfo !== undefined;
   }
 
-  /** Whether `close()` started the exit; an intentional stop is not a failure to report. */
   get closing(): boolean {
     return this.closingFlag;
   }
@@ -115,12 +100,10 @@ export class AcpClient {
     return this.stderrTail;
   }
 
-  /** The agent's requests (permissions, file access) are answered by this handler. */
   onRequest(handler: AcpRequestHandler): void {
     this.requestHandler = handler;
   }
 
-  /** The agent's notifications (`session/update`) are handed here in the order they arrive. */
   onNotification(handler: AcpNotificationHandler): void {
     this.notificationHandler = handler;
   }
@@ -157,11 +140,8 @@ export class AcpClient {
     try {
       this.child.stdin?.end();
     } catch {
-      // already closed
     }
     this.child.kill("SIGTERM");
-    // `close()` stops waiting at once, but a CLI that ignores SIGTERM must not
-    // outlive the window. The timer does not hold the process open.
     const force = setTimeout(() => {
       if (!this.childExited) this.child.kill("SIGKILL");
     }, 2_000);

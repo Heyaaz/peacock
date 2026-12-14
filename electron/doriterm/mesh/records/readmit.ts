@@ -27,7 +27,6 @@ export interface ReadmitSubject extends ReadmitFields {
   readonly newSig: string;
   readonly oldSig?: string;
   readonly approval?: ReadmitApproval;
-  /** If the old device is live as well as another member, both approve. */
   readonly oldApproval?: string;
 }
 
@@ -61,7 +60,6 @@ export function parseReadmit(raw: unknown): ReadmitSubject | undefined {
   };
 }
 
-/** No JavaScript property order or outer publisher is part of this proof. Retrying never re-signs it. */
 const requestBytes = (mesh: string, r: ReadmitFields): string =>
   JSON.stringify([mesh, r.old, r.signPub, r.noise, r.name, r.nonce, r.at]);
 
@@ -82,7 +80,6 @@ export function verifyReadmit(mesh: string, r: ReadmitSubject): boolean {
   return r.approval === undefined || verifiesWith(APPROVAL, { body, sig: r.approval.sig }, r.approval.by);
 }
 
-/** Comparison code committed to the exact signed request on both screens. */
 export function readmitCode(mesh: string, request: ReadmitFields): string {
   const bytes = sha256(new TextEncoder().encode(requestBytes(mesh, request)));
   return (new DataView(bytes.buffer, bytes.byteOffset).getUint32(0) % 1_000_000).toString().padStart(6, "0");
@@ -94,7 +91,6 @@ export const signBundleChallenge = (challenge: string, secret: Uint8Array): stri
 export const verifyBundleChallenge = (challenge: string, sig: string, signPub: string): boolean =>
   verifiesWith(BUNDLE, { body: challenge, sig }, signPub);
 
-/** The readmit's possession proof is its client card; the authenticated record supplies the machine admitter. */
 export function readmittedCard(mesh: string, by: string, r: ReadmitSubject): CardBody {
   return {
     v: 2,

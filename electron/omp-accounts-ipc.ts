@@ -5,11 +5,6 @@ import { hostText } from "./host-text.js";
 import type { IpcSecurity } from "./ipc-security.js";
 import type { OmpAccounts } from "./omp-rpc/accounts.js";
 
-/**
- * The settings' omp sign-in (design §10): providers, stored credentials, a login whose
- * questions go to the window that started it, and a logout the user confirms in the
- * host's own dialog.
- */
 export function registerOmpAccountsIpc(accounts: OmpAccounts, security: IpcSecurity): () => void {
   const handle = (channel: string, handler: (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown): void => {
     ipcMain.handle(channel, security.guarded(async (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => handler(event, ...args)));

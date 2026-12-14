@@ -1,10 +1,6 @@
-// Per-record summaries of a record's past, kept append-only so a grown record set extends them: the top of each
-// signer's own chain, the maximal records membership() reads (every type but ack), and the acks that can testify on
-// a conflict between such records.
 
 import { type Bits, Reach } from "./reach.js";
 
-/** The highest counter a signer used in a past, and every record of that signer with it (more than one: a fork). */
 export interface Top {
   readonly n: number;
   readonly at: readonly string[];
@@ -19,7 +15,6 @@ export interface ChainRec {
 
 const EMPTY: readonly string[] = [];
 const EMPTY_BITS: Bits = new Uint32Array(0);
-// Keyed by buffer identity: a Bits buffer must never be mutated after bitsKey() has keyed it.
 const bitsKeyCache = new WeakMap<Bits, string>();
 
 const unique = (items: readonly string[]): readonly string[] => {
@@ -85,17 +80,14 @@ export class History {
     return this.reach.arrival(id) !== undefined;
   }
 
-  /** Every record of the signer, in arrival order; the array grows as records are appended. */
   signedBy(by: string): readonly string[] {
     return listOf(this.#bySigner, by);
   }
 
-  /** Every revoke that names the key, in arrival order; the array grows as records are appended. */
   revoking(key: string): readonly string[] {
     return listOf(this.#revoking, key);
   }
 
-  /** Whether a DAG of `records` may use this history: every record it already holds is the same object. */
   accepts(records: readonly ChainRec[]): boolean {
     for (let i = 0; i < records.length; i++) {
       const r = records[i];
@@ -104,22 +96,18 @@ export class History {
     return true;
   }
 
-  /** The top of x.by's own records in past(x), or undefined when there are none. */
   ownTop(id: string): Top | undefined {
     return this.#ownTop.get(id);
   }
 
-  /** The maximal non-ack records of past(x), sorted: they determine past(x)'s non-ack records. */
   relevantHeads(id: string): readonly string[] {
     return this.#relevantHeads.get(id) ?? EMPTY;
   }
 
-  /** The acks of past(x) concurrent with some non-ack record of past(x). */
   witnessable(id: string): Bits {
     return this.#witnessable.get(id) ?? EMPTY_BITS;
   }
 
-  /** Adds a record whose prev records were all appended before it. */
   append(r: ChainRec, relevant: boolean, revokes: readonly string[]): void {
     this.#version++;
     const prev = unique(r.prev);
@@ -160,7 +148,6 @@ export class History {
     if (wb.length > 0) this.#witnessable.set(r.id, wb);
   }
 
-  /** The maximal non-ack records of the union of {p} ∪ past(p) over `heads`, sorted. */
   maximalRelevant(heads: readonly string[]): readonly string[] {
     if (heads.length === 0) return EMPTY;
     if (heads.length === 1) return (heads[0] === undefined ? undefined : this.#closedRelevant.get(heads[0])) ?? EMPTY;
@@ -196,11 +183,6 @@ export class History {
     return out.toSorted();
   }
 
-  /**
-   * The acks of the union U of {p} ∪ past(p) over `heads` that are concurrent with some non-ack record of U. Each head
-   * contributes its own; across two heads, an ack only one of them has is concurrent with every non-ack record only
-   * the other has, so it joins exactly when the other side has one.
-   */
   witnessableOf(heads: readonly string[]): Bits {
     if (heads.length === 0) return EMPTY_BITS;
     if (heads.length === 1) return (heads[0] === undefined ? undefined : this.#witnessable.get(heads[0])) ?? EMPTY_BITS;
@@ -248,7 +230,6 @@ export class History {
   }
 }
 
-/** A bitset's exact key: its non-zero words. */
 export function bitsKey(bits: Bits): string {
   const len = bits.length;
   if (len === 0) return "";

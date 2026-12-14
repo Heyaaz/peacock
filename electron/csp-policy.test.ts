@@ -7,8 +7,6 @@ import {
 describe("renderer Content Security Policy", () => {
   it("reaches only the loopback event stream over the network in production", () => {
     const policy = contentSecurityPolicy(false);
-    // The desktop window reads runtime events from a loopback HTTP stream that takes an
-    // ephemeral port, so the port cannot be named in the policy.
     expect(policy).toContain("connect-src http://127.0.0.1:*");
     for (const origin of policy.match(/http:\/\/[^;\s]+/gu) ?? [])
       expect(origin).toBe("http://127.0.0.1:*");

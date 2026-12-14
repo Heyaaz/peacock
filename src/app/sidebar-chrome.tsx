@@ -17,9 +17,7 @@ import {
   sidebarWidthFromPointer,
 } from "./sidebar-layout";
 
-/** The root attribute the compact workspace layout turns on (see compact-sidebar.css). */
 export const COMPACT_LAYOUT_ATTRIBUTE = "data-layout";
-/** The compact rail is a desktop layout: a phone keeps the full-width rail and its drawer. */
 export const COMPACT_LAYOUT_QUERY = "(min-width: 721px)";
 
 function subscribeCompactLayout(onChange: () => void): () => void {
@@ -43,11 +41,6 @@ function subscribeCompactLayout(onChange: () => void): () => void {
   };
 }
 
-/**
- * Whether the opt-in compact rail is drawn: `<html data-layout="compact">`, on a window
- * wide enough to be a desktop. The shell sets the attribute; this reads it without a prop
- * so every rail keeps one code path, and follows it live when the preference changes.
- */
 function compactSidebarLayout(): boolean {
   if (typeof document === "undefined") return false;
   if (document.documentElement.getAttribute(COMPACT_LAYOUT_ATTRIBUTE) !== "compact")
@@ -65,11 +58,6 @@ export function useCompactSidebarLayout(): boolean {
   );
 }
 
-/**
- * The session search field, drawn once wherever the rail has room for it: the actions row
- * of the standard rail, or the footer of the compact one. Both places keep the same
- * label, placeholder and ⌘K hint, so the key and the screen reader find one field.
- */
 export function SessionSearchField({
   query,
   onChange,
@@ -94,13 +82,6 @@ export function SessionSearchField({
   );
 }
 
-/**
- * The way back to a collapsed sidebar, drawn where the sidebar's own toolbar was: beside the macOS
- * window buttons, which the headers beside it leave room for (`.is-sidebar-collapsed` in App.css). A
- * click here eases the sidebar open; the key does not.
- *
- * Shown only while the sidebar is collapsed: with it open, its own button takes it away again.
- */
 export function SidebarReveal({ onToggle }: { onToggle: () => void }) {
   const label = sidebarToggleLabel(false);
   return (
@@ -132,7 +113,6 @@ export function SidebarGrip({
   onWidthReset,
   onResizingChange,
 }: {
-  /** The width the person chose; the default until they do. */
   width: number | undefined;
   onWidthChange: (width: number) => void;
   onWidthCommit: (width: number) => void;
@@ -157,7 +137,6 @@ export function SidebarGrip({
     if (held.frame !== undefined) cancelAnimationFrame(held.frame);
     onResizingChange(false);
   }, [onResizingChange]);
-  // a grip that goes away mid-drag (the sidebar was folded away by its key) lets go of it
   useEffect(() => letGo, [letGo]);
 
   const current = width ?? SIDEBAR_DEFAULT_WIDTH;
@@ -179,10 +158,7 @@ export function SidebarGrip({
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
-      // not capturable (a synthetic event): the drag follows the pointer without it
     }
-    // Screen pixels per CSS pixel: the shell is zoomed. The sidebar's own computed width is in the
-    // shell's pixels, its box on the screen is not, and the ratio is the zoom (as in resizable-split.tsx).
     const cssWidth = Number.parseFloat(getComputedStyle(sidebar).width);
     const box = sidebar.getBoundingClientRect();
     const measured = Number.isFinite(cssWidth) && cssWidth > 0 && box.width > 0;
@@ -200,7 +176,6 @@ export function SidebarGrip({
     onResizingChange(true);
   };
 
-  // Moves are folded into one width change a frame: each one lays the whole window out again.
   const onPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
     const held = drag.current;
     if (!held || held.pointerId !== event.pointerId) return;
@@ -219,7 +194,6 @@ export function SidebarGrip({
     const moved = held.moved;
     const final = widthAt(held, event.clientX);
     letGo();
-    // a click that did not move keeps the width as it was, not as the window had held it
     if (moved) onWidthCommit(final);
   };
 

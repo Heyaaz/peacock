@@ -37,7 +37,6 @@ function sandbox(): string {
   return directory;
 }
 
-/** A repository with two tracked files, and a temporary folder of its own for the throwaway index. */
 function repository(): { repo: string; tempRoot: string } {
   const parent = sandbox();
   const repo = path.join(parent, "repo");
@@ -77,7 +76,6 @@ const updated = (row: AgentSession, status: SessionStatus): AgentEvent => ({
   session: { ...row, status },
 });
 
-/** Reports the statuses one after the other, as the runtimes' events would. */
 function play(baselines: TurnBaselines, row: AgentSession, statuses: SessionStatus[]): void {
   for (const status of statuses) baselines.observe(updated(row, status));
 }
@@ -91,7 +89,6 @@ async function filesOf(baselines: TurnBaselines, id: string): Promise<string[]> 
   return (await baselines.diff(id)).files.map((file) => file.path).sort();
 }
 
-/** The real git, counting what it was asked, optionally held at its `add`. */
 function watched(hold?: { until: Promise<void>; once: boolean }) {
   const calls: string[][] = [];
   let held = false;
@@ -144,7 +141,6 @@ describe("what a turn changed", () => {
     await baselines.idle();
     write(repo, "second.txt", "second\n");
     expect(await filesOf(baselines, "s1")).toEqual(["second.txt"]);
-    // the cumulative diff still has all of it: that is what the other choice shows
     expect(git(repo, "status", "--porcelain")).toContain("a.txt");
   });
 
@@ -191,7 +187,6 @@ describe("what a turn changed", () => {
     git(repo, "add", "a.txt");
     write(repo, "a.txt", "then edited again\n");
     write(repo, "untracked.txt", "u\n");
-    // `git status` refreshes the index itself, so it runs once up front and again at the end, never in between
     const statusBefore = git(repo, "status", "--porcelain=v1", "-uall");
     const cachedBefore = git(repo, "diff", "--cached", "--name-only");
     const indexFile = path.join(repo, ".git", "index");
@@ -208,7 +203,6 @@ describe("what a turn changed", () => {
     await baselines.idle();
     await baselines.diff("s1");
     expect(fingerprint()).toEqual(before);
-    // what Git says about the folder is what it said, and the untracked file is still only untracked
     expect(git(repo, "status", "--porcelain=v1", "-uall")).toBe(statusBefore);
     expect(git(repo, "diff", "--cached", "--name-only")).toBe(cachedBefore);
     expect(statusBefore).toContain("?? untracked.txt");
@@ -219,7 +213,6 @@ describe("what a turn changed", () => {
     const baselines = new TurnBaselines({ tempRoot });
     const row = session("s1", repo);
     play(baselines, row, ["idle", "running"]);
-    // no idle(): the read itself waits for the start to be written down
     expect(await baselines.diff("s1")).toMatchObject({ turn: { state: "ready" }, files: [] });
   });
 });
@@ -314,7 +307,6 @@ describe("when a turn starts", () => {
     const baselines = new TurnBaselines({ tempRoot, git: run, now: () => clock });
     const row = session("s1", repo);
     play(baselines, row, ["idle", "running"]);
-    // the first snapshot is held at its add; a whole second turn starts meanwhile
     await new Promise((resolve) => setTimeout(resolve, 100));
     write(repo, "between.txt", "between\n");
     clock = 5000;
@@ -322,8 +314,6 @@ describe("when a turn starts", () => {
     release();
     await baselines.idle();
     expect(baselines.state("s1")).toEqual({ state: "ready", startedAt: new Date(5000).toISOString() });
-    // the first snapshot finished too, but its start was no longer the latest and it was not kept: the
-    // second turn's baseline already holds what came between, so nothing of it shows as this turn's
     expect(snapshots()).toBe(2);
     expect(await filesOf(baselines, "s1")).toEqual([]);
   });
@@ -411,7 +401,6 @@ describe("what turns the feature off", () => {
     const { repo, tempRoot } = repository();
     const baselines = new TurnBaselines({ tempRoot });
     const row = session("s1", repo);
-    // an edit makes the baseline a tree no branch has, which Git is free to prune
     write(repo, "a.txt", "unrecorded edit\n");
     play(baselines, row, ["idle", "running"]);
     await baselines.idle();

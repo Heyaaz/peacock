@@ -21,35 +21,15 @@ import type {
 } from "./gjc-sdk-model.js";
 import { openRelay, type Relay, type RelayTransport } from "./gjc-sdk-relay.js";
 
-/**
- * GJC's external approval channel (`permission.channel.set`, gjc/0.19.3).
- *
- * With the channel on, a session in `prompt` mode holds a tool call that needs
- * approval as a request instead of refusing it. GJC never pushes these: the app
- * lists them with `permission.requests.list` while the session runs, shows each
- * on its tool card, and answers with `permission.respond`. A request GJC drops
- * (its 60 s wait ran out, the turn was aborted, the host restarted) leaves the
- * list, and the card stops waiting. One relay per watched session carries the
- * polling, because a CLI call per poll costs a process.
- *
- * A project command rule (see `shared/command-rules.ts`) can decide a request
- * before it reaches a card: the poll answers it directly and leaves a note on the
- * tool row.
- */
 
 const POLL_MS = 750;
 
 export interface PermissionChannelHost {
   relayTransport(sessionId: string): RelayTransport;
-  /** A turn may be asking: the session is starting, running or waiting. */
   sessionActive(sessionId: string): boolean;
-  /** Shows the request on its tool card; settles when someone decides. */
   requestPermission(request: PendingPermission["request"]): Promise<PermissionResponse>;
-  /** GJC withdrew the request before anyone decided. */
   dropPermission(toolCallId: string): void;
-  /** A rule that decides the request without a card, when one applies. */
   autoDecide(sessionId: string, toolCall: PendingPermission["request"]["toolCall"]): Promise<CommandRuleMatch | undefined>;
-  /** The request was answered by a rule; leaves a note on its tool row. */
   noteAutoDecision(
     sessionId: string,
     toolCall: PendingPermission["request"]["toolCall"],
@@ -67,7 +47,6 @@ interface Watch {
   relay?: Relay;
   timer?: ReturnType<typeof setInterval>;
   polling: boolean;
-  /** Request id to the tool call it is shown on, until GJC stops listing it. */
   shown: Map<string, string>;
 }
 
@@ -79,13 +58,11 @@ export class PermissionChannels {
     private readonly pollMs = POLL_MS,
   ) {}
 
-  /** The session's channel is on: poll it whenever it is active. */
   watch(sessionId: string): void {
     if (!this.watches.has(sessionId)) this.watches.set(sessionId, { polling: false, shown: new Map() });
     this.sync(sessionId);
   }
 
-  /** Starts or stops polling to follow the session's status. */
   sync(sessionId: string): void {
     const watch = this.watches.get(sessionId);
     if (!watch) return;
@@ -126,7 +103,6 @@ export class PermissionChannels {
       const relay = this.relayFor(sessionId, watch);
       await relay.ready;
       const listed = await relay.query("permission.requests.list");
-      // Enablement lives in the host's memory; a restarted host comes back off.
       if (listed.enabled === false) await relay.control("permission.channel.set", { enabled: true });
       const requests = listedRequests(listed.requests);
       const listedIds = new Set(requests.map((request) => request.id));
@@ -141,8 +117,6 @@ export class PermissionChannels {
         this.host.dropPermission(toolCallId);
       }
     } catch {
-      // The next poll opens a fresh relay; a host that is gone ends the session's
-      // activity, which stops the polling.
       watch.relay?.close();
       watch.relay = undefined;
     } finally {
@@ -154,8 +128,6 @@ export class PermissionChannels {
 
   private async ask(sessionId: string, watch: Watch, request: ListedRequest): Promise<void> {
     if (await this.answerByRule(sessionId, watch, request)) return;
-    // The rule lookup is async: GJC may have withdrawn the request meanwhile, and
-    // a card for it would wait forever.
     if (!watch.shown.has(request.id)) return;
     const response = await this.host.requestPermission({
       sessionId,
@@ -167,8 +139,6 @@ export class PermissionChannels {
     try {
       await this.respond(sessionId, watch, request.id, outcome.optionId, response.comment);
     } catch {
-      // Expired or already answered: GJC refuses without granting anything, and
-      // the tool's own result reports what happened.
     }
   }
 
@@ -189,11 +159,6 @@ export class PermissionChannels {
     });
   }
 
-  /**
-   * Answers the request from a project rule. False means it still needs a card:
-   * no rule applies, the rule could not be read, GJC did not offer the matching
-   * once-only option, or the answer did not go through.
-   */
   private async answerByRule(sessionId: string, watch: Watch, request: ListedRequest): Promise<boolean> {
     let match: CommandRuleMatch | undefined;
     try {
@@ -219,7 +184,6 @@ export class PermissionChannels {
     try {
       this.host.noteAutoDecision(sessionId, request.toolCall, match);
     } catch {
-      // The tool is already decided; a missing note must not bring the card back.
     }
     return true;
   }
@@ -255,7 +219,6 @@ function listedRequests(value: unknown): ListedRequest[] {
   });
 }
 
-/** The controller members the permission mode and tool decisions touch. */
 export interface PermissionApprovalHost {
   readonly permissionHandling: AgentControlPreferences["permissionHandling"];
   readonly permissionModeApplied: Set<string>;
@@ -275,7 +238,6 @@ export interface PermissionApprovalHost {
   ): void;
 }
 
-/** The project rule that decides this request, when its session has a project and rules are on. */
 export async function autoDecideToolCall(
   host: PermissionApprovalHost,
   sessionId: string,
@@ -287,10 +249,6 @@ export async function autoDecideToolCall(
   return host.commandRules.decide(projectPathOf(session), toolCall.toolName, toolCall.command);
 }
 
-/**
- * Leaves the rule's decision on the call's tool row. The call may already be
- * running by now, so a row that has moved past waiting keeps its own status.
- */
 export function recordAutoDecision(
   host: PermissionApprovalHost,
   sessionId: string,
@@ -313,23 +271,6 @@ export function recordAutoDecision(
   });
 }
 
-/**
- * Applies the configured permission handling to a session.
- *
- * The old permission environment variable applied only to the removed child
- * protocol process. A broker-hosted session host instead keeps a per-session SDK
- * permission mode, set through the `permission_mode.set` control operation and
- * defaulting to `allow`.
- *
- * `prompt` turns on GJC's external approval channel (gjc/0.19.3) where the
- * session advertises it: a tool call that needs approval waits as a request the
- * window lists and answers (see `PermissionChannels`). A GJC without the channel
- * leaves a `prompt` session rejecting tool calls with "no permission provider is
- * connected", so there `prompt` is mapped to the host's `deny` instead, which
- * refuses with a decision the transcript records rather than silently granting
- * what the user did not approve. `always-allow` and `auto` map to `allow`, and an
- * explicit allow outranks a channel left on from an earlier `prompt`.
- */
 export async function applyPermissionMode(host: PermissionApprovalHost, sessionId: string): Promise<void> {
   if (host.permissionModeApplied.has(sessionId)) return;
   const allow =
@@ -390,12 +331,6 @@ function permissionOption(host: PermissionApprovalHost, toolId: string, decision
   return option;
 }
 
-/**
- * Settles the waiting request, and with `decision.rule` remembers the prefix for
- * the call's project first. A rule that cannot be saved must not leave GJC
- * waiting out its 60 s, so the request is settled either way and the save error
- * is thrown afterwards for the caller to show.
- */
 export async function resolveToolCall(
   host: PermissionApprovalHost,
   toolId: string,

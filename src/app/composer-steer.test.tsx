@@ -104,7 +104,6 @@ describe("running composer Enter", () => {
       const chip = test.node.querySelector(".composer-queue-item--delivered")!;
       expect(chip.querySelector(".composer-queue-enter")?.textContent).toBe("↵ Enter");
 
-      // A draft makes Enter send the draft, so the chip stops claiming it.
       await type(input, "draft");
       expect(test.node.querySelector(".composer-queue-enter")).toBeNull();
       await type(input, "");
@@ -113,7 +112,6 @@ describe("running composer Enter", () => {
       expect((await pressEnter(input)).defaultPrevented).toBe(true);
       expect(test.flush).toHaveBeenCalledTimes(1);
       expect(test.send).toHaveBeenCalledTimes(1);
-      // The chip stays until the runtime records the steer.
       expect(composerQueue(test.sessionId)).toEqual([
         expect.objectContaining({ text: "change course", delivered: true }),
       ]);
@@ -132,7 +130,6 @@ describe("running composer Enter", () => {
       await releaseEnter(input);
       const button = test.node.querySelector<HTMLButtonElement>(".composer-queue-item--delivered .composer-queue-deliver")!;
       expect(button.textContent).toBe("지금 반영");
-      // A typed draft does not take the button away: a tap is never ambiguous.
       await type(input, "draft");
       await act(async () => { button.click(); });
       expect(test.flush).toHaveBeenCalledTimes(1);
@@ -300,8 +297,6 @@ describe("running composer Enter", () => {
       expect(test.flush).not.toHaveBeenCalled();
       expect(test.cancel).not.toHaveBeenCalled();
 
-      // A new Enter after the key was released is a deliberate queue release,
-      // not the IME's follow-up delivery of the Enter that submitted the text.
       await releaseEnter(input);
       expect((await pressEnter(input)).defaultPrevented).toBe(true);
       expect(test.flush).toHaveBeenCalledTimes(1);
@@ -509,7 +504,6 @@ describe("composer draft prefill", () => {
 });
 
 describe("telling the running turn which way to go", () => {
-  /** The composer with nothing held, and the handle the shell asks it through. */
   async function steering(overrides: Partial<ComposerProps> = {}) {
     const handle = createRef<ComposerHandle>();
     const test = await mount({ ref: handle, ...overrides });
@@ -525,7 +519,6 @@ describe("telling the running turn which way to go", () => {
       expect(test.input.value).toBe("/steer ");
       expect(document.activeElement).toBe(test.input);
       expect(test.input.selectionStart).toBe(7);
-      // the composer's state holds it, not only the textarea: it is what is kept when the session is left
       await test.close();
       expect(composerSnapshots.get(test.sessionId)?.value).toBe("/steer ");
     } finally { composerSnapshots.delete(test.sessionId); }

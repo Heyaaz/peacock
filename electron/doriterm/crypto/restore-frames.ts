@@ -1,13 +1,8 @@
 import { MAX_MESSAGE, TAG_LENGTH } from "./noise/cipher-state.js";
 
 const REQUEST = 1024;
-/** One Noise transport message: the whole response is a single encrypted record. */
 const RESPONSE = MAX_MESSAGE - TAG_LENGTH;
 
-/**
- * The padded sizes an encrypted restore envelope may have. The largest one, with the 8 length bytes and its blob JSON,
- * still fits one response frame.
- */
 export const RESTORE_BLOB_BUCKETS = [4096, 16384] as const;
 
 export const isRestoreBlobSize = (bytes: number): boolean => RESTORE_BLOB_BUCKETS.some((size) => size === bytes);
@@ -24,7 +19,6 @@ export function encodeRestoreFrame(
   data = new Uint8Array(0),
 ): Uint8Array<ArrayBuffer> {
   const size = kind === "request" ? REQUEST : RESPONSE;
-  // `undefined`, a function or a symbol has no JSON text, and an empty JSON field is a frame no reader accepts.
   const text: string | undefined = JSON.stringify(json);
   if (text === undefined) throw new TypeError("restore frame JSON has no JSON text");
   const bytes = encoder.encode(text);

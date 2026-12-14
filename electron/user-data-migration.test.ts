@@ -17,7 +17,6 @@ function appData(): string {
   return root;
 }
 afterEach(() => {
-  // the unreadable fixture must be readable again before its folder can go
   for (const root of roots.splice(0)) {
     const locked = path.join(root, "Agent Control", "artifacts", "locked.bin");
     if (existsSync(locked)) chmodSync(locked, 0o600);
@@ -30,7 +29,6 @@ function put(file: string, content: string | Buffer): void {
   writeFileSync(file, content);
 }
 
-/** An old data folder as Gajae left it, with what must travel and what must not. */
 function legacyFolder(root: string): string {
   const legacy = path.join(root, "Agent Control");
   put(path.join(legacy, "agent-control-settings.json"), '{"language":"ko"}\n');
@@ -76,12 +74,10 @@ describe("userData migration", () => {
     ])
       expect(readFileSync(path.join(target, name))).toEqual(readFileSync(path.join(legacy, name)));
     expect(readlinkSync(path.join(target, "artifacts", "s1", "latest.png"))).toBe("shot.png");
-    // locks, caches and the reinstalled hc stay behind
     for (const name of ["SingletonLock", "DevToolsActivePort", "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "bin"])
       expect(existsSync(path.join(target, name))).toBe(false);
     const marker = JSON.parse(readFileSync(path.join(target, MIGRATION_MARKER), "utf8"));
     expect(marker).toMatchObject({ from: legacy, files: (result as Extract<UserDataMigration, { kind: "migrated" }>).files });
-    // nothing was taken from the old folder
     expect(readdirSync(legacy).sort()).toEqual(before);
     expect(readFileSync(path.join(legacy, "agent-control-settings.json"), "utf8")).toBe('{"language":"ko"}\n');
     expect(readdirSync(root).sort()).toEqual(["Agent Control", "Peacock"]);

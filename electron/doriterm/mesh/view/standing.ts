@@ -1,5 +1,3 @@
-// R3 "Level 0" accusers and "Standing": which revokes may accuse. Level 0 lets every structurally valid concurrent
-// revoke accuse; level 1 keeps only the accusers whose provenance survives level 0. Reads level 0 only.
 
 import type { PastSet, RecordSet } from "./dag.js";
 import type { Engine } from "./engine.js";
@@ -44,7 +42,6 @@ function singleOf(cache: CvEngineCache, v: string): readonly string[] {
   return out;
 }
 
-/** The revokes anywhere in the history that name x.by and are concurrent with x; accusers0 keeps those in S. */
 function concurrentRevokes(e: Engine, cache: CvEngineCache, id: string): readonly string[] {
   if (!cache.hasRevokes) {
     e.dag.rec(id);
@@ -58,7 +55,6 @@ function concurrentRevokes(e: Engine, cache: CvEngineCache, id: string): readonl
   return list;
 }
 
-/** accusers0(x) = { v ∈ S : v.type == revoke, x.by ∈ v.subjects, v ∥ x, valid(v) }. */
 export function accusers0(e: Engine, S: RecordSet, id: string): readonly string[] {
   const cache = cvCache(e);
   const near = concurrentRevokes(e, cache, id);
@@ -89,7 +85,6 @@ export function accusers0(e: Engine, S: RecordSet, id: string): readonly string[
 export const defeats0 = (e: Engine, S: RecordSet, v: string, x: string): boolean =>
   verdict(e, S, v, x, 0, accusers0) === "defeated";
 
-/** clean0(r, C) = ∀ g ∈ lineage(r.by, view(past(r)), C): ¬∃ u ∈ accusers0(g): defeats0(u, g). */
 export function clean0(e: Engine, S: RecordSet, r: string, C: PastSet): boolean {
   return e.cached(S, "c0", `${r}:${e.keyOf(C)}`, () => {
     const chain = lineage(e, e.dag.rec(r).by, e.before(r), C);
@@ -107,7 +102,6 @@ export function clean0(e: Engine, S: RecordSet, r: string, C: PastSet): boolean 
   });
 }
 
-/** standing(v, x) = clean0(v, C(v, x)) and ¬∃ u ∈ accusers0(v): clean0(u, C(u, v)) and defeats0(u, v). */
 export function standing(e: Engine, S: RecordSet, v: string, x: string): boolean {
   return e.cached(S, "st", `${v}:${x}`, () => {
     if (!clean0(e, S, v, common(e, v, x))) return false;
@@ -120,7 +114,6 @@ export function standing(e: Engine, S: RecordSet, v: string, x: string): boolean
   });
 }
 
-/** accusers(x) = { v ∈ accusers0(x) : standing(v, x) }. */
 export function accusers(e: Engine, S: RecordSet, id: string): readonly string[] {
   const level0 = accusers0(e, S, id);
   if (level0.length === 0) return NONE;

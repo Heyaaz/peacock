@@ -8,24 +8,15 @@ import { RelayAddressField } from "./mesh-settings-panel";
 import { expiryLabel, expiryRemaining, useCopyFeedback, useNow, type RemoteAccess } from "./remote-access";
 import { ConnectionSwitch, RemoteAccessAlerts, RemoteAccessStatus, RemotePairingCodes } from "./remote-access-panel";
 
-/**
- * + 기기 추가, one question at a time: first which kind of device, then only the steps
- * that kind needs. A phone turns on remote access (Tailscale) and gets a code. Another
- * computer either gets connected to from here (its link, or its code checked against
- * its security code) or is let in to this Mac (a QR and code issued here, valid ten
- * minutes). The relay server address only appears when a step needs one.
- */
 
 export type AddKind = "phone" | "computer";
 type ComputerMode = "join" | "host";
 
 export interface AddDeviceFlowProps {
-  /** The kind chosen (null: still asking). The page holds it, to keep one copy of each alert on screen. */
   kind: AddKind | null;
   onKind: (kind: AddKind | null) => void;
   mesh: MeshConnections | null;
   remote: RemoteAccess | null;
-  /** A computer was connected from here: the page closes the flow and shows it on the map. */
   onConnected: (machineId: string | null) => void;
   onClose: () => void;
 }
@@ -191,10 +182,8 @@ function JoinComputer({ mesh, onConnected }: { mesh: MeshConnections; onConnecte
   const [replace, setReplace] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
-  // A link carries its own relay; a code is looked up on one, so it needs an address.
   const relayForCode = relayInput.trim() || mesh.relay;
   const relayMissing = joinMode === "code" && !relayForCode;
-  // Once something is typed the field stays, or the first character would hide it again.
   const showRelay = moreOpen || relayMissing || relayInput !== "";
   const optional = {
     ...(name.trim() ? { name: name.trim() } : {}),
@@ -322,7 +311,6 @@ function JoinComputer({ mesh, onConnected }: { mesh: MeshConnections; onConnecte
             spellCheck={false}
             onChange={(event) => {
               setRelayInput(event.target.value);
-              // A code looked up on one relay says nothing about the same code on another: look it up again.
               setLookup(null);
             }}
           />

@@ -37,14 +37,11 @@ describe("ShortcutTable", () => {
     const markup = renderToStaticMarkup(createElement(ShortcutTable));
     for (const shortcut of SHORTCUTS) {
       expect(markup).toContain(shortcut.label);
-      // one line for a screen reader, one cap per key on screen
       expect(markup).toContain(`aria-label="${formatShortcut(shortcut)}"`);
     }
     for (const group of ["세션 관리", "이동·검색", "대화", "작업 실행"]) expect(markup).toContain(group);
-    // the keys the handlers react to, as the user reads them
     expect(markup).toContain("<kbd>⌘</kbd><kbd>K</kbd>");
     expect(markup).toContain("<kbd>⌘</kbd><kbd>/</kbd>");
-    // modifiers in the order macOS menus print them
     expect(markup).toContain("<kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd>");
     expect(markup).toContain("<kbd>⌥</kbd><kbd>⌘</kbd><kbd>U</kbd>");
   });
@@ -69,7 +66,6 @@ describe("ShortcutTable", () => {
   });
 
   it("has an English line for every label and group, since the list is translated at render time", () => {
-    // i18n.test.ts only sees literal t("…") calls; these arrive through t(definition.label).
     const missing = [...SHORTCUT_GROUPS.map((group) => group.label), ...SHORTCUTS.map((shortcut) => shortcut.label)].filter(
       (label) => !(label in MESSAGES),
     );
@@ -123,7 +119,6 @@ describe("ShortcutsDialog", () => {
       expect(escape.defaultPrevented).toBe(true);
       expect(underneath).not.toHaveBeenCalled();
 
-      // other keys pass through untouched
       await act(async () => {
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
       });

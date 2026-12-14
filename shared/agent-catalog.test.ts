@@ -43,7 +43,6 @@ describe("agent catalog", () => {
     for (const entry of AGENT_CATALOG)
       if (entry.id === "shell") expect(entry.binaries).toEqual([]);
       else expect(entry.binaries.length).toBeGreaterThan(0);
-    // Antigravity's CLI is `agy`, not the agent's name.
     expect(agentCatalogEntry("antigravity").binaries).toEqual(["agy"]);
   });
 
@@ -96,7 +95,6 @@ describe("agent catalog", () => {
     expect(sessionRuntimeFor("gjc", "chat")).toBe("gjc");
     const chat = agentCatalogEntry("omp").chatCapabilities!;
     expect(Object.keys(chat).sort()).toEqual([...SESSION_CAPABILITY_KEYS].sort());
-    // omp's chat predicts the next input too, from one side question per turn
     expect(chat).toMatchObject({ send: true, streaming: true, approvals: true, questions: true, goal: true, fork: true, suggestion: true, git: true });
     const antigravity = agentCatalogEntry("antigravity").chatCapabilities!;
     expect(Object.keys(antigravity).sort()).toEqual([...SESSION_CAPABILITY_KEYS].sort());

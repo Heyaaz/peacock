@@ -16,7 +16,6 @@ import type { RemoteAccess } from "./remote-access";
 import { RemoteTerminalPane } from "./remote-terminal-pane";
 import { remoteTerminalProblem } from "./remote-terminal-problem";
 
-/** The switches that grant another computer's terminals (mobile M3), and the phone's read-only screen. */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -193,7 +192,6 @@ describe("phone: another computer's terminal screen", () => {
     const host = await render(createElement(RemoteTerminalPane, { session, bridge }));
     await act(async () => undefined);
     const screen = host.querySelector(".remote-terminal__screen")!;
-    // text, never markup
     expect(screen.textContent).toBe("<b>$ ls</b>");
     expect(screen.querySelector("b")).toBeNull();
     expect(bridge.readScreen).toHaveBeenCalledWith("terminal-air", 200);

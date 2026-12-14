@@ -23,7 +23,6 @@ export function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** The bytes at `pin.url`, refused unless they hash to `pin.sha256`. */
 export async function download(pin, fetcher = fetch) {
   const response = await fetcher(pin.url, { signal: AbortSignal.timeout(180_000) });
   if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}): ${pin.url}`);
@@ -43,11 +42,6 @@ async function exists(file) {
   }
 }
 
-/**
- * The verified Herdr Core.app for this checkout and herdr-core's license files, downloaded once
- * into build/herdr-core/<version>/. A bundle already there whose `--version` names the pinned
- * release is used as it is.
- */
 export async function ensureHerdrCore(root, { fetcher = fetch, log = console.log } = {}) {
   const bundle = herdrCoreBundle(root);
   const binary = herdrCoreBinary(root);

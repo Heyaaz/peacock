@@ -11,27 +11,15 @@ import {
   type WorktreeRemovalPlan,
 } from "./worktree-service.js";
 
-/**
- * What happens to the worktree this app made for a session when the user deletes the session.
- *
- * The user is asked, with every loss named, only when the worktree is this app's to remove
- * and no other session is using it. What they agreed to is read again after the session is gone
- * (its agent has stopped writing by then) and carried out only if it is exactly what they were
- * shown. Nothing here can remove a folder that is not a worktree this app made, the
- * repository's own working tree, or a branch this app did not make.
- */
 
-/** What the user agreed to remove with a session. */
 export interface SessionWorktreeDecision {
   sessionId: string;
   worktree: ManagedWorktree;
   plan: WorktreeRemovalPlan;
 }
 
-/** How long an answer waits for the delete it belongs to. */
 const ANSWER_TTL_MS = 2 * 60_000;
 
-/** Whether a session works in a worktree: its folder is the worktree or inside it, or it was recorded in it. */
 export function usesWorktree(session: Pick<AgentSession, "workspace" | "worktree">, worktreePath: string): boolean {
   const target = path.resolve(worktreePath);
   if (session.worktree && path.resolve(session.worktree.path) === target) return true;
@@ -39,7 +27,6 @@ export function usesWorktree(session: Pick<AgentSession, "workspace" | "worktree
   return workspace === target || workspace.startsWith(`${target}${path.sep}`);
 }
 
-/** The question: every loss the removal causes is in it. */
 export function worktreeRemovalConfirmation(plan: WorktreeRemovalPlan): ConfirmContent {
   const lines: string[] = [];
   if (plan.worktreeMissing)
@@ -77,7 +64,6 @@ export class SessionWorktreeRemoval {
 
   constructor(
     private readonly options: {
-      /** Every session the app lists, whatever runtime runs it. */
       listSessions(): Promise<readonly AgentSession[]>;
       confirm(event: IpcMainInvokeEvent, content: ConfirmContent): Promise<boolean>;
       git?: GitRunner;
@@ -88,16 +74,11 @@ export class SessionWorktreeRemoval {
     this.now = options.now ?? Date.now;
   }
 
-  /**
-   * Asks now, for the delete that follows: the window confirms a removal before it drops the
-   * row, and the delete then uses that answer instead of asking again. Never rejects.
-   */
   async remember(event: IpcMainInvokeEvent, sessionId: string): Promise<void> {
     const decision = await this.offer(event, sessionId);
     this.answers.set(this.key(event, sessionId), { decision, expires: this.now() + ANSWER_TTL_MS });
   }
 
-  /** The answer given ahead, or a new question when there was none. Never rejects. */
   async decide(event: IpcMainInvokeEvent, sessionId: string): Promise<SessionWorktreeDecision | undefined> {
     const key = this.key(event, sessionId);
     const given = this.answers.get(key);
@@ -106,10 +87,6 @@ export class SessionWorktreeRemoval {
     return this.offer(event, sessionId);
   }
 
-  /**
-   * Removes what the user agreed to, now that the session and its agent are gone. The worktree is
-   * read once more: another session in it, or any change to what the user was shown, keeps it.
-   */
   async run(decision: SessionWorktreeDecision): Promise<WorktreeRemovalOutcome> {
     let sessions: readonly AgentSession[];
     try {
@@ -147,7 +124,6 @@ export class SessionWorktreeRemoval {
       const agreed = await this.options.confirm(event, worktreeRemovalConfirmation(assessment.plan));
       return agreed ? { sessionId, worktree, plan: assessment.plan } : undefined;
     } catch {
-      // not being able to ask is not a reason to keep the user from deleting the session
       return undefined;
     }
   }

@@ -2,29 +2,15 @@ import { agentCatalogEntry } from "./agent-catalog.js";
 import { isAgentKindId, type AgentKindId } from "./agent-contract.js";
 import type { AgentAvailability } from "./terminal-ipc.js";
 
-/**
- * Best-of-N: one request run as 2-4 attempts, each in its own managed worktree on
- * its own model preset, compared side by side and resolved by adopting one. The
- * attempts run GJC, or (P6) a terminal agent that takes chat input: Claude Code or
- * omp, each in a terminal opened in its worktree.
- *
- * The group is one durable record whose state only moves through
- * `applyParallelEvent`, so the rail, the comparison view and the cleanup all read
- * the same answer instead of reconstructing it from flags.
- */
 
 export const PARALLEL_ATTEMPT_MIN = 2;
 export const PARALLEL_ATTEMPT_MAX = 4;
 export const PARALLEL_PROMPT_LIMIT = 100_000;
 
 export type ParallelAttemptState =
-  /** Its session has not been created yet. */
   | { kind: "creating" }
-  /** The session exists and the request was handed to it once. */
   | { kind: "started"; sessionId: string; worktreePath: string }
-  /** Creation failed, or the request did not run. A session that exists is kept. */
   | { kind: "failed"; reason: string; sessionId?: string; worktreePath?: string }
-  /** Its worktree and branch were cleaned up after the group was resolved. */
   | { kind: "removed" };
 
 export interface ParallelAttempt {
@@ -35,10 +21,8 @@ export interface ParallelAttempt {
 }
 
 export type ParallelGroupState =
-  /** Attempts are still being created. */
   | { kind: "draft" }
   | { kind: "running" }
-  /** Every started attempt finished its turn. */
   | { kind: "comparing" }
   | { kind: "adopted"; attemptId: string }
   | { kind: "discarded" };
@@ -47,9 +31,7 @@ export interface ParallelGroup {
   id: string;
   title: string;
   prompt: string;
-  /** The agent every attempt runs (P6); unset is GJC, as every group before P6. */
   agentKind?: AgentKindId;
-  /** The folder the user picked; every attempt's worktree comes from its repository. */
   workspace: string;
   createdAt: number;
   attempts: ParallelAttempt[];
@@ -64,7 +46,6 @@ export type ParallelGroupEvent =
       worktreePath: string;
     }
   | { type: "attempt.failed"; attemptId: string; reason: string }
-  /** The process that was creating attempts is gone; nobody will finish them. */
   | { type: "interrupted"; reason: string }
   | { type: "settled" }
   | { type: "adopt"; attemptId: string }
@@ -83,7 +64,6 @@ function decided(group: ParallelGroup): boolean {
   return group.state.kind === "adopted" || group.state.kind === "discarded";
 }
 
-/** Draft ends the moment no attempt is still being created. */
 function afterCreation(group: ParallelGroup): ParallelGroup {
   return group.state.kind === "draft" &&
     group.attempts.every((attempt) => attempt.state.kind !== "creating")
@@ -156,9 +136,6 @@ export function applyParallelEvent(
       return { ...group, state: { kind: "comparing" } };
     case "adopt": {
       const attempt = attemptOf(event.attemptId);
-      // A different pick stays possible until cleanup has removed something: the
-      // native confirmation names the kept branch, and cancelling it is how a
-      // wrong pick is noticed.
       const repickable =
         group.state.kind === "adopted" &&
         group.attempts.every((entry) => entry.state.kind !== "removed");
@@ -189,7 +166,6 @@ export function applyParallelEvent(
 
 const BRANCH_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._/-]*[A-Za-z0-9])?$/u;
 
-/** A branch name git accepts and that cannot reach a shell as an option. */
 export function safeBranchName(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -212,13 +188,10 @@ export function safeModelPreset(value: unknown): value is string {
   );
 }
 
-/** An attempt's preset for a terminal agent that runs on the agent's own default model. */
 export const PARALLEL_AGENT_DEFAULT_MODEL = "default";
 
-/** The agents whose attempts a parallel run can drive: GJC, and the terminal agents that take chat input. */
 const parallelAgentKinds: ReadonlySet<AgentKindId> = new Set(["gjc", "claude", "omp"]);
 
-/** Whether a parallel run can use an agent here, and why not when it cannot (P6). */
 export interface ParallelAgentOption {
   id: AgentKindId;
   name: string;
@@ -226,11 +199,6 @@ export interface ParallelAgentOption {
   reason?: string;
 }
 
-/**
- * Judges one agent as the attempts' runtime: it has to take a request typed into it
- * (send) and be installed. A shell runs whatever is typed, and codex has no transcript
- * reader to show a result in, so neither can be one.
- */
 export function parallelAgentSupport(agent: Pick<AgentAvailability, "id" | "name" | "installed" | "reason">): ParallelAgentOption {
   const name = agent.id === "shell" ? "셸" : agentCatalogEntry(agent.id).name;
   if (agent.id === "shell") return { id: agent.id, name, supported: false, reason: "셸은 병렬 실행에 쓸 수 없습니다" };
@@ -240,7 +208,6 @@ export function parallelAgentSupport(agent: Pick<AgentAvailability, "id" | "name
   return { id: agent.id, name, supported: true };
 }
 
-/** Every attempt gets a fresh branch: `-1`, `-2`, … after the base name. */
 export function parallelAttemptBranch(base: string, attemptId: string): string {
   return `${base}-${attemptId}`;
 }
@@ -294,7 +261,6 @@ function parseGroupState(value: unknown): ParallelGroupState | undefined {
   }
 }
 
-/** A group read from disk, or undefined when the record is not one. */
 export function parseParallelGroup(value: unknown): ParallelGroup | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
@@ -345,32 +311,24 @@ export function parseParallelGroup(value: unknown): ParallelGroup | undefined {
   };
 }
 
-/** One attempt's leftovers, read from Git right before it is removed. */
 export interface ParallelCleanupItem {
   attemptId: string;
   branch: string;
-  /** The worktree that has the branch checked out, when one does. */
   worktreePath?: string;
-  /** Git still lists the worktree but its folder is gone: only the record is pruned. */
   worktreeMissing?: boolean;
-  /** Modified and untracked paths that removing the worktree would discard. */
   uncommittedFiles: number;
   branchExists: boolean;
-  /** Commits on the branch that are on no remote and on no other local branch. */
   unpushedCommits: number;
   sessionId?: string;
 }
 
 export interface ParallelCleanupPlan {
   groupId: string;
-  /** The agent the attempts ran (P6); unset is GJC. */
   agentKind?: AgentKindId;
-  /** The adopted attempt's branch, which the cleanup never touches. */
   keptBranch?: string;
   items: ParallelCleanupItem[];
 }
 
-/** The native confirmation's text: every loss the cleanup can cause is named in it. */
 export function parallelCleanupConfirmation(plan: ParallelCleanupPlan): {
   message: string;
   detail: string;

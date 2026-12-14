@@ -1,24 +1,12 @@
 import { BrowserWindow, nativeTheme } from "electron";
 import { hostText } from "./host-text.js";
 
-/**
- * Host confirmations drawn the way the app draws its own dialogs.
- *
- * The answer must come from the user, not from the window that asked, so the
- * dialog is a separate scriptless window owned by the main process rather than a
- * component in the renderer: a compromised renderer cannot click it or read its
- * answer. JavaScript is off, both buttons submit to a URL that never loads, and
- * the main process reads the answer from the navigation it cancels.
- */
 
 export interface ConfirmContent {
   message: string;
   detail?: string;
-  /** The confirm button's label; "계속" when absent. */
   confirmLabel?: string;
-  /** The cancel button's label; "취소" when absent. For a question whose "no" is not a cancellation. */
   cancelLabel?: string;
-  /** Red confirm button, for an action that removes something. */
   danger?: boolean;
 }
 
@@ -35,7 +23,6 @@ const WARNING_ICON =
 const QUESTION_ICON =
   '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>';
 
-/** The dialog document; every piece of text in it is escaped. */
 export function confirmPage(content: ConfirmContent, theme: ConfirmTheme): string {
   const message = escapeHtml(hostText(content.message));
   const detail = content.detail ? escapeHtml(hostText(content.detail)) : "";
@@ -122,7 +109,6 @@ ${detail ? `<p>${detail}</p>` : ""}
 </html>`;
 }
 
-/** The answer a navigation out of the dialog carries, or undefined for any other URL. */
 export function confirmAnswer(url: string): boolean | undefined {
   try {
     const parsed = new URL(url);
@@ -130,16 +116,10 @@ export function confirmAnswer(url: string): boolean | undefined {
     if (parsed.pathname === "/continue") return true;
     if (parsed.pathname === "/cancel") return false;
   } catch {
-    // Not a URL the dialog produces.
   }
   return undefined;
 }
 
-/**
- * The theme the asking window paints. The renderer owns the setting, and what it
- * reports only colors the dialog, so anything but "light" or "dark" (or no reply)
- * falls back to the OS.
- */
 async function windowTheme(window: BrowserWindow): Promise<ConfirmTheme> {
   const fallback: ConfirmTheme = nativeTheme.shouldUseDarkColors ? "dark" : "light";
   const reported = await Promise.race([
@@ -151,7 +131,6 @@ async function windowTheme(window: BrowserWindow): Promise<ConfirmTheme> {
   return reported === "light" || reported === "dark" ? reported : fallback;
 }
 
-/** Shows the dialog over `parent` and resolves with the user's answer. */
 export async function confirmOverWindow(
   parent: BrowserWindow,
   content: ConfirmContent,

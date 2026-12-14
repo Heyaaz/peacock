@@ -1,10 +1,3 @@
-/**
- * GENERATED FILE - DO NOT EDIT.
- *
- * Source: herdr-core (hc) OpenRPC schema, hc 0.1.18, Apache-2.0.
- * Regenerate with: npm run herdr-core:types
- * Verify freshness with: npm run herdr-core:types -- --check
- */
 
 export interface AttachResult {
   automatic_input: boolean;
@@ -353,7 +346,6 @@ export interface WaitResult {
   turn: number;
 }
 
-/** Every hc method Gajae calls, with its params and its result. */
 export interface HcMethods {
   "events.subscribe": { params: EventsSubscribeParams; result: SubscribeResult };
   "hello": { params: HelloParams; result: HelloResult };

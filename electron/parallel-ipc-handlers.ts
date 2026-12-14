@@ -55,7 +55,6 @@ export function parallelStartInput(value: unknown): ParallelStartInput {
   if (agentKind === "gjc") {
     if (candidate.launch !== undefined) throw new Error("A GJC parallel run takes model presets, not launch options");
   } else {
-    // a terminal agent's attempt runs a model of its own, or the agent's default
     for (const preset of presets as string[]) {
       const model = preset.trim();
       const fault = model === PARALLEL_AGENT_DEFAULT_MODEL ? undefined : launchOptionsFault(agentKind, { model });

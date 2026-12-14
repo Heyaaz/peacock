@@ -1,13 +1,4 @@
-/**
- * The composer's next-input suggestion as a state machine.
- *
- * A suggestion is `idle`, waiting on one request (`pending`), or on screen
- * (`shown`). It belongs to the session it was asked for. Every state carries the
- * request that produced it, so a late answer for a request that has been replaced,
- * dropped or timed out finds a different state and is discarded.
- */
 
-/** GJC gives up on a suggestion that has not arrived after 30 seconds. */
 export const SUGGESTION_TIMEOUT_MS = 30_000;
 
 export type SuggestionState =
@@ -44,22 +35,16 @@ export function suggestionReducer(
   }
 }
 
-/** What the composer looks like right now, as far as a suggestion cares. */
 export interface SuggestionContext {
   sessionId: string;
-  /** The textarea holds nothing at all, whitespace included. */
   draftEmpty: boolean;
   hasAttachments: boolean;
-  /** Requests are held in the composer's queue. */
   queued: boolean;
-  /** A turn is live: the one the suggestion followed has been replaced. */
   running: boolean;
-  /** The slash or mention popup is open. */
   popupOpen: boolean;
   readOnly: boolean;
 }
 
-/** True when nothing about the composer rules a suggestion out. */
 export function composerAcceptsSuggestion(context: SuggestionContext): boolean {
   return (
     context.draftEmpty &&
@@ -71,7 +56,6 @@ export function composerAcceptsSuggestion(context: SuggestionContext): boolean {
   );
 }
 
-/** A suggestion that has stopped applying: another session, or a busy composer. */
 export function suggestionObsolete(
   state: SuggestionState,
   context: SuggestionContext,

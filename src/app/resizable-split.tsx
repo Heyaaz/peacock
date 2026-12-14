@@ -26,12 +26,6 @@ import {
 const SLOT_CLASS = "side-panel-slot";
 const HANDLE_CLASS = "side-panel-handle";
 
-/**
- * What else is in the row besides the conversation: the other panels, measured as they are drawn.
- * The conversation (and any other element that grows to fill the row) is the room, not a
- * neighbour; an element laid over the row, hidden, or with no width takes none of it. A grip
- * belongs to its panel and is counted with it (see `siblingsWidth`).
- */
 function measureSiblings(row: HTMLElement, slot: HTMLElement): SiblingBox[] {
   const boxes: SiblingBox[] = [];
   let before = true;
@@ -78,23 +72,15 @@ export function ResizableSidePanel({
   onOverlayChange,
   children,
 }: {
-  /** Which panel this is. A mounted panel keeps its kind. */
   kind: SidePanelKind;
-  /** Told whether the panel is over the conversation, and `false` when it goes away. */
   onOverlayChange?: (overlay: boolean) => void;
   children: ReactNode;
 }) {
   const slotRef = useRef<HTMLDivElement>(null);
   const [rowWidth, setRowWidth] = useState<number | undefined>(undefined);
-  // Until the row is measured the panel takes no room. Mounting it beside the conversation at a
-  // guessed width squeezed the transcript for the rest of that commit, and the rows it measured
-  // then (tall, at a sliver of the width) threw its reading position off, even where the panel
-  // then turned out to go over the conversation and never take a pixel from it.
   const [measured, setMeasured] = useState(false);
-  // what the other panels in the row take of it
   const [taken, setTaken] = useState(0);
   const [stored, setStored] = useState<number | undefined>(() => readStoredPanelWidth(kind));
-  // the width while the grip is held; the stored width takes over when it is let go
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined);
   const drag = useRef<{
     pointerId: number;
@@ -105,14 +91,11 @@ export function ResizableSidePanel({
     frame: number | undefined;
   } | null>(null);
 
-  // The room is what the row has less what the other panels in it take, whether or not this panel
-  // is in it. Read again when the row, a neighbour or the set of neighbours changes.
   useLayoutEffect(() => {
     const slot = slotRef.current;
     const row = slot?.parentElement;
     if (!slot || !row) return;
     const measure = (): void => {
-      // a row that is not laid out (hidden, or no layout engine) is no room to judge by
       setRowWidth(row.clientWidth > 0 ? row.clientWidth : undefined);
       setTaken(siblingsWidth(measureSiblings(row, slot)));
       setMeasured(true);
@@ -127,7 +110,6 @@ export function ResizableSidePanel({
         if (child !== slot && !child.classList.contains(HANDLE_CLASS)) resizes.observe(child);
     };
     watch();
-    // a panel opened or closed beside this one changes nothing about the row's own size
     const changes = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(() => {
       watch();
       measure();
@@ -146,17 +128,14 @@ export function ResizableSidePanel({
   const widest = maxPanelWidth(room);
 
   const reportOverlay = useRef(onOverlayChange);
-  // declared before the effects that call it, so it is current when they run
   useEffect(() => {
     reportOverlay.current = onOverlayChange;
   });
-  // a guess made before the row was measured is not news
   useEffect(() => {
     if (measured) reportOverlay.current?.(overlay);
   }, [overlay, measured]);
   useEffect(() => () => reportOverlay.current?.(false), []);
 
-  // a drag that is let go of without keeping its width: the pointer was cancelled, or the grip went away
   const cancelDrag = useCallback((): void => {
     const held = drag.current;
     if (!held) return;
@@ -164,7 +143,6 @@ export function ResizableSidePanel({
     if (held.frame !== undefined) cancelAnimationFrame(held.frame);
     setDragWidth(undefined);
   }, []);
-  // a grip that goes away mid-drag (the window got narrow) lets go of it
   useEffect(() => {
     if (overlay) cancelDrag();
   }, [overlay, cancelDrag]);
@@ -174,7 +152,6 @@ export function ResizableSidePanel({
     const held = drag.current;
     if (!held) return;
     cancelDrag();
-    // a click that did not move keeps the width as it was, not as the room had held it
     if (pointerX === held.startX) return;
     const final = widthFromPointer({
       startWidth: held.startWidth,
@@ -193,21 +170,17 @@ export function ResizableSidePanel({
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
-      // not capturable (a synthetic event): the drag follows the pointer without it
     }
     drag.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth: width,
-      // screen pixels per CSS pixel: the shell is zoomed
       scale: rect && rect.width > 0 && width > 0 ? rect.width / width : 1,
       latestX: event.clientX,
       frame: undefined,
     };
   };
 
-  // Moves are folded into one width change a frame: each one lays out the conversation, and
-  // the browser's native view follows every layout with a message to the main process.
   const onPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
     const held = drag.current;
     if (!held || held.pointerId !== event.pointerId) return;

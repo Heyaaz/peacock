@@ -28,7 +28,6 @@ export interface BackendEventContext {
     incoming: readonly TranscriptItem[],
   ) => TranscriptItem[];
   refreshTranscript: (id: string) => void;
-  /** A turn ended without being cancelled or failing. */
   onTurnCompleted?: (sessionId: string) => void;
 }
 

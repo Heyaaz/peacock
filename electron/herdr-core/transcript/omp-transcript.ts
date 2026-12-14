@@ -31,13 +31,8 @@ import {
 
 const AGENT_NAME = "omp";
 
-/**
- * Internal IRC deliveries between panes, stored as custom messages with `attribution: "agent"`
- * (gjc 0.18.12, omp 18.8.7): another agent's traffic, not a notice to the person.
- */
 const IRC_MESSAGES = new Set(["irc:incoming", "irc:autoreply", "irc:relay"]);
 
-/** pi-family providers use several spellings for the same tool call and result fields. */
 export function piMessage(value: unknown): Row | null {
   const entry = record(value);
   const message = record(entry.message);
@@ -54,7 +49,6 @@ export function piMessage(value: unknown): Row | null {
   return { ...message, toolCallId: string(message.toolCallId, message.callId), content };
 }
 
-/** The tool results a message carries: a `toolResult` message itself, or result blocks inside it. */
 function piResults(message: Row): { id: string; text: string; error: boolean; details: Row }[] {
   const blocks = message.role === "toolResult" ? [message] : Array.isArray(message.content) ? message.content.filter((block) => record(block).type === "toolResult") : [];
   return blocks.flatMap((value) => {
@@ -64,7 +58,6 @@ function piResults(message: Row): { id: string; text: string; error: boolean; de
   });
 }
 
-/** What a result's details add to its row: how long it ran, and an edit's diff (as the RPC chat's live rows read them). */
 function resultFacts(details: Row): Pick<ToolActivity, "durationMs" | "diff" | "targetPath"> {
   const wall = typeof details.wallTimeMs === "number" && Number.isFinite(details.wallTimeMs) ? Math.round(details.wallTimeMs) : undefined;
   const diff = typeof details.diff === "string" && details.diff.trim().length > 0 ? bounded(details.diff) : undefined;
@@ -72,10 +65,6 @@ function resultFacts(details: Row): Pick<ToolActivity, "durationMs" | "diff" | "
   return { ...(wall !== undefined ? { durationMs: wall } : {}), ...(diff ? { diff } : {}), ...(diff && target ? { targetPath: target } : {}) };
 }
 
-/**
- * A notice the runtime put in the user's seat (`custom_message`, `display` not false): a
- * background job's result, a wake. IRC traffic between agents is none.
- */
 function piNotice(entry: Row): { text: string; source: string } | null {
   if (entry.type !== "custom_message" || entry.display === false || typeof entry.content !== "string") return null;
   if ((entry.attribution === "agent" || entry.attribution === undefined) && typeof entry.customType === "string" && IRC_MESSAGES.has(entry.customType))
@@ -87,11 +76,6 @@ function piNotice(entry: Row): { text: string; source: string } | null {
 
 const OMP_ROW_TYPES = new Set(["message", "compaction", "custom", "custom_message"]);
 
-/**
- * What an assistant record says the model call used. omp stores it on the message
- * (`message.usage`), priced per call; the cache read is the context every call re-reads,
- * so the count here is the new work (input, output and cache writes), not that total.
- */
 function rowUsage(entry: Row, message: Row): MessageUsage | undefined {
   const usage = record(message.usage ?? entry.usage);
   const count = (key: string): number =>
@@ -111,7 +95,6 @@ function rowUsage(entry: Row, message: Row): MessageUsage | undefined {
   };
 }
 
-/** Whether a line can hold a row: model changes, titles and the like are passed over unparsed. */
 export function ompLineMayHoldRow(line: string): boolean {
   const opening = /^\{"type":"([^"]+)"/u.exec(line);
   return opening ? OMP_ROW_TYPES.has(opening[1]!) : true;
@@ -120,9 +103,6 @@ export function ompLineMayHoldRow(line: string): boolean {
 export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
   const rows = new TranscriptRows(sessionId);
   const pending = new Map<string, string>();
-  // omp keeps a tree (pi's format): each entry names its parent, and the conversation is the path
-  // from the root to the active leaf. A navigation moves the leaf without a line of its own until the
-  // next entry, so the controller can name the leaf omp holds (`setLeaf`) meanwhile.
   const parents = new Map<string, string | null>();
   const children = new Map<string | null, number>();
   const rowEntry = new Map<string, string>();
@@ -136,7 +116,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
   const link = (id: string, parentId: unknown, activeLeafId: unknown): void => {
     entries += 1;
     if (!parents.has(id)) {
-      // a record that names no parent at all (older writers) follows the one before it
       const parent = typeof parentId === "string" && parentId ? parentId : parentId === undefined ? previous : null;
       parents.set(id, parent);
       const siblings = (children.get(parent) ?? 0) + 1;
@@ -144,7 +123,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
       if (siblings > 1) branched = true;
     }
     previous = id;
-    // an off-branch record (late usage) carries the leaf that was active when it was written
     if (typeof activeLeafId === "string" || activeLeafId === null) fileLeaf = activeLeafId;
     else {
       fileLeaf = id;
@@ -191,7 +169,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
       putRow(systemRow(rows, rows.id(entryId), AGENT_NAME, notice.text, notice.source, ts));
       return;
     }
-    // pi folds old context into a summary of its own accord and on /compact
     if (entry.type === "compaction") {
       const summary = typeof entry.summary === "string" ? entry.summary.trim() : "";
       if (summary)
@@ -207,7 +184,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
     }
     const message = piMessage(entry);
     if (message === null) return;
-    // a command the user ran with `!` (or `!!`, kept out of the model's context): a shell card
     if (message.role === "bashExecution" && typeof message.command === "string") {
       const exitCode = typeof message.exitCode === "number" ? message.exitCode : undefined;
       const tool = toolRow(rows, rows.id(entryId), "bash", { command: message.command }, message.command.slice(0, 120), ts);
@@ -228,14 +204,11 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
         .filter((text) => text.length > 0)
         .join("\n");
       const pictures = blocks.filter((block) => block.type === "image").length;
-      // the app's todo reminder (a steer omp records as a user message) is a note to the agent, not the person's
-      // request, so it is drawn as a notice and does not start a new prompt
       const reminder = pictures === 0 ? todoReminderBody(prompt) : undefined;
       if (reminder !== undefined) {
         putRow(noticeRow(rows, rows.id(entryId), TODO_REMINDER_TITLE, reminder, "neutral", ts));
         return;
       }
-      // a new prompt means the calls of the turn before it will never answer
       for (const id of pending.values()) rows.update<ToolActivity>(id, (tool) => ({ ...tool, status: "cancelled" }));
       pending.clear();
       if (prompt.length > 0)
@@ -249,8 +222,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
     }
 
     if (message.role === "assistant" && Array.isArray(message.content)) {
-      // The model call's usage belongs to the record, not to one block: park it on the
-      // first row this record creates, so a turn's rows sum it exactly once.
       let usageRow: string | undefined;
       message.content.forEach((value, index) => {
         const block = record(value);
@@ -258,7 +229,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
           putRow(messageRow(rows, rows.id(entryId, index), "assistant", block.text, ts));
           usageRow ??= rows.id(entryId, index);
         } else if (block.type === "thinking") {
-          // a provider that hides its reasoning leaves `thinking` empty and writes a summary beside it
           const thinking = [block.thinking, block.text, block.summary].map(resultText).find((text) => text.trim().length > 0) ?? "";
           if (thinking) {
             putRow(thoughtRow(rows, rows.id(entryId, index), thinking, ts));
@@ -277,9 +247,7 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
       });
       const usage = rowUsage(entry, message);
       if (usage && usageRow) rows.update(usageRow, (row) => ({ ...row, usage }));
-      // a provider can place a result beside its call in the same assistant record
       applyResults(message);
-      // a failed request (a 401, an overloaded provider) leaves an empty message: its error is the answer
       if (message.stopReason === "error" && typeof message.errorMessage === "string" && message.errorMessage.length > 0)
         putRow(noticeRow(rows, rows.id(entryId, "error"), "작업 실패", message.errorMessage, "warning", ts));
       else if (message.stopReason === "aborted") {
@@ -296,7 +264,6 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
       for (const line of text.split("\n")) {
         if (line.trim().length === 0) continue;
         if (!ompLineMayHoldRow(line)) {
-          // a record with no row (a model change, usage) is still a node of the tree
           const node = /"id":"([^"]+)","parentId":(?:null|"([^"]*)")/u.exec(line);
           if (node) link(node[1]!, node[2] ?? null, /"activeLeafId":"([^"]+)"/u.exec(line)?.[1] ?? (/"activeLeafId":null/u.test(line) ? null : undefined));
           continue;
@@ -305,7 +272,7 @@ export function createOmpTranscriptParser(sessionId: string): TranscriptParser {
         try {
           entry = JSON.parse(line);
         } catch {
-          continue; // a line torn by a write still in progress
+          continue;
         }
         if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) fold(entry as Row);
       }

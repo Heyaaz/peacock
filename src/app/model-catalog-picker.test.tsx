@@ -86,7 +86,6 @@ describe("ModelCatalogPicker", () => {
   it("offers only the scopes a choice can be set for, and leaves out columns nothing fills", async () => {
     const bare: AgentConfigOption = { ...PICKER_OPTION, scopes: undefined, options: PICKER_OPTION.options!.map((choice) => ({ ...choice, catalog: { provider: choice.catalog!.provider } })) };
     const { node } = await mount(bare);
-    // no column has figures, so the header row is left out
     expect(node.querySelector(".model-catalog-head")).toBeNull();
     expect(node.querySelector(".model-catalog-scope")).toBeNull();
     await act(async () => root!.unmount());
@@ -101,7 +100,6 @@ describe("ModelCatalogPicker", () => {
   });
 });
 
-/** GJC's model menu: profiles in their groups and concrete models, no catalog figures. */
 const GJC_OPTION: AgentConfigOption = {
   id: "model",
   name: "Model",

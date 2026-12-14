@@ -39,7 +39,6 @@ describe("omp session files", () => {
     writeFileSync(path.join(crumbs, "ttys009"), `${cwd}\n${session}\ncwdstat 1 2\n`);
     const tty = async () => "ttys009";
     expect(await ompBreadcrumb(42, { home: root, cwd, since: Date.now() - 5000, tty })).toBe(session);
-    // written by an omp that ran on this terminal before ours started
     expect(await ompBreadcrumb(42, { home: root, cwd, since: Date.now() + 60_000, tty })).toBeUndefined();
     expect(await ompBreadcrumb(42, { home: root, cwd: root, since: Date.now() - 5000, tty })).toBeUndefined();
     writeFileSync(path.join(crumbs, "ttys009"), `${cwd}\n/etc/passwd.jsonl\n`);

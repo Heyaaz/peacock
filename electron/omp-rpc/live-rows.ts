@@ -22,37 +22,22 @@ import { transcriptItemEqual } from "../../shared/transcript-item-equal.js";
 import { TODO_REMINDER_TITLE, todoReminderBody } from "../../shared/todo-reminder.js";
 import type { RpcFrame } from "./rpc-client.js";
 
-/** A tool call omp is running or has asked about, as the approvals pair a select with it. */
 export interface LiveToolCall {
   callId: string;
   rowId: string;
   name: string;
   input: Row;
-  /** When omp started executing it (`tool_execution_start`); unset while it is only being written. */
   startedAt?: number;
   endedAt?: number;
 }
 
 const FINAL_TOOL_STATUSES: ReadonlySet<ToolActivity["status"]> = new Set(["completed", "failed", "cancelled", "denied"]);
 
-/**
- * The rows of the turn omp is streaming now, built from its RPC events (design §10) into the
- * chat's own row shapes, and the events the window hears as they change.
- *
- * Ids: a tool row is `<session>:<call id>` exactly as the session-file reader names it, so a
- * card keeps its place when the turn is read back from the file. Text, thinking and prompts carry
- * omp's live `messageId` (`<session>:live:msg-3:0`), which exists only in this process; once
- * the turn ends the controller replaces them with the file's rows.
- *
- * omp's `message_start` already carries text the deltas after it repeat (P0), so a message is
- * built from `*_start`/`*_delta` and settled by `*_end` and `message_end`, which are whole.
- */
 export class OmpLiveRows {
   private rows: TranscriptItem[] = [];
   private readonly index = new Map<string, number>();
   private readonly helper: TranscriptRows;
   private readonly tools = new Map<string, LiveToolCall>();
-  /** When each thinking block began, so its duration can be told (P6). */
   private readonly thinkingStarted = new Map<string, number>();
 
   constructor(
@@ -75,7 +60,6 @@ export class OmpLiveRows {
     return at === undefined ? undefined : this.rows[at];
   }
 
-  /** Tool calls started and not finished, oldest first: what an approval can be about. */
   runningTools(): LiveToolCall[] {
     return [...this.tools.values()].filter((call) => call.startedAt !== undefined && call.endedAt === undefined);
   }
@@ -84,12 +68,10 @@ export class OmpLiveRows {
     return this.tools.get(callId);
   }
 
-  /** The tool call whose input is `input` among the ones being written or run, newest first. */
   findTool(match: (call: LiveToolCall) => boolean): LiveToolCall | undefined {
     return [...this.tools.values()].reverse().find(match);
   }
 
-  /** Applies one RPC frame; returns what the window should hear. */
   apply(frame: RpcFrame): AgentEvent[] {
     switch (frame.type) {
       case "message_start":
@@ -109,7 +91,6 @@ export class OmpLiveRows {
     }
   }
 
-  /** Puts a row of the controller's own (a card, a notice) at the end, or replaces it in place. */
   put(item: TranscriptItem): AgentEvent[] {
     const known = this.index.has(item.id);
     this.set(item);
@@ -118,7 +99,6 @@ export class OmpLiveRows {
     return [{ type: "transcript.appended", item }];
   }
 
-  /** Changes a tool row (an approval's state), keeping the rest of it. */
   updateTool(rowId: string, change: (tool: ToolActivity) => ToolActivity): AgentEvent[] {
     const current = this.get(rowId);
     if (current?.kind !== "tool") return [];
@@ -128,7 +108,6 @@ export class OmpLiveRows {
     return [{ type: "tool.updated", tool: next }];
   }
 
-  /** The turn ended without finishing these calls (an abort, omp ending): they will not report. */
   cancelOpenTools(): AgentEvent[] {
     const events: AgentEvent[] = [];
     for (const call of this.tools.values()) {
@@ -143,7 +122,6 @@ export class OmpLiveRows {
     return events;
   }
 
-  /** Keeps only the rows `keep` says the session file does not hold, and forgets the turn. */
   retain(keep: (item: TranscriptItem) => boolean): void {
     this.rows = this.rows.filter(keep);
     this.reindex();
@@ -158,7 +136,6 @@ export class OmpLiveRows {
     this.thinkingStarted.clear();
   }
 
-  // ---- messages
 
   private messageStart(frame: RpcFrame): AgentEvent[] {
     const message = record(frame.message);
@@ -166,7 +143,6 @@ export class OmpLiveRows {
     if (!messageId) return [];
     if (message.role === "user") return this.userMessage(messageId, message);
     if (message.role === "toolResult") return this.toolResult(message);
-    // an assistant's opening snapshot can run ahead of its deltas: its blocks come from them
     return [];
   }
 
@@ -181,7 +157,6 @@ export class OmpLiveRows {
     if (!content) return [];
     const id = this.liveId(messageId);
     if (this.index.has(id)) return [];
-    // the app's todo reminder reaches omp as a steer, which omp records as a user message; it is not the person's words
     const reminder = pictures === 0 ? todoReminderBody(text) : undefined;
     if (reminder !== undefined) return this.notice(id, TODO_REMINDER_TITLE, reminder, "neutral", message.timestamp);
     const row: ChatMessage = {
@@ -333,9 +308,7 @@ export class OmpLiveRows {
     return { row, events: [{ type: "transcript.appended", item: row }] };
   }
 
-  // ---- tools
 
-  /** A tool call omp wrote (being written, or whole): its row, waiting to run. */
   private noteToolCall(block: Row, whole: boolean): AgentEvent[] {
     const callId = string(block.id, block.toolCallId);
     const name = string(block.name, block.toolName);
@@ -368,7 +341,6 @@ export class OmpLiveRows {
       this.set(row);
       return [{ type: "transcript.appended", item: row }];
     }
-    // an approval card already on it keeps its question; otherwise the call now runs
     return this.updateTool(rowId, (tool) => (tool.status === "approval-required" || FINAL_TOOL_STATUSES.has(tool.status) ? tool : { ...tool, status: "running" }));
   }
 
@@ -417,7 +389,6 @@ export class OmpLiveRows {
     return createdAt ? { ...row, createdAt } : row;
   }
 
-  // ---- rows
 
   private liveId(messageId: string, index?: number | string): string {
     return index === undefined ? this.helper.id("live", messageId) : this.helper.id("live", messageId, index);
@@ -437,10 +408,6 @@ export class OmpLiveRows {
   }
 }
 
-/**
- * What a tool result's details add to its row: how long it ran (the bash tool's `wallTimeMs`, else
- * the time between its start and end) and an edit's diff and file (omp 19.1.1 edit `details.diff`).
- */
 export function toolResultFacts(details: Row, measuredMs?: number): Pick<ToolActivity, "durationMs" | "diff" | "targetPath"> {
   const wall = typeof details.wallTimeMs === "number" && Number.isFinite(details.wallTimeMs) ? details.wallTimeMs : undefined;
   const duration = wall ?? (measuredMs !== undefined && measuredMs >= 0 ? measuredMs : undefined);
@@ -459,7 +426,6 @@ function withoutOptions(tool: ToolActivity): ToolActivity {
   return rest;
 }
 
-/** Whether a row exists only while omp streams it (`<session>:live:…`), and not in the session file. */
 export function isLiveRowId(sessionId: string, id: string): boolean {
   return id.startsWith(`${sessionId}:live:`);
 }

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { NotificationHolder } from "./notification-holder.js";
 import { openSessionOnClick } from "./session-notice.js";
 
-/** The slice of Electron's Notification this listens to. */
 class FakeNotification extends EventEmitter {}
 
 describe("openSessionOnClick", () => {

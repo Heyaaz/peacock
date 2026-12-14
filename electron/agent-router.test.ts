@@ -10,7 +10,6 @@ import { GjcSdkController } from "./gjc-sdk-controller.js";
 
 const input = { text: "hello", images: [], files: [] };
 
-/** Every call the router answers, with arguments a caller could pass. */
 const CALLS: [keyof FullAgentHost, unknown[]][] = [
   ["getConnection", []],
   ["reconnect", []],
@@ -67,7 +66,6 @@ const CALLS: [keyof FullAgentHost, unknown[]][] = [
   ["dispose", []],
 ];
 
-/** Calls only some runtimes answer; GJC has none of them. */
 const EXTRA_CALLS = new Set([
   "getContextBreakdown",
   "cancelSubagent",
@@ -77,6 +75,8 @@ const EXTRA_CALLS = new Set([
   "removeQueuedMessage",
   "setRuntimeMode",
   "getSessionStats",
+  "getModelSettings",
+  "updateModelSettings",
   "exportSessionHtml",
   "getSessionTree",
   "navigateSessionTree",
@@ -84,7 +84,6 @@ const EXTRA_CALLS = new Set([
   "sendFirstMessage",
 ]);
 
-/** Router members that place calls rather than forward them. */
 const ROUTING_MEMBERS = new Set([
   "constructor",
   "registerRuntime",
@@ -122,7 +121,6 @@ const row = (id: string, runtime: AgentSession["runtime"] = "gjc"): AgentSession
   attachment: "attached",
 });
 
-/** A herdr stand-in with only the core calls, plus whatever a test adds. */
 function fakeRuntime(
   extra: Partial<AgentRuntimeController> = {},
 ): AgentRuntimeController & Record<string, ReturnType<typeof vi.fn>> {
@@ -178,7 +176,6 @@ describe("AgentRouter with GJC alone", () => {
     expect(gjc[name]).toHaveBeenCalledTimes(1);
     expect(gjc[name]).toHaveBeenCalledWith(...args);
     if (name === "hideSession" || name === "dispose") expect(result).toBeUndefined();
-    // The very object GJC answered: nothing is wrapped, re-timed or copied.
     else expect(result).toBe(gjc[name].mock.results[0]!.value);
   });
 

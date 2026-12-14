@@ -40,35 +40,26 @@ interface TerminalSender {
   send(channel: string, payload: unknown): void;
 }
 
-/** The chat surface's shell, which stays an in-app pty and lives only while its view does. */
 const SURFACE_KEY = "";
-/** What a terminal session replays to a view that attaches to it again. */
 export const TERMINAL_REPLAY_LIMIT = 512 * 1024;
-/** How long a delete waits for a closed session's program to finish exiting. */
 const CLOSE_TIMEOUT_MS = 5_000;
 
 interface LiveTerminal {
   id: string;
-  /** {@link SURFACE_KEY}, or the terminal session this shell belongs to. */
   key: string;
   token: number;
   cwd: string;
   handle: TerminalHandle;
-  /** Where the shell runs: herdr-core keeps it when the app quits, the app's own pty does not. */
   backend: "pty" | "hc";
-  /** Why a session's shell runs in the app instead of herdr-core. */
   notice?: string;
-  /** The shell runs on a paired remote machine, not on this computer. */
   remote?: boolean;
   replay: ReplayBuffer;
   outgoing: OutputBatcher;
-  /** The views showing this shell, by start token. With none, output only goes to the replay. */
   views: Set<number>;
   exitCode?: number;
   exited: Promise<void>;
 }
 
-/** An in-app shell, which ends whichever way a view lets go of it. */
 function ptyHandle(session: LoginShellSession): TerminalHandle {
   return {
     handle: (frame) => session.handle(frame),
@@ -82,19 +73,9 @@ function fallbackNotice(error: unknown): string {
   return `${hostText("herdr-core를 쓸 수 없어 앱 안에서 셸을 열었습니다. 앱을 닫으면 이 셸은 종료됩니다.")} (${reason})`;
 }
 
-/**
- * Shells per renderer. The chat surface keeps one in-app shell that dies with its view.
- * Each terminal session's shell runs in herdr-core when a provider is given: it outlives the
- * view, the window and the app, and every window attaches to the same one. Without herdr-core
- * a session falls back to an in-app shell per window, which outlives only its view.
- *
- * Letting go and ending are different: a window closing or the app quitting detaches (an
- * herdr-core shell keeps running), deleting or restarting a session kills.
- */
 export class TerminalHost {
   private readonly windows = new Map<number, Map<string, LiveTerminal>>();
   private readonly cancelled = new Map<number, Set<number>>();
-  /** Session starts waiting on herdr-core, by window and session, so two views share one. */
   private readonly pending = new Map<string, Promise<LiveTerminal>>();
 
   constructor(
@@ -154,10 +135,6 @@ export class TerminalHost {
     this.find(senderId, id)?.handle.handle({ t: "p", paused });
   }
 
-  /**
-   * A view went away. A terminal session's shell outlives it and stops sending
-   * output once no view is left; the chat surface's shell ends with its view.
-   */
   dispose(senderId: number, token?: number): void {
     if (typeof token === "number" && this.leaveSession(senderId, token)) return;
     if (typeof token === "number") this.cancel(senderId, token);
@@ -166,17 +143,12 @@ export class TerminalHost {
     this.kill(senderId, SURFACE_KEY);
   }
 
-  /** The window closed: herdr-core shells keep running, in-app shells end. */
   disposeWindow(senderId: number): void {
     for (const key of [...(this.windows.get(senderId)?.keys() ?? [])]) this.detach(senderId, key);
     this.windows.delete(senderId);
     this.cancelled.delete(senderId);
   }
 
-  /**
-   * Ends a terminal session's shell everywhere: every window's view lets go, the session's
-   * herdr-core terminal ends whether or not a view held it, and in-app shells are waited for.
-   */
   async closeSession(sessionId: string, record?: TerminalSessionRecord): Promise<void> {
     const closing: Promise<unknown>[] = [];
     for (const [senderId, terminals] of this.windows) {
@@ -204,13 +176,11 @@ export class TerminalHost {
     await Promise.all(closing);
   }
 
-  /** Ends every session shell that keeps running in herdr-core; resolves how many. */
   async killBackground(): Promise<number> {
     if (!this.provider) return 0;
     return this.provider.killAll();
   }
 
-  /** The app quits: every view lets go, and herdr-core shells keep running for the next launch. */
   disposeAll(): void {
     for (const senderId of [...this.windows.keys()]) this.disposeWindow(senderId);
     this.cancelled.clear();
@@ -266,7 +236,6 @@ export class TerminalHost {
       terminal.backend = "hc";
       if (stored.machineId) terminal.remote = true;
     } catch (error) {
-      // Remote machine or agent session must never silently fall back to local Mac pty.
       if (stored.machineId || (stored.agentKind ?? "shell") !== "shell") throw error;
       this.log(`herdr-core could not open terminal session ${key}; using an in-app shell`, error);
       terminal.notice = fallbackNotice(error);
@@ -290,7 +259,6 @@ export class TerminalHost {
     return terminal;
   }
 
-  /** A live shell and the callbacks its backend reports to, before it is registered. */
   private createLive(
     sender: TerminalSender,
     key: string,
@@ -341,7 +309,6 @@ export class TerminalHost {
       markExited();
       if (!isCurrent()) return;
       terminal.outgoing.flush();
-      // a lost connection leaves the shell running: the next start attaches again
       if (key === SURFACE_KEY || end.disconnected) this.windows.get(sender.id)?.delete(key);
       else terminal.exitCode = end.exitCode;
       if (sender.isDestroyed()) return;
@@ -366,11 +333,8 @@ export class TerminalHost {
   }
 
   private rejoin(current: LiveTerminal, request: TerminalStartRequest): TerminalSessionInfo {
-    // The view that paused the stream (output it had not applied yet) is gone, a reload or a new
-    // window; the new one starts empty and never says to resume.
     current.handle.handle({ t: "p", paused: false });
     current.handle.handle({ t: "r", c: request.cols, r: request.rows });
-    // The replay covers anything still waiting, and this view is not listening yet.
     current.outgoing.flush();
     current.views.add(request.token);
     return {
@@ -484,7 +448,6 @@ const KILL_BACKGROUND_CONFIRMATION = {
   danger: true,
 };
 
-/** The terminal agent sessions' owner (HerdrAgentController): their rows, creation and agents. */
 export interface TerminalAgents {
   listSessions(): AgentSession[];
   createTerminalSession(input: TerminalSessionCreateInput): Promise<AgentSession>;
@@ -494,13 +457,11 @@ export interface TerminalAgents {
 
 const SHELL_ONLY: AgentAvailability[] = [{ id: "shell", name: "Shell", installed: true }];
 
-/** A create request's agent and launch options, checked; a shell when it names none. */
 function terminalCreateInput(value: Record<string, unknown>): TerminalSessionCreateInput {
   if (typeof value.title !== "string") throw new Error("Session title is required");
   if (!validDirectory(value.workspace)) throw new Error("Workspace must be an existing folder");
   const agentKind = value.agentKind === undefined ? "shell" : value.agentKind;
   if (!isAgentKindId(agentKind) || agentKind === "gjc") throw new Error("Terminal agent is invalid");
-  // an older client named the program here (`launch: "shell"`); the agent says that now
   const launch = launchOptions(agentKind, typeof value.launch === "string" ? undefined : value.launch);
   const isolation = terminalIsolation(value);
   return {
@@ -517,15 +478,10 @@ export function registerTerminalIpcHandlers(
   options?: {
     open?: (sessionOptions: LoginShellOptions) => LoginShellSession;
     store?: TerminalSessionStore;
-    /** Where terminal sessions' shells live past the app (herdr-core); without it, in-app ptys. */
     provider?: SessionTerminalProvider;
-    /** Agent sessions' owner; without it only shells can be made. */
     agents?: TerminalAgents;
-    /** Asks about a session's worktree when the session is deleted; without it a delete leaves worktrees alone. */
     worktrees?: SessionWorktreeRemoval;
-    /** Where pasted clipboard images are saved; `peacock-paste` in the temporary folder when unset. */
     pasteImageDirectory?: string;
-    /** Told when a terminal session is deleted, so a phone with terminal access rereads its list (mobile M4). */
     onSessionsChanged?: () => void;
   },
 ): {
@@ -605,13 +561,11 @@ export function registerTerminalIpcHandlers(
       const sessions = requireStore();
       const record = sessions.get(id);
       await security.authorizeDestructive(event, removalConfirmation(record), `delete:${id}`);
-      // asked before the session goes: its row is what says which worktree it has
       const decision = await worktrees?.decide(event, id);
       await host.closeSession(id, record);
       sessions.delete(id);
       agents?.forget(id);
       options?.onSessionsChanged?.();
-      // the terminal has ended, so nothing writes in the worktree any more
       if (decision) return { worktree: await worktrees!.run(decision) };
     }),
   );

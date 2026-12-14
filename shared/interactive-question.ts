@@ -10,7 +10,6 @@ function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-/** Project one session-bound public ask interaction without changing answer values. */
 export function questionFromInteractiveRecord(sessionId: string, input: unknown): QuestionActivity | undefined {
   const row = record(input);
   if (!row || !nonempty(sessionId) || row.sessionId !== sessionId ||
@@ -57,7 +56,6 @@ export function questionFromInteractiveRecord(sessionId: string, input: unknown)
   };
 }
 
-/** Validate against the interaction actually displayed, preserving exact values. */
 export function validInteractiveAnswer(question: QuestionActivity, answer: unknown): answer is CliQuestionAnswer {
   const value = record(answer);
   const cli = question.cli;

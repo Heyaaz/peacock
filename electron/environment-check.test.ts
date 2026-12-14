@@ -17,11 +17,9 @@ import {
 import { DesktopStateStore } from "./desktop-state-store.js";
 import { findExecutable, resolveGjcExecutable } from "./runtime-path.js";
 
-/** A machine described as executables, their command answers and files. */
 interface Machine {
   executables: Record<string, string>;
   answers: Record<string, CommandResult>;
-  /** Executables that are `#!` launchers rather than binaries. */
   scripts?: string[];
   modelPreset?: string;
   modelsFile?: string;
@@ -257,7 +255,6 @@ describe("checkEnvironment", () => {
   });
 
   it("says a GJC that cannot run is unreadable, not absent", async () => {
-    // The launcher is `#!/usr/bin/env bun`, so without bun it exits 127.
     const found = await rows({
       ...ready,
       scripts: ["/Users/me/.local/bin/gjc"],

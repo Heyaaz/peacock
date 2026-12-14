@@ -12,10 +12,6 @@ import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteServer } from "./server.js";
 import { MeshTerminalRelay } from "./terminal-relay.js";
 
-/**
- * Another computer's terminals on a phone (mobile M3): the route family behind one gate, end to end through a
- * real server, device store and relay, with only hc faked.
- */
 
 const directories: string[] = [];
 const running: RemoteServer[] = [];
@@ -38,7 +34,6 @@ const record = (id: string, extra: Partial<TerminalSessionRecord>): TerminalSess
   ...extra,
 });
 
-/** One of each kind the gate has to tell apart. */
 function records(): TerminalSessionRecord[] {
   return [
     record("terminal-air", { machineId: AIR, machineName: "Air", coreId: "air", terminalAddress: "t7" }),
@@ -101,7 +96,6 @@ function hostWith(store: { list(): TerminalSessionRecord[] }): RemoteOperationsH
     listPendingQuestions: async () => [],
     answerQuestion: unused,
     markSessionRead: unused,
-    // the desktop's rule, unchanged: every shell stays off the shared state and stream
     hiddenFromRemote: (sessionId) => (store.list().find((item) => item.id === sessionId)?.agentKind ?? "shell") === "shell",
   };
 }
@@ -190,7 +184,6 @@ async function harness(options: { identity?: boolean; relay?: boolean } = {}): P
   };
 }
 
-/** A raw request: fetch would normalize `..` and percent-encoded dots out of the path before it is sent. */
 function rawGet(
   port: number,
   endpoint: string,
@@ -207,7 +200,6 @@ function rawGet(
         try {
           body = JSON.parse(text);
         } catch {
-          // not JSON
         }
         resolve({ status: response.statusCode ?? 0, body });
       });
@@ -244,7 +236,6 @@ describe("terminal list (GET /api/terminals)", () => {
 
   it("refuses the owner's Tailscale identity, which admits every browser on the tailnet", async () => {
     const base = await harness({ identity: true });
-    // the identity itself is good: the shared state answers it
     expect((await base.get(null, REMOTE_API.state, identityHeaders)).status).toBe(200);
     expect((await base.get(null, REMOTE_API.terminals, identityHeaders)).status).toBe(403);
     expect((await base.get(null, REMOTE_API.terminalScreen("terminal-air"), identityHeaders)).status).toBe(403);
@@ -287,7 +278,6 @@ describe("terminal screen (GET /api/terminals/:id/screen)", () => {
     expect(response.body.screen).toMatchObject({ text: "$ ls\nREADME.md\n$ ", complete: true });
     expect(base.hc.calls).toEqual([{ method: "terminal.read", params: { terminal: "t7", lines: 120 } }]);
     expect(base.logs.some((line) => line.includes("remote terminal screen read") && line.includes("terminal-air"))).toBe(true);
-    // what was on the screen never reaches the log
     expect(base.logs.join("\n")).not.toContain("README.md");
   });
 
@@ -335,7 +325,6 @@ describe("terminal screen (GET /api/terminals/:id/screen)", () => {
     expect((await base.get(token, screen)).status).toBe(403);
     base.devices.setTerminal(deviceId, true);
     expect((await base.get(token, screen)).status).toBe(200);
-    // a device turned view-only loses terminal access for good: back to control, it stays off
     base.devices.setPermission(deviceId, "view");
     base.devices.setPermission(deviceId, "control");
     expect(base.devices.get(deviceId)?.terminal).toBeUndefined();
@@ -441,7 +430,6 @@ describe("the shared state and stream keep shells off", () => {
     base.server.notifyTerminalsChanged();
     const frames = await terminalStream.until((frame) => frame.event === "terminals");
     expect(frames.at(-1)).toEqual({ event: "terminals", data: { changed: true } });
-    // the shell's own event never went out
     expect(frames.some((frame) => frame.event === "agent")).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(viewStream.frames.some((frame) => frame.event === "terminals" || frame.event === "agent")).toBe(false);
@@ -500,7 +488,6 @@ async function openEvents(base: Harness, token: string) {
         }
       }
     } catch {
-      // aborted
     } finally {
       ended = true;
     }

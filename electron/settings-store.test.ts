@@ -84,7 +84,6 @@ describe('SettingsStore', () => {
       desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
       language: 'ko',
       runningSubmission: 'queue',
-      // a stored file from before the choice existed: every new session was a GJC chat
       newSession: { agentKind: 'gjc', surface: 'chat' },
     })
   })
@@ -104,9 +103,7 @@ describe('SettingsStore', () => {
     expect(parsePreferences({ newSessionKind: 'app' }, root).newSession).toEqual({ agentKind: 'gjc', surface: 'chat' })
     expect(parsePreferences({ newSessionKind: 'cli' }, root).newSession).toEqual({ agentKind: 'shell', surface: 'terminal' })
     expect(parsePreferences({ newSessionKind: 'cli', newSession: { agentKind: 'omp', surface: 'chat' } }, root).newSession).toEqual({ agentKind: 'omp', surface: 'chat' })
-    // Claude Code lost its chat screen: a saved choice of it is dropped, not opened on a screen it lacks
     expect(parsePreferences({ newSession: { agentKind: 'claude', surface: 'chat' } }, root).newSession).toBeUndefined()
-    // a screen the agent does not have is no choice: the first installed agent comes first again
     expect(parsePreferences({ newSession: { agentKind: 'gjc', surface: 'terminal' } }, root).newSession).toBeUndefined()
     expect(parsePreferences(undefined, root).newSession).toBeUndefined()
   })
@@ -145,7 +142,6 @@ describe('SettingsStore', () => {
     expect(() => store.setAgentPreferences('omp', { executable: path.join(root, 'missing') })).toThrow(/executable absolute path/)
     expect(() => store.setAgentPreferences('gjc', { executable: gjc })).toThrow(/GJC settings/)
     expect(store.setAgentPreferences('claude', { executable: '', launch: {} })).toEqual({ gjc: { executable: gjc } })
-    // GJC's executable is saved with the runtime settings, the other agents' stay as they are
     store.setAgentPreferences('omp', { launch: { permissionMode: 'always-ask' } })
     const saved = store.save({ ...store.get(), agents: {} })
     expect(saved.agents).toEqual({ omp: { launch: { permissionMode: 'always-ask' } } })
@@ -192,9 +188,6 @@ describe('SettingsStore', () => {
 
   it('rejects an asar path as the default workspace', () => {
     const asarPath = path.join(temporaryDirectory(), 'app.asar')
-    // A directory reproduces Electron's fs view of a mounted asar. Existence and
-    // isDirectory alone are insufficient even though ordinary Node sees an archive
-    // as a file.
     mkdirSync(asarPath)
     const preferences = parsePreferences(undefined, asarPath)
 
@@ -229,9 +222,6 @@ describe('SettingsStore', () => {
   })
 
   it('never lets a whole-object save put back a field-only value from a stale copy', () => {
-    // Two windows: one saves a display toggle, the other still holds the copy it
-    // read before and saves a runtime setting. The display toggle must survive on
-    // disk and in memory, or it reverts on the next launch.
     const root = temporaryDirectory()
     const userData = path.join(root, 'user-data')
     const store = new SettingsStore(userData, root)
@@ -315,10 +305,8 @@ describe('SettingsStore', () => {
 
     expect(store.get().thoughtsExpanded).toBe(false)
     expect(store.setThoughtsExpanded(true)).toBe(true)
-    // The toggle writes one field: the rest of the object survives it untouched.
     expect(new SettingsStore(userData, root).get()).toMatchObject({ thoughtsExpanded: true, workspace: path.resolve(root), modelPreset: DEFAULT_MODEL_PRESET })
 
-    // A file written before this preference existed carries no key at all.
     const file = path.join(userData, 'agent-control-settings.json')
     const stored = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
     delete stored.thoughtsExpanded
@@ -351,10 +339,8 @@ describe('SettingsStore', () => {
 
     expect(store.get().toolViewMode).toBe('reader')
     expect(store.setToolViewMode('detailed')).toBe('detailed')
-    // The setter writes one field: the rest of the object survives it untouched.
     expect(new SettingsStore(userData, root).get()).toMatchObject({ toolViewMode: 'detailed', workspace: path.resolve(root), modelPreset: DEFAULT_MODEL_PRESET })
 
-    // A file written before this preference existed carries no key at all.
     const file = path.join(userData, 'agent-control-settings.json')
     const stored = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
     delete stored.toolViewMode

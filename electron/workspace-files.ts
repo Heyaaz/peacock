@@ -13,11 +13,6 @@ const SCAN_SKIPPED_DIRECTORIES = new Set([
 ]);
 const SCAN_MAX_DEPTH = 12;
 
-/**
- * Workspace-relative files, read through `git ls-files` so `.gitignore` decides
- * what is offered. `null` means the directory is not a Git work tree (or Git is
- * unavailable), which is the caller's cue to scan instead.
- */
 export function gitWorkspaceFiles(
   workspace: string,
   limit = WORKSPACE_FILE_LIMIT,
@@ -43,11 +38,9 @@ export function gitWorkspaceFiles(
       const parts = (pending + chunk).split("\0");
       pending = parts.pop() ?? "";
       for (const part of parts) {
-        // An unmerged path is listed once per conflict stage.
         if (part) files.add(part);
         if (files.size > limit) {
           truncated = true;
-          // Reading past the cap only costs memory; stop git rather than drain it.
           child.kill();
           break;
         }
@@ -67,7 +60,6 @@ export function gitWorkspaceFiles(
   });
 }
 
-/** A bounded breadth-first walk for a workspace Git does not track. */
 export async function scanWorkspaceFiles(
   workspace: string,
   limit = WORKSPACE_FILE_LIMIT,
@@ -102,13 +94,6 @@ export async function scanWorkspaceFiles(
   return { files, truncated: false, source: "scan" };
 }
 
-/**
- * One listing per workspace, shared by every request inside the cache window.
- *
- * The window is the invalidation: files the agent writes show up on the first
- * `@` after it, and a burst of popup openings costs one `git ls-files`.
- * Concurrent callers share the read in flight instead of each spawning git.
- */
 export class WorkspaceFileLister {
   private readonly entries = new Map<
     string,
@@ -134,7 +119,6 @@ export class WorkspaceFileLister {
       (await gitWorkspaceFiles(key, limit)) ??
       scanWorkspaceFiles(key, limit))();
     this.entries.set(key, { readAt: now, read });
-    // A failed read must not be served from the cache for the rest of the window.
     read.catch(() => {
       if (this.entries.get(key)?.read === read) this.entries.delete(key);
     });
@@ -147,13 +131,6 @@ export class WorkspaceFileLister {
   }
 }
 
-/**
- * The real file a workspace-relative mention names.
- *
- * The path comes from the renderer, so it is resolved through symlinks and must
- * still land inside the workspace: `../` or a link pointing out of the tree is
- * refused rather than turned into an attachment of an arbitrary file.
- */
 export async function resolveWorkspaceFile(
   workspaceDirectory: string,
   relativePath: string,

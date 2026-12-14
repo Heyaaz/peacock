@@ -10,11 +10,9 @@ import type { AgentEvent } from "../backend/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// A remote client's backend: it has a remote access bridge and no desktop preload.
 vi.mock("../backend/use-agent-backend", () => {
   const backend = new Proxy(
     {
-      // the actions a phone still cannot reach; the Proxy below would answer this with a function
       usage: undefined,
       unsupportedActions: new Set(["removeSession", "forkSession", "resumeSession", "compactSession", "cycleThinking", "goalControl", "gitWrite"]),
       remoteAccess: {
@@ -92,7 +90,6 @@ describe("Settings on a phone", () => {
       (option) => option.textContent === "상세",
     );
     expect(detailed?.getAttribute("aria-checked")).toBe("true");
-    // a choice in the sheet is kept for the next visit
     const basic = [...sheet!.querySelectorAll<HTMLButtonElement>('[aria-label="대화 표시 방식"] button')].find(
       (option) => option.textContent === "요약",
     )!;

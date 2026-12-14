@@ -33,7 +33,6 @@ function session(overrides: Partial<AgentSession> = {}): AgentSession {
   };
 }
 
-// The real rail, composer and conversation, on a backend that names what it cannot do (a phone's).
 vi.mock("../backend/use-agent-backend", () => {
   const backend = new Proxy(
     {
@@ -137,7 +136,6 @@ describe("the shell on a backend that names what it cannot do", () => {
     expect(node.querySelector(".workspace-switcher")).toBeNull();
     expect(node.querySelector(".composer-model > button")).toBeNull();
     expect(node.querySelector(".composer-model__label")).not.toBeNull();
-    // what it does offer is still there
     expect(node.querySelector(".session-row")).not.toBeNull();
     expect(node.querySelector("textarea")).not.toBeNull();
   });
@@ -149,7 +147,6 @@ describe("the shell on a backend that names what it cannot do", () => {
     await vi.waitFor(() => expect(node.querySelector(".empty-conversation")).not.toBeNull());
     expect(node.querySelector(".empty-conversation__hints")?.textContent).not.toContain("/compact");
     expect(node.querySelector(".empty-conversation__hints")?.textContent).not.toContain("/resume");
-    // with the other folders it could start a session in, there is no button for them either
     expect(node.querySelector(".empty-conversation__workspaces")).toBeNull();
   });
 

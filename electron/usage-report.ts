@@ -16,19 +16,12 @@ import {
   type UsageDayRow,
 } from '../shared/usage-report-model.js'
 
-/** How long a synchronization of GJC's log stays good enough to read from. */
 const SYNC_MAX_AGE_MS = 60_000
-/** A failed synchronization is not asked again at once: every control change would wait for it. */
 const FAILED_SYNC_RETRY_MS = 15_000
 const BUSY_TIMEOUT_MS = 2_000
 
-/** The stop reasons that count a call as failed: the provider errored, or the call was cut off. */
 export const FAILED_STOP_REASONS = ['error', 'aborted'] as const
 
-/**
- * GJC's call log. It sits beside the agent directory (`GJC_CODING_AGENT_DIR`, `~/.gjc/agent` by
- * default), and an older GJC kept it at `~/.gjc/stats.db`.
- */
 export function gjcStatsDatabasePath(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
@@ -42,15 +35,11 @@ export function gjcStatsDatabasePath(
 }
 
 interface Grouping {
-  /** SQL for the key a group is told apart by. */
   key: string
-  /** SQL for the name shown for it; the window words the rest from the key. */
   name: string
-  /** The columns it reads, beyond the ones every grouping reads. */
   columns: readonly string[]
 }
 
-// Fixed text, never built from the query: the query only picks one of these.
 const GROUPINGS: Record<UsageReportGroupBy, Grouping> = {
   model: { key: "provider || '/' || model", name: 'model', columns: ['provider', 'model'] },
   project: { key: 'folder', name: "''", columns: ['folder'] },
@@ -97,13 +86,6 @@ function failure(error: unknown): string {
 
 export type UsageReportRead = UsageReportBody | UsageReportUnavailable
 
-/**
- * Reads one report from GJC's log.
- *
- * GJC keeps writing this database while the app runs, so it is opened read-only and closed
- * again. A log that is missing, or not shaped the way this reads it, is an answer — "unavailable"
- * — rather than an exception, since the window has a summary to show in its place.
- */
 export function readUsageReport(
   databasePath: string,
   query: UsageReportQuery,
@@ -144,13 +126,11 @@ export function readUsageReport(
     try {
       database?.close()
     } catch {
-      // Nothing was written, so there is nothing a failed close could lose.
     }
   }
 }
 
 export interface UsageReportServiceOptions {
-  /** Brings GJC's log up to date (`gjc stats` reads the session files into it). */
   sync: (workspace: string) => Promise<void>
   databasePath?: () => string
   now?: () => number
@@ -163,11 +143,6 @@ interface SyncOutcome {
   error?: string
 }
 
-/**
- * Serves the usage report: it brings GJC's log up to date when the last synchronization is more
- * than a minute old, then reads the report. Requests that arrive while one is running share it.
- * A synchronization that fails still lets the log be read, marked stale.
- */
 export class UsageReportService {
   private inFlight: Promise<SyncOutcome> | undefined
   private lastSyncAt: number | undefined
@@ -186,7 +161,6 @@ export class UsageReportService {
     this.failedSyncRetryMs = options.failedSyncRetryMs ?? FAILED_SYNC_RETRY_MS
   }
 
-  /** Another command already brought the log up to date (`gjc stats` run for the settings snapshot). */
   noteSynced(): void {
     this.lastSyncAt = this.now()
     this.lastFailure = undefined

@@ -4,10 +4,8 @@ import path from "node:path";
 import { parseManagedWorktree, type ManagedWorktree } from "../../shared/agent-contract.js";
 import { launchOptions, type AgentLaunchOptions } from "../../shared/agent-launch.js";
 
-/** omp RPC chat ids carry this prefix, so a row or a tool id says which runtime owns it. */
 export const OMP_RPC_SESSION_PREFIX = "omp-";
 const SESSION_ID = /^omp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-/** omp's own session ids (P0: `01a2103a-b2a8-7412-b3ed-0106bbece8c3`). */
 const OMP_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const TITLE_LIMIT = 200;
 const PATH_LIMIT = 4096;
@@ -16,30 +14,19 @@ export function isOmpRpcSessionId(value: string): boolean {
   return SESSION_ID.test(value);
 }
 
-/** One omp RPC chat as the app keeps it: its folder, and the omp session file it resumes. */
 export interface OmpRpcSessionRecord {
   id: string;
   title: string;
   workspace: string;
   createdAt: string;
-  /** When the chat last had a turn, for the rail's order. */
   updatedAt?: string;
-  /** omp's session file (`get_state.sessionFile`), which `--resume` reopens. */
   sessionFile?: string;
-  /** omp's id for that session. */
   ompSessionId?: string;
-  /** The model and approval mode the chat starts omp with. */
   launch?: AgentLaunchOptions;
-  /** The chat this one was forked from. */
   parentId?: string;
-  /** The worktree this app made for the chat; `workspace` is its folder. */
   worktree?: ManagedWorktree;
 }
 
-/**
- * The omp RPC chats made in this app, newest first (design §10). omp keeps the conversation in
- * its own session file; this file (0600 in userData) is the only list of which ones are Gajae's.
- */
 export class OmpRpcSessionStore {
   private readonly filePath: string;
   private sessions: OmpRpcSessionRecord[];
@@ -90,7 +77,6 @@ export class OmpRpcSessionStore {
     this.write();
   }
 
-  /** Records omp's session for the chat (after `ready`, from `get_state`); returns whether it changed. */
   reportSession(sessionId: string, report: { sessionFile?: string; ompSessionId?: string }): boolean {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
     if (!session) return false;
@@ -107,7 +93,6 @@ export class OmpRpcSessionStore {
     return changed;
   }
 
-  /** Notes that the chat had a turn now. */
   touch(sessionId: string): void {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
     if (!session) return;

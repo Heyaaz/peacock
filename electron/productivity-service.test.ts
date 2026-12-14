@@ -136,7 +136,6 @@ describe('ProductivityService', () => {
     s1Items.splice(0, 1, item("m3", "message", "alpha changed"));
     service.invalidateSearch("s1");
     const incremental = await service.searchTranscripts("alpha", 10);
-    // The unchanged session's rows are retained without reading its transcript.
     expect(reads).toEqual(new Map([["s1", 1], ["s2", 0]]));
     expect(incremental.map((result) => result.itemId).sort()).toEqual(["m2", "m3"]);
 
@@ -157,8 +156,6 @@ describe('ProductivityService', () => {
     }, 0);
     await service.rebuildSearch();
     clearTimeout(timer);
-    // The rebuild used to insert every row in one synchronous pass, so no timer
-    // could run until it had finished.
     expect(yielded).toBe(true);
     await expect(service.searchTranscripts("alpha", 5)).resolves.toHaveLength(5);
   });
@@ -178,8 +175,6 @@ describe('ProductivityService', () => {
 
     failing = true;
     service.invalidateSearch();
-    // A stale complete index is not a successful answer to this search: the failed
-    // refresh is reported, and the next search retries it.
     await expect(service.searchTranscripts("alpha", 10)).rejects.toThrow(
       "transcript read failed",
     );
@@ -225,7 +220,6 @@ describe('ProductivityService', () => {
 
     it('does not look at the middle of the conversation, at tool rows or at the folder', async () => {
       const search = service()
-      // the second user message, the first reply and a tool row are all in the transcript index, not in this one
       expect(await search.searchSessions('publish')).toEqual([])
       expect(await search.searchSessions('unique-tool-word')).toEqual([])
       expect(await search.searchSessions('workspace')).toEqual([])
@@ -242,7 +236,6 @@ describe('ProductivityService', () => {
     it('wants every word in one place and lists a title before a message', async () => {
       const search = service()
       expect(await search.searchSessions('login friday')).toEqual([expect.objectContaining({ field: 'firstMessage' })])
-      // release is in the title, friday in the first message: no single place has both
       expect(await search.searchSessions('release friday')).toEqual([])
 
       const two = new ProductivityService({
@@ -279,7 +272,6 @@ describe('ProductivityService', () => {
         listSessions: async () => rows,
         getTranscript: async (id) => [{ ...chat(`m-${id}`, 'user', `${huge} needle`), sessionId: id } as TranscriptItem],
       }, ':memory:')
-      // the word sits past the part of the message the digest keeps
       expect(await search.searchSessions('needle')).toEqual([])
       expect(await search.searchSessions('plan', 5)).toHaveLength(5)
       expect(await search.searchSessions('plan', 500)).toHaveLength(30)
@@ -294,7 +286,6 @@ describe('ProductivityService', () => {
         old.exec("INSERT INTO productivity_search VALUES ('m0','s1','Release plan','/workspace','message','message stale','stale')")
         old.close()
         const search = new ProductivityService({ listSessions: async () => [session('s1', 'Release plan')], getTranscript: async () => conversation }, dbPath)
-        // a fresh run rebuilds from the transcripts, which is when the digest table gets its rows
         expect(await search.searchSessions('friday')).toEqual([expect.objectContaining({ field: 'firstMessage', itemId: 'u1' })])
         expect(await search.searchTranscripts('stale', 5)).toEqual([])
       } finally {
@@ -308,17 +299,11 @@ describe('ProductivityService', () => {
       await search.searchSessions('release')
       await search.searchSessions('friday')
       await search.searchTranscripts('login')
-      // one pass over the transcript fills both the rows and the digests
       expect(reads).toBe(1)
     })
   })
 
   it('rebuilds an unreadable index instead of taking the app down with it', async () => {
-    // The search index is derived data -- every row is reconstructed from the
-    // transcripts. It used to throw straight out of the constructor, which runs at
-    // module scope during startup, so a damaged cache meant no window opened at all.
-    // `DatabaseSync` also opens lazily, so the failure only surfaces once a
-    // statement runs; applying the schema is what proves the file is usable.
     const directory = mkdtempSync(path.join(tmpdir(), 'gjc-search-index-'))
     const warn = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
@@ -328,7 +313,6 @@ describe('ProductivityService', () => {
       const service = new ProductivityService(source(), dbPath)
       await service.rebuildSearch()
       await expect(service.searchTranscripts('alpha', 10)).resolves.toHaveLength(1)
-      // The damaged file is kept for diagnosis rather than silently destroyed.
       expect(existsSync(`${dbPath}.corrupt`)).toBe(true)
     } finally {
       warn.mockRestore()
@@ -337,8 +321,6 @@ describe('ProductivityService', () => {
   })
 
   it('keeps a healthy index across reopens', async () => {
-    // The recovery path must not fire for a good file: quarantining on every start
-    // would throw away the index each launch and rebuild it from every transcript.
     const directory = mkdtempSync(path.join(tmpdir(), 'gjc-search-keep-'))
     try {
       const dbPath = path.join(directory, 'productivity.sqlite')
@@ -371,7 +353,6 @@ describe('ProductivityService', () => {
     expect((await service.searchTranscripts('reviewed')).map((hit) => hit.sessionId).sort()).toEqual(['terminal-claude', 'terminal-omp'])
     expect(read).not.toHaveBeenCalledWith('terminal-shell')
     expect(read).not.toHaveBeenCalledWith('terminal-codex')
-    // nothing announced the new row: the revision check finds it
     rows['terminal-claude'] = [...rows['terminal-claude']!, item('c2', 'message', 'claude found a regression')]
     revisions['terminal-claude'] = 'b'
     read.mockClear()

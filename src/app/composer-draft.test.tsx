@@ -23,7 +23,6 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   vi.setSystemTime(NOW);
   window.localStorage.clear();
-  // A new page has claimed nothing yet.
   forgetDraftClaims();
 });
 
@@ -57,7 +56,6 @@ async function mount(overrides: Partial<ComposerProps> = {}) {
   saveComposerQueue(sessionId, []);
   const send = vi.fn(async () => undefined);
   const node = document.createElement("div");
-  // The drop target is the app shell around the composer.
   node.className = "app-shell";
   document.body.append(node);
   const root = createRoot(node);
@@ -134,7 +132,6 @@ describe("a draft kept across a restart", () => {
       expect(test.textarea().value).toBe("half written");
       expect(tiles(test.node)).toBe(1);
       expect(test.node.querySelector(".send-button:not(.send-button--stop)")).not.toBeNull();
-      // Restoring is not an edit: the stored draft is neither lost nor made to look new.
       await advance(DRAFT_SAVE_DELAY_MS * 3);
       expect(stored(id)).toMatchObject({ text: "half written", pastes: [LONG], savedAt: NOW });
     } finally {
@@ -251,14 +248,12 @@ describe("keeping the draft as it is typed", () => {
     try {
       await type(test.textarea(), "for the first");
       await paste(test.textarea(), LONG);
-      // No timer has run: the move itself must write it.
       await test.rerender({ sessionId: second });
       expect(stored(first)).toMatchObject({ text: "for the first", pastes: [LONG] });
       expect(test.textarea().value).toBe("");
       expect(tiles(test.node)).toBe(0);
       await advance(DRAFT_SAVE_DELAY_MS * 3);
       expect(window.localStorage.getItem(draftKey(second))).toBeNull();
-      // Typing in the second does not disturb the first.
       await type(test.textarea(), "for the second");
       await advance(DRAFT_SAVE_DELAY_MS);
       expect(stored(second)?.text).toBe("for the second");
@@ -316,7 +311,6 @@ function installWorkspace(present: string[]) {
   return attachWorkspaceFiles;
 }
 
-/** The desktop bridge for files dropped on the composer: every file has a path and is accepted. */
 function installBridge() {
   installWorkspace([]);
   const settings = (window as unknown as { agentControlDesktop: { settings: Record<string, unknown> } }).agentControlDesktop.settings;
@@ -363,8 +357,6 @@ describe("attachments in a kept draft", () => {
         "dropped.log: 앱을 다시 시작하거나 새로 고친 뒤에는 되살릴 수 없습니다. 다시 첨부하세요.",
       ]);
       expect(test.textarea().value).toBe("see these");
-      // What is back is kept, and so is what is still to be attached again: the stored draft goes on
-      // naming it, in the draft written as it was restored and after.
       await advance(DRAFT_SAVE_DELAY_MS);
       expect(stored(id)).toMatchObject({ savedAt: NOW, attachments });
     } finally {
@@ -395,7 +387,6 @@ describe("attachments in a kept draft", () => {
     seed(id, { text: "", attachments: refs });
     const test = await mount({ sessionId: id });
     try {
-      // The write that follows the restore, and every later one, still names both.
       await advance(DRAFT_SAVE_DELAY_MS);
       expect(stored(id)?.attachments).toEqual(refs);
       await type(test.textarea(), "typing meanwhile");
@@ -421,7 +412,6 @@ describe("attachments in a kept draft", () => {
       await advance(DRAFT_SAVE_DELAY_MS);
       await dropFiles(test.node, [new File(["x"], "dropped.log", { type: "text/plain" })]);
       await advance(DRAFT_SAVE_DELAY_MS);
-      // The new attachment answers for the old name: one entry for it, and the image still to come.
       expect(stored(id)?.attachments).toEqual([
         { kind: "file", name: "dropped.log" },
         { kind: "image", name: "shot.png" },
@@ -474,7 +464,6 @@ describe("attachments in a kept draft", () => {
       await advance(DRAFT_SAVE_DELAY_MS);
       expect(lines(test.node)).toEqual([]);
       expect(stored(id)).toMatchObject({ text: "words", attachments: [] });
-      // Nor do later changes bring the names back.
       await type(test.textarea(), "more words");
       await advance(DRAFT_SAVE_DELAY_MS);
       expect(stored(id)).toMatchObject({ text: "more words", attachments: [] });

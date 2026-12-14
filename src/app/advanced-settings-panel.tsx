@@ -18,10 +18,6 @@ function dateText(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
 }
 
-/**
- * Settings › 고급: herdr-core, where terminal sessions keep running; the data folder and the
- * record of its move from Gajae; and the environment check.
- */
 export function AdvancedSettingsPanel({
   bridge,
   onLogin,

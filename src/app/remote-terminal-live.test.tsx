@@ -12,7 +12,6 @@ import { remoteTerminalViewBridge } from "./remote-terminal-bridge";
 import { RemoteTerminalPane } from "./remote-terminal-pane";
 import { remoteTerminalEndMessage } from "./remote-terminal-problem";
 
-/** A phone's live view of another computer's terminal (mobile M4): the view's bridge and the pane around it. */
 
 const views: Array<{ bridge?: TerminalViewBridge; cwd: string }> = [];
 vi.mock("./terminal-view", () => ({
@@ -47,7 +46,6 @@ const session: AgentSession = {
   machineName: "Air",
 } as AgentSession;
 
-/** A host that streams terminals: every open is kept so a test can play the host's side of it. */
 function fakeOpen() {
   const opened: Array<{ sessionId: string; handlers: RemoteTerminalHandlers; sent: string[]; closed: boolean }> = [];
   const open: NonNullable<RemoteTerminalBridge["open"]> = (sessionId, handlers) => {

@@ -1,16 +1,9 @@
 import { RELAY_MESSAGE_CAP } from "./limits.js";
 import { MUX_HEADER_BYTES, MuxError, muxHeader, MuxType } from "./mux.js";
 
-/**
- * BATCH (contract v1.13): one WebSocket message carrying several mux frames, so a burst across sessions costs the relay
- * one message instead of one per frame. The frame is `[8 u8][sessionId 0 u32 LE]` followed by one or more
- * `[len u32 LE][mux frame]`; an inner frame is never itself a BATCH, and the whole message stays within
- * {@link RELAY_MESSAGE_CAP}. Peers opt in by dialing the uplink with `?batch=1`; an uplink that did not never sees one.
- */
 export const BATCH_QUERY = ["batch", "1"] as const;
 export const BATCH_LENGTH_BYTES = 4;
 
-/** The size of the BATCH message that carries frames whose lengths add up to `frameBytes`. */
 export const batchBytes = (frameCount: number, frameBytes: number): number =>
   MUX_HEADER_BYTES + frameCount * BATCH_LENGTH_BYTES + frameBytes;
 
@@ -35,7 +28,6 @@ export function encodeBatch(frames: readonly Uint8Array[]): Uint8Array<ArrayBuff
   return out;
 }
 
-/** Splits a BATCH payload into its frames, zero-copy views of `payload`; any malformed length refuses the whole BATCH. */
 export function decodeBatch(payload: Uint8Array): Uint8Array[] {
   if (payload.byteLength === 0) throw new MuxError("a BATCH carries at least one frame");
   if (payload.byteLength + MUX_HEADER_BYTES > RELAY_MESSAGE_CAP) {

@@ -74,7 +74,6 @@ describe("file paths in terminal text", () => {
     expect(texts("./a.tsは")).toEqual(["./a.ts"]);
     expect(texts("src/app/x.tsx:44에서")).toEqual(["src/app/x.tsx:44"]);
     expect(texts("src/app/x.tsx를.")).toEqual(["src/app/x.tsx"]);
-    // a path in Korean is still a path
     expect(texts("문서/한글.txt")).toEqual(["문서/한글.txt"]);
   });
 
@@ -84,7 +83,6 @@ describe("file paths in terminal text", () => {
     expect(texts("src/a.ts, src/b.ts; and src/c.ts!")).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
     expect(texts("[src/app/x.tsx]")).toEqual(["src/app/x.tsx"]);
     expect(texts("(C:\\a\\b.txt)")).toEqual(["C:\\a\\b.txt"]);
-    // a closing bracket that matches one inside the path stays
     expect(texts("src/foo(1).ts")).toEqual(["src/foo(1).ts"]);
   });
 
@@ -100,7 +98,6 @@ describe("file paths in terminal text", () => {
   });
 });
 
-/** A row's cells as xterm.js hands them out: a wide character, then an empty cell of width 0. */
 function row(text: string, columns = 40) {
   const cells: Array<{ chars: string; width: number }> = [];
   for (const char of text) {
@@ -122,7 +119,6 @@ describe("links in a row with wide characters", () => {
     expect(map.text.startsWith("한글 a")).toBe(true);
     expect(map.columns.slice(0, 5)).toEqual([0, 2, 4, 5, 6]);
     expect(map.widths.slice(0, 5)).toEqual([2, 2, 1, 1, 1]);
-    // the second half of a wide character is the same character
     expect(textIndexAtColumn(map, 1)).toBe(0);
     expect(textIndexAtColumn(map, 3)).toBe(1);
     expect(textIndexAtColumn(map, 4)).toBe(2);
@@ -133,7 +129,6 @@ describe("links in a row with wide characters", () => {
     const map = cellTextOfRow(row("한글 설명 src/app/x.tsx:44 끝"));
     const [link] = findFileLinks(map.text);
     expect(link!.text).toBe("src/app/x.tsx:44");
-    // 한글(4 cells) + space + 설명(4) + space = 10 columns before the path, 16 characters long
     expect(cellRange(map, link!.start, link!.end)).toEqual({ start: 10, end: 26 });
     expect(link!.start).toBe(6);
   });
@@ -143,7 +138,6 @@ describe("links in a row with wide characters", () => {
     expect(findTerminalLinkAtCell(map, 5)).toMatchObject({ kind: "file", text: "src/a.ts" });
     expect(findTerminalLinkAtCell(map, 12)).toMatchObject({ text: "src/a.ts" });
     expect(findTerminalLinkAtCell(map, 13)).toBeNull();
-    // the column the character index 5 would be if the text were one cell per character
     expect(findTerminalLinkAtCell(map, 1)).toBeNull();
     expect(findTerminalLinkAtCell(map, 4)).toBeNull();
   });

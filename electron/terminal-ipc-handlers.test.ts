@@ -246,7 +246,6 @@ describe("terminal sessions", () => {
     })) as AgentSession;
     await call(TERMINAL_IPC.start, { token: 1, session: session.id });
     await call(TERMINAL_IPC.dispose, 1);
-    // A reloaded renderer counts its tokens from 1 again.
     expect(() => call(TERMINAL_IPC.start, { token: 1, session: session.id })).not.toThrow();
   });
 
@@ -429,7 +428,6 @@ describe("terminal sessions in herdr-core", () => {
     listened.get(TERMINAL_IPC.pause)!({ sender } as unknown as IpcMainEvent, first.id, true);
     const frames = opened[0]!.handle.handle as unknown as ReturnType<typeof vi.fn>;
     expect(frames).toHaveBeenLastCalledWith({ t: "p", paused: true });
-    // a reload: the old view is gone and never says to resume
     await call(TERMINAL_IPC.dispose, 1);
     await call(TERMINAL_IPC.start, { token: 2, session: session.id, cols: 100, rows: 30 });
     const sent = frames.mock.calls.map(([frame]) => frame as { t: string; paused?: boolean });
@@ -446,7 +444,6 @@ describe("terminal sessions in herdr-core", () => {
     const started = (await call(TERMINAL_IPC.start, { token: 2, session: remote.id })) as TerminalSessionInfo;
     expect(started).toMatchObject({ backend: "hc", remote: true });
     expect(opened[1]!.request.record).toMatchObject({ machineId: "mac-mini" });
-    // a view that joins the same shell later hears it too
     await call(TERMINAL_IPC.dispose, 2);
     expect(await call(TERMINAL_IPC.start, { token: 3, session: remote.id })).toMatchObject({ id: started.id, remote: true });
     expect(await call(TERMINAL_IPC.start, { token: 4, session: local.id })).not.toHaveProperty("remote");
@@ -640,7 +637,6 @@ describe("terminal agent sessions", () => {
     expect(agents.createTerminalSession).toHaveBeenCalledWith({ title: "c", workspace: directory, agentKind: "claude", launch: { model: "haiku" } });
     expect(() => call(TERMINAL_IPC.createSession, { title: "c", workspace: directory, agentKind: "gjc" })).toThrow(/invalid/u);
     expect(() => call(TERMINAL_IPC.createSession, { title: "c", workspace: directory, agentKind: "omp", launch: { effort: "max" } })).toThrow(/does not take/u);
-    // an older client's `launch: "shell"` still makes a shell
     await call(TERMINAL_IPC.createSession, { title: "s", workspace: directory, launch: "shell" });
     expect(agents.createTerminalSession).toHaveBeenLastCalledWith({ title: "s", workspace: directory, agentKind: "shell" });
   });
@@ -722,7 +718,6 @@ describe("terminal session creation in a worktree", () => {
     const { directory, store, call } = setup(false);
     expect(() => call({ title: "a", workspace: directory, isolation: "worktree" })).toThrow("herdr-core");
     expect(store.list()).toEqual([]);
-    // a shell in the folder as it is still opens
     expect(call({ title: "a", workspace: directory })).toMatchObject({ runtime: "herdr" });
   });
 });

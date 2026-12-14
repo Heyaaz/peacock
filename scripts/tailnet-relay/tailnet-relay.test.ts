@@ -1,11 +1,3 @@
-/**
- * End-to-end tests of the tailnet relay with Peacock's own client code: the relay-client Uplink / connectRelayClient /
- * lookupPairSlot and the crypto handshakes at the protocol level, and PeacockHostUplink + RemoteMachineManager (what the
- * app runs) for pairing by link and by code and sessions between two hosts that each also act as a client.
- *
- * By default the relay runs in this process. With TAILNET_RELAY_BUNDLE=1 (or a path) every test runs against the built
- * single-file bundle instead, started as a child process: npm run relay:build first.
- */
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -42,7 +34,6 @@ import { MeshStore } from "../../electron/mesh/mesh-store.js";
 import { RemoteMachineManager } from "../../electron/mesh/remote-machine-manager.js";
 import { startTailnetRelay } from "./relay.js";
 
-// ---- the relay under test ------------------------------------------------------------------------------------------
 
 interface RelayUnderTest {
   readonly url: string;
@@ -102,7 +93,6 @@ async function launchRelay(): Promise<RelayUnderTest> {
   };
 }
 
-// ---- helpers -------------------------------------------------------------------------------------------------------
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -126,7 +116,6 @@ function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Resolves with the first `total` bytes the link delivers. */
 function collect(link: { onData(listener: (bytes: Uint8Array) => void): unknown }, total: number): Promise<Uint8Array> {
   const out = new Uint8Array(total);
   let at = 0;
@@ -162,18 +151,15 @@ afterEach(async () => {
     try {
       await cleanup();
     } catch {
-      // best effort
     }
   }
 });
 
 afterAll(async () => {
   await relay?.close();
-  // TAILNET_RELAY_LOGS=1 prints what the relay logged, one line per event.
   if (process.env.TAILNET_RELAY_LOGS === "1") console.log(relay?.logs.join("\n"));
 });
 
-/** A host on the relay through Peacock's Uplink; sessions from `devices` complete the IK handshake. */
 interface TestHost {
   readonly identity: HostIdentity;
   readonly uplink: Uplink;
@@ -249,7 +235,6 @@ async function openSession(host: TestHost, device: KeyPair) {
   return { link, client, server };
 }
 
-/** A raw host socket: answers the relay's challenge with `answer` and resolves with how the relay closed it. */
 function rawHost(hostId: string, answer: (challenge: Uint8Array) => Uint8Array) {
   const ws = new WebSocket(relay.url.replace(/^http/, "ws") + "/v1/host/" + hostId);
   ws.binaryType = "arraybuffer";
@@ -263,14 +248,12 @@ function rawHost(hostId: string, answer: (challenge: Uint8Array) => Uint8Array) 
   return { ws, closed };
 }
 
-// ---- protocol level: relay-client and crypto ----------------------------------------------------------------------
 
 describe("tailnet relay: host authentication", () => {
   it("accepts a host uplink that signs the relay's challenge, and serves it afterwards", async () => {
     const host = await startHost([]);
     expect(host.uplink.hostId).toBe(host.identity.hostId);
     expect(host.states.some((state) => state.state === "answered")).toBe(true);
-    // PAIR_SLOT is only served on an authenticated uplink.
     const result = await host.uplink.registerPairSlot("H7K", host.identity.noise.publicKey, Date.now() + PAIRING_TTL_MS);
     expect(result).toBe("registered");
     await host.uplink.clearPairSlot();
@@ -288,7 +271,6 @@ describe("tailnet relay: host authentication", () => {
     const results = await Promise.all([garbage.closed, otherKey.closed, otherOrigin.closed]);
     expect(results.map((result) => result.code)).toEqual([4403, 4403, 4403]);
     expect(countLines(relay.logs, " host-auth-failed ", "host=" + identity.hostId)).toBe(3);
-    // The right key and origin on the same raw socket path is accepted.
     const good = rawHost(identity.hostId, (challenge) => signRelayChallenge(identity, origin, challenge));
     await waitFor(() => countLines(relay.logs, " host-online ", "host=" + identity.hostId) === 1, "the raw host online");
     good.ws.close(1000);
@@ -302,7 +284,6 @@ describe("tailnet relay: host authentication", () => {
     await waitFor(() => countLines(relay.logs, " host-online ", "host=" + identity.hostId) === 1, "the raw host online");
     raw.ws.send(new Uint8Array([99, 0, 0, 0, 0]));
     expect((await raw.closed).code).toBe(4402);
-    // The relay is still serving.
     expect((await fetch(relay.url + "/healthz")).status).toBe(200);
   });
 
@@ -361,7 +342,6 @@ describe("tailnet relay: sessions", () => {
 
   it("pauses the host for a client that ignores session credit past 4 MiB unacked, and resumes on its acks", async () => {
     const host = await startHost([], undefined, { secure: false });
-    // No ?credit=1: the host's sends are not windowed, so only the relay's own flow control holds them.
     const ws = new WebSocket(relay.url.replace(/^http/, "ws") + "/v1/client/" + host.identity.hostId);
     ws.binaryType = "arraybuffer";
     later(() => ws.close());
@@ -406,14 +386,12 @@ describe("tailnet relay: sessions", () => {
     expect(sha256(hostGot)).toBe(sha256(up));
     expect(sha256(clientGot)).toBe(sha256(down));
 
-    // The host closes with its own code: the client hears it, with the relay's reason.
     const clientClosed = closeOf(link);
     server.close(4401, "device revoked");
     const error = await clientClosed;
     expect(closeCode(error)).toBe(4401);
     expect((error as RelayCloseError).reason).toBe("closed by host");
 
-    // The client leaves: the host's session ends.
     const second = await openSession(host, device);
     const hostEnded = closeOf(second.server);
     second.client.close();
@@ -458,7 +436,6 @@ describe("tailnet relay: pairing slots", () => {
     expect(record?.expiresAt).toBe(expiresAt);
 
     expect(await b.uplink.registerPairSlot("PQR", b.identity.noise.publicKey, expiresAt)).toBe("taken");
-    // B's clear is acked at once (no 10 s reply timeout) and does not release A's slot.
     const clearStarted = Date.now();
     await b.uplink.clearPairSlot("PQR");
     expect(Date.now() - clearStarted).toBeLessThan(3_000);
@@ -485,12 +462,7 @@ describe("tailnet relay: pairing slots", () => {
   });
 });
 
-// ---- app level: PeacockHostUplink + RemoteMachineManager ----------------------------------------------------------
 
-/**
- * A stand-in for `hc connect` on a host: answers hello, terminal.list (one terminal named after the core) and
- * machine.exec the way RemoteMachineManager.readFile asks for a file, from `files`.
- */
 function fakeHc(coreName: string, files: ReadonlyMap<string, Uint8Array>): HcTransport {
   const queue: Uint8Array[] = [];
   let waiting: ((result: IteratorResult<Uint8Array>) => void) | undefined;
@@ -648,7 +620,6 @@ describe("tailnet relay: Peacock hosts and remote machines", () => {
       "the relay to accept both hosts",
     );
 
-    // Air issues a pairing link (the QR's web form); Pro pairs with it.
     const airOffer = (await airHost.issuePairing()).pairing;
     expect(airOffer?.relayUrl).toBe(relay.url);
     const proMachines = new RemoteMachineManager(proStore, { log: quiet });
@@ -657,7 +628,6 @@ describe("tailnet relay: Peacock hosts and remote machines", () => {
     expect(airOnPro.hostId).toBe(airId);
     await waitFor(() => airHost.state().pairedDevices.length === 1, "Air to record Pro as paired");
 
-    // Pro issues a code; Air looks it up and pairs by code + fingerprint.
     const proOffer = (await proHost.issuePairing()).pairing;
     const airMachines = new RemoteMachineManager(airStore, { log: quiet });
     later(() => airMachines.dispose());
@@ -676,13 +646,11 @@ describe("tailnet relay: Peacock hosts and remote machines", () => {
     });
     expect(proOnAir.hostId).toBe(proId);
     await waitFor(() => proHost.state().pairedDevices.length === 1, "Pro to record Air as paired");
-    // A used code's slot is released, so the code no longer resolves.
     await waitFor(
       async () => (await lookupPairSlot({ relayUrl: relay.url, code: proOffer!.code })) === undefined,
       "Pro's slot to be cleared",
     );
 
-    // hc over E2EE through the relay, both machines at once.
     const [airTerminals, proTerminals] = await Promise.all([
       proMachines.listTerminals(airOnPro.id),
       airMachines.listTerminals(proOnAir.id),
@@ -692,7 +660,6 @@ describe("tailnet relay: Peacock hosts and remote machines", () => {
     expect(proMachines.coreInfo(airOnPro.id)?.core.name).toBe("air-core");
     expect(airMachines.coreInfo(proOnAir.id)?.core.name).toBe("pro-core");
 
-    // Multi-MiB answers both ways at once.
     const [fromAir, fromPro] = await Promise.all([
       proMachines.readFile(airOnPro.id, "/Users/me/air.png"),
       airMachines.readFile(proOnAir.id, "/Users/me/pro.png"),

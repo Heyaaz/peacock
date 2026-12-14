@@ -8,28 +8,17 @@ import {
 import type { SessionSearchHit } from "../../shared/session-search.js";
 import type { RemoteOperationParams, RemoteOperationsHost } from "./operations.js";
 
-/**
- * The conversation search a phone may run (design M6), and the query strings of the phone's reads.
- *
- * The search index covers every session the desktop ever indexed, shells and hidden sessions
- * among them, and returns their titles, folders and words. A phone gets only rows of sessions it
- * can see now: the index is asked for more than the phone wants, the rows are filtered, and only
- * then cut to the phone's limit, so hidden rows cannot crowd out the visible ones.
- */
 
-/** The search the desktop's productivity service runs. */
 export interface RemoteSearchSource {
   searchTranscripts(query: string, limit?: number): Promise<GlobalSearchResult[]>;
   searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]>;
 }
 
-/** How many rows of each kind are asked of the index before filtering: the most it answers. */
 const SEARCH_CANDIDATES: Readonly<Record<RemoteSearchScope, number>> = {
   transcripts: 100,
   sessions: 50,
 };
 
-/** Rows of the sessions a phone can see, at most `limit` of them. */
 export async function remoteSearch(
   host: Pick<RemoteOperationsHost, "listSessions" | "hiddenFromRemote">,
   source: RemoteSearchSource,
@@ -54,7 +43,6 @@ export async function remoteSearch(
 
 const QUERY_OPERATIONS = new Set<RemoteOperationName>(["workspace-files", "session-files", "session-file", "search"]);
 
-/** Whether an operation reads its arguments from the query string (design M6). */
 export function takesReadQuery(operation: RemoteOperationName): boolean {
   return QUERY_OPERATIONS.has(operation);
 }
@@ -69,10 +57,6 @@ function single(searchParams: URLSearchParams, allowed: readonly string[]): Map<
   return values;
 }
 
-/**
- * The arguments of a file or search read, from its query string. Unknown or repeated parameters
- * are refused; the path itself is checked where it is resolved (session-files.ts).
- */
 export function readQueryParams(
   operation: RemoteOperationName,
   searchParams: URLSearchParams,

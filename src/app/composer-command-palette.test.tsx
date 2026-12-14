@@ -78,8 +78,6 @@ describe("composer slash palette loading", () => {
       expect(test.node.querySelector(".command-palette")?.textContent).toContain(
         "스킬 불러오는 중",
       );
-      // A query that matches no bundled command still opens the palette while
-      // skills are loading; otherwise typing a skill name looked like no result.
       await type(test.node, "/skill:whip");
       expect(
         test.node.querySelector(".command-palette-loading")?.textContent,

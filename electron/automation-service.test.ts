@@ -64,8 +64,6 @@ describe('automation service contracts', () => {
       child.stderr = new PassThrough()
       child.pid = 4321
       children.push(child)
-      // The first child ignores both signals and never emits close. The second
-      // completes normally once the retry is allowed to start.
       child.kill = (signal: string) => {
         signals.push(signal)
         return true
@@ -82,15 +80,10 @@ describe('automation service contracts', () => {
     expect(timedOut.error).toContain('did not confirm termination')
     expect(signals).toEqual(['SIGTERM', 'SIGKILL'])
 
-    // The first process never proved it exited, so the workspace lock stays and a
-    // second run must not start while the old process may still be alive.
     const blocked = await service.runNow(created.id)
     expect(blocked.status).toBe('skipped')
     expect(spawned).toBe(1)
 
-    // The process exits after the response already reported an unconfirmed stop.
-    // That late close is proof the workspace is free, so the lock must be released
-    // then -- waiting for the next app restart would strand the automation.
     children[0]!.emit('close', 0)
     await vi.waitFor(async () => {
       expect(await readdir(directory)).not.toContain(`.run-${created.id}.lock`)
@@ -139,7 +132,6 @@ describe('automation service contracts', () => {
       service.create({ name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily', time: '09:30' }, enabled: true, worktree: false }),
     ).rejects.toThrow(/손상/u)
 
-    // The unreadable document was neither overwritten nor silently discarded.
     expect(await readFile(file, 'utf8')).toBe(corrupt)
     const evidence = (await readdir(directory)).filter((name) => name.startsWith('automations.json.corrupt-'))
     expect(evidence).toHaveLength(1)
@@ -159,7 +151,6 @@ describe('automation service contracts', () => {
     expect(new Set(persisted.map((item) => item.id))).toEqual(new Set(created.map((item) => item.id)))
     expect(new Set(persisted.map((item) => item.name)).size).toBe(10)
 
-    // A disabled update racing a delete must not resurrect the deleted record.
     const [keep] = created
     await Promise.all([
       service.updateEnabled(keep.id, false),
@@ -187,12 +178,9 @@ describe('automation service contracts', () => {
     const service = new AutomationService({ directory, launchAgentsDirectory: path.join(directory, 'agents'), electronPath: '/Applications/Gajae', workerPath: '/app/automation-worker.js', gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess })
     const created = await service.create({ name: 'Review', prompt: 'Review changes', workspace: '/tmp', schedule: { kind: 'daily', time: '09:30' }, enabled: true, worktree: false })
 
-    // A file where the runs directory belongs makes the initial history write fail.
     await writeFile(path.join(directory, 'runs'), 'not a directory')
     await expect(service.runNow(created.id)).rejects.toThrow()
 
-    // The failed start left no lock, so the next attempt can run once the history
-    // destination is usable again.
     await rm(path.join(directory, 'runs'), { force: true })
     const retried = await service.runNow(created.id)
     expect(retried.status).toBe('completed')
@@ -217,7 +205,6 @@ describe('automation service contracts', () => {
 
     const lock = path.join(directory, `.run-${created.id}.lock`)
     await mkdir(lock)
-    // 999999 is beyond the usable pid range, so no process can own it.
     await writeFile(path.join(lock, 'owner.json'), JSON.stringify({ pid: 999999, token: 'dead', startedAt: new Date().toISOString(), automationId: created.id }))
     const recovered = await service.runNow(created.id)
     expect(recovered.status).toBe('completed')
@@ -253,7 +240,6 @@ describe('automation service contracts', () => {
       child.stderr = new PassThrough()
       child.kill = () => true
       if (spawned === 1) {
-        // A missing executable reports asynchronously; close is not guaranteed.
         child.pid = undefined
         setTimeout(() => child.emit('error', Object.assign(new Error('spawn gjc ENOENT'), { code: 'ENOENT' })), 10)
       } else {
@@ -269,7 +255,6 @@ describe('automation service contracts', () => {
     expect(failed.status).toBe('failed')
     expect(failed.error).toContain('ENOENT')
 
-    // The completion path released the lock: the next attempt really runs.
     const retried = await service.runNow(created.id)
     expect(retried.status).toBe('completed')
     expect(spawned).toBe(2)
@@ -283,7 +268,6 @@ describe('automation service contracts', () => {
       child.stderr = new PassThrough()
       child.pid = 4321
       child.kill = () => true
-      // The process finishes before the lock's owner.json write can complete.
       setTimeout(() => child.emit('close', 0), 0)
       return child
     }) as never
@@ -303,7 +287,6 @@ describe('automation service contracts', () => {
     }
 
     const running = service.runNow(created.id)
-    // Let close fire first, then let the pid write finish.
     await new Promise((resolve) => setTimeout(resolve, 10))
     releaseRecord()
     const run = await running
@@ -323,7 +306,6 @@ describe('automation service contracts', () => {
       acquireLock: (lock: string, automationId: string) => Promise<unknown>
     }
     expect(await internals.acquireLock(lock, 'automation-1')).toBeUndefined()
-    // The stale directory was not moved or deleted by the losing recoverer.
     expect(await readFile(path.join(lock, 'owner.json'), 'utf8')).toContain('stale')
   })
 
@@ -388,8 +370,6 @@ describe('automation service contracts', () => {
     const duplicate = await service.runScheduled(created.id)
     expect(duplicate).toMatchObject({ status: 'skipped', trigger: 'catch-up', reason: '이미 보충 실행된 예약입니다.' })
 
-    // A lock held by another live worker is recorded as a skipped run with its
-    // reason instead of disappearing from the history.
     const lockItem = await service.create({ name: 'Locked', prompt: 'Review', workspace: '/tmp', schedule: { kind: 'daily', time: '08:00' }, enabled: true, worktree: false })
     await mkdir(path.join(directory, `.run-${lockItem.id}.lock`), { recursive: true })
     await writeFile(path.join(directory, `.run-${lockItem.id}.lock`, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'held', startedAt: now.toISOString(), automationId: lockItem.id }))
@@ -398,10 +378,6 @@ describe('automation service contracts', () => {
   })
 
   it('schedules the automations around a record it cannot read', async () => {
-    // `defs()` only guards against the file failing to parse. A record written by an
-    // older schema -- a daily schedule with no time -- threw out of the loop, so every
-    // automation after it was left unregistered with launchd. The caller only logs, so
-    // the user saw no error, just scheduled work that silently stopped running.
     const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-skip-'))
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
@@ -416,8 +392,6 @@ describe('automation service contracts', () => {
 
       await service.initialize()
 
-      // The record before the bad one was already reached; the one after it is what
-      // used to be lost.
       expect(loaded).toContain('com.gajae.automation.first.plist')
       expect(loaded).toContain('com.gajae.automation.last.plist')
       expect(loaded).not.toContain('com.gajae.automation.broken.plist')
@@ -429,7 +403,6 @@ describe('automation service contracts', () => {
 })
 
 describe('automation fatigue rule', () => {
-  /** A spawn whose children exit with the next code in the list (the last one repeats). */
   const exitingWith = (codes: number[]) => {
     let index = 0
     return (() => {
@@ -456,18 +429,15 @@ describe('automation fatigue rule', () => {
 
     const [stored] = await service.list()
     expect(stored).toMatchObject({ enabled: false, disabledReason: 'consecutive-failures', consecutiveFailures: 10, nextRunAt: null })
-    // The app process unloads the schedule at once; a worker could not.
     expect(launchCalls.filter((call) => call[0] === 'unload').length).toBeGreaterThan(1)
     expect(await readdir(path.join(directory, 'agents'))).toEqual([])
 
-    // launchd may still wake the worker once; it skips and says why.
     expect(await service.runScheduled(created.id)).toMatchObject({ status: 'skipped', reason: '연속 실패로 꺼진 자동화입니다.' })
     expect((await service.list())[0]?.consecutiveFailures).toBe(10)
   })
 
   it('starts the count over after a success and after switching on again', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-fatigue-reset-'))
-    // fail, fail, succeed, then failures until the limit
     const service = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', spawnProcess: exitingWith([1, 1, 0, 1]) })
     const created = await service.create(draft)
 
@@ -484,7 +454,6 @@ describe('automation fatigue rule', () => {
     const reenabled = await service.updateEnabled(created.id, true)
     expect(reenabled).toMatchObject({ enabled: true, consecutiveFailures: 0 })
     expect(reenabled.disabledReason).toBeUndefined()
-    // Only failures since it was switched on count, so the next one is a first failure.
     expect((await service.runNow(created.id)).failureReport).toBe('first')
   })
 
@@ -501,7 +470,6 @@ describe('automation fatigue rule', () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'gajae-automation-fatigue-race-'))
     const options = { directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none' as const }
     const app = new AutomationService(options)
-    // A second service on the same directory stands in for the scheduled worker.
     const worker = new AutomationService({ ...options, spawnProcess: exitingWith([1]) })
     const watched = await app.create(draft)
 
@@ -511,7 +479,6 @@ describe('automation fatigue rule', () => {
 
     const stored = await app.list()
     expect(stored).toHaveLength(7)
-    // The runs overlap, so some are skipped; each real failure was counted once.
     const counted = (await worker.listRuns(watched.id)).filter((run) => run.status === 'failed').length
     expect(stored.find((item) => item.id === watched.id)?.consecutiveFailures).toBe(counted)
     expect(counted).toBeGreaterThan(0)
@@ -544,7 +511,6 @@ describe('automation step limit', () => {
 
     const run = await service.runNow(created.id)
     expect(calls[0]!.at(-1)).toBe(`Review changes\n\n${AUTOMATION_LAST_STEP_NOTICE}`)
-    // The GJC CLI has no step limit option, so nothing but the timeout enforces it.
     expect(calls[0]).not.toContain('--max-turns')
     expect(run.stepLimit).toEqual({ max: 7, enforced: false })
     expect((await service.listRuns(created.id))[0]?.stepLimit).toEqual({ max: 7, enforced: false })
@@ -587,7 +553,6 @@ describe('automation lock files', () => {
   it('recovers a lock that never got an owner file once it is older than 30 seconds', async () => {
     const { directory, internals } = await lockService()
     const lock = path.join(directory, '.run-automation-1.lock')
-    // the creator died between mkdir and writing its name, leaving only the aside file
     await mkdir(lock)
     await writeFile(path.join(lock, 'owner.json.abc.tmp'), '{"pid"')
     await age(lock, 60)
@@ -664,7 +629,6 @@ describe('automation lock files', () => {
     const lock = path.join(directory, '.run-automation-1.lock')
     await mkdir(lock)
     await rm(lock, { recursive: true })
-    // the lock directory is gone, so neither the aside file nor the rename can land
     await expect(internals.recordLockChild(lock, deadOwner, 42)).rejects.toThrow()
     expect(await readdir(directory)).toEqual([])
   })
@@ -679,7 +643,6 @@ describe('counting a run while the app holds the definitions lock', () => {
     return child
   }) as never
 
-  /** Makes the definitions lock look held for the first `times` attempts to take it. */
   const busyFor = (service: AutomationService, times: number) => {
     const internals = service as unknown as { acquireLock: (lock: string, id: string) => Promise<unknown> }
     const take = internals.acquireLock.bind(service)
@@ -700,7 +663,6 @@ describe('counting a run while the app holds the definitions lock', () => {
     const options = { directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none' as const }
     const app = new AutomationService(options)
     const created = await app.create(draft)
-    // outcomeLockWaitMs 50 is two 25 ms looks per try; busy for the whole first try and into the second
     const worker = new AutomationService({ ...options, spawnProcess: failing, outcomeLockWaitMs: 50 })
     const calls = busyFor(worker, 3)
     const run = await worker.runNow(created.id)
@@ -722,7 +684,6 @@ describe('counting a run while the app holds the definitions lock', () => {
     try {
       const run = await worker.runNow(created.id)
       expect(run.status).toBe('failed')
-      // one 25 ms look per try, three tries
       expect(calls.busy).toBe(3)
       expect((await worker.listRuns(created.id)).map((entry) => entry.id)).toEqual([run.id])
       expect((await app.list())[0]?.consecutiveFailures).toBe(0)
@@ -737,7 +698,6 @@ describe('counting a run while the app holds the definitions lock', () => {
     const app = new AutomationService({ directory, gjcExecutable: '/usr/local/bin/gjc', platform: 'none', definitionsLockWaitMs: 50 })
     const calls = busyFor(app, 1_000)
     await expect(app.create(draft)).rejects.toThrow('다른 프로세스가 사용 중')
-    // two 25 ms looks, and no retry: only a finished run's count is repeated
     expect(calls.busy).toBe(2)
   })
 })

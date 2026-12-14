@@ -7,7 +7,6 @@ import type { CenterView } from "./shell-model";
 
 export function useInbox(
   backend: AgentBackend,
-  /** The selected session, chat or terminal: either counts as seen once it is on screen. */
   chatId: string | null,
   centerView: CenterView,
   selectedSession: AgentSession | null,
@@ -19,9 +18,6 @@ export function useInbox(
     if (!chatId) return;
     void backend.markSessionRead(chatId).catch(() => undefined);
   }, [backend, chatId]);
-  // A turn that finishes while its session is on screen sets `unread` without
-  // changing the selection, which left it in the inbox. Only a window the user can
-  // see counts, so work that finishes behind another app still waits for them.
   const selectedUnread = selectedSession?.unread === true;
   const conversationShown = centerView === "conversation";
   useEffect(() => {
@@ -39,12 +35,9 @@ export function useInbox(
     };
   }, [backend, chatId, conversationShown, selectedUnread]);
   const toggleInbox = useCallback(() => {
-    // On a phone the rail is a drawer over the content; the inbox is what the
-    // user asked to see, so the drawer gets out of its way.
     setNavOpen(false);
     setCenterView((view) => (view === "inbox" ? "conversation" : "inbox"));
   }, [setCenterView, setNavOpen]);
-  // A watch notification opens the inbox; pressing a second one must not close it again.
   const openInbox = useCallback(() => {
     setNavOpen(false);
     setCenterView("inbox");

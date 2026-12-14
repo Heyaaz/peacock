@@ -52,7 +52,7 @@ try {
       const envelope = JSON.parse(execFileSync(executable, ['sdk', 'session', 'list', '--scope', 'all', '--json'], { encoding: 'utf8', timeout: 15000, maxBuffer: 8 * 1024 * 1024 }))
       const row = envelope.result?.sessions?.find((item) => item.sessionId === session.id)
       deleted = Array.isArray(envelope.result?.sessions) && (!row || row.deleted === true)
-    } catch { /* Unknown cleanup is never authority to delete local evidence. */ }
+    } catch {  }
   }
   if (deleted) await rm(workspace, { recursive: true, force: true })
   else console.error(`Preserved uncertain streaming-probe workspace: ${workspace}`)

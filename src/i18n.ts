@@ -6,11 +6,6 @@ export type ResolvedLanguage = "ko" | "en";
 
 const STORAGE_KEY = "gajae:language";
 
-/**
- * Korean is the source language and stays at the call site, so a missing English
- * entry falls back to a readable Korean string instead of a raw key.
- * `i18n.test.ts` checks that every `t("...")` call has an entry in the dictionary.
- */
 type Listener = () => void;
 const listeners = new Set<Listener>();
 
@@ -66,7 +61,6 @@ export function storeLanguageMode(
   try {
     storage?.setItem(STORAGE_KEY, mode);
   } catch {
-    // A disabled storage must not make the selector unusable.
   }
 }
 
@@ -74,25 +68,16 @@ let currentMode: LanguageMode = readLanguageMode();
 let currentLanguage: ResolvedLanguage = resolveLanguage(currentMode);
 let englishMessages: Readonly<Record<string, string>> | null = MESSAGES;
 
-/**
- * Installs an English dictionary that is already in memory.
- *
- * The bundled dictionary is installed at module load, so English is ready before
- * the first render and a settings file that says `en` never flashes Korean copy.
- * Tests install their own map (and drop it again) to observe the switch.
- */
 export function installEnglishDictionary(
   messages: Readonly<Record<string, string>>,
 ): void {
   englishMessages = messages;
 }
 
-/** Drops the cached dictionary so a test can observe the load. */
 export function unloadEnglishDictionary(): void {
   englishMessages = null;
 }
 
-/** Puts the bundled dictionary back, and shows it when English is selected. */
 export function ensureEnglishDictionary(): Promise<void> {
   if (!englishMessages) {
     englishMessages = MESSAGES;
@@ -120,8 +105,6 @@ export function getLanguage(): ResolvedLanguage {
 export function setLanguageMode(mode: LanguageMode): ResolvedLanguage {
   currentMode = mode;
   storeLanguageMode(mode);
-  // The dictionary ships with the bundle, so the visible copy can change in the
-  // same turn instead of waiting for a lazy chunk.
   if (!englishMessages) englishMessages = MESSAGES;
   currentLanguage = resolveLanguage(mode);
   applyDocumentLanguage(currentLanguage);
@@ -169,12 +152,6 @@ function translate(key: string, params?: Readonly<Record<string, string | number
   return interpolate(template, params);
 }
 
-/**
- * Translates a Korean source string or a tagged template.
- *
- * Tagged template calls turn their expressions into numbered placeholders, so
- * English can reorder values without duplicating the expressions at the call site.
- */
 export function t(
   key: string,
   params?: Readonly<Record<string, string | number>>,
@@ -202,7 +179,6 @@ export function t(
   return template.replace(/\{(\d+)\}/gu, (match, index) => params[index] ?? match);
 }
 
-/** Locale for dates, times, and numbers in the current language. */
 export function locale(): string {
   return currentLanguage === "ko" ? "ko-KR" : "en-US";
 }

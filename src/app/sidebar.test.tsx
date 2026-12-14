@@ -110,19 +110,11 @@ describe("the button that folds the sidebar away", () => {
 
 describe("Sidebar memoization", () => {
   it("is wrapped so a transcript chunk cannot re-render the session list", () => {
-    // A streamed reply changes state the shell owns, which re-runs every child.
-    // Rendering this list was measured at 1.1-1.7ms across 10 to 80 sessions, so a
-    // forty-chunk reply spent 43-66ms redrawing a list that had not changed. React
-    // only skips that work for a memo component, so the wrapper itself is the fix
-    // and has to be asserted -- exporting the bare function would silently undo it.
     const marker = (Sidebar as unknown as { $$typeof: symbol }).$$typeof;
     expect(String(marker)).toBe("Symbol(react.memo)");
   });
 
   it("keeps the search row to one cell per grid column so nothing wraps", async () => {
-    // .sidebar-actions is a grid: search plus fixed 32px buttons. A child the grid
-    // has no column for wrapped onto its own line, so the + button ate a full row
-    // of the rail while the search field stayed short of the edge.
     const markup = renderToStaticMarkup(
       createElement(Sidebar, props([session(0)])),
     );
@@ -142,25 +134,19 @@ describe("Sidebar memoization", () => {
     expect(buttons.length + 1).toBe(columns?.length);
     expect(row).toContain('title="새 세션"');
     expect(row).toContain('title="Inbox (⌥⌘U)"');
-    // GJC's past-session picker is not the rail's: it lists GJC sessions only (`/resume` in a GJC chat)
     expect(markup).not.toContain("지난 세션");
   });
 
   it("offers exactly one way to start a session", () => {
-    // The footer used to repeat the header's + button. Two controls firing the same
-    // onCreate read as two different actions, so the second one is noise in a rail
-    // that is otherwise one-control-per-action.
     const markup = renderToStaticMarkup(
       createElement(Sidebar, props([session(0)])),
     );
     const occurrences = markup.split("새 세션").length - 1;
     expect(occurrences).toBe(1);
-    // And the survivor is the header button the whole app targets by title.
     expect(markup).toContain('title="새 세션"');
   });
 
   it("still renders every session it is given", () => {
-    // Guards the wrapper against being satisfied by something that renders nothing.
     const sessions = [session(0), session(1), session(2)];
     const markup = renderToStaticMarkup(createElement(Sidebar, props(sessions)));
     for (const item of sessions) expect(markup).toContain(item.title);
@@ -197,8 +183,6 @@ describe("Sidebar session groups", () => {
         ]),
       ),
     );
-    // Pin first, then attention order: a status heading list that reads like the
-    // list model instead of like the order the backend happened to send.
     expect(headings(markup)).toEqual(["고정됨", "입력 필요", "작업 중", "완료"]);
     expect(markup).not.toContain("최근 세션");
   });
@@ -210,8 +194,6 @@ describe("Sidebar session groups", () => {
     const markup = renderToStaticMarkup(createElement(Sidebar, props(sessions)));
     expect(markup).toContain("더 보기 (2)");
     expect(markup).toContain("Session 4");
-    // Rows past the cap are behind the button, not gone: the model still holds
-    // them and still numbers them for ⌘-digits.
     expect(markup).not.toContain("Session 5");
     expect(markup).not.toContain("Session 6");
   });
@@ -309,7 +291,6 @@ describe("Sidebar families", () => {
     );
     expect(markup).toContain('data-depth="1"');
     expect(markup).toContain("session-row--nested");
-    // The head carries the control, and a fork is open until the user closes it.
     expect(markup).toContain('aria-expanded="true"');
     expect(markup).toContain("Fork 0 hidden");
   });
@@ -376,7 +357,6 @@ describe("Sidebar row state", () => {
     expect(rows).toHaveLength(3);
     const marks = rows.map((row) => (row.match(/class="(?:unread-dot[^"]*|session-state-dot[^"]*)"/gu) ?? []));
     expect(marks.map((row) => row.length)).toEqual([1, 1, 1]);
-    // The narrow rail hides the trailing news dot, so the one standing in for the state dot is marked apart.
     expect(markup.split('class="unread-dot unread-dot--state"').length - 1).toBe(1);
     expect(markup).toContain('class="session-state-dot session-state-dot--running"');
     expect(markup).toContain('class="session-state-dot session-state-dot--idle"');
@@ -401,11 +381,6 @@ describe("Sidebar row state", () => {
   });
 });
 
-/**
- * The handlers sit on the elements SessionRow builds, and the component is a plain
- * function, so the row can be driven without a DOM: what it returns is the row, and
- * the keys and clicks it reacts to are the props on the elements under it.
- */
 interface TestEvent {
   key: string;
   target: unknown;
@@ -478,9 +453,6 @@ function findByClass(node: unknown, className: string): TestElement | null {
 
 describe("Sidebar row keyboard", () => {
   it("selects once for Enter and Space, and stops what Space would do", () => {
-    // The row is a div, so nothing but this handler keeps Space from scrolling the
-    // list out from under the row the user just picked, and nothing keeps the key
-    // from selecting twice.
     for (const key of ["Enter", " "]) {
       const selects: string[] = [];
       const row = rowElement({ onSelect: () => selects.push("select") });
@@ -490,8 +462,6 @@ describe("Sidebar row keyboard", () => {
       expect(event.defaultPrevented).toBe(true);
     }
 
-    // A key the row does not own leaves before the default is touched, so it still
-    // reaches whatever is listening for it above the row.
     const ignores: string[] = [];
     const row = rowElement({ onSelect: () => ignores.push("select") });
     const other = testEvent("a", row);
@@ -501,9 +471,6 @@ describe("Sidebar row keyboard", () => {
   });
 
   it("leaves a nested control's keyboard activation to the control", () => {
-    // Enter or Space on the focused family disclosure bubbles to the row. While the
-    // row claimed it, the head was selected and the forks it holds stayed shut: the
-    // row ate the key, so the button's own activation never ran either.
     const selects: string[] = [];
     const toggles: string[] = [];
     const row = rowElement({
@@ -512,12 +479,9 @@ describe("Sidebar row keyboard", () => {
     });
     const toggle = findByClass(row, "session-family-toggle");
     expect(toggle).toBeTruthy();
-    // A key on the button arrives at the row with the button as the target and the
-    // row as the current target, which is the pair the row has to tell apart.
     const keydown = testEvent(" ", toggle, row);
     row.props.onKeyDown!(keydown);
     expect(selects).toEqual([]);
-    // Left alone, the button keeps the default that makes it toggle.
     expect(keydown.defaultPrevented).toBe(false);
 
     const click = testEvent("", toggle);
@@ -547,10 +511,6 @@ describe("Sidebar row keyboard", () => {
   });
 
   it("consumes Escape for the workspace field too", () => {
-    // The workspace field is the other inline editor, and it sits behind state a
-    // render-free test cannot open, so the consumer both fields call is asserted
-    // here. Without it the key reached the app-wide handler, which cancels the
-    // running session instead of closing the field.
     const escape = testEvent("Escape", null);
     expect(consumeEscapeKey(escape)).toBe(true);
     expect(escape.defaultPrevented).toBe(true);
@@ -565,8 +525,6 @@ describe("Sidebar row keyboard", () => {
 
 describe("Sidebar project selector", () => {
   it("leads with 전체 프로젝트 and disambiguates duplicate names", () => {
-    // Two repositories can share a directory name. A dropdown with two identical
-    // labels cannot be used, so a repeated name carries its parent directory.
     const options = projectSelectorOptions([
       project("gajae-bot", "/Users/me/work/gajae-bot"),
       project("gajae-bot", "/Users/me/scratch/gajae-bot"),
@@ -586,8 +544,6 @@ describe("Sidebar project selector", () => {
   });
 
   it("offers the repository entry point only for one project", () => {
-    // From 전체 프로젝트 there is no single repository to open, so the rail offers
-    // the project list instead of guessing one.
     const all = renderToStaticMarkup(
       createElement(Sidebar, props([session(0)])),
     );
@@ -616,13 +572,10 @@ describe("Sidebar project selector", () => {
     );
     expect(markup).toContain('aria-label="프로젝트 선택"');
     expect(markup).toContain("gajae-bot");
-    // One visible entry point; the title attribute repeats the words on purpose.
     expect(markup.split("<span>레포 보기</span>").length - 1).toBe(1);
   });
 
   it("draws the empty rail with the conversation icon, not the search field's magnifier", () => {
-    // Nothing was searched for: the rail is filtered by project and never by the query, so a
-    // magnifier would promise a search that did not happen.
     const markup = renderToStaticMarkup(createElement(Sidebar, props([])));
     const empty = markup.match(/<div class="sidebar-empty">([\s\S]*?)<\/div>/u)?.[1];
     expect(empty).toContain("sidebar-empty__icon");
@@ -656,8 +609,6 @@ describe("Sidebar project selector", () => {
   });
 
   it("tells an empty project apart from an empty rail", () => {
-    // A project with no sessions is a filter to widen, not a missing session, so the
-    // empty list offers the way back to the whole rail instead of a new session.
     const empty = renderToStaticMarkup(
       createElement(Sidebar, props([], { projectId: "/tmp/project" })),
     );
@@ -671,7 +622,6 @@ describe("Sidebar project selector", () => {
   });
 
   it("heads the pinned section with its name alone: nothing in it is a button, so it draws no ⋯", () => {
-    // The ellipsis there was an icon with no handler, which looked like a menu and did nothing.
     const markup = renderToStaticMarkup(
       createElement(Sidebar, props([session(1, { pinned: true }), session(2)])),
     );
@@ -683,8 +633,6 @@ describe("Sidebar project selector", () => {
   });
 
   it("keeps the repository entry point out of the row it belongs to", () => {
-    // The entry point is a visible button next to the selector; hiding it behind the
-    // row's right-click menu is exactly what the issue rules out.
     const markup = renderToStaticMarkup(
       createElement(
         Sidebar,

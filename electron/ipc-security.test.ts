@@ -177,7 +177,6 @@ describe("IpcSecurity", () => {
     await expect(security.preauthorize(event, "delete:s1", { message: "delete" })).resolves.toBe(true);
     await security.authorizeDestructive(event, { message: "delete" }, "delete:s1");
     expect(confirm).toHaveBeenCalledTimes(1);
-    // Used up: the next delete asks again, and another session's grant never matches.
     await security.authorizeDestructive(event, { message: "delete" }, "delete:s1");
     expect(confirm).toHaveBeenCalledTimes(2);
     await security.preauthorize(event, "delete:s1", { message: "delete" });
@@ -194,7 +193,6 @@ describe("IpcSecurity", () => {
       security.register(window, webContents.mainFrame.url);
       const event = eventFor(webContents);
       const followUp = vi.fn(async () => {
-        // the user takes their time over the second question
         vi.advanceTimersByTime(60_000);
       });
       await expect(security.preauthorize(event, "delete:s1", { message: "delete" }, followUp)).resolves.toBe(true);

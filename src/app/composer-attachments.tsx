@@ -8,7 +8,6 @@ import { locale, t } from "../i18n";
 interface ComposerAttachmentsProps {
   images: ImageAttachment[];
   files: FileAttachment[];
-  /** Long pastes held beside the typed text; pressing one puts it back in the box. */
   pastes?: readonly PastedText[];
   onRemoveImage: (image: ImageAttachment) => void;
   onRemoveFile: (file: FileAttachment) => void;
@@ -16,7 +15,6 @@ interface ComposerAttachmentsProps {
   onRemovePaste?: (paste: PastedText) => void;
 }
 
-/** "붙여넣은 텍스트", numbered from the second so one paste reads plainly. */
 export function pastedTextLabel(index: number): string {
   return index === 0 ? t("붙여넣은 텍스트") : t`붙여넣은 텍스트 ${index + 1}`;
 }

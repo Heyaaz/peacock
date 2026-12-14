@@ -61,8 +61,6 @@ describe("repository IPC validation", () => {
     expect(absoluteRepoPath("/tmp/project", "Project root")).toBe(
       "/tmp/project",
     );
-    // A relative root would be resolved against the main process's cwd, so the
-    // repository screen would read a directory the renderer never named.
     expect(() => absoluteRepoPath("relative/project", "Project root")).toThrow(
       "absolute path",
     );
@@ -106,8 +104,6 @@ describe("repository IPC validation", () => {
     expect(() => externalRepoUrl("http://github.com/Heyaaz/gajae-bot")).toThrow(
       "https",
     );
-    // A shell handler would launch any registered scheme, which is why file: and
-    // the app's own custom schemes never reach it.
     expect(() => externalRepoUrl("file:///etc/passwd")).toThrow("https");
     expect(() => externalRepoUrl("javascript:alert(1)")).toThrow("https");
     expect(() => externalRepoUrl("not a url")).toThrow("absolute URL");
@@ -171,8 +167,6 @@ describe("repository IPC surface", () => {
     );
 
     expect(handled.size).toBe(10);
-    // The guarded wrapper is called with the IPC event first, which the handler
-    // itself never sees.
     await handled.get("agent-control:repo:resolve-projects")!(null, ["/tmp/a"]);
     await handled.get("agent-control:repo:read-repository")!(null, "/tmp/a");
     await handled.get("agent-control:repo:read-github")!(null, "/tmp/a");

@@ -20,10 +20,6 @@ function TaskMark({ task }: { task: TodoSnapshotTask }) {
   return <Circle size={12} className="turn-status-task-icon" aria-label={t("대기")} />;
 }
 
-/**
- * The line above the composer while an agent works (omp's chat): how long the turn has run, what
- * it does now, its todo progress (a checklist on click) and how full the context is.
- */
 export function TurnStatusLine({
   status,
   running,
@@ -31,7 +27,6 @@ export function TurnStatusLine({
 }: {
   status: SessionLiveStatus;
   running: boolean;
-  /** The context bar above the composer shows it instead. */
   hideContext?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -47,10 +42,7 @@ export function TurnStatusLine({
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape" && event.key !== "Esc") return;
       if (event.isComposing || event.keyCode === 229) return;
-      // A surface nearer the key already took it (a dropdown in the checklist).
       if (event.defaultPrevented) return;
-      // Consumed on `document`, ahead of the shell's `window` handler: the key
-      // closes this checklist instead of cancelling the turn running behind it.
       event.preventDefault();
       setTodoOpen(false);
     };
@@ -59,8 +51,6 @@ export function TurnStatusLine({
   }, [todoOpen]);
   const tasks = (status.todo ?? []).flatMap((phase) => phase.tasks);
   const done = tasks.filter((task) => DONE.has(task.status ?? "")).length;
-  // The runtime names its current step ("생각하는 중", "답을 쓰는 중"); the window
-  // shows it in the user's language. A tool name reaches this as-is.
   const activity = status.activity ? t(status.activity) : undefined;
   const parts = [
     started !== undefined,
@@ -140,7 +130,6 @@ function tokens(value: number): string {
   return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
 }
 
-/** What the panel may do to a subagent, where the session offers it (omp's chat). */
 export interface SubagentControl {
   cancel(subagentId: string): Promise<unknown>;
   steer(subagentId: string, message: string): Promise<unknown>;
@@ -294,7 +283,6 @@ function SubagentRow({ agent, control }: { agent: SubagentSnapshot; control?: Su
   );
 }
 
-/** omp's subagents in this chat: running, done and parked ones, with what each reports of its work. */
 export function SubagentsPanel({
   subagents,
   onClose,
@@ -303,7 +291,6 @@ export function SubagentsPanel({
 }: {
   subagents: readonly SubagentSnapshot[];
   onClose: () => void;
-  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
   control?: SubagentControl;
 }) {

@@ -35,7 +35,6 @@ export function registerMeshIpcHandlers(
 ): () => void {
   const buildState = (): MeshState => ({
     deviceName: deps.store.deviceName,
-    // No shared default relay (#293): the window shows an empty field until the user enters their own.
     defaultRelayUrl: "",
     machines: deps.machines.listSummaries(),
     hostUplink: deps.uplink.state(),
@@ -46,8 +45,6 @@ export function registerMeshIpcHandlers(
   const channels: string[] = [];
   const handle = (channel: string, fn: (...args: unknown[]) => unknown): void => {
     channels.push(channel);
-    // `guarded` hands the handler the IPC event first; these handlers take only
-    // the renderer's payload, so the event stops at this wrapper.
     ipcMain.handle(channel, ipcSecurity.guarded((_event: unknown, ...args: unknown[]) => fn(...args)));
   };
 
@@ -131,7 +128,6 @@ export function registerMeshIpcHandlers(
       if (existing) {
         return { sessionId: existing.id, machineId };
       }
-      // Look up remote terminal metadata if available
       const listed = await hc.call("terminal.list", {}).catch(() => ({ terminals: [] }));
       const remoteTerm = listed.terminals.find((t) => t.address === terminalAddress);
       const record = deps.terminalSessions.create({
@@ -239,7 +235,6 @@ export function registerMeshIpcHandlers(
     );
   });
 
-  // Embedded browser pane IPC (WebContentsView managed by main process)
   handle(BROWSER_PANE_IPC.show, (raw: unknown) => {
     const input = asRecord(raw);
     const id = asString(input.id, "id");
@@ -283,8 +278,6 @@ export function registerMeshIpcHandlers(
     return deps.browserViews.snapshot(asString(raw, "id"));
   });
 
-  // Handing the page to the person and back (#242). A pane without a grant, or a step that does not
-  // apply any more (the agent's request already timed out), changes nothing.
   handle(BROWSER_PANE_IPC.takeControl, (raw: unknown) => {
     deps.browserCdp.takeControl(asString(raw, "id"));
   });
@@ -297,7 +290,6 @@ export function registerMeshIpcHandlers(
     deps.browserCdp.handBack(asString(raw, "id"));
   });
 
-  // A window that loaded (or reloaded) after the states went out asks where each grant stands.
   handle(BROWSER_PANE_IPC.agentControls, () => deps.browserCdp.agentControls());
 
   return () => {

@@ -35,7 +35,6 @@ describe("remote access and terminal shells", () => {
     await runRemoteOperation(host, "resolve-tool-call", { toolId: "terminal-claude:toolu_1" }, decision);
     expect(host.resolveToolCall).toHaveBeenCalledWith("terminal-claude:toolu_1", { optionId: "allow_once" });
     await expect(runRemoteOperation(host, "resolve-tool-call", { toolId: "terminal-shell:toolu_2" }, decision)).rejects.toThrow(/not available/u);
-    // GJC's own tool ids name no session and go on as before
     await runRemoteOperation(host, "resolve-tool-call", { toolId: "toolu_3" }, decision);
     expect(host.resolveToolCall).toHaveBeenCalledTimes(2);
   });

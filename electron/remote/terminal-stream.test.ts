@@ -18,10 +18,6 @@ import {
   TerminalResizedError,
 } from "./terminal-relay.js";
 
-/**
- * A phone's live view of another computer's terminal (mobile M4): the stream and the typing behind the M3 gate,
- * through a real server and device store, with the relay faked so every attach, write and detach is seen.
- */
 
 const directories: string[] = [];
 const running: RemoteServer[] = [];
@@ -57,9 +53,7 @@ class FakeAttachment implements RemoteTerminalAttachment {
   paused = 0;
   resumed = 0;
   detached = false;
-  /** Set to fail the next writes. */
   writeError?: Error;
-  /** Set to hold writes until it settles. */
   writeGate?: Promise<void>;
 
   constructor(readonly handlers: { onData: (data: string) => void; onExit: (end: RemoteTerminalEnd) => void }) {}
@@ -87,7 +81,6 @@ class FakeRelay implements RemoteTerminalRelay {
   readonly attachments: FakeAttachment[] = [];
   attachError?: Error;
   attachGate?: Promise<void>;
-  /** What the terminal prints while the attach is being made, before the server has the handle. */
   early: string[] = [];
 
   constructor(readonly items: TerminalSessionRecord[]) {}
@@ -160,11 +153,9 @@ interface SseFrame {
 
 interface LiveStream {
   status: number;
-  /** The JSON body of a refused stream. */
   body?: any;
   response: IncomingMessage;
   next(timeoutMs?: number): Promise<SseFrame>;
-  /** Resolves when the server ended the response. */
   ended: Promise<void>;
   close(): void;
 }
@@ -271,7 +262,6 @@ function send(
         try {
           parsed = JSON.parse(text);
         } catch {
-          // not JSON
         }
         resolve({ status: response.statusCode ?? 0, body: parsed });
       });
@@ -303,7 +293,6 @@ function openStream(port: number, endpoint: string, headers: Record<string, stri
           try {
             body = JSON.parse(text);
           } catch {
-            // not JSON
           }
           resolve({ status: response.statusCode ?? 0, body, response, next: () => Promise.reject(new Error("refused")), ended: endedPromise, close });
           ended();
@@ -369,7 +358,6 @@ async function until(check: () => boolean, label = "condition"): Promise<void> {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-/** A device with terminal access and its live view of the Air's terminal, past the hello. */
 async function attached(base: Harness, sessionId = SESSION) {
   const device = await base.pair();
   const stream = await base.stream(device.token, sessionId);
@@ -460,7 +448,6 @@ describe("live terminal stream (GET /api/terminals/:id/stream)", () => {
     expect((await base.stream(first.token)).status).toBe(200);
     expect((await base.stream(first.token)).status).toBe(200);
     expect((await base.stream(first.token)).status).toBe(429);
-    // two from the attached() device, two from `first`: four more devices fill the other four
     for (let index = 0; index < 2; index += 1) {
       const device = await base.pair();
       expect((await base.stream(device.token)).status).toBe(200);
@@ -628,7 +615,6 @@ describe("typing into a live view (POST /api/terminals/:id/input)", () => {
     const { device, attachId, attachment } = await attached(base);
     const first = await base.input(device.token, { attachId, seq: 1, data: "ls\r" });
     expect(first).toEqual({ status: 200, body: { applied: true, seq: 1 } });
-    // the same request again, as a retry after a lost answer would send it
     const again = await base.input(device.token, { attachId, seq: 1, data: "ls\r" });
     expect(again).toEqual({ status: 200, body: { applied: false, seq: 1 } });
     expect((await base.input(device.token, { attachId, seq: 2, data: "pwd\r" })).status).toBe(200);
@@ -711,7 +697,6 @@ describe("typing into a live view (POST /api/terminals/:id/input)", () => {
     const { device, attachId, attachment } = await attached(base);
     expect((await base.input(device.token, { attachId, seq: 1, data: "x".repeat(40_000) })).status).toBe(200);
     expect((await base.input(device.token, { attachId, seq: 2, data: "y".repeat(30_000) })).status).toBe(429);
-    // no real time passes: only the clock the server was given moves on
     clock += 1_000;
     expect((await base.input(device.token, { attachId, seq: 2, data: "y".repeat(30_000) })).status).toBe(200);
     expect(attachment.writes).toHaveLength(2);

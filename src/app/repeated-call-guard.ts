@@ -9,24 +9,17 @@
  */
 
 export interface RepeatedCallGuardState {
-  /** The run this guard belongs to; a new run gets a fresh nudge. */
   runId: number;
   phase: "nudged" | "stopping" | "stopped";
-  /** The nudge reached the transcript, so the detector had to start over. */
   sawClear: boolean;
 }
 
 export interface RepeatedCallGuardInput {
   runId: number;
-  /** The detector currently sees the same call and result at the end of the turn. */
   repeated: boolean;
-  /** The turn is running: an idle transcript's old repeats are not a live loop. */
   live: boolean;
-  /** The session's runtime status, for the summary after the stop. */
   status: "starting" | "idle" | "running" | "waiting" | "failed" | "unknown";
-  /** A chat runtime with send and cancel, not a terminal or a read-only device. */
   canIntervene: boolean;
-  /** Work is already waiting; the guard must not jump ahead of it. */
   hasQueue: boolean;
 }
 
@@ -39,17 +32,11 @@ export interface RepeatedCallGuardResult {
 
 const IDLE: RepeatedCallGuardResult = { state: undefined, action: null };
 
-/**
- * The next action for one session. `state` is what the previous call returned;
- * `undefined` means this run has not been nudged yet.
- */
 export function nextRepeatedCallGuard(
   state: RepeatedCallGuardState | undefined,
   input: RepeatedCallGuardInput,
 ): RepeatedCallGuardResult {
   if (!input.canIntervene) return IDLE;
-  // A stop already asked for must finish even when the cancel moves the session
-  // to a new run revision.
   if (state?.phase === "stopping") {
     if (input.status !== "idle") return { state, action: null };
     return { state: { ...state, phase: "stopped" }, action: "summary" };
@@ -62,7 +49,6 @@ export function nextRepeatedCallGuard(
     };
   }
   if (state.phase === "stopped") return { state, action: null };
-  // The turn ended before the nudge could be recorded: nothing to stop.
   if (!input.live) return IDLE;
   if (!input.repeated) {
     return state.sawClear ? { state, action: null } : { state: { ...state, sawClear: true }, action: null };

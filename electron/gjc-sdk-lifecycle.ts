@@ -26,7 +26,6 @@ import { CliDeleteError, type CliDeleteStage } from "./gjc-cli-session-delete.js
 import type { GjcHostProcess } from "./gjc-host-process.js";
 import path from "node:path";
 
-/** The controller members session create, fork, rename and delete read and write. */
 export interface LifecycleHost {
   requireCli(): Promise<GjcSdkCli>;
   nextLocalId: number;
@@ -45,7 +44,6 @@ export interface LifecycleHost {
   invalidateBrokerIndexCache(): void;
   readonly windowHostedSessions: Set<string>;
   readonly sessionMetadata: SessionMetadataStore | undefined;
-  /** Fills a new worktree from its project's settings (copied files, setup script); never rejects. */
   readonly prepareWorktree?: (worktree: ManagedWorktree) => Promise<WorktreePreparation>;
   applyPermissionMode(sessionId: string): Promise<void>;
   readonly emitEvent: (event: AgentEvent) => void;
@@ -74,11 +72,8 @@ export interface LifecycleHost {
   readonly workspace: string;
   stopTailFollower(sessionId: string): void;
   removeSessionArtifacts(sessionId: string): Promise<void>;
-  /** Runs GJC's interactive `/session delete` on a saved transcript no host holds. */
   deleteThroughGjcCli(cwd: string, sessionPath: string): Promise<void>;
-  /** The running GJC behind a broker row's pid; undefined once it has exited. */
   gjcHostProcess(pid: number): Promise<GjcHostProcess | undefined>;
-  /** Asks a GJC host to exit and waits; false when it is still running. */
   stopGjcHostProcess(pid: number): Promise<boolean>;
   removeLocalSession(sessionId: string, hide: boolean): void;
   readonly transcriptAttachments: Map<string, Promise<void>>;
@@ -166,13 +161,10 @@ export async function createSession(host: LifecycleHost, input: CreateSessionInp
     worktree = created.worktree;
     branchExisted = created.branchExisted;
     sessionWorkspace = worktree.path;
-    // The project's copied files and setup script. Neither can fail the session: what
-    // did not go as asked comes back on the session for the window to report.
     preparation = await Promise.resolve()
       .then(() => host.prepareWorktree?.(created.worktree))
       .catch(() => undefined);
   }
-  // Not awaited: hiding the folder must never delay or fail the session.
   void excludeGjcState(sessionWorkspace);
   const knownSessionIds = new Set([
     ...host.sessions.keys(),
@@ -195,11 +187,6 @@ export async function createSession(host: LifecycleHost, input: CreateSessionInp
       typeof created?.sessionId === "string" ? created.sessionId : undefined;
     if (sessionId) response = { sessionId };
   } catch (error) {
-    // A create whose receipt could not be verified may still have produced a live
-    // session. Verified against gjc/0.15.6: `session.create` answers
-    // `terminal_uncertain` while `list` shows the new session live with a pid, so
-    // the index is what settles it. Adopting it is not optimism -- it is reading
-    // the authoritative account instead of the unverifiable receipt.
     if (isLifecycleUncertain(error)) {
       const retainedId = await recoverLifecycleSession(host,
         sessionWorkspace,
@@ -225,8 +212,6 @@ export async function createSession(host: LifecycleHost, input: CreateSessionInp
     if (!response) throw error;
   }
   if (!response) throw new Error("GJC did not report a new session id");
-  // The startup scan predates this mutation and would hide the new session on
-  // the first list call, even though create already announced it to the UI.
   host.startupSessionRows = undefined;
   host.invalidateBrokerIndexCache();
   const createdSessionId = response.sessionId;
@@ -262,9 +247,6 @@ export async function createSession(host: LifecycleHost, input: CreateSessionInp
   try {
     await host.applyPermissionMode(session.id);
   } catch (error) {
-    // A session whose safety mode was not confirmed must remain readable but is
-    // never advertised as sendable. Preserve its worktree and metadata so the
-    // user can retry resume after fixing the broker/runtime failure.
     session.status = "failed";
     session.attachment = "recovering";
     host.emitEvent({ type: "session.created", session: { ...session } });
@@ -276,12 +258,9 @@ export async function createSession(host: LifecycleHost, input: CreateSessionInp
   void host.refreshSdkCommands(session.id);
   await host.refreshSessionConfigOptions(session.id);
   void host.refreshContextUsage(session.id);
-  // The new session's file is the live account for everything it does next.
   const createdFile = await host.locateSharedTranscriptFile(session.id);
   if (createdFile) host.watchSharedTranscript(session.id, createdFile);
   host.emitEvent({ type: "session.created", session: { ...session } });
-  // Only the answer to this call carries what the worktree's setup reported: the row the
-  // rail keeps is rebuilt from the runtime, and a warning is not part of what a session is.
   const worktreeSetup = preparation ? worktreeSetupReport(preparation) : undefined;
   return { ...session, ...(worktreeSetup ? { worktreeSetup } : {}) };
 }
@@ -297,12 +276,6 @@ export async function forkSession(host: LifecycleHost, input: {
   if (!cwd || path.resolve(cwd) !== path.resolve(source.workspace))
     throw new Error("Fork requires the canonical source workspace");
   await host.ensureAttached(source.id, false);
-  // The fork itself is what creates the session; the lifecycle receipt is only
-  // the evidence that it was recorded. A receipt that cannot be verified was
-  // reported as a failed fork even though the broker had already created the
-  // session -- which is why discovery listed it moments later. The broker index
-  // is the authority on whether that happened, so it is consulted instead of
-  // surfacing an error for a fork that succeeded.
   const knownSessionIds = new Set([
     ...host.sessions.keys(),
     ...((await host.brokerSessions()) ?? []).map((listed) => listed.sessionId),
@@ -325,8 +298,6 @@ export async function forkSession(host: LifecycleHost, input: {
   } catch (error) {
     if (!isLifecycleUncertain(error)) throw error;
   }
-  // The fork changes the broker index. A discovery cache taken before it
-  // would omit the new session until the index file's revision moved.
   host.invalidateBrokerIndexCache();
   if (!forkedId)
     forkedId = await recoverForkedSession(host,
@@ -353,8 +324,6 @@ export async function forkSession(host: LifecycleHost, input: {
     status: "idle",
     updatedAt: "now",
     updatedAtMs: Date.now(),
-    // The fork this window asked for already knows the source; the envelope read
-    // only has to cover sessions this window did not create.
     parentId: input.sourceSessionId,
     pinned: false,
     unread: false,
@@ -388,11 +357,6 @@ export async function forkSession(host: LifecycleHost, input: {
   return { ...session };
 }
 
-/**
- * The id of the session a fork created, recovered from the broker index when the
- * fork's own lifecycle receipt could not be verified. Undefined when no new
- * session for this workspace appears, which means the fork really did not happen.
- */
 export async function recoverForkedSession(
   host: LifecycleHost,
   cwd: string,
@@ -416,15 +380,6 @@ export async function recoverForkedSession(
   return retained;
 }
 
-/**
- * Finds the session a create or fork retained after an unverifiable receipt.
- *
- * GJC's public list/inspect projection strips `lifecycleRequestId` -- the ledger
- * marker is internal -- so matching the caller's idempotency key never succeeds.
- * What the index does establish is that a session is new to this workspace and
- * that its endpoint appeared after the request began. Two such sessions mean a
- * concurrent creator, which is ambiguous; the caller must not guess between them.
- */
 async function recoverLifecycleSession(
   host: LifecycleHost,
   workspaceDirectory: string,
@@ -455,18 +410,9 @@ async function recoverLifecycleSession(
 }
 
 export interface DeleteSessionOptions {
-  /**
-   * The pid of another GJC hosting the session that the user agreed to stop. It
-   * is stopped only while it still hosts this session; any other host refuses.
-   */
   stopHost?: number;
 }
 
-/**
- * The GJC outside this window that holds the session open, if any. A row still
- * marked live whose process is gone holds nothing. `reuseUnchangedIndex` is for
- * wording a prompt only: the delete itself asks the broker again.
- */
 export async function sessionHostElsewhere(
   host: LifecycleHost,
   sessionId: string,
@@ -505,9 +451,6 @@ async function performDeleteSession(
   host.deletingSessions.add(sessionId);
   try {
     if (options.stopHost !== undefined) await stopHostElsewhere(host, sessionId, options.stopHost);
-    // A session this window re-hosted is ours to close; a terminal's host is
-    // not. GJC refuses `session.delete` while a host is live, so close only the
-    // host this app attached, then delete the saved transcript.
     if (
       host.windowHostedSessions.has(sessionId) &&
       (await sessionBrokerRow(host, sessionId))?.live === true
@@ -523,10 +466,6 @@ async function performDeleteSession(
     try {
       outcome = await brokerLifecycleDelete(host, sessionId);
     } catch (error) {
-      // An input refusal is this app's request being wrong, not a fence the CLI
-      // should step around.
-      // A live-session refusal can come from a row whose host already exited;
-      // the CLI path checks the process itself.
       if (
         lifecycleInputRefused(error) ||
         (!lifecycleLegacyHistoryAmbiguous(error) &&
@@ -535,8 +474,6 @@ async function performDeleteSession(
           !liveSessionDeleteError(error))
       )
         throw error;
-      // The outer handler keeps its broker-specific explanation when the CLI
-      // cannot take over (no transcript, or a host still holds the session).
       const fallback = await deleteThroughGjcCliFallback(host, sessionId);
       if (fallback === "held") throw new Error(HELD_ELSEWHERE);
       if (fallback === "unavailable") throw error;
@@ -554,12 +491,6 @@ async function performDeleteSession(
         host.stopTailFollower(sessionId);
         host.emitEvent({ type: "session.updated", session: { ...session } });
       }
-      // Who created the session does not decide this: on gjc/0.18.12 a saved
-      // session that contains tool execution answers `session.delete` with an
-      // unknown outcome while the broker row stays `deleted: false` (upstream
-      // #6828), so an app-created session is refused exactly like a CLI's. The
-      // old wording sent every caller to a CLI picker and read as "a CLI holds
-      // this", which is not the reason here -- the receipt was never conclusive.
       throw new Error("세션 삭제를 확정하지 못했습니다. 로컬 기록과 워크트리는 보존했고, 이 세션은 복구 필요 · 읽기 전용이 되었습니다. GJC가 삭제 결과를 확정하지 못한 경우로, 도구를 실행한 이력이 있는 세션은 gjc/0.18.12에서 삭제가 미확정으로 끝나는 알려진 제한이 있습니다. 삭제를 다시 확인하려면 다시 시도하고, 계속 쓰려면 세션을 이어서 진행하세요. 앱은 삭제를 위해 CLI를 종료하거나 자동으로 재시도하지 않습니다.");
     }
     await host.removeSessionArtifacts(sessionId);
@@ -578,8 +509,6 @@ async function performDeleteSession(
       );
     }
     if (lifecycleInputRefused(error) || lifecycleLegacyHistoryAmbiguous(error)) {
-      // Neither admission refusal settles earlier effects. Preserve every
-      // artifact and require reconciliation before another attempt.
       if (session) {
         session.attachment = "recovering";
         host.attachedSessions.delete(sessionId);
@@ -606,9 +535,6 @@ async function performDeleteSession(
         host.stopTailFollower(sessionId);
         host.emitEvent({ type: "session.updated", session: { ...session } });
       }
-      // Same evidence rule as the branch above: the receipt did not establish an
-      // outcome and the broker row was never proven gone, so nothing local is
-      // discarded and the session stops accepting sends until it is reattached.
       throw new Error("세션 삭제를 확정하지 못했습니다. 로컬 기록과 워크트리는 보존했고, 이 세션은 복구 필요 · 읽기 전용이 되었습니다. 같은 이유로 반복 시도해도 결과가 같을 수 있습니다. 계속 쓰려면 세션을 이어서 진행하세요.");
     }
     throw error;
@@ -621,24 +547,11 @@ async function brokerLifecycleDelete(
   host: LifecycleHost,
   sessionId: string,
 ): Promise<"deleted" | "recovering"> {
-  // The shared transcript scan walks this host's session directory and shares no
-  // state with the broker, so it runs alongside the lifecycle round trips instead
-  // of behind them; the delete still receives the path this lookup resolves on its
-  // own.
   const locatedSessionPath = host.locateSharedTranscriptFile(sessionId);
   const row = await sessionBrokerRow(host, sessionId);
-  // An unreadable index is not an absent session: with no row there is no evidence
-  // that a live endpoint is gone, so the session stays for reconciliation.
   if (row === undefined) return "recovering";
-  // Let the SDK authorize this exact saved-session deletion. A live or
-  // generation-zero row is neither permission to stop its process nor proof
-  // that a future owner-authorized history deletion must be refused locally.
   const cwd = row?.repo ?? host.sessionCwds.get(sessionId) ?? host.workspace;
   const sessionPath = await locatedSessionPath;
-  // GJC deletes a saved session by its transcript and refuses a request without
-  // one (`lifecycle_input_refused`). With the transcript gone and no host holding
-  // the session, nothing of it is left in GJC to delete: only this app's row is,
-  // and asking GJC would refuse that row's removal forever.
   if (!sessionPath && row?.live !== true) return "deleted";
   try {
     await brokerLifecycle(host, "session.delete", {
@@ -651,16 +564,11 @@ async function brokerLifecycleDelete(
   } catch (error) {
     if (missingLifecycleSessionError(error) || missingSessionError(error))
       return "deleted";
-    // A live-session refusal is a definite refusal, not an unknown outcome;
-    // the caller must not mark the row recovering when nothing was attempted.
     if (liveSessionDeleteError(error)) throw error;
     if (
       lifecycleUncertainError(error) ||
       uncertainLifecycleOutcomeError(error)
     ) {
-      // The receipt is not proof of either success or failure. Only an absent or
-      // tombstoned broker row proves deletion; every other outcome preserves the
-      // transcript, artifacts, metadata, and worktree for reconciliation.
       const afterDelete = await sessionBrokerRow(host, sessionId);
       if (afterDelete === null || afterDelete?.deleted === true) return "deleted";
       if (lifecycleInputRefused(error) || lifecycleLegacyHistoryAmbiguous(error)) throw error;
@@ -678,11 +586,6 @@ const HOST_DID_NOT_EXIT =
   "이 세션을 연 GJC가 10초 안에 종료되지 않아 삭제하지 않았습니다. 그 GJC가 작업 중인지 확인한 뒤 다시 삭제하세요.";
 const BROKER_RELEASE_MS = 10_000;
 
-/**
- * Stops the other GJC hosting the session, the one the user agreed to stop in
- * the delete confirmation, and waits until the broker no longer lists the
- * session as live. A different host refuses: the user agreed to that pid only.
- */
 async function stopHostElsewhere(
   host: LifecycleHost,
   sessionId: string,
@@ -716,24 +619,12 @@ const CLI_DELETE_TIMEOUT_STAGES: Record<CliDeleteStage, string> = {
   confirmed: "삭제를 확인했지만 기록이 남아 있음",
 };
 
-/**
- * Deletes a saved session through GJC's interactive `/session delete` after the
- * broker could not.
- *
- * On a machine whose lifecycle ledger holds legacy rows, gjc/0.19.2 refuses every
- * broker delete with `lifecycle_legacy_history_ambiguous` and forbids touching the
- * ledger. The CLI command deletes through GJC's session store and does not go
- * through that fence. It needs the transcript and a session nobody is hosting:
- * `--resume` on a live session would race the host that owns it. Another GJC is
- * stopped only through `stopHost`, after the user agreed to it.
- */
 async function deleteThroughGjcCliFallback(
   host: LifecycleHost,
   sessionId: string,
 ): Promise<"deleted" | "held" | "unavailable"> {
   const row = await sessionBrokerRow(host, sessionId);
   if (!row || row.deleted) return "unavailable";
-  // A row left live by a host that exited holds nothing.
   if (row.live === true && (row.pid === undefined || (await host.gjcHostProcess(row.pid))))
     return "held";
   const sessionPath = await host.locateSharedTranscriptFile(sessionId);
@@ -747,7 +638,6 @@ async function deleteThroughGjcCliFallback(
   return "deleted";
 }
 
-/** `null` means proven absent; `undefined` means the broker index was unavailable. */
 async function sessionBrokerRow(
   host: LifecycleHost,
   sessionId: string,
@@ -844,8 +734,6 @@ export function removeLocalSession(host: LifecycleHost, sessionId: string, hide:
   host.cancelPermissionsForSession(sessionId);
   if (hide) host.sessionMetadata?.hideSession?.(sessionId);
   else host.sessionMetadata?.deleteAlias?.(sessionId);
-  // Removing a row changes what the next scan should produce even though the
-  // broker's live set is untouched, so the reuse fingerprint is invalidated.
   host.lastLiveFingerprint = undefined;
   host.invalidateBrokerIndexCache();
   host.lastDiscovered = host.lastDiscovered.filter(
@@ -854,7 +742,6 @@ export function removeLocalSession(host: LifecycleHost, sessionId: string, hide:
   host.emitEvent({ type: "session.deleted", sessionId });
 }
 
-/** Renames through the live SDK, then mirrors the title into app metadata. */
 export async function renameSession(host: LifecycleHost, sessionId: string, title: string): Promise<void> {
   const value = title.trim();
   if (!value) throw new Error("Session title cannot be empty");
@@ -869,17 +756,6 @@ export async function renameSession(host: LifecycleHost, sessionId: string, titl
   host.emitEvent({ type: "session.updated", session: { ...session } });
 }
 
-/**
- * Stops this window listing a session without touching anything GJC owns.
- *
- * gjc/0.18.12's public `session.delete` cannot remove saved history: it answers
- * `operation_failed` with `outcomeCertainty: unknown` and leaves the broker row
- * at `deleted: false` and the transcript on disk (reproduced on a throwaway
- * session with the exact input this app sends). A delete that cannot be proven is
- * refused, so this is the only removal this build can actually complete. The
- * session id is added to the hidden set discovery filters on, which means it
- * stays out of the rail instead of reappearing on the next scan.
- */
 export function hideSession(host: LifecycleHost, sessionId: string): void {
   host.removeLocalSession(sessionId, true);
 }

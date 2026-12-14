@@ -30,23 +30,16 @@ export type CommandRunner = (
   args: readonly string[],
 ) => Promise<CommandResult>;
 
-/** Everything a check may look at, injected so tests describe a machine instead of reading this one. */
 export interface EnvironmentProbeContext {
   locate(
     name: string,
     extraCandidates?: readonly string[],
   ): Promise<string | undefined>;
   locateGjc(): Promise<string | undefined>;
-  /** Whether the file starts with `#!`, i.e. needs an interpreter to run. */
   isScript(executable: string): Promise<boolean>;
   run: CommandRunner;
   modelPreset: string;
-  /** models.yml text, or undefined when there is none. */
   readModelsFile(): Promise<string | undefined>;
-  /**
-   * Whether GJC is the agent the user chose (P5): only then are GJC and what it
-   * needs required. Unset reads as required, as before agents were chosen.
-   */
   gjcRequired?: boolean;
 }
 
@@ -56,16 +49,9 @@ interface Finding<P extends EnvironmentProblem> {
   providerAuthentication?: EnvironmentCheckRow["providerAuthentication"];
 }
 
-/**
- * One row's definition: how to look, and the command that fixes each problem the
- * look can report. Typing `fixes` by the probe's problems means a check cannot
- * report a problem it has no fix for.
- */
 interface EnvironmentCheckDefinition<P extends EnvironmentProblem> {
   id: EnvironmentCheckId;
-  /** `gjc`: required only while GJC is the chosen agent. */
   required: boolean | "gjc";
-  /** When this resolves false the row is left out of the report. */
   applies?(context: EnvironmentProbeContext): Promise<boolean>;
   probe(context: EnvironmentProbeContext): Promise<Finding<P>>;
   fixes: Record<P, string>;
@@ -117,8 +103,6 @@ function row<P extends EnvironmentProblem>(
 
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/u;
 const BUN_INSTALL = "curl -fsSL https://bun.sh/install | bash";
-// GJC's own documented install path: a standalone binary in ~/.local/bin. The npm
-// package is a source/development channel and is not kept current.
 const GJC_INSTALL =
   "curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/main/scripts/install.sh | sh";
 const TAILSCALE_APP_CLI =
@@ -142,7 +126,6 @@ async function versionFinding(
   return { detail };
 }
 
-/** Profile IDs declared under the top-level `profiles:` key of models.yml. */
 export function configuredProfileIds(source: string): string[] {
   const ids: string[] = [];
   let inProfiles = false;
@@ -163,9 +146,6 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   defineCheck({
     id: "bun",
     required: "gjc",
-    // The release binary embeds its runtime. Only a `#!/usr/bin/env bun` launcher
-    // (a Bun global or source install) needs Bun, and a missing GJC is installed
-    // as the binary.
     applies: async (context) => {
       const gjc = await context.locateGjc();
       return gjc ? context.isScript(gjc) : false;
@@ -191,7 +171,6 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   }),
   defineCheck({
     id: "provider-login",
-    // A model catalog can include credentialless proxies; it proves no login state.
     required: "gjc",
     applies: async (context) => Boolean(await context.locateGjc()),
     probe: async (
@@ -216,8 +195,6 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   }),
   defineCheck({
     id: "model-preset",
-    // A profile defined somewhere this check cannot see (GJC's signed preset
-    // registry) is still valid, so an unrecognized ID is advice, not a blocker.
     required: false,
     probe: async (context): Promise<Finding<"unknown-preset">> => {
       const preset = context.modelPreset;
@@ -282,7 +259,6 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   }),
 ];
 
-/** Looks at the machine and reports each check. It never installs or changes anything. */
 export async function checkEnvironment(
   context: EnvironmentProbeContext,
   now: () => number = Date.now,
@@ -295,10 +271,6 @@ export async function checkEnvironment(
   return { rows, ready: environmentReady(rows), checkedAtMs: now() };
 }
 
-/**
- * Runs a command with the PATH a Finder launch gets, so the check finds the same
- * binaries the app itself will run.
- */
 export const runCommand: CommandRunner = (executable, args) =>
   new Promise((resolve) => {
     const child = execFile(
@@ -323,7 +295,6 @@ export const runCommand: CommandRunner = (executable, args) =>
         });
       },
     );
-    // A probe that waits on stdin would hang until the timeout instead of failing.
     child.stdin?.end();
   });
 

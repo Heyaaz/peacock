@@ -11,11 +11,6 @@ import {
   RemotePortField,
 } from "./remote-access-panel";
 
-/**
- * Each piece renders from its props, which is what lets these tests cover the states
- * a user actually sees — loading, disabled, enabled, error, paired — without an
- * Electron bridge or a DOM.
- */
 
 function noop(): void {}
 
@@ -42,7 +37,6 @@ function remoteState(overrides: Partial<RemoteAccessState> = {}): RemoteAccessSt
 
 const markup = (element: Parameters<typeof renderToStaticMarkup>[0]): string => renderToStaticMarkup(element);
 
-/** The opening tag of the button whose label is `label`, or an empty string. */
 function buttonElement(html: string, label: string): string {
   const pattern = new RegExp(`<button[^>]*>(?:(?!</button>).)*?${label}`, "su");
   return html.match(pattern)?.[0] ?? "";
@@ -113,7 +107,6 @@ describe("RemoteAccessStatus", () => {
         onRefresh: noop,
       }),
     );
-    // The value and the open link, and nothing repeating it in a paragraph.
     expect(html.split(ADDRESS).length - 1).toBe(2);
     expect(html).toContain('href="https://mac.tailnet-abcd.ts.net"');
     expect(html).toContain('rel="noreferrer"');
@@ -164,8 +157,6 @@ describe("RemotePairingCodes", () => {
         pairing: {
           code: "ABCD2345",
           permission: "control",
-          // Mid-minute on purpose: the label is a floor, so the assertion cannot
-          // flip between "3분" and "4분" when the render lands on a boundary.
           expiresAt: new Date(Date.now() + 3 * 60_000 + 30_000).toISOString(),
         },
       }),

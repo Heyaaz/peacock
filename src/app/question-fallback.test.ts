@@ -61,7 +61,6 @@ describe("questionFallbackView", () => {
         controls: [],
       });
     }
-    // A rejected answer leaves the question open for another try.
     expect(questionFallbackView(question({ status: "rejected" })).open).toBe(true);
   });
 
@@ -80,7 +79,6 @@ describe("questionFallbackView", () => {
       { id: "wait", label: "Wait", enabled: false },
     ];
     expect(questionFallbackView(cliQuestion({ controls }))).toMatchObject({ options: ["Yes", "No"], text: false, controls });
-    // A CLI selector takes its choices one at a time, multi-select or not.
     expect(questionFallbackView(cliQuestion({}, { multi: true })).options).toEqual(["Yes", "No"]);
     expect(questionFallbackView(cliQuestion({ interaction: "custom_editor" }))).toMatchObject({
       options: [],
@@ -123,7 +121,6 @@ describe("questionFallbackSubmission", () => {
       selected: [],
       cli: { requestId: "req-1", answer: { kind: "value", value: "No" } },
     });
-    // An editor's text is sent as typed.
     expect(
       questionFallbackSubmission(cliQuestion({ interaction: "clarification_editor" }), { kind: "text", text: " a\nb " }),
     ).toEqual({ selected: [], cli: { requestId: "req-1", answer: { kind: "value", value: " a\nb " } } });

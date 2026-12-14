@@ -121,7 +121,6 @@ describe("the phone's settings sheet", () => {
     await click(option("언어", "English"));
     expect(getLanguage()).toBe("en");
     expect(window.localStorage.getItem("gajae:language")).toBe("en");
-    // the sheet follows the language it just chose
     expect(host.querySelector("h2")?.textContent).toBe("This device's settings");
     expect(fetchSpy).not.toHaveBeenCalled();
   });

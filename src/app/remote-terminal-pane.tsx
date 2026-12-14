@@ -8,12 +8,6 @@ import { remoteTerminalEndMessage, remoteTerminalProblem } from "./remote-termin
 import { TerminalView } from "./terminal-view";
 import "./remote-terminal.css";
 
-/**
- * Another computer's terminal on a phone. A host that streams it (mobile M4) gives a live view the phone types
- * into, at the size the terminal's computer keeps; one that only reads screens (M3) gives the screen as text,
- * read when it opens, when the page comes back into view and when the refresh button is pressed. Neither makes
- * a terminal: a session the desktop has not opened yet says so instead.
- */
 
 const SCREEN_LINES = 200;
 
@@ -55,7 +49,6 @@ function RemoteTerminalHeader({ session, children }: { session: AgentSession; ch
   );
 }
 
-/** The live view (mobile M4): the desktop's xterm view, drawn from the host's stream and typing back into it. */
 function RemoteTerminalLive({
   session,
   open,
@@ -65,9 +58,7 @@ function RemoteTerminalLive({
   open: NonNullable<RemoteTerminalBridge["open"]>;
   toasts?: ReactNode;
 }) {
-  // why the last view closed, when the view's own "disconnected" does not say enough
   const [ended, setEnded] = useState("");
-  // an input got no answer; it stays until the view attaches again, so it is not missed
   const [uncertain, setUncertain] = useState(false);
   const viewBridge = useMemo(
     () =>
@@ -108,7 +99,6 @@ function RemoteTerminalLive({
   );
 }
 
-/** The text view (mobile M3), for a host that does not stream terminals. */
 function RemoteTerminalText({
   session,
   bridge,
@@ -120,10 +110,8 @@ function RemoteTerminalText({
 }) {
   const [screen, setScreen] = useState<RemoteTerminalScreen | null>(null);
   const [problem, setProblem] = useState("");
-  // the first read starts with the pane
   const [loading, setLoading] = useState(true);
   const screenRef = useRef<HTMLPreElement>(null);
-  // only the newest read lands: a slow one that finishes after a newer one, or after the session changed, is dropped
   const generation = useRef(0);
 
   const read = useCallback(() => {
@@ -148,7 +136,6 @@ function RemoteTerminalText({
     read();
   }, [read]);
 
-  // one pane per session (the shell keys it by id), so a new session starts from an empty screen
   useEffect(() => {
     read();
     const onVisible = (): void => {
@@ -161,7 +148,6 @@ function RemoteTerminalText({
     };
   }, [read, refresh]);
 
-  // the newest lines are at the bottom, where a terminal's cursor is
   useLayoutEffect(() => {
     const element = screenRef.current;
     if (element) element.scrollTop = element.scrollHeight;

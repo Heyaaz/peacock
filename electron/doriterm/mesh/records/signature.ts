@@ -12,7 +12,6 @@ export function signWith(prefix: string, body: string, secret: Uint8Array): Sign
   return { body, sig: base64urlEncode(ed25519.sign(signatureMessage(prefix, body), secret)) };
 }
 
-/** Canonical, unpadded base64url: no alternate spelling of the same key or signature. */
 function decodes(value: unknown, bytes: 16 | 32 | 64): value is string {
   if (typeof value !== "string" || value.length !== Math.ceil((4 * bytes) / 3)) return false;
   return /^[A-Za-z0-9_-]*$/.test(value) && base64urlEncode(base64urlDecode(value)) === value;

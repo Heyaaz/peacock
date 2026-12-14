@@ -7,10 +7,6 @@ const EVENT_NAME = "peacock:terminal-renderer-change";
 
 let cachedWebGL2Support: boolean | undefined;
 
-/**
- * Checks whether the current browser/Electron renderer supports WebGL2,
- * which `libghostty WASM` (`@wterm/dom` WebGL renderer) requires.
- */
 export function detectWebGL2Support(): boolean {
   if (cachedWebGL2Support !== undefined) return cachedWebGL2Support;
   if (typeof document === "undefined") {
@@ -28,12 +24,10 @@ export function detectWebGL2Support(): boolean {
   }
 }
 
-/** Resets cached WebGL2 detection (for unit tests). */
 export function resetWebGL2SupportCache(): void {
   cachedWebGL2Support = undefined;
 }
 
-/** Default renderer: `ghostty-wasm` when WebGL2 is available, otherwise `xterm`. */
 export function defaultTerminalRenderer(): TerminalRendererKind {
   return detectWebGL2Support() ? "ghostty-wasm" : "xterm";
 }
@@ -53,7 +47,6 @@ export function writeTerminalRenderer(kind: TerminalRendererKind): void {
     window.localStorage.setItem(STORAGE_KEY, kind);
     window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: kind }));
   } catch {
-    // ignore storage errors
   }
 }
 

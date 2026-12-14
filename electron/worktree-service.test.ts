@@ -52,7 +52,6 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-/** A repository with one commit on main, inside its own folder so its worktrees stay in the sandbox. */
 function repository(): { parent: string; repo: string } {
   const parent = sandbox();
   const repo = path.join(parent, "repo");
@@ -352,7 +351,6 @@ describe("removing a session's worktree", () => {
     const plan = await planWorktreeRemoval(runGit, worktree);
     expect(plan).toMatchObject({ worktreePath: worktree.path, keptBranch: "mine" });
     expect(plan).not.toHaveProperty("branch");
-    // and a record from before this was kept says nothing, which is read as the same
     const { createdBranch: _omitted, ...before } = (await session()).worktree;
     const old = await planWorktreeRemoval(runGit, before);
     expect(old).toMatchObject({ keptBranch: before.branch });
@@ -362,7 +360,6 @@ describe("removing a session's worktree", () => {
 
   it("keeps a branch that is checked out somewhere else", async () => {
     const { repo, worktree } = await session();
-    // the worktree moves off the branch, and the repository's own tree takes it
     git(worktree.path, "switch", "-q", "--detach");
     git(repo, "switch", "-q", worktree.branch);
     expect(await planWorktreeRemoval(runGit, worktree)).toMatchObject({ keptBranch: worktree.branch });
@@ -590,7 +587,6 @@ describe("inspecting and removing what is left", () => {
     const { repo } = repository();
     const { worktree } = await createWorktree({ workspace: repo, suffix });
     const leftovers = await inspectWorktree(runGit, repo, worktree.branch);
-    // an edit that appeared after the plan was read: git itself refuses
     writeFileSync(path.join(worktree.path, "late.txt"), "late");
     await expect(removeWorktreeLeftovers(runGit, repo, leftovers)).rejects.toThrow();
     expect(existsSync(worktree.path)).toBe(true);

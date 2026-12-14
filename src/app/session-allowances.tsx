@@ -5,18 +5,9 @@ import { describeAllowance } from "./session-allowance-words";
 
 export interface SessionAllowancesLineProps {
   allowances: readonly SessionAllowance[];
-  /**
-   * Takes every allowance back. Given only where the runtime can: omp keeps what it was
-   * allowed and has no call to withdraw it, so there the line says what was answered and
-   * offers no way to undo it from here.
-   */
   onTurnOff?: () => void;
 }
 
-/**
- * One line above the composer naming what the person allowed for this session on
- * approval cards, as Peacock recorded the answers. Nothing when nothing was allowed.
- */
 export function SessionAllowancesLine({ allowances, onTurnOff }: SessionAllowancesLineProps) {
   useLanguage();
   if (allowances.length === 0) return null;

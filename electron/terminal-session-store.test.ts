@@ -42,7 +42,6 @@ describe("TerminalSessionStore", () => {
     const created = store.create({ title: "a", workspace: worktree.path, agentKind: "claude", worktree });
     expect(created.worktree).toEqual(worktree);
     expect(new TerminalSessionStore(directory).get(created.id)?.worktree).toEqual(worktree);
-    // a record from before worktrees has none, and a damaged one is read as having none
     const raw = JSON.parse(readFileSync(file(directory), "utf8")) as { sessions: Record<string, unknown>[] };
     raw.sessions.push(
       { id: "terminal-old", title: "old", workspace: "/tmp", createdAt: "2026-11-01T00:00:00.000Z", agentKind: "shell" },

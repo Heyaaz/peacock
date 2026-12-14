@@ -10,21 +10,15 @@ import {
   type ResumeKeys,
 } from "./resume.js";
 
-/** What the resume exchange needs from a session: its identity, its position, its kept records, and a new link to bind. */
 export interface ResumableSession {
   readonly closed: boolean;
   readonly detached: boolean;
   readonly resumeKeys: ResumeKeys;
   readonly counters: RecordCounters;
-  /** The highest resume generation this side has sent (initiator) or seen in an authentic request (responder). */
   readonly resumeGeneration: number;
-  /** Records `generation` as used: a request at or below it is never sent again, nor honoured. */
   advanceResumeGeneration(generation: number): void;
-  /** The records sent from sequence number `sequence` on, or undefined when they are no longer held. */
   replayFrom(sequence: number): readonly Uint8Array[] | undefined;
-  /** Sends replayed records over `link` in the session's negotiated wire format (single records or packed batches). */
   sendReplay(link: ByteLink, records: readonly Uint8Array[]): void;
-  /** Carries the session on over `link`; `pending` arrived on it before the session listened and is opened first. */
   rebind(link: ByteLink, pending: readonly Uint8Array[]): void;
 }
 
@@ -33,15 +27,9 @@ const NOT_SUBSCRIBED: Unsubscribe = () => undefined;
 
 interface Opened {
   readonly first: Uint8Array;
-  /** Stops listening and returns what arrived after the first message, in order. */
   readonly drain: () => Uint8Array[];
 }
 
-/**
- * Sends `request` on a fresh link and resolves with the first message back. The listener stays on the link until
- * `drain`, keeping what follows in order: a link delivers to nobody what arrives while no one listens, and the records
- * the responder sends right after its answer must not be lost to the gap before the session binds the link.
- */
 function open(link: ByteLink, request: Uint8Array, timeoutMs: number): Promise<Opened> {
   return new Promise((resolve, reject) => {
     const later: Uint8Array[] = [];
@@ -86,10 +74,6 @@ function open(link: ByteLink, request: Uint8Array, timeoutMs: number): Promise<O
   });
 }
 
-/**
- * Whether the peer's position lets this side carry on exactly: it has sent at least what this side opened, and what it
- * opened is no further than this side sent and no further back than the records this side still holds.
- */
 function joinable(
   mine: RecordCounters,
   peer: RecordCounters,
@@ -98,11 +82,6 @@ function joinable(
   return peer.sent >= mine.received && peer.received <= mine.sent && replay !== undefined;
 }
 
-/**
- * Initiator: asks the responder to carry the detached session on over `link`, then sends it the records it missed. The
- * link is closed and the promise rejects when the responder refuses, answers wrongly or does not answer in time; the
- * session stays detached then, for another try or for closing.
- */
 export async function resumeOn(
   session: ResumableSession,
   link: ByteLink,
@@ -132,12 +111,6 @@ export async function resumeOn(
   session.rebind(link, drain());
 }
 
-/**
- * Responder: `request` is the first message on `link`, and `pending` what followed it before this call. When it names
- * this session, proves its keys and carries a position this side can join, the answer and the records the client missed
- * go out on `link` and the session carries on over it; a request this side cannot honour returns false and leaves the
- * session as it was, for the caller to close `link`.
- */
 export function acceptResume(
   session: ResumableSession,
   link: ByteLink,
@@ -147,7 +120,6 @@ export function acceptResume(
   if (session.closed) return false;
   const theirs = decodeResumeRequest(session.resumeKeys, request);
   if (theirs === undefined || theirs.generation <= session.resumeGeneration) return false;
-  // An authentic request is used up here, honoured or not: the same bytes can never be accepted later.
   session.advanceResumeGeneration(theirs.generation);
   const mine = session.counters;
   const replay = session.replayFrom(theirs.received);

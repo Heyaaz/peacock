@@ -9,7 +9,6 @@ import {
   sessionListModel,
 } from "./sidebar-model";
 
-/** The session ids a model would render, in order, across every group. */
 function rowsOf(model: ReturnType<typeof sessionListModel>): string[] {
   return model.groups.flatMap((group) =>
     group.rows.map((row) => row.session.id),
@@ -42,14 +41,10 @@ describe("sessionGroupOf", () => {
 
   it("keeps running and starting sessions in 작업 중", () => {
     expect(sessionGroupOf(session({ status: "running" }))).toBe("working");
-    // A draft row is starting before the backend answers; it is being created, not
-    // finished, so it must not open the list in 완료.
     expect(sessionGroupOf(session({ status: "starting" }))).toBe("working");
   });
 
   it("treats compaction as work even when the status reads idle", () => {
-    // GJC reports the turn finished and compacts after it. Ranking that row 완료
-    // moved it out of a finished group a moment later, so the phase wins.
     expect(sessionGroupOf(session({ status: "idle", phase: "compacting" }))).toBe(
       "working",
     );
@@ -106,8 +101,6 @@ describe("sessionListModel", () => {
   });
 
   it("keeps backend order when a row has no sortable timestamp", () => {
-    // The mock backend and drafts ship a display label only. Sorting those to the
-    // bottom would reorder the rail for no reason, so they stay where they were.
     const model = sessionListModel([
       session({ id: "a", updatedAtMs: 1_000 }),
       session({ id: "b", updatedAt: "now" }),
@@ -124,8 +117,6 @@ describe("sessionListModel", () => {
     const [group] = model.groups;
     expect(group.rows).toHaveLength(5);
     expect(group.overflow).toBe(2);
-    // A digit always opens a row that is on screen, so a capped group hands out
-    // five numbers and the sixth row waits behind 더 보기 rather than behind ⌘6.
     expect(model.shortcuts.map((row) => row.id)).toEqual([
       "s0",
       "s1",
@@ -191,8 +182,6 @@ describe("session families", () => {
   });
 
   it("places a family by its most actionable member", () => {
-    // The parent finished, the fork is waiting on an approval: the family belongs
-    // where its fork is, or the row that needs an answer sits in 완료.
     const model = sessionListModel([
       session({ id: "parent", status: "idle", updatedAtMs: 2_000 }),
       fork("child", "parent", { status: "waiting", updatedAtMs: 1_000 }),
@@ -203,14 +192,12 @@ describe("session families", () => {
 
   it("flattens a chain onto one head and keeps parents before their children", () => {
     const model = sessionListModel([
-      // Recency runs the other way on purpose: depth ordering is not a recency sort.
       session({ id: "a", status: "idle", updatedAtMs: 1_000 }),
       fork("b", "a", { status: "idle", updatedAtMs: 3_000 }),
       fork("c", "b", { status: "idle", updatedAtMs: 2_000 }),
     ]);
     expect(rowsOf(model)).toEqual(["a", "b", "c"]);
     expect(model.groups[0].rows.map((node) => node.depth)).toEqual([0, 1, 2]);
-    // One head for the whole chain, so the family cannot split across groups.
     expect(model.groups[0].rows.filter((node) => node.familyHead)).toHaveLength(1);
   });
 
@@ -229,8 +216,6 @@ describe("session families", () => {
       session({ id: "left", parentId: "right", status: "idle", updatedAtMs: 2_000 }),
       session({ id: "right", parentId: "left", status: "idle", updatedAtMs: 1_000 }),
     ]);
-    // A cycle has no head, so both stay where they are rather than becoming each
-    // other's child and rendering twice.
     expect(rowsOf(model)).toEqual(["self", "left", "right"]);
     expect(model.groups[0].rows.every((node) => node.depth === 0)).toBe(true);
   });
@@ -254,8 +239,6 @@ describe("session families", () => {
     ]);
     expect(nodes[0].familyHead).toBe(true);
     expect(nodes[0].hidden).toBe(2);
-    // What is behind the count, most actionable first: the failure and the running
-    // fork. The approval wait is not counted because it was not hidden.
     expect(nodes[0].hiddenSummary).toEqual({ failed: 1, unread: 1, working: 1 });
   });
 
@@ -265,7 +248,6 @@ describe("session families", () => {
       fork("one", "head", { status: "idle", updatedAtMs: 2_000 }),
       fork("two", "head", { status: "failed", updatedAtMs: 1_000 }),
     ];
-    // Open is the default: a fork is only hidden once the user closes it.
     const opened = sessionListModel(rows);
     const closed = sessionListModel(rows, {
       collapsedFamilies: new Set(["head"]),
@@ -288,8 +270,6 @@ describe("session families", () => {
       session({ id: "head", pinned: true, status: "idle", updatedAtMs: 9_000 }),
       fork("kid", "head", { status: "idle", updatedAtMs: 8_000 }),
     ]);
-    // The pin holds the family together: the fork renders under its head instead of
-    // becoming a top-level row in whichever group it would have reached.
     expect(model.pinned.map((node) => node.session.id)).toEqual(["head", "kid"]);
     expect(model.pinned.map((node) => node.depth)).toEqual([0, 1]);
     expect(model.pinned[0].familyHead).toBe(true);
@@ -306,7 +286,6 @@ describe("session families", () => {
       }),
       fork("kid", "head", { status: "idle", updatedAtMs: 7_000 }),
     ]);
-    // A pinned fork is a row of the pinned section; its head keeps the rest.
     expect(model.pinned.map((node) => node.session.id)).toEqual(["pinned-kid"]);
     expect(rowsOf(model)).toEqual(["head", "kid"]);
   });
@@ -321,8 +300,6 @@ describe("session families", () => {
     ];
     const model = sessionListModel(rows);
     const [group] = model.groups;
-    // Six roots, five slots: the family waits behind 더 보기, and its two members
-    // come along with its head rather than consuming slots of their own.
     expect(group.overflow).toBe(1);
     expect(group.rows.some((node) => node.session.id === "head")).toBe(false);
     expect(model.shortcuts.map((row) => row.id)).toEqual([
@@ -345,8 +322,6 @@ describe("session families", () => {
     ];
     const model = sessionListModel(rows, { selectedId: "kid2" });
     const [group] = model.groups;
-    // The cap decides which families the group leads with, not whether the row the
-    // user is reading is on the rail: its whole family comes along.
     expect(group.rows.map((node) => node.session.id)).toEqual([
       "solo0",
       "solo1",
@@ -358,9 +333,7 @@ describe("session families", () => {
       "kid2",
     ]);
     expect(group.rows.slice(5).map((node) => node.depth)).toEqual([0, 1, 1]);
-    // Every root is on screen, so there is nothing left to open.
     expect(group.overflow).toBe(0);
-    // The kept family sits past the cap and takes no digit from the capped rows.
     expect(model.shortcuts.map((row) => row.id)).toEqual([
       "solo0",
       "solo1",
@@ -384,7 +357,6 @@ describe("session families", () => {
       "s4",
       "s6",
     ]);
-    // s5 is still behind 더 보기, so the count is the row that is missing.
     expect(group.overflow).toBe(1);
     expect(model.shortcuts.map((row) => row.id)).toEqual([
       "s0",
@@ -401,8 +373,6 @@ describe("session families", () => {
       fork("b", "a", { pinned: true, status: "idle", updatedAtMs: 2_000 }),
       fork("c", "b", { status: "idle", updatedAtMs: 1_000 }),
     ]);
-    // The pin is where the branch heads now: b draws c instead of leaving it at
-    // depth 2 under a, where its own fork no longer sits beside it.
     expect(model.pinned.map((node) => node.session.id)).toEqual(["b", "c"]);
     expect(model.pinned.map((node) => node.depth)).toEqual([0, 1]);
     expect(model.pinned[0].familyHead).toBe(true);
@@ -416,8 +386,6 @@ describe("session families", () => {
       fork("c", "b", { pinned: true, status: "idle", updatedAtMs: 2_000 }),
       fork("d", "c", { status: "idle", updatedAtMs: 1_000 }),
     ]);
-    // Only the pinned fork and what hangs below it move: the rest of the chain keeps
-    // its nesting, and no row is drawn twice.
     expect(model.pinned.map((node) => node.session.id)).toEqual(["c", "d"]);
     expect(model.pinned.map((node) => node.depth)).toEqual([0, 1]);
     expect(rowsOf(model)).toEqual(["a", "b"]);
@@ -430,8 +398,6 @@ describe("session families", () => {
       fork("kid", "head", { pinned: true, status: "idle", updatedAtMs: 3_000 }),
       fork("grandkid", "kid", { status: "idle", updatedAtMs: 2_000 }),
     ]);
-    // The outermost pin owns the branch: the pin below it renders as a row of that
-    // family instead of starting a second one.
     expect(model.pinned.map((node) => node.session.id)).toEqual([
       "head",
       "kid",
@@ -448,8 +414,6 @@ describe("session families", () => {
       fork("b", "a", { pinned: true, status: "running", updatedAtMs: 2_000 }),
       fork("c", "b", { status: "running", updatedAtMs: 1_000 }),
     ]);
-    // b and c render in 고정됨, so the work below the pin cannot be the reason a
-    // lands in 작업 중 while its own row belongs in 완료.
     expect(model.groups.map((group) => group.id)).toEqual(["completed"]);
     expect(rowsOf(model)).toEqual(["a"]);
   });
@@ -470,8 +434,6 @@ describe("session families", () => {
         updatedAtMs: 1_000,
       }),
     ]);
-    // A cycle has no head, so the pin moves the one row it always did instead of
-    // turning the pair into a family and dragging right along.
     expect(model.pinned.map((node) => node.session.id)).toEqual(["left"]);
     expect(model.pinned[0].familyHead).toBe(false);
     expect(rowsOf(model)).toEqual(["right"]);
@@ -542,7 +504,6 @@ describe("parallel groups", () => {
       parallelGroups: [group],
       collapsedFamilies: new Set([parallelHeadId("g1")]),
     });
-    // The approval wait stays on screen; the running attempt is counted on the head.
     expect(rowsOf(closed)).toEqual([parallelHeadId("g1"), "a3"]);
     expect(closed.groups[0]!.rows[0]!.hiddenSummary).toEqual({
       failed: 0,
@@ -612,7 +573,6 @@ describe("sessionListModel by project", () => {
     const zeta = model.groups.find((group) => group.label === "zeta")!;
     expect(zeta.rows).toEqual([]);
     expect(zeta.project).toEqual({ collapsed: true, working: 1 });
-    // A folded project's rows take no ⌘ digit: the digit would open a row nobody sees.
     expect(model.shortcuts.map((row) => row.id)).toEqual(["a-done"]);
   });
 });

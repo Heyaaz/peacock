@@ -314,7 +314,6 @@ export function automationRunTriggerLabel(
   }
 }
 
-/** The row's icon: a spinner while it runs, an alert for a warning, a pause mark when off. */
 function AutomationFactIcon({ kind }: { kind: AutomationFactKind }) {
   switch (kind) {
     case "running":
@@ -339,7 +338,6 @@ export function AutomationPanel({
   const bridge = window.agentControlDesktop?.automations;
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
-  // Read when the lists load, so a render never depends on the clock itself.
   const [now, setNow] = useState(() => Date.now());
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -600,7 +598,6 @@ export function AutomationPanel({
                     if (bridge)
                       void mutate(`run-${automation.id}`, async () => {
                         const run = await bridge.runNow(automation.id);
-                        // A run's result is the moment: a success may bring a one-time nudge, a failure takes it back.
                         if (run.status === "completed") noteNudgeWin("automation_succeeded");
                         else if (run.status === "failed") noteNudgeError();
                       });

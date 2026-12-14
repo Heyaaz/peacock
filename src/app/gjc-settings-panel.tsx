@@ -13,10 +13,6 @@ type Bridge = Pick<SettingsDesktopBridge, "listGjcSettings" | "applyGjcSettings"
 
 type ShownSetting = GjcSetting & { label?: string; group: string };
 
-/**
- * The name, description and group a setting shows in the current language. A
- * key the translation table does not know yet keeps GJC's own English text.
- */
 function shown(setting: GjcSetting, language: ResolvedLanguage): ShownSetting {
   const text = GJC_SETTING_TEXT[setting.key];
   const root = setting.key.split(".")[0]!;
@@ -40,7 +36,6 @@ function groupBy(settings: ShownSetting[]): Array<[string, ShownSetting[]]> {
   return [...groups];
 }
 
-/** Keeps the typed text, so a field can be cleared and retyped; only numbers are staged. */
 function NumberField({
   label,
   value,
@@ -74,12 +69,6 @@ function NumberField({
   );
 }
 
-/**
- * GJC's own boolean and number settings, written with `gjc config set`.
- *
- * Edits are staged and applied as one batch because every write changes GJC for
- * the terminal too, and the host confirms that once per batch.
- */
 export function GjcSettingsPanel({ bridge }: { bridge: Bridge | undefined }) {
   const [settings, setSettings] = useState<GjcSetting[] | null>(null);
   const [draft, setDraft] = useState<ReadonlyMap<string, GjcSettingValue>>(

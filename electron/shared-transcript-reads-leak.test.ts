@@ -6,9 +6,6 @@ import { GjcSdkController } from "./gjc-sdk-controller.js";
 
 describe("sharedTranscriptReads bounds", () => {
   it("holds the cache to the transcripts still being re-read", async () => {
-    // Every entry retains a transcript's parsed envelopes. Measured at 6.3MB each,
-    // an unbounded map reached 372MB across 60 transcripts and would pass 2GB across
-    // the 400 on this machine, so the cache is capped and evicts the oldest read.
     const directory = await mkdtemp(path.join(tmpdir(), "gjc-cache-bound-"));
     const controller = new GjcSdkController({
       workspace: "/tmp/project",
@@ -34,7 +31,6 @@ describe("sharedTranscriptReads bounds", () => {
       }
 
       expect(internals.sharedTranscriptReads.size).toBeLessThanOrEqual(8);
-      // The most recent read survives; the first one was evicted long ago.
       expect(internals.sharedTranscriptReads.has(files.at(-1)!)).toBe(true);
       expect(internals.sharedTranscriptReads.has(files[0]!)).toBe(false);
 
@@ -46,10 +42,6 @@ describe("sharedTranscriptReads bounds", () => {
   });
 
   it("evicts the transcript read longest ago, not the one just re-read", async () => {
-    // Insertion order is the only thing making this an LRU, and a plain `set` on an
-    // existing key does not change it. Without re-inserting, a transcript being
-    // polled every few seconds is evicted on schedule while idle ones survive, and
-    // every eviction costs a full re-parse of the file that is actually in use.
     const directory = await mkdtemp(path.join(tmpdir(), "gjc-cache-lru-"));
     const controller = new GjcSdkController({
       workspace: "/tmp/project",
@@ -74,8 +66,6 @@ describe("sharedTranscriptReads bounds", () => {
         await internals.readTranscriptEnvelopes(file, await stat(file));
       }
 
-      // Re-read the oldest entry: it must now be the newest and survive the next
-      // eviction, while the entry that has gone untouched longest leaves.
       const revived = files[0]!;
       await internals.readTranscriptEnvelopes(revived, await stat(revived));
 
@@ -95,9 +85,6 @@ describe("sharedTranscriptReads bounds", () => {
   });
 
   it("re-parses a same-size overwrite even when the mtime is restored", async () => {
-    // A writer that replaces the file contents and puts the old mtime back leaves
-    // size and mtime identical. The cached parse has to notice the ctime moving,
-    // or the safety net keeps returning the previous conversation forever.
     const directory = await mkdtemp(path.join(tmpdir(), "gjc-cache-rewrite-"));
     const controller = new GjcSdkController({
       workspace: "/tmp/project",
@@ -124,8 +111,6 @@ describe("sharedTranscriptReads bounds", () => {
       const first = await internals.readTranscriptEnvelopes(file, before);
       expect(first).toEqual([{ type: "message", id: "before" }]);
 
-      // ctime is the rewrite signal, and this filesystem does not advance it
-      // inside one timestamp tick. The pause is what lets the next write move it.
       await new Promise((resolve) => setTimeout(resolve, 20));
       await writeFile(file, afterLine);
       await utimes(file, stamp, stamp);
@@ -136,8 +121,6 @@ describe("sharedTranscriptReads bounds", () => {
       const second = await internals.readTranscriptEnvelopes(file, after);
       expect(second).toEqual([{ type: "message", id: "after!" }]);
 
-      // The durable revision follows the same rule, so the safety net does not
-      // skip the body read on the strength of a matching size and mtime.
       internals.sharedSessionFiles.set("s-1", file);
       const firstRevision = await controller.getTranscriptRevision("s-1");
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -152,8 +135,6 @@ describe("sharedTranscriptReads bounds", () => {
   });
 
   it("still reuses a cached parse instead of re-reading the whole file", async () => {
-    // The bound must not defeat the cache: a transcript read twice in a row has to
-    // come from the cached envelopes, which is what made tail reads 0.12ms.
     const directory = await mkdtemp(path.join(tmpdir(), "gjc-cache-reuse-"));
     const controller = new GjcSdkController({
       workspace: "/tmp/project",
@@ -185,7 +166,6 @@ describe("sharedTranscriptReads bounds", () => {
       expect(first).toHaveLength(1);
       expect(second).toHaveLength(2);
       expect(internals.sharedTranscriptReads.size).toBe(1);
-      // One appended line reads that line's bytes, not the history already parsed.
       expect(internals.sharedTranscriptReads.get(file)?.bytesRead).toBe(
         Buffer.byteLength(secondLine),
       );

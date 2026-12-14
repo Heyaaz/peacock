@@ -6,19 +6,6 @@ import type {
   QuestionSubmission,
 } from "./agent-contract.js";
 
-/**
- * gjc `workflow.gates.list` rows and `workflow_gate` events, mapped onto the
- * question card.
- *
- * Pending rows (`tag: "pending"`) are the ones a person can answer. Quarantined
- * and accepted rows are diagnostic: they stay visible and cannot be answered.
- * The answer body is one of the three shapes `buildAskGateAnswerSchema` accepts.
- *
- * Two kinds reach the card: `question`, and the ralplan final-plan `approval`.
- * gjc 0.19.0 opens the approval through the ask tool (`questionToGate`), so it
- * carries the same ask schema and `stage_state.question_id`. An approval
- * without that ask shape, and every other kind, is not mapped.
- */
 
 const GATE_TAGS = new Set<QuestionGateTag>(["pending", "quarantined", "accepted"]);
 
@@ -31,14 +18,6 @@ function oneLine(value: string): string {
   return value.replace(/\s+/gu, " ").trim();
 }
 
-/**
- * The question prompt with its line breaks kept.
- *
- * Skill prompts such as the deep-interview topology check are written as a
- * header line, a numbered list, and a closing ask. Collapsing them into one
- * line leaves the card a single wall of text, so only runs of spaces inside a
- * line and runs of blank lines are squeezed.
- */
 function questionText(value: string): string {
   return value
     .replace(/\r\n?/gu, "\n")
@@ -66,12 +45,6 @@ function optionFrom(value: unknown): QuestionOption | undefined {
   };
 }
 
-/**
- * The gate object inside an observer frame.
- *
- * Tool frames wrap the event. A workflow gate is published as the payload
- * itself (`{ kind: "workflow_gate", payload: gate }`). Either shape is accepted.
- */
 export function workflowGateRecord(payload: unknown): Record<string, unknown> | undefined {
   const body = record(payload);
   if (!body) return undefined;
@@ -82,7 +55,6 @@ export function workflowGateRecord(payload: unknown): Record<string, unknown> | 
   return undefined;
 }
 
-/** One gates.list row or gate event, or undefined when it is not a question. */
 export function questionFromGateRecord(
   sessionId: string,
   row: unknown,
@@ -148,12 +120,6 @@ function uniqueLabels(
   return chosen;
 }
 
-/**
- * The `workflow.gate_answer` response body.
- *
- * A single-select question sends at most one label. Free text cannot be
- * whitespace. Clarification is a separate shape and does not carry a selection.
- */
 export function buildGateAnswer(
   submission: QuestionSubmission,
   question: { multi: boolean; options: readonly { label: string }[] },
@@ -183,7 +149,6 @@ export function buildGateAnswer(
   return { selected, action: "answer" };
 }
 
-/** Text the collapsed card shows after this window accepted an answer. */
 export function questionAnswerSummary(submission: QuestionSubmission): string {
   const clarify = submission.clarify?.trim();
   if (clarify) return clarify;
@@ -192,10 +157,6 @@ export function questionAnswerSummary(submission: QuestionSubmission): string {
   return submission.selected.map((label) => label.trim()).filter(Boolean).join(", ");
 }
 
-/**
- * A `rejected` resolution from `workflow.gate_answer`, or undefined when the
- * host accepted the answer.
- */
 export function gateAnswerRejection(
   result: Record<string, unknown> | undefined,
 ): string | undefined {

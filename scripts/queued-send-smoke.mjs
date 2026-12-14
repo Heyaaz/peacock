@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const timeout = setTimeout(() => { console.error('Queued send smoke timed out'); app.exit(1); }, 45_000);
-// The suite owns process exit; closing one fixture must not quit the next one.
 app.on('window-all-closed', () => {});
 
 app.whenReady().then(async () => {

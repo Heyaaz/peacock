@@ -25,7 +25,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * app/src/components/computer/use-cards-first.ts).
  */
 
-/** What waits on the person in a session: approvals for a tool, and questions to answer. */
 export function waitingCardIds(
   approvals: readonly { id: string }[],
   questions: readonly { id: string }[],
@@ -36,10 +35,6 @@ export function waitingCardIds(
   ];
 }
 
-/**
- * Whether any card waiting now was not waiting when the session was last looked at. A session
- * not looked at yet has nothing seen, so everything waiting in it arrives together.
- */
 export function hasArrivedCard(
   seen: ReadonlySet<string> | undefined,
   waiting: ReadonlySet<string>,
@@ -56,20 +51,14 @@ export function useCardsFirst({
   covers,
   close,
 }: {
-  /** The session whose cards these are. */
   sessionId: string | undefined;
-  /** What waits in it, from `waitingCardIds`. */
   waiting: readonly string[];
-  /** A panel is laid over the conversation right now. */
   covers: boolean;
-  /** Close the panels that cover. */
   close: () => void;
 }): { cardWaiting: boolean } {
   const key = waiting.join(SEPARATOR);
-  // per session, so a card still waiting when the person comes back to a session is not new
   const seen = useRef(new Map<string, ReadonlySet<string>>());
   const latest = useRef({ covers, close });
-  // declared before the effect that reads it, so it runs first
   useEffect(() => {
     latest.current = { covers, close };
   });
@@ -83,10 +72,6 @@ export function useCardsFirst({
   return { cardWaiting: waiting.length > 0 };
 }
 
-/**
- * Which side panels are over the conversation, and the closing of them when a card arrives:
- * the shell hands each panel its `on...Covers` and its own way to close.
- */
 export function useCoveringPanels({
   sessionId,
   waiting,
@@ -99,9 +84,7 @@ export function useCoveringPanels({
   waiting: readonly string[];
   closeBrowser: () => void;
   closeInspector: () => void;
-  /** Closes the list of panels, where one is kept (the shell's side-panel launcher). */
   closeLauncher?: () => void;
-  /** The browser may not be closed for a card now: the agent waits on the person in it, or they drive it. */
   browserHeld?: boolean;
 }): {
   onBrowserCovers: (covers: boolean) => void;
@@ -135,11 +118,8 @@ export function useCoveringPanels({
       if (covering.launcher) closeLauncher?.();
     },
   });
-  // The close a hold put off: the cards that start waiting while the browser is held are noted, and
-  // when the hold lets go with one of them still waiting, the covering browser is closed, once.
   const key = waiting.join(SEPARATOR);
   const latest = useRef({ waiting, covers: covering.browser, closeBrowser });
-  // declared before the effects that read it, so it runs first
   useEffect(() => {
     latest.current = { waiting, covers: covering.browser, closeBrowser };
   });

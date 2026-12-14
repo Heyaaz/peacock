@@ -1,20 +1,14 @@
-// The engine state that outlives one evaluation: results about records and their pasts, which no later record can
-// change, and the evaluations of contexts (see the header of engine.ts). Engines over sets of one History share it.
-// Nothing here may hold an Engine, a Dag or a closure over one: a ViewCache keeps this for a mesh's life, and each
-// merge builds a new Dag of the whole set.
 
 import type { History } from "./chain.js";
 import type { PastSet, RecordSet } from "./dag.js";
 import { type MemberView, type RuleView, ruleViewOf } from "./membership.js";
 import type { Status } from "./status.js";
 
-/** One evaluation of a context: its view and the statuses of its non-ack records, plain data. */
 export interface Evaluation {
   readonly view: MemberView;
   readonly statuses: ReadonlyMap<string, Status>;
 }
 
-/** The statuses of the last full view's context: the only ones kept, because only a full view reads eff. */
 interface Decided {
   readonly context: string;
   readonly evaluation: Evaluation;
@@ -36,7 +30,6 @@ interface PerSet {
   extra?: Tables;
 }
 
-/** The ack statuses of the last full views of one context, and every record those views held. */
 interface KeptAcks {
   readonly context: string;
   readonly seen: Set<string>;
@@ -72,7 +65,6 @@ export class Shared {
   readonly #perSet = new WeakMap<RecordSet, PerSet>();
   readonly #heads = new WeakMap<PastSet, readonly string[]>();
   readonly #before = new Map<string, RuleView | null>();
-  /** The rule view of each set evaluated so far, under the set's heads, and of each context. No statuses. */
   readonly #views = new Map<string, RuleView>();
   readonly #contexts = new Map<string, RuleView>();
   #decided: Decided | undefined;
@@ -93,7 +85,6 @@ export class Shared {
   }
 
   static memo<T>(store: Map<string, unknown>, key: string, compute: () => T): T {
-    // A key is only ever stored by the computation that names it, so its value has that computation's type.
     const hit = store.get(key);
     if (hit !== undefined) return (hit === UNDEFINED ? undefined : hit) as T;
     const value = compute();
@@ -112,10 +103,6 @@ export class Shared {
     return Shared.memo(store, key, compute);
   }
 
-  /**
-   * The records of `source` (an append-only list of the history) that pass `test`, extended by the records appended
-   * since the last call. Callers filter the result by their set, so records outside it are harmless.
-   */
   growing(key: string, source: readonly string[], test: (id: string) => boolean): readonly string[] {
     const len = source.length;
     if (len === 0) return EMPTY;
@@ -158,7 +145,6 @@ export class Shared {
     return view;
   }
 
-  /** The view of the set with these heads: the one of its context, evaluated once with the first such set. */
   view(heads: string, context: () => string, evaluate: () => Evaluation): RuleView {
     const known = this.#views.get(heads);
     if (known !== undefined) return known;
@@ -172,14 +158,6 @@ export class Shared {
     return view;
   }
 
-  /**
-   * The ack statuses decided by earlier full views of this context, for a full view of `ids` (#86). An ack's status
-   * depends on its context (the non-ack records and the acks concurrent with them, so its accusers, their standing and
-   * the governing statuses) and on the records that saw one of the ack and an accuser but not the other. With the
-   * context unchanged, every record added since sees every non-ack record of the set, so it testifies about an ack
-   * only when the ack is not in its past: `holds(added)` keeps exactly the acks every added record has in its past.
-   * Another context, or a set missing a record an earlier view held, starts the statuses over.
-   */
   ackStatuses(
     context: string,
     ids: readonly string[],
@@ -212,10 +190,6 @@ export class Shared {
     return kept.statuses;
   }
 
-  /**
-   * A full view's evaluation with its statuses. A merge that leaves the context as it was (an ack that witnesses no
-   * conflict) reuses the last one; any other context is evaluated again, and replaces it.
-   */
   decide(heads: string, context: string, evaluate: () => Evaluation): Evaluation {
     let decided = this.#decided;
     let rv: RuleView | undefined;

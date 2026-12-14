@@ -33,7 +33,6 @@ describe("TerminalModeTracker", () => {
     expect(restored("\x1b[?1049h", "\x1b[?1049l")).toBe("");
     expect(restored("\x1b[?1000h\x1b[?1006h", "\x1b[?1000l\x1b[?1006l")).toBe("");
     expect(restored("\x1b[?1049h", "\x1b[?47l")).toBe("");
-    // the mouse level a program asked for last, as the mode it asked it by
     expect(restored("\x1b[?1000h\x1b[?1002h")).toBe("\x1b[?1002h");
   });
 
@@ -41,7 +40,6 @@ describe("TerminalModeTracker", () => {
     expect(restored("\x1b[?1049;2004;25l")).toBe("\x1b[?25l");
     expect(restored("\x1b[?1;2004;1006h")).toBe("\x1b[?1h\x1b[?2004h\x1b[?1006h");
     expect(restored("\x1b[?01h")).toBe("\x1b[?1h");
-    // 1004:1 is mode 1004 with a subparameter, no cursor-key mode
     expect(restored("\x1b[?1004:1h")).toBe("\x1b[?1004h");
   });
 
@@ -64,7 +62,6 @@ describe("TerminalModeTracker", () => {
     expect(restored("echo '?25l' [?2004h")).toBe("");
     expect(restored("\x1b[2004h\x1b[?2004\x1b[31m")).toBe("");
     expect(restored("\x1b[>4;2m\x1b[?2004$p")).toBe("");
-    // a sequence that is abandoned for another one does not complete
     expect(restored("\x1b[?200\x1b[?25l")).toBe("\x1b[?25l");
   });
 

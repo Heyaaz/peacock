@@ -1,11 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-/**
- * The height a collapse box is held at: nothing when closed, what the content measured while it is
- * open, and `auto` for an open box that could not be measured (a hidden screen reads 0), so open
- * content is never clipped to nothing.
- */
 export function collapseTarget(open: boolean, measured: number): number | "auto" {
   if (!open) return 0;
   return measured > 0 ? measured : "auto";
@@ -35,25 +30,17 @@ export function Collapse({
 }: {
   open: boolean;
   children: ReactNode;
-  /** For the content, not the box that animates: that one owns its overflow. */
   className?: string;
 }) {
   const content = useRef<HTMLDivElement>(null);
-  // Mounted open there is nothing to ease from, so it starts at its natural height.
   const [height, setHeight] = useState<number | "auto">(open ? "auto" : 0);
-  // Read by the observer, which may report after a commit that closed the box: the empty box it
-  // would then measure is not a height to keep.
   const openRef = useRef(open);
 
-  // Before paint, so the first frame already has the number to move to. A layout effect only runs on
-  // a commit, which is the state the DOM is really in.
   useLayoutEffect(() => {
     openRef.current = open;
     setHeight(collapseTarget(open, open ? (content.current?.offsetHeight ?? 0) : 0));
   }, [open]);
 
-  // A thumbnail finishing, a name wrapping, the window narrowing: the content changes size while the
-  // box stays open, and only the observer sees it.
   useEffect(() => {
     const element = content.current;
     if (!element || typeof ResizeObserver === "undefined") return;

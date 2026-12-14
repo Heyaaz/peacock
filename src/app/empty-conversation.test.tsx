@@ -38,7 +38,6 @@ describe("empty conversation state", () => {
         items: [],
         onResolveTool: noop,
         assistantName: "Claude Code",
-        // a terminal agent's chat: no model the app can read, no slash commands of its own
         emptyStateMeta: { workspace: "/Users/dev/gajae-bot", recentWorkspaces: ["/Users/dev/gajae-bot"] },
       }),
     );

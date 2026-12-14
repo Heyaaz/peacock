@@ -8,12 +8,6 @@ import {
 } from "./gjc-sdk-controller.js";
 import { parseSessionProgress } from "../shared/session-progress.js";
 
-/**
- * Every field `toProjectProgressSnapshot` writes in gjc 0.19.0
- * (progress/progress-snapshot.ts, typed by progress/progress-contract.ts
- * `ProjectProgressSnapshot`), for an ultragoal run with a ralplan and an
- * autoresearch HUD active.
- */
 function progressSnapshotV1(): Record<string, unknown> {
   return {
     schema: "gjc.project_progress.v1",
@@ -292,8 +286,6 @@ describe("session.progress reads", () => {
   });
 
   it("leaves a session nobody polls out of event-driven reads", async () => {
-    // A background session's tool, gate and turn events each queued a
-    // session.progress read whose answer nothing would ever show.
     vi.useFakeTimers();
     const { controller, internals, progressReads } = harness(["session.progress"]);
     const events = (call: string) => {
@@ -310,7 +302,6 @@ describe("session.progress reads", () => {
 
       await controller.getGoal("s1");
       expect(progressReads()).toBe(1);
-      // The goal row stops polling once the user selects another session.
       await vi.advanceTimersByTimeAsync(PROGRESS_STALE_MS * 3);
       events("2");
       await vi.advanceTimersByTimeAsync(PROGRESS_REFRESH_MIN_MS * 3);
@@ -371,7 +362,6 @@ describe("ending a workflow", () => {
   it("clears the workflow before it stops the turn and returns a snapshot without it", async () => {
     const { controller, internals, clearWorkflow, rawControl } = endHarness();
     try {
-      // The cached snapshot still lists ralplan; the fresh read must not replay it.
       await controller.getGoal("s1");
       const goal = await controller.endWorkflow("s1", "ralplan");
       expect(goal.progress?.workflows.map((workflow) => workflow.skill)).toEqual(["autoresearch"]);

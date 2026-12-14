@@ -18,25 +18,19 @@ export interface StatusTray {
   menu: readonly StatusMenuEntry[];
 }
 
-/** What the menu bar and the Dock show; a function of the session state alone. */
 export interface DesktopStatusModel {
-  /** `null` removes the menu bar item: the preference is off. */
   tray: StatusTray | null;
-  /** The empty string clears the Dock badge. */
   badge: string;
 }
 
-/** The Electron side of the menu bar and Dock, injected so the model stays testable. */
 export interface DesktopStatusSurface {
   setTray(tray: StatusTray | null): void;
   setBadge(badge: string): void;
 }
 
-/** A menu longer than this stops being a glance; the title still counts every session. */
 export const STATUS_MENU_LIMIT = 10;
 const LABEL_LIMIT = 48;
 
-// U+FE0E asks for the text glyph; the emoji form would be coloured in the menu bar.
 const WORKING_MARK = "\u25B6\uFE0E";
 const NEEDS_INPUT_MARK = "\u26A0\uFE0E";
 
@@ -105,13 +99,6 @@ function sessionLabel(session: TrackedSession): string {
   return session.status === "failed" ? `${short} (${hostText("실패")})` : short;
 }
 
-/**
- * Applies the model to the surface, skipping the parts that did not change.
- *
- * Every row update reaches here, and most (streamed activity on a running
- * session, a rename of a finished one) leave the menu bar and the badge as they
- * were.
- */
 export function desktopStatusRenderer(
   surface: DesktopStatusSurface,
 ): (state: DesktopIntegrationState) => void {

@@ -60,7 +60,6 @@ describe("terminal keys", () => {
       kind: "send",
       data: "\x1b\r",
     });
-    // the rest of the mappings do not depend on composition state
     expect(press("ArrowLeft", { meta: true, composing: true })).toEqual({ kind: "send", data: "\x01" });
   });
 
@@ -115,7 +114,6 @@ describe("optionMetaSequence", () => {
     expect(option("Minus")).toBe("\x1b-");
     expect(option("Backslash")).toBe("\x1b\\");
     expect(option("Backquote")).toBe("\x1b`");
-    // what Shift makes of those keys depends on the layout
     expect(option("Digit1", { shift: true })).toBeNull();
     expect(option("Period", { shift: true })).toBeNull();
   });

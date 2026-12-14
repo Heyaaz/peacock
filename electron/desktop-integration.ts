@@ -5,7 +5,6 @@ import {
   type SessionAttention,
 } from "../shared/desktop-integration.js";
 
-/** The slice of Electron's `powerSaveBlocker` this module uses, so tests can fake it. */
 export interface PowerSaveApi {
   start(type: "prevent-app-suspension"): number;
   stop(id: number): void;
@@ -20,7 +19,6 @@ export type TrackedSession = Pick<
 export interface DesktopIntegrationOptions {
   power: PowerSaveApi;
   preferences: DesktopIntegrationPreferences;
-  /** Called after any change to the tracked sessions or the preferences. */
   onChange?: (state: DesktopIntegrationState) => void;
 }
 
@@ -30,13 +28,6 @@ export interface DesktopIntegrationState {
   preferences: DesktopIntegrationPreferences;
 }
 
-/**
- * Main-process view of what the sessions are doing, for the surfaces outside the
- * window: power management now, the menu bar and Dock badge on top of it.
- *
- * It follows the same event stream the windows read rather than polling the
- * runtime, so the badge and the rail cannot disagree about a session.
- */
 export class DesktopIntegration {
   private readonly sessions = new Map<string, TrackedSession>();
   private preferences: DesktopIntegrationPreferences;
@@ -47,7 +38,6 @@ export class DesktopIntegration {
     this.preferences = options.preferences;
   }
 
-  /** Rows the runtime already had before this process subscribed to its events. */
   seed(sessions: readonly AgentSession[]): void {
     for (const session of sessions)
       if (!this.sessions.has(session.id)) this.sessions.set(session.id, track(session));
@@ -60,8 +50,6 @@ export class DesktopIntegration {
     } else if (event.type === "session.deleted") {
       this.sessions.delete(event.sessionId);
     } else if (event.type === "session.activity") {
-      // Activity carries the unread flag without a full row; the next row update
-      // would bring it too, but the badge should not wait for that.
       const current = this.sessions.get(event.sessionId);
       if (!current || current.unread === event.unread) return;
       this.sessions.set(event.sessionId, { ...current, unread: event.unread });
@@ -84,7 +72,6 @@ export class DesktopIntegration {
     };
   }
 
-  /** Whether this process currently holds the sleep assertion. */
   preventingSleep(): boolean {
     return (
       this.blockerId !== undefined && this.options.power.isStarted(this.blockerId)

@@ -22,7 +22,6 @@ export function useSideChat(
   );
   const { threads: sideThreads, askSide, retrySide, clearSide } = useSideQuestions(askSideBackend);
 
-  // ⌘⇧B: the side chat panel.
   useEffect(() => {
     if (!askSideBackend) return;
     function onSideShortcut(event: globalThis.KeyboardEvent): void {
@@ -39,8 +38,6 @@ export function useSideChat(
     return () => window.removeEventListener("keydown", onSideShortcut);
   }, [askSideBackend]);
 
-  // GJC advertises `/btw` only when it has `btw.ask`. Until the list arrives the
-  // question is tried and any refusal is shown in the panel.
   const sideUnsupported =
     askSideBackend !== undefined &&
     !commandsPending &&

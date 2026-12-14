@@ -39,7 +39,6 @@ describe("OmpRpcSessionStore", () => {
     const record = store.create({ title: "chat", workspace: "/tmp/work" });
     expect(store.reportSession(record.id, { sessionFile: "/tmp/s/a.jsonl", ompSessionId: "01a2103a-b2a8-7412" })).toBe(true);
     expect(store.reportSession(record.id, { sessionFile: "/tmp/s/a.jsonl" })).toBe(false);
-    // a relative path or an odd id is not taken
     expect(store.reportSession(record.id, { sessionFile: "rel.jsonl", ompSessionId: "bad id" })).toBe(false);
     store.rename(record.id, "renamed");
     store.touch(record.id);
@@ -67,7 +66,6 @@ describe("OmpRpcSessionStore", () => {
       JSON.stringify({ sessions: [good, { id: "terminal-1", title: "x", workspace: "/tmp", createdAt: "" }, { ...good, id: "omp-x" }, null] }),
     );
     const store = new OmpRpcSessionStore(directory);
-    // the bad launch is dropped, the record kept
     expect(store.list()).toEqual([{ id: good.id, title: "ok", workspace: "/tmp", createdAt: good.createdAt }]);
     expect(JSON.parse(readFileSync(path.join(directory, "omp-rpc-sessions.json"), "utf8")).sessions).toHaveLength(4);
   });

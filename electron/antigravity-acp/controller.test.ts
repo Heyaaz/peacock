@@ -64,19 +64,12 @@ class FakeProcess implements AcpProcess {
   readonly permissionAnswered: Promise<void>;
   private resolvePermission!: () => void;
   promptText: string | undefined;
-  /** Every prompt the controller sent, in order. */
   readonly prompts: string[] = [];
-  /** The `session/cancel` notifications the controller sent. */
   readonly cancels: unknown[] = [];
-  /** Holds each prompt open until `finishPrompt`, as a turn doing real work does. */
   holdPrompts = false;
-  /** Refuses `session/load` with -32002, as an agent that pruned the conversation does. */
   failLoad = false;
-  /** Ends the prompt without answering the permission card, as a turn that moved on does. */
   abandonPermission = false;
-  /** Sent with each prompt while set, as the agent's question form would be. */
   elicit?: { message: string; schema: Record<string, unknown> };
-  /** Answers this fake received from the client, by the request id they answer. */
   readonly responses = new Map<string | number, unknown>();
   private readonly responseWaiters = new Map<string | number, (result: unknown) => void>();
   private readonly pendingPrompts: { id: string | number | undefined; text: string }[] = [];
@@ -105,14 +98,12 @@ class FakeProcess implements AcpProcess {
     this.stdout.emit("data", Buffer.from(`${JSON.stringify(message)}\n`));
   }
 
-  /** Answers the held prompt, as the agent does when it finishes or is cancelled. */
   finishPrompt(stopReason = "end_turn"): void {
     const pending = this.pendingPrompts.shift();
     if (!pending) return;
     this.send({ jsonrpc: "2.0", id: pending.id, result: { stopReason } });
   }
 
-  /** The client's answer to a request this fake sent, once it lands. */
   responseFor(id: string | number): Promise<unknown> {
     if (this.responses.has(id)) return Promise.resolve(this.responses.get(id));
     const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -120,7 +111,6 @@ class FakeProcess implements AcpProcess {
     return promise;
   }
 
-  /** An agent message that arrives with no prompt running, as a background wake does. */
   background(messageId: string, text: string): void {
     this.send({
       jsonrpc: "2.0",
@@ -191,7 +181,6 @@ class FakeProcess implements AcpProcess {
     }
     if (method === "session/cancel") {
       this.cancels.push(params);
-      // The real agent ends every prompt open in the turn as cancelled.
       while (this.pendingPrompts.length > 0) this.finishPrompt("cancelled");
       return;
     }
@@ -311,7 +300,6 @@ function eventSignal(events: AgentEvent[]) {
   };
 }
 
-/** Lets every microtask already queued (a turn's own continuation) run. */
 async function flushTasks(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setImmediate(resolve);
@@ -472,7 +460,6 @@ describe("AntigravityAcpController", () => {
     await expect(controller.steerSession(created.id, { text: "/steer change direction", images: [], files: [] })).resolves.toBe("steer");
     await flushTasks();
 
-    // The steer is a second prompt into the same turn: nothing is cancelled.
     expect(process.cancels).toHaveLength(0);
     expect(process.prompts).toHaveLength(2);
     expect(process.prompts[1]).toContain("change direction");
@@ -483,10 +470,8 @@ describe("AntigravityAcpController", () => {
     const users = async () => (await controller.getTranscript(created.id))
       .filter((item) => item.kind === "message" && item.role === "user")
       .map((item) => (item.kind === "message" ? item.content : ""));
-    // agy has not taken the steer up yet, so it is not in the conversation.
     expect(await users()).toEqual(["start the work"]);
 
-    // agy's next step is the evidence it read the steer: the user row lands first.
     process.background("after-steer", "on it");
     await signal.wait(
       (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "change direction",
@@ -496,8 +481,6 @@ describe("AntigravityAcpController", () => {
       .flatMap((item) => (item.kind === "message" ? [item.content] : []));
     expect(contents.indexOf("change direction")).toBeLessThan(contents.indexOf("on it"));
 
-    // The main prompt's reply ends first. The steer is still in flight, so the
-    // session stays running and the queued follow-up must not start yet.
     process.finishPrompt();
     await flushTasks();
     expect((await controller.listSessions()).find((session) => session.id === created.id)?.status).toBe("running");
@@ -505,7 +488,6 @@ describe("AntigravityAcpController", () => {
       (item) => item.kind === "message" && item.role === "user" && item.content === "later",
     )).toBe(false);
 
-    // The steer's reply closes the turn, then the queued follow-up opens its own.
     process.finishPrompt();
     await signal.wait(
       (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "later",
@@ -532,7 +514,6 @@ describe("AntigravityAcpController", () => {
     await signal.wait(
       (event) => event.type === "transcript.appended" && event.item.kind === "message" && event.item.role === "user" && event.item.content === "change direction",
     );
-    // The steer opens its own turn as a fresh prompt instead of waiting for a step.
     expect(process.prompts).toHaveLength(3);
     expect(process.prompts[2]).toContain("change direction");
     expect((await controller.listSessions()).find((session) => session.id === created.id)?.status).toBe("running");
@@ -606,7 +587,6 @@ describe("AntigravityAcpController", () => {
     await flushTasks();
     expect(process.cancels).toHaveLength(1);
     expect(process.prompts).toHaveLength(1);
-    // A stop is not a finished turn: no completed ping and nothing to report.
     expect(events.some((event) => event.type === "session.activity")).toBe(false);
     expect(await controller.listQueuedMessages(created.id)).toEqual([]);
     expect((await controller.getTranscript(created.id)).some((item) => item.kind === "notice")).toBe(false);
@@ -648,7 +628,6 @@ describe("AntigravityAcpController", () => {
     expect((await controller.getTranscript(created.id)).some(
       (item) => item.kind === "question" && item.id === pending[0]!.id && item.status === "answered" && item.answerSummary === "balanced",
     )).toBe(true);
-    // The form is still open until every field has an answer.
     expect(process.responses.has(900)).toBe(false);
 
     await controller.answerQuestion(created.id, pending[1]!.id, { selected: ["No"] });

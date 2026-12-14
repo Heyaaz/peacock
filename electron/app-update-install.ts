@@ -9,14 +9,11 @@ import type {
   AvailableAppUpdate,
 } from "../shared/app-update.js";
 
-/** A release the updater cannot install from inside the running app. */
 export class AppUpdateInstallError extends Error {}
 
 export interface AppUpdateInstallOptions {
   status: AvailableAppUpdate;
-  /** The .app bundle this process was started from. */
   bundlePath: string;
-  /** The directory a work folder may be made in; the bundle's sibling is not. */
   tempRoot: string;
   download: (url: string, file: string) => Promise<void>;
   readText: (url: string) => Promise<string>;
@@ -26,18 +23,11 @@ export interface AppUpdateInstallOptions {
   pid: number;
 }
 
-/** The first SHA-256 hex digest in a `.sha256` file (`<digest>  <name>`). */
 export function parseChecksum(text: string): string | undefined {
   const digest = text.trim().split(/\s+/u)[0];
   return digest && /^[0-9a-f]{64}$/iu.test(digest) ? digest.toLowerCase() : undefined;
 }
 
-/**
- * Replaces the running bundle once this process has exited, then reopens it.
- *
- * Arguments: pid, bundle, staged bundle, work directory. The old bundle is only
- * removed after the new one is in place, so a failed copy leaves the app usable.
- */
 export const SWAP_SCRIPT = `#!/bin/sh
 set -u
 PID="$1"
@@ -60,11 +50,6 @@ rm -rf "$OLD" "$WORK"
 open "$TARGET"
 `;
 
-/**
- * Downloads the release archive, checks it against the published SHA-256, stages
- * the bundle, and hands the swap to a detached script that waits for this process
- * to exit. The caller quits the app after this resolves.
- */
 export async function installAppUpdate(
   options: AppUpdateInstallOptions,
 ): Promise<AppUpdateInstallResult> {

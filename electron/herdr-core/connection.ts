@@ -3,18 +3,6 @@
  * (server/herdr-core/connection.ts). Bun's web ReadableStream transport became a Node
  * AsyncIterable (a child's stdout or a net.Socket), and Promise.withResolvers a local helper.
  */
-/**
- * One framed connection to herdr-core (`hc`), the runtime the Herdr desktop app runs its
- * terminals on. It goes through `hc connect`, which speaks hc's protocol over stdin/stdout and
- * resolves the core's endpoint the way every hc command does (HC_SESSION, HC_SOCKET, its config),
- * so this side never guesses a socket path.
- *
- * The protocol (herdr-core schema/README.md, generation 1): a `hello` line in plain JSON-RPC
- * switches the connection to framed mode, where every frame is
- * `[channel u32 LE][kind u8][len u32 LE][payload]`. Channel 0 carries JSON-RPC both ways and its
- * calls run side by side; `terminal.attach` and `events.subscribe` answer with a channel of their
- * own, which carries the stream (raw terminal bytes, or one JSON-RPC notification per line).
- */
 
 import type { HcMethod, HcMethods } from "./hc-api.generated.js";
 
@@ -40,7 +28,6 @@ export const HC_GENERATION = 1;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const HELLO_TIMEOUT_MS = 10_000;
 const HEADER_BYTES = 9;
-/** hc's own ceiling for one frame's payload, and for the plain hello line before framing */
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 
 export const FRAME_DATA = 0;
@@ -49,18 +36,10 @@ export const FRAME_CLOSE = 2;
 export const FRAME_RESIZE = 3;
 export const FRAME_FOCUS = 4;
 export const FRAME_FACTS = 5;
-/**
- * Reply bytes the viewer's terminal made itself (a query's answer), not anyone typing: hc passes
- * them to the program as DATA but does not count them as the viewer's activity. Only on a stream
- * both ends confirmed it for (`Channel.automaticInput`): a core that does not know the kind drops
- * the frame, and the bytes with it.
- */
 export const FRAME_AUTOMATIC_INPUT = 6;
-/** The hello feature a core names when it takes FRAME_AUTOMATIC_INPUT. */
 export const AUTOMATIC_INPUT_FEATURE = "automatic_input";
 
 export class HcError extends Error {
-  /** hc's stable `data.kind` (`not_found`, `blocked`, `unavailable`, …), or this side's own */
   readonly kind: string;
 
   constructor(kind: string, message: string) {
@@ -70,7 +49,6 @@ export class HcError extends Error {
   }
 }
 
-/** An error answer from the core, rather than a local failure to receive the answer. */
 export class HcReplyError extends HcError {}
 
 export function encodeFrame(channel: number, kind: number, payload: Uint8Array | string): Uint8Array {
@@ -86,10 +64,6 @@ export function encodeFrame(channel: number, kind: number, payload: Uint8Array |
 
 export interface Frame { channel: number; kind: number; payload: Uint8Array }
 
-/**
- * A length past
- * hc's ceiling cannot be a frame of this protocol: `onInvalid` hears it once and the reader stops.
- */
 export function makeFrameReader(onFrame: (frame: Frame) => void, onInvalid: (reason: string) => void): (chunk: Uint8Array) => void {
   let pending = new Uint8Array(0);
   let failed = false;
@@ -116,39 +90,25 @@ export function makeFrameReader(onFrame: (frame: Frame) => void, onInvalid: (rea
       onFrame({ channel: view.getUint32(0, true), kind: buffer[offset + 4]!, payload });
       offset += HEADER_BYTES + length;
     }
-    // the stdout pipe may reuse its buffer: keep a copy of the partial tail
     pending = buffer.slice(offset);
   };
 }
 
 export interface ChannelHandlers {
   onData: (payload: Uint8Array) => void;
-  /** the stream is over: hc's JSON reason when it sent one, or this side's when the line went */
   onClose: (reason: Record<string, unknown> | null) => void;
   credit?: "auto" | "manual";
 }
 
 export interface Channel {
   readonly id: number;
-  /**
-   * Whether hc takes FRAME_AUTOMATIC_INPUT on this stream: its hello named the feature and its
-   * attach answer confirmed it, as hc's protocol requires before a client may send the kind.
-   */
   readonly automaticInput: boolean;
   write: (payload: Uint8Array | string) => void;
-  /** Reply bytes the viewer's terminal made itself: FRAME_AUTOMATIC_INPUT where confirmed, else plain DATA as before. */
   writeAutomatic: (payload: Uint8Array | string) => void;
-  /** the viewer's grid; hc takes it as the terminal's size, this being the last active viewer */
   resize: (cols: number, rows: number) => void;
   credit: (bytes: number) => void;
-  /** the viewer gained or lost focus: gaining it makes this viewer the active one */
   focus: (focused: boolean) => void;
-  /** what the viewer's own terminal looks like (hc's `Display`: `fg`, `bg`, `cursor` as `#rrggbb`, `cell` in pixels) */
   facts: (display: Record<string, unknown>) => void;
-  /**
-   * Detaches; settles once hc answered with its own CLOSE (what was written before has gone in), the
-   * line ended, or `DEFAULT_TIMEOUT_MS` passed with no answer, which says nothing of hc's side.
-   */
   close: () => Promise<void>;
 }
 
@@ -161,12 +121,10 @@ interface PendingCall {
 
 interface OpenChannel {
   handlers: ChannelHandlers;
-  /** this side sent CLOSE: hc's answering CLOSE settles it, and the stream's last bytes go unheard */
   closing?: () => void;
 }
 
 export interface HcTransport {
-  /** What hc writes: a child's stdout, a socket, or a test's generator. */
   readable: AsyncIterable<Uint8Array>;
   write: (bytes: Uint8Array) => void;
   exited: Promise<unknown>;
@@ -178,24 +136,16 @@ interface Line {
   hello: Promise<HelloInfo>;
   pending: Map<number, PendingCall>;
   channels: Map<number, OpenChannel>;
-  /** frames on a channel whose call has not been answered yet: hc may send a stream's first frames before its reply */
   early: Map<number, Frame[]>;
   abandoned: Set<number>;
   heardAt: number;
   dead: boolean;
 }
 
-/** What the core answered hello with: what it can do is read from `methods` and `features`, never from `version`. */
 export interface HelloInfo { version: string; core: { id: string; name: string }; methods: string[]; features: string[] }
 
-/** What an HcConnection may be told beyond its transport; without them it keeps its defaults. */
 export interface HcConnectionOptions {
-  /** how long hello and each call wait for hc (default 10 s); a call's own `timeoutMs` still wins */
   timeoutMs?: number;
-  /**
-   * told once per line, first, when the line ends: the kind it ended for (`closed`, `timeout`,
-   * `bad_frame`, `bad_hello`), before its waiting calls are failed and its channels hear `connection_lost`
-   */
   onEnd?: (kind: string, message: string) => void;
 }
 
@@ -225,7 +175,6 @@ export class HcConnection {
   async open<M extends HcStreamMethod>(method: M, params: HcMethods[M]["params"], handlers: ChannelHandlers, timeoutMs = this.timeoutMs): Promise<{ result: HcMethods[M]["result"]; channel: Channel }> {
     const line = this.current();
     const result = await this.request<HcMethods[M]["result"]>(method, { ...params }, timeoutMs, handlers, line);
-    // framed mode always answers with a channel (only plain mode's subscribe has none)
     const id = result.channel as number;
     const live = () => !line.dead && line.channels.get(id)?.closing === undefined;
     const features = (await line.hello).features;
@@ -268,7 +217,6 @@ export class HcConnection {
             return promise;
           }
           const { promise, resolve } = deferred<void>();
-          // a CLOSE hc never answers still lets the caller go: the channel is forgotten, as if answered
           const timer = setTimeout(() => {
             if (line.channels.get(id) !== open) return;
             line.channels.delete(id);
@@ -302,7 +250,6 @@ export class HcConnection {
       }
       line.pending.delete(id);
       reject(new HcError("timeout", `hc ${method} timed out after ${timeoutMs}ms`));
-      // a slow answer (a send waiting for quiet) is no fault of the line; a line that said nothing since is wedged
       if (line.heardAt < sentAt) this.end(line, "timeout", "hc stopped answering");
     }, timeoutMs);
     line.pending.set(id, { resolve: resolve as (result: unknown) => void, reject, timer, ...(channel ? { channel } : {}) });
@@ -323,7 +270,6 @@ export class HcConnection {
     if (this.line && !this.line.dead) return this.line;
     const transport = this.spawn();
     const { promise: hello, resolve: helloDone, reject: helloFailed } = deferred<HelloInfo>();
-    // a hello nobody awaited yet must not surface as an unhandled rejection
     hello.catch(() => {});
     const line: Line = { transport, hello, pending: new Map(), channels: new Map(), early: new Map(), abandoned: new Set(), heardAt: performance.now(), dead: false };
     this.line = line;
@@ -344,7 +290,6 @@ export class HcConnection {
           if (line.dead) break;
           line.heardAt = performance.now();
           if (framed) { readFrame(value); continue; }
-          // the hello's answer is the one plain line; every byte after its newline is framed
           const end = value.indexOf(0x0a);
           plain += decoder.decode(end === -1 ? value : value.subarray(0, end), { stream: end === -1 });
           if (plain.length > MAX_PAYLOAD_BYTES) { fail("bad_hello", "hc's hello answer is over its size limit"); return; }
@@ -376,12 +321,10 @@ export class HcConnection {
         if (frame.kind === FRAME_CLOSE) line.abandoned.delete(frame.channel);
         return;
       }
-      // not ours yet: kept for the call whose answer names this channel (hc stops sending past its credit window)
       line.early.set(frame.channel, [...(line.early.get(frame.channel) ?? []), frame]);
       return;
     }
     if (frame.kind === FRAME_DATA) {
-      // credit back what was taken: hc holds a stream at 256 KiB unacknowledged
       if (!open.closing) {
         if (open.handlers.credit !== "manual") line.transport.write(encodeFrame(frame.channel, FRAME_CREDIT, credit(frame.payload.length)));
         open.handlers.onData(frame.payload);
@@ -405,7 +348,6 @@ export class HcConnection {
     const call = line.pending.get(message.id);
     const answered = "result" in message && typeof message.result === "object" && message.result !== null && "channel" in message.result ? message.result.channel : undefined;
     if (!call) {
-      // a stream whose call gave up waiting: nobody reads it, so hc is told to end it
       if (typeof answered === "number") {
         line.early.delete(answered);
         line.abandoned.add(answered);

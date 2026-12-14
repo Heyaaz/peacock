@@ -37,7 +37,6 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
   }
 }
 
-/** How long "복사했습니다" stays on the button. */
 const COPIED_MS = 2000;
 
 export function AppErrorScreen({
@@ -48,7 +47,6 @@ export function AppErrorScreen({
 }: {
   error: unknown;
   componentStack?: string;
-  /** The desktop host's settings bridge; absent in a plain browser window. */
   bridge?: SettingsDesktopBridge;
   onReload?: () => void;
 }) {
@@ -59,7 +57,6 @@ export function AppErrorScreen({
   const reload = useRef<HTMLButtonElement>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
 
-  // The first thing to reach is the way out, by keyboard too.
   useEffect(() => {
     reload.current?.focus();
   }, []);

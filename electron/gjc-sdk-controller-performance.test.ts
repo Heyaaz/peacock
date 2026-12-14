@@ -198,7 +198,6 @@ describe("session read performance", () => {
     const root = await mkdtemp(path.join(tmpdir(), "broker-index-"));
     const previous = process.env.GJC_CODING_AGENT_DIR;
     process.env.GJC_CODING_AGENT_DIR = root;
-    // GJC 0.18.12: <agentDir>/sdk/sessions/index.jsonl, not <agentDir>/sessions/.
     const index = path.join(root, "sdk", "sessions", "index.jsonl");
     const snapshot = path.join(root, "sdk", "sessions", "index.snapshot.json");
     const legacy = path.join(root, "sessions", "index.jsonl");
@@ -231,13 +230,10 @@ describe("session read performance", () => {
       await writeFile(index, "{\"sessionId\":\"s1\"}\n{\"sessionId\":\"s2\"}\n");
       await controller.listSessions();
       expect(list).toHaveBeenCalledTimes(3);
-      // A delete or fork still has to see the broker, not the discovery cache.
       expect(await state.brokerSessions()).toEqual([
         expect.objectContaining({ sessionId: "s1" }),
       ]);
       expect(list).toHaveBeenCalledTimes(4);
-      // The delete prompt words itself from the unchanged index; the delete
-      // that follows asks the broker again.
       state.gjcHostProcess = vi.fn(async (pid: number) => ({ pid }));
       list.mockResolvedValue([
         { sessionId: "s1", repo: "/repo", live: true, deleted: false, endpointGeneration: 1, pid: 41 },

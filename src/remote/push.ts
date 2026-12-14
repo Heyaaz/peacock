@@ -1,20 +1,11 @@
 import { REMOTE_PUSH_API } from "../../shared/remote-push";
 import { t } from "../i18n";
 
-/**
- * The phone's half of Web Push (#305): whether this browser can receive a
- * notice at all, and turning notices on and off with the host.
- *
- * The browser APIs come in through small interfaces so the switch can be tested
- * without a real push service, and so nothing here runs on the desktop build.
- */
 
 export interface PushEnvironment {
   userAgent: string;
   maxTouchPoints: number;
-  /** Opened from a home-screen icon rather than a browser tab. */
   standalone: boolean;
-  /** The page can register a service worker and subscribe to push. */
   pushCapable: boolean;
 }
 
@@ -36,7 +27,6 @@ export function browserPushEnvironment(): PushEnvironment {
   };
 }
 
-/** iPhone and iPad, including an iPad that asks for the desktop site and calls itself a Mac. */
 export function isAppleMobile(environment: PushEnvironment): boolean {
   return (
     /iPhone|iPad|iPod/u.test(environment.userAgent) ||
@@ -46,13 +36,6 @@ export function isAppleMobile(environment: PushEnvironment): boolean {
 
 export type PushAvailability = "available" | "needs-home-screen" | "unsupported";
 
-/**
- * Whether this browser can be asked for notices.
- *
- * iOS (16.4 and later) gives push only to a web app opened from the home screen,
- * whichever browser added it; a Safari or Chrome tab does not even expose the
- * API. Saying "add it to your home screen" there is more useful than "unsupported".
- */
 export function pushAvailability(environment: PushEnvironment): PushAvailability {
   if (isAppleMobile(environment) && !environment.standalone) return "needs-home-screen";
   return environment.pushCapable ? "available" : "unsupported";
@@ -76,13 +59,10 @@ export interface PushRegistrationHandle {
 export interface PushBrowser {
   permission(): NotificationPermission | "unsupported";
   requestPermission(): Promise<NotificationPermission>;
-  /** The worker already installed, without waiting: for reading the current state. */
   existingRegistration(): Promise<PushRegistrationHandle | undefined>;
-  /** The worker, installed and active: subscribing needs one. */
   registration(): Promise<PushRegistrationHandle>;
 }
 
-/** The part of the remote client the switch uses: authenticated requests to the host. */
 export interface PushHostClient {
   request<T>(path: string, init?: RequestInit): Promise<T>;
 }
@@ -96,12 +76,9 @@ export function browserPush(): PushBrowser {
     existingRegistration: async () =>
       ("serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined) ?? undefined,
     registration: async () => {
-      // main.tsx registers the worker on load. Registering the same script again
-      // returns that registration, and covers a tap that comes before load.
       await navigator.serviceWorker.register("/sw.js");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        // `ready` never settles for a worker that failed to install, so it gets a deadline.
         return await Promise.race([
           navigator.serviceWorker.ready,
           new Promise<never>((_resolve, reject) => {
@@ -120,13 +97,6 @@ export function browserPush(): PushBrowser {
 
 export const PUSH_TEXT_MESSAGE = "peacock:push-text";
 
-/**
- * The sentences the service worker shows, in the app's language.
- *
- * The push itself carries only a kind, and the worker cannot read the language
- * setting, so the app hands these over. They name no session on purpose: a
- * lock screen is not a place for the work's title.
- */
 export function pushNotificationText() {
   const open = t("눌러서 세션을 엽니다.");
   return {
@@ -158,7 +128,6 @@ export async function fetchPushKey(client: PushHostClient): Promise<string> {
   return body.publicKey;
 }
 
-/** The host's base64url key as the bytes `applicationServerKey` takes. */
 export function decodeServerKey(key: string): Uint8Array<ArrayBuffer> {
   const base64 = key.replace(/-/gu, "+").replace(/_/gu, "/");
   const binary = atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "="));
@@ -167,7 +136,6 @@ export function decodeServerKey(key: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** False only when the browser says which key it subscribed with and it is not this one. */
 function subscribedWith(subscription: PushSubscriptionHandle, key: Uint8Array): boolean {
   const current = subscription.options?.applicationServerKey;
   if (!current) return true;
@@ -183,14 +151,6 @@ export function registerWithHost(client: PushHostClient, subscription: PushSubsc
   });
 }
 
-/**
- * Turns notices on. Call it straight from the tap, before anything else is
- * awaited: iOS shows the permission prompt only inside the user's gesture, so
- * asking is the first thing this does.
- *
- * A subscription made for a different host key (the host lost its key file) is
- * replaced; the browser refuses a second key on the same subscription.
- */
 export async function enablePush(client: PushHostClient, browser: PushBrowser, knownKey?: string): Promise<void> {
   const permission = await browser.requestPermission();
   if (permission !== "granted") throw new PushPermissionError(permission);
@@ -206,11 +166,6 @@ export async function enablePush(client: PushHostClient, browser: PushBrowser, k
   await registerWithHost(client, subscription);
 }
 
-/**
- * Turns notices off. The browser drops the subscription whatever the host
- * answers: once it is gone, a host that missed the request gets 410 on its next
- * push and forgets the endpoint itself.
- */
 export async function disablePush(client: PushHostClient, browser: PushBrowser): Promise<void> {
   const registration = await browser.existingRegistration();
   const subscription = await registration?.pushManager.getSubscription();
@@ -225,7 +180,6 @@ export async function disablePush(client: PushHostClient, browser: PushBrowser):
   await subscription.unsubscribe().catch(() => false);
 }
 
-/** This browser's live subscription, if notices are on. */
 export async function currentPushSubscription(browser: PushBrowser): Promise<PushSubscriptionHandle | undefined> {
   if (browser.permission() !== "granted") return undefined;
   const registration = await browser.existingRegistration();

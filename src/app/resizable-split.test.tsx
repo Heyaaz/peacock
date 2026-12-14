@@ -18,7 +18,6 @@ let frames: Array<() => void> = [];
 beforeEach(() => {
   observers = [];
   frames = [];
-  // a layout engine this test does not have: it says how wide the row is and when that changes
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -49,7 +48,6 @@ function setRowWidth(width: number): void {
   Object.defineProperty(row, "clientWidth", { configurable: true, value: width });
 }
 
-/** The window is dragged to another width: the row's observer reports it. */
 async function resizeRow(width: number): Promise<void> {
   setRowWidth(width);
   await act(async () => {
@@ -98,7 +96,6 @@ function pointer(type: string, clientX: number, extra: PointerEventInit = {}): v
   );
 }
 
-/** The frame the browser draws next: the moves folded into it are applied. */
 async function nextFrame(): Promise<void> {
   const due = frames;
   frames = [];
@@ -220,13 +217,11 @@ describe("dragging", () => {
       pointer("pointermove", 850);
       pointer("pointermove", 800);
     });
-    // three moves, one frame of work
     expect(frames).toHaveLength(1);
     expect(width()).toBe(440);
     await nextFrame();
     expect(width()).toBe(540);
     expect(handle()!.hasAttribute("data-dragging")).toBe(true);
-    // nothing is kept while it is held
     expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBeNull();
     await act(async () => pointer("pointerup", 800));
     expect(width()).toBe(540);
@@ -249,7 +244,6 @@ describe("dragging", () => {
 
   it("counts the shell's zoom, read from how large the panel is drawn", async () => {
     await mount(1400);
-    // 440 CSS pixels drawn at 1.1: 484 screen pixels
     slot().getBoundingClientRect = () => ({ width: 484 }) as DOMRect;
     await act(async () => pointer("pointerdown", 900));
     await act(async () => pointer("pointermove", 790));
@@ -312,7 +306,6 @@ describe("a window too narrow for both", () => {
     await resizeRow(1400);
     expect(onOverlayChange).toHaveBeenLastCalledWith(false);
     expect(handle()).not.toBeNull();
-    // the same element, mounted once: a page in the browser is not reloaded by the window changing
     expect(slot()).toBe(element);
     expect(mounts()).toBe(1);
     expect(slot().querySelector(".inspector")).not.toBeNull();
@@ -360,7 +353,6 @@ describe("closing the panel", () => {
 });
 
 describe("other panels in the row", () => {
-  /** A fixed panel the way the diff is: it takes the width it is drawn at and does not grow. */
   function fixedPanel(drawnAt: number, init: { grows?: boolean; position?: string; hidden?: boolean } = {}): HTMLElement {
     const element = document.createElement("aside");
     element.className = "diff-panel";
@@ -392,7 +384,6 @@ describe("other panels in the row", () => {
   const slots = (): HTMLElement[] => [...row.querySelectorAll<HTMLElement>(".side-panel-slot")];
   const overlays = (): boolean[] => slots().map((element) => element.className.includes("--overlay"));
 
-  /** The panels draw their widths into the elements this test mounted: they have no layout engine to do it. */
   function drawSlotsAtTheirWidths(): void {
     for (const element of slots())
       Object.defineProperty(element, "offsetWidth", { configurable: true, value: Number.parseInt(element.style.width, 10) });
@@ -402,7 +393,6 @@ describe("other panels in the row", () => {
     await mount(1180, { kind: "inspector" });
     row.append(fixedPanel(420));
     await resizeRow(1180);
-    // 1180 - 420 = 760, which is 724 and more
     expect(handle()).not.toBeNull();
     expect(handle()!.getAttribute("aria-valuemax")).toBe("356");
   });
@@ -411,7 +401,6 @@ describe("other panels in the row", () => {
     const onOverlayChange = vi.fn();
     await mount(1100, { kind: "browser", onOverlayChange });
     expect(handle()).not.toBeNull();
-    // the diff takes 300 and still leaves 800, and a second fixed panel takes what the rest would need
     row.append(fixedPanel(300));
     await resizeRow(1100);
     expect(handle()).not.toBeNull();
@@ -420,7 +409,6 @@ describe("other panels in the row", () => {
     expect(handle()).toBeNull();
     expect(slot().className).toContain("side-panel-slot--overlay");
     expect(onOverlayChange).toHaveBeenLastCalledWith(true);
-    // laid over the conversation it is as wide as it would be beside, not cut to what is left
     expect(width()).toBe(440);
   });
 
@@ -440,12 +428,10 @@ describe("other panels in the row", () => {
     expect(handle()).not.toBeNull();
     await act(async () => {
       row.append(fixedPanel(500));
-      // the row's size is the same; only its set of children changed
       await Promise.resolve();
     });
     await resizeRow(1100);
     expect(handle()).toBeNull();
-    // and notices it go away
     await act(async () => {
       row.querySelector(".diff-panel")!.remove();
       await Promise.resolve();
@@ -455,12 +441,10 @@ describe("other panels in the row", () => {
   });
 
   it("makes the later of two panels give way, so the conversation keeps its floor with both open", async () => {
-    // the inspector is earlier in the row than the browser: 1180 leaves room for it and a conversation...
     await mountPanels(1180, "inspector", "browser");
     drawSlotsAtTheirWidths();
     await resizeRow(1180);
     expect(overlays()).toEqual([false, false]);
-    // ...but not once the diff takes 420 as well: the browser, the later one, is laid over the conversation
     row.append(fixedPanel(420));
     await resizeRow(1180);
     drawSlotsAtTheirWidths();
@@ -478,7 +462,6 @@ describe("other panels in the row", () => {
       await resizeRow(1100);
       seen.push(overlays().join());
     }
-    // the first panel keeps the room it asked for and the second gives way; the answer stops changing
     expect(seen.slice(2)).toEqual(Array(4).fill("false,true"));
   });
 });

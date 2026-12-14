@@ -29,27 +29,9 @@ import {
 } from "./repo-service.js";
 import type { CommandOptions, CommandRunner, CommandResult } from "./repo-service.js";
 
-/**
- * Looking up and opening the pull request of a session's branch.
- *
- * This is the one place the app writes to GitHub, and it is a service of its own so
- * that `RepoService` stays what its contract says: reads only. It reuses that module's
- * remote reading, failure classification and redaction, and adds what a write needs.
- * `gh` is never allowed to stop and ask (there is nobody at a terminal), the body goes
- * in a file so no text of the person's can become an argument, and creating gets a
- * longer limit than the reads around it.
- *
- * Nothing here confirms anything: the caller asks the person first, with the target
- * from `findPull`, and `createPull` refuses if the target changed in between.
- */
 
-/** Reads keep the runner's own limit; opening a pull request waits on GitHub's write path. */
 export const PULL_REQUEST_CREATE_TIMEOUT_MS = 90_000;
 
-/**
- * What `gh` and Git are told so that neither prompts. `GH_HOST` pins github.com, the only host
- * a remote is recognised for, so a stray setting cannot send the call to another server.
- */
 const NON_INTERACTIVE: Readonly<Record<string, string>> = Object.freeze({
   GH_PROMPT_DISABLED: "1",
   GH_NO_UPDATE_NOTIFIER: "1",
@@ -64,15 +46,10 @@ const LISTED_PULLS = 20;
 const PULL_URL = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)[ \t]*$/mu;
 
 export interface PullRequestServiceOptions {
-  /** Git binary; defaults to the one on PATH. */
   gitExecutable?: string;
-  /** GitHub CLI binary; defaults to the one on PATH. */
   ghExecutable?: string;
-  /** The command runner; the shipped one spawns real processes. */
   run?: CommandRunner;
-  /** Limit of `gh pr create`. */
   createTimeoutMs?: number;
-  /** Where the body file is written; the system's temporary folder by default. */
   tempRoot?: string;
 }
 
@@ -80,7 +57,6 @@ type Probe =
   | { kind: "default-branch" }
   | { kind: "found"; target: PullRequestTarget; pull: GithubPullSummary | null };
 
-/** What GitHub allows in an owner or repository name; anything else is never handed to `gh` as an argument. */
 const GITHUB_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
 function repositoryName(owner: string, name: string): string {
@@ -104,7 +80,6 @@ function sameTarget(left: PullRequestTarget, right: PullRequestTarget): boolean 
   );
 }
 
-/** A summary built from what `gh pr create` printed, for when reading the new pull request back fails. */
 function createdSummary(url: string, number: number, title: string, target: PullRequestTarget): GithubPullSummary {
   return {
     number,
@@ -136,10 +111,6 @@ export class PullRequestService {
     this.tempRoot = options.tempRoot ?? os.tmpdir();
   }
 
-  /**
-   * Where the worktree's branch would open a pull request, whether one is open already,
-   * whether the branch is pushed, and what a new one could start with. Reads only.
-   */
   async findPull(worktree: string): Promise<PullRequestQuery<PullRequestStatus>> {
     let branch: string;
     let remoteName: string;
@@ -170,10 +141,6 @@ export class PullRequestService {
     };
   }
 
-  /**
-   * Opens the pull request, or hands back the one that is already open. `confirmed` is the
-   * target the person was shown; a branch that has moved elsewhere since is not opened.
-   */
   async createPull(
     worktree: string,
     input: PullRequestInput,
@@ -240,12 +207,10 @@ export class PullRequestService {
     return this.run(this.gitExecutable, ["-C", cwd, ...args], { env: NON_INTERACTIVE });
   }
 
-  /** The checked-out branch; empty on a detached HEAD, which is not a failure to read it. */
   private async currentBranch(worktree: string): Promise<string> {
     return (await this.git(["branch", "--show-current"], worktree)).stdout.trim();
   }
 
-  /** The remote the branch is pushed to: the one it tracks, else `origin`, which is where its first push goes. */
   private async remoteNameOf(worktree: string, branch: string): Promise<string> {
     try {
       const configured = (await this.git(["config", "--get", `branch.${branch}.remote`], worktree)).stdout.trim();
@@ -255,11 +220,6 @@ export class PullRequestService {
     }
   }
 
-  /**
-   * The repository and branch a pull request from this branch would go to. A branch pushed to a
-   * fork goes to the fork's parent, which is where the person means it; a branch on the repository's
-   * own default branch goes nowhere, and that is `undefined`.
-   */
   private async locate(
     worktree: string,
     branch: string,
@@ -287,10 +247,6 @@ export class PullRequestService {
     return { repo, base, branch, head: fork ? `${owner}:${branch}` : branch, fork };
   }
 
-  /**
-   * The open pull request from this branch. `gh pr list --head` matches on the branch name alone, so
-   * a pull request from someone else's fork that happens to share it is told apart by its head owner.
-   */
   private async openPull(
     worktree: string,
     target: PullRequestTarget,
@@ -329,7 +285,6 @@ export class PullRequestService {
     return readGhJson(this.run, this.ghExecutable, args, this.options(worktree));
   }
 
-  /** Every commit of the branch is on its remote branch, as this clone last saw it. */
   private async isPushed(worktree: string, remote: string, branch: string): Promise<boolean> {
     const ref = `refs/remotes/${remote}/${branch}`;
     try {
@@ -341,7 +296,6 @@ export class PullRequestService {
     }
   }
 
-  /** The latest commit's subject and message body, which is what the person wrote last. */
   private async latestCommit(worktree: string): Promise<PullRequestDraft> {
     try {
       const { stdout } = await this.git(["log", "-1", "--format=%s%x1f%b"], worktree);
@@ -355,7 +309,6 @@ export class PullRequestService {
     }
   }
 
-  /** `gh` refuses a second pull request for the same branch; that one is the answer, not an error. */
   private async afterFailedCreate(
     worktree: string,
     target: PullRequestTarget,
@@ -367,7 +320,6 @@ export class PullRequestService {
         const existing = await this.openPull(worktree, target, headOwner);
         if (existing) return { state: "ok", value: existing };
       } catch {
-        // fall through to the failure that was reported
       }
     }
     return classifyGithubFailure(error);
@@ -383,7 +335,6 @@ export class PullRequestService {
     try {
       return parsePull(await this.ghJson(["pr", "view", url, "--json", PULL_FIELDS], worktree));
     } catch {
-      // The pull request exists; only its CI could not be read just now.
       return createdSummary(url, number, title, target);
     }
   }

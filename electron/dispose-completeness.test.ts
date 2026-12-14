@@ -3,10 +3,6 @@ import { GjcSdkController } from "./gjc-sdk-controller.js";
 
 describe("dispose completeness", () => {
   it("releases every Map and Set the controller holds", () => {
-    // Teardown used to be maintained by hand, and six fields had been added since
-    // anyone checked the list. Enumerating the instance instead of naming fields
-    // means a new Map is covered the day it is introduced rather than the day
-    // someone remembers it.
     const controller = new GjcSdkController({
       workspace: "/tmp/project",
       emit: () => undefined,
@@ -18,12 +14,7 @@ describe("dispose completeness", () => {
       );
 
     const fields = collections();
-    // Guards the enumeration itself: a controller whose fields stopped being
-    // visible here would make this test vacuously pass.
     expect(fields.length).toBeGreaterThan(30);
-    // Teardown calls into some of the values it holds -- pending permissions get
-    // resolved, watchers closed, timers cleared -- so the probe has to satisfy
-    // those shapes rather than be a bare string.
     const probe = {
       resolve: () => undefined,
       reject: () => undefined,

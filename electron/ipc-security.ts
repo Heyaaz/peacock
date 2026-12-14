@@ -8,9 +8,7 @@ export interface RendererLaunchConfig {
   mockSmokeMode: boolean;
   gjcSmokeMode: boolean;
   smokeMode: boolean;
-  /** Loads the mock backend without the assertion harness, for the terminal view. */
   terminalSmokeMode: boolean;
-  /** Loads the mock backend and drives gajae:// links through the real handlers. */
   deepLinkSmokeMode: boolean;
 }
 
@@ -50,7 +48,6 @@ export type DestructiveConfirmation = (
 export const overlayDestructiveConfirmation: DestructiveConfirmation = ({ window, ...content }) =>
   confirmOverWindow(window, content);
 
-/** How long a confirmation answered ahead of its operation stays usable. */
 const GRANT_TTL_MS = 30_000;
 
 export class IpcSecurity {
@@ -107,7 +104,6 @@ export class IpcSecurity {
     }) as T;
   }
 
-  /** Asks the user through the host's own dialog; false when they decline. */
   async confirm(event: IpcMainInvokeEvent, content: ConfirmContent): Promise<boolean> {
     const window = this.owner(event);
     const senderId = event.sender.id;
@@ -123,10 +119,6 @@ export class IpcSecurity {
     }
   }
 
-  /**
-   * Throws unless the user confirms. A `grant` the same window earned through
-   * `preauthorize` stands in for the prompt once.
-   */
   async authorizeDestructive(
     event: IpcMainInvokeEvent,
     content: ConfirmContent,
@@ -136,11 +128,6 @@ export class IpcSecurity {
     if (!(await this.confirm(event, content))) throw new Error("Operation cancelled");
   }
 
-  /**
-   * Confirms an operation before the window starts it, so the window can show the
-   * outcome (a row leaving a list) the moment the user says yes. The operation's
-   * own `authorizeDestructive` with the same grant then does not ask again.
-   */
   async preauthorize(
     event: IpcMainInvokeEvent,
     grant: string,
@@ -149,8 +136,6 @@ export class IpcSecurity {
   ): Promise<boolean> {
     const confirmed = await this.confirm(event, content);
     if (confirmed) {
-      // A question that comes with this one is answered before the grant starts its clock,
-      // so reading it carefully cannot use the grant up.
       await followUp?.();
       this.grants.set(`${event.sender.id}:${grant}`, Date.now() + GRANT_TTL_MS);
     }
@@ -188,7 +173,6 @@ export function expectedTopLevelUrl(
   return url.toString();
 }
 
-/** The quick input window's top-level URL: the same renderer, asked for its small view. */
 export function quickInputUrl(
   developmentUrl: string | undefined,
   appPath: string,

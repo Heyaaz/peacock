@@ -14,14 +14,6 @@ import { humanErrorMessage, isDeclinedConfirmation } from "./format";
 import { ciLabel, pullRequestFailureText } from "./github-labels";
 import { PullWatchButton } from "./watch-section";
 
-/**
- * The last step of the diff panel's commit, push, pull request path.
- *
- * The host does the work and asks the person before it creates anything; this only looks up the
- * session branch's pull request, shows it (a link and its CI) when there is one, and otherwise offers
- * a title and description to open one with, starting from the latest commit. It reads GitHub when the
- * branch has an upstream, when a turn ends, and when asked: never on a timer.
- */
 
 type Lookup =
   | { status: "idle" }
@@ -29,7 +21,6 @@ type Lookup =
   | { status: "ready"; result: PullRequestQuery<PullRequestStatus> }
   | { status: "failed"; error: string };
 
-/** A link only when GitHub gave an https address; anything else is shown as text. */
 function PullLink({ pull }: { pull: GithubPullSummary }) {
   const label = `#${pull.number} ${pull.title}`.trim();
   return pull.url.startsWith("https://") ? (
@@ -76,7 +67,6 @@ function PullRequestStep({
   const [lookup, setLookup] = useState<Lookup>({ status: "idle" });
   const [again, setAgain] = useState(0);
   const [open, setOpen] = useState(false);
-  // What the person typed; absent until they type, so the latest commit's wording follows the branch.
   const [typed, setTyped] = useState<{ title: string; body: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [problem, setProblem] = useState("");
@@ -98,7 +88,6 @@ function PullRequestStep({
       };
     }
     queueMicrotask(() => {
-      // a result already on screen stays while the next one is read
       if (request.current === mine) setLookup((current) => (current.status === "ready" ? current : { status: "loading" }));
     });
     void find().then(
@@ -197,7 +186,6 @@ function PullRequestStep({
         setTyped(null);
       } else setProblem(pullRequestFailureText(created));
     } catch (error) {
-      // declining the host's question is an answer, not a failure to report
       if (!isDeclinedConfirmation(error)) setProblem(humanErrorMessage(error));
     } finally {
       setCreating(false);
@@ -260,10 +248,6 @@ function PullRequestStep({
   );
 }
 
-/**
- * The pull request step, when the backend can open pull requests and the session works in a worktree this
- * app made. It is keyed by the session so nothing typed or read for one session can reach another.
- */
 export function PullRequestSection(props: {
   session: AgentSession;
   backend: AgentBackend;

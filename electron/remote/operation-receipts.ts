@@ -2,32 +2,18 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/prom
 import path from "node:path";
 import type { RemoteOperationOutcome } from "../../shared/remote-protocol.js";
 
-/**
- * Completed control outcomes, kept across a host restart.
- *
- * A phone that loses the answer to a control request asks the host for the
- * recorded outcome and never sends the instruction twice. That promise used to
- * end at a host restart, when the in-memory log was empty and a retry whose
- * answer never arrived ran the command again. This file is what survives.
- */
 export interface RemoteOperationReceipt {
-  /** Device + operation ID, the same key the in-memory log uses. */
   key: string;
   outcome: RemoteOperationOutcome;
-  /** When the outcome was recorded, in milliseconds; the TTL is measured from here. */
   at: number;
 }
 
 export interface RemoteOperationReceipts {
-  /** Reads what an earlier process wrote; unreadable lines are not receipts. */
   load(): Promise<RemoteOperationReceipt[]>;
-  /** Resolves once this receipt would survive a crash. */
   append(receipt: RemoteOperationReceipt): Promise<void>;
-  /** Rewrites the file with only the receipts still worth keeping. */
   compact(receipts: readonly RemoteOperationReceipt[]): Promise<void>;
 }
 
-/** One JSON object per line. A crash can leave a partial last line, which `load` drops. */
 export class OperationReceiptFile implements RemoteOperationReceipts {
   constructor(private readonly file: string) {}
 
@@ -36,7 +22,6 @@ export class OperationReceiptFile implements RemoteOperationReceipts {
     try {
       raw = await readFile(this.file, "utf8");
     } catch {
-      // No file yet is the normal first run.
       return [];
     }
     const byKey = new Map<string, RemoteOperationReceipt>();
@@ -46,7 +31,6 @@ export class OperationReceiptFile implements RemoteOperationReceipts {
       try {
         value = JSON.parse(line);
       } catch {
-        // A line cut short by a crash, or a file someone edited.
         continue;
       }
       const receipt = receiptFrom(value);
@@ -79,7 +63,6 @@ export class OperationReceiptFile implements RemoteOperationReceipts {
   }
 }
 
-/** One stored line, only when its shape can be replayed as an outcome. */
 function receiptFrom(value: unknown): RemoteOperationReceipt | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const row = value as Record<string, unknown>;

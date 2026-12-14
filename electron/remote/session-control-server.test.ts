@@ -8,11 +8,6 @@ import { DeviceStore } from "./devices.js";
 import type { RemoteOperationsHost } from "./operations.js";
 import { RemoteServer } from "./server.js";
 
-/**
- * Session management from a phone (design M5) through the real server: the permission each
- * operation needs, the operation ID that keeps a retried creation to one session, the rate a
- * device may create at, and the checks no request body can skip.
- */
 
 const directories: string[] = [];
 const servers: RemoteServer[] = [];
@@ -50,7 +45,6 @@ async function harness() {
   writeFileSync(path.join(webRoot, "index.web.html"), "<!doctype html>");
   const sessions = [row("s-1", project), row("shell-1", project, { runtime: "herdr", agentKind: "shell" })];
   let created = 0;
-  // Slow enough that a retry sent while it runs finds it in flight.
   const createSession = vi.fn(async (input: CreateSessionInput) => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     created += 1;
@@ -179,7 +173,6 @@ describe("session management from a phone", () => {
   it("counts only the new sessions the host would start against a device's rate", async () => {
     const base = await harness();
     const token = await base.pair("control");
-    // refused for the folder before any booking: five of them leave the device's minute untouched
     for (let index = 0; index < 5; index += 1) {
       const refused = await base.post(token, REMOTE_API.sessions, { operationId: `op-wrong00${index}`, input: { workspace: "/" } });
       expect(refused.body.state).toBe("failed");

@@ -132,7 +132,6 @@ describe("destructive message policy", () => {
       images: [],
       files: [],
     });
-    // The same question the explicit delete action asks.
     expect(confirm).toHaveBeenCalledExactlyOnceWith(
       event,
       expect.objectContaining({ message: "세션을 삭제할까요?", danger: true }),
@@ -441,6 +440,102 @@ describe("transcript page IPC", () => {
   });
 });
 
+describe("Models dialog IPC", () => {
+  const snapshot = { models: [], roles: [], providers: [], presets: [], activePreset: null, compaction: { modelThresholds: {} }, thinkingLevels: [] };
+
+  function setup(controller: Record<string, unknown> = {}) {
+    const get = vi.fn().mockResolvedValue(snapshot);
+    const update = vi.fn().mockResolvedValue(snapshot);
+    const guarded = vi.fn((handler: (...args: unknown[]) => unknown) => async (...args: unknown[]) => handler(...args));
+    registerGjcIpcHandlers(
+      { getModelSettings: get, updateModelSettings: update, ...controller } as unknown as GjcSdkController,
+      new AttachmentStore(),
+      { guarded } as unknown as IpcSecurity,
+    );
+    return { get, update, guarded };
+  }
+
+  it("reads the dialog for a session id", async () => {
+    const { get } = setup();
+    await expect(handled.get(GJC_IPC.getModelSettings)!({}, "omp-a")).resolves.toBe(snapshot);
+    expect(get).toHaveBeenCalledExactlyOnceWith("omp-a");
+    await expect(handled.get(GJC_IPC.getModelSettings)!({}, "")).rejects.toThrow("Session ID");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes each kind of change on as it was checked, and answers the snapshot", async () => {
+    const { update } = setup();
+    const changes = [
+      { type: "role", role: "slow", model: "opencodex/gpt-6.3-astra", thinking: "high" },
+      { type: "role", role: "plan", model: null },
+      { type: "role", role: "web", model: "web/parallel", thinking: null },
+      { type: "fallbacks", role: "default", chain: ["opencodex/xai/grok-4.7"] },
+      { type: "cycle", order: ["smol", "default", "slow"] },
+      { type: "compaction", model: "amazon-bedrock/anthropic.claude-3-5-haiku-20241022-v1:0", tokens: 120000 },
+      { type: "compaction", model: "opencodex/xai/grok-4.7", tokens: null },
+      { type: "save-preset", name: "mine" },
+      { type: "apply-preset", name: "gpt" },
+    ];
+    for (const change of changes) await expect(handled.get(GJC_IPC.updateModelSettings)!({}, "omp-a", change)).resolves.toBe(snapshot);
+    expect(update.mock.calls.map((call) => call[1])).toEqual(changes);
+    expect(update.mock.calls.every((call) => call[0] === "omp-a")).toBe(true);
+  });
+
+  it("refuses a change of the wrong shape before the controller sees it", async () => {
+    const { update } = setup();
+    const refused = [
+      undefined,
+      null,
+      "role",
+      [],
+      {},
+      { type: "reset-everything" },
+      { type: "role", role: "slow" },
+      { type: "role", role: "slow", model: "" },
+      { type: "role", role: "slow", model: 3 },
+      { type: "role", role: "../slow", model: "a/b" },
+      { type: "role", role: "slow", model: "a/b", thinking: "Very High!" },
+      { type: "role", role: "slow", model: "a/b", extra: true },
+      { type: "role", role: "slow", model: "a/b\nrm -rf" },
+      { type: "fallbacks", role: "default", chain: "a/b" },
+      { type: "fallbacks", role: "default", chain: [3] },
+      { type: "fallbacks", role: "default", chain: Array.from({ length: 17 }, () => "a/b") },
+      { type: "cycle", order: "default" },
+      { type: "cycle", order: ["bad role"] },
+      { type: "compaction", model: "a/b", tokens: 0 },
+      { type: "compaction", model: "a/b", tokens: 1.5 },
+      { type: "compaction", model: "a/b", tokens: "9000" },
+      { type: "compaction", model: "a/b" },
+      { type: "save-preset", name: "has space" },
+      { type: "save-preset", name: "1st" },
+      { type: "apply-preset", name: "" },
+      { type: "apply-preset", name: "gpt", role: "default" },
+    ];
+    for (const change of refused) await expect(handled.get(GJC_IPC.updateModelSettings)!({}, "omp-a", change), JSON.stringify(change)).rejects.toThrow();
+    expect(update).not.toHaveBeenCalled();
+    await expect(handled.get(GJC_IPC.updateModelSettings)!({}, "", { type: "cycle", order: [] })).rejects.toThrow("Session ID");
+  });
+
+  it("refuses a runtime that has no model settings, naming the call", async () => {
+    setup({ getModelSettings: undefined, updateModelSettings: undefined });
+    await expect(handled.get(GJC_IPC.getModelSettings)!({}, "gjc-a")).rejects.toThrow("getModelSettings");
+    await expect(handled.get(GJC_IPC.updateModelSettings)!({}, "gjc-a", { type: "cycle", order: [] })).rejects.toThrow("updateModelSettings");
+  });
+
+  it("keeps sender authorization on both handlers", async () => {
+    const get = vi.fn();
+    const update = vi.fn();
+    const guarded = vi.fn(() => async () => {
+      throw new Error("Untrusted sender");
+    });
+    registerGjcIpcHandlers({ getModelSettings: get, updateModelSettings: update } as unknown as GjcSdkController, new AttachmentStore(), { guarded } as unknown as IpcSecurity);
+    await expect(handled.get(GJC_IPC.getModelSettings)!({}, "omp-a")).rejects.toThrow("Untrusted sender");
+    await expect(handled.get(GJC_IPC.updateModelSettings)!({}, "omp-a", { type: "cycle", order: [] })).rejects.toThrow("Untrusted sender");
+    expect(get).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
 describe("explicit compaction action", () => {
   function setup() {
     const compact = vi.fn().mockResolvedValue(undefined);
@@ -566,7 +661,6 @@ describe("session creation IPC validation", () => {
       expect(
         createSessionInput({ runtime: "antigravity-acp", workspace, isolation: "worktree", worktreeBranch: "feat/x" }),
       ).toMatchObject({ runtime: "antigravity-acp", isolation: "worktree", worktreeBranch: "feat/x", surface: "chat" });
-      // a branch name has no meaning in the folder itself
       expect(createSessionInput({ runtime: "herdr", workspace, isolation: "workspace", worktreeBranch: "feat/x" })).not.toHaveProperty("worktreeBranch");
       for (const runtime of ["herdr", "omp-rpc", "antigravity-acp"]) {
         expect(() => createSessionInput({ runtime, workspace, isolation: "worktree", worktreeBranch: "-x" })).toThrow("branch is invalid");

@@ -2,12 +2,6 @@
  * Adapted from Ovis (https://github.com/devswha/ovis), MIT License, Copyright (c) 2026 devswha
  * (scripts/hc-types.ts): ported from a Bun TypeScript script to a Node ESM script.
  */
-/**
- * TypeScript types for the herdr-core (`hc`) API, generated from hc's own OpenRPC document
- * (`hc schema`, herdr-core's schema/hc.openrpc.json, Apache-2.0).
- * - String enums widen with `(string & {})`, as herdr's do: hc grows its vocabulary between
- *   releases, and a word from a newer core must still flow through.
- */
 
 import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
@@ -61,7 +55,6 @@ function walkRefs(node, onRef) {
 }
 
 function tsType(def, indent) {
-  // `true` (and `{}`) is JSON Schema for "any value"
   if (def === true || !def || typeof def !== "object" || Object.keys(def).length === 0) return "unknown";
   const node = def;
   if (node.$ref) return refName(node.$ref);
@@ -187,10 +180,6 @@ export function generateHcTypes(schema) {
 
 const OUTPUT = fileURLToPath(new URL("../electron/herdr-core/hc-api.generated.ts", import.meta.url));
 
-/**
- * hc's own schema. `hc schema` answers for the core it reaches and starts one when none runs, so
- * it is asked under a throwaway session that is stopped afterwards; `--schema <file>` reads a saved one.
- */
 async function readSchema(args) {
   const at = args.indexOf("--schema");
   if (at !== -1) return JSON.parse(await readFile(args[at + 1], "utf8"));

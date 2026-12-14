@@ -31,7 +31,6 @@ function session(overrides: Partial<AgentSession> = {}): AgentSession {
   } as AgentSession;
 }
 
-/** A session whose workspace is a managed checkout of `source`. */
 function managedWorktree(id: string, source: string): AgentSession {
   const worktreePath = `${source}/.worktrees/${id}`;
   return session({
@@ -60,7 +59,6 @@ function resolutionMap(
   return new Map(entries.map((entry) => [entry.path, entry]));
 }
 
-/** The model as one comparable value: ids, labels, Git flags and session ids. */
 function summarize(groups: readonly ProjectGroup[]) {
   return groups.map((group) => ({
     id: group.id,
@@ -112,7 +110,6 @@ describe("projectNameOf", () => {
   });
 
   it("never labels a root blank", () => {
-    // "/" has no segment to take, and the selector cannot render an empty row.
     expect(projectNameOf("/")).toBe("/");
     for (const root of ["/", "", "/tmp/gajae-bot/", "gajae-bot"])
       expect(projectNameOf(root)).not.toBe("");
@@ -212,8 +209,6 @@ describe("buildProjectGroups", () => {
   it("orders projects that share a label by id", () => {
     const beta = session({ id: "beta", workspace: "/tmp/beta/project" });
     const alpha = session({ id: "alpha", workspace: "/tmp/alpha/project" });
-    // Both are labelled "project", so the root decides; the order the sessions were
-    // handed in must not leak into which project the selector leads with.
     expect(
       buildProjectGroups([beta, alpha], []).map((group) => group.id),
     ).toEqual(["/tmp/alpha/project", "/tmp/beta/project"]);
@@ -240,8 +235,6 @@ describe("resolveProjectSelection", () => {
   });
 
   it("falls back to every project when the selection names nothing", () => {
-    // The remembered project lost its last session, so its group is gone while the
-    // selection is not.
     expect(resolveProjectSelection("/tmp/deleted", groups)).toBe(
       ALL_PROJECTS_ID,
     );
@@ -259,9 +252,6 @@ describe("sessionsOfProject", () => {
   const groups = buildProjectGroups(handedIn, []);
 
   it("returns every session for the everywhere selection, without reordering", () => {
-    // The rail is ranked by pin, state group and recency before it arrives; reading
-    // it back group by group re-sorted it by project name instead, which moved a
-    // pinned row below another project's session.
     expect(
       sessionsOfProject(handedIn, groups, ALL_PROJECTS_ID).map((row) => row.id),
     ).toEqual(["one", "two", "three"]);
@@ -302,9 +292,6 @@ describe("sessionsInPath", () => {
   });
 
   it("ignores paths that only look like the worktree", () => {
-    // A trailing separator is a different string, and a prefix match would let the
-    // worktree claim the sessions of a sibling checkout -- and would show a linked
-    // worktree's sessions under the main worktree they are created inside.
     expect(sessionsInPath(sessions, `${worktree}/`)).toEqual([]);
     expect(sessionsInPath(sessions, `${worktree}0`)).toEqual([]);
   });

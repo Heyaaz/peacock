@@ -153,19 +153,11 @@ export type { QueueChipProps } from "./composer-queue-chip";
 
 const MENTION_RESULT_LIMIT = 30;
 
-/** What the rest of the window may ask of the composer; see `ComposerProps.ref`. */
 export interface ComposerHandle {
-  /**
-   * Focuses the input to tell the running turn which way to go: the caret goes to the end of the
-   * draft, and where a plain submission would be held for the turn's end (queue mode, or something
-   * already held ahead of it) the draft gets `/steer ` in front first. The draft is changed through
-   * the composer's own state, the way typing changes it. False when there is no usable input.
-   */
   focusForSteer(): boolean;
 }
 
 export interface ComposerProps {
-  /** Filled with this composer's handle while it is mounted. */
   ref?: Ref<ComposerHandle>;
   sessionId: string;
   running: boolean;
@@ -173,45 +165,28 @@ export interface ComposerProps {
   workspace: string;
   workspaces: string[];
   commands: AgentCommand[];
-  /** The live command list has not arrived yet; the bundled entries are all there is. */
   commandsLoad?: CommandsLoad;
   configOptions: AgentConfigOption[];
   modelDisplay?: string;
   thinking?: string;
-  /** null leaves the context share out: the turn status line above already shows it. */
   usagePercent?: number | null;
   serviceTier?: string;
-  /** What Enter does on a running turn when no explicit command is typed. */
   runningSubmission: LiveTurnSubmissionMode;
   onSend: (input: MessageInput) => Promise<MessageDelivery | undefined>;
   onCancel: () => Promise<void>;
   onFlushQueued: () => Promise<void>;
-  /**
-   * What a composer can start or change is what it is given: a backend that cannot (a phone) leaves out
-   * compacting, a new session, another folder, the model and effort, and the composer neither draws the
-   * control nor lists the command (the model stays on screen as text).
-   */
   onCompact?: () => void;
   onNewSession?: () => void;
-  /** Opens the AI sign-in flow for `/login`; without it `/login` is not offered. */
   onLogin?: () => void;
-  /** Opens GJC's past-session picker for `/resume`; only a GJC chat has it, and only it offers `/resume`. */
   onResumePicker?: () => void;
+  onOpenModels?: () => void;
   onWorkspaceChange?: (workspace: string) => void;
   onConfigChange?: (configId: string, value: string) => void;
   onCycleThinking?: () => void;
-  /** Called once each time the slash palette opens, to load skills on demand. */
   onCommandPaletteOpen?: () => void;
-  /** Set on a view-only remote device: the host would refuse every control. */
   readOnly?: boolean;
-  /** Predicts the next message for the ghost text; absent when the backend cannot. */
   onSuggestNextInput?: (sessionId: string) => Promise<string | null>;
-  /** The latest turn that ended normally. A new object is a new completion. */
   turnCompletion?: { sessionId: string };
-  /**
-   * Lists the file names an `@` suggests where there is no desktop bridge: a phone asks the host
-   * (design M6), and the chosen name stays text in the draft instead of becoming an attachment.
-   */
   listMentionFiles?: (sessionId: string) => Promise<WorkspaceFileIndex>;
 }
 
@@ -237,6 +212,7 @@ export const Composer = memo(function Composer({
   onNewSession,
   onLogin,
   onResumePicker,
+  onOpenModels,
   onWorkspaceChange,
   onConfigChange,
   onCycleThinking,
@@ -250,20 +226,14 @@ export const Composer = memo(function Composer({
   const [images, setImages] = useState(() => composerSnapshots.get(sessionId)?.images ?? []);
   const [files, setFiles] = useState(() => composerSnapshots.get(sessionId)?.files ?? []);
   const [attachmentError, setAttachmentError] = useState("");
-  // Files that did not attach, one line each with its reason (see composer-rejected-files.tsx).
   const [rejected, setRejected] = useState<RejectedFile[]>([]);
-  // How many of each kind an intake still in flight is about to add, per session, for the cap.
   const inFlightRef = useRef(new Map<string, { images: number; files: number }>());
-  // Long pastes held beside the typed text (see composer-pastes.ts); they leave with the message.
   const pastes = usePastedTexts(sessionId);
   const [pasteNotice, setPasteNotice] = useState("");
   const [configNotice, setConfigNotice] = useState("");
   const [choosingImages, setChoosingImages] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const fastMode = FAST_SERVICE_TIERS.has(serviceTier ?? "");
-  // The Fast request this component sent, if it is still on the wire. It is stored
-  // with the session it was sent from so an unfinished request from another row can
-  // never hold this row's buttons disabled.
   const [fastRequest, setFastRequest] = useState<FastTierRequest | null>(null);
   const fastRequestRef = useRef<FastTierRequest | null>(null);
   const fastBusy = fastTierBusy(fastRequest, sessionId);
@@ -272,20 +242,12 @@ export const Composer = memo(function Composer({
   const [commandIndex, setCommandIndex] = useState(0);
   const [caret, setCaret] = useState<number | null>(null);
   const [mentionFiles, setMentionFiles] = useState<MentionFiles | null>(null);
-  // The highlight belongs to the query it was moved on; a new query starts at the top.
   const [mentionSelection, setMentionSelection] = useState({ query: "", index: 0 });
-  // Esc closes the popup for the token it was open on; a new `@` opens it again.
   const [dismissedMentionStart, setDismissedMentionStart] = useState<number | null>(null);
-  // The composer is the single owner of pending work. GJC is only told about a
-  // request when it is actually released, so there is no remote queue to
-  // reconcile against and nothing can retire a chip behind the user's back.
   const [pendingQueue, setPendingQueue] = useState(
     () => composerQueue(sessionId),
   );
   const [historyCursor, setHistoryCursor] = useState(-1);
-  // A draft belongs to the session it was typed in. The composer is one mounted
-  // component for every session, so unsent text has to be parked per session or
-  // switching rows would carry it along and let it be sent to the wrong agent.
   const draftsRef = useRef(new Map<string, ComposerDraft>(
     [...composerSnapshots].map(([id, snapshot]) => [id, {
       value: snapshot.value,
@@ -300,8 +262,6 @@ export const Composer = memo(function Composer({
     new Map<string, { images: ImageAttachment[]; files: FileAttachment[] }>(),
   );
   const mountedRef = useRef(false);
-  // Anything the user could submit right now. This decides which single action the
-  // submit slot exposes, so send and stop can never render together.
   const hasDraft =
     value.trim().length > 0 || images.length > 0 || files.length > 0 || pastes.length > 0;
   const composerRef = useRef<HTMLFormElement>(null);
@@ -311,17 +271,8 @@ export const Composer = memo(function Composer({
   const submitAfterCompositionRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
   const compositionSubmitScheduledRef = useRef(false);
-  // When the Enter that is waiting for an IME commit was pressed. A commit that
-  // arrives later than this belongs to text typed after that Enter, so it must
-  // not inherit the submission.
   const enterArmedAtRef = useRef(0);
-  // The Korean IME delivers one Enter through several handlers, each scheduling its
-  // own rAF, so no ordering of guard flags closes every window -- two attempts to
-  // tune them both still double-submitted. Identify the submission by its draft
-  // instead: the same text submitted inside one input frame is the duplicate.
   const lastSubmissionRef = useRef({ text: "", at: 0 });
-  // The release loop reads the queue between awaits, so it needs the live value
-  // rather than the render-time closure.
   const pendingQueueRef = useRef<PendingRequest[]>([]);
   pendingQueueRef.current = pendingQueue;
   useImperativeHandle(
@@ -331,9 +282,6 @@ export const Composer = memo(function Composer({
         const input = textareaRef.current;
         if (!input || input.disabled) return false;
         const held = pendingQueueRef.current.some((entry) => !entry.delivered);
-        // Through setValue, the path every edit takes, rather than writing the textarea behind React's
-        // back: the draft is then the composer's own (parked with its session, seen by the suggestion
-        // and the palette). It is flushed so the caret below lands after the prefix.
         if (liveTurnSubmissionMode(input.value, runningSubmission, held) !== "steer")
           flushSync(() => setValue(withSteerPrefix(input.value)));
         input.focus();
@@ -344,17 +292,11 @@ export const Composer = memo(function Composer({
     }),
     [runningSubmission],
   );
-  // The session-switch effect parks whatever is in the composer, and it must read
-  // the draft as it stands at the switch rather than the value its own closure was
-  // created with.
   const valueRef = useRef(value);
   valueRef.current = value;
   const imagesRef = useRef(images);
   imagesRef.current = images;
   const filesRef = useRef(files);
-  // Mentions chosen but not yet attached, per session. The cap and the duplicate
-  // check read this so a second pick made before the first one answers still
-  // counts it.
   const pendingMentionsRef = useRef(new Map<string, Set<string>>());
   filesRef.current = files;
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -363,8 +305,6 @@ export const Composer = memo(function Composer({
   const historyDraftRef = useRef("");
   const settingsBridge = window.agentControlDesktop?.settings;
   const workspaceBridge = window.agentControlDesktop?.gjc;
-  // A phone has no workspace bridge; the host lists a local session's names for it (design M6).
-  // Without either, `@` stays plain text.
   const mentionSource = useMemo(
     () => workspaceBridge ?? (listMentionFiles ? { listWorkspaceFiles: listMentionFiles } : undefined),
     [workspaceBridge, listMentionFiles],
@@ -384,8 +324,8 @@ export const Composer = memo(function Composer({
             (onResumePicker || command.name !== "resume") &&
             (onCompact || command.name !== "compact") &&
             (onNewSession || command.name !== "new") &&
-            (onConfigChange || (command.name !== "model" && command.name !== "effort")) &&
-            // "!" marks a runtime that runs `!command`; it is typed as is, not picked as "/!"
+            (onConfigChange || onOpenModels || (command.name !== "model" && command.name !== "effort")) &&
+            (onConfigChange || command.name !== "effort") &&
             command.name !== "!" &&
             command.name.toLowerCase().includes(commandQuery),
         );
@@ -403,7 +343,6 @@ export const Composer = memo(function Composer({
   const sessionMentionFiles = mentionFiles?.sessionId === sessionId ? mentionFiles : null;
   const readyCandidates =
     sessionMentionFiles?.status === "ready" ? sessionMentionFiles.candidates : null;
-  // Ranking a large workspace costs milliseconds, so it reruns only for a new query.
   const mentionMatches = useMemo(
     () =>
       readyCandidates && mentionQuery !== null
@@ -426,8 +365,6 @@ export const Composer = memo(function Composer({
     },
     request: readOnly ? undefined : onSuggestNextInput,
   });
-  // A completion that was already on the shell when this composer mounted, or that
-  // a session switch left behind, is not a new turn end.
   const { trigger: triggerSuggestion } = suggestion;
   const handledCompletionRef = useRef(turnCompletion);
   useEffect(() => {
@@ -463,7 +400,6 @@ export const Composer = memo(function Composer({
   effortValueRef.current = currentEffort;
 
   function discardUnsentQueue(owner: string): void {
-    // Stop and Escape may discard unsent work, never an unresolved handoff.
     const pending = composerQueue(owner).filter((entry) => entry.sending);
     saveComposerQueue(owner, pending);
     if (draftSessionRef.current !== owner) return;
@@ -485,8 +421,6 @@ export const Composer = memo(function Composer({
     owner: string,
     input: MessageInput,
   ): void {
-    // Session identity outlives this instance. The recovery queue is read by
-    // whichever composer is active now, or by the next one to mount.
     publishComposerDraftRecovery(owner, input);
   }
 
@@ -517,7 +451,6 @@ export const Composer = memo(function Composer({
   const commitPrepared = useCallback(
     (owner: string, kind: "images" | "files", prepared: ImageAttachment[] | FileAttachment[]): void => {
       if (owner === renderedSessionRef.current && owner === draftSessionRef.current) {
-        // What the cap leaves out will never be sent: give its lease back and say so, by name.
         if (kind === "images") {
           const { merged, dropped } = mergeWithinLimit(
             imagesRef.current,
@@ -553,9 +486,6 @@ export const Composer = memo(function Composer({
     [discardPrepared, reportRejected],
   );
 
-  // Every way a file reaches the draft -- a drop, a paste, the pickers -- comes through here. Each
-  // file is prepared on its own, so one that is refused is listed with its reason and the others
-  // still attach; and a file past the cap is listed too, instead of being cut without a word.
   const takeFiles = useCallback(
     async (picked: readonly File[], kind?: AttachKind): Promise<void> => {
       if (picked.length === 0) return;
@@ -569,7 +499,6 @@ export const Composer = memo(function Composer({
       const wanted = picked.filter((file) =>
         (kind ?? (file.type.startsWith("image/") ? "image" : "file")) === "image",
       ).length;
-      // Files already on their way in count against the cap, so two drops at once cannot both fill it.
       const reserved = {
         images: Math.min(room.images, wanted),
         files: Math.min(room.files, picked.length - wanted),
@@ -589,7 +518,6 @@ export const Composer = memo(function Composer({
         });
         if (intake.images.length > 0) commitPrepared(owner, "images", intake.images);
         if (intake.files.length > 0) commitPrepared(owner, "files", intake.files);
-        // Reasons belong to the draft they were about; one the person has left stays unsaid.
         if (renderedSessionRef.current === owner) reportRejected(intake.rejected);
       } catch (error) {
         setAttachmentError(humanErrorMessage(error));
@@ -613,8 +541,6 @@ export const Composer = memo(function Composer({
     [takeFiles],
   );
 
-  // ⌘V: a screenshot or a copied file is attached the way a drop is, and a long text is held as a
-  // tile instead of filling the box. Anything else is left to the textarea.
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
     const clipboard = event.clipboardData;
     if (readOnly || !clipboard) return;
@@ -636,7 +562,6 @@ export const Composer = memo(function Composer({
     );
   }
 
-  /** Pressing a tile puts its text back in the box, after what is there, with the caret at the end. */
   function editPastedText(paste: PastedText): void {
     const taken = takePastedText(sessionId, paste.id);
     if (!taken) return;
@@ -663,9 +588,6 @@ export const Composer = memo(function Composer({
     effortValueRef.current = currentEffort;
   }, [currentEffort]);
 
-  // Park the outgoing session's draft and restore the incoming one. Held requests
-  // move with it: they were never sent, so they belong to the session that typed
-  // them and must not be released into a different one.
   useEffect(() => {
     const previous = draftSessionRef.current;
     if (previous === sessionId) return;
@@ -675,7 +597,6 @@ export const Composer = memo(function Composer({
       images: imagesRef.current,
       files: filesRef.current,
     });
-    // Whatever is waiting to be kept is the session being left, and it is written before the move.
     draftSaver.flush();
     const prepared = pendingPreparedRef.current.get(previous);
     if (prepared) {
@@ -722,9 +643,6 @@ export const Composer = memo(function Composer({
     });
   }, [sessionId]);
 
-  // Keep the module snapshot current while this composer is mounted. The shell
-  // releases queues for sessions whose screen is gone, and the chips must reflect
-  // a release that started elsewhere.
   useEffect(() => {
     const applyRecoveries = (): void => {
       if (draftSessionRef.current !== sessionId) return;
@@ -778,14 +696,10 @@ export const Composer = memo(function Composer({
       sessionId,
       applyRecoveries,
     );
-    // A failure that landed before this instance mounted is already queued.
     applyRecoveries();
     return unsubscribe;
   }, [sessionId]);
 
-  // The draft survives a reload or a restart: it is kept in storage as it changes, and the one the
-  // last page kept for this session is put back the first time the session is shown. It sits after
-  // the effects above because those settle which session the state belongs to.
   const releaseMissingAttachments = useStoredDraft({
     sessionId,
     ownerRef: draftSessionRef,
@@ -839,7 +753,6 @@ export const Composer = memo(function Composer({
         (activeElement instanceof Element && activeElement.closest(".terminal-pane")),
       );
     }
-    // a backend that cannot step the effort (a phone) leaves the key to the browser
     if (!onCycleThinking) return;
     function applyEffortCycle(): void {
       setConfigMenu(null);
@@ -848,8 +761,6 @@ export const Composer = memo(function Composer({
     function handleKeyboard(event: globalThis.KeyboardEvent): void {
       if (!matchesShortcut("cycleThinking", event)) return;
       if (isTerminalSurface(event.target)) return;
-      // Shift+Tab with a dialog open moves its focus; it is not the effort shortcut. The dialog,
-      // not the key's target, decides: a click on its picture leaves the focus on the page behind.
       if (modalDialogOpen(document)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -887,9 +798,6 @@ export const Composer = memo(function Composer({
   useAppShellFileDrop(composerRef, setDragActive, addDroppedAttachments);
 
 
-  // Interrupt the open turn, then hand the held requests over in order. Each entry
-  // leaves the queue only after onSend resolves for it, so a failed release keeps
-  // the request visible instead of losing the user's text.
   const releasePendingQueue = useCallback(async (): Promise<void> => {
     if (readOnly || releasingQueues.has(sessionId) || draftSessionRef.current !== sessionId) return;
     const owner = sessionId;
@@ -898,9 +806,6 @@ export const Composer = memo(function Composer({
         ? pendingQueueRef.current
         : composerQueue(owner);
     const write = (pending: PendingRequest[]): void => {
-      // The session's module snapshot is the one queue every observer shares.
-      // Never write from an instance-local copy: this loop may outlive the
-      // composer that started it, and a later switch would republish that copy.
       saveComposerQueue(owner, pending);
       if (draftSessionRef.current !== owner) return;
       pendingQueueRef.current = pending;
@@ -909,8 +814,6 @@ export const Composer = memo(function Composer({
     if (read().some((entry) => entry.blocked)) return;
     releasingQueues.add(owner);
     try {
-      // Only an open turn needs interrupting. Aborting an idle session would
-      // cancel nothing and emit a spurious cancellation notice.
       if (running) await onFlushQueued();
       await releaseRequests({
         canSend: () =>
@@ -929,7 +832,6 @@ export const Composer = memo(function Composer({
           }),
       });
     } catch (error) {
-      // A failed flush must not restart the release loop on its idle event.
       const pending = read();
       if (pending[0]) write([{ ...pending[0], blocked: true }, ...pending.slice(1)]);
       if (draftSessionRef.current === owner) setAttachmentError(humanErrorMessage(error));
@@ -939,12 +841,7 @@ export const Composer = memo(function Composer({
     }
   }, [onFlushQueued, onSend, running, readOnly, sessionId]);
 
-  // A pull takes one held request back into the draft the user is editing. The
-  // queue is written through its ref first for the same reason the release loop
-  // does it: the next gesture must see what this one has already removed.
   function pullQueuedEntry(target: QueuePullTarget): void {
-    // A release in flight is handing entries over one at a time from this same
-    // queue, so a pull beside it would race that loop for the entry it claimed.
     if (releasingQueues.has(sessionId)) return;
     const pulled = pullQueuedRequest(pendingQueueRef.current, target);
     if (!pulled) return;
@@ -963,13 +860,8 @@ export const Composer = memo(function Composer({
     setFiles(restored.files);
     const missing = pulled.entry.missingAttachments ?? [];
     if (missing.length > 0) setAttachmentError(t`다시 첨부하세요: ${missing.join(", ")}`);
-    // The draft just stopped being the history entry the cursor was on, so the
-    // cursor leaves history mode the way an edit makes it.
     setHistoryCursor(-1);
     historyDraftRef.current = "";
-    // The gesture may have been a click on a chip, which pulled focus onto that
-    // button. The pulled text is the thing to keep editing, so the caret goes to
-    // its end after the state has flushed.
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
@@ -978,8 +870,6 @@ export const Composer = memo(function Composer({
     });
   }
 
-  // A chip's × discards exactly that entry. Same guard as a pull: the release
-  // loop may be awaiting a send for an entry it has already claimed.
   function discardQueuedEntry(id: string): void {
     if (releasingQueues.has(sessionId)) return;
     const remaining = withoutReleasedRequest(pendingQueueRef.current, id);
@@ -994,7 +884,6 @@ export const Composer = memo(function Composer({
     setPendingQueue(moved);
   }
 
-  // One empty Enter, one flush: a held key repeating must not stop the next step too.
   const deliveringSteersRef = useRef(false);
   async function deliverSteersNow(): Promise<void> {
     if (readOnly || deliveringSteersRef.current) return;
@@ -1048,8 +937,6 @@ export const Composer = memo(function Composer({
   }
 
   useEffect(() => {
-    // A composer that mounts after the turn ended has a delivered steer left over
-    // from a window that saw the transition and no receipt it can act on.
     if (running) return;
     if (!pendingQueueRef.current.some((entry) => entry.delivered)) return;
     const remaining = pendingQueueRef.current.filter((entry) => !entry.delivered);
@@ -1058,24 +945,12 @@ export const Composer = memo(function Composer({
     setPendingQueue(remaining);
   }, [running, sessionId]);
 
-  // Held requests exist only because a turn was open. Once that turn ends they
-  // are sent without waiting for another gesture -- otherwise the queue is
-  // unreachable (submit() keeps appending while anything is held) and every later
-  // message piles up behind it silently.
-  //
-  // This drains on the running -> idle transition only. Draining whenever
-  // `running` merely reads false would fire in the gap between a submit and the
-  // backend reporting the turn, releasing the queue into a turn that is still
-  // starting up. It has to sit after `releasePendingQueue` because the effect
-  // closes over the callback it calls.
   const wasRunningRef = useRef({ sessionId, running });
   useEffect(() => {
     const previous = wasRunningRef.current;
     const turnEnded = previous.sessionId === sessionId && previous.running && !running;
     wasRunningRef.current = { sessionId, running };
     if (!turnEnded) return;
-    // A steer the runtime never recorded is gone with the turn: the chip was a
-    // receipt, not work to resend.
     if (pendingQueueRef.current.some((entry) => entry.delivered)) {
       const remaining = pendingQueueRef.current.filter((entry) => !entry.delivered);
       pendingQueueRef.current = remaining;
@@ -1092,11 +967,7 @@ export const Composer = memo(function Composer({
       return;
     }
     suggestion.dismiss();
-    // `/steer ` speaks into a running turn; a draft that kept it after the turn ended is a plain message
     const typed = withoutIdleSteerPrefix((textareaRef.current?.value ?? value).trim(), running);
-    // The message is the typed words and the long pastes held beside them. Commands are read from
-    // what was typed, and a draft holding a paste counts as one with an attachment, so pasted text
-    // that happens to start with `!` or `/` is never taken for a command.
     const heldPastes = pastedTextsOf(sessionId);
     const content = withPastedTexts(typed, heldPastes);
     const attached = images.length > 0 || files.length > 0 || heldPastes.length > 0;
@@ -1113,27 +984,26 @@ export const Composer = memo(function Composer({
       ? { text: content, at: performance.now() }
       : undefined;
     if (submission) lastSubmissionRef.current = submission;
-    // GJC CLI semantics: an empty submit interrupts a live run and releases the
-    // queue this composer has been holding. With nothing held it is a no-op.
     if (!content && !attached) {
       if (pendingQueue.some((entry) => !entry.delivered && !entry.blocked && !entry.sending)) {
         void releasePendingQueue();
         return;
       }
-      // A steer the runtime holds for the next step goes in now: the open step
-      // stops and the runtime delivers what it was holding.
       if (running && pendingQueue.some((entry) => entry.delivered)) void deliverSteersNow();
       return;
     }
-    // The app's own sign-in, not GJC's: sent on, the model answers that /login is a
-    // terminal command.
     if (onLogin && /^\/login(?:\s|$)/iu.test(typed) && !attached) {
       if (textareaRef.current) textareaRef.current.value = "";
       setValue("");
       onLogin();
       return;
     }
-    // GJC's past sessions, picked in the window: GJC itself has no `/resume` over its SDK
+    if (onOpenModels && /^\/model\s*$/iu.test(typed) && !attached) {
+      if (textareaRef.current) textareaRef.current.value = "";
+      setValue("");
+      onOpenModels();
+      return;
+    }
     if (onResumePicker && /^\/resume\s*$/iu.test(typed) && !attached) {
       if (textareaRef.current) textareaRef.current.value = "";
       setValue("");
@@ -1142,8 +1012,6 @@ export const Composer = memo(function Composer({
     }
     const modelCommand = typed.match(/^\/(?:model|models)(?:\s+(.+))?$/iu);
     if (modelCommand && !attached) {
-      // sent on, `/model` would print the runtime's profile into the conversation; a device that cannot
-      // change the model says so instead
       if (!onConfigChange) {
         setAttachmentError(t("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
         return;
@@ -1178,8 +1046,6 @@ export const Composer = memo(function Composer({
     const held = pendingQueue.filter((entry) => !entry.delivered);
     const liveTurn = running || held.length > 0;
     const immediateSdkCommand = isImmediateSdkCommandSubmission(typed, commands, attached);
-    // `/btw` asks beside the turn rather than into it, even before the runtime's
-    // command list has said whether it can answer.
     const sideQuestion = /^\/btw(?:\s|$)/iu.test(typed) && !attached;
     const steer = immediateSteerText(content, {
       running,
@@ -1195,17 +1061,8 @@ export const Composer = memo(function Composer({
         ),
       );
     } else {
-      // SDK slash commands are controls/queries, not prompts. They remain useful
-      // while a turn is running and must not sit behind the composer's follow-up
-      // queue, where they would execute only after the work they are inspecting.
-      // Immediate commands are intentionally fire-and-forget. The shell has
-      // already surfaced delivery failures, so consume this promise here rather
-      // than creating an unhandled renderer rejection.
       const owner = sessionId;
       const input = { text: content, images, files };
-      // A steer is already on its way, but the runtime may not read it until the
-      // next step. Keep a read-only chip until the transcript records it, so the
-      // handoff does not look like it landed when it is still waiting.
       const receipt = steer ? deliveredSteerRequest(content, files, images) : undefined;
       if (receipt)
         setPendingQueue((current) => appendPendingRequest(current, receipt));
@@ -1216,10 +1073,6 @@ export const Composer = memo(function Composer({
         restoreRejectedSubmission(owner, input);
       });
     }
-    // submit() reads the textarea's DOM value, so clearing React state alone left
-    // the same text readable until the next render. A second Enter arriving in that
-    // window -- routine with the Korean IME, which submits from a rAF callback and
-    // from the form handler -- queued the request twice.
     if (textareaRef.current) textareaRef.current.value = "";
     setValue("");
     setHistoryCursor(-1);
@@ -1229,11 +1082,7 @@ export const Composer = memo(function Composer({
     clearPastedTexts(sessionId);
     setPasteNotice("");
     setRejected([]);
-    // The message is on its way: the draft that was kept for it must not come back after a restart.
     discardDraft(sessionId);
-    // Clicking the send arrow removes that focused button when the draft clears and
-    // leaves focus on <body>. The advertised second Enter can only reach handleKeyDown
-    // when the textarea owns focus, so restore it after every submission.
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
@@ -1241,8 +1090,6 @@ export const Composer = memo(function Composer({
     if (!selectedFiles?.length || choosingImages) return;
     setChoosingImages(true);
     try {
-      // Without the desktop bridge this is the remote client: a picked file is
-      // read straight into the message instead of through a native path lease.
       await takeFiles(Array.from(selectedFiles), "image");
     } finally {
       setChoosingImages(false);
@@ -1309,10 +1156,12 @@ export const Composer = memo(function Composer({
       onResumePicker();
       return;
     }
+    if (command.name === "model" && onOpenModels) {
+      setValue("");
+      onOpenModels();
+      return;
+    }
     if (command.name === "model") {
-      // The config surface is still loading. Sending `/model` here would print the
-      // runtime's raw profile JSON into the conversation instead of opening the
-      // picker, so keep the request waiting for the options it needs.
       if (!modelOption) {
         setConfigNotice(t("모델 목록을 불러오는 중입니다. 잠시 후 다시 선택하세요."));
         return;
@@ -1327,15 +1176,8 @@ export const Composer = memo(function Composer({
       return;
     }
     if (!command.hint && !command.name.startsWith("skill:")) {
-      // A completed no-argument SDK command would otherwise leave the exact `/name`
-      // query in the textarea. The palette stays open for that value, so every later
-      // Enter selects it again and the command can never reach submit(). Selection is
-      // the complete action for a command with no input to collect.
       setValue("");
       setCommandIndex(0);
-      // Palette commands also bypass the pending queue and therefore do not have
-      // an awaiting caller. Delivery errors are surfaced by the shell; consume
-      // the rejection locally to keep it out of the renderer's unhandled queue.
       void onSend({ text: `/${command.name}`, images: [], files: [] }).catch(
         () => undefined,
       );
@@ -1347,15 +1189,9 @@ export const Composer = memo(function Composer({
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
-  /**
-   * Turn the `@token` into an attachment chip. The token leaves the draft at once;
-   * the attachment arrives when main has issued its token, and is filed under the
-   * session that chose it even if the user has switched away by then.
-   */
   async function chooseMention(relativePath: string): Promise<void> {
     if (!mention) return;
     if (!workspaceBridge) {
-      // a phone's mention: the name goes into the draft as text, and no file of this Mac is attached
       const written = withMentionText(value, mention, relativePath);
       setValue(written.value);
       setCaret(written.caret);
@@ -1401,18 +1237,9 @@ export const Composer = memo(function Composer({
   function selectConfig(configId: string, selectedValue: string): void {
     onConfigChange?.(configId, selectedValue);
     setConfigMenu(null);
-    // The row that was pressed (or the search it was typed in) leaves with the menu and takes the
-    // focus with it, so a pick ended on <body> and the next word needed a click into the box first.
-    // The person goes straight back to writing, so the focus goes there, as after a send. Not on a
-    // touch screen or the remote client, where it would raise the keyboard on every pick.
     if (mayFocusAfterPick()) requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
-  // Fast is applied by the runtime, not by this component: the buttons render the
-  // serviceTier the session reports, and a refused request is surfaced here instead
-  // of flipping the control. The send goes straight to onSend rather than through
-  // submit() on purpose -- the composer's queue holds prompt work for after the open
-  // turn, while a control sent from a running session has to reach the runtime now.
   async function setFastTier(fast: boolean): Promise<void> {
     if (readOnly || fastTierBusy(fastRequestRef.current, sessionId)) return;
     const request: FastTierRequest = { sessionId };
@@ -1423,8 +1250,6 @@ export const Composer = memo(function Composer({
       await requestFastTier({ fast, send: onSend, report: setAttachmentError });
     } finally {
       if (fastRequestRef.current === request) fastRequestRef.current = null;
-      // Only the request that is still current may clear the busy state: a refusal
-      // from an abandoned session must not unlock a later request's button.
       setFastRequest((current) => (current === request ? null : current));
     }
   }
@@ -1449,7 +1274,6 @@ export const Composer = memo(function Composer({
       !event.ctrlKey &&
       !event.altKey
     ) {
-      // Accepting fills the draft and nothing more: sending stays the user's call.
       event.preventDefault();
       const accepted = suggestion.accept();
       if (accepted !== null) {
@@ -1501,8 +1325,6 @@ export const Composer = memo(function Composer({
       else discardUnsentQueue(sessionId);
       return;
     }
-    // Pulling a held request back is decided before anything else that watches the
-    // arrow keys, and only consumes the keydown when a pull can actually happen.
     const pull = consumeQueuePullKey(event, {
       pending: pendingQueueRef.current,
       releasing: releasingQueues.has(sessionId),
@@ -1512,9 +1334,6 @@ export const Composer = memo(function Composer({
       return;
     }
     const textarea = event.currentTarget;
-    // Every Enter path that can submit is owned by handleComposerEnter, including
-    // the Shift+Enter newline it refuses to consume. Its doc carries the IME story
-    // that used to sit inline here.
     if (
       handleComposerEnter(
         {
@@ -1627,9 +1446,6 @@ export const Composer = memo(function Composer({
     }
   }
 
-  // The chip an empty Enter acts on, marked so the person knows Enter sends it
-  // now: the first held request it releases, else the steer waiting for the
-  // runtime's next step. A draft makes Enter send the draft instead.
   const draftEmpty = !value.trim() && images.length === 0 && files.length === 0;
   const enterHintId = readOnly || !draftEmpty
     ? undefined
@@ -1704,7 +1520,6 @@ export const Composer = memo(function Composer({
         ref={textareaRef}
         aria-label={t`${sessionTitle}에게 메시지 보내기`}
         aria-describedby={suggestion.text !== null ? "composer-suggestion-hint" : undefined}
-        // The ghost suggestion is drawn where the placeholder sits, so it replaces it.
         placeholder={readOnly ? t("보기 전용 기기입니다") : suggestion.text !== null ? "" : t("무엇이든 요청하세요")}
         rows={1}
         value={value}
@@ -1713,7 +1528,6 @@ export const Composer = memo(function Composer({
           setValue(event.target.value);
           setPasteNotice("");
           setCaret(event.target.selectionStart);
-          // Leaving the token ends its dismissal, so the next `@` opens the popup.
           if (!activeMention(event.target.value, event.target.selectionStart))
             setDismissedMentionStart(null);
           setHistoryCursor(-1);
@@ -1725,9 +1539,6 @@ export const Composer = memo(function Composer({
           suggestion.dismiss();
         }}
         onKeyUp={(event) => {
-          // The follow-up keydown of the Enter that ended a composition arrives
-          // before its keyup. Once the key is released, the next Enter is a new
-          // gesture and must not be swallowed by the IME follow-up window.
           if (event.key === "Enter") compositionEndedAtRef.current = 0;
         }}
         onCompositionEnd={() => {
@@ -1738,8 +1549,6 @@ export const Composer = memo(function Composer({
             compositionSubmitScheduledRef.current
           )
             return;
-          // Only the Enter that armed this commit may submit it. An Enter armed
-          // long ago belongs to text the user has since edited.
           const armed = imeCommitSubmits(
             enterArmedAtRef.current,
             performance.now(),
@@ -1856,10 +1665,6 @@ export const Composer = memo(function Composer({
         </div>
         <div className="composer-submit-actions">
 
-          {/* One button, two states. Something to submit always wins: while a turn
-              runs, typed text is queued or steered, so the arrow has to stay
-              reachable. With an empty composer during a turn the same slot stops
-              it. Rendering both at once left two buttons side by side. */}
           {hasDraft ? (
             <button
               className="send-button"

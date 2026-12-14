@@ -16,7 +16,6 @@ const controller = new GjcSdkController({
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 const digest = text => createHash('sha256').update(text).digest('hex');
 try {
-  // Read-only: this harness never creates, sends to, stops, or deletes a session.
   const full = await controller.getTranscript(sessionId);
   const original = selectTranscriptPage(full);
   const projected = { ...original, items: original.items.map(projectTranscriptItemForDelivery) };

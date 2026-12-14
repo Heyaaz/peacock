@@ -13,13 +13,6 @@ function AppToast({ kind, message, onDismiss }: { kind: AppNoticeKind; message: 
   );
 }
 
-/**
- * The notices in the column the person is working in: the error that is waiting to be read, over
- * the announcement that is about to go. Each has the button that closes it.
- *
- * Its classes are `app-toast…`, apart from the crash screen's `app-error…` (app-error-boundary.tsx):
- * two screens sharing one class name had each other's styles.
- */
 export function AppToasts({
   placement,
   error,
@@ -27,11 +20,8 @@ export function AppToasts({
   onDismissError,
   onDismissNotice,
 }: {
-  /** Where in the window they are drawn; see `ToastPlacement`. */
   placement: ToastPlacement;
-  /** What went wrong; stays until it is closed. Empty for none. */
   error: string;
-  /** What the app wants to mention; goes by itself. Empty for none. */
   notice: string;
   onDismissError: () => void;
   onDismissNotice: () => void;

@@ -92,7 +92,6 @@ describe("map nodes", () => {
 
   it("draws a phone's line from this Mac's remote access", () => {
     expect(phoneNode(phone(), remote({ enabled: false }), NOW).tone).toBe("off");
-    // Access is on, but nothing listens: the phone cannot get in, which is a problem.
     expect(phoneNode(phone(), remote({ running: false }), NOW).tone).toBe("error");
     expect(phoneNode(phone({ lastSeenAt: secondsAgo(10) }), remote(), NOW).tone).toBe("connected");
     const idle = phoneNode(phone({ lastSeenAt: secondsAgo(600) }), remote(), NOW);
@@ -116,7 +115,6 @@ describe("map nodes", () => {
     const waiting = uplink({ status: "stopped", relayUrl: "" });
     expect(uplinkStatusLabel(waiting)).toBe("켜짐 · 중계 서버 주소가 없어 기다리는 중");
     expect(clientNode(client(), waiting, NOW)).toMatchObject({ tone: "error", status: "중계 서버 · 중계 서버 주소 없음" });
-    // With an address, a stopped uplink that is on is only between switching on and starting.
     expect(uplinkStatusLabel(uplink({ status: "stopped" }))).toBe("켜는 중…");
     expect(clientNode(client(), uplink({ status: "stopped" }), NOW).tone).toBe("connecting");
   });
@@ -124,11 +122,9 @@ describe("map nodes", () => {
   it("calls a relay device 접속 중 only while the host has a session open for it", () => {
     const open = clientNode(client(), uplink({ activeSessions: 1, activeDeviceIds: ["c1"] }), NOW);
     expect(open).toMatchObject({ tone: "connected", status: "중계 서버 · 접속 중" });
-    // Its last-seen moved a moment ago, but no session is open: it was here, which is all that is known.
     const recent = clientNode(client({ lastSeenAt: secondsAgo(5) }), uplink(), NOW);
     expect(recent).toMatchObject({ tone: "idle", status: "중계 서버 · 최근 접속" });
     expect(clientNode(client({ lastSeenAt: secondsAgo(600) }), uplink(), NOW).status).toBe("중계 서버 · 접속 가능");
-    // Another device's session says nothing about this one.
     expect(clientNode(client(), uplink({ activeSessions: 1, activeDeviceIds: ["c2"] }), NOW).tone).toBe("idle");
   });
 
@@ -191,7 +187,6 @@ describe("map geometry", () => {
     expect(left!.d.endsWith(`${COLUMNS.hubStart * 1000} 50`)).toBe(true);
     expect(right!.d.startsWith(`M ${COLUMNS.hubEnd * 1000} 50`)).toBe(true);
     expect(right!.d.endsWith(`${COLUMNS.rightStart * 1000} 50`)).toBe(true);
-    // The lock sits halfway along, as a fraction of the width.
     expect(right!.midX).toBeCloseTo((COLUMNS.hubEnd + COLUMNS.rightStart) / 2);
   });
 });
@@ -217,7 +212,6 @@ describe("DevicesMap", () => {
     expect(markup).toContain('data-add-device="computer"');
     expect(markup).toContain("이 Mac");
     expect(markup).toContain("Studio Mac");
-    // No connection, no line: the map's own SVG is empty (the legend still shows the strokes).
     expect(markup).toMatch(/<svg class="devices-map__lines"[^>]*><\/svg>/u);
   });
 
@@ -228,9 +222,7 @@ describe("DevicesMap", () => {
     expect(markup).toContain("devices-link devices-link--direct devices-link--connected");
     expect(markup).toContain("devices-link devices-link--relay devices-link--connected");
     expect(markup).toContain("devices-link devices-link--relay devices-link--idle");
-    // One flow per connected line: the phone and the first computer.
     expect(markup.match(/devices-link__flow/gu)).toHaveLength(2);
-    // Locks only on the two relay lines.
     expect(markup.match(/class="devices-map__lock/gu)).toHaveLength(2);
     expect(markup).toContain('data-node="machine:m1"');
     expect(markup).toMatch(/aria-pressed="true"[^>]*data-node="machine:m1"/u);

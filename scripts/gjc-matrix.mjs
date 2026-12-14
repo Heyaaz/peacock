@@ -11,7 +11,6 @@ const README_START = '<!-- gjc-matrix:start -->'
 const README_END = '<!-- gjc-matrix:end -->'
 const DEFAULT_VERSIONS = ['0.18.12', '0.19.0', 'latest']
 
-/** One e2e entry point the matrix drives per version; `gjc-smoke` is the Electron surface. */
 const STEPS = [
   { id: 'sdk-e2e', command: process.execPath, args: ['scripts/gjc-sdk-e2e.mjs'], timeoutMs: 15 * 60_000 },
   { id: 'cancel-e2e', command: process.execPath, args: ['scripts/gjc-cancel-e2e.mjs'], timeoutMs: 10 * 60_000 },
@@ -73,7 +72,7 @@ function run(command, args, { cwd = repoRoot, env = process.env, timeoutMs = 120
     child.stderr.on('data', collect)
     const timer = setTimeout(() => {
       timedOut = true
-      try { process.kill(-child.pid, 'SIGTERM') } catch { /* already gone */ }
+      try { process.kill(-child.pid, 'SIGTERM') } catch {  }
     }, timeoutMs)
     child.on('error', (error) => {
       clearTimeout(timer)
@@ -104,7 +103,6 @@ async function sha256(file) {
   return createHash('sha256').update(await readFile(file)).digest('hex')
 }
 
-/** Downloads a release binary into the cache (never ~/.local/bin) and verifies it against the release checksum file. */
 async function obtainBinary(version, cacheDir) {
   const asset = assetName()
   const dir = path.join(cacheDir, version)
@@ -134,7 +132,6 @@ async function obtainBinary(version, cacheDir) {
   return { binary, sha256: actual }
 }
 
-/** Reports carry only a bounded tail, with anything shaped like a credential masked. */
 function redact(text) {
   return text
     .replace(/\b(sk|pk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{16,}/g, '[redacted]')
@@ -180,7 +177,6 @@ async function runVersion(version, binary, options, versionDir) {
       console.log(`[${version}] ${id} ${passed ? 'passed' : 'FAILED'}`)
     }
   } finally {
-    // The per-version agent dir holds the copied profile; nothing later needs it.
     await rm(agentDir, { recursive: true, force: true })
     await rm(workspaceRoot, { recursive: true, force: true })
   }
@@ -276,7 +272,6 @@ async function main() {
     const entry = { spec, version: undefined, steps: [] }
     try {
       entry.version = await resolveVersion(spec)
-      // `latest` often names a version already listed; running it twice only burns spend.
       if (versions.some((seen) => seen.version === entry.version)) continue
       versions.push(entry)
       const obtained = await obtainBinary(entry.version, options.cache)

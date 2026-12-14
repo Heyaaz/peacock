@@ -37,7 +37,6 @@ describe("launchArgs", () => {
     expect(launchArgs("antigravity", { model: "gemini-3-pro", effort: "high", permissionMode: "accept-edits" })).toEqual([
       "--model", "gemini-3-pro", "--effort", "high", "--mode", "accept-edits",
     ]);
-    // `default` is the absence of --mode, which has no default value.
     expect(launchArgs("antigravity", { permissionMode: "default" })).toEqual([]);
     expect(launchOptionsFault("antigravity", { permissionMode: "bypassPermissions" })).toMatch(/not one antigravity takes/u);
     expect(launchArgs("claude", undefined)).toEqual([]);

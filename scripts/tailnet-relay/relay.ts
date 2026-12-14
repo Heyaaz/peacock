@@ -61,30 +61,19 @@ import {
 
 export const RELAY_VERSION = "tailnet-relay/1";
 
-/** How long a host has to answer the challenge; a late answer is refused like a wrong one (4403). */
 const ANSWER_TIMEOUT_MS = 10_000;
 const SWEEP_INTERVAL_MS = 5_000;
-/** A signed slot lives until the offer's expiry, but never longer than one offer TTL plus the clock allowance. */
 const SLOT_MAX_LIFETIME_MS = PAIR_OFFER_TTL_MS + PAIR_SLOT_CLOCK_ALLOWANCE_MS;
-/** Contract: at most 10 pairing sessions per slot per 10 minutes. */
 const PAIR_SESSIONS_PER_SLOT = 10;
 const PAIR_SESSION_WINDOW_MS = 10 * 60_000;
 const LOOKUPS_PER_MINUTE = 60;
-/** A session whose client stays more than MAX_UNACKED_BYTES behind for this long is closed (4408). */
 const BACKLOG_GRACE_MS = 30_000;
 const MAX_SOCKETS = 1024;
 const OPEN = 1;
 
 export interface TailnetRelayOptions {
-  /** Address to bind; default 127.0.0.1. */
   readonly host?: string;
-  /** Port to bind; 0 picks a free one. Default 8787. */
   readonly port?: number;
-  /**
-   * The relay URLs (or ws(s) origins) hosts dial, e.g. "http://100.x.y.z:8787". A host signs the origin it dialed,
-   * so only these are accepted. Default: ws://<host>:<port> of the bound address, or any Host header when bound to a
-   * wildcard address.
-   */
   readonly origins?: readonly string[] | undefined;
   readonly log?: (line: string) => void;
   readonly answerTimeoutMs?: number;
@@ -100,7 +89,6 @@ export interface RelayStats {
 }
 
 export interface TailnetRelay {
-  /** e.g. http://100.x.y.z:8787, what Peacock's relay setting takes. */
   readonly url: string;
   readonly origins: readonly string[] | "any";
   stats(): RelayStats;
@@ -111,14 +99,11 @@ interface HostConn {
   readonly hostId: string;
   readonly ws: WebSocket;
   readonly ip: string;
-  /** Origins this host's answer may sign; checked in order. */
   readonly origins: readonly string[];
   readonly credit: boolean;
   readonly batch: boolean;
   readonly sessions: Map<number, ClientConn>;
-  /** Clients paused because this uplink has more than MAX_UNACKED_BYTES unacked. */
   readonly pausedClients: Set<ClientConn>;
-  /** Clients so far behind that this uplink is paused for them. */
   readonly blockers: Set<ClientConn>;
   challenge: Uint8Array | undefined;
   answerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -126,7 +111,6 @@ interface HostConn {
   authed: boolean;
   replaced: boolean;
   closed: boolean;
-  /** Binary bytes sent to the host, and the host's running ack of them. */
   sent: number;
   acked: number;
   lastHeard: number;
@@ -139,12 +123,9 @@ interface ClientConn {
   readonly host: HostConn;
   readonly sessionId: number;
   readonly pairSlot: string | undefined;
-  /** Both ends dialed ?credit=1, so the relay carries session credit (contract v1.4). */
   readonly credit: boolean;
-  /** The host has sent DATA on this session. */
   active: boolean;
   closed: boolean;
-  /** Payload bytes sent to the client, and the client's running ack of them. */
   sent: number;
   acked: number;
   lastHeard: number;
@@ -160,7 +141,6 @@ interface SlotRecord {
   readonly deadline: number;
 }
 
-/** A message as a plain Uint8Array view (no copy), so `.slice` copies as it does for Uint8Array, not as Buffer's view. */
 function bytesOf(data: RawData): Uint8Array {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   const buffer = Array.isArray(data) ? Buffer.concat(data) : data;
@@ -186,7 +166,6 @@ function isWildcard(host: string): boolean {
   return host === "" || host === "0.0.0.0" || host === "::" || host === "[::]";
 }
 
-/** A close code a client sent, as the host should hear it: 1000 and 3000-4999 pass, anything else is 1001. */
 function clientCloseCode(code: number): number {
   return code === CloseCode.Normal || (code >= 3000 && code <= 4999) ? code : CloseCode.GoingAway;
 }
@@ -209,14 +188,10 @@ class RelayCore {
   readonly #answerTimeoutMs: number;
   readonly #idleTimeoutMs: number;
   readonly #origins: readonly string[] | "any";
-  /** Authenticated uplinks by hostId. */
   readonly #hosts = new Map<string, HostConn>();
-  /** Every host socket, authenticated or not. */
   readonly #hostSockets = new Set<HostConn>();
   readonly #slots = new Map<string, SlotRecord>();
-  /** The slot each host registered last; it stays after the registration expires, so a late clear is still acked. */
   readonly #slotOfHost = new Map<string, string>();
-  /** The slot each host last named in a request, registered or not: a clear for it is acked too. */
   readonly #namedByHost = new Map<string, string>();
   readonly #pairDials = new Map<string, number[]>();
   readonly #lookups = new Map<string, number[]>();
@@ -252,7 +227,6 @@ class RelayCore {
     return { hosts: this.#hosts.size, sessions, pendingSessions, slots, sockets };
   }
 
-  // ---- HTTP ------------------------------------------------------------------------------------------------------
 
   http(req: IncomingMessage, res: ServerResponse): void {
     try {
@@ -311,7 +285,6 @@ class RelayCore {
     });
   }
 
-  // ---- upgrades --------------------------------------------------------------------------------------------------
 
   upgrade(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer): void {
     try {
@@ -322,7 +295,6 @@ class RelayCore {
     }
   }
 
-  /** Runs one socket event; a fault in it closes that socket (1011) instead of taking the relay down. */
   #guard(ws: WebSocket, where: string, run: () => void): void {
     try {
       run();
@@ -369,7 +341,6 @@ class RelayCore {
     }
   }
 
-  // ---- hosts -----------------------------------------------------------------------------------------------------
 
   #onHost(ws: WebSocket, req: IncomingMessage, hostId: string, url: URL): void {
     const conn: HostConn = {
@@ -402,7 +373,6 @@ class RelayCore {
   }
 
   #hostMessage(conn: HostConn, data: RawData, isBinary: boolean): void {
-    // A replaced uplink is on its way out (4409); nothing it still sends counts.
     if (conn.closed || conn.replaced) return;
     conn.lastHeard = Date.now();
     if (!isBinary) {
@@ -511,7 +481,6 @@ class RelayCore {
       case MuxType.PairSlot:
         return this.#pairSlot(conn, frame.payload);
       case MuxType.Pass:
-        // A pass request; this relay serves no passes, and a host asks only after it was given one.
         return;
       default:
         return this.#hostProtocolError(conn, "frame type " + frame.type + " is relay to host");
@@ -550,7 +519,6 @@ class RelayCore {
     this.#endHostSessions(conn);
   }
 
-  // ---- pairing slots ---------------------------------------------------------------------------------------------
 
   #liveSlot(slot: string): SlotRecord | undefined {
     const record = this.#slots.get(slot);
@@ -560,8 +528,6 @@ class RelayCore {
   #pairSlot(conn: HostConn, payload: Uint8Array): void {
     const ack = (slot: string, status: PairSlotAckStatus): void => this.#sendHost(conn, encodePairSlotAck(slot, status));
     if (payload.byteLength === 0) {
-      // A clear names no slot, but the host waits for an ack naming the one it means: ack the slot it holds, and the
-      // one it last asked for if that differs (taken, say), so neither wait runs into the host's reply timeout.
       const held = this.#slotOfHost.get(conn.hostId);
       const named = this.#namedByHost.get(conn.hostId);
       this.#slotOfHost.delete(conn.hostId);
@@ -611,7 +577,6 @@ class RelayCore {
     ack(slot, PairSlotAckStatus.Registered);
   }
 
-  /** Takes one use of a per-key budget of `limit` per `windowMs`; false when it is spent. */
   #budget(book: Map<string, number[]>, key: string, limit: number, windowMs: number): boolean {
     const now = Date.now();
     const recent = (book.get(key) ?? []).filter((at) => at > now - windowMs);
@@ -624,7 +589,6 @@ class RelayCore {
     return true;
   }
 
-  // ---- clients ---------------------------------------------------------------------------------------------------
 
   #refuse(ws: WebSocket, hostId: string, ip: string, code: number, reason: string): void {
     this.log("session-refused", { host: hostId, ip, code, reason });
@@ -733,8 +697,6 @@ class RelayCore {
     session.ws.send(payload);
     session.sent += payload.byteLength;
     if (session.blockTimer === undefined && session.sent - session.acked > MAX_UNACKED_BYTES) {
-      // Contract C3: no more than MAX_UNACKED_BYTES unacked on a socket. A client that ignores session credit stops
-      // the uplink until it catches up, and loses its session if it does not within the grace.
       this.log("session-backlog", {
         host: session.host.hostId,
         sid: session.sessionId,
@@ -757,7 +719,6 @@ class RelayCore {
     if (host.blockers.size === 0 && !host.closed) host.ws.resume();
   }
 
-  /** Ends a session the relay or the host closed: tells the other side, unless `by` is that side. */
   #endSession(session: ClientConn, code: number, reason: string, by: "host" | "relay" | "uplink"): void {
     if (session.closed) return;
     session.closed = true;
@@ -782,7 +743,6 @@ class RelayCore {
     this.log("session-close", { host: host.hostId, sid: session.sessionId, code: hostCode, by: "client" });
   }
 
-  // ---- housekeeping ----------------------------------------------------------------------------------------------
 
   #sweepNow(): void {
     const now = Date.now();
@@ -825,11 +785,9 @@ function normalizeOrigins(origins: readonly string[]): string[] {
   return [...new Set(origins.map((origin) => relayOriginOf(origin.trim())))];
 }
 
-/** Starts the relay and resolves once it listens. */
 export async function startTailnetRelay(options: TailnetRelayOptions = {}): Promise<TailnetRelay> {
   const bindHost = options.host ?? "127.0.0.1";
   const configured = options.origins?.filter((origin) => origin.trim() !== "");
-  // Origins are checked up front, so a typo fails the start instead of every host's auth.
   const explicit = configured !== undefined && configured.length > 0 ? normalizeOrigins(configured) : undefined;
   const wss = new WebSocketServer({ noServer: true, maxPayload: RELAY_MESSAGE_CAP, perMessageDeflate: false });
   let core: RelayCore | undefined;

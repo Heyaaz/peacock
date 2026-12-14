@@ -40,9 +40,7 @@ describe("search terms", () => {
     expect(sessionSearchTerms("a b")).toEqual([]);
     expect(sessionSearchTerms("ab")).toEqual(["ab"]);
     expect(sessionSearchTerms("코드")).toEqual(["코드"]);
-    // the short word still has to be in the text, but the long one lets the search run
     expect(sessionSearchTerms("a bug")).toEqual(["a", "bug"]);
-    // characters outside the BMP count once
     expect(sessionSearchTerms("𠮷")).toEqual([]);
   });
 });
@@ -110,7 +108,6 @@ describe("matchPreview", () => {
   it("flattens line breaks and cuts long text on both sides with an ellipsis", () => {
     const text = `${"앞".repeat(60)}\n\n찾는말\t${"뒤".repeat(200)}`;
     const preview = matchPreview(text, ["찾는말"])!;
-    // 24 characters of lead-in, the line break having become one space
     expect(preview.before).toBe(`…${"앞".repeat(23)} `);
     expect(preview.match).toBe("찾는말");
     expect(preview.after).toBe(` ${"뒤".repeat(71)}…`);
@@ -149,7 +146,6 @@ describe("matchSessionDigest", () => {
       field: "title",
       preview: { before: "", match: "Release", after: " plan" },
     });
-    // a title names no message, so there is no itemId at all
     expect("itemId" in hits[0]!).toBe(false);
     expect(hits[1]).toMatchObject({ field: "firstMessage", itemId: "u1" });
     expect(hits[2]).toMatchObject({ field: "lastMessage", itemId: "a9" });
@@ -162,7 +158,6 @@ describe("matchSessionDigest", () => {
   });
 
   it("wants all the words in one place, not spread over several", () => {
-    // "plan" is in the title and "login" in the first message, but neither holds both
     expect(matchSessionDigest(digest, ["plan", "login"])).toEqual([]);
     expect(matchSessionDigest(digest, ["login", "bug"]).map((hit) => hit.field)).toEqual(["firstMessage"]);
   });

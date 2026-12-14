@@ -39,14 +39,12 @@ describe("composer utilities", () => {
     expect(
       isImmediateSdkCommandSubmission("/clear now", commands, false),
     ).toBe(true);
-    // Skills remain prompts, and explicit queue semantics stay owned by the composer.
     expect(
       isImmediateSdkCommandSubmission("/skill:ralplan plan it", commands, false),
     ).toBe(false);
     expect(isImmediateSdkCommandSubmission("/queue later", commands, false)).toBe(
       false,
     );
-    // Unknown slash text is still a model prompt; attachments never become controls.
     expect(isImmediateSdkCommandSubmission("/unknown", commands, false)).toBe(
       false,
     );
@@ -64,8 +62,6 @@ describe("composer utilities", () => {
     expect(liveTurnSubmissionMode("/steer next", "queue", false)).toBe(
       "steer",
     );
-    // Once anything is held, a plain submission joins that queue so an earlier
-    // request is not overtaken merely because the default is steer.
     expect(liveTurnSubmissionMode("next", "steer", true)).toBe("queue");
   });
 
@@ -73,11 +69,9 @@ describe("composer utilities", () => {
     expect(withSteerPrefix("")).toBe("/steer ");
     expect(withSteerPrefix("try another way")).toBe("/steer try another way");
     expect(withSteerPrefix("  try another way")).toBe("/steer try another way");
-    // Already steering: not doubled, and a bare prefix gets its space.
     expect(withSteerPrefix("/steer try another way")).toBe("/steer try another way");
     expect(withSteerPrefix("/steer")).toBe("/steer ");
     expect(withSteerPrefix("/steer ")).toBe("/steer ");
-    // Asking to steer replaces an explicit queue; a word that only starts like a command is text.
     expect(withSteerPrefix("/queue later")).toBe("/steer later");
     expect(withSteerPrefix("/steering notes")).toBe("/steer /steering notes");
     expect(liveTurnSubmissionMode(withSteerPrefix("/queue later"), "queue", true)).toBe("steer");
@@ -176,8 +170,6 @@ describe("composer-owned pending queue", () => {
   });
 
   it("keeps a request until its own send resolves", () => {
-    // Clearing the whole queue on release lost every entry after the first when a
-    // later send failed, so only the released id may leave.
     const pending = [request("a", "first"), request("b", "second")];
     expect(withoutReleasedRequest(pending, "a").map((e) => e.id)).toEqual([
       "b",
@@ -185,8 +177,6 @@ describe("composer-owned pending queue", () => {
   });
 
   it("keeps duplicates apart by id rather than text", () => {
-    // The same words submitted twice used to collapse into one chip and then both
-    // vanished together; identity keeps them independent.
     const pending = [request("a", "same"), request("b", "same")];
     expect(withoutReleasedRequest(pending, "a").map((e) => e.id)).toEqual([
       "b",
@@ -198,9 +188,6 @@ describe("composer-owned pending queue", () => {
   });
 
   it("sends each released request exactly once", async () => {
-    // Reproduces the duplicate steer: the queue lives behind a ref that only
-    // refreshes on render, so a loop reading a stale snapshot after its await
-    // re-selected the request it had just sent.
     let live: PendingRequest[] = [request("a", "지시 하나")];
     let rendered: PendingRequest[] = live;
     const sent: string[] = [];
@@ -210,8 +197,6 @@ describe("composer-owned pending queue", () => {
       read: () => rendered,
       write: (pending) => {
         live = pending;
-        // React refreshes the render-time view asynchronously; the loop must not
-        // depend on it landing before the next iteration.
         void Promise.resolve().then(() => {
           rendered = live;
         });
@@ -350,9 +335,6 @@ describe("imeCommitSubmits", () => {
   });
 
   it("ignores a commit for text typed after that Enter", () => {
-    // The old implementation submitted whatever the textarea held 80ms after an
-    // IME Enter, which sent text the user typed later as a second message they
-    // never submitted.
     expect(imeCommitSubmits(1_000, 1_000 + IME_COMMIT_WINDOW_MS)).toBe(false);
     expect(imeCommitSubmits(1_000, 9_000)).toBe(false);
   });
@@ -369,9 +351,6 @@ describe("appendPendingRequest", () => {
   });
 
   it("ignores an empty draft so a duplicated submit cannot re-queue", () => {
-    // The Korean IME routes one Enter through both a rAF callback and the form
-    // handler. submit() clears the textarea synchronously, so the second read sees
-    // an empty draft -- and that must not append anything.
     expect(
       appendPendingRequest([request("a", "first")], request("b", "  ")),
     ).toEqual([request("a", "first")]);
@@ -468,9 +447,6 @@ describe("queue pull-back", () => {
   });
 
   it("spells a pulled steer out again at the head of the draft", () => {
-    // The queue stores the body with `/steer` already stripped, and the submit path
-    // only reads that prefix at the head of the draft, so this is the difference
-    // between re-submitting a steer and silently downgrading it to a follow-up.
     const restored = restorePulledDraft(
       { value: "이미 치던 글", images: [], files: [] },
       held("a", "고쳐줘", { mode: "steer", label: "Steer" }),
@@ -532,8 +508,6 @@ describe("queue pull-back", () => {
 
 describe("isDuplicateSubmission", () => {
   it("drops the second delivery of one Enter", () => {
-    // The form handler and the IME composition callback both fire for a single
-    // keypress, a few milliseconds apart, with identical text.
     const last = { text: "steer 테스트", at: 1_000 };
     expect(isDuplicateSubmission(last, "steer 테스트", 1_004)).toBe(true);
   });
@@ -570,9 +544,6 @@ describe("session drafts", () => {
   });
 
   it("keeps unsent text with the session it was typed in", () => {
-    // One composer serves every session, so text typed in A and left unsent used
-    // to still be sitting there after switching to B -- and would have been sent
-    // to B's agent.
     const drafts = new Map<string, ComposerDraft>();
     parkDraft(drafts, "session-a", draft("A에게 보낼 말"));
     expect(restoreDraft(drafts, "session-b").value).toBe("");
@@ -588,8 +559,6 @@ describe("session drafts", () => {
   });
 
   it("forgets a draft once it has been sent", () => {
-    // Submitting empties the composer, so the next park stores an empty draft.
-    // Storing it would resurrect the sent text the next time the session opened.
     const drafts = new Map<string, ComposerDraft>();
     parkDraft(drafts, "session-a", draft("보낸 뒤"));
     parkDraft(drafts, "session-a", draft(""));

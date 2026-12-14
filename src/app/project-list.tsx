@@ -4,19 +4,13 @@ import { t } from "../i18n";
 
 export interface ProjectListProps {
   projects: readonly ProjectGroup[];
-  /** The project the rail is filtered by, or the all-projects sentinel. */
   activeId: string;
   onSelect: (projectId: string) => void;
-  /** Opens one project's repository screen; the list is how a project gets chosen. */
   onOpenRepository: (projectId: string) => void;
-  /** Opens the remote file viewer for a paired machine group. */
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
   onClose: () => void;
 }
 
-/**
- * The project list 전체 프로젝트 offers instead of a single 레포 보기.
- */
 export function ProjectList({
   projects,
   activeId,

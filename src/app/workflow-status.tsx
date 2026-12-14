@@ -2,11 +2,6 @@ import type { SessionProgress } from "../../shared/agent-contract";
 import { endableWorkflow } from "../../shared/session-progress";
 import { t, useLanguage } from "../i18n";
 
-/**
- * One compact card per active workflow HUD (ralplan, autoresearch, ...) from
- * `session.progress`: phase, summary, chips by severity, and the review verdict.
- * A workflow GJC can end carries an end button while `onEnd` is given.
- */
 export function WorkflowStatusCards({
   progress,
   onEnd,

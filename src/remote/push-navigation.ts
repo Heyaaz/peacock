@@ -1,17 +1,8 @@
 import { useEffect } from "react";
 
-/**
- * Opening the session a tapped notification is about (#305).
- *
- * The service worker reaches the app one of two ways: a window that is already
- * open gets a message, and a cold start gets `#session=<id>` in the address. The
- * fragment never reaches the host, and it is cleared before the session opens so
- * a reload or a shared link does not reopen it.
- */
 
 export const OPEN_SESSION_MESSAGE = "peacock:open-session";
 
-/** The same shape the host accepts for a session ID; anything else is not ours. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 
 export function readSessionFromHash(hash: string): string | null {
@@ -39,7 +30,6 @@ export function useRemotePushNavigation(
       if (SESSION_ID.test(data.sessionId)) open(data.sessionId);
     };
     source.addEventListener("message", onMessage);
-    // A worker's messages wait in a queue until the page says it is listening.
     (source as { startMessages?: () => void }).startMessages?.();
     return () => source.removeEventListener("message", onMessage);
   }, [open, source]);

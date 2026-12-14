@@ -21,10 +21,8 @@ function remoteEndOf(code: number | null, reason: Record<string, unknown> | null
   return { exitCode: 0, disconnected: true };
 }
 
-/** Scrollback a phone's attach starts with: enough to read back, less to send over the mesh and the tailnet. */
 const PASSIVE_HISTORY_LINES = 1000;
 
-/** The terminal changed size since a passive viewer attached at the old one: it attaches again, at the new one. */
 export class TerminalResizedError extends Error {
   constructor() {
     super("The terminal changed size; attach again");
@@ -32,18 +30,9 @@ export class TerminalResizedError extends Error {
   }
 }
 
-/**
- * A passive viewer's hold on another computer's terminal (mobile M4). It can type, pause and let go; it has
- * no way to resize the terminal or end it.
- */
 export interface PassiveTerminalHandle {
   readonly cols: number;
   readonly rows: number;
-  /**
-   * Types `data`, once hc says the terminal still has the size this viewer attached at: typing makes the viewer
-   * hc's active one, and an active viewer of an old size would take the terminal back to it.
-   * Throws {@link TerminalResizedError} when it does not, before anything is typed.
-   */
   write(data: string): Promise<void>;
   pause(): void;
   resume(): void;
@@ -81,7 +70,6 @@ export class RoutedTerminalProvider implements SessionTerminalProvider {
       const hc = await this.remote.connect(stored.machineId);
       await hc.call("terminal.kill", { terminal: stored.terminalAddress });
     } catch {
-      // remote machine may already be offline or terminal already gone
     } finally {
       this.store.bindTerminal(stored.id, undefined);
     }
@@ -91,11 +79,6 @@ export class RoutedTerminalProvider implements SessionTerminalProvider {
     return (await this.local?.killAll()) ?? 0;
   }
 
-  /**
-   * Attaches a passive viewer (a phone, mobile M4) to the terminal another computer already runs for
-   * `record`, at the size it has now. Unlike `open` it never starts, restarts or ends one: a terminal that is
-   * not there (or has finished) throws, and the caller tells the phone so.
-   */
   async attachExisting(
     record: TerminalSessionRecord,
     handlers: { onData: (data: string) => void; onExit: (end: ReturnType<typeof remoteEndOf>) => void },

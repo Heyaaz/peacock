@@ -16,34 +16,12 @@ import { BoundedProcessGate, errorText, redactDetail } from "./repo-service.js";
 
 const execFile = promisify(execFileCallback);
 
-/**
- * Where each session's latest turn began, as a Git tree.
- *
- * A turn starts when a session's status becomes `running` from anything but `running` or `waiting`:
- * that is the one signal every runtime gives (a GJC chat's run state, an omp chat's `agent_start` and
- * its `turnStartedAt`, a Claude Code terminal's `UserPromptSubmit` hook or its reported state), so it
- * is read from the events the app already broadcasts instead of from each runtime. Codex, which gives no
- * turn signal that can be trusted, and a shell, which has no turns, are left out.
- *
- * What is kept is a tree id and the time, in memory only. After a restart there is no baseline until the
- * next turn starts: a turn can run while the app is closed (a terminal agent keeps going), so a stored
- * baseline would quietly mean "since some earlier turn", and the tree is an unreferenced object that Git
- * may prune. A turn that was already running when the app started has no baseline either, because the
- * moment it began is unknown.
- *
- * Writing the tree never touches the folder's files or the real index: Git is given a copy of the index
- * to work in (so unchanged files are not read again), and that copy is removed when it is done, whatever
- * became of the command. It does add objects for changed files to the repository's object store, as any
- * `git add` does; Git collects them later.
- */
 
 const GIT_TIMEOUT_MS = 60_000;
 const DIFF_MAX_BYTES = 4 * 1024 * 1024;
 const LIST_MAX_BYTES = 2 * 1024 * 1024;
 const TEMP_PREFIX = "peacock-turn-";
-/** A temporary index older than this belongs to a process that died before it could remove it. */
 const STALE_AFTER_MS = 10 * 60_000;
-/** Folders read at once; each is an index copy and a walk of a working tree. */
 const SNAPSHOTS_AT_ONCE = 2;
 
 export interface GitCallOptions {
@@ -51,7 +29,6 @@ export interface GitCallOptions {
   maxBuffer?: number;
 }
 
-/** Runs git in a folder and returns its output; a failing git rejects. */
 export type TurnGit = (cwd: string, args: readonly string[], options?: GitCallOptions) => Promise<string>;
 
 const runGit: TurnGit = async (cwd, args, options) =>
@@ -70,7 +47,6 @@ export type TreeSnapshot =
 
 export interface TurnBaselinesOptions {
   git?: TurnGit;
-  /** Where the throwaway index is made; the system's temporary folder by default. */
   tempRoot?: string;
   now?: () => number;
   indexLimitBytes?: number;
@@ -87,15 +63,12 @@ interface Tracked {
   status: SessionStatus;
   workspace: string;
   supported: boolean;
-  /** The newest turn start; a snapshot taken for an older one is dropped. */
   generation: number;
   baseline?: Baseline;
   failure?: { reason: TurnDiffReason; detail?: string };
-  /** Snapshots of one session run one after another. */
   chain: Promise<void>;
 }
 
-/** A status that is a turn in progress, not the start of another. */
 function inTurn(status: SessionStatus): boolean {
   return status === "running" || status === "waiting";
 }
@@ -117,15 +90,10 @@ export class TurnBaselines {
     this.untrackedLimit = options.untrackedLimit ?? TURN_DIFF_UNTRACKED_LIMIT;
   }
 
-  /**
-   * The sessions the app lists at start, so a turn that begins later has a status to begin from.
-   * What an event already said about a session is not overwritten.
-   */
   seed(sessions: readonly AgentSession[]): void {
     for (const session of sessions) if (!this.tracked.has(session.id)) this.track(session, undefined);
   }
 
-  /** The app's event stream: the only way a turn start is noticed. Never throws. */
   observe(event: AgentEvent): void {
     if (event.type === "session.deleted") {
       this.tracked.delete(event.sessionId);
@@ -134,14 +102,11 @@ export class TurnBaselines {
     if (event.type !== "session.created" && event.type !== "session.updated") return;
     const session = event.session;
     const previous = this.tracked.get(session.id);
-    // read before `track` overwrites it
     const before = previous?.status;
     const tracked = this.track(session, previous);
-    // a session seen for the first time already running began that turn before the app looked
     if (before !== undefined && tracked.supported && session.status === "running" && !inTurn(before)) this.begin(session.id, tracked);
   }
 
-  /** Whether the session's latest turn can be read alone, and if not, why. */
   state(sessionId: string): TurnDiffState {
     const tracked = this.tracked.get(sessionId);
     if (!tracked) return { state: "unavailable", reason: "no-turn" };
@@ -152,10 +117,6 @@ export class TurnBaselines {
     return { state: "unavailable", reason: "no-turn" };
   }
 
-  /**
-   * What changed since the latest turn began: the baseline tree against the folder as it is now. A turn
-   * that has just started is waited for, so a read right after it never sees the turn before.
-   */
   async diff(sessionId: string): Promise<DiffSnapshot> {
     await this.tracked.get(sessionId)?.chain;
     const tracked = this.tracked.get(sessionId);
@@ -172,7 +133,6 @@ export class TurnBaselines {
     const state = this.state(sessionId);
     if (!tracked || !baseline || state.state !== "ready") return answer([], state);
     try {
-      // a tree Git pruned cannot be compared with; say so rather than failing the read
       const present = await this.git(baseline.workspace, ["cat-file", "-e", `${baseline.tree}^{tree}`]).then(
         () => true,
         () => false,
@@ -201,15 +161,10 @@ export class TurnBaselines {
     }
   }
 
-  /** Resolves when every turn start seen so far has been written down. */
   async idle(): Promise<void> {
     await Promise.all([...this.tracked.values()].map((tracked) => tracked.chain));
   }
 
-  /**
-   * Removes temporary indexes a process left behind by dying mid-snapshot. Only folders with this
-   * module's prefix and no recent change are touched.
-   */
   async sweepStale(maxAgeMs = STALE_AFTER_MS): Promise<number> {
     const names = await readdir(this.tempRoot).catch(() => [] as string[]);
     let removed = 0;
@@ -235,7 +190,6 @@ export class TurnBaselines {
     tracked.workspace = session.workspace;
     tracked.supported = supported;
     if (!supported) {
-      // an agent that gives no turn signal has nothing worth keeping, and a later start must not resurrect it
       tracked.baseline = undefined;
       tracked.failure = undefined;
       tracked.generation += 1;
@@ -249,7 +203,6 @@ export class TurnBaselines {
     const startedAt = this.now();
     const workspace = tracked.workspace;
     tracked.chain = tracked.chain.then(async () => {
-      // a newer turn already asked: this one's start is not the latest
       if (tracked.generation !== generation) return;
       let outcome: TreeSnapshot | { kind: "failed"; detail: string };
       try {
@@ -263,7 +216,6 @@ export class TurnBaselines {
         tracked.failure = undefined;
         return;
       }
-      // a baseline from an earlier turn would pass for this one's
       tracked.baseline = undefined;
       tracked.failure =
         outcome.kind === "failed"
@@ -286,15 +238,6 @@ export class TurnBaselines {
   }
 }
 
-/**
- * The folder's files as they are now, as a Git tree id: tracked changes, deletions and untracked files
- * that are not ignored, which is what `git add -A` would stage.
- *
- * The staging happens in a copy of the index in a folder made for it, so the real index, the working
- * files and the branch are not touched, and the copy keeps the stat data that lets Git skip files that
- * did not change. The folder is removed on every path out, a failure included. A repository past the size
- * limits is not read at all.
- */
 export async function snapshotTree(
   git: TurnGit,
   workspace: string,
@@ -326,7 +269,6 @@ export async function snapshotTree(
   }
 }
 
-/** Whether the folder holds more untracked files than the limit; the read stops at a bounded size, not at the end of the tree. */
 async function untrackedExceeds(
   git: TurnGit,
   workspace: string,

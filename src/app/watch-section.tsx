@@ -33,15 +33,7 @@ import {
   type FoundItem,
 } from "./watch-model";
 
-/**
- * Pull request watches on screen (#256): the "지켜보기" button of the diff panel's pull request, the
- * inbox's "찾아온 것" section with its thumbs, and the switch in Settings › 일반.
- *
- * Every piece reads the main process's state and hears its changes; none keeps a copy of its own
- * beyond what is drawn, so the button, the inbox and the settings never disagree.
- */
 
-/** The watch state, kept current by the main process's change events. Null until the first read. */
 function useWatchState(bridge: WatchDesktopBridge | undefined): {
   state: WatchState | null;
   failed: boolean;
@@ -55,7 +47,6 @@ function useWatchState(bridge: WatchDesktopBridge | undefined): {
       if (active) setState(next);
     });
     void bridge.read().then(
-      // a change that arrived while the read was out is newer than the read
       (next) => {
         if (active) setState((current) => current ?? next);
       },
@@ -71,7 +62,6 @@ function useWatchState(bridge: WatchDesktopBridge | undefined): {
   return { state, failed };
 }
 
-/** The diff panel's control for the session's open pull request. */
 export function PullWatchButton({
   bridge,
   repo,
@@ -442,10 +432,6 @@ function WatchRow({ watch, bridge, now }: { watch: PullWatch; bridge: WatchDeskt
   );
 }
 
-/**
- * A folded card of digest findings: one digest that went out, or the findings waiting for the next.
- * Its rows are drawn, and so counted as seen, only once it is unfolded.
- */
 function FoundCard({
   title,
   detail,
@@ -498,12 +484,6 @@ function pullsOf(items: readonly FoundItem[]): string {
 
 const WAITING_CARD = "waiting";
 
-/**
- * The inbox's "찾아온 것": what the watches found, and the watches themselves with where each stands.
- * It is never part of the badge. A finding drawn while the window is in front counts as seen, which
- * is the answer that keeps its watch from pausing. Digest findings sit in folded cards, one per
- * digest that went out and one for the next (#257).
- */
 export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge | undefined; now: number }) {
   useLanguage();
   const { state, failed } = useWatchState(bridge);
@@ -608,7 +588,6 @@ export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge 
   );
 }
 
-/** Settings › 일반: the one switch for every watch, and how often the digest gathers. */
 export function WatchSettingsSection({ bridge }: { bridge: WatchDesktopBridge | undefined }) {
   useLanguage();
   const { state } = useWatchState(bridge);

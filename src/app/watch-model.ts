@@ -9,25 +9,15 @@ import type {
 } from "../../shared/watch-ipc";
 import { getLanguage, t } from "../i18n";
 
-/**
- * What the inbox's "찾아온 것" section and the watch controls show of the watch state.
- *
- * The main process keeps every finding until it ages out of the watch's file; this decides which
- * of them are still worth a row. A finding the person put away is gone, a check's finding that a
- * newer failure replaced is gone, and one whose check passed stays for a day, marked, so the person
- * sees it went away rather than wondering where it went.
- */
 
 export const RESOLVED_FINDING_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export interface FoundItem {
   finding: WatchFinding;
   watch: PullWatch;
-  /** When it was found, for ordering and the elapsed label. */
   at: number;
 }
 
-/** The rows of "찾아온 것", newest first. */
 export function foundItems(state: WatchState, now: number): FoundItem[] {
   const watches = new Map(state.watches.map((watch) => [watch.id, watch]));
   const items: FoundItem[] = [];
@@ -44,28 +34,18 @@ export function foundItems(state: WatchState, now: number): FoundItem[] {
   return items.sort((left, right) => right.at - left.at);
 }
 
-/** One digest that went out: its findings that still have a row, newest first. */
 export interface FoundDigest {
   id: string;
-  /** When it went out. */
   at: number;
   items: FoundItem[];
 }
 
 export interface FoundGroups {
-  /** Immediate and silent findings, each a row of its own. */
   rows: FoundItem[];
-  /** Digests that went out, newest first; each is one folded card. */
   digests: FoundDigest[];
-  /** Digest findings waiting for the next digest, shown folded so the inbox never hides them. */
   waiting: FoundItem[];
 }
 
-/**
- * The rows of "찾아온 것" split the way they reach the person (#257): a finding of an immediate or
- * silent watch is a row, and a digest finding sits in its digest's card, or in the card of the
- * digest still to come. A digest whose findings have all been put away has no card.
- */
 export function groupFound(items: readonly FoundItem[]): FoundGroups {
   const rows: FoundItem[] = [];
   const waiting: FoundItem[] = [];
@@ -112,14 +92,12 @@ export function cadenceLabel(cadence: WatchDigestCadence): string {
   }
 }
 
-/** The watch of one pull request, matched the way the main process matches it. */
 export function watchedPull(state: WatchState | null, repo: string, number: number): PullWatch | undefined {
   return state?.watches.find(
     (watch) => watch.repo.toLowerCase() === repo.toLowerCase() && watch.number === number,
   );
 }
 
-/** `owner/name #12 Title`. */
 export function pullLabel(watch: Pick<PullWatch, "repo" | "number" | "title">): string {
   return `${watch.repo} #${watch.number}${watch.title ? ` ${watch.title}` : ""}`;
 }
@@ -137,7 +115,6 @@ export function findingTitle(finding: WatchFinding): string {
   }
 }
 
-/** The state dot of a finding row, in the rail's colours. */
 export function findingDot(finding: WatchFinding): string {
   if (finding.resolvedAt) return "idle";
   if (finding.kind === "ci-failed") return "failed";
@@ -146,7 +123,6 @@ export function findingDot(finding: WatchFinding): string {
   return "idle";
 }
 
-/** Where the watch stands, including why it stopped. Always shown, so a watch never goes quiet unseen. */
 export function watchStatusText(watch: PullWatch): string {
   if (watch.status === "ended")
     return watch.endReason === "merged" ? t("끝남 · 병합됨") : t("끝남 · 닫힘");
@@ -165,7 +141,6 @@ export function watchStatusText(watch: PullWatch): string {
   return watch.baselined ? t("지켜보는 중") : t("지켜보는 중 · 첫 확인 전");
 }
 
-/** A date and time to the minute, in the window's language: when the next digest goes out. */
 export function clockLabel(iso: string): string {
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return "";

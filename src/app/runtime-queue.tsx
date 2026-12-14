@@ -5,15 +5,6 @@ import { normalizeComposerText } from "../composer-utils";
 import { t } from "../i18n";
 import { composerQueue, subscribeComposerQueue } from "./composer-session";
 
-/**
- * What the runtime itself holds for the running turn (omp's steering and follow-up queue),
- * with "지금 보내기" for a follow-up and × to take a message out. The composer's own held
- * requests are its queue list; these were already handed to the runtime.
- *
- * A steer the composer still shows as a delivered chip is that same message -- omp keeps
- * already-taken steering in its list until the transcript records it -- so it is dropped
- * here rather than drawn twice.
- */
 export function RuntimeQueue({
   sessionId,
   queued,

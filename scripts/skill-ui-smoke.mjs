@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const timeout = setTimeout(() => { console.error('Skill UI smoke timed out'); app.exit(1); }, 30_000);
-// The catch destroys the only window before it exits; the default quit would exit 0 first.
 app.on('window-all-closed', () => {});
 app.whenReady().then(async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'gajae-skill-ui-'));
@@ -75,7 +74,6 @@ window.agentControlDesktop = {
     })()`);
     console.log('Checking native skill disclosure keyboard interaction');
     win.webContents.focus();
-    // A trusted key event exercises native details keyboard behavior.
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
     await win.webContents.executeJavaScript(`(async () => {

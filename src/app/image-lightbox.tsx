@@ -32,15 +32,6 @@ interface LightboxTarget {
 
 const LightboxContext = createContext<((target: LightboxTarget) => void) | null>(null);
 
-/**
- * Holds the one open lightbox for a whole transcript, outside the rows.
- *
- * The transcript only mounts the rows near the view, so a lightbox owned by the row its
- * picture sits in closes by itself when that row folds away or scrolls out of the window.
- * Owned here, it stays up until the reader closes it (or `resetKey` changes: another
- * conversation). The view is portaled to the body because the rows are positioned with
- * transforms, and a fixed element inside a transformed ancestor is fixed to that row.
- */
 export function LightboxProvider({
   resetKey,
   children,
@@ -49,8 +40,6 @@ export function LightboxProvider({
   children?: ReactNode;
 }) {
   const [shown, setShown] = useState<{ key: string | undefined; target: LightboxTarget } | null>(null);
-  // Another conversation: what was open belongs to the last one. Reset while rendering, so it
-  // is gone from the first frame and does not come back if the reader returns.
   if (shown !== null && shown.key !== resetKey) setShown(null);
   const target = shown !== null && shown.key === resetKey ? shown.target : null;
   const open = useCallback((next: LightboxTarget) => setShown({ key: resetKey, target: next }), [resetKey]);
@@ -67,14 +56,6 @@ export function LightboxProvider({
   );
 }
 
-/**
- * A picture in the conversation that opens large when pressed.
- *
- * The thumbnail stays the same <img> the transcript always drew, now a button: it is
- * reachable by Tab and opens on Enter or Space as well as on a click. Inside a
- * `LightboxProvider` the large view belongs to the provider; anywhere else (a card shown
- * outside the transcript) it belongs to the picture itself.
- */
 export function LightboxImage({
   src,
   alt,
@@ -116,11 +97,6 @@ function stop(event: SyntheticEvent): void {
   event.stopPropagation();
 }
 
-/**
- * Events inside the lightbox reach React ancestors through the portal: the transcript the
- * thumbnail sits in would read a wheel over the picture as the reader scrolling it, and a
- * tool card its own click handlers. Nothing in here is meant for them.
- */
 const CONTAINED_EVENTS = {
   onMouseDown: stop,
   onPointerDown: stop,
@@ -147,7 +123,6 @@ export function ImageLightbox({
   const [natural, setNatural] = useState<LightboxSize>({ width: 0, height: 0 });
   const [stage, setStage] = useState<LightboxSize>({ width: 0, height: 0 });
   const [failed, setFailed] = useState(false);
-  // Read while rendering: the close button's autoFocus runs before an effect would.
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
 
   useEffect(
@@ -168,8 +143,6 @@ export function ImageLightbox({
   }, [measureStage]);
 
   useEffect(() => {
-    // Capture phase on the window: this view owns Escape, Tab and the zoom keys while it is
-    // up, and nothing underneath (the composer, the run-abort shortcut) may also act on them.
     function keydown(event: globalThis.KeyboardEvent): void {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
@@ -194,7 +167,6 @@ export function ImageLightbox({
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      // Whether the key zooms does not depend on the zoom it starts from, so ask with the fit.
       if (keyZoom(event.key, LIGHTBOX_MIN_ZOOM) === null) return;
       setZoom((current) => keyZoom(event.key, current) ?? current);
       event.preventDefault();
@@ -204,8 +176,6 @@ export function ImageLightbox({
   }, [onClose]);
 
   useEffect(() => {
-    // A trackpad pinch is a wheel event with ctrlKey set. It must not zoom the whole page,
-    // which only a non-passive listener can prevent.
     const root = rootRef.current;
     if (!root) return;
     function wheel(event: WheelEvent): void {
@@ -229,7 +199,6 @@ export function ImageLightbox({
       {...CONTAINED_EVENTS}
       onClick={(event) => {
         event.stopPropagation();
-        // The dark space around the picture, not the picture or the toolbar.
         if (event.target === event.currentTarget || event.target === stageRef.current) onClose();
       }}
     >

@@ -4,13 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { SystemNoticeActivity } from "../../shared/agent-contract";
 import { TranscriptItemView } from "./transcript";
 
-/**
- * The app-owned todo row (`sourceType: "todo.list"`) as the transcript renders it.
- *
- * The statuses below are the runtime's own vocabulary, quoted as the store reports them;
- * the card has to show what it was given, so every case here is about what the raw value
- * said rather than about what a task probably is.
- */
 function todoItem(
   overrides: Partial<SystemNoticeActivity>,
 ): SystemNoticeActivity {
@@ -72,7 +65,6 @@ describe("todo snapshot card", () => {
     expect(markup).toContain("준비");
     expect(markup).toContain("마무리");
     expect(markup).toContain("todo-task--completed");
-    // Only the first line stays on screen; the hover title carries the whole note.
     expect(markup).toMatch(/title="이번 릴리스에서 뺐습니다\s*다음 릴리스 후보"/);
     expect(markup).toContain(">이번 릴리스에서 뺐습니다</span>");
   });
@@ -99,7 +91,6 @@ describe("todo snapshot card", () => {
   });
 
   it("shows one dim empty line instead of the snapshot's report", () => {
-    // Rendered from a local time so the clock label is the same in every zone.
     const observedAt = new Date(2026, 9, 16, 7, 5).toISOString();
     const markup = render(
       todoItem({
@@ -145,8 +136,6 @@ describe("todo snapshot card", () => {
   });
 
   it("treats a prototype key as an unknown status, not as a known one", () => {
-    // Statuses are data, and `"constructor" in {}` is true, so the lookup over the
-    // status table cannot be an `in` check.
     const markup = render(
       todoItem({
         todoPhases: [

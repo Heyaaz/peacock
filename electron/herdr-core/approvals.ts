@@ -19,28 +19,22 @@ import {
   type Row,
 } from "./transcript/transcript-records.js";
 
-/** A terminal agent's approval offers what its hook can answer: this once, yes or no (design §5.6). */
 export const APPROVAL_OPTIONS: readonly PermissionOption[] = [
   { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
   { optionId: "reject_once", kind: "reject_once", name: "Reject" },
 ];
 
-/** A tool row the approvals lay over the transcript's: a card waiting, or how one was decided. */
 export interface ApprovalOverlay {
   row: ToolActivity;
-  /** The row the card follows when the transcript has no row of its own for the call. */
   afterId?: string;
-  /** Let go with no decision: the transcript's own row says how it went. */
   released?: boolean;
 }
 
-/** Why a waiting approval was let go without Gajae's decision. */
 export type ReleaseReason = "ran" | "answered" | "stopped" | "closed" | "timeout" | "ended";
 
 interface Pending {
   toolId: string;
   sessionId: string;
-  /** The tool's own name (Claude Code's `Bash`, omp's `bash`). */
   toolName: string;
   input: Row;
   channel: HookChannel;
@@ -57,27 +51,22 @@ interface RecentCall {
 }
 
 export interface HerdrApprovalsOptions {
-  /** Project command rules, applied before a card is shown (GJC's own store). */
   commandRules?: {
     decide(projectPath: string, toolName: string, command: string): Promise<CommandRuleMatch | undefined>;
     add(projectPath: string, prefix: string, decision: CommandRuleDecision): Promise<void>;
   };
   workspaceOf(sessionId: string): string | undefined;
-  /** The last row the session's chat has now, for placing a card the transcript has no row for. */
   lastRowId(sessionId: string): string | undefined;
-  /** The session's cards changed. */
   changed(sessionId: string): void;
   waitMs?: number;
   now?: () => number;
 }
 
-/** How long a PreToolUse is kept for pairing with its approval. */
 const PAIRING_MS = 2 * 60_000;
 const RECENT_CALLS = 32;
 const OVERLAYS_KEPT = 64;
 const FINAL_STATUSES: ReadonlySet<ToolActivity["status"]> = new Set(["completed", "failed", "denied", "cancelled"]);
 
-/** What a tool printed, from PostToolUse's `tool_response` (Bash: its stdout and stderr). */
 function responseText(response: unknown): string {
   if (typeof response === "string") return response;
   const value = record(response);
@@ -86,7 +75,6 @@ function responseText(response: unknown): string {
   return resultText(value.content ?? response);
 }
 
-/** A value as JSON with object keys in order, so the same input reads the same however it was built. */
 export function stableKey(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
   if (value !== null && typeof value === "object")
@@ -97,7 +85,6 @@ export function stableKey(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** The hook's answer: Claude Code's PermissionRequest output, which omp's extension reads too. */
 export function approvalAnswer(decision: "allow" | "deny", comment?: string): string {
   return JSON.stringify({
     hookSpecificOutput: {
@@ -105,23 +92,12 @@ export function approvalAnswer(decision: "allow" | "deny", comment?: string): st
       decision:
         decision === "allow"
           ? { behavior: "allow" }
-          : // with words for the agent it goes on with them; without, it stops as at the terminal's No
+          :
             { behavior: "deny", message: comment || "The user declined this tool call in Peacock.", interrupt: !comment },
     },
   });
 }
 
-/**
- * Tool approvals of terminal agents (design §5.6). An agent's hook asks (Claude Code's
- * PermissionRequest, omp's extension) and waits on its connection; the project's command rules
- * answer first, else the request becomes a card (a tool row waiting for approval, laid over the
- * transcript's own row for the call) that the window or a phone answers. Claude Code's request names
- * no call, so it is paired with the latest PreToolUse of the same tool and input.
- *
- * The agent's own dialog stays up meanwhile, and an answer there wins too: the card is let go when
- * the tool runs (PostToolUse), the transcript records its result, the dialog closes (herdr-core's
- * status leaves blocked), the turn stops, the hook goes away, or Gajae's wait runs out.
- */
 export class HerdrApprovals {
   private readonly pending = new Map<string, Pending>();
   private readonly recent = new Map<string, RecentCall[]>();
@@ -133,7 +109,6 @@ export class HerdrApprovals {
     this.now = options.now ?? Date.now;
   }
 
-  /** A tool call about to run (Claude Code's PreToolUse): what its approval is paired with. */
   notePreToolUse(sessionId: string, payload: Row): void {
     const callId = string(payload.tool_use_id);
     const toolName = string(payload.tool_name);
@@ -144,22 +119,18 @@ export class HerdrApprovals {
     this.recent.set(sessionId, calls.slice(-RECENT_CALLS));
   }
 
-  /** A tool call that ran (PostToolUse): its approval was given, here or at the terminal. */
   notePostToolUse(sessionId: string, payload: Row): void {
     const callId = string(payload.tool_use_id);
     if (!callId) return;
     const toolId = `${sessionId}:${callIdPart(callId)}`;
     this.recent.set(sessionId, (this.recent.get(sessionId) ?? []).filter((call) => call.callId !== callId));
     this.release(toolId, "ran");
-    // a card with no transcript row of its own (a call made inside another, as Code Mode makes them)
-    // shows what the call printed, as its row would
     const overlay = this.overlays.get(sessionId)?.get(toolId);
     if (!overlay || !["approved", "completed"].includes(overlay.row.status)) return;
     const output = responseText(payload.tool_response);
     this.lay(sessionId, { ...overlay, row: { ...overlay.row, status: "completed", ...(output ? { output: bounded(output) } : {}) } });
   }
 
-  /** An approval the agent's hook asks, answered on `channel`. */
   async request(sessionId: string, payload: Row, channel: HookChannel): Promise<void> {
     const toolName = string(payload.tool_name);
     if (!toolName) {
@@ -169,7 +140,6 @@ export class HerdrApprovals {
     const input = record(payload.tool_input);
     const callId = string(payload.tool_use_id) ?? this.pairedCall(sessionId, toolName, input) ?? `approval-${++this.sequence}`;
     const toolId = `${sessionId}:${callIdPart(callId)}`;
-    // a request asked again for the same call replaces the one before it
     this.release(toolId, "answered");
     const row = this.row(sessionId, toolId, toolName, input);
     const afterId = this.options.lastRowId(sessionId);
@@ -227,11 +197,6 @@ export class HerdrApprovals {
     };
   }
 
-  /**
-   * Answers the hook, and with `decision.rule` remembers the prefix for the session's project first.
-   * A rule that cannot be saved must not leave the agent waiting, so the call is answered either way
-   * and the save error is thrown afterwards.
-   */
   async resolve(toolId: string, decision: ToolDecision): Promise<void> {
     const { pending, option } = this.choice(toolId, decision);
     const allows = option.kind.startsWith("allow");
@@ -261,7 +226,6 @@ export class HerdrApprovals {
     if (ruleFailure) throw ruleFailure;
   }
 
-  /** Lets go of a waiting approval with no decision: the agent's dialog answers it. */
   release(toolId: string, reason: ReleaseReason): void {
     const pending = this.pending.get(toolId);
     if (!pending) return;
@@ -271,17 +235,14 @@ export class HerdrApprovals {
     const overlay = this.overlays.get(pending.sessionId)?.get(toolId);
     if (!overlay) return;
     const { permissionOptions: _options, ...row } = overlay.row;
-    // a card with no row of its own says how it ended: it ran, or it was answered elsewhere
     this.lay(pending.sessionId, { ...overlay, released: true, row: { ...row, status: reason === "ran" ? "completed" : "cancelled" } });
   }
 
-  /** Lets go of a session's waiting approvals asked by `before` (all when it is absent). */
   releaseSession(sessionId: string, reason: ReleaseReason, before = Number.POSITIVE_INFINITY): void {
     for (const pending of [...this.pending.values()])
       if (pending.sessionId === sessionId && pending.at <= before) this.release(pending.toolId, reason);
   }
 
-  /** The transcript's rows now: a call it shows finished was answered, here or at the terminal. */
   noteRows(sessionId: string, items: readonly TranscriptItem[]): void {
     const overlays = this.overlays.get(sessionId);
     if (!overlays?.size) return;
@@ -322,7 +283,6 @@ export class HerdrApprovals {
     return { pending, option };
   }
 
-  /** The latest PreToolUse of this tool with this input not yet paired, by its call id. */
   private pairedCall(sessionId: string, toolName: string, input: Row): string | undefined {
     const key = stableKey(input);
     const now = this.now();
@@ -346,7 +306,6 @@ export class HerdrApprovals {
     const overlays = this.overlays.get(sessionId) ?? new Map<string, ApprovalOverlay>();
     overlays.delete(overlay.row.id);
     overlays.set(overlay.row.id, overlay);
-    // the oldest settled cards go first; a waiting one is never dropped
     for (const [id, kept] of overlays) {
       if (overlays.size <= OVERLAYS_KEPT) break;
       if (!this.pending.has(id) && kept !== overlay) overlays.delete(id);

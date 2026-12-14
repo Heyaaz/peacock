@@ -13,7 +13,6 @@ import {
 } from "./kem-tokens.js";
 import { SymmetricState } from "./symmetric-state.js";
 
-/** IK, IKpsk2, and their hybrid forms (contract v1.14): `hfs` adds `e1`/`ekem1`, `skem` the host's static ML-KEM key. */
 export type Pattern = "IK" | "IKpsk2" | "IKhfs" | "IKpsk2hfs" | "IKhfsskem";
 export type Role = "initiator" | "responder";
 
@@ -28,7 +27,6 @@ export const PROTOCOL_NAMES = {
 const usesPsk = (pattern: Pattern): boolean => pattern === "IKpsk2" || pattern === "IKpsk2hfs";
 const isHybrid = (pattern: Pattern): boolean => pattern !== "IK" && pattern !== "IKpsk2";
 
-/** Fixed ML-KEM randomness, for test vectors only: the `e1` key seed (64 bytes) and each encapsulation's message (32). */
 export interface KemTestOptions {
   readonly seed?: Uint8Array | undefined;
   readonly skemMessage?: Uint8Array | undefined;
@@ -42,17 +40,11 @@ export interface HandshakeOptions {
   readonly pattern: Pattern;
   readonly role: Role;
   readonly prologue: Uint8Array;
-  /** The local static key; its DH may be async (a WebCrypto key). */
   readonly staticKey: StaticKey;
-  /** The responder's static public key; required for the initiator, learned from message 1 by the responder. */
   readonly remoteStatic?: Uint8Array | undefined;
-  /** Required for IKpsk2 before message 2 is written or read; the responder may set it after reading message 1. */
   readonly psk?: Uint8Array | undefined;
-  /** Fixed ephemeral secret, for test vectors only. */
   readonly ephemeralSecret?: Uint8Array | undefined;
-  /** IKhfsskem initiator: the host's current static ML-KEM public key, from its suite record. */
   readonly remoteKem?: Uint8Array | undefined;
-  /** IKhfsskem responder: the static ML-KEM secret key the first message's kemId named. */
   readonly localKem?: Uint8Array | undefined;
   readonly kemTest?: KemTestOptions | undefined;
 }
@@ -61,15 +53,10 @@ export interface HandshakeResult {
   readonly send: CipherState;
   readonly receive: CipherState;
   readonly handshakeHash: Uint8Array;
-  /** A secret only the two ends hold, from the key schedule; what keys derived beyond the transport (resume) come from. */
   readonly sessionSecret: Uint8Array;
   readonly remoteStatic: Uint8Array;
 }
 
-/**
- * The two-message IK handshake (`-> e, es, s, ss` / `<- e, ee, se`), optionally with `psk` after message 2.
- * Each instance runs exactly one handshake; any authentication failure throws and leaves it unusable.
- */
 export class Handshake {
   readonly #options: HandshakeOptions;
   readonly #symmetric: SymmetricState;
@@ -77,7 +64,6 @@ export class Handshake {
   #remoteEphemeral: Uint8Array | undefined;
   #ephemeral: KeyPair | undefined;
   #psk: Uint8Array | undefined;
-  /** Initiator, hybrid: the secret of the `e1` key. Responder, hybrid: the peer's `e1` public key. */
   #kemEphemeral: Uint8Array | undefined;
   #step = 0;
   #failed = false;
@@ -193,7 +179,6 @@ export class Handshake {
     return this.#symmetric.decryptAndHash(message.subarray(offset));
   }
 
-  /** Splits into transport states once, and only after both messages succeeded. */
   finish(rekeyInterval?: number): HandshakeResult {
     if (this.#failed || this.#finished || this.#step !== 2) throw new Error("the handshake is not complete");
     this.#finished = true;
@@ -213,7 +198,6 @@ export class Handshake {
     this.#step++;
   }
 
-  /** A message that fails leaves the handshake failed for good, so it can never be finished. */
   async #latch<T>(work: Promise<T>): Promise<T> {
     try {
       return await work;
@@ -254,5 +238,4 @@ function assertPsk(psk: Uint8Array): void {
   if (psk.byteLength !== KEY_LENGTH) throw new Error("a psk is 32 bytes");
 }
 
-/** X25519; noble rejects low-order points (an all-zero shared secret), which aborts the handshake. */
 const dh = (own: KeyPair, remote: Uint8Array): Uint8Array => x25519.getSharedSecret(own.secretKey, remote);

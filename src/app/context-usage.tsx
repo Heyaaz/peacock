@@ -10,7 +10,6 @@ import type {
 } from "../../shared/agent-contract";
 import { t } from "../i18n";
 
-/** 14.4K, 142K, 950K, 1.2M: a decimal only while it still says something. */
 function tokenLabel(value: number): string {
   const short = (amount: number) => {
     const fixed = amount < 100 ? amount.toFixed(1) : amount.toFixed(0);
@@ -28,7 +27,6 @@ function share(part: number, whole: number, digits = 1): string {
   return `${value.toFixed(digits)}%`;
 }
 
-/** omp's categories as the dialog names them; an unknown one keeps omp's label. */
 const CATEGORY_LABELS: Record<Exclude<ContextCategoryId, "other">, string> = {
   systemPrompt: "시스템 프롬프트",
   systemTools: "도구 정의",
@@ -53,7 +51,6 @@ const MODE_COPY: Record<RuntimeModeId, { label: string; detail: string }> = {
   autoRetry: { label: "자동 재시도", detail: "모델 호출이 실패하면 다시 시도합니다" },
 };
 
-/** omp's switches in a popover off the context bar. */
 function RuntimeModes({ modes, onSetMode }: { modes: readonly RuntimeModeState[]; onSetMode: (id: RuntimeModeId, enabled: boolean) => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -104,10 +101,6 @@ function RuntimeModes({ modes, onSetMode }: { modes: readonly RuntimeModeState[]
   );
 }
 
-/**
- * The thin line above the composer: how full the context window is, a way into the
- * breakdown, compaction now, the runtime's switches, and the window's size (omp's chat).
- */
 export function ContextBar({
   status,
   onOpen,
@@ -255,7 +248,6 @@ function money(value: number): string {
   return value === 0 ? "$0" : value >= 1 ? `$${value.toFixed(2)}` : `$${value.toFixed(4)}`;
 }
 
-/** What the session has used so far: cost, model calls, tokens. */
 function UsageStats({ stats }: { stats: SessionUsageStats }) {
   const rows: [string, string][] = [
     [t("비용"), money(stats.costUsd)],
@@ -284,7 +276,6 @@ function UsageStats({ stats }: { stats: SessionUsageStats }) {
   );
 }
 
-/** "컨텍스트": what fills the window by category, as omp counts it, read when the dialog opens. */
 export function ContextDialog({
   load,
   loadStats,
@@ -292,7 +283,6 @@ export function ContextDialog({
   onCompact,
 }: {
   load: () => Promise<ContextBreakdown | null>;
-  /** The session's cost, tokens and requests, shown under the breakdown when the runtime has them. */
   loadStats?: () => Promise<SessionUsageStats>;
   onClose: () => void;
   onCompact?: () => void;

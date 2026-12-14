@@ -1,10 +1,3 @@
-/**
- * The oldest GJC runtime this app is built against.
- *
- * The SDK session surface, confirmed operator Stop, and lifecycle diagnostics this
- * app relies on are all present from 0.18.12; older runtimes fail in ways that look
- * like app bugs, so the version is checked when the connection starts.
- */
 export const GJC_MINIMUM_VERSION = "0.18.12";
 
 interface ParsedVersion {
@@ -25,13 +18,6 @@ function parseGjcVersion(value: string): ParsedVersion | undefined {
   };
 }
 
-/**
- * Orders two GJC versions.
- *
- * Numeric fields compare numerically, a release outranks its prereleases, and
- * prerelease identifiers compare lexically (only the ordering between two
- * prereleases of the same release matters for the minimum check).
- */
 export function compareGjcVersions(left: string, right: string): number {
   const a = parseGjcVersion(left);
   const b = parseGjcVersion(right);
@@ -59,18 +45,11 @@ export function compareGjcVersions(left: string, right: string): number {
   return 0;
 }
 
-/**
- * Whether the installed runtime meets the minimum.
- *
- * An absent or unparseable version is not evidence of an old runtime, so it does
- * not warn; the connection's own errors already cover a runtime that cannot answer.
- */
 export function gjcVersionSupported(version: string | undefined): boolean {
   if (!version || !parseGjcVersion(version)) return true;
   return compareGjcVersions(version, GJC_MINIMUM_VERSION) >= 0;
 }
 
-/** The update guidance to show for an old runtime, or undefined when none is due. */
 export function gjcVersionWarning(version: string | undefined): string | undefined {
   if (!version || gjcVersionSupported(version)) return undefined;
   return `GJC ${version} is older than the required ${GJC_MINIMUM_VERSION}. Update with \`gjc update\` and reconnect.`;

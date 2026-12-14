@@ -20,17 +20,6 @@ import { useNow, useRemoteAccess, type RemoteAccess } from "./remote-access";
 import { ConnectionSwitch, RemoteAccessAlerts, RemoteAccessStatus, RemotePortField } from "./remote-access-panel";
 import { SettingsSection } from "./settings-layout";
 
-/**
- * Settings › 기기 연결: phones and other computers, and how each reaches this Mac.
- *
- * It replaces two pages that split one question in half (원격·폰 for Tailscale, 원격
- * 머신·메시 for the relay server) and spoke in protocol names. From the top: one line of
- * counts, the connection map with the pressed node's detail, how a connection works,
- * + 기기 추가, this Mac's two doors, and the signed device list folded under 고급.
- *
- * `DeviceConnectionsTab` owns the two bridges; `DeviceConnectionsView` renders from the
- * controllers they produce, so tests drive it with plain objects.
- */
 
 export interface DeviceConnectionsTabProps {
   onOpenSession?: (sessionId: string) => void;
@@ -51,9 +40,7 @@ export interface DeviceConnectionsViewProps extends DeviceConnectionsTabProps {
 
 export function DeviceConnectionsView({ mesh, remote, onOpenSession, onOpenFiles }: DeviceConnectionsViewProps) {
   const [selected, setSelected] = useState<string | null>(null);
-  // null: the add-device flow is closed; a null kind: open on its first question.
   const [adding, setAdding] = useState<{ kind: AddKind | null } | null>(null);
-  // A phone's 접속 중 and a relay device's 최근 접속 count the last two minutes; the page rereads the clock for them.
   const now = useNow(30_000);
 
   if (!mesh && !remote) {
@@ -191,11 +178,6 @@ function readHowOpen(): boolean {
   }
 }
 
-/**
- * 어떻게 연결되나요?: the relay path in three steps, then the direct one. Open until the
- * user folds it, and folded from then on (the choice is kept), since it is for the
- * first visit more than the tenth.
- */
 export function HowItConnects() {
   const [open, setOpen] = useState(readHowOpen);
   const bodyId = useId();
@@ -205,7 +187,6 @@ export function HowItConnects() {
     try {
       window.localStorage.setItem(HOW_OPEN_KEY, next ? "1" : "0");
     } catch {
-      // A disabled storage only forgets the choice.
     }
   };
   return (
@@ -262,7 +243,6 @@ export function HowItConnects() {
   );
 }
 
-/** This Mac's two doors (the relay server and Tailscale), the relay's address, and the port behind 고급. */
 function ThisMacSettings({ mesh, remote }: { mesh: MeshConnections | null; remote: RemoteAccess | null }) {
   const relayHeading = useId();
   const relayAddressHeading = useId();

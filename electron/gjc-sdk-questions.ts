@@ -11,7 +11,6 @@ import {
 import { cloneTranscriptItem, nowLabel, sameTranscriptItem, transcriptTime } from "./gjc-sdk-foundation.js";
 import { LIVE_TOOL_STATUSES } from "./gjc-sdk-transcript.js";
 
-/** The controller members the workflow question projection reads and writes. */
 export interface QuestionHost {
   readonly sessionQuestions: Map<string, Map<string, QuestionActivity>>;
   readonly questionRefreshes: Map<string, Promise<void>>;
@@ -75,12 +74,6 @@ export function hasAnswerableQuestion(host: QuestionHost, sessionId: string): bo
   return false;
 }
 
-/**
- * Re-reads workflow gates and advertised ordinary CLI asks independently.
- *
- * Overlapping reads share one request. A failure leaves the cards already
- * on screen; the next event or attach tries again.
- */
 export function refreshWorkflowQuestions(host: QuestionHost, sessionId: string): Promise<void> {
   const inflight = host.questionRefreshes.get(sessionId);
   if (inflight) return inflight;
@@ -112,7 +105,6 @@ async function loadWorkflowQuestions(host: QuestionHost, sessionId: string): Pro
     applyQuestionSnapshot(host, sessionId, incoming, "workflow");
     revision = host.currentRunRevision(sessionId);
   } catch {
-    // Preserve the workflow snapshot on failure.
   }
   if (!isCurrent()) return;
   try {
@@ -128,11 +120,9 @@ async function loadWorkflowQuestions(host: QuestionHost, sessionId: string): Pro
     }
     applyQuestionSnapshot(host, sessionId, incoming, "cli");
   } catch {
-    // Capability and ordinary ask failures preserve the ordinary snapshot.
   }
 }
 
-/** Waits between gate-list reads while an ask runs without a question on screen. */
 const ASK_GATE_RETRY_MS = [0, 250, 500, 1_000, 2_000, 4_000, 8_000];
 
 function toolRunning(host: QuestionHost, sessionId: string, toolCallId: string): boolean {
@@ -141,12 +131,6 @@ function toolRunning(host: QuestionHost, sessionId: string, toolCallId: string):
   );
 }
 
-/**
- * Reads the gate list after an ask starts until its question is on screen.
- *
- * GJC 0.19.3 does not relay `workflow_gate` to the observer, so the ask's own
- * start is the only signal, and the gate is written a moment after it.
- */
 export async function followAskGate(
   host: QuestionHost,
   sessionId: string,
@@ -212,8 +196,6 @@ function applyQuestionSnapshot(
         ...(previous.error ? { error: previous.error } : {}),
       };
     }
-    // A read already in flight when the question closes must not resurrect the
-    // same interaction. A new CLI interaction ID can reopen a revisited question.
     if (previous && sameInteraction && !previous.answerable && row.tag === "pending" &&
         (previous.status === "cancelled" || previous.status === "timeout" || previous.status === "closed")) {
       next = { ...next, status: previous.status, answerable: false, error: undefined };
@@ -548,12 +530,6 @@ export async function submitQuestionAnswer(
   }
 }
 
-/**
- * Pending and rejected ask cards for one session.
- *
- * The public workflow/ask lists are authoritative. Events and the attached
- * observer only wake these reads; tool input is never an answer binding.
- */
 export async function listPendingQuestions(host: QuestionHost, sessionId: string): Promise<QuestionActivity[]> {
   await refreshWorkflowQuestions(host, sessionId);
   return [...(host.sessionQuestions.get(sessionId)?.values() ?? [])].filter(
@@ -563,15 +539,6 @@ export async function listPendingQuestions(host: QuestionHost, sessionId: string
   );
 }
 
-/**
- * Answers a workflow gate or an exact ordinary CLI interaction.
- *
- * The first submission for a gate wins. A second caller waits for that
- * attempt and then sees the settled card, so a desktop click and a remote
- * click cannot both commit. CLI requests are fenced by interaction, not logical
- * card: a newly published toggle/editor may arrive before the old ACK returns.
- * A `rejected` resolution stays on the card.
- */
 export function answerQuestion(
   host: QuestionHost,
   sessionId: string,

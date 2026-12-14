@@ -177,7 +177,6 @@ describe("pairing codes", () => {
       ok: false,
       reason: "rate-limited",
     });
-    // A different address still gets its own budget.
     expect(store.consumePairingCode("AAAAAAAA", "10.0.0.2").ok).toBe(false);
   });
 

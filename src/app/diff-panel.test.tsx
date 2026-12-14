@@ -169,7 +169,6 @@ describe("diff panel session ownership", () => {
     act(() => checkbox().click());
     expect(checkbox().checked).toBe(true);
 
-    // Same relative path in another repository: the old check must not carry over.
     await show(session("b", "/tmp/b"));
     expect(host.textContent).not.toContain("shared-file.txt");
     expect(button("Stage").disabled).toBe(true);
@@ -260,7 +259,6 @@ describe("diff review comments sent through the composer", () => {
     saveReviewComments(sessionId, []);
   });
 
-  // The same wiring the shell passes to both DiffPanel and Composer.
   function screen(
     running: boolean,
     send: (input: MessageInput) => Promise<undefined>,
@@ -502,7 +500,6 @@ describe("diff review comments sent to a terminal agent", () => {
     await comment("+two();", "first");
     await act(async () => button("리뷰 보내기").click());
     expect(button("보내는 중…").disabled).toBe(true);
-    // the review sent has the first comment only
     await comment(" three();", "second");
     expect(host.querySelectorAll(".diff-review-card")).toHaveLength(2);
     await act(async () => gate.resolve({ sent: true }));
@@ -655,7 +652,6 @@ describe("diff panel on a backend that cannot write to git", () => {
     expect(labels()).not.toEqual(expect.arrayContaining(["Stage"]));
     expect(labels().some((label) => label === "Commit" || label === "Push" || label === "Unstage")).toBe(false);
     expect(host.textContent).not.toContain("Git 변경 작업은");
-    // what changed is still read: the toolbar keeps the branch
     expect(host.querySelector(".diff-toolbar")?.textContent).toContain("main");
   });
 });

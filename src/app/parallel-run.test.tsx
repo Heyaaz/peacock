@@ -187,9 +187,7 @@ describe("the comparison view", () => {
     expect(attempts[0]!.textContent).toContain("컨텍스트 12.5%");
     expect(attempts[1]!.textContent).toContain("실패: unknown model profile codex-medium");
     expect(attempts[2]!.textContent).toContain("변경 파일 1개");
-    // The runtime reported a preset other than the one this attempt asked for.
     expect(attempts[2]!.querySelector(".parallel-attempt__warning")?.textContent).toContain("codex-medium");
-    // Each attempt's diff is the session's own DiffPanel.
     expect(attempts[0]!.querySelector(".diff-panel")?.textContent).toContain("src/login.test.ts");
     expect(attempts[2]!.querySelector(".diff-panel")?.textContent).toContain("src/auth.ts");
     expect(attempts[1]!.querySelector(".diff-panel")).toBeNull();
@@ -200,7 +198,6 @@ describe("the comparison view", () => {
 
     await act(async () => button(attempts[0]!, "이 시도 채택")!.click());
     await vi.waitFor(() => expect(calls).toEqual(["adopt 1", "cleanup"]));
-    // Cancelling the native confirmation is an answer, not an error.
     expect(onError).not.toHaveBeenCalled();
   });
 

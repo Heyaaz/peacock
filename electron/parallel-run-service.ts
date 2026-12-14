@@ -41,7 +41,6 @@ import {
 
 export type { GitRunner };
 
-/** The slice of the session controller a parallel run drives. */
 export interface ParallelRunHost {
   createSession(input: CreateSessionInput): Promise<AgentSession>;
   sendMessage(
@@ -49,12 +48,7 @@ export interface ParallelRunHost {
     input: ResolvedMessageInput,
   ): Promise<MessageDelivery>;
   hideSession(sessionId: string): void;
-  /** The terminal agents found here (P6); without it only GJC runs attempts. */
   listAgents?(): Promise<AgentAvailability[]>;
-  /**
-   * Starts a terminal agent's session where no window shows it, waits until the agent
-   * can take a request (a folder-trust dialog waits for the user), and types it in (P6).
-   */
   sendWhenReady?(sessionId: string, text: string): Promise<MessageDelivery>;
 }
 
@@ -70,22 +64,11 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * Runs Best-of-N groups for the main process.
- *
- * Attempts are created one after another: each creation writes the source
- * repository's `.git` (a new worktree and branch) and the broker's lifecycle
- * ledger, which every attempt shares. Each request is sent as soon as its session
- * exists, so the runs themselves overlap in their own worktrees.
- */
 export class ParallelRunService {
   private readonly groups = new Map<string, ParallelGroup>();
-  /** Attempt sessions seen working since their request, and those that finished after it. */
   private readonly working = new Set<string>();
   private readonly finished = new Set<string>();
-  /** Sessions whose last reported state is working or waiting on the user. */
   private readonly busy = new Set<string>();
-  /** Groups whose cleanup is running: no pick may change while Git is deleting. */
   private readonly cleaning = new Set<string>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly git: GitRunner;
@@ -103,8 +86,6 @@ export class ParallelRunService {
     this.git = options.git ?? runGit;
     for (const group of options.store.listParallelGroups())
       this.groups.set(group.id, group);
-    // Creation lived in the process that just ended; an attempt it left half-made
-    // has no one to finish it, and a group left in draft could never be decided.
     for (const group of [...this.groups.values()])
       if (group.state.kind === "draft")
         this.apply(group.id, { type: "interrupted", reason: INTERRUPTED_REASON });
@@ -114,18 +95,15 @@ export class ParallelRunService {
     return [...this.groups.values()].sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  /** Every agent with whether a parallel run can use it here, and why not (P6). */
   async agents(): Promise<ParallelAgentOption[]> {
     const found = (await this.options.host.listAgents?.().catch(() => undefined)) ?? [];
     return AGENT_CATALOG.map((entry) => {
-      // GJC is GJC's own controller: it is offered as before, whatever the terminal detection says
       if (entry.id === "gjc") return { id: entry.id, name: entry.name, supported: true };
       const agent = found.find((candidate) => candidate.id === entry.id);
       return parallelAgentSupport(agent ?? { id: entry.id, name: entry.name, installed: false, reason: "이 Mac에서 터미널 에이전트를 실행할 수 없습니다" });
     });
   }
 
-  /** Resolves when every creation and send this service started has settled. */
   async idle(): Promise<void> {
     while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
   }
@@ -156,17 +134,11 @@ export class ParallelRunService {
         state: { kind: "creating" as const },
       };
     });
-    // Every attempt branch is new. An existing one would be checked out instead
-    // of created, and the cleanup would then offer to delete a branch this group
-    // never owned.
     for (const attempt of attempts)
       if (await this.branchExists(root, attempt.branch))
         throw new Error(
           `브랜치 ${attempt.branch}이(가) 이미 있습니다. 다른 브랜치 이름을 쓰세요.`,
         );
-    // The Git check above cannot see a branch another start is about to create, and
-    // two groups on one branch would let one cleanup delete the other's work. This
-    // check and the save below run without an await between them.
     for (const attempt of attempts)
       if (this.branchHeld(attempt.branch))
         throw new Error(
@@ -197,11 +169,6 @@ export class ParallelRunService {
     return this.apply(groupId, { type: "discard" });
   }
 
-  /**
-   * After a restart the events that would have finished an attempt are gone. The
-   * sessions' current state stands in for them: an attempt whose session is not
-   * working has finished its turn.
-   */
   restore(sessions: readonly AgentSession[]): void {
     for (const session of sessions) {
       if (!this.isAttemptSession(session.id)) continue;
@@ -217,11 +184,6 @@ export class ParallelRunService {
     this.settle();
   }
 
-  /**
-   * What the cleanup would remove, read from Git now rather than from the record:
-   * a worktree left by a failed creation, or a branch a previous cleanup did not
-   * get to, is found the same way as everything else.
-   */
   async cleanupPlan(groupId: string): Promise<ParallelCleanupPlan> {
     const group = this.require(groupId);
     if (group.state.kind !== "adopted" && group.state.kind !== "discarded")
@@ -254,11 +216,6 @@ export class ParallelRunService {
     };
   }
 
-  /**
-   * Removes exactly what the user confirmed. The plan is read again first: an
-   * attempt that gained a commit or an edit after the dialog opened is not removed
-   * on the strength of a confirmation that did not mention it.
-   */
   async cleanup(
     groupId: string,
     confirmed: ParallelCleanupPlan,
@@ -283,7 +240,6 @@ export class ParallelRunService {
     }
   }
 
-  /** The state this item was planned under, read again right before Git deletes it. */
   private assertRemovable(groupId: string, item: ParallelCleanupItem): void {
     const group = this.require(groupId);
     if (group.state.kind !== "adopted" && group.state.kind !== "discarded")
@@ -304,7 +260,6 @@ export class ParallelRunService {
       throw new Error("시도를 정리하는 중에는 채택이나 모두 버리기를 할 수 없습니다.");
   }
 
-  /** Whether some group still holds this branch for an attempt it has not cleaned up. */
   private branchHeld(branch: string): boolean {
     for (const group of this.groups.values())
       for (const attempt of group.attempts)
@@ -312,7 +267,6 @@ export class ParallelRunService {
     return false;
   }
 
-  /** Session events from the controller: the only evidence that an attempt finished. */
   observe(event: AgentEvent): void {
     if (event.type === "session.deleted") {
       this.busy.delete(event.sessionId);
@@ -355,8 +309,6 @@ export class ParallelRunService {
           worktreePath: session.worktree?.path ?? session.workspace,
         });
       } catch (error) {
-        // Recording failed (a full disk, say). The session exists but the request
-        // was never sent, so the attempt is failed rather than left "creating".
         this.failAttempt(group.id, attempt.id, messageOf(error));
         continue;
       }
@@ -365,11 +317,6 @@ export class ParallelRunService {
     this.failAttempt(group.id, undefined, INTERRUPTED_REASON);
   }
 
-  /**
-   * A terminal agent's attempts (P6). GJC makes its worktree itself; for a terminal agent
-   * the run makes it, the same way and in the same place (`<repo>.gajae-worktrees/`), and
-   * opens the agent's session there. Each request goes in once the agent can take it.
-   */
   private async runTerminalAgents(
     group: ParallelGroup,
     root: string,
@@ -401,7 +348,6 @@ export class ParallelRunService {
           ...(Object.keys(options).length > 0 ? { launch: options } : {}),
         });
       } catch (error) {
-        // nothing ran in the worktree this run just made: it and its branch go with the attempt
         await discardNewWorktree(this.git, root, worktreePath, attempt.branch);
         this.failAttempt(group.id, attempt.id, messageOf(error));
         continue;
@@ -417,11 +363,6 @@ export class ParallelRunService {
     this.failAttempt(group.id, undefined, INTERRUPTED_REASON);
   }
 
-  /**
-   * One request per terminal agent attempt. A refusal (the agent showed a dialog) typed
-   * nothing, so the host may try again until the agent takes it; what it finally answers
-   * is what the attempt shows.
-   */
   private sendWhenReady(groupId: string, attemptId: string, sessionId: string, prompt: string): void {
     const send = this.options.host.sendWhenReady;
     if (!send) return;
@@ -444,7 +385,6 @@ export class ParallelRunService {
     );
   }
 
-  /** Fails one attempt, or with no id every attempt still being created; never throws. */
   private failAttempt(groupId: string, attemptId: string | undefined, reason: string): void {
     try {
       this.apply(
@@ -454,15 +394,9 @@ export class ParallelRunService {
           : { type: "interrupted", reason },
       );
     } catch {
-      // The store is unwritable or the group was decided; the in-memory record stands.
     }
   }
 
-  /**
-   * One send per attempt, never retried here: the controller gives each prompt a
-   * fresh operation reference and never resends one whose outcome is unknown, so a
-   * retry from this side is the only way the request could run twice.
-   */
   private send(groupId: string, attemptId: string, sessionId: string, prompt: string): void {
     const fail = (reason: string): void => {
       const attempt = this.groups
@@ -472,7 +406,6 @@ export class ParallelRunService {
       try {
         this.apply(groupId, { type: "attempt.failed", attemptId, reason });
       } catch (error) {
-        // A decided group keeps the attempt as it was; the session shows the failure.
         if (!(error instanceof ParallelTransitionError)) throw error;
       }
     };

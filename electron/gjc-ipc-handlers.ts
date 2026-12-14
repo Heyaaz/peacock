@@ -12,6 +12,7 @@ import {
   createSessionInput,
   gitPaths,
   messageInput,
+  modelSettingsChange,
   pullRequestInput,
   questionIdempotencyKey,
   questionSubmission,
@@ -19,8 +20,6 @@ import {
   requiredString,
   toolDecision,
 } from "./gjc-input-validation.js";
-// The attachment validation moved behind a shared module so the remote access
-// server applies the same rules, but this stays the name the IPC tests use.
 export { messageInput } from "./gjc-input-validation.js";
 import {
   destructiveSlashAction,
@@ -50,7 +49,6 @@ function sessionRemoval(value: unknown): SessionRemoval {
   throw new Error("Session removal must be delete or hide");
 }
 
-/** What a diff read asks for: nothing, or exactly `{ scope }`. */
 function diffScopeOf(value: unknown): DiffScope {
   if (value === undefined) return "all";
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -197,11 +195,8 @@ export function registerGjcIpcHandlers(
   controller: FullAgentHost & Partial<AgentExtrasFacet>,
   attachments: AttachmentStore,
   security: IpcSecurity,
-  /** Asks about a session's worktree when the session is deleted; without it a delete leaves worktrees alone. */
   worktrees?: SessionWorktreeRemoval,
-  /** Looks up and opens pull requests; without it those two calls are refused. */
   pullRequests?: PullRequestService,
-  /** Where each session's latest turn began; without it a diff is always everything and a turn's cannot be asked for. */
   turnBaselines?: TurnBaselines,
 ): () => void {
   const handle = (channel: string, handler: (...args: any[]) => any): void => {
@@ -218,9 +213,6 @@ export function registerGjcIpcHandlers(
       async (input) => {
         security.owner(event);
         if (method === "sendMessage") {
-          // A destructive slash command is the same operation as the explicit
-          // action, so it crosses the same confirmation boundary here. Remote
-          // control reaches the controller without this option and is refused.
           const action = destructiveSlashAction(input);
           if (action)
             await security.authorizeDestructive(event, {
@@ -284,19 +276,12 @@ export function registerGjcIpcHandlers(
   handle(GJC_IPC.openHistorySession, (_event, sessionId: unknown) =>
     controller.openHistorySession(requiredId(sessionId, "Session ID")),
   );
-  // Delete names the other GJC it would stop, and the answer is bound to that
-  // pid: if another process holds the session by the time the delete runs, the
-  // grant does not match and the user is asked again about that one.
-  // The prompt shows as soon as the user clicks, so it may word itself from an
-  // unchanged broker index; the delete re-reads, and a holder that differs from
-  // the one the user agreed to changes the grant and asks again.
   const removalConfirmation = async (
     id: string,
     action: SessionRemoval,
     reuseUnchangedIndex = false,
   ) => {
     const title = controller.sessionTitle(id);
-    // an omp chat (design §10) keeps its conversation in omp's own session file, which stays
     const runtime = (controller as { runtimeOf?(sessionId: string): string }).runtimeOf?.(id);
     if (runtime === "omp-rpc")
       return {
@@ -362,14 +347,10 @@ export function registerGjcIpcHandlers(
       },
     };
   };
-  // The window asks first and drops the row the moment the user agrees; the
-  // delete or hide that follows uses that answer instead of asking twice.
   handle(GJC_IPC.confirmSessionRemoval, async (event, sessionId: unknown, action: unknown) => {
     const id = requiredId(sessionId, "Session ID");
     const removal = sessionRemoval(action);
     const { grant, content } = await removalConfirmation(id, removal, true);
-    // Hiding leaves GJC's history, which resumes in the session's folder, so only a delete asks
-    // whether the session's worktree goes too.
     return security.preauthorize(
       event,
       grant,
@@ -381,18 +362,10 @@ export function registerGjcIpcHandlers(
     const id = requiredId(sessionId, "Session ID");
     const { grant, content, holder } = await removalConfirmation(id, "delete");
     await security.authorizeDestructive(event, content, grant);
-    // asked before the session goes: its row is what says which worktree it has
     const decision = await worktrees?.decide(event, id);
     await controller.deleteSession(id, holder ? { stopHost: holder.pid } : undefined);
-    // the agent has stopped, and nothing is removed unless the delete itself went through
     if (decision) return { worktree: await worktrees!.run(decision) };
   });
-  // Deleting GJC's own saved history is not available through the public SDK on
-  // gjc/0.18.12: `session.delete` answers operation_failed with an unknown outcome
-  // and leaves the row and its transcript in place (reproduced on a throwaway
-  // session with the exact input the app sends). Hiding is the separate, honest
-  // action that only stops this window from listing the session; nothing GJC owns
-  // is destroyed, and the transcript stays readable on disk.
   handle(GJC_IPC.hideSession, async (event, sessionId: unknown) => {
     const id = requiredId(sessionId, "Session ID");
     const { grant, content } = await removalConfirmation(id, "hide");
@@ -533,6 +506,17 @@ export function registerGjcIpcHandlers(
     if (!controller.getSessionStats) throw new AgentUnsupportedError("getSessionStats", id);
     return controller.getSessionStats(id);
   });
+  handle(GJC_IPC.getModelSettings, (_event, sessionId: unknown) => {
+    const id = requiredId(sessionId, "Session ID");
+    if (!controller.getModelSettings) throw new AgentUnsupportedError("getModelSettings", id);
+    return controller.getModelSettings(id);
+  });
+  handle(GJC_IPC.updateModelSettings, (_event, sessionId: unknown, change: unknown) => {
+    const id = requiredId(sessionId, "Session ID");
+    const checked = modelSettingsChange(change);
+    if (!controller.updateModelSettings) throw new AgentUnsupportedError("updateModelSettings", id);
+    return controller.updateModelSettings(id, checked);
+  });
   handle(GJC_IPC.getSubagentMessages, (_event, sessionId: unknown, subagentId: unknown) => {
     const id = requiredId(sessionId, "Session ID");
     if (!controller.getSubagentMessages) throw new AgentUnsupportedError("getSubagentMessages", id);
@@ -601,7 +585,6 @@ export function registerGjcIpcHandlers(
       return turnBaselines.diff(id);
     }
     const snapshot = await controller.getDiff(id);
-    // every read says whether the latest turn could be read alone, so the panel knows what to offer
     return turnBaselines ? { ...snapshot, turn: turnBaselines.state(id) } : snapshot;
   });
   handle(
@@ -623,9 +606,6 @@ export function registerGjcIpcHandlers(
   handle(GJC_IPC.listWorkspaceFiles, (_event, sessionId: unknown) =>
     controller.listWorkspaceFiles(requiredId(sessionId, "Session ID")),
   );
-  // A mention leaves the renderer as a workspace-relative path and comes back as
-  // the same token-backed attachment the file picker issues, so sending it goes
-  // through the one lease check every attachment takes.
   handle(
     GJC_IPC.attachWorkspaceFiles,
     async (event, sessionId: unknown, paths: unknown) => {
@@ -737,7 +717,6 @@ export function registerGjcIpcHandlers(
   handle(GJC_IPC.pushChanges, async (event, sessionId: unknown) => {
     const id = requiredId(sessionId, "Session ID");
     const git = await controller.getGitStatus(id).then((status) => status, () => undefined);
-    // A branch with no upstream of its own gets its first push, which says where it goes.
     const target = git?.branch ? pushDestination(git) : undefined;
     await security.authorizeDestructive(event, {
       message: "커밋을 push할까요?",
@@ -748,8 +727,6 @@ export function registerGjcIpcHandlers(
     });
     return controller.pushChanges(id);
   });
-  // A pull request is looked up and opened in the session's own worktree, found here from the session
-  // and never from a path the window sends.
   const pullRequestWorktree = async (id: string): Promise<string> => {
     if (!pullRequests) throw new Error("Pull requests are not available");
     const worktree = await controller.sessionWorktreePath(id);
@@ -767,7 +744,6 @@ export function registerGjcIpcHandlers(
     const found = await pullRequests!.findPull(worktree);
     if (found.state !== "ok") return found;
     const { target, pull, pushed } = found.value;
-    // One that is open already is the answer; nothing is created, so nothing is asked.
     if (pull) return { state: "ok", value: pull };
     if (!pushed) return { state: "not-pushed", branch: target.branch };
     await security.authorizeDestructive(event, {

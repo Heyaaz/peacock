@@ -17,7 +17,6 @@ export interface AttachmentRecord extends AttachmentMetadata {
 }
 
 export interface AttachmentLease extends AttachmentRecord {
-  /** Native path is available only to trusted main-process consumers. */
   nativePath: string
 }
 
@@ -85,7 +84,6 @@ export class AttachmentStore {
       candidates.push(handle)
     }
     try {
-      // Handles are reserved before the first await, closing concurrent double-acquire.
       for (const handle of candidates) {
       let current
       try {
@@ -182,7 +180,6 @@ export class AttachmentStore {
     const usage = this.senderUsage.get(senderId) ?? { count: 0, bytes: 0 }
     if (usage.count < MAX_HANDLES && usage.bytes + size <= MAX_BYTES) return
 
-    // Map iteration preserves issue order, so eligible idle capabilities are evicted oldest first.
     const evictions: Handle[] = []
     let count = usage.count
     let bytes = usage.bytes

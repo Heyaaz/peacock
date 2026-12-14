@@ -1,10 +1,5 @@
 import { batchBytes, encodeBatch, RELAY_MESSAGE_CAP } from "./wire/index.js";
 
-/**
- * Coalesces an uplink's outgoing mux frames (contract v1.13, `?batch=1`): frames pushed within one window leave as a
- * single BATCH message, in push order, never over {@link RELAY_MESSAGE_CAP}. A window that holds one frame sends it as
- * it is, so a lone frame costs no extra bytes. `windowMs` 0 flushes at the end of the current task (a microtask).
- */
 export class FrameBatcher {
   readonly #send: (message: Uint8Array<ArrayBuffer>) => void;
   readonly #windowMs: number;
@@ -28,7 +23,6 @@ export class FrameBatcher {
     else queueMicrotask(() => this.flush());
   }
 
-  /** Sends what is queued now; the uplink calls it before closing a socket it still owns. */
   flush(): void {
     this.#reset();
     const frames = this.#frames;
@@ -39,7 +33,6 @@ export class FrameBatcher {
     this.#send(frames.length === 1 ? only : encodeBatch(frames));
   }
 
-  /** Forgets what is queued: the socket it was for is gone. */
   drop(): void {
     this.#reset();
     this.#frames = [];

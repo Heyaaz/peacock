@@ -56,20 +56,6 @@ import {
 } from "./terminal-relay.js";
 import type { TerminalSessionRecord } from "../../shared/terminal-ipc.js";
 
-/**
- * The host-side remote access server.
- *
- * It binds to loopback only; Tailscale Serve publishes it to the tailnet over
- * HTTPS. Three rules shape every request path here:
- *
- * 1. A request is authenticated before it can see or change anything, and the
- *    device's permission is checked per operation rather than per session.
- * 2. Revocation is immediate: the token stops resolving and every live stream of
- *    that device is closed.
- * 3. A control request carries an operation ID, and a repeat replays the stored
- *    outcome instead of running the instruction again. A dropped connection must
- *    never become a second execution.
- */
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const EVENT_BUFFER_LIMIT = 1000;
@@ -79,52 +65,24 @@ const STREAM_HEARTBEAT_MS = 15_000;
 const STREAM_RETRY_MS = 3000;
 
 export interface RemoteServerOptions {
-  /** Directory holding the built web client. */
   webRoot: string;
   version: string;
   workspace: string;
   devices: DeviceStore;
   host: RemoteOperationsHost;
   port: number;
-  /** Hostnames, without port, that may address this server. */
   allowedHosts: () => string[];
-  /** Exact `scheme://host` origins the web client is served from. */
   allowedOrigins: () => string[];
-  /**
-   * The login that owns this machine's Tailscale node, or undefined when Tailscale
-   * cannot name one. Read per request so a daemon that stops answering closes
-   * identity access instead of leaving it open.
-   */
   identity?: () => Promise<{ login: string } | undefined>;
   now?: () => number;
   log?: (message: string) => void;
-  /**
-   * Where completed control outcomes outlive the process. Absent keeps them in
-   * memory, which is enough for tests but lets a restart forget what it ran.
-   */
   receipts?: RemoteOperationReceipts;
-  /** How long a device stream may stay blocked on a full queue before it is dropped. */
   stalledStreamMs?: number;
-  /**
-   * The project root a local workspace belongs to, for the folders a phone may start a session in
-   * (design M5). Absent keeps each session's own folder as its root.
-   */
   projectRoot?: (workspace: string) => Promise<string>;
-  /** The desktop's conversation search, which a phone's search reads through (design M6). */
   search?: () => RemoteSearchSource | undefined;
-  /**
-   * Each session's last published configuration, kept by whoever outlives this listener (design M5).
-   * Absent, the server keeps its own from what it publishes, which a listener started later misses.
-   */
   sessionConfigs?: RemoteSessionConfigs;
-  /** Web Push subscriptions (#305). Absent answers the push routes with 404. */
   push?: RemotePushRegistry;
-  /**
-   * Another computer's terminals (mobile design M3/M4), read per request: the mesh is created after this
-   * server, and absent means the routes answer as if no device had terminal access.
-   */
   terminals?: () => RemoteTerminalRelay | undefined;
-  /** The other computers the owner allowed terminals from, read per request so turning one off applies at once. */
   terminalMachines?: () => readonly string[];
 }
 
@@ -132,13 +90,6 @@ export interface RemoteServerAddress {
   port: number;
 }
 
-/**
- * What one request is allowed to do.
- *
- * A paired device carries the permission the owner granted it. The owner's own
- * tailnet device is admitted by identity and is never view-only: the owner is the
- * one who decides what other devices may do.
- */
 interface RemoteAccess {
   id: string;
   name: string;
@@ -150,11 +101,8 @@ interface StreamClient {
   id: number;
   deviceId: string;
   response: ServerResponse;
-  /** The newest event sequence written to this device. */
   cursor: number;
-  /** When delivery began waiting for this device's queue to drain. */
   blockedSince?: number;
-  /** The hello still owed once the replay has been written. */
   hello?: RemoteAccess;
 }
 
@@ -200,7 +148,6 @@ export class RemoteOperationLog {
     return entry.outcome;
   }
 
-  /** Records one completed outcome and returns what a restart would have to read back. */
   set(key: string, outcome: RemoteOperationOutcome): RemoteOperationReceipt {
     const at = this.now();
     this.entries.delete(key);
@@ -209,7 +156,6 @@ export class RemoteOperationLog {
     return { key, outcome, at };
   }
 
-  /** Seeds the log from disk, in the order the outcomes were recorded. */
   restore(receipts: readonly RemoteOperationReceipt[]): void {
     const at = this.now();
     for (const receipt of [...receipts].sort((left, right) => left.at - right.at)) {
@@ -220,7 +166,6 @@ export class RemoteOperationLog {
     this.trim();
   }
 
-  /** The outcomes still inside the TTL, oldest first: what compaction keeps. */
   snapshot(): RemoteOperationReceipt[] {
     const at = this.now();
     for (const [key, entry] of this.entries)
@@ -247,34 +192,15 @@ export class RemoteServer {
   private readonly stalledStreamMs: number;
   private readonly log: (message: string) => void;
   private readonly operationLog = new RemoteOperationLog();
-  /** Reads the log written by an earlier process once, before the port opens. */
   private restored?: Promise<void>;
-  /** Appends since the last compaction; the file is rewritten when it reaches the limit. */
   private receiptAppends = 0;
-  /** Serializes receipt writes so a compaction and an append never interleave. */
   private receiptQueue: Promise<void> = Promise.resolve();
-  /**
-   * Control operations currently running, keyed by device + operation ID.
-   *
-   * The operation log only has completed outcomes, so two concurrent retries used
-   * to both miss it and both instruct the host. The first request now reserves the
-   * ID; a duplicate waits for that same outcome instead of running again.
-   */
   private readonly inFlightOperations = new Map<string, Promise<RemoteOperationOutcome>>();
   private server?: Server;
   private port: number;
   private sequence = 0;
-  /** Identifies this process's event log, so clients can tell a restart from a gap. */
   private readonly instance = randomUUID();
-  /** One serialized SSE data payload per frame, shared by every device. */
   private buffer: Array<{ seq: number; data: string }> = [];
-  /**
-   * The transcript each device received last.
-   *
-   * The controller's cache is shared with the desktop and moves on its own, so a
-   * diff against it can be empty for a device that missed the row. Keeping the
-   * last body sent to this device is what makes the delta relative to the device.
-   */
   private readonly transcriptBaselines = new Map<
     string,
     { sessionId: string; items: TranscriptItem[] }
@@ -284,9 +210,7 @@ export class RemoteServer {
   private heartbeat?: ReturnType<typeof setInterval>;
   private starting?: Promise<RemoteServerAddress>;
   private readonly unsubscribeDevices: () => void;
-  /** Each session's last published configuration (design M5); see `RemoteServerOptions.sessionConfigs`. */
   private readonly sessionConfigs: RemoteSessionConfigs;
-  /** Whether this server keeps `sessionConfigs` itself, from what it publishes. */
   private readonly ownsSessionConfigs: boolean;
   private readonly creationLimiter: RemoteCreationLimiter;
   private readonly operationContext: RemoteOperationContext;
@@ -305,14 +229,9 @@ export class RemoteServer {
       configOptions: (sessionId) => this.sessionConfigs.get(sessionId),
       ...(options.search ? { search: options.search } : {}),
     };
-    // Streams belong to this server, so revocation closes them here: a device
-    // whose access was removed must lose the live connection, not just the
-    // ability to make new requests.
     this.unsubscribeDevices = options.devices.subscribe((change) => {
       if (change.type === "revoked" || change.type === "removed")
         this.closeDeviceStreams(change.deviceId);
-      // a device's terminal access moved: its live terminal views close at once if they no longer pass the
-      // gate, and it rereads its terminal list now rather than at its next poll
       if (change.type === "terminal" || change.type === "permission" || change.type === "revoked" || change.type === "removed")
         this.revalidateTerminalStreams(change.deviceId);
       if (change.type === "terminal" || change.type === "permission")
@@ -328,7 +247,6 @@ export class RemoteServer {
     return Boolean(this.server?.listening);
   }
 
-  /** Attached event streams; exposed so tests can observe a stalled client leaving. */
   get streamCount(): number {
     return this.streams.size;
   }
@@ -344,7 +262,6 @@ export class RemoteServer {
         });
       });
       server.on("upgrade", (_request, socket) => {
-        // Only the SSE channel is realtime here; anything else is not ours.
         socket.destroy();
       });
       server.on("clientError", (_error, socket) => socket.destroy());
@@ -364,10 +281,6 @@ export class RemoteServer {
     return this.starting;
   }
 
-  /**
-   * Reads the outcomes a previous process recorded, before any request can be
-   * answered: a duplicate that arrives right after a restart must find them.
-   */
   private restoreReceipts(): Promise<void> {
     this.restored ??= (async () => {
       const receipts = this.options.receipts;
@@ -396,7 +309,6 @@ export class RemoteServer {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
-  /** True when the stream belonged to the device and was closed. */
   closeDeviceStreams(deviceId: string): boolean {
     let closed = false;
     for (const client of [...this.streams.values()]) {
@@ -413,9 +325,7 @@ export class RemoteServer {
     return closed;
   }
 
-  /** Fans one runtime event out to every connected remote device. */
   publish(event: AgentEvent): void {
-    // a shell's events stay on the desktop, as its row does
     const sessionId = eventSessionId(event);
     if (sessionId !== undefined && this.options.host.hiddenFromRemote?.(sessionId)) return;
     if (this.ownsSessionConfigs) this.sessionConfigs.remember(event);
@@ -427,15 +337,6 @@ export class RemoteServer {
     for (const client of [...this.streams.values()]) this.pump(client);
   }
 
-  /**
-   * Writes the events a device has not received yet, in order, while its queue has room.
-   *
-   * The queue is checked before a write, so a single event larger than the cap -- a
-   * whole-history sync of a long session -- is still delivered. Checking after the write
-   * dropped the device on that event, and its reconnect replayed the same event and was
-   * dropped again, so the device stopped receiving anything. A full queue now pauses the
-   * device until the socket drains; a device that stays blocked is released.
-   */
   private pump(client: StreamClient): void {
     const { response } = client;
     if (client.blockedSince !== undefined) {
@@ -458,8 +359,6 @@ export class RemoteServer {
       }
       try {
         if (client.cursor >= this.sequence) {
-          // The replay is written, so the hello's position is the one this device
-          // has really reached.
           const access = client.hello!;
           client.hello = undefined;
           this.sendHello(response, access);
@@ -487,7 +386,6 @@ export class RemoteServer {
     this.beatTerminalStreams();
     for (const client of [...this.streams.values()]) {
       try {
-        // A blocked stream is not pinged: the pump decides when it is stalled.
         if (client.blockedSince !== undefined) {
           this.pump(client);
           continue;
@@ -573,7 +471,6 @@ export class RemoteServer {
         return;
       }
     }
-    // Files and search (design M6): a path or a search travels in the query string.
     if (takesReadQuery(route.operation)) {
       try {
         params = { ...params, ...readQueryParams(route.operation, url.searchParams) };
@@ -598,24 +495,15 @@ export class RemoteServer {
     await this.runControl(request, response, access, route.operation, params);
   }
 
-  // ---- Another computer's terminals (mobile design M3/M4) -------------------------------------------------
-  //
-  // Their own route family, behind one gate: nothing here goes through the operation table, the shared state
-  // snapshot or the shared event buffer, which keep every shell off remote devices as before.
 
-  /** Tells devices with terminal access to reread their terminal list; the frame says nothing of what changed. */
   notifyTerminalsChanged(deviceId?: string): void {
-    // a session that went (deleted on the desktop) takes its live views with it
     if (deviceId === undefined) this.revalidateTerminalStreams();
     for (const client of [...this.streams.values()]) {
-      // Named, the device hears it whatever its access now is: one that just lost access drops its rows at
-      // once instead of at its next poll. Unnamed, only devices that may list terminals are told.
       if (deviceId !== undefined ? client.deviceId !== deviceId : !this.terminalDevice(client.deviceId)) continue;
       this.writeFrame(client.response, "terminals", { changed: true });
     }
   }
 
-  /** The device may use terminals at all: a paired control device the owner gave terminal access. */
   private terminalDevice(deviceId: string, identity = false): boolean {
     return terminalDeviceAllowed({
       identity,
@@ -624,7 +512,6 @@ export class RemoteServer {
     });
   }
 
-  /** The record behind `sessionId` when this device may open it, else undefined; every terminal route asks this. */
   private terminalAccess(access: RemoteAccess, sessionId: string): TerminalSessionRecord | undefined {
     const record = this.options.terminals?.()?.get(sessionId);
     const allowed = terminalAccessAllowed({
@@ -665,20 +552,16 @@ export class RemoteServer {
     }
     const match = /^\/api\/terminals\/([^/]+)\/(screen|stream|input)$/u.exec(url.pathname);
     const sessionId = match ? safeDecode(match[1]) : undefined;
-    // Only an ID as the store mints it reaches the store: an encoded slash or dot stops here.
     if (!match || sessionId === undefined || !isTerminalRouteId(sessionId)) {
       this.sendError(response, 404, "not-found", "Unknown endpoint");
       return;
     }
-    // One answer for "not yours" and "not there", so a device cannot probe which sessions exist.
     const record = this.terminalAccess(access, sessionId);
     if (!record || !relay) {
       this.sendError(response, 403, "forbidden", "This terminal is not available on this device");
       return;
     }
     const leaf = match[2];
-    // a HEAD must neither open an attach nor read a screen over the mesh: the stream and the screen are GET
-    // only, the input POST only
     const methodFits = leaf === "input" ? method === "POST" : method === "GET";
     if (!methodFits) {
       this.sendError(response, 405, "invalid", "Method is not supported for this endpoint");
@@ -689,12 +572,9 @@ export class RemoteServer {
     else await this.handleTerminalInput(request, response, access, record);
   }
 
-  /** Live terminal views (mobile M4), by attach ID. Each is one passive attach and one SSE response. */
   private readonly terminalStreams = new Map<string, TerminalStream>();
-  /** What each device typed into each terminal in the current second: `deviceId\nsessionId` → window. */
   private readonly terminalInputRates = new Map<string, { windowStart: number; bytes: number; requests: number }>();
 
-  /** Closes every live view whose device, session or computer no longer passes the gate. */
   revalidateTerminalStreams(deviceId?: string): void {
     for (const stream of [...this.terminalStreams.values()]) {
       if (deviceId !== undefined && stream.deviceId !== deviceId) continue;
@@ -703,16 +583,10 @@ export class RemoteServer {
     }
   }
 
-  /** Live terminal views open now; exposed so tests can see one close. */
   get terminalStreamCount(): number {
     return this.terminalStreams.size;
   }
 
-  /**
-   * GET /api/terminals/:id/stream: one passive attach as an event stream. The first frame is `hello` with the
-   * attach ID and the terminal's size; then `output`, and `exit` or `closed` at the end. Nothing is kept for a
-   * reconnect: attaching again is a new attach, and hc replays the history itself.
-   */
   private async handleTerminalStream(
     request: IncomingMessage,
     response: ServerResponse,
@@ -740,7 +614,6 @@ export class RemoteServer {
       openedAt: this.now(),
       closed: false,
     };
-    // the slot is taken before the attach is awaited, so two requests at once cannot both pass the limit
     this.terminalStreams.set(stream.attachId, stream);
     const leave = (): void => this.closeTerminalStream(stream, "client-closed");
     request.on("close", leave);
@@ -763,7 +636,6 @@ export class RemoteServer {
       }
       return;
     }
-    // the phone left, or lost access, while the attach was being made
     if (stream.closed) {
       attachment.detach();
       return;
@@ -795,8 +667,6 @@ export class RemoteServer {
       this.closeTerminalStream(stream, "write-failed");
       return;
     }
-    // A terminal's bytes are never dropped (the screen would be wrong from then on): a full queue holds hc's
-    // credit back until the socket drains, and a phone that stays blocked is let go by the heartbeat.
     const { response } = stream;
     if (stream.blockedSince === undefined && response.writableLength > MAX_STREAM_BUFFER_BYTES) {
       stream.blockedSince = this.now();
@@ -844,7 +714,6 @@ export class RemoteServer {
     } else if (reason === "server-stopped") {
       this.sendError(response, 503, "unavailable", "The host is stopping");
     }
-    // the audit trail: who watched which terminal, when and how much, never what was typed or shown
     if (stream.ready)
       this.log(
         `remote terminal attach closed: ${stream.deviceName} (${stream.deviceId}) session ${stream.sessionId} on ${stream.machineId}, ${reason}, in ${stream.bytesIn} chars, out ${stream.bytesOut} chars, ${Math.round((this.now() - stream.openedAt) / 1000)}s`,
@@ -866,21 +735,12 @@ export class RemoteServer {
     }
   }
 
-  /**
-   * POST /api/terminals/:id/input `{attachId, seq, data}`: typing into a live view.
-   *
-   * No operation receipt (a key a second is not an instruction to replay); the attach's own sequence instead:
-   * `seq` one past the last applied is typed, an older or equal one is answered as already done, and one that
-   * skips ahead means something went missing, so the view closes and the phone attaches again. Nothing here
-   * ever types a request twice, and the phone never sends an unanswered one again.
-   */
   private async handleTerminalInput(
     request: IncomingMessage,
     response: ServerResponse,
     access: RemoteAccess,
     record: TerminalSessionRecord,
   ): Promise<void> {
-    // handle() already refuses a write without an allowed Origin; said again where typing is at stake
     if (typeof request.headers.origin !== "string" || !request.headers.origin) {
       this.sendError(response, 403, "forbidden", "Unexpected origin");
       return;
@@ -945,7 +805,6 @@ export class RemoteServer {
     this.sendJson(response, outcome.status, outcome.body);
   }
 
-  /** Counts one input against what this device may type into this terminal per second; false when over. */
   private takeInputBudget(stream: TerminalStream, length: number): boolean {
     const key = `${stream.deviceId}\n${stream.sessionId}`;
     const now = this.now();
@@ -953,7 +812,6 @@ export class RemoteServer {
     if (!window || now - window.windowStart >= 1000) {
       window = { windowStart: now, bytes: 0, requests: 0 };
       this.terminalInputRates.set(key, window);
-      // windows of devices that stopped typing go with the next new one
       for (const [other, value] of this.terminalInputRates)
         if (now - value.windowStart >= 1000 && other !== key) this.terminalInputRates.delete(other);
     }
@@ -964,7 +822,6 @@ export class RemoteServer {
     return true;
   }
 
-  /** One screen read at a time per device: a refresh button held down must not queue reads on the mesh link. */
   private readonly terminalReads = new Set<string>();
 
   private async handleTerminalScreen(
@@ -990,8 +847,6 @@ export class RemoteServer {
     this.terminalReads.add(access.id);
     try {
       const screen = await relay.readScreen(record, lines);
-      // the read took a trip to the other computer; access taken away meanwhile (the device's terminal flag, its
-      // permission, the computer's switch) must not still hand the screen over
       if (!this.terminalAccess(access, record.id)) {
         this.sendError(response, 403, "forbidden", "This terminal is not available on this device");
         return;
@@ -1044,14 +899,6 @@ export class RemoteServer {
     return this.options.allowedHosts().some((allowed) => allowed === parsed.hostname.toLowerCase());
   }
 
-  /**
-   * Who is asking, and what they may do.
-   *
-   * A device token is the ordinary answer. Without one, the request may still be the
-   * owner arriving from their own tailnet device: `tailscale serve` reaches this
-   * loopback server on the peer's behalf and stamps what it knows about that peer on
-   * the request. Everything else is refused.
-   */
   private async authorize(
     request: IncomingMessage,
     response: ServerResponse,
@@ -1063,8 +910,6 @@ export class RemoteServer {
         address: reportedAddress(request),
       });
       if ("failure" in result) {
-        // One message for every rejection: a wrong token and a revoked one are the
-        // same answer, so a caller cannot probe which device IDs exist.
         this.sendError(response, 401, "revoked", "This device is not authorized; pair it again");
         return undefined;
       }
@@ -1081,17 +926,7 @@ export class RemoteServer {
     return undefined;
   }
 
-  /**
-   * The owner's own device, or undefined when the request does not prove it.
-   *
-   * Every condition is Serve's fingerprint rather than the caller's word: the
-   * connection comes from the local tailscaled, Funnel is not in play, Serve's own
-   * identity header names a login, the one address it replaced X-Forwarded-For with
-   * is on the tailnet, and that login is this machine's own. A local process that
-   * forges all four is already the owner.
-   */
   private async ownerAccess(request: IncomingMessage): Promise<RemoteAccess | undefined> {
-    // Cheap checks first: a stranger's request must not spawn `tailscale status`.
     if (!isLoopbackAddress(clientAddress(request))) return undefined;
     if (request.headers["tailscale-funnel-request"] !== undefined) return undefined;
     const login = headerText(request.headers["tailscale-user-login"]);
@@ -1215,9 +1050,6 @@ export class RemoteServer {
     response.on("error", cleanup);
     if (wantsReplay) {
       const oldest = this.buffer[0]?.seq ?? this.sequence + 1;
-      // A cursor beyond this process's head can only come from an earlier server
-      // instance. Its event log is gone, so replay is impossible -- tell the client
-      // to take a fresh snapshot instead of silently sending nothing.
       if (since > this.sequence || since + 1 < oldest) {
         const notice: RemoteResyncFrame = {
           seq: this.sequence,
@@ -1229,7 +1061,6 @@ export class RemoteServer {
           return;
         }
       } else {
-        // The pump replays every buffered event after the cursor, then the hello.
         client.cursor = since;
       }
     }
@@ -1268,12 +1099,6 @@ export class RemoteServer {
     this.sendJson(response, 200, outcome);
   }
 
-  /**
-   * Baseline for one device's delta read.
-   *
-   * A different session (or a device the server has not served yet) starts from
-   * `full`; only the session this device read last can be diffed.
-   */
   private transcriptContext(
     access: RemoteAccess,
     sessionId: string,
@@ -1325,9 +1150,6 @@ export class RemoteServer {
       );
       this.sendJson(response, 200, { result });
     } catch (error) {
-      // The request was well-formed; the host could not answer. Reporting that as
-      // a success with an error field would let a client render stale state as if
-      // it were live.
       this.log(`remote read failed (${access.name}): ${describeError(error)}`);
       this.sendError(response, 502, "unavailable", describeError(error));
     }
@@ -1354,11 +1176,6 @@ export class RemoteServer {
       this.sendJson(response, 200, previous);
       return;
     }
-    // An operation ID identifies one logical instruction for this device. A
-    // concurrent request that reuses it joins the first run whatever its route or
-    // payload says; the first request wins and the duplicate only receives its
-    // outcome. Executing the second would apply an instruction whose ID the host
-    // has already seen, which is the duplicate run this booking exists to prevent.
     const pending = this.inFlightOperations.get(key);
     if (pending) {
       this.sendJson(response, 200, await pending);
@@ -1386,9 +1203,6 @@ export class RemoteServer {
     body: unknown,
     access: RemoteAccess,
   ): Promise<RemoteOperationOutcome> {
-    // A new session costs a process and model time: one device starts only so many a minute (design
-    // M5). The start is booked once the host has checked the request, so a refused folder or a full
-    // host costs nothing; a repeat of an ID already run was answered above and is not counted again.
     const context: RemoteOperationContext =
       operation === "create-session"
         ? { ...this.operationContext, admitCreation: () => this.creationLimiter.book(access.id) }
@@ -1422,16 +1236,8 @@ export class RemoteServer {
     return outcome;
   }
 
-  /**
-   * Writes the outcome where a restart can read it, before the response goes out.
-   *
-   * The write is awaited so a client that retries only after losing this answer
-   * cannot outrun the receipt. A failed write is logged, not turned into a failed
-   * operation: the command did run, and the user needs its outcome.
-   */
   private async persistReceipt(receipt: RemoteOperationReceipt): Promise<void> {
     const written = this.receiptQueue.then(() => this.writeReceipt(receipt));
-    // A failed write is already logged inside; the queue must keep moving.
     this.receiptQueue = written.catch(() => undefined);
     await written;
   }
@@ -1448,8 +1254,6 @@ export class RemoteServer {
     this.receiptAppends += 1;
     if (this.receiptAppends < OPERATION_LOG_LIMIT) return;
     this.receiptAppends = 0;
-    // Compacted from the same serialized queue, so an append cannot land in the
-    // file this rewrite is replacing.
     await receipts
       .compact(this.operationLog.snapshot())
       .catch((error: unknown) => {
@@ -1459,15 +1263,6 @@ export class RemoteServer {
       });
   }
 
-  /**
-   * Web Push registration (#305): the host's public key, and one device's
-   * subscription added or dropped.
-   *
-   * Notices are a read, so a view-only device may subscribe. The owner's tailnet
-   * identity may not: it stands for every device of that login, so it can be
-   * neither revoked nor cleaned up as one, and a phone it let in would keep
-   * receiving after the owner meant to shut it out. Pairing with a code fixes that.
-   */
   private async handlePush(
     request: IncomingMessage,
     response: ServerResponse,
@@ -1498,7 +1293,6 @@ export class RemoteServer {
     }
     const body = await this.readJsonBody(request, response);
     if (body === undefined) return;
-    // The body took time to arrive; a device revoked meanwhile must not leave a subscription behind.
     if (!this.options.devices.get(access.id)) {
       this.sendError(response, 401, "revoked", "This device is not authorized; pair it again");
       return;
@@ -1507,7 +1301,6 @@ export class RemoteServer {
       if (method === "POST") push.subscribe(access.id, body);
       else push.unsubscribe(access.id, body);
     } catch (error) {
-      // the store's own failure can name its file on this Mac: the reason goes to the log, a fixed answer to the phone
       this.log(`remote push ${method === "POST" ? "subscription" : "unsubscription"} refused (${access.name}): ${describeError(error)}`);
       this.sendError(
         response,
@@ -1579,8 +1372,6 @@ export class RemoteServer {
       return;
     }
     if (hasFileExtension(decoded)) {
-      // A missing asset must not answer with the HTML shell: the browser would
-      // then report the module it asked for as the wrong content type.
       if (!isFile(candidate)) {
         this.sendError(response, 404, "not-found", "Unknown asset");
         return;
@@ -1605,8 +1396,6 @@ export class RemoteServer {
     response.writeHead(200, {
       "Content-Type": CONTENT_TYPES[extension] ?? "application/octet-stream",
       "Content-Length": statSync(filePath).size,
-      // Hashed app assets may be cached hard; the shell and the service worker
-      // must be revalidated so a stale client cannot pin an old protocol.
       "Cache-Control": name === "index.web.html" ? "no-store" : immutable ? "public, max-age=31536000, immutable" : "no-cache",
     });
     if (method === "HEAD") {
@@ -1645,25 +1434,17 @@ export class RemoteServer {
   }
 }
 
-/** How much unwritten data one device stream queues before delivery waits for a drain. */
 const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
-/** How long a device may stay blocked on a full queue before its stream is dropped. */
 const STALLED_STREAM_MS = 30_000;
-/** A device only safety-nets the conversation it is showing; older baselines are dead weight. */
 const MAX_TRANSCRIPT_BASELINES = 16;
-/** The history a screen read brings when the phone names no length. */
 const REMOTE_TERMINAL_SCREEN_DEFAULT_LINES = 200;
-/** Live terminal views (mobile M4) one device may hold at once, and the host in all. */
 const TERMINAL_STREAMS_PER_DEVICE = 2;
 const TERMINAL_STREAMS_TOTAL = 8;
-/** One input request's body; a paste larger than this is refused rather than split by the host. */
 const TERMINAL_INPUT_MAX_BODY_BYTES = 64 * 1024;
-/** What one device may type into one terminal per second. */
 const TERMINAL_INPUT_CHARS_PER_SECOND = 64 * 1024;
 const TERMINAL_INPUT_REQUESTS_PER_SECOND = 40;
 const ATTACH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-/** One live terminal view: a passive attach and the phone's event stream for it. */
 interface TerminalStream {
   attachId: string;
   deviceId: string;
@@ -1672,14 +1453,10 @@ interface TerminalStream {
   machineId: string;
   response: ServerResponse;
   attachment?: RemoteTerminalAttachment;
-  /** Output that came before the hello went out; written right after it. */
   early: string[];
-  /** An end that came before the hello went out. */
   pendingExit?: RemoteTerminalEnd;
   ready: boolean;
-  /** The last input sequence typed. */
   lastSeq: number;
-  /** The input being typed now, so its repeat waits for the same answer. */
   applying?: { seq: number; done: Promise<{ status: number; body: unknown }> };
   bytesIn: number;
   bytesOut: number;
@@ -1713,10 +1490,8 @@ const READ_OPERATIONS = new Set<RemoteOperationName>([
   "artifact",
   "usage",
   "pending-questions",
-  // Session management (design M5)
   "session-roots",
   "session-config",
-  // Files and search (design M6); reading a file's contents is a GET that needs control.
   "workspace-files",
   "session-files",
   "session-file",
@@ -1750,11 +1525,9 @@ const SESSION_ROUTES: Record<string, RemoteOperationName> = {
   suggestion: "suggest-next-input",
   cancel: "cancel-run",
   read: "mark-read",
-  // Session management (design M5)
   rename: "rename-session",
   "config-options": "session-config",
   config: "set-session-config",
-  // Files and search (design M6)
   "workspace-files": "workspace-files",
   files: "session-files",
   file: "session-file",
@@ -1763,10 +1536,8 @@ const SESSION_ROUTES: Record<string, RemoteOperationName> = {
 function matchOperationRoute(pathname: string): MatchedRoute | undefined {
   if (pathname === REMOTE_API.historySessions) return { operation: "history-sessions", params: {} };
   if (pathname === REMOTE_API.usage) return { operation: "usage", params: {} };
-  // Session management (design M5): a new session is a POST to the session collection.
   if (pathname === REMOTE_API.sessions) return { operation: "create-session", params: {} };
   if (pathname === REMOTE_API.sessionRoots) return { operation: "session-roots", params: {} };
-  // Files and search (design M6)
   if (pathname === REMOTE_API.search) return { operation: "search", params: {} };
   const questionList = /^\/api\/sessions\/([^/]+)\/questions$/u.exec(pathname);
   if (questionList)
@@ -1868,19 +1639,11 @@ function clientAddress(request: IncomingMessage): string {
   return address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
 }
 
-/**
- * The address to report for a request.
- *
- * Everything a peer sends arrives from the local tailscaled, so the socket address
- * of a phone is loopback and says nothing. Serve replaces X-Forwarded-For with the
- * single address the peer really came from, which is the one worth recording.
- */
 function reportedAddress(request: IncomingMessage): string {
   const forwarded = singleForwardedAddress(request.headers["x-forwarded-for"]);
   return forwarded && isTailnetAddress(forwarded) ? forwarded : clientAddress(request);
 }
 
-/** One address, with no proxy chain behind it, as Serve rewrites the header. */
 function singleForwardedAddress(value: string | string[] | undefined): string | undefined {
   const text = headerText(value);
   if (!text || text.includes(",")) return undefined;
@@ -1898,7 +1661,6 @@ function isLoopbackAddress(address: string): boolean {
   return address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
 }
 
-/** Tailscale hands out 100.64.0.0/10 and fd7a:115c:a1e0::/48, and nothing else. */
 function isTailnetAddress(address: string): boolean {
   const [first, second] = address.split(".");
   if (first !== undefined && second !== undefined) {

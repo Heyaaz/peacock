@@ -1,12 +1,3 @@
-/**
- * Project command rules for GJC's tool approval channel.
- *
- * A rule decides a `bash` call by the leading words of its command. Allowing is
- * the dangerous direction, so an allow rule only ever matches one plain command:
- * anything that chains, pipes, substitutes or redirects goes to the approval card
- * instead. A reject rule is the opposite and errs toward rejecting, so it also
- * fires when the matching command sits in one segment of a chain.
- */
 
 export type CommandRuleDecision = "allow" | "reject";
 
@@ -29,10 +20,8 @@ export interface CommandRuleMatch {
 
 const MAX_PREFIX_LENGTH = 200;
 const COMPOUND = /[;&|`<>\n\r]|\$[({]/u;
-// Besides the shell's separators, a subshell or substitution opens a new command.
 const SEGMENT_SEPARATOR = /[;&|\n\r`()]|\$[({]/u;
 
-/** Control characters other than tab and newline; the newline is already a chaining character. */
 function hasControlCharacter(text: string): boolean {
   return [...text].some((character) => {
     const code = character.charCodeAt(0);
@@ -56,7 +45,6 @@ function segments(command: string): string[] {
   return command.split(SEGMENT_SEPARATOR);
 }
 
-/** The prefix as it is stored: single spaces, no chaining characters. */
 export function normalizeRulePrefix(prefix: string): string | undefined {
   if (COMPOUND.test(prefix) || hasControlCharacter(prefix)) return undefined;
   const normalized = tokens(prefix).join(" ");
@@ -64,7 +52,6 @@ export function normalizeRulePrefix(prefix: string): string | undefined {
   return normalized;
 }
 
-/** What the card offers to remember: the first two words of the command. */
 export function defaultRulePrefix(command: string): string {
   const first = segments(command.trim())[0] ?? "";
   return tokens(first).slice(0, 2).join(" ");

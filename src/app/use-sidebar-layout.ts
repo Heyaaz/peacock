@@ -9,16 +9,11 @@ import {
 
 export interface SidebarLayout {
   open: boolean;
-  /** The width the person chose, or `undefined` until they do (the stylesheet's default applies). */
   width: number | undefined;
-  /** The shell is drawn without its easing: a change from the keyboard or from the edge lands at once. */
   still: boolean;
-  /** Opens or closes the sidebar. `instant` is for the keyboard: a shortcut pressed many times a day must not animate. */
   toggle(options?: { instant?: boolean }): void;
-  /** The width while the edge is dragged. Not kept: `commitWidth` keeps it. */
   changeWidth(width: number): void;
   commitWidth(width: number): void;
-  /** Back to the default width, forgetting the chosen one. */
   resetWidth(): void;
   setResizing(resizing: boolean): void;
 }
@@ -35,7 +30,6 @@ export function useSidebarLayout(): SidebarLayout {
   const [open, setOpen] = useState(readStoredSidebarOpen);
   const [width, setWidth] = useState<number | undefined>(readStoredSidebarWidth);
   const [resizing, setResizing] = useState(false);
-  // True for the frames a keyboard change is drawn in, then gone: a click on the button still eases.
   const [instant, setInstant] = useState(false);
 
   useEffect(() => {

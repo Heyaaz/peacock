@@ -1,6 +1,3 @@
-// Real CLI /new -> broker -> controller -> built React shell, with and without
-// the old row selected. All processes, credentials and saved sessions are isolated.
-// Run after a build: npx electron scripts/gjc-cli-new-e2e.mjs
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { execFile as execFileCallback, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -55,7 +52,6 @@ async function finish(code) {
   win?.destroy()
   for (const terminal of terminals) terminal.kill()
   for (let attempt = 0; attempt < 50 && runningTerminals.size; attempt++) await wait(100)
-  // Match this throwaway broker only, not Electron helpers or the user's broker.
   for (let attempt = 0; attempt < 50; attempt++) {
     try { execFileSync('/usr/bin/pkill', ['-f', `broker-internal --agent-dir ${agentDir}`]) } catch { break }
     await wait(100)
@@ -80,8 +76,6 @@ async function startTerminal() {
   const { sessionId } = await lifecycle('session.create', { cwd: workspace })
   await lifecycle('session.close', { sessionId, cwd: workspace })
   const transcript = await transcriptPath(sessionId)
-  // A nonempty saved conversation matters: GJC may discard an empty session on
-  // /new. Seed one user row while closed; no model request or credentials needed.
   const timestamp = new Date().toISOString()
   await appendFile(transcript, JSON.stringify({ type: 'message', id: 'fixture-user', parentId: null,
     timestamp, message: { role: 'user', content: [{ type: 'text', text: 'Preserve this saved conversation' }],
@@ -192,7 +186,6 @@ window.agentControlDesktop = {
   await select(first.row.sessionId)
   const before = await snapshot()
 
-  // A deliberately incomplete discovery result is not broker termination proof.
   await render('window.__omitNextDiscovery = true')
   await refresh()
   assert((await snapshot()).selected === first.row.sessionId, 'temporary omission lost the selected conversation')

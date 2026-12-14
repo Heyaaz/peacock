@@ -2,13 +2,6 @@ import { useSyncExternalStore } from "react";
 import { pastedTextBody, MAX_PASTED_TEXTS } from "../composer-paste";
 import type { PastedText } from "../composer-paste";
 
-/**
- * The long pastes each session's draft is holding.
- *
- * Kept outside the component, keyed by session, the way the composer's other local-only work is
- * (`composerSnapshots`): one composer is mounted for every session and a screen change can unmount
- * it, and a tile must still be on its own session's draft when it comes back, and only there.
- */
 const pastesBySession = new Map<string, readonly PastedText[]>();
 const listeners = new Map<string, Set<() => void>>();
 const NONE: readonly PastedText[] = [];
@@ -23,7 +16,6 @@ export function pastedTextsOf(sessionId: string): readonly PastedText[] {
   return pastesBySession.get(sessionId) ?? NONE;
 }
 
-/** Hold one more paste; undefined when the draft is already holding as many as it can. */
 export function addPastedText(sessionId: string, text: string): PastedText | undefined {
   const current = pastedTextsOf(sessionId);
   if (current.length >= MAX_PASTED_TEXTS) return undefined;
@@ -32,7 +24,6 @@ export function addPastedText(sessionId: string, text: string): PastedText | und
   return added;
 }
 
-/** Let go of one paste and hand it back, for the tile that puts it into the box. */
 export function takePastedText(sessionId: string, id: string): PastedText | undefined {
   const current = pastedTextsOf(sessionId);
   const taken = current.find((paste) => paste.id === id);
@@ -44,7 +35,6 @@ export function takePastedText(sessionId: string, id: string): PastedText | unde
   return taken;
 }
 
-/** Replace what a session holds, for a draft that comes back from storage. */
 export function setPastedTexts(sessionId: string, pastes: readonly PastedText[]): void {
   publish(sessionId, pastes.slice(0, MAX_PASTED_TEXTS));
 }

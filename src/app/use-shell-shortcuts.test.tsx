@@ -151,7 +151,6 @@ describe("chords that worked before matching was exact", () => {
     for (const chord of chords) await press(chord);
     expect(ctx.setFindOpen).toHaveBeenCalledTimes(chords.length);
     expect(ctx.setFindOpen).toHaveBeenLastCalledWith(true);
-    // a chord nobody ever used is still nothing
     await press({ key: "f", metaKey: true, ctrlKey: true });
     expect(ctx.setFindOpen).toHaveBeenCalledTimes(chords.length);
   });

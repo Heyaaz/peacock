@@ -12,11 +12,8 @@ import type { AutomationFailureReport, AutomationRun } from './automation-ipc.js
 export const AUTOMATION_FAILURE_LIMIT = 10
 
 export interface AutomationFatigue {
-  /** The count to store once this run has finished. */
   consecutiveFailures: number
-  /** Present for a failed run only. */
   report?: AutomationFailureReport
-  /** True when this failure reaches the limit on an automation that is still on. */
   disable: boolean
 }
 
@@ -24,12 +21,6 @@ function failuresBefore(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
 }
 
-/**
- * Applies one finished run to an automation's failure count.
- *
- * A success clears the count. A failure on an automation that is already off
- * (a manual run of one the user paused) is counted but never switches anything.
- */
 export function applyRunOutcome(
   previous: { consecutiveFailures?: number; enabled: boolean },
   outcome: 'completed' | 'failed',
@@ -45,10 +36,6 @@ export function applyRunOutcome(
   }
 }
 
-/**
- * Whether a finished run belongs in the inbox. A run recorded before the rule
- * has no report and is shown, as it always was.
- */
 export function reachesInbox(run: Pick<AutomationRun, 'status' | 'failureReport'>): boolean {
   return run.status !== 'failed' || run.failureReport !== 'repeat'
 }

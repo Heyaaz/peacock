@@ -12,14 +12,6 @@ import { DEFAULT_MODEL_PRESET } from "../shared/agent-contract.js";
 import type { SessionMetadataStore } from "./session-metadata-store.js";
 
 
-/**
- * Transcript and event shapes.
- *
- * Gajae reads these updates from the session's own file under
- * `~/.gjc/agent/sessions/` and from `gjc sdk session tail` frames, so the shapes
- * are declared here instead of imported from a protocol package. The field names
- * match what GJC persists, which is what both sources carry.
- */
 import {
   ATTACH_RETRY_INTERVAL_MS,
   AvailableCommand,
@@ -64,19 +56,6 @@ export type SdkSlashCommandSpec = AgentCommand & {
   operations: readonly string[];
 };
 
-/**
- * Desktop slash commands backed by public GJC SDK operations.
- *
- * This is an adapter from the SDK's semantic operation names to the CLI spelling,
- * not an independent claim about availability. The live `runtime.capabilities`
- * response is authoritative and filters the list before it reaches the renderer.
- * TUI-only commands are intentionally absent: they have no SDK operation to invoke.
- */
-/**
- * Components `runtime.reload` accepts. Mirrors the runtime's own adapter
- * validation (`sdk/protocol/adapter-validation.ts`), which rejects anything else
- * with `invalid_reload_component`.
- */
 export const SDK_RELOAD_COMPONENTS = [
   "config",
   "models",
@@ -85,36 +64,12 @@ export const SDK_RELOAD_COMPONENTS = [
   "tools",
 ] as const;
 
-/**
- * The `service_tier.set` tier that means "send no service_tier parameter".
- *
- * GJC's own `/fast off` clears the tier (`setServiceTier(undefined)`), and the SDK
- * control cannot carry `undefined` -- the host validates `tier` as one of the
- * settings values. `none` is that settings value ("Omit service_tier parameter"),
- * and `resolveServiceTier`/`shouldSendServiceTier` treat it exactly like
- * `undefined` on the wire, so this is the same request the CLI ends up sending.
- */
 export const SDK_SERVICE_TIER_OFF = "none";
 
-/** Tiers GJC counts as fast-mode intent (`isFastModeEnabled`). */
 export const SDK_FAST_SERVICE_TIERS = new Set(["priority", "claude-only", "openai-only"]);
 
-/**
- * Fast tiers scoped to one provider family. An explicit `/fast on` for one of
- * these keeps the user's scope instead of widening it to `priority`
- * (`AgentSession.setFastMode` re-arms an already-enabled tier rather than
- * replacing it).
- */
 export const SDK_SCOPED_FAST_SERVICE_TIERS = new Set(["claude-only", "openai-only"]);
 
-/**
- * Whether the session's config explicitly turns skills off.
- *
- * Only an explicit false counts: a host that reports nothing about skills leaves
- * its own default (skill commands are enabled) in force. Both shapes a runtime may
- * report are read -- flat `skills.enabled` / `skills.enableSkillCommands` keys, and
- * a nested `skills` group object.
- */
 export function skillsDisabledByConfig(config: readonly unknown[]): boolean {
   const disabled = (value: unknown): boolean =>
     value === false || value === "false";
@@ -316,7 +271,6 @@ export function sdkSlashCommandsForOperations(
 export function configOptionValues(
   option: Extract<SessionConfigOption, { type: "select" }>,
 ): AgentConfigOption["options"] {
-  // A select carries either flat items or groups of items; both shapes reach here.
   return option.options
     .flatMap((item) =>
       "group" in item && Array.isArray(item.options)
@@ -420,11 +374,6 @@ export function artifactReferences(value: unknown): string[] {
   ];
 }
 
-/**
- * `## No commits yet on main` is the header of an unborn branch. Splitting it on
- * whitespace reports the branch as "No", which is what the header indicator showed
- * for a repository whose first commit does not exist yet.
- */
 export function gitBranchFromHeader(header: string): string {
   const unborn = /^No commits yet on (.+)$/u.exec(header);
   if (unborn) return unborn[1]!.trim();
@@ -442,16 +391,6 @@ export function safeGitPath(value: string): boolean {
   );
 }
 
-/**
- * GJC tool state as this app displays it.
- *
- * `pending` and `in_progress` are separate states and GJC sends both: a call
- * arrives pending and can sit there for seconds before it starts. Mapping both to
- * running spun a spinner and said 작업 중 for work that had not begun.
- *
- * An update carrying no status says nothing about the call, so the caller's existing
- * state stands and running is the safe assumption for a brand new one.
- */
 export function toolStatus(
   status: ToolCallStatus | null | undefined,
 ): ToolActivity["status"] {

@@ -9,15 +9,9 @@ import { CommandRulesPanel } from "./command-rules-panel";
 import { SettingsSection } from "./settings-layout";
 import { gjcApprovalLabel, SETTINGS_AGENTS } from "./settings-model";
 
-/** Modes that let an agent act without asking at all. */
 const UNGUARDED = new Set(["bypassPermissions", "yolo", "always-allow"]);
 
 
-/**
- * Settings › 승인 규칙: what goes through without asking, and where an approval can be given.
- * Each agent's approval mode is set on its card in 에이전트; this page shows them side by side,
- * with the saved command rules and the phones that can answer approval cards.
- */
 export function ApprovalSettingsPanel({
   bridge,
   agents,

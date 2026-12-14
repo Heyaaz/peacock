@@ -23,7 +23,6 @@ function gate(overrides: Partial<TerminalGateInput>): boolean {
 }
 
 describe("terminal access gate (mobile M3)", () => {
-  // Every row but the first is one condition broken: each alone must close the gate.
   it.each<[string, Partial<TerminalGateInput>, boolean]>([
     ["paired control device, terminal on, shell on an allowed computer", {}, true],
     ["view device, even with the flag", { device: { permission: "view", terminal: true } }, false],

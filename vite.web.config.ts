@@ -1,16 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-/**
- * The web client build.
- *
- * It is the same renderer as the desktop app, compiled for a browser that talks
- * to the host over the remote API. The desktop build's CSP reaches only the
- * loopback event stream; this one must reach its own origin for `/api/*` and the
- * event stream, and nothing else.
- *
- * Output goes to `dist/web`, which the host serves and the macOS package bundles.
- */
 
 export function webContentSecurityPolicy(development: boolean): string {
   const connect = development
@@ -59,8 +49,6 @@ export default defineConfig({
   base: '/',
   publicDir: 'web',
   plugins: [react(), cspPlugin],
-  // A phone never needs the fabricated backend. Leaving the flag false lets the
-  // production web build drop that chunk.
   define: {
     __GAJAE_INCLUDE_MOCK__: 'false',
   },

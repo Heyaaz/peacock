@@ -101,7 +101,6 @@ describe("OnboardingView", () => {
     const choices = [...container.querySelectorAll<HTMLButtonElement>(".onboarding-agents button")];
     expect(choices.map((button) => button.querySelector("strong")?.textContent)).toEqual(["Claude Code", "Oh My Pi", "GJC", "셸"]);
     expect(choices.find((button) => button.textContent?.includes("Claude Code"))!.getAttribute("aria-pressed")).toBe("true");
-    // a missing agent cannot be chosen, but GJC can: choosing it installs it
     expect(choices.find((button) => button.textContent?.includes("Oh My Pi"))!.disabled).toBe(true);
     expect(choices.find((button) => button.textContent?.includes("GJC"))!.disabled).toBe(false);
 
@@ -168,7 +167,6 @@ describe("OnboardingView", () => {
     const bar = (container: HTMLElement): HTMLProgressElement => container.querySelector("progress")!;
     const line = (container: HTMLElement): string => container.querySelector(".onboarding-progress small")!.textContent!;
 
-    /** Reports `receivedBytes` as arriving at `at` ms, for the speed the view works out from the times. */
     function receive(fake: ReturnType<typeof fakeBridge>, at: number, receivedBytes: number, totalBytes?: number): void {
       vi.spyOn(Date, "now").mockReturnValue(at);
       fake.emit({ type: "install-progress", receivedBytes, ...(totalBytes ? { totalBytes } : {}) });
@@ -204,16 +202,12 @@ describe("OnboardingView", () => {
       const { container } = await render(fake.bridge, "install");
       await click(container, "GJC 설치");
 
-      // one reading is no speed
       receive(fake, 0, 4_000_000, 140_000_000);
       expect(line(container)).toBe("받는 중 4MB / 140MB");
-      // two seconds of readings are not steady yet
       receive(fake, 1000, 5_000_000, 140_000_000);
       expect(line(container)).not.toContain("남음");
-      // 1 MB per second over 4 s: 136 MB to go
       receive(fake, 4000, 8_000_000, 140_000_000);
       expect(line(container)).toBe("받는 중 8MB / 140MB · 약 2분 남음");
-      // and it is gone once every byte is in
       receive(fake, 5000, 140_000_000, 140_000_000);
       expect(line(container)).toBe("설치를 확인하는 중…");
     });
@@ -238,7 +232,6 @@ describe("OnboardingView", () => {
       await act(async () => fake.install.reject(new Error("network down")));
       fake.bridge.installGjc.mockReturnValueOnce(new Promise(() => undefined));
       await click(container, "다시 시도");
-      // the old readings are gone, though these bytes are past them: a first reading says no time
       receive(fake, 5000, 9_000_000, 140_000_000);
       expect(line(container)).toBe("받는 중 9MB / 140MB");
     });

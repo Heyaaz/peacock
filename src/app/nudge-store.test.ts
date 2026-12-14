@@ -17,7 +17,6 @@ import {
 const DAY = 86_400_000;
 const START = Date.parse("2026-12-01T12:00:00Z");
 
-/** Three separate days of use, the star nudge's bar. */
 function useAppOnThreeDays(): void {
   for (let day = 0; day < 3; day += 1) noteNudgeActiveDay(START + day * DAY);
 }
@@ -45,7 +44,6 @@ describe("noteNudgeWin", () => {
   it("does not ask a new person who has used the app on fewer days", () => {
     noteNudgeActiveDay(START);
     noteNudgeWin("task_finished", START + DAY);
-    // The win itself is a day of use: two days so far.
     expect(getNudgeSnapshot().activeDays).toHaveLength(2);
     expect(getNudgeSnapshot().armed).toBeNull();
 
@@ -108,7 +106,6 @@ describe("dismissNudge", () => {
     forgetNudgeState();
 
     expect(getNudgeSnapshot().dismissed).toEqual([STAR_ON_GITHUB]);
-    // Three days of use, and the day of the win.
     expect(getNudgeSnapshot().activeDays).toHaveLength(4);
     noteNudgeWin("result_copied", START + 5 * DAY);
     expect(getNudgeSnapshot().armed).toBeNull();

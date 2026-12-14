@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { GjcSignIn, SignInOutputParser, signInFailureMessage, type SignInEvent } from './gjc-sign-in.js'
 
-// GJC 0.19.0's `auth-broker login anthropic` output, with the URL shortened.
 const ANTHROPIC_OUTPUT = [
   '',
   'Open this URL in your browser:',
@@ -13,8 +12,6 @@ const ANTHROPIC_OUTPUT = [
   'Paste the authorization code (or full redirect URL):: ',
 ].join('\n')
 
-// What `gjc auth-broker login zai` writes to stderr for a wrong key in GJC 0.19.3:
-// the error, a stack, then a pointer to the crash log as the last line.
 const ZAI_REJECTED_STDERR = [
   '[Uncaught Exception] Error: Z.AI API key validation failed (401): {"error":{"code":"401","message":"token expired or incorrect"}}',
   '    at validateZaiApiKey (/$bunfs/root/gjc:120:11)',

@@ -19,7 +19,6 @@ function file(name: string, type: string, size = 10): File {
   return made;
 }
 
-/** The desktop bridge: every file has a path, and the names in `failing` are refused by the host. */
 function installBridge(failing: string[] = []) {
   const settings = {
     isNativeFile: vi.fn(() => true),
@@ -56,7 +55,6 @@ async function mount(overrides: Partial<ComposerProps> = {}) {
   const sessionId = overrides.sessionId ?? crypto.randomUUID();
   saveComposerQueue(sessionId, []);
   const send = vi.fn(async () => undefined);
-  // The drop target is the app shell around the composer.
   const shell = document.createElement("div");
   shell.className = "app-shell";
   document.body.append(shell);
@@ -101,7 +99,6 @@ async function drop(shell: HTMLElement, files: File[]): Promise<void> {
   Object.defineProperty(event, "dataTransfer", { value: { files, types: ["Files"] } });
   await act(async () => {
     shell.dispatchEvent(event);
-    // The files are prepared one at a time, each behind an await.
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 }
@@ -189,7 +186,6 @@ describe("composer refusals", () => {
       });
       expect(imageNames(test.shell)).toHaveLength(MAX_MESSAGE_IMAGES);
       expect(lines(test.shell)).toHaveLength(2);
-      // The two that would not fit were never leased, so there is nothing to give back.
       expect(settings.prepareImages).toHaveBeenCalledTimes(MAX_MESSAGE_IMAGES);
       expect(settings.discardAttachments).not.toHaveBeenCalled();
     } finally {
@@ -282,7 +278,6 @@ describe("composer refusals", () => {
   });
 
   it("removes only the image whose button was pressed, among several read in together", async () => {
-    // No desktop bridge: every image is read into the message, one after the other.
     const test = await mount();
     try {
       await drop(test.shell, [file("a.png", "image/png"), file("b.png", "image/png"), file("c.png", "image/png")]);

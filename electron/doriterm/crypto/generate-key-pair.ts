@@ -5,13 +5,6 @@ const ATTEMPTS = 3;
 type Curve = "Ed25519" | "X25519";
 type CurveUsage = "sign" | "verify" | "deriveBits";
 
-/**
- * Generates a key pair whose private half is non-extractable. WebKit's WebCrypto now and then refuses a fresh Ed25519
- * or X25519 key with OperationError (measured in Playwright's WebKit on Linux: 4 of 400 Ed25519 and 1 of 400 X25519 keys, while
- * import, export, sign and derive never failed), and a browser join that took that as final said "The operation failed
- * for an operation-specific reason" (#3163). Each attempt draws new randomness, so it is tried again; any other error
- * (NotSupportedError: the engine has no such algorithm) is the engine's answer and stands at once.
- */
 export async function generateKeyPair(
   subtle: webcrypto.SubtleCrypto,
   algorithm: Curve | { readonly name: Curve },

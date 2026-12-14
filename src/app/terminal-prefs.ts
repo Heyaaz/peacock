@@ -13,7 +13,6 @@ export type TerminalThemePresetId =
   | "solarized-dark"
   | "solarized-light";
 
-/** The app palette layered over its resolved light/dark theme. */
 export type TerminalAppPalette = "frost" | "midnight";
 
 export interface TerminalAppearancePrefs {
@@ -289,7 +288,6 @@ export function writeTerminalAppearance(next: Partial<TerminalAppearancePrefs>):
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
     window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: merged }));
   } catch {
-    // ignore storage errors
   }
   return merged;
 }
@@ -348,7 +346,6 @@ export function useTerminalAppearance(): [
   return [prefs, update];
 }
 
-/** Tracks the resolved terminal theme, updating live when app light/dark theme or preset changes. */
 export function useResolvedTerminalTheme(presetId: TerminalThemePresetId): TerminalThemePreset {
   const [appTheme, setAppTheme] = useState<ResolvedTheme>(() => currentDocumentTheme());
   const [appPalette, setAppPalette] = useState<TerminalAppPalette | undefined>(() => currentDocumentPalette());

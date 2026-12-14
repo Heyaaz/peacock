@@ -3,10 +3,6 @@ import { FileText } from "lucide-react";
 import type { MentionCandidates } from "../composer-mentions";
 import { t } from "../i18n";
 
-/**
- * The last workspace listing behind the `@` popup, for the session it was read
- * for. No entry for the current session means it is still loading.
- */
 export type MentionFiles =
   | { sessionId: string; status: "ready"; candidates: MentionCandidates; truncated: boolean }
   | { sessionId: string; status: "failed"; message: string };

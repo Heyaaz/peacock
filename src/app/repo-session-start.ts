@@ -13,7 +13,6 @@ import { t } from "../i18n";
 const SLUG_LIMIT = 40;
 const TITLE_LIMIT = 80;
 
-/** `issue-<n>-<slug>`; a title with no ASCII words leaves `issue-<n>`. */
 export function issueBranchName(issue: Pick<GithubIssueDetail, "number" | "title">): string {
   const slug = issue.title
     .toLowerCase()
@@ -25,14 +24,6 @@ export function issueBranchName(issue: Pick<GithubIssueDetail, "number" | "title
 
 type BranchSource = Pick<NewSessionPrefill, "worktreeBranchExisting" | "worktreePull">;
 
-/**
- * Where a session for `branch` runs. A worktree that already has the branch
- * checked out is used as it is; otherwise a managed worktree is made for it, and
- * the controller reuses a local branch of that name instead of creating another.
- * `source` says where a branch that is nowhere locally comes from: it must
- * already exist on a remote, or a fork pull's head is fetched. Without either it
- * starts from HEAD.
- */
 export function branchPlacement(
   repository: RepositorySnapshot,
   branch: string,
@@ -76,7 +67,6 @@ export function issueSessionPrefill(
   };
 }
 
-/** A failing CI: a pull request's head, or the default branch with no pull. */
 export type CiTarget =
   | {
       kind: "pull";
@@ -84,11 +74,6 @@ export type CiTarget =
     }
   | { kind: "branch"; branch: string };
 
-/**
- * The local branch a CI fix works on and where it comes from. A fork's head
- * branch is not in this repository, and its name can even match one of ours
- * (`contributor:main`), so it gets its own `pr-<n>` branch fetched from the pull.
- */
 function ciBranch(
   repository: RepositorySnapshot,
   target: CiTarget,
@@ -159,7 +144,6 @@ export function workLinkLabel(link: SessionWorkLink): string {
   }
 }
 
-/** Sessions started from the same issue or pull, so a second start can be skipped. */
 export function sessionsLinkedTo(
   sessions: readonly AgentSession[],
   kind: "issue" | "pull",

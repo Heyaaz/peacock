@@ -98,7 +98,6 @@ function setup(options: { sessions?: AgentSession[]; found?: PullRequestQuery<Pu
   const sessions = options.sessions ?? [session("s1")];
   const listSessions = vi.fn(async () => sessions);
   const controller = {
-    // what every runtime's controller answers from the session it holds
     sessionWorktreePath: async (id: string) => managedWorktreePath(sessions.find((candidate) => candidate.id === id)),
     listSessions,
     getGitStatus,
@@ -156,7 +155,6 @@ describe("looking up a pull request from the window", () => {
     const { findPull, listSessions } = setup();
     expect(await call(GJC_IPC.findPullRequest, "s1")).toEqual(status());
     expect(findPull).toHaveBeenCalledExactlyOnceWith(worktree.path);
-    // the session list is a full discovery; a lookup that repeats must not pay for one
     expect(listSessions).not.toHaveBeenCalled();
   });
 

@@ -16,14 +16,6 @@ describe('GJC updater', () => {
   })
 
   it('trusts an offered version over a stale up-to-date line', () => {
-    // Verified against gjc/0.15.3: `gjc update --check` prints "Current version: X"
-    // followed by either an offer or a success line, and it has no --json mode, so this
-    // text is the only signal available.
-    //
-    // The up-to-date phrase used to veto the offer. Any output carrying both -- a
-    // progress line kept alongside the result, a cached success notice, a reworded
-    // release step -- reported no update while a newer version was named, so the
-    // sidebar hid the update the user was being offered.
     expect(
       parseGjcUpdateCheck(
         'Current version: 0.15.3\nNew version available: 0.16.0\n✔ Already up to date',
@@ -36,7 +28,6 @@ describe('GJC updater', () => {
   })
 
   it('parses the installed release output verbatim', () => {
-    // Captured from gjc/0.15.3 on this machine, checkmark and all.
     expect(parseGjcUpdateCheck('Current version: 0.15.3\n✔ Already up to date\n')).toEqual({
       currentVersion: '0.15.3',
       latestVersion: '0.15.3',

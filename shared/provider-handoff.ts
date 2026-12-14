@@ -13,32 +13,12 @@ import type {
   TranscriptItem,
 } from "./agent-contract.js";
 
-/**
- * Handing a conversation to another agent.
- *
- * The target is always a chat runtime the app drives: omp's RPC chat, Antigravity's
- * ACP chat, or GJC. Claude Code and Codex open only a terminal in this window, so
- * there is no chat send for them to receive a handoff prompt through.
- *
- * The context is built here, from the source transcript, and is the same text a
- * person could type as the first message. It keeps the original request, the recent
- * exchange, a previous compaction's summary and the files tools touched. Hidden
- * reasoning and tool output bodies are left out: they are large, private, and the
- * target can read the workspace itself.
- */
 
 export interface HandoffSessionInput {
   sourceSessionId: string;
   targetAgentKind: AgentKindId;
 }
 
-/**
- * How far the first message got when the handoff call returned.
- *
- * `sent` means the target accepted it. `pending` covers a terminal agent whose
- * terminal has to start (and may need a folder-trust answer) before the message
- * can be typed; the transfer continues in the background.
- */
 export type HandoffDelivery =
   | { kind: "sent" }
   | { kind: "pending"; detail: string };
@@ -54,18 +34,13 @@ export type HandoffPromptSource = Pick<
 >;
 
 export interface HandoffPromptOptions {
-  /** Hard byte cap, checked with TextEncoder like the runtime does. */
   maxBytes: number;
-  /** Hard character cap; a proxy for the target's token budget. */
   maxChars: number;
-  /** How many of the newest user/assistant messages to carry over. */
   maxMessages: number;
-  /** Per-message cap before the whole prompt is measured again. */
   maxMessageChars: number;
 }
 
 export const HANDOFF_PROMPT_DEFAULTS: HandoffPromptOptions = {
-  // About 16k tokens of mixed Korean and English, matching the budget T3 uses.
   maxBytes: 64_000,
   maxChars: 32_000,
   maxMessages: 16,
@@ -78,13 +53,6 @@ const MAX_FILES = 40;
 const OMITTED = "\n\n[… 생략 …]";
 const encoder = new TextEncoder();
 
-/**
- * The agents a session of `source` may be handed to, in catalog order.
- *
- * A chat agent qualifies when its chat accepts a message. Claude Code's screen is
- * its terminal, but its transcript feeds the chat and `terminal.send` can carry
- * the handoff once the agent is ready. Codex and the shell are left out.
- */
 export function handoffTargetKinds(
   source?: AgentSession | AgentKindId,
 ): AgentKindId[] {
@@ -99,12 +67,10 @@ export function handoffTargetKinds(
     if (entry.id === "gjc") return entry.capabilities.send;
     if (entry.chatCapabilities !== undefined)
       return entry.chatCapabilities.send === true;
-    // A terminal agent with a transcript and a send path (Claude Code).
     return entry.capabilities.send && entry.transcript;
   }).map((entry) => entry.id);
 }
 
-/** Whether this session has a conversation that can be carried to another agent. */
 export function canHandoffFrom(
   session: Pick<AgentSession, "runtime" | "agentKind">,
 ): boolean {
@@ -118,7 +84,6 @@ export function canHandoffFrom(
   return readsConversation && handoffTargetKinds(kind).length > 0;
 }
 
-/** The runtime a handoff target runs on. */
 export function handoffRuntimeFor(
   kind: AgentKindId,
 ): Extract<RuntimeKind, "gjc" | "omp-rpc" | "antigravity-acp" | "herdr"> {
@@ -129,7 +94,6 @@ export function handoffRuntimeFor(
   throw new Error(`${agentCatalogEntry(kind).name} cannot receive a handoff`);
 }
 
-/** The first message a target agent receives for a handed-over conversation. */
 export function buildHandoffPrompt(
   source: HandoffPromptSource,
   items: readonly TranscriptItem[],
@@ -205,8 +169,6 @@ export function buildHandoffPrompt(
   };
 
   let text = render(recent);
-  // Drop the oldest carried messages first; the newest one is what the next
-  // agent needs most, and it is only clipped as a last resort.
   while (recent.length > 1 && overBudget(text, limits)) {
     recent.splice(0, 1);
     text = render(recent);
@@ -237,7 +199,6 @@ export function buildHandoffPrompt(
   return overBudget(text, limits) ? hardClip(text, limits) : text;
 }
 
-/** Whether the source has at least one user or assistant row worth carrying. */
 export function hasHandoffConversation(
   items: readonly TranscriptItem[],
 ): boolean {

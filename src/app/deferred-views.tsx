@@ -1,13 +1,6 @@
 import { lazy, Suspense, type ComponentProps, type ReactNode } from "react";
 import { LazyViewBoundary } from "./lazy-boundary";
 
-/**
- * Screens the first paint does not need.
- *
- * The chat shell imports this module, not the screens. Each `import()` stays out
- * of the initial chunk until the view actually mounts. Static markup tests replace
- * the module, because `renderToStaticMarkup` cannot wait on Suspense.
- */
 const ProjectListLazy = lazy(() =>
   import("./project-list").then((mod) => ({ default: mod.ProjectList })),
 );
@@ -28,6 +21,9 @@ const BrowserPaneLazy = lazy(() =>
 );
 const FileViewerPaneLazy = lazy(() =>
   import("./file-viewer-pane").then((mod) => ({ default: mod.FileViewerPane })),
+);
+const OmpModelsDialogLazy = lazy(() =>
+  import("./omp-models-dialog").then((mod) => ({ default: mod.OmpModelsDialog })),
 );
 const RemoteTerminalPaneLazy = lazy(() =>
   import("./remote-terminal-pane").then((mod) => ({ default: mod.RemoteTerminalPane })),
@@ -83,9 +79,14 @@ export function DeferredFileViewerPane(
   return whenMounted(<FileViewerPaneLazy {...props} />);
 }
 
-/** Another computer's terminal on a phone (mobile M3/M4); the desktop never mounts it. */
 export function DeferredRemoteTerminalPane(
   props: ComponentProps<typeof import("./remote-terminal-pane").RemoteTerminalPane>,
 ) {
   return whenMounted(<RemoteTerminalPaneLazy {...props} />);
+}
+
+export function DeferredOmpModelsDialog(
+  props: ComponentProps<typeof import("./omp-models-dialog").OmpModelsDialog>,
+) {
+  return whenMounted(<OmpModelsDialogLazy {...props} />);
 }

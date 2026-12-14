@@ -42,15 +42,6 @@ import type {
   RepoViewTab,
 } from "./repo-view";
 
-/**
- * The repository screen renders from props, which is what lets these tests cover the
- * states that matter -- no desktop bridge, each of the six GitHub failures, an empty
- * list, a populated one, a worktree whose status could not be read -- without an
- * Electron bridge, a DOM, or a request.
- *
- * `renderToStaticMarkup` runs no effects, so the one test that needs a bridge explains
- * the render contract it can observe instead of pretending to watch a call.
- */
 
 const noop = (): void => undefined;
 
@@ -249,8 +240,6 @@ function repoViewProps(bridge: RepoDesktopBridge | null): RepoViewProps {
   return {
     project: { root: "/tmp/project", name: "project" },
     sessions: [session(0)],
-    // With no bridge nothing below the header can run, so the backend is never
-    // reached and an empty stand-in is the honest one for this render.
     backend: {} as unknown as AgentBackend,
     bridge,
     onOpenSession: noop,
@@ -259,7 +248,6 @@ function repoViewProps(bridge: RepoDesktopBridge | null): RepoViewProps {
   };
 }
 
-/** The text of the first failure paragraph, or an empty string. */
 function errorText(markup: string): string {
   return markup.match(/<p class="repo-error">([^<]*)<\/p>/u)?.[1] ?? "";
 }
@@ -270,9 +258,6 @@ describe("RepoView without a desktop bridge", () => {
     expect(markup).toContain("저장소 화면은 데스크톱 앱에서만 사용할 수 있습니다");
     expect(markup).toContain("project");
     expect(markup).toContain("/tmp/project");
-    // The tabs are the only control that starts a load, and the folder button is the
-    // other bridge call the header makes. Neither is drawn, so the request guard in
-    // the effects is the second half of a contract this render already keeps.
     expect(markup).not.toContain("repo-tab");
     expect(markup).not.toContain("로컬 폴더 열기");
     expect(markup).not.toContain("불러오는 중");
@@ -325,9 +310,6 @@ describe("RepoOverviewPanel GitHub states", () => {
         render(RepoOverviewPanel, overviewProps({ github: githubQuery(failure) })),
       ),
     );
-    // Six causes, six fixes: one shared sentence would leave the user unable to tell
-    // "install gh" from "log in". The redacted reason a query reported follows in
-    // the same paragraph, so the sentence is the start of it rather than all of it.
     expect(new Set(rendered).size).toBe(FAILURES.length);
     rendered.forEach((text, index) => {
       expect(text.startsWith(githubFailureText(FAILURES[index]))).toBe(true);
@@ -343,8 +325,6 @@ describe("RepoOverviewPanel GitHub states", () => {
         issuesProps({ query: { state: "error", detail: "gh: Not Found (HTTP 404)" } }),
       ),
     );
-    // A 404 for a repository this account cannot see reads the same as a refusal
-    // that is worth retrying until the reason is on screen.
     expect(withDetail).toContain("gh: Not Found (HTTP 404)");
     const without = errorText(
       render(RepoPullsPanel, pullsProps({ query: { state: "no-remote" } })),
@@ -367,7 +347,6 @@ describe("RepoOverviewPanel GitHub states", () => {
     );
     expect(markup).toContain("dubious ownership");
     expect(markup).not.toContain("Git 저장소가 아닙니다");
-    // Nothing was read, so there are no counts to state either.
     expect(markup).not.toContain("워크트리 0");
   });
 
@@ -495,7 +474,6 @@ describe("Worktree rows", () => {
       }),
     );
     expect(markup).toContain("변경 3");
-    // Undefined means `git status` could not be read here, which is not a clean tree.
     expect(markup).toContain("읽을 수 없음");
     expect(markup).toContain("detached");
   });
@@ -518,9 +496,7 @@ describe("Worktree rows", () => {
     );
     expect(markup).toContain("repo-chip");
     expect(markup).toContain("Session 0");
-    // A session of another workspace belongs to that worktree's row, not this one.
     expect(markup).not.toContain("Session 1");
-    // One worktree has a session, so exactly one row can open changed files.
     expect(markup.split("변경 파일").length - 1).toBe(1);
   });
 });
@@ -556,7 +532,6 @@ describe("RepoBranchesPanel", () => {
       }),
     );
     expect(markup).toContain("bad object HEAD");
-    // An empty list beside a failed read states a fact the read did not establish.
     expect(markup).not.toContain("브랜치가 없습니다");
   });
 
@@ -608,7 +583,6 @@ describe("Issue detail", () => {
     expect(markup).toContain("repo-detail__body");
     expect(markup).toContain("본문입니다.");
     expect(markup).toContain("#12");
-    // The list stays loaded behind the detail, but it is not what the user sees.
     expect(markup).not.toContain("repo-row__number");
   });
 });
@@ -680,7 +654,6 @@ describe("Pure labels", () => {
     expect(formatRepoCount(1_234)).toBe("1.2천");
     expect(formatRepoCount(12_345)).toBe("1.2만");
     expect(formatRepoCount(120_000)).toBe("12만");
-    // A count that is missing or impossible is not rendered as a number.
     expect(formatRepoCount(Number.NaN)).toBe("0");
     expect(formatRepoCount(Number.POSITIVE_INFINITY)).toBe("0");
     expect(formatRepoCount(-4)).toBe("0");

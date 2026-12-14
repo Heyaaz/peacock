@@ -12,23 +12,9 @@ interface ChatHeaderProps {
   surface: "chat" | "terminal";
   setSurface: (surface: "chat" | "terminal") => void;
   setTerminalMounted: (mounted: boolean) => void;
-  /**
-   * A terminal agent's chat (Claude Code, omp): the agent's terminal is the session's own, and
-   * GJC's changed-files and session-info panels have nothing to read for it.
-   */
   terminalAgent?: boolean;
-  /** Absent where the session has one screen only (a phone shows a terminal agent's chat). */
   surfaceToggle?: boolean;
-  /**
-   * Whether a panel is open on the right: one of them, or the list of them. The button is pressed
-   * then, and closes them.
-   */
   panelsOpen?: boolean;
-  /**
-   * Opens the list of panels, or closes the panels that are open. The one button every panel, the
-   * conversation tree and the hand-off hang from (see panel-launcher.tsx); absent where the session
-   * has none of them to offer.
-   */
   onTogglePanels?: () => void;
 }
 

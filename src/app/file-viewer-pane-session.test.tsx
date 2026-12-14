@@ -6,10 +6,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileViewerPane, type FileViewerSource } from "./file-viewer-pane";
 
-/**
- * The file pane on a phone (design M6): it reads a session's folder through the host by paths
- * relative to it, shows the folder's name instead of an absolute path, and cannot climb above it.
- */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

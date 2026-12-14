@@ -57,11 +57,6 @@ function prependEarlierPage(
   return [...uniqueEarlier, ...current];
 }
 
-/**
- * Refreshes the loaded historical window without replacing it with a latest page.
- * The page reader must return contiguous, complete request-block pages; this
- * helper walks backward only as far as needed to cover the loaded first row.
- */
 export async function refreshTranscriptWindow(
   current: readonly TranscriptItem[],
   readPage: (request?: TranscriptPageRequest) => Promise<TranscriptPage>,
@@ -82,8 +77,6 @@ export async function refreshTranscriptWindow(
   }
 
   if (lastUserId === undefined) {
-    // With no user-request boundaries, refresh one contiguous around-page only;
-    // arbitrary row cursors cannot safely reconstruct a larger request window.
     const page = await readPage({ aroundId: firstId });
     if (!page.items.some((item) => item.id === firstId)) {
       throw new Error(`Transcript page anchor not found: ${firstId}`);
@@ -151,7 +144,6 @@ export async function refreshTranscriptWindow(
   );
 }
 
-/** Installs a transcript page or prepends its older rows without overwriting live rows. */
 export function mergeTranscriptPage(
   current: TranscriptItem[],
   page: TranscriptPage,
@@ -173,14 +165,6 @@ export function mergeTranscriptPage(
   return [...prepended, ...current];
 }
 
-/**
- * Replaces changed rows in place and adds rows the current window lacks.
- *
- * A new row is merged like a live one: the durable copy of a request this window
- * echoed locally takes the echo's place instead of standing beside it. The delta
- * never mentions the echo, because the controller dropped it before the baseline
- * could see it.
- */
 export function mergeTranscriptPatch(
   current: readonly TranscriptItem[],
   patch: readonly TranscriptItem[],
@@ -197,7 +181,6 @@ export function mergeTranscriptPatch(
   return next;
 }
 
-/** Applies a fresh tail, retaining the loaded prefix only when the tail overlaps it. */
 export function mergeTranscriptTail(
   current: TranscriptItem[],
   tail: TranscriptItem[],
@@ -220,7 +203,6 @@ function previewText(content: string): string {
   return content.slice(0, end);
 }
 
-/** Upserts compact summaries for user messages, retaining existing request order. */
 export function mergeRequestSummaries(
   existing: TranscriptRequestSummary[],
   items: readonly TranscriptItem[],

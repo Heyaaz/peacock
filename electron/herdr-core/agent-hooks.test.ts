@@ -22,7 +22,6 @@ afterEach(() => {
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
 
-/** A short folder: a unix socket path must stay under 104 bytes. */
 const shortDirectory = () => {
   const folder = mkdtempSync(path.join(tmpdir(), "gh-"));
   folders.push(folder);
@@ -40,7 +39,6 @@ async function startHooks(directory = shortDirectory(), answer?: (message: HookM
   return { hooks, received, directory };
 }
 
-/** Runs the relay as an agent's hook does, and what it printed. */
 async function relayOutput(hooks: AgentHooks, event: string, stdin: string, env: Record<string, string> = {}) {
   const child = execFile("/bin/sh", [hooks.relayPath, event], { env: { PATH: "/usr/bin:/bin", ...env } });
   let out = "";
@@ -97,7 +95,6 @@ describe("AgentHooks", () => {
     await new Promise((resolve) => child.on("exit", resolve));
     await expect.poll(() => received.length).toBe(1);
     expect(received[0]).toMatchObject({ event: "Stop", session: "terminal-old" });
-    // nothing is created where there was no relay
     expect(hooks.redirectRelay(path.join(directory, "none", "relay.sh"))).toBe(false);
     expect(existsSync(path.join(directory, "none"))).toBe(false);
   });
@@ -143,7 +140,6 @@ describe("AgentHooks", () => {
     const child = spawn("/bin/sh", [hooks.relayPath, "PermissionRequest"], { env: { PATH: "/usr/bin:/bin" }, detached: true });
     child.stdin.end("{}");
     await new Promise((resolve) => setTimeout(resolve, 600));
-    // a hook timed out: its whole process group is killed
     process.kill(-child.pid!, "SIGTERM");
     await expect.poll(() => closed, { timeout: 4000 }).toBe(true);
     hooks.stop();
@@ -169,7 +165,6 @@ describe("omp approval extension", () => {
     expect(source).toContain('const RELAY = {"command":"/bin/sh","args":["/data/agent-hooks/relay.sh","PermissionRequest"]};');
     expect(source).toContain('pi.on("tool_approval_requested"');
     expect(source).toContain("export default function gajaeApprovals(pi)");
-    // a module omp can load: plain JavaScript that parses
     expect(() => new Function(source.replace(/^import .*$/mu, "").replace("export default function", "function"))).not.toThrow();
   });
 });
@@ -197,7 +192,6 @@ describe("hook lines", () => {
       "PostToolUse",
       "PermissionRequest",
     ]);
-    // the approval hook outlasts Gajae's own wait, so Gajae lets go of it first
     expect((settings.hooks.PermissionRequest![0]!.hooks[0] as { timeout?: number }).timeout).toBe(620);
     expect((settings.hooks.Stop![0]!.hooks[0] as { timeout?: number }).timeout).toBeUndefined();
     expect(settings.hooks.Stop![0]!.hooks[0]!.command).toBe(

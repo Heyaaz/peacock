@@ -53,7 +53,6 @@ function session(id: string, input: CreateSessionInput): AgentSession {
   };
 }
 
-/** Git answers for a repository where no attempt branch exists yet. */
 const freshRepository: GitRunner = async (_cwd, args) => {
   if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
   if (args[0] === "rev-parse") throw new Error("missing");
@@ -126,7 +125,6 @@ describe("ParallelRunService with a partial failure", () => {
         type: "session.updated",
         session: { ...session(id, { runtime: "gjc", workspace: "/repo", isolation: "worktree" }), status },
       });
-    // An idle report before the attempt ever ran is the created session, not a result.
     update("s-1", "idle");
     expect(service.list()[0]!.state).toEqual({ kind: "running" });
     update("s-1", "running");
@@ -253,7 +251,6 @@ async function commitFile(dir: string, file: string): Promise<void> {
   await git(dir, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", file);
 }
 
-// Each case runs a few dozen real git commands, which outlast the default 5s when the machine is busy.
 describe("ParallelRunService against a real repository", { timeout: 30_000 }, () => {
   it("creates isolated worktrees, keeps the adopted branch, and removes the others only as confirmed", async () => {
     const parent = await mkdtemp(path.join(tmpdir(), "gajae-parallel-"));
@@ -271,8 +268,6 @@ describe("ParallelRunService against a real repository", { timeout: 30_000 }, ()
       let creates = 0;
       cli.rawGlobal.mockImplementation(async () => {
         creates += 1;
-        // A failure GJC reports after the worktree exists: the controller keeps the
-        // worktree for recovery, and only Git still knows about it.
         if (creates === 2) throw new Error("broker refused the session");
         return { sessionId: `attempt-${creates}` };
       });
@@ -399,8 +394,6 @@ describe("ParallelRunService against a real repository", { timeout: 30_000 }, ()
       });
       await service.idle();
       const group = service.list()[0]!;
-      // A creation GJC refused before it applied leaves nothing: the controller
-      // removed the clean worktree and the branch it had just made.
       expect(await git(repo, "branch", "--format=%(refname:short)")).not.toContain(
         group.attempts[1]!.branch,
       );
@@ -427,7 +420,6 @@ async function realRepository(prefix: string) {
   await execFile("git", ["init", "-q", "-b", "main", repo]);
   await commitFile(repo, "base");
   let created = 0;
-  /** Creates what the controller would: a worktree on a new attempt branch. */
   const host: ParallelRunHost = {
     createSession: async (input: CreateSessionInput) => {
       created += 1;
@@ -491,7 +483,6 @@ describe("ParallelRunService hardening", () => {
       const group = service.list()[0]!;
       service.discard(group.id);
       const plan = await service.cleanupPlan(group.id);
-      // Another window re-picks between the dialog and the deletion.
       (service as unknown as { groups: Map<string, ParallelGroup> }).groups.set(group.id, {
         ...service.list()[0]!,
         state: { kind: "adopted", attemptId: "2" },
@@ -560,7 +551,6 @@ describe("ParallelRunService hardening", () => {
     let writes = 0;
     store.putParallelGroup = (group: ParallelGroup) => {
       writes += 1;
-      // Write 1 is start's draft; write 2 records attempt 1 as created.
       if (writes === 2) throw new Error("disk full");
       store.groups.set(group.id, group);
     };
@@ -674,7 +664,6 @@ describe("ParallelRunService with a terminal agent (P6)", () => {
       ["-b", "peacock/best-of-abcdef12-2", worktree("2")],
       ["-b", "peacock/best-of-abcdef12-3", worktree("3")],
     ]);
-    // the attempt whose session could not be made leaves no worktree or branch behind
     expect(gitCalls).toContainEqual(["/repo", "worktree", "remove", "--force", worktree("3")]);
     expect(gitCalls).toContainEqual(["/repo", "branch", "-D", "peacock/best-of-abcdef12-3"]);
     expect(group.attempts.map((attempt) => attempt.state.kind)).toEqual(["started", "started", "failed"]);

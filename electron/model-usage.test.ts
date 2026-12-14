@@ -224,7 +224,6 @@ describe("the combined report", () => {
     const reports = await Promise.all([readModelUsage(options), readModelUsage(options), readModelUsage(options)]);
     expect(readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
     for (const report of reports) expect(report.sources[2]?.rows[0]).toMatchObject({ label: "Gemini Models" });
-    // and what it answered is kept, as before: a later read runs nothing
     await readModelUsage(options);
     expect(readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
   });

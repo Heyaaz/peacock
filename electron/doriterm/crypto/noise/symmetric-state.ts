@@ -6,10 +6,6 @@ import { CipherState } from "./cipher-state.js";
 export const HASH_LENGTH = 32;
 const EMPTY = new Uint8Array(0);
 
-/**
- * Noise `HKDF(ck, ikm, n)` with HMAC-BLAKE2s: the spec's construction is RFC 5869 extract-then-expand with
- * salt = ck and empty info, so the outputs are consecutive 32-byte slices of one expansion.
- */
 export function noiseHkdf(chainingKey: Uint8Array, ikm: Uint8Array, outputs: 2 | 3): Uint8Array[] {
   const okm = hkdf(blake2s, ikm, chainingKey, EMPTY, outputs * HASH_LENGTH);
   return Array.from({ length: outputs }, (_, i) => okm.slice(i * HASH_LENGTH, (i + 1) * HASH_LENGTH));
@@ -21,7 +17,6 @@ function pair(values: Uint8Array[]): readonly [Uint8Array, Uint8Array] {
   return [a, b];
 }
 
-/** The Noise SymmetricState for a `*_25519_ChaChaPoly_BLAKE2s` protocol. */
 export class SymmetricState {
   #chainingKey: Uint8Array;
   #hash: Uint8Array;
@@ -68,16 +63,11 @@ export class SymmetricState {
     return plaintext;
   }
 
-  /**
-   * A 32-byte secret both ends hold once the handshake is complete, bound to its whole key schedule: an HKDF of the
-   * chaining key under `label`, independent of the transport keys `split` derives (they use an empty input).
-   */
   exportSecret(label: Uint8Array): Uint8Array {
     const [secret] = pair(noiseHkdf(this.#chainingKey, label, 2));
     return secret;
   }
 
-  /** The two transport CipherStates: initiator-to-responder first. */
   split(rekeyInterval?: number): readonly [CipherState, CipherState] {
     const [first, second] = pair(noiseHkdf(this.#chainingKey, EMPTY, 2));
     return [new CipherState(first, rekeyInterval), new CipherState(second, rekeyInterval)];

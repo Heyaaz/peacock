@@ -42,10 +42,6 @@ interface LiveMachineConnection {
   terminalCount?: number;
 }
 
-/**
- * Manages outgoing E2EE connections from Peacock to paired remote machines
- * (e.g., a home Windows PC running `doriface-host`, or a home Mac running Peacock/doriface-host).
- */
 export class RemoteMachineManager {
   private readonly live = new Map<string, LiveMachineConnection>();
   private readonly log: (message: string) => void;
@@ -81,17 +77,11 @@ export class RemoteMachineManager {
     return this.store.getMachine(machineId);
   }
 
-  /**
-   * The relay a typed code is looked up on when the user names none: the relay this Peacock's own host uplink uses.
-   * Someone who moved their host to a private relay pairs on that relay too, so an empty field must not send the
-   * lookup anywhere else. With neither there is no relay to ask (#293), and the person has to enter one.
-   */
   private codeRelayUrl(relayUrl?: string): string {
     return requireRelayUrl(relayUrl?.trim() || this.store.hostUplinkConfig.relayUrl);
   }
 
   async lookupCode(codeInput: string, relayUrl?: string): Promise<PairCodeLookupResult> {
-    // The relay is checked first: a missing address is the thing the person has to fix before the code matters.
     const relay = this.codeRelayUrl(relayUrl);
     const code = normalizePairingCode(codeInput);
     const record = await lookupPairSlot({ relayUrl: relay, code });
@@ -137,7 +127,6 @@ export class RemoteMachineManager {
       relayUrl,
       replace: input.replace,
     });
-    // Establish an IK session right away so the machine shows live status.
     void this.connect(stored.id).catch(() => undefined);
     return stored;
   }
@@ -230,7 +219,6 @@ export class RemoteMachineManager {
         const listed = await hc.call("terminal.list", {});
         entry.terminalCount = listed.terminals.length;
       } catch {
-        // optional metadata
       }
       this.log(`connected to remote machine ${stored.name} (${stored.hostId}), hc ${hello.version}`);
       return hc;
@@ -288,18 +276,12 @@ export class RemoteMachineManager {
     }));
   }
 
-  /**
-   * Lists directory entries (and git change markers when available) on either the local Mac
-   * (`machineId === undefined`) or any connected remote machine via `herdr-core` `machine.exec`.
-   */
   async listFiles(machineId: string | undefined, directory?: string): Promise<RemoteFileListResult> {
     if (!machineId) {
       return listLocalFiles(directory);
     }
     const hc = await this.connect(machineId);
     const requested = directory?.trim() ?? "";
-    // A remote session created without a cwd keeps "~", which p.resolve would
-    // turn into a literal directory named "~"; an empty target means home there.
     const targetDir = requested === "~" ? "" : requested;
     const script = [
       "const fs=require('fs'),p=require('path'),os=require('os'),cp=require('child_process');",
@@ -325,10 +307,6 @@ export class RemoteMachineManager {
     return JSON.parse(raw) as RemoteFileListResult;
   }
 
-  /**
-   * Reads a file for read-only viewing (code, markdown, image, PDF up to 8 MB) on either
-   * the local Mac or a connected remote machine over the E2EE `herdr-core` link.
-   */
   async readFile(machineId: string | undefined, filePath: string): Promise<RemoteFileContentResult> {
     if (!machineId) {
       return readLocalFile(filePath);
@@ -394,7 +372,6 @@ export class RemoteMachineManager {
       try {
         wsLink.close();
       } catch {
-        // ignore
       }
       throw error;
     }
@@ -416,7 +393,6 @@ function listLocalFiles(directory?: string): RemoteFileListResult {
       try {
         size = statSync(full).size;
       } catch {
-        // ignore
       }
     }
     return {
@@ -475,7 +451,6 @@ function classifyFileBuffer(
       dataUrl: `data:application/pdf;base64,${buf.toString("base64")}`,
     };
   }
-  // Check for NUL bytes to detect binary files
   const sample = buf.subarray(0, Math.min(buf.byteLength, 8192));
   if (sample.includes(0)) {
     return {

@@ -2,10 +2,8 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 
-/** A running GJC that hosts a session, usually an interactive `gjc` in a terminal. */
 export interface GjcHostProcess {
   pid: number;
-  /** The controlling terminal, such as `ttys002`; absent for a detached host. */
   terminal?: string;
 }
 
@@ -14,12 +12,6 @@ export type ReadProcess = (pid: number) => Promise<string>;
 const readProcess: ReadProcess = async (pid) =>
   (await promisify(execFile)("/bin/ps", ["-p", String(pid), "-o", "tty=,args="])).stdout;
 
-/**
- * The GJC process behind a broker row's `pid`, or undefined when that pid is gone
- * or now belongs to something else. A broker row can keep `live: true` after its
- * host died, and a pid can be reused, so the pid alone never names a process to
- * stop.
- */
 export async function gjcHostProcess(
   pid: number,
   read: ReadProcess = readProcess,
@@ -48,11 +40,6 @@ const alive = (pid: number): boolean => {
   }
 };
 
-/**
- * Asks a GJC host to exit the way closing its terminal would, and waits for it.
- * False when it is still running after `timeoutMs`; it is never killed outright,
- * since it may be someone's working terminal session.
- */
 export async function stopGjcHostProcess(
   pid: number,
   { timeoutMs = 10_000, pollMs = 100 } = {},

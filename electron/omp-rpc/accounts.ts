@@ -14,28 +14,17 @@ import { OmpRpcClient, type RpcFrame, type RpcProcess } from "./rpc-client.js";
 export interface OmpAccountsOptions {
   detect: () => Promise<AgentAvailability>;
   environment: () => Promise<Record<string, string>>;
-  /** The folder omp runs in; it keeps no session (`--no-session`). */
   cwd: string;
-  /** Opens an http(s) URL a login gives in the browser. */
   openUrl: (url: string) => void;
   spawn?: (binary: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }) => RpcProcess;
   log?: (message: string, error?: unknown) => void;
-  /** How long an unused omp stays up for the next call. */
   idleMs?: number;
   readyTimeoutMs?: number;
 }
 
 const IDLE_MS = 120_000;
-/** A login waits for the user in the browser; omp itself gives a prompt 10 minutes. */
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
 
-/**
- * omp's sign-in over its RPC (design §10): an omp of its own, started on demand
- * with no session and stopped when idle, lists the providers it can sign in to and
- * the credentials it holds, runs a login and removes a credential. A login's browser
- * URL is opened here; what it asks (a pasted code, an acknowledgement) goes to the
- * window that started it, whose answer comes back through `respond`.
- */
 export class OmpAccounts {
   private client?: OmpRpcClient;
   private starting?: Promise<OmpRpcClient>;
@@ -72,7 +61,6 @@ export class OmpAccounts {
     });
   }
 
-  /** Runs one login; the window hears what it asks through `emit`. One at a time. */
   async startLogin(providerId: string, emit: (event: OmpLoginEvent) => void): Promise<OmpLoginOutcome> {
     if (this.login) throw new Error("A login is already running");
     const login = { providerId, emit, requests: new Map<string, string>(), cancelled: false };
@@ -92,7 +80,6 @@ export class OmpAccounts {
     }
   }
 
-  /** The user's answer to what the running login asked; null cancels that question. */
   respond(requestId: string, answer: OmpLoginAnswer): void {
     const login = this.login;
     const method = login?.requests.get(requestId);
@@ -103,7 +90,6 @@ export class OmpAccounts {
     else this.client.send({ type: "extension_ui_response", id: requestId, value: String(answer) });
   }
 
-  /** Stops the running login: its omp ends, and the next call starts another. */
   cancelLogin(): void {
     const login = this.login;
     if (!login) return;
@@ -167,7 +153,6 @@ export class OmpAccounts {
     return client;
   }
 
-  /** A login's browser URL, its progress, and what it asks the user. */
   private onFrame(client: OmpRpcClient, frame: RpcFrame): void {
     if (frame.type !== "extension_ui_request" || client !== this.client) return;
     const login = this.login;
@@ -179,7 +164,6 @@ export class OmpAccounts {
           const url = string(value);
           return url && /^https?:\/\//iu.test(url) ? url : undefined;
         };
-        // omp's short loopback URL survives being copied; the full one is the window's link
         const launch = web(frame.launchUrl) ?? web(frame.url);
         if (!launch) return;
         this.options.openUrl(launch);
@@ -194,7 +178,6 @@ export class OmpAccounts {
         });
         return;
       case "input":
-        // a secret omp would ask for is refused by omp itself over RPC; nothing secret is shown here
         login.requests.set(id, "input");
         login.emit({ kind: "input", requestId: id, title: string(frame.title) ?? "", ...(string(frame.placeholder) ? { placeholder: string(frame.placeholder)! } : {}) });
         return;

@@ -39,10 +39,8 @@ describe("SessionTreeDialog", () => {
       ["abandoned", false],
       ["abandoned answer", false],
     ]);
-    // another branch's reply: move there
     expect([...rows[3]!.querySelectorAll("button")].map((button) => button.textContent?.trim())).toEqual(["여기로 이동"]);
     expect((rows[2] as HTMLElement).style.paddingLeft).toBe("26px");
-    // a message of yours on any branch: rewrite (in place) or fork; the current entry has nowhere to move
     expect([...rows[2]!.querySelectorAll("button")].map((button) => button.textContent?.trim())).toEqual(["여기서 다시 쓰기", "여기까지 포크"]);
     expect(rows[1]!.querySelector(".session-tree-actions")).toBeNull();
     const [rewrite, fork] = [...rows[0]!.querySelectorAll("button")];
@@ -71,7 +69,6 @@ describe("SessionTreeDialog", () => {
     const back = host.querySelector<HTMLButtonElement>(".session-tree-back")!;
     expect(back.textContent).toContain("이전 위치");
     await act(async () => back.click());
-    // a2 is the row the tree shows, but omp's leaf was the hidden c2: restore c2, not a2
     expect(onNavigateLeaf).toHaveBeenCalledWith("c2");
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(host.querySelector(".session-tree-back")).toBeNull();

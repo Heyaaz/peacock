@@ -6,10 +6,8 @@ import { formatDuration } from "./format";
 import { PanelListButton } from "./panel-launcher";
 import { MarkdownBody } from "./transcript-markdown";
 
-/** GJC gives up on a /btw answer after 120 s; past this the wait is worth explaining. */
 const LONG_WAIT_MS = 30_000;
 
-/** The wait for an answer: moving dots so it reads as live, and how long it has been. */
 function SidePending({ askedAt }: { askedAt: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -33,10 +31,6 @@ function SidePending({ askedAt }: { askedAt: number }) {
   );
 }
 
-/**
- * `/btw` beside the conversation: side questions about the session that never
- * enter its transcript, so asking one does not interrupt reading the work.
- */
 export function SideQuestionPanel({
   exchanges,
   unsupported = false,
@@ -47,13 +41,11 @@ export function SideQuestionPanel({
   onBack,
 }: {
   exchanges: readonly SideExchange[];
-  /** The session's GJC has no `btw.ask`, so nothing can be asked. */
   unsupported?: boolean;
   onAsk: (question: string) => void;
   onRetry: (id: string) => void;
   onClear: () => void;
   onClose: () => void;
-  /** Goes back to the list of panels (panel-launcher.tsx); absent where there is none. */
   onBack?: () => void;
 }) {
   useLanguage();

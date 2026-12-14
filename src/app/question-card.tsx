@@ -15,12 +15,7 @@ export interface QuestionCardProps {
     submission: QuestionSubmission,
     idempotencyKey: string,
   ) => void;
-  /** The copy pinned above the composer takes focus. The transcript copy does not. */
   autoFocus?: boolean;
-  /**
-   * The transcript copy of an open question. The pinned copy above the composer
-   * is the one to answer, so this one only marks where the question was asked.
-   */
   answeredAbove?: boolean;
 }
 
@@ -60,12 +55,6 @@ function QuestionText({ text, id }: { text: string; id?: string }) {
   );
 }
 
-/**
- * One ask gate: the prompt, choice buttons, and a free-text other field.
- *
- * Number keys 1–9 select, Enter submits, and Escape clears the free-text
- * field. A settled card keeps only the result.
- */
 export function QuestionCard({
   item,
   onAnswer,
@@ -287,13 +276,6 @@ function WorkflowQuestionCard({
   );
 }
 
-/**
- * The pending ask, pinned above the composer so it is not scrolled away.
- *
- * This copy is the one that is answered, and it sits outside the transcript's own row boundaries. A
- * card that fails to draw from this row is replaced by a plainer card that can still answer it
- * (`QuestionFailureCard`), because an unanswerable question leaves the agent waiting on nobody.
- */
 export function QuestionBanner({
   pending,
   onAnswer,

@@ -9,50 +9,27 @@ import type {
 import { asList, asRecord, entryOutcome, redactDetail } from "./repo-service.js";
 import type { GithubFailureClassification } from "./repo-service.js";
 
-/**
- * What a pull request watch decides, apart from where it reads and writes.
- *
- * Every function here is pure: it takes the stored record of one watch and what just happened
- * (a look at GitHub, a failed look, the person's answer) and returns the record to store. The
- * service owns the clock, the ids, `gh` and the file; this module owns the rules, so they can be
- * read and tested in one place.
- *
- * The rules, in short. The first look only records a baseline: whatever is already failing or
- * reviewed when the watch starts is not news. After that, a check that starts failing and a review
- * from someone else are findings, each with a fingerprint so the same thing is never found twice.
- * A failing check that later passes resolves its finding by itself. A watch whose pull request is
- * merged or closed ends, and one whose findings pile up unseen pauses until the person turns it
- * back on.
- */
 
-/** The `gh pr view --json` fields one look reads. */
 export const PULL_WATCH_FIELDS = "number,title,url,state,author,headRefOid,statusCheckRollup,reviews";
 
-/** Findings one watch keeps; the oldest go first. */
 export const WATCH_FINDINGS_LIMIT = 100;
 
-/** Notes one watch keeps; the oldest go first. */
 export const WATCH_NOTES_LIMIT = 50;
 
 export interface PullCheck {
-  /** The check's name, after its workflow's when it has one: `CI / build`. */
   name: string;
   outcome: "failing" | "pending" | "passing";
-  /** GitHub's word for the result: a check run's conclusion, or a status context's state. */
   conclusion: string;
-  /** The check's own page, when it is an https address. */
   url?: string;
 }
 
 export interface PullReviewEntry {
   id: string;
   author: string;
-  /** `other` is a dismissed or pending review, which is never reported. */
   state: WatchReviewState | "other";
   excerpt?: string;
 }
 
-/** What one look saw. Stored next to the watch, so the next look has something to compare with. */
 export interface PullSnapshot {
   state: "open" | "closed" | "merged";
   title: string;
@@ -62,7 +39,6 @@ export interface PullSnapshot {
   reviews: PullReviewEntry[];
 }
 
-/** One watch's file: the watch, the last look, and what was found, written together. */
 export interface WatchRecord {
   version: 1;
   watch: PullWatch;
@@ -73,9 +49,7 @@ export interface WatchRecord {
 export interface LookContext {
   now: number;
   newId: () => string;
-  /** When the next look is due after a good one, or after a refusal. */
   intervalMs: number;
-  /** When the next look is due after a network failure. */
   retryMs: number;
 }
 
@@ -120,10 +94,6 @@ function reviewState(value: string): PullReviewEntry["state"] {
 
 const RANK: Record<PullCheck["outcome"], number> = { passing: 0, pending: 1, failing: 2 };
 
-/**
- * One check of the rollup. A check run has `name` (and `workflowName`), a status context
- * `context`; the outcome is read the way the repository screen reads it, so the two never disagree.
- */
 function parseCheck(entry: unknown): PullCheck | undefined {
   const source = asRecord(entry);
   const own = text(source, "name").trim() || text(source, "context").trim();
@@ -141,7 +111,6 @@ function parseCheck(entry: unknown): PullCheck | undefined {
   };
 }
 
-/** The first line of a review's text, bounded and without anything shaped like a token. */
 function excerptOf(body: string): string | undefined {
   const line = body
     .split("\n")
@@ -150,10 +119,6 @@ function excerptOf(body: string): string | undefined {
   return line ? redactDetail(line) : undefined;
 }
 
-/**
- * What `gh pr view --json ${PULL_WATCH_FIELDS}` answered, as a snapshot. An answer without a state
- * it knows is refused rather than read as a closed pull request, which would end the watch.
- */
 export function parsePullSnapshot(value: unknown): PullSnapshot {
   const source = asRecord(value);
   const state = pullState(text(source, "state"));
@@ -162,8 +127,6 @@ export function parsePullSnapshot(value: unknown): PullSnapshot {
   for (const entry of asList(source.statusCheckRollup)) {
     const check = parseCheck(entry);
     if (!check) continue;
-    // The same name twice (a rerun still listed, a matrix that reuses a name) keeps the worst:
-    // a check is not passing while any run of it fails.
     const earlier = checks.get(check.name);
     if (!earlier || RANK[check.outcome] > RANK[earlier.outcome]) checks.set(check.name, check);
   }
@@ -194,7 +157,6 @@ function pullKey(watch: Pick<PullWatch, "repo" | "number">): string {
   return `${watch.repo}#${watch.number}`;
 }
 
-/** A failing check is the same finding while its commit and conclusion stay the same. */
 export function checkFingerprint(
   watch: Pick<PullWatch, "repo" | "number">,
   check: Pick<PullCheck, "name" | "conclusion">,
@@ -219,21 +181,11 @@ export function isReviewerMuted(mutes: readonly WatchMute[], login: string): boo
   return mutes.some((mute) => mute.kind === "reviewer" && sameLogin(mute.login, login));
 }
 
-/** A finding before it has an id, a time and a watch. */
 export type FindingDraft = Pick<
   WatchFinding,
   "fingerprint" | "kind" | "check" | "conclusion" | "headSha" | "reviewer" | "reviewState" | "excerpt" | "url"
 >;
 
-/**
- * What changed between two looks that the watch reports.
- *
- * A check is news when it fails now and did not fail the same way on the same commit before; a
- * review is news when its id is new and someone other than the pull request's author wrote it (an
- * author answering their own reviewers is not something to be told about). Muted checks and
- * reviewers, and what the watch's options leave out, are not news either. The snapshot itself
- * records everything regardless, so turning an option on later does not report the past.
- */
 export function diffPullSnapshots(input: {
   watch: Pick<PullWatch, "repo" | "number" | "url" | "ci" | "reviews" | "mutes">;
   previous: PullSnapshot;
@@ -284,19 +236,12 @@ function open(finding: WatchFinding): boolean {
   return finding.resolvedAt === undefined && finding.dismissedAt === undefined;
 }
 
-/**
- * Findings in a row, newest first, that nobody saw, thumbed or put away. Findings from before
- * `since` (the last time the person turned the watch back on) do not count, and neither does a
- * check's finding a newer one replaced, which the inbox never shows, or a digest finding still
- * waiting for its digest, which has not been delivered yet.
- */
 export function unseenStreak(findings: readonly WatchFinding[], since?: string): number {
   let count = 0;
   const newestFirst = [...findings].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   for (const finding of newestFirst) {
     if (since !== undefined && finding.createdAt < since) break;
     if (finding.resolution === "superseded") continue;
-    // a digest finding has not reached the person until its digest goes out
     if (finding.delivery === "digest" && !finding.digestId && !finding.seenAt) continue;
     if (finding.seenAt || finding.dismissedAt || finding.feedback) break;
     count += 1;
@@ -308,15 +253,6 @@ function keepNewest<T>(items: readonly T[], limit: number): T[] {
   return items.length > limit ? items.slice(items.length - limit) : [...items];
 }
 
-/**
- * The record after a good look.
- *
- * The first look is the baseline and finds nothing. Later looks add what `diffPullSnapshots` found,
- * minus anything whose fingerprint is already stored (the snapshot is the first defence against a
- * repeat, the fingerprints the second). A check that passes now resolves its open findings; a new
- * failure of a check replaces that check's older open finding. A pull request that is no longer open
- * ends the watch, and enough findings in a row nobody saw pause it.
- */
 export function applyLook(record: WatchRecord, next: PullSnapshot, context: LookContext): WatchRecord {
   const at = iso(context.now);
   const watch: PullWatch = {
@@ -369,14 +305,6 @@ export function applyLook(record: WatchRecord, next: PullSnapshot, context: Look
   return { version: 1, watch, snapshot: next, findings };
 }
 
-/**
- * The record after a look `gh` could not answer.
- *
- * No login and no CLI fail every look the same way, so the watch pauses with `gh`'s reason
- * instead of failing quietly every hour. A network that cannot reach GitHub is tried again soon;
- * any other refusal is kept as the last error and tried again on the usual schedule. None of them
- * is a finding: a failure to look is not something the pull request did.
- */
 export function applyFailure(
   record: WatchRecord,
   failure: GithubFailureClassification,
@@ -396,15 +324,6 @@ export function applyFailure(
   return { ...record, watch };
 }
 
-/**
- * Turned back on by the person: due at once, and the unseen findings before now no longer count.
- *
- * A paused watch keeps its last look, so what changed while it was paused is reported. An ended
- * one (the pull request merged or closed, then reopened) has not looked for as long as it was
- * ended, and its last look says nothing about now: comparing against it would turn every review
- * and check run that came in the meantime into a finding at once. It looks afresh instead, and
- * that first look is its baseline again.
- */
 export function applyResume(record: WatchRecord, now: number): WatchRecord {
   const at = iso(now);
   const ended = record.watch.status === "ended";
@@ -418,11 +337,9 @@ export function applyResume(record: WatchRecord, now: number): WatchRecord {
   delete watch.pauseReason;
   delete watch.pauseDetail;
   delete watch.endReason;
-  // the last look is dropped with the baseline, so nothing is compared against it
   return ended ? { version: record.version, watch, findings: record.findings } : { ...record, watch };
 }
 
-/** Whether the watch should look now. */
 export function isDue(watch: PullWatch, now: number): boolean {
   if (watch.status !== "active") return false;
   if (watch.nextCheckAt === undefined) return true;
@@ -471,15 +388,6 @@ function matchesMute(finding: WatchFinding, mute: WatchMute): boolean {
   return finding.kind === "review" && finding.reviewer !== undefined && sameLogin(finding.reviewer, mute.login);
 }
 
-/**
- * The record after a thumb on one finding.
- *
- * Either thumb counts as seeing it. A thumbs-down puts the finding away, and its reasons become
- * rules: "이 체크는 무시" mutes the check, "이 리뷰어는 무시" the reviewer, and whatever else is still
- * open from that check or reviewer is put away with it. The person's own line is kept on the watch
- * as a note to read, never as a rule. A reason that does not fit the finding (muting a check on a
- * review) is dropped. Undefined when the finding is not in this record.
- */
 export function applyFeedback(
   record: WatchRecord,
   input: WatchFeedbackInput,

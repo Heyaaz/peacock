@@ -24,12 +24,6 @@ import "./reader-rows.css";
 
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 
-/**
- * A call a reader row may show on its own: no approval to answer, no failure
- * to read, and no detail that only the full card can reach (artifacts, images,
- * a subagent's inspector, a stop control, or a result longer than the inline
- * preview).
- */
 export function readerToolNeedsCard(
   tool: ToolItem,
   summary: ReaderToolSummary,
@@ -76,7 +70,6 @@ function readerRowVisual(kind: ReaderToolKind, name: string): ReaderRowVisual {
   }
 }
 
-/** "0.0s" for short calls, whole seconds after ten, minutes after one. */
 function readerDuration(ms: number): string {
   if (ms < 10_000) return `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)}s`;
   const seconds = Math.round(ms / 1000);
@@ -195,7 +188,6 @@ function ReaderToolRow({
   );
 }
 
-/** A run of tool calls as compact reader rows. */
 export function ReaderToolRun({
   items,
   onResolveTool,

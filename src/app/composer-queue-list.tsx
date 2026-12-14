@@ -10,9 +10,7 @@ interface QueueListProps {
   onPull: (id: string) => void;
   onDiscard: (id: string) => void;
   onSendNow: (id: string) => Promise<void>;
-  /** The chip an Enter in the empty composer delivers now, when there is one. */
   enterHintId?: string;
-  /** Delivers the waiting steers now; absent when no turn is running. */
   onDeliverNow?: () => void;
 }
 

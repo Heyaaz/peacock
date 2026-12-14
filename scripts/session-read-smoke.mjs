@@ -40,7 +40,6 @@ app.whenReady().then(async () => {
   try {
     directory = await mkdtemp(path.join(tmpdir(), 'gajae-read-smoke-'));
     const preload = path.join(directory, 'preload.cjs');
-    // Hold page reads so real React effects race against pushed events.
     await writeFile(preload, `
 const listeners = new Set();
 const counts = { list: 0, pages: {}, fullTranscript: {}, changes: {}, goal: 0 };

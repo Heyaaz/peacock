@@ -1,33 +1,6 @@
 import { access } from "node:fs/promises";
 import { spawn as spawnNative } from "node-pty";
 
-/**
- * Deletes one saved session through GJC's own interactive `/session delete`.
- *
- * The broker's `session.delete` is refused on a machine whose lifecycle ledger
- * holds legacy rows (`lifecycle_legacy_history_ambiguous`, gjc/0.19.2), and GJC
- * forbids editing that ledger. The interactive command removes the transcript
- * and artifacts through GJC's session store instead, and `gjc -p` does not run
- * slash commands (it sends them to the model), so the command is typed into a
- * hidden terminal.
- *
- * Every key answers what GJC printed since the previous key, never the whole
- * scrollback: a startup dialog (first-run onboarding on a fresh agent dir) can
- * open after the editor was drawn, and an Enter meant for the editor would pick
- * one of its options. So the command is typed only into a freshly drawn editor,
- * Enter is sent only while the echoed command and at most its own completion
- * entry are on screen (a first Enter can be taken by that completion list), any
- * other dialog gets Esc, and Yes is chosen only on GJC's own deletion prompt with
- * Yes already selected. Success is the transcript gone from disk; GJC is stopped
- * either way, so the empty session it opens after deleting is never used.
- *
- * The transcript goes first: GJC still clears the artifacts and its tombstone
- * and releases the delete's store lock after that, then reports the deletion.
- * A GJC stopped in between exits through its signal cleanup without releasing
- * the lock, and the next GJC to touch the store waits out the lock's 60s lease
- * (gjc/0.19.3). So GJC is stopped only once it reported the deletion, or a grace
- * period after the transcript went in case that report changed wording.
- */
 
 export interface CliDeleteTerminal {
   write(data: string): void;
@@ -53,7 +26,6 @@ export type SpawnCliDeleteTerminal = (
 export interface CliDeleteOptions {
   executable: string;
   cwd: string;
-  /** The transcript `--resume` opens; its removal is the proof of deletion. */
   sessionPath: string;
   env: NodeJS.ProcessEnv;
   spawn?: SpawnCliDeleteTerminal;
@@ -61,14 +33,9 @@ export interface CliDeleteOptions {
   timeoutMs?: number;
   quietMs?: number;
   busyRetryMs?: number;
-  /** How long GJC may run on after the transcript is gone without reporting the deletion. */
   completionGraceMs?: number;
 }
 
-/**
- * How far a run got: GJC's editor not ready yet, the command typed but no
- * confirmation prompt, or confirmed with the transcript still on disk.
- */
 export type CliDeleteStage = "starting" | "typed" | "confirmed";
 
 export class CliDeleteError extends Error {
@@ -76,7 +43,6 @@ export class CliDeleteError extends Error {
     readonly reason: "timeout" | "exited" | "unexpected-dialog" | "busy",
     message: string,
     readonly stage?: CliDeleteStage,
-    /** The end of what GJC printed since the last key, for diagnosing a stall. */
     readonly screen?: string,
   ) {
     super(message);
@@ -85,7 +51,6 @@ export class CliDeleteError extends Error {
 }
 
 const DELETE_PROMPT = "Delete current session transcript and artifacts?";
-// Shown once the store operation returned, its lock released (gjc/0.19.2–0.19.3).
 const DELETED_STATUS = "Current session transcript and artifacts deleted";
 const COMPLETION_GRACE_MS = 10_000;
 const COMMAND = "/session delete";
@@ -93,17 +58,9 @@ const SELECTION_POINTER = /❯\s*(\S+)/gu;
 const YES_SELECTED = /❯\s*Yes/u;
 const EDITOR_READY = "Type your message";
 const DIALOG_HINT = "Esc cancel";
-// With no model configured GJC can open this selector over the first editor.
-// Its filter accepts `/session delete` as ordinary text, never as a command.
 function isModelSelector(text: string): boolean {
   return text.includes("Models:") && text.includes("(tab to cycle)");
 }
-// GJC refuses the delete while another process holds a session-store lock. A
-// host stopped with SIGTERM can exit before releasing its lock, and GJC reclaims
-// a dead owner's lock only once its 60s lease runs out (gjc/0.19.2). By then GJC
-// has left the resumed session for a fresh unsaved one, so typing the command
-// again would aim at that one: the whole run starts over in a new GJC, spaced so
-// the retries outlast the lease.
 const MIGRATION_BUSY = "Another session migration is still active";
 const MAX_BUSY_ATTEMPTS = 6;
 const BUSY_RETRY_MS = 10_000;
@@ -118,13 +75,11 @@ const DEVICE_ATTRIBUTES_REPLY = "\x1b[?1;2c";
 
 const stripTerminalControls = (text: string): string =>
   text.replace(
-    // CSI, OSC (BEL or ST terminated), and the remaining two-byte escapes.
     // eslint-disable-next-line no-control-regex
     /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/gu,
     "",
   );
 
-/** The typed command is on screen with nothing selectable but its own completion. */
 function editorHoldsCommand(text: string): boolean {
   if (!text.includes(COMMAND)) return false;
   return [...text.matchAll(SELECTION_POINTER)].every(
@@ -148,9 +103,6 @@ function terminalEnvironment(
   for (const [key, value] of Object.entries(source))
     if (typeof value === "string") env[key] = value;
   env.TERM = "xterm-256color";
-  // GJC skips its first-run onboarding dialog under automation; on an agent dir
-  // that never ran the TUI it otherwise opens over the editor and swallows the
-  // typed command.
   env.GJC_AUTOMATION = "1";
   return env;
 }
@@ -195,7 +147,6 @@ function deleteOnce(options: CliDeleteOptions): Promise<void> {
 
   return new Promise<void>((resolve, reject) => {
     let stage: CliDeleteStage = "starting";
-    // Output since the last key this side sent.
     let fresh = "";
     let lastOutputAt = Date.now();
     let dismissals = 0;
@@ -211,7 +162,6 @@ function deleteOnce(options: CliDeleteOptions): Promise<void> {
       fresh = "";
       terminal.write(keys);
     };
-    // Settles only once this GJC is gone, so a retry never overlaps it.
     let afterExit: (() => void) | undefined;
     const finish = (error?: Error): void => {
       if (settled) return;
@@ -268,9 +218,6 @@ function deleteOnce(options: CliDeleteOptions): Promise<void> {
         fresh += outputText;
         lastOutputAt = Date.now();
       }
-      // Declare OSC 11 unsupported: GJC consumes this DA1 sentinel, stops its
-      // appearance polling, and leaves terminal appearance undetected. Answer all
-      // DA1 queries (including the separate sixel probe) without sending keys.
       for (let i = 0; i < replies; i += 1)
         terminal.write(DEVICE_ATTRIBUTES_REPLY);
     });
@@ -294,7 +241,6 @@ function deleteOnce(options: CliDeleteOptions): Promise<void> {
     const poll = setInterval(() => {
       if (settled || checking) return;
       if (Date.now() - startedAt > timeoutMs) {
-        // The transcript is already gone; only GJC's own report is missing.
         if (transcriptGoneAt !== undefined) {
           finish();
           return;
@@ -333,7 +279,6 @@ function deleteOnce(options: CliDeleteOptions): Promise<void> {
         return;
       }
       if (pendingControl || Date.now() - lastOutputAt < quietMs) return;
-      // Stripped here rather than per chunk: a chunk can end inside an escape.
       const visible = stripTerminalControls(fresh);
       const prompted = visible.includes(DELETE_PROMPT);
       if (

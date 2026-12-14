@@ -16,21 +16,11 @@ import { t } from "../i18n";
 
 export interface ApprovalBannerProps {
   pending: Extract<TranscriptItem, { kind: "tool" }>[];
-  /** Which pending approval the ⌘↵/⌘⌫ shortcuts and "다음" button target. */
   focusedId?: string;
   onReveal: (toolId: string) => void;
   onFocusChange: (toolId: string) => void;
 }
 
-/**
- * A sticky banner above the composer naming how many tool calls are waiting on an
- * approval decision, so a reader who scrolled up (or who is deep in a long tool
- * run) does not lose track of one.
- *
- * It surfaces only the *location*: approving or rejecting still happens on the card
- * itself (via its own permissionOptions), once the banner or ⌘↵/⌘⌫ has brought it
- * on screen.
- */
 export function ApprovalBanner({
   pending,
   focusedId,
@@ -75,13 +65,6 @@ export interface ConversationFindBarProps {
   onReveal: (itemId: string) => void;
 }
 
-/**
- * ⌘F: find within the open conversation, distinct from ⌘K's cross-session global
- * search. Matches run entirely over the items already held in memory
- * (`searchTranscriptItems`), so a hit outside the mounted virtualized window is
- * still found and reached through the existing reveal/highlight path -- the same
- * one the global search dialog and the approval banner's jump button use.
- */
 export function ConversationFindBar({
   items,
   onClose,

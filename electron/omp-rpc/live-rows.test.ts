@@ -30,7 +30,6 @@ describe("OmpLiveRows", () => {
     const rows = live.items();
     expect(rows.map((item) => item.id.slice(SESSION.length + 1))).toEqual(["live:msg-1", "live:msg-2:0"]);
     expect(rows[0]).toMatchObject({ kind: "message", role: "user", content: "Reply with exactly: OK" });
-    // "OK" once: message_start carried it and text_delta repeated it
     expect(rows[1]).toMatchObject({ kind: "message", role: "assistant", content: "OK", streaming: false });
     expect(events.filter((event) => event.type === "message.delta")).toEqual([
       { type: "message.delta", sessionId: SESSION, messageId: `${SESSION}:live:msg-2:0`, delta: "OK", streaming: true },
@@ -53,7 +52,6 @@ describe("OmpLiveRows", () => {
 
   it("keeps how long a call ran (bash wallTimeMs) and an edit's diff, and how long a thought took (P6)", () => {
     const { live } = replay("approval-parallel.jsonl");
-    // omp's bash reports its own wall time: 29.97ms in the recording
     expect(live.get(`${SESSION}:call_b845f691543f4b94855c0463`)).toMatchObject({ durationMs: 30 });
     let clock = 1000;
     const timed = new OmpLiveRows(SESSION, () => clock);
@@ -127,10 +125,8 @@ describe("transcriptSyncEvents", () => {
     });
     const started = live.apply(frame("message_start", TODO_REMINDER_MESSAGE));
     expect(started).toEqual([{ type: "transcript.appended", item: expect.objectContaining({ kind: "notice", title: TODO_REMINDER_TITLE, content: TODO_REMINDER_BODY, tone: "neutral" }) }]);
-    // message_end repeats the message omp already announced
     expect(live.apply(frame("message_end", TODO_REMINDER_MESSAGE))).toEqual([]);
     expect(live.items()).toHaveLength(1);
-    // the person's own words stay a user message
     live.apply({ ...frame("message_start", "please continue"), messageId: "msg-8" });
     expect(live.items().map((item) => item.kind)).toEqual(["notice", "message"]);
   });

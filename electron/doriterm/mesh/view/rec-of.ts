@@ -1,14 +1,8 @@
-// From stored signed records to the abstract records the engine evaluates. The door has already checked signatures
-// and cards; a record that no longer parses is left out, and so is every record whose past is not complete.
 
 import { hashOf, memberCardOf, parseRecord } from "../records/codec.js";
 import type { Signed } from "../records/types.js";
 import type { Card, Rec } from "./dag.js";
 
-/**
- * Each stored record's abstract form, parsed once: a stored record is immutable, so a merge parses, hashes and
- * verifies only the records it adds. Keeping the same objects also lets the engine carry its per-record results over.
- */
 const parsed = new WeakMap<Signed, Rec | null>();
 
 function recOf(record: Signed): Rec | undefined {
@@ -52,7 +46,6 @@ function parse(record: Signed): Rec | undefined {
   return "name" in subject ? { ...base, subject: subject.signPub, name: subject.name } : undefined;
 }
 
-/** The past-closed records of `set` reachable from its one found record; undefined without exactly one found. */
 export function recordsOf(set: readonly Signed[]): readonly Rec[] | undefined {
   const byId = new Map<string, Rec>();
   for (const record of set) {

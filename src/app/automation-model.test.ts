@@ -86,7 +86,6 @@ describe("rowFact", () => {
 
   it("shows a failed last run in amber before off or the next run", () => {
     expect(rowFact(automation(), [run({ status: "failed" })], NOW, label)).toEqual({ kind: "failed", text: "지난번 실행 실패", tone: "warning" });
-    // A failure outranks being switched off by the user.
     expect(rowFact(automation({ enabled: false, nextRunAt: null }), [run({ status: "failed" })], NOW, label).kind).toBe("failed");
   });
 
@@ -100,7 +99,6 @@ describe("rowFact", () => {
     expect(rowFact(automation(), runs.slice().reverse(), NOW, label).kind).toBe("next");
     const brokenAgain = [...runs, run({ id: "again", status: "failed", startedAt: at(2) })];
     expect(rowFact(automation(), brokenAgain, NOW, label).kind).toBe("failed");
-    // Runs of another automation say nothing about this one.
     expect(rowFact(automation(), [run({ automationId: "other", status: "failed" })], NOW, label).kind).toBe("next");
   });
 

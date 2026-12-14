@@ -37,7 +37,6 @@ const created = (extra: Partial<AgentSession> = {}): AgentSession => ({
   ...extra,
 });
 
-/** The window's state as the hook's setters leave it. */
 function harness(result: AgentSession | Error | Promise<AgentSession>) {
   const state = { sessions: [] as AgentSession[], selected: null as string | null, transcripts: {} as Record<string, TranscriptItem[]>, requests: [] as unknown[] };
   const setAppError = vi.fn();
@@ -182,7 +181,6 @@ describe("useCreateSession", () => {
       expect(draft).toMatchObject({ status: "starting", title: "claude" });
       expect(draft!.id).toMatch(/^draft-/u);
       expect(draft!.subtitle).toContain("worktree 준비 중…");
-      // the window is on it, and a terminal is not opened for an id that is not one
       expect(state.selected).toBe(draft!.id);
       expect(draft!.runtime).toBe("gjc");
       expect(draft!.agentKind).toBe("claude");

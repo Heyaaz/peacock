@@ -3,21 +3,7 @@ import { remotePermissionLabel, type RemoteAccessState, type RemotePermission } 
 import { t } from "../i18n";
 import { expiryLabel, expiryRemaining, remoteAddress, useCopyFeedback, useNow } from "./remote-access";
 
-/**
- * Remote access over Tailscale, as the 기기 연결 page draws it: the part a phone uses.
- *
- * The page asks two separate questions of it: can this Mac be reached at all (the
- * switch under 이 Mac 설정, the Tailscale status), and which devices are allowed in (the
- * phones on the connection map). Each piece renders straight from its props, so the
- * page can put it where the user looks for it, and the loading, error, disabled, and
- * paired states can be rendered without an Electron bridge. The state behind them is
- * `useRemoteAccess` (remote-access.ts).
- */
 
-/**
- * An on/off control that reads as one: a real switch, never a squeezed button label.
- * Both of this Mac's doors (Tailscale and the relay server) use it.
- */
 export function ConnectionSwitch({
   checked,
   disabled,
@@ -28,11 +14,9 @@ export function ConnectionSwitch({
 }: {
   checked: boolean;
   disabled: boolean;
-  /** No state yet: the switch says so instead of inventing "off". */
   loading?: boolean;
   labelledBy: string;
   onToggle: () => void;
-  /** A stable hook for the smoke scripts (`data-switch`). */
   name?: string;
 }) {
   return (
@@ -56,7 +40,6 @@ export function ConnectionSwitch({
   );
 }
 
-/** Loading, a failed read, and the host's own error, above whatever shows the state. */
 export function RemoteAccessAlerts({ state, error }: { state: RemoteAccessState | null; error: string }) {
   return (
     <>
@@ -82,7 +65,6 @@ export function RemoteAccessAlerts({ state, error }: { state: RemoteAccessState 
   );
 }
 
-/** Tailscale's state, the address a phone opens, and who can open it without a code. */
 export function RemoteAccessStatus({
   state,
   busy,
@@ -109,7 +91,6 @@ export function RemoteAccessStatus({
           <span className={`remote-status__dot ${statusTone}`} aria-hidden="true" />
           <span className="remote-status__text">
             <strong>{statusTitle}</strong>
-            {/* The fallback says the check failed, which a connected Tailscale plainly did not. */}
             {(tailscale.detail || !tailscale.connected) && (
               <small>{tailscale.detail || t("Tailscale 상태를 확인하지 못했습니다.")}</small>
             )}
@@ -180,7 +161,6 @@ export function RemoteAccessStatus({
   );
 }
 
-/** The view-only and control codes, the live one with its time left, and its QR. */
 export function RemotePairingCodes({
   state,
   busy,
@@ -272,7 +252,6 @@ export function RemotePairingCodes({
   );
 }
 
-/** The loopback port Serve forwards to: reachable, but out of the way. */
 export function RemotePortField({
   state,
   busy,

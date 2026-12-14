@@ -48,7 +48,6 @@ export class SessionMetadataStore {
     return [...new Set(Object.values(this.workspaces))]
   }
 
-  /** The workspace recorded for a session this app created or opened. */
   getWorkspace(sessionId: string): string | undefined {
     return this.workspaces[sessionId]
   }
@@ -79,15 +78,6 @@ export class SessionMetadataStore {
     this.write()
   }
 
-  /**
-   * Forgets hidden ids the agent no longer knows about, returning how many were
-   * dropped.
-   *
-   * `hidden` exists to keep a deleted session out of discovery. Once the agent has
-   * forgotten the session there is nothing left to filter, but the id stayed on
-   * disk forever -- 629 of them against three aliases in practice -- and every
-   * write rewrote the whole file.
-   */
   forgetHiddenOutside(knownSessionIds: ReadonlySet<string>): number {
     let dropped = 0
     for (const sessionId of [...this.hidden])

@@ -9,11 +9,6 @@ import type { CommandOptions, CommandResult, CommandRunner } from "./repo-servic
 
 const execFile = promisify(execFileCallback);
 
-/**
- * `gh` is only ever a fake here: the service is given an executable name nothing on disk answers
- * to, and the runner below sends exactly that name to a script. A call to any other program that is
- * not `git` is a failure, so no test can reach GitHub or run a real `gh`.
- */
 const GH = "/nonexistent/never-run/gh";
 
 const sandboxes: string[] = [];
@@ -28,12 +23,9 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 interface RepoOptions {
-  /** The `origin` URL; none when absent. */
   remote?: string | null;
   branch?: string;
-  /** The branch's commits are on the remote (as the remote-tracking ref says). */
   pushed?: boolean;
-  /** One more commit that is not on the remote. */
   unpushed?: boolean;
 }
 
@@ -106,7 +98,6 @@ const listed = (number: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-/** The usual repository answers, with the pull request list and creation left to each test. */
 function github(parts: { list?: unknown[]; create?: (args: string[]) => string; view?: unknown; repos?: Record<string, string> }): GhScript {
   const repos = parts.repos ?? { "acme/widgets": own };
   return (args) => {
@@ -339,10 +330,8 @@ describe("opening a pull request", () => {
       "--body-file",
       expect.stringContaining("peacock-pr-"),
     ]);
-    // the body never travels as an argument
     expect(call.args.join("\n")).not.toContain("rm -rf");
     expect(body.seen).toBe(input.body);
-    // and nothing of it stays on disk
     expect(existsSync(call.args[call.args.length - 1])).toBe(false);
     expect(readdirSync(tempRoot)).toEqual([]);
   });
@@ -434,7 +423,6 @@ describe("opening a pull request", () => {
     const { service } = harness((args, options) => {
       if (args[1] === "list") {
         listings += 1;
-        // the first look finds nothing; the one after the refusal finds the pull request someone else just opened
         return JSON.stringify(listings === 1 ? [] : [listed(12)]);
       }
       return script(args, options);

@@ -23,7 +23,6 @@ export interface GjcInstallResult {
 export interface GjcInstallerOptions {
   fetch?: typeof fetch
   arch?: string
-  /** GJC's installer default (`GJC_INSTALL_DIR`, else ~/.local/bin), so `gjc update` keeps working. */
   installDirectory?: string
   readVersion?: (executable: string) => Promise<string>
 }
@@ -34,7 +33,6 @@ export function releaseAssetName(arch: string): string {
   throw new Error(`No GJC release binary for macOS ${arch}`)
 }
 
-/** The digest `sha256sum` printed for one asset, as GJC's own installer reads it. */
 export function checksumFor(text: string, assetName: string): string | undefined {
   for (const line of text.split(/\r?\n/u)) {
     const match = /^([a-fA-F0-9]{64}) [ *](.+)$/u.exec(line.trim())
@@ -60,13 +58,6 @@ async function ok(response: Response, what: string): Promise<Response> {
   return response
 }
 
-/**
- * Installs the official GJC release binary where GJC's own `install.sh` puts it.
- *
- * Only for a Mac with no GJC: an existing file at the target is never replaced
- * (updates belong to `gjc update`). The binary is checked against the release's
- * published SHA-256 before it becomes executable at the target path.
- */
 export async function installGjc(
   onProgress: (progress: GjcInstallProgress) => void,
   options: GjcInstallerOptions = {},
@@ -92,7 +83,6 @@ export async function installGjc(
   const totalBytes = Number(response.headers.get('content-length')) || undefined
 
   await mkdir(directory, { recursive: true })
-  // Same directory as the target, so the final link is on one filesystem.
   const temporary = path.join(directory, `.gjc-download-${randomUUID()}`)
   const hash = createHash('sha256')
   const file = await open(temporary, 'wx', 0o600)
@@ -109,7 +99,6 @@ export async function installGjc(
     const actual = hash.digest('hex')
     if (actual !== expected) throw new Error(`GJC checksum mismatch for ${asset}`)
     await chmod(temporary, 0o755)
-    // link() fails with EEXIST instead of replacing a GJC that appeared meanwhile.
     await link(temporary, target)
   } catch (error) {
     await file.close().catch(() => undefined)

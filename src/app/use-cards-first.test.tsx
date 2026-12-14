@@ -77,7 +77,6 @@ describe("closing the panel that covers the conversation", () => {
     const view = mount({ sessionId: "s", waiting: [], covers: true });
     await view.start();
     await view.render({ sessionId: "s", waiting: ["approval:a"], covers: true });
-    // new array, same cards: what every render of the shell does
     await view.render({ sessionId: "s", waiting: ["approval:a"], covers: true });
     await view.render({ sessionId: "s", waiting: ["approval:a"], covers: true });
     expect(view.close).toHaveBeenCalledTimes(1);
@@ -88,7 +87,6 @@ describe("closing the panel that covers the conversation", () => {
     await view.start();
     await view.render({ sessionId: "s", waiting: ["approval:a"], covers: true });
     expect(view.close).toHaveBeenCalledTimes(1);
-    // closed, then opened again by the person: the card is still waiting
     await view.render({ sessionId: "s", waiting: ["approval:a"], covers: false });
     await view.render({ sessionId: "s", waiting: ["approval:a"], covers: true });
     expect(view.close).toHaveBeenCalledTimes(1);
@@ -162,11 +160,9 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
   });
 
-  // the shell's wiring: each panel tells whether it covers, and a card arriving closes the ones that do
   function Shell({ waiting, held = false }: { waiting: string[]; held?: boolean }) {
     const [browser, setBrowser] = useState(true);
     const [inspector, setInspector] = useState(true);
-    // the list of panels takes the slot when none is open: it starts closed here
     const [launcher, setLauncher] = useState(false);
     const { onBrowserCovers, onInspectorCovers, onLauncherCovers } = useCoveringPanels({
       sessionId: "s",
@@ -204,7 +200,6 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     );
   }
 
-  /** The panels' row is this wide, which no layout engine here says on its own. */
   async function mount(room: number) {
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => room });
     const container = document.createElement("div");
@@ -226,12 +221,10 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     expect(open()).toEqual(["browser", "inspector"]);
     await render(["approval:a"]);
     expect(open()).toEqual([]);
-    // opened again by the person: it stays, though the card is still waiting
     await act(async () => controls.openBrowser());
     expect(open()).toEqual(["browser"]);
     await render(["approval:a"]);
     expect(open()).toEqual(["browser"]);
-    // until another card starts waiting
     await render(["approval:a", "question:q"]);
     expect(open()).toEqual([]);
   });
@@ -245,7 +238,6 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     expect(open()).toEqual(["browser"]);
     await render(["approval:a"], false);
     expect(open()).toEqual([]);
-    // opened again: the card is not new, and nothing closes it
     await act(async () => controls.openBrowser());
     await render(["approval:a"], false);
     expect(open()).toEqual(["browser"]);
@@ -255,7 +247,6 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     const { render, open } = await mount(700);
     await render(["approval:a"]);
     expect(open()).toEqual([]);
-    // opened again over the card that is still waiting, then held and let go
     await act(async () => controls.openBrowser());
     await render(["approval:a"], true);
     await render(["approval:a"], false);
@@ -265,7 +256,6 @@ describe("the side panels that cover the conversation, with a card arriving", ()
   it("leaves the browser open when the card that came during the hold was answered before it let go", async () => {
     const { render, open } = await mount(700);
     await render([], true);
-    // the inspector is not held: it closes for the card as ever
     await render(["approval:a"], true);
     expect(open()).toEqual(["browser"]);
     await render([], true);
@@ -292,7 +282,6 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     expect(open()).toEqual([]);
     await act(async () => controls.openLauncher());
     expect(open()).toEqual(["launcher"]);
-    // the card is still waiting, and the list stays where the person put it
     await render(["approval:a"]);
     expect(open()).toEqual(["launcher"]);
     await render(["approval:a", "question:q"]);

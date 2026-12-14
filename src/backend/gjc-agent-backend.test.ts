@@ -181,6 +181,14 @@ class FakeGjcBridge implements GjcDesktopBridge {
     throw new Error("not in this fake");
   }
 
+  async getModelSettings(_sessionId: string): Promise<never> {
+    throw new Error("not in this fake");
+  }
+
+  async updateModelSettings(_sessionId: string, _change: unknown): Promise<never> {
+    throw new Error("not in this fake");
+  }
+
   async exportSessionHtml(_sessionId: string): Promise<null> {
     return null;
   }
@@ -461,6 +469,19 @@ describe("GjcAgentBackend", () => {
     backend.dispose();
   });
 
+  it("hands the Models dialog's read and writes to the desktop bridge as they are", async () => {
+    const bridge = new FakeGjcBridge();
+    const snapshot = { models: [], roles: [], providers: [], presets: [], activePreset: null, compaction: { modelThresholds: {} }, thinkingLevels: [] };
+    const read = vi.spyOn(bridge, "getModelSettings").mockResolvedValue(snapshot as never);
+    const write = vi.spyOn(bridge, "updateModelSettings").mockResolvedValue(snapshot as never);
+    const backend = new GjcAgentBackend(bridge);
+    await expect(backend.getModelSettings("omp-1")).resolves.toBe(snapshot);
+    await expect(backend.updateModelSettings("omp-1", { type: "save-preset", name: "mine" })).resolves.toBe(snapshot);
+    expect(read).toHaveBeenCalledExactlyOnceWith("omp-1");
+    expect(write).toHaveBeenCalledExactlyOnceWith("omp-1", { type: "save-preset", name: "mine" });
+    backend.dispose();
+  });
+
   it("lists terminal sessions with GJC's and routes their changes to the terminal bridge", async () => {
     const bridge = new FakeGjcBridge();
     const terminalRow = {
@@ -510,7 +531,6 @@ describe("GjcAgentBackend", () => {
     await expect(backend.getDiff("s")).resolves.toMatchObject({
       sessionId: "s",
     });
-    // the scope goes through when it is asked for, and a plain read stays a plain read
     const getDiff = vi.spyOn(bridge, "getDiff");
     await backend.getDiff("s");
     expect(getDiff.mock.lastCall).toEqual(["s"]);

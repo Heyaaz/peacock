@@ -1,6 +1,3 @@
-// R3 testimony: who may vote on a conflict, whose records testify, and the verdict of one accuser on one record, at
-// level 0 (every valid accuser) or level 1 (accusers with standing). The level's accusers come in as `acc`, so this
-// module reads no level's outcome itself.
 
 import { type PastSet, type RecordSet, subjectsOf } from "./dag.js";
 import type { Engine } from "./engine.js";
@@ -8,7 +5,6 @@ import { common, commonMembers, forks, lineage, valid } from "./structure.js";
 
 export type Level = 0 | 1;
 export type Verdict = "defeated" | "tie" | "stands";
-/** The accusers of a level: accusers0 at level 0, the accusers with standing at level 1. */
 export type AccusersOf = (e: Engine, S: RecordSet, id: string) => readonly string[];
 
 interface Testimony {
@@ -26,10 +22,6 @@ interface WiEngineCache {
 const NONE: readonly string[] = [];
 const wiByEngine = new WeakMap<Engine, WiEngineCache>();
 
-/**
- * voters(v, x) = CM(v, x) \ {x.by, v.by} \ { g.by : g ∈ lineage(x.by, view(past(x)), C) ∪ lineage(v.by, view(past(v)), C) };
- * voters1(v, x) = voters(v, x) \ v.subjects.
- */
 export function voters(e: Engine, v: string, x: string, level: Level): readonly string[] {
   return e.once("vo", `${level}:${v}:${x}`, () => votersOnce(e, v, x, level));
 }
@@ -69,10 +61,6 @@ function votersOnce(e: Engine, v: string, x: string, level: Level): readonly str
   return out;
 }
 
-/**
- * silences0(r, w) = r.by ∉ revoked(view(past(w))) and accusers0(r) = ∅ and the whole lineage of r.by outside C(r, w)
- * is unaccused at level 0; silences(r, w) is the same at level 1 without the "already revoked" escape.
- */
 function silences(t: Testimony, r: string, w: string): boolean {
   const { e, S, acc } = t;
   const by = e.dag.rec(r).by;
@@ -90,7 +78,6 @@ function silences(t: Testimony, r: string, w: string): boolean {
   return true;
 }
 
-/** testifies(w) = valid(w) and ¬∃ r ∈ accusers(w): silences(r, w). */
 function testifies(t: Testimony, w: string): boolean {
   return t.e.cached(t.S, `t${t.level}`, w, () => {
     if (!valid(t.e, w)) return false;
@@ -103,7 +90,6 @@ function testifies(t: Testimony, w: string): boolean {
   });
 }
 
-/** saw(p, a, b) = ∃ w ∈ S, w.by == p, a ∈ past(w), b ∉ past(w), testifies(w). */
 function saw(t: Testimony, p: string, a: string, b: string): boolean {
   const ws = witnesses(t.e, p, a, b);
   for (let i = 0; i < ws.length; i++) {
@@ -113,7 +99,6 @@ function saw(t: Testimony, p: string, a: string, b: string): boolean {
   return false;
 }
 
-/** The records anywhere in the history by p with a in their past and b not: saw's candidates, kept if in S. */
 function witnesses(e: Engine, p: string, a: string, b: string): readonly string[] {
   let cache = wiByEngine.get(e);
   if (cache === undefined) {
@@ -161,7 +146,6 @@ function witnesses(e: Engine, p: string, a: string, b: string): readonly string[
   return list;
 }
 
-/** support(a, b) = |{ p ∈ pool : saw(p, a, b) and not saw(p, b, a) }|. */
 function support(t: Testimony, a: string, b: string, pool: readonly string[]): number {
   let count = 0;
   for (let i = 0; i < pool.length; i++) {
@@ -181,10 +165,6 @@ export const supportAt = (
   acc: AccusersOf,
 ): number => support({ e, S, level, acc }, a, b, pool);
 
-/**
- * verdict(v, x): defeated on a fork or strictly more testimony for v; at level 1 a non-revoke with no testimony either
- * way (0:0) is a tie (fail closed); otherwise it stands.
- */
 export function verdict(e: Engine, S: RecordSet, v: string, x: string, level: Level, acc: AccusersOf): Verdict {
   return e.cached(S, `vd${level}`, `${v}:${x}`, (): Verdict => {
     if (forks(e, v, x)) return "defeated";

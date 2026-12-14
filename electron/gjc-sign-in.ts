@@ -6,20 +6,13 @@ export type SignInEvent =
   | { type: 'prompt'; message: string }
 
 const OPEN_URL_HEADER = 'Open this URL in your browser:'
-// readline writes a question without a newline. Text that stops at a colon and
-// stays unterminated this long is GJC waiting for an answer.
 const PROMPT_SETTLE_MS = 150
 
-/**
- * Turns `gjc auth-broker login` output into the two things the app acts on: a URL
- * to open and a question to answer. Everything else it prints is narration.
- */
 export class SignInOutputParser {
   private buffer = ''
   private expectingUrl = false
   private openUrl: { url: string; instructions: string[] } | undefined
 
-  /** Events for every complete line in `chunk`. */
   push(chunk: string): SignInEvent[] {
     this.buffer += chunk
     const events: SignInEvent[] = []
@@ -33,12 +26,10 @@ export class SignInOutputParser {
     return events
   }
 
-  /** The unterminated tail as a question, once it has stopped growing. */
   settle(): SignInEvent[] {
     const pending = this.buffer.trim()
     if (!/:$/u.test(pending)) return []
     this.buffer = ''
-    // GJC appends its own colon to a message that may already end in one.
     return [...this.flushOpenUrl(), { type: 'prompt', message: pending.replace(/:+$/u, '') }]
   }
 
@@ -89,10 +80,6 @@ export interface SignInOptions {
   spawn?: SpawnSignIn
 }
 
-/**
- * One `gjc auth-broker login <provider>` run. GJC stores the credential in its own
- * agent.db; answers go to its stdin and nothing it is given is kept or logged here.
- */
 export class GjcSignIn {
   private readonly child: ChildProcessWithoutNullStreams
   private readonly parser = new SignInOutputParser()
@@ -103,8 +90,6 @@ export class GjcSignIn {
   constructor(options: SignInOptions) {
     const spawnSignIn: SpawnSignIn = options.spawn ?? ((executable, args, env) =>
       spawn(executable, args, { env, stdio: ['pipe', 'pipe', 'pipe'] }))
-    // stdin stays open: GJC's login asks its questions over readline and exits
-    // with "readline was closed" when stdin ends.
     this.child = spawnSignIn(options.executable, ['auth-broker', 'login', options.provider], options.env)
     const emit = (events: SignInEvent[]): void => events.forEach(options.onEvent)
     let diagnostics = ''
@@ -144,11 +129,6 @@ const REJECTED_API_KEY = /\b401\b|incorrect|expired|invalid api key/iu
 const UNCAUGHT_PREFIX = /^\[Uncaught Exception\]\s*/u
 const ERROR_LINE = /^\w*Error:/u
 
-/**
- * Why a sign-in died, from what GJC wrote to stderr: the error line first, a stack
- * and the "crash recorded at <path>" pointer after it. A rejected API key is
- * reworded, since the provider's reply says what its server saw, not what to do.
- */
 export function signInFailureMessage(diagnostics: string, method: SignInMethod): string | undefined {
   const lines = diagnostics
     .split('\n')

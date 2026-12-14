@@ -12,21 +12,15 @@ const L = 0x6c;
 const C = 0x63;
 const ZERO = 0x30;
 const NINE = 0x39;
-/** Synchronized output (DECSET 2026): a program brackets a frame with it so the terminal draws the frame whole. */
 const SYNCHRONIZED_OUTPUT = 2026;
 const MAX_CARRY = 256;
 
 const OPENING = new TextEncoder().encode("\u001b[?2026h");
 
-/** Whether `bytes` begin by opening a synchronized update. */
 export function opensUpdate(bytes: Uint8Array): boolean {
   return bytes.length >= OPENING.length && OPENING.every((byte, at) => bytes[at] === byte);
 }
 
-/**
- * Follows a terminal's output and tells whether it is inside a synchronized update: after `ESC [ ? 2026 h` and before
- * `ESC [ ? 2026 l` (or a full reset, RIS `ESC c`, which ends it too). A sequence split across chunks is joined.
- */
 export class SynchronizedUpdate {
   #open = false;
   #opened = false;
@@ -36,15 +30,10 @@ export class SynchronizedUpdate {
     return this.#open;
   }
 
-  /** Whether the last {@link advance} read an update opening, even one it then read closing in the same chunk. */
   get opened(): boolean {
     return this.#opened;
   }
 
-  /**
-   * Reads `chunk` in order and returns how many of its bytes were read: all of them, or fewer when an open update ends
-   * inside it, up to and including the sequence that ends it, so the caller can treat what follows as outside.
-   */
   advance(chunk: Uint8Array): number {
     const carried = this.#carry.length;
     const bytes = carried === 0 ? chunk : join(this.#carry, chunk);

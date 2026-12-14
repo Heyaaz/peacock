@@ -1,9 +1,7 @@
 import { homedir } from "node:os";
 import { validDirectory } from "./settings-store.js";
 
-/** Largest dimension the control frame will apply. Matches the pty-host clamp. */
 export const TERMINAL_MAX_DIMENSION = 1000;
-/** A paste larger than this is dropped rather than split mid-sequence. */
 export const TERMINAL_MAX_INPUT_CHARS = 1024 * 1024;
 
 export interface LoginShellCommand {
@@ -11,10 +9,6 @@ export interface LoginShellCommand {
   args: string[];
 }
 
-/**
- * The shell named by `SHELL` when it is a safe path, otherwise a platform
- * default. Every Unix candidate is started as a login shell (`-l`).
- */
 export function loginShellPlan(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,

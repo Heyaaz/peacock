@@ -43,21 +43,15 @@ import "./phone-sheets.css";
 export type { SearchAction } from "./search-actions";
 
 
-/** What a new session opens: GJC in the app, or a terminal for any other agent. */
 export type NewSessionKind = "gjc" | "terminal";
 
 export interface NewSessionInput {
   title: string;
   workspace: string;
-  /** Unset means a GJC conversation. */
   kind?: NewSessionKind;
-  /** A terminal session's agent; unset means a shell. */
   agentKind?: AgentKindId;
-  /** The screen a terminal agent's session opens on. */
   surface?: SessionSurface;
-  /** What a terminal agent starts with: the settings' defaults, with the dialog's permission mode. */
   launch?: AgentLaunchOptions;
-  /** The dialog chose this agent and screen: it comes first next time. */
   remember?: boolean;
   isolation?: "workspace" | "worktree";
   worktreeBranch?: string;
@@ -71,28 +65,14 @@ export interface NewSessionInput {
 export interface NewSessionDialogProps {
   defaultWorkspace: string;
   prefill?: NewSessionPrefill;
-  /**
-   * The agent and screen last chosen. Unset until one is chosen: then the first
-   * installed of Claude Code, omp, codex and GJC comes first. A prefilled request,
-   * such as a CI fix or a quick-input prompt, is GJC work and always opens GJC.
-   */
   choice?: NewSessionChoice;
-  /** Each agent's new-session defaults (model, effort, permission mode) from the settings. */
   agentDefaults?: AgentPreferencesMap;
-  /** Whether the backend runs terminal sessions (the desktop's GJC backend); otherwise only GJC is offered. */
   terminalSessions?: boolean;
-  /**
-   * The only folders a session may start in, when the host decides them (a phone, design M5).
-   * The folder is then picked from this list, in place of the system picker, and the session
-   * always works in the folder itself: a phone does not make worktrees.
-   */
   loadWorkspaceChoices?: () => Promise<RemoteSessionRoot[]>;
   onCancel: () => void;
-  /** A promise keeps the dialog open until it settles; a rejection is shown in it. */
   onCreate: (input: NewSessionInput) => void | Promise<void>;
 }
 
-/** The permission modes the dialog offers for an agent; empty for one that takes none. */
 function permissionModes(agentKind: AgentKindId): readonly string[] {
   if (agentKind === "claude") return CLAUDE_PERMISSION_MODES;
   if (agentKind === "omp") return OMP_APPROVAL_MODES;
@@ -112,10 +92,6 @@ export function NewSessionDialog({
 }: NewSessionDialogProps) {
   const defaultTitle = t("새 세션");
   const terminalBridge = window.agentControlDesktop?.terminal;
-  // A request handed over with a prompt, screenshots, or a branch that must exist (an issue's,
-  // a pull request's) is GJC's: only GJC takes them. A folder alone (a project's 새 세션), even
-  // in a worktree of its own, opens in any agent installed here, when the backend runs
-  // terminal sessions (not a remote device, not the sample data). The last choice comes first.
   const gjcOnly = Boolean(
     prefill &&
       (prefill.prompt?.trim() ||
@@ -137,7 +113,6 @@ export function NewSessionDialog({
   const [workspace, setWorkspace] = useState(
     prefill?.workspace || defaultWorkspace,
   );
-  // What the user or the request chose; until then the project's own default decides.
   const [pickedIsolation, setIsolation] = useState<"workspace" | "worktree" | undefined>(
     prefill?.isolation,
   );
@@ -153,7 +128,6 @@ export function NewSessionDialog({
   >(undefined);
   const settingsBridge = window.agentControlDesktop?.settings;
   const images = prefill?.images ?? [];
-  // The host's list of folders, for a phone; null while it loads.
   const [workspaceChoices, setWorkspaceChoices] = useState<RemoteSessionRoot[] | null>(null);
   const [workspaceChoicesError, setWorkspaceChoicesError] = useState("");
   const hostChoosesFolder = loadWorkspaceChoices !== undefined;
@@ -165,7 +139,6 @@ export function NewSessionDialog({
       (roots) => {
         if (!current) return;
         setWorkspaceChoices(roots);
-        // what the dialog opened on stays when the host offers it; otherwise the first offered folder
         setWorkspace((chosen) =>
           roots.some((root) => root.root === chosen) ? chosen : (roots[0]?.root ?? ""),
         );
@@ -210,11 +183,9 @@ export function NewSessionDialog({
     return () => {
       current = false;
     };
-    // the first answer decides the starting agent; later renders keep the user's pick
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canPick, terminalBridge]);
 
-  /** Picks an agent, with the screen and permission mode it starts on. */
   function chooseAgent(next: AgentKindId, remembered?: NewSessionChoice): void {
     setAgentKind(next);
     const entry = agentCatalogEntry(next);
@@ -222,9 +193,7 @@ export function NewSessionDialog({
     setPermissionMode(agentDefaults[next]?.launch?.permissionMode ?? "");
   }
 
-  // An answer for a folder the user has since left must not decide anything.
   const info = inspection?.workspace === workspace ? inspection.info : undefined;
-  // a project that starts new sessions in a worktree by default opens the dialog on it
   const isolation = hostChoosesFolder
     ? "workspace"
     : (pickedIsolation ?? (info?.newSessionWorktreeRoot ? "worktree" : "workspace"));
@@ -236,8 +205,6 @@ export function NewSessionDialog({
   const modes = permissionModes(agentKind);
 
   function cancel(): void {
-    // The images were issued to this window for the new session; a dismissed
-    // dialog gives them back instead of leaving them to expire.
     const tokens = images.flatMap((image) => (image.token ? [image.token] : []));
     if (tokens.length > 0)
       void settingsBridge?.discardAttachments(tokens).catch(() => undefined);
@@ -262,8 +229,6 @@ export function NewSessionDialog({
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    // Enter in the name field must not start the agent in a broad folder; that
-    // takes the explicit "이 폴더에서 그대로 시작" button.
     if (broad) return;
     create();
   }
@@ -276,7 +241,6 @@ export function NewSessionDialog({
       if (submitting) return;
       setSubmitError("");
       setSubmitting(true);
-      // the settings' defaults, with the permission mode this dialog chose ("" follows the agent's own)
       const { permissionMode: _default, ...defaults } = agentDefaults[agentKind]?.launch ?? {};
       const launch: AgentLaunchOptions = { ...defaults, ...(permissionMode ? { permissionMode } : {}) };
       void Promise.resolve(
@@ -310,8 +274,6 @@ export function NewSessionDialog({
       workspace,
       isolation,
       worktreeBranch: branch,
-      // The requirement and the fetch belong to the branch that was suggested; a
-      // name the user typed instead may be a new branch.
       ...(prefill?.worktreeBranchExisting && suggestedBranch
         ? { worktreeBranchExisting: true }
         : {}),
@@ -319,11 +281,8 @@ export function NewSessionDialog({
         ? { worktreePull: prefill.worktreePull }
         : {}),
       ...(prefill?.workLink ? { workLink: prefill.workLink } : {}),
-      // A request handed over with the dialog, from quick input or a link, still
-      // waits in the new session's composer.
       initialPrompt: prefill?.prompt?.trim() || undefined,
       initialImages: images.length > 0 ? images : undefined,
-      // a handed-over request is GJC work, not a choice of what new sessions open
       ...(canPick && !prefill ? { remember: true } : {}),
     });
   }
@@ -411,7 +370,6 @@ export function NewSessionDialog({
               ariaLabel={t("승인 방식")}
               value={permissionMode}
               options={[
-                // omp's chat asks before each tool unless told otherwise: its cards are how it asks (design §10)
                 { value: "", label: agentEntry.chatRuntime && surface === "chat" ? t("매번 묻기 (기본)") : t("에이전트 기본값") },
                 ...modes.map((mode) => ({ value: mode, label: mode })),
               ]}
@@ -553,15 +511,11 @@ export function NewSessionDialog({
   );
 }
 
-// A session title is the whole first request, which runs to hundreds of
-// characters. The row is one line, so it is cut to something readable rather
-// than left to overflow the dialog.
 export function sessionSummaryLine(title: string, limit = 72): string {
   const value = title.replace(/\s+/gu, " ").trim();
   return value.length > limit ? `${value.slice(0, limit - 1).trimEnd()}\u2026` : value;
 }
 
-// The full path is rarely the useful part; the project folder is.
 export function workspaceLabelFor(workspace: string): string {
   const trimmed = workspace.replace(/\/+$/u, "");
   if (!trimmed) return "";
@@ -569,12 +523,6 @@ export function workspaceLabelFor(workspace: string): string {
   return parts.length <= 2 ? trimmed : `…/${parts.slice(-2).join("/")}`;
 }
 
-/**
- * Past sessions on disk, the way `gjc --resume` offers them in a terminal.
- *
- * The sidebar only lists sessions the broker still reports as live, so anything
- * older is unreachable from the window without this.
- */
 const HISTORY_PAGE_SIZE = 100;
 
 export function ResumeSessionDialog({
@@ -595,7 +543,6 @@ export function ResumeSessionDialog({
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(HISTORY_PAGE_SIZE);
   const value = query.trim().toLowerCase();
-  // An id prefix is how the CLI addresses a session, so it is matched too.
   const visible = value
     ? sessions.filter(
         (session) =>
@@ -604,16 +551,10 @@ export function ResumeSessionDialog({
           session.workspace.toLowerCase().includes(value),
       )
     : sessions;
-  // The list is no longer capped, but rendering thousands of rows at once is not
-  // free. Newest rows render first and the rest arrive a page at a time; search
-  // still looks at every session, not only the rendered page.
   useEffect(() => {
     setShown(HISTORY_PAGE_SIZE);
   }, [sessions, value]);
   const rendered = visible.slice(0, shown);
-  // A fork is named where it sits: the list is ordered by recency, so moving a fork
-  // under a source that may be hundreds of rows down would hide it instead of
-  // showing what it is. The source is named when the same window lists it.
   const titlesById = new Map(visible.map((session) => [session.id, sessionTitleText(session.title)]));
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -678,7 +619,6 @@ export function ResumeSessionDialog({
                 {workspaceLabelFor(session.workspace) || t("폴더 정보 없음")}
               </small>
               <span className="resume-session-meta">
-                {/* 8 chars collide across real sessions; 12 is unambiguous. */}
                 <code>{session.id.slice(0, 12)}</code>
                 <time>{session.updatedAt}</time>
                 <small>{session.messageCount}{t("개 대화")}</small>
@@ -701,7 +641,6 @@ export function ResumeSessionDialog({
   );
 }
 
-/** What a search row opens: the session, and the message in it when the row names one. */
 export interface SearchTarget {
   sessionId: string;
   itemId?: string;
@@ -711,7 +650,6 @@ type SearchOption =
   | { kind: "action"; action: SearchAction }
   | { kind: "session"; target: SearchTarget };
 
-/** Where in a session a search matched, as the row says it. */
 function searchFieldLabel(field: SessionSearchField): string {
   if (field === "title") return t("제목");
   return field === "firstMessage" ? t("첫 메시지") : t("마지막 메시지");
@@ -727,12 +665,10 @@ function MatchedText({ preview }: { preview: MatchPreview }) {
   );
 }
 
-/** What a session row opens: its message when it names one, otherwise just the session. */
 function sessionHitTarget(hit: SessionSearchHit): SearchTarget {
   return { sessionId: hit.sessionId, ...(hit.itemId === undefined ? {} : { itemId: hit.itemId }) };
 }
 
-/** Said once per change, never per row: how many rows the words found, or why there are none. */
 function resultsStatus({
   query,
   loading,
@@ -767,13 +703,8 @@ export function GlobalSearchDialog({
   onQueryChange: (value: string) => void;
   onClose: () => void;
   onPick: (target: SearchTarget) => void;
-  /** Things this window can do, matched alongside the transcript search. */
   actions?: readonly SearchAction[];
   onPickAction?: (action: SearchAction) => void;
-  /**
-   * The search a phone runs through the host (design M6), which answers only with sessions the
-   * phone can see; absent, the desktop searches its own index.
-   */
   search?: Pick<ProductivityDesktopBridge, "searchTranscripts" | "searchSessions">;
 }) {
   const [results, setResults] = useState<GlobalSearchResult[]>([]);
@@ -781,14 +712,10 @@ export function GlobalSearchDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [resolvedQuery, setResolvedQuery] = useState("");
-  // The highlighted row belongs to the words it was chosen under: other words show other rows,
-  // so it falls back to the first one without an effect having to reset it.
   const [cursor, setCursor] = useState({ query, index: 0 });
   const listId = useId();
   const resultsRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  // A word an input method has not committed yet. Its text is already in the box, but the input
-  // method still holds it: emptying the box now would bring its last syllable back with the next key.
   const composingRef = useRef(false);
 
   useEffect(() => {
@@ -807,7 +734,6 @@ export function GlobalSearchDialog({
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError("");
-      // Sessions are asked for only from two characters on; a shorter query would match nearly all.
       void Promise.all([
         bridge.searchTranscripts(value, 40),
         sessionSearchTerms(value).length > 0 ? bridge.searchSessions(value, 20) : Promise.resolve([]),
@@ -834,12 +760,8 @@ export function GlobalSearchDialog({
   }, [query, search]);
 
   const settled = !loading && resolvedQuery === query.trim();
-  // The first or last message that matched is already a session row; it is not listed twice.
   const messageRows = withoutSessionHits(results, sessionHits);
   const showHeadings = sessionHits.length > 0 && messageRows.length > 0;
-  // What Enter opens for each row the keys can reach: actions, session rows, then transcript
-  // rows, as drawn. Rows are drawn only once the answer is for these words, so a highlight never
-  // moves over rows that are about to be replaced.
   const actionRows = filterSearchActions(actions, query);
   const sessionTargets: SearchTarget[] = settled
     ? [...sessionHits.map(sessionHitTarget), ...messageRows]
@@ -859,16 +781,13 @@ export function GlobalSearchDialog({
     id: optionId(index),
     role: "option" as const,
     "aria-selected": index === active,
-    // Focus stays in the box; the box names the highlighted row (aria-activedescendant).
     tabIndex: -1,
-    // Moving, not entering: a row that scrolls under a resting pointer must not take the highlight.
     onMouseMove: () => {
       if (index !== active) setCursor({ query, index });
     },
   });
   const moveTo = (index: number) => {
     setCursor({ query, index });
-    // The first row shows its heading too; any other only has to come into view.
     if (index === 0 && resultsRef.current) resultsRef.current.scrollTop = 0;
     else document.getElementById(optionId(index))?.scrollIntoView?.({ block: "nearest" });
   };
@@ -876,11 +795,8 @@ export function GlobalSearchDialog({
     ? t("메시지, 파일, 도구 실행 검색 또는 명령")
     : t("메시지, 파일, 도구 실행 검색");
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // An input method's Enter picks a character, and its arrows pick a candidate: not the list's.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
-      // One layer at a time, as a search field takes it everywhere: the words go first, the
-      // dialog on the next press.
       if (query !== "") {
         event.preventDefault();
         event.stopPropagation();
@@ -890,7 +806,6 @@ export function GlobalSearchDialog({
       }
       return;
     }
-    // Shift+Home selects the box's text, Cmd+Down moves its caret: those stay the box's.
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const count = options.length;
     if (count === 0) return;
@@ -947,7 +862,6 @@ export function GlobalSearchDialog({
             onCompositionEnd={() => {
               composingRef.current = false;
             }}
-            // Leaving the box commits or drops the word either way.
             onBlur={() => {
               composingRef.current = false;
             }}
@@ -958,12 +872,9 @@ export function GlobalSearchDialog({
               type="button"
               className="global-search-clear"
               aria-label={t("검색어 지우기")}
-              // Focus stays in the box, so the next key still types or moves the highlight.
               tabIndex={-1}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                // The × keeps focus in the box (mousedown is held back), so a word being composed
-                // would stay open under the cleared box; it is committed or cancelled first.
                 if (composingRef.current) return;
                 onQueryChange("");
                 inputRef.current?.focus();

@@ -24,7 +24,6 @@ beforeEach(() => {
   window.localStorage.clear();
   forgetNotifyPromptState();
   forgetNudgeState();
-  // A desktop window. Its Notification.permission reads "granted" whatever macOS has been asked.
   (window as { agentControlDesktop?: unknown }).agentControlDesktop = {
     settings: { setNotificationPreferences: vi.fn() },
   };
@@ -43,7 +42,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A task starts and brings the offer up. */
 function arm(): Promise<void> {
   return act(async () => {
     armNotifyPrompt();
@@ -95,7 +93,6 @@ describe("NotifyPromptCard", () => {
     await mount(createElement(NotifyPromptCard, { preferences: DEFAULT_NOTIFICATION_PREFERENCES }));
     await arm();
     expect(card()).not.toBeNull();
-    // Nothing was decided for the person.
     expect(getNotifyPromptSnapshot().answered).toBeNull();
     expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBeNull();
   });
@@ -152,7 +149,6 @@ describe("NotifyPromptCard", () => {
     expect(sample).not.toHaveBeenCalled();
     expect(card()).toBeNull();
     expect(getNotifyPromptSnapshot().answered).toBe("later");
-    // Not asked again by the next task.
     await arm();
     expect(card()).toBeNull();
   });
@@ -172,7 +168,6 @@ describe("NotifyPromptCard", () => {
     expect(card()).not.toBeNull();
     expect(sample).not.toHaveBeenCalled();
     expect(getNotifyPromptSnapshot().answered).toBeNull();
-    // The buttons work again after the failure.
     expect([...host!.querySelectorAll("button")].every((button) => !button.disabled)).toBe(true);
 
     fail = false;
@@ -202,7 +197,6 @@ describe("NotifyPromptCard", () => {
     const buttons = [...host!.querySelectorAll("button")];
     expect(buttons.map((button) => button.textContent)).toEqual(["나중에", "알림 켜기"]);
     expect(buttons.every((button) => button.type === "button" && button.tabIndex === 0)).toBe(true);
-    // It must not take focus from the message box.
     expect(host!.contains(document.activeElement)).toBe(false);
   });
 });

@@ -29,7 +29,6 @@ import {
 } from "./gjc-sdk-foundation.js";
 import { fullToolText } from "./gjc-sdk-commands.js";
 
-/** The id of the newest transcript row a tail read returned. */
 export function lastTailTranscriptId(
   items: ReadonlyArray<{ kind: string; payload: unknown }>,
 ): string | undefined {
@@ -42,7 +41,6 @@ export function lastTailTranscriptId(
   return undefined;
 }
 
-/** The controller members the live tail and session update projection read and write. */
 export interface StreamHost {
   readonly disposed: boolean;
   readonly tailReads: Map<string, Promise<void>>;
@@ -175,17 +173,6 @@ export interface StreamHost {
   readonly cancellingSessions: Set<string>;
 }
 
-/**
- * Starts the bounded `sdk session tail --all-events` catch-up loop.
- *
- * In gjc/0.18.11 tail is a batch command, not NDJSON: it returns one JSON envelope
- * when an observed turn becomes idle or the wait window elapses, and an elapsed
- * window reports `terminal:false` with the frames it had collected. The session-file
- * watcher stays the durable transcript account; this loop is supplemental
- * lifecycle evidence. Each invocation is short-lived, resumes from the last
- * checkpoint claim, and is abortable so detach, close, delete, and app shutdown
- * cannot leak a `gjc` reader process.
- */
 export function startTailFollower(host: StreamHost, sessionId: string): void {
   if (
     host.disposed ||
@@ -215,8 +202,6 @@ export function stopTailFollower(host: StreamHost, sessionId: string): void {
   host.toolSnapshots.delete(sessionId);
   host.tailControllers.get(sessionId)?.abort();
   host.tailControllers.delete(sessionId);
-  // Ownership of the slot ends synchronously. The old promise's `finally`
-  // checks identity before cleanup, so it cannot remove a replacement follower.
   host.tailReads.delete(sessionId);
   host.tailCheckpoints.delete(sessionId);
   host.tailEventPositions.delete(sessionId);
@@ -227,9 +212,6 @@ export function startToolObserver(host: StreamHost, sessionId: string): void {
   const controller = new AbortController();
   host.toolObservers.set(sessionId, controller);
   void host.refreshWorkflowQuestions(sessionId);
-  // Ordinary terminal asks publish no workflow_gate observer event. Keep their
-  // authoritative selector/editor snapshot current while an ask or card is open,
-  // including local answers and edits after the initial tool-start retry ends.
   const questionTimer = setInterval(() => {
     if (host.disposed || controller.signal.aborted) return;
     const pending = (host.transcripts.get(sessionId) ?? []).some((item) =>
@@ -254,8 +236,6 @@ export function startToolObserver(host: StreamHost, sessionId: string): void {
             host.projectToolStream(sessionId, kind, payload);
         }, controller.signal, host.repoFor(sessionId));
       } catch {
-        // The observer has no lifecycle authority. Durable tail/file reads still
-        // work during relay failure, and a fresh connection accepts snapshots.
       }
       if (!controller.signal.aborted) await tailReadPause(detached);
     }
@@ -285,14 +265,10 @@ export function projectToolStream(host: StreamHost, sessionId: string, kind: str
     }
     return;
   }
-  // The installed SDK publishes reply snapshots as turn_stream, not ACP
-  // agent_message_chunk. They are cumulative text, never append-only deltas.
   if (kind === "turn_stream") {
     if (payload.sessionId !== sessionId || typeof payload.text !== "string" ||
       typeof payload.messageRef !== "string" ||
       (payload.phase !== "live" && payload.phase !== "finalized")) return;
-    // A finalized snapshot can arrive after the durable watcher has already
-    // published this reply. It is not a second assistant message.
     const recorded = [...(host.transcripts.get(sessionId) ?? [])].reverse().find((item) =>
       item.kind === "message" && item.role === "assistant" &&
       item.content === payload.text &&
@@ -394,7 +370,6 @@ async function followSessionTail(
         await tailReadPause(detached);
         continue;
       }
-      // A read with no new transcript row resumes at the row the last one ended at.
       const afterTranscriptId =
         lastTailTranscriptId(tail.items) ??
         host.tailCheckpoints.get(sessionId)?.afterTranscriptId;
@@ -406,26 +381,15 @@ async function followSessionTail(
       else host.tailCheckpoints.delete(sessionId);
       projectTailItems(host, sessionId, tail.items);
       if (tail.source === "offline") return;
-      // Pace every read, including one that returned frames. An active stream
-      // returns as soon as it has data, so pausing only on an empty answer tied
-      // process spawns to the frame rate: a live turn re-launched a ~400MB tail
-      // reader more than once a second. The file watcher already delivers rows;
-      // one window between reads is the cost of keeping stream events ordered.
       await tailReadPause(detached);
     } catch (error) {
       if (controller.signal.aborted || host.disposed) return;
       if (error instanceof SdkCliError) {
         if (error.code === "aborted") return;
-        // A timeout means only that no terminal turn event arrived inside this
-        // bounded window. It is not a failed run and never clears the spinner.
         if (error.code === "tail_timeout") {
           await tailReadPause(detached);
           continue;
         }
-        // A checkpoint the reader refuses -- one without its transcript boundary,
-        // or one past its expiry -- is refused on every retry. Keeping it is what
-        // left a session with no live follower at all: each pass failed with
-        // `usage`, and only the file watcher still reported the turn.
         if (
           error.code === "retention_gap" ||
           (error.code === "usage" && host.tailCheckpoints.has(sessionId))
@@ -441,10 +405,6 @@ async function followSessionTail(
         )
           return;
       }
-      // The session is still attached, so a transport failure is not a reason to
-      // stop following it forever. Retry with a capped backoff, preserving the
-      // checkpoint, instead of leaving the early-returning attach path with no
-      // follower and no way to notice.
       transientFailures += 1;
       await tailRetryPause(detached, transientFailures);
       continue;
@@ -463,9 +423,6 @@ export function projectTailItems(
   }>,
 ): void {
   let transcriptEvidence = false;
-  // Compare every frame in this response to the prior response's watermark.
-  // Advancing it frame-by-frame would mistake later frames in an initial
-  // catch-up batch for fresh work merely because an earlier frame seeded it.
   const priorPosition = host.tailEventPositions.get(sessionId);
   let newestPosition = priorPosition;
   for (const item of items) {
@@ -519,10 +476,6 @@ export function projectTailItems(
           item.seq! > newestPosition.seq))
     )
       newestPosition = { generation: item.generation!, seq: item.seq! };
-    // The first tail read is a catch-up snapshot: its start events may describe
-    // already-finished work. Only a start beyond a sequence position we've
-    // observed before this frame (including a newer generation) can reopen an
-    // idle session. Missing sequence metadata is insufficient evidence.
     if (
       (item.kind === "turn_start" || item.kind === "agent_start") &&
       isNewTailEvent
@@ -552,13 +505,6 @@ export async function reconcileTailTerminalState(host: StreamHost, sessionId: st
     host.updateSessionStatus(sessionId, state);
 }
 
-/**
- * Projects one session update into the transcript.
- *
- * These come from `gjc sdk session tail` frames and from rows read
- * out of the session file, both of which carry the same shapes. Keeping this
- * switch as the single projection point is what lets the renderer stay unchanged.
- */
 export function handleSessionUpdate(host: StreamHost, notification: SessionNotification): void {
   const { sessionId, update } = notification;
   switch (update.sessionUpdate) {
@@ -586,9 +532,6 @@ export function handleSessionUpdate(host: StreamHost, notification: SessionNotif
       upsertPlan(host, sessionId, update.entries);
       break;
     case "available_commands_update": {
-      // GJC's own command list for this session. An empty update is authoritative
-      // too -- it says the session has no dynamic commands, so the synthesized
-      // skill entries must not be merged back over it.
       void host.refreshSdkCommands(
         sessionId,
         agentCommands(update.availableCommands),
@@ -608,9 +551,6 @@ export function handleSessionUpdate(host: StreamHost, notification: SessionNotif
           (host.modelProfiles.get(sessionId) ?? []).some(
             (profile) => profile.value === selected,
           );
-        // A selection already in the cached catalog needs only its display and
-        // thinking details. A selection outside it may be a profile added since
-        // the last read, so that one still re-lists the catalog.
         if (typeof selected === "string" && !known)
           void host.refreshSessionConfigOptions(sessionId);
         else void host.refreshModelCapabilities(sessionId);
@@ -722,9 +662,6 @@ function upsertPlan(
     Object.assign(existing, plan);
     host.noteTranscriptEpoch(sessionId);
   } else host.appendTranscript(plan);
-  // The row the session actually carries is the retained one, so a later durable
-  // rebuild composes the same plan state instead of an earlier copy of it. An
-  // update with no entries is still an update: it clears them.
   host.sessionPlans.set(sessionId, existing ?? plan);
   host.markTranscriptRowDirty(sessionId, plan.id);
   host.emitEvent({
@@ -863,9 +800,6 @@ export function upsertTool(
   } else {
     host.appendTranscript(patch);
   }
-  // A todo tool that finished is the only live signal that the store may have
-  // changed, and it is not a todo record: it is a request. The store itself is
-  // read back so what is shown is what the runtime recorded, not the input op.
   if (name === "todo_write" && patch.status === "completed")
     void host.readTodoRecords(sessionId);
   if (patch.images?.some((image) => image.blobId && !image.dataUrl)) {
@@ -897,11 +831,6 @@ export function patchTool(host: StreamHost, toolId: string, patch: Partial<ToolA
   }
 }
 
-/**
- * Records a tool call that is waiting on an approval decision: a request GJC's
- * external approval channel listed (see `PermissionChannels`). Settles when the
- * window, a remote device, or GJC withdrawing the request decides it.
- */
 export function requestPermission(
   host: StreamHost,
   request: PendingPermission["request"],
@@ -920,10 +849,6 @@ export function requestPermission(
   });
 }
 
-/**
- * The wait GJC announces before retrying a failed model call (`auto_retry_start`).
- * The end of the wait arrives as another state, which clears it.
- */
 function retryFromMeta(
   meta: Record<string, unknown> | null | undefined,
 ): SessionRetry | undefined {
@@ -979,9 +904,6 @@ export function patchSessionInfo(
     if (!host.locallyAbortedSessions.has(sessionId))
       session.status = "running";
   } else if (phase && !staleOrderedPhase) {
-    // GJC reporting any other phase is the authority that compaction ended, so
-    // this is where a locally started compaction is released. Returning from the
-    // control call only meant the request was accepted.
     if (
       (phase === "working" && update.updatedAt !== undefined) ||
       phase === "responding" ||
@@ -994,9 +916,6 @@ export function patchSessionInfo(
     session.phase =
       phase === "responding" || phase === "idle" ? undefined : phase;
   }
-  // A report carrying `updatedAt` is describing an actual change of state; GJC's
-  // explicit compaction start/end events are ordered lifecycle evidence too, even
-  // though current releases omit updatedAt on those two notifications.
   const lifecycleChanged =
     update.updatedAt !== undefined || compactionState !== undefined;
   const runtimeConfirmedWorkingCycle =
@@ -1004,15 +923,11 @@ export function patchSessionInfo(
     !staleOrderedPhase &&
     (running === true || (phase !== undefined && phase !== "idle"));
   if (runtimeConfirmedWorkingCycle) {
-    // A new ordered runtime cycle supersedes the app's cancellation fence; the
-    // fence only suppresses stale evidence from the cancelled run.
     const cancelledAt = host.cancellationWatermarks.get(sessionId);
     if (cancelledAt !== undefined && Number.isFinite(phaseTimestamp) && phaseTimestamp > cancelledAt) {
       host.locallyAbortedSessions.delete(sessionId);
       host.cancellationWatermarks.delete(sessionId);
     }
-    // A non-idle phase with a timestamp is a state change the runtime just
-    // reported, which is live evidence of work like any other.
     host.recordLiveEvidence(sessionId);
     host.advanceRunRevision(sessionId);
     host.workingPhaseSessions.add(sessionId);
@@ -1024,8 +939,6 @@ export function patchSessionInfo(
     host.workingPhaseSessions.has(sessionId);
   if (runtimeFinishedWorkingCycle) {
     host.runtimeIdleSessions.add(sessionId);
-    // The transcript may already contain the final assistant row. If it does not,
-    // its watcher will call this again when that row arrives.
     void host.readPersistedTranscript(sessionId);
   }
   if (
@@ -1035,60 +948,23 @@ export function patchSessionInfo(
   ) {
     if (session.status !== "running" && !runtimeConfirmedWorkingCycle)
       host.advanceRunRevision(sessionId);
-    // The report is the runtime asserting this session is working right now -- the
-    // bootstrap pair an attach delivers is the same report -- so the aging clock
-    // runs from here rather than from when the latch was first armed.
     host.recordLiveEvidence(sessionId);
     session.status = "running";
     if (!host.liveRunningSessions.has(sessionId)) {
       host.liveRunningSessions.add(sessionId);
-      // Record how much transcript existed when the work was reported, so a later
-      // read can tell an unchanged stale snapshot from one that watched it end.
       void host.rememberLiveRunningTranscriptSize(sessionId);
     }
   }
   if (phase === "compacting" && !staleOrderedPhase) {
-    // Capture the revision only after this event has advanced it. Starting this
-    // read earlier made it stale itself synchronously, so a completion record
-    // already on disk could never clear the newly armed working marker.
     void host.readPersistedTranscript(sessionId).catch(() => undefined);
   }
-  // A prompt this window sent owns the status until its own round trip settles,
-  // because GJC reports gjcRunning:false for the state *before* the prompt was
-  // accepted. Telling the two apart needs one bit of history: a stale report
-  // arrives without GJC ever having confirmed the turn started, while a genuine
-  // completion always follows a gjcRunning:true for that same turn. Ignoring
-  // every report instead left the row running forever whenever the prompt never
-  // got its reply.
-  //
-  // The same reasoning covers a turn nobody here started. Attaching to a session
-  // makes GJC publish a bootstrap `gjcRunning:false` describing *this connection's*
-  // prompt state, which says nothing about work another process is driving. Reading
-  // it as a completion is what flipped a working session to 완료 the moment it was
-  // clicked. Only a report that follows a confirmed start closes a turn.
   const neverConfirmedRunning = !host.liveRunningSessions.has(sessionId);
   const staleForActivePrompt =
     host.activePromptSessions.has(sessionId) && neverConfirmedRunning;
-  // Which report to discard depends on where the row's running state came from. A
-  // status this window set for its own command is answered by that command's own
-  // live report. A status read out of the transcript belongs to work in another
-  // process, and the bootstrap report carries no information about it.
   const bootstrapForForeignTurn =
     !host.activePromptSessions.has(sessionId) &&
     neverConfirmedRunning &&
     host.transcriptRunningSessions.has(sessionId);
-  // Attaching delivers two reports 0.1s apart, captured from the running app:
-  //   {updatedAt, _meta:{gjcPhase:"working", gjcRunning:true}}
-  //   {           _meta:{gjcPhase:"idle",    gjcRunning:false}}
-  // The second is the bootstrap restatement of this connection's prompt slot, and it
-  // has no `updatedAt` because nothing changed. The guard below already ignored it, but
-  // only while nothing had confirmed the session running -- and the report 0.1s earlier
-  // had just done exactly that, so the idle won and the row read 완료 while a tool was
-  // still working.
-  //
-  // A real runtime transition states when it happened, so requiring `updatedAt`
-  // rejects the restatement. It still does not finish the row by itself: the
-  // transcript must also contain the cycle's terminal assistant response.
   const bootstrapIdleAfterWorking =
     update.updatedAt === undefined &&
     host.workingPhaseSessions.has(sessionId);
@@ -1102,10 +978,6 @@ export function patchSessionInfo(
     !host.pendingAsyncWorkSessions.has(sessionId) &&
     !host.compactingSessions.has(sessionId)
   ) {
-    // A turn this window did not start -- a steer, or work driven from the
-    // terminal -- ends here rather than in sendMessage, so this is where its
-    // completion is announced. A cancel is excluded: the user performed it and
-    // is already watching, so announcing it is noise.
     const wasRunning = session.status === "running";
     if (session.status !== "idle") host.advanceRunRevision(sessionId);
     session.status = "idle";

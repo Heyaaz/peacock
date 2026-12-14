@@ -5,8 +5,6 @@ type MermaidApi = typeof import("mermaid").default;
 const CACHE_LIMIT = 40;
 
 let mermaidModule: Promise<MermaidApi> | undefined;
-// mermaid keeps one global config and renders against it, so concurrent renders with
-// different themes would draw each other's colors. One chain keeps them in order.
 let queue: Promise<unknown> = Promise.resolve();
 let nextId = 0;
 const cache = new Map<string, string>();
@@ -20,7 +18,6 @@ function token(style: CSSStyleDeclaration, name: string, fallback: string): stri
   return style.getPropertyValue(name).trim() || fallback;
 }
 
-/** Colors come from the app's own tokens so a diagram reads as part of the page. */
 function themeVariables(theme: ResolvedTheme): Record<string, string> {
   const style = getComputedStyle(document.documentElement);
   const dark = theme === "dark";
@@ -55,18 +52,10 @@ function cacheKey(theme: ResolvedTheme, source: string): string {
   return `${theme}\u0000${source}`;
 }
 
-/** An already-drawn diagram, so a remounted row shows it without a flash of source. */
 export function cachedDiagram(theme: ResolvedTheme, source: string): string | undefined {
   return cache.get(cacheKey(theme, source));
 }
 
-/**
- * Draws one Mermaid source to an SVG string.
- *
- * `securityLevel: "strict"` makes mermaid sanitize labels and refuse click handlers,
- * and nothing here configures an external resource. Rejects on a parse error; the
- * caller keeps the source on screen.
- */
 export function renderDiagram(theme: ResolvedTheme, source: string): Promise<string> {
   const key = cacheKey(theme, source);
   const hit = cache.get(key);

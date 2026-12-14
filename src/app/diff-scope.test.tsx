@@ -72,7 +72,6 @@ describe("the choice between everything and this turn", () => {
     });
   }
 
-  /** The notes where the file list would be; a session with no worktree of its own also carries its own note. */
   const notes = () => [...host.querySelectorAll(".diff-empty")].map((note) => note.textContent);
   const option = (label: string) =>
     [...host.querySelectorAll(".diff-scope__option")].find((candidate) => candidate.textContent === label) as HTMLButtonElement;

@@ -33,7 +33,6 @@ describe('automation fatigue rule', () => {
     expect(reachesInbox({ status: 'failed', failureReport: 'first' })).toBe(true)
     expect(reachesInbox({ status: 'failed', failureReport: 'disabled' })).toBe(true)
     expect(reachesInbox({ status: 'failed', failureReport: 'repeat' })).toBe(false)
-    // Runs recorded before the rule have no report and stay visible.
     expect(reachesInbox({ status: 'failed' })).toBe(true)
   })
 })

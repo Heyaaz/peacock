@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ToolActivity, TranscriptItem } from "../../../shared/agent-contract.js";
 import { claudeLineMayHoldRow, createClaudeTranscriptParser } from "./claude-transcript.js";
 
-// Synthetic records in the shape Claude Code 2.1.33x writes (no real transcript is copied here).
 const SID = "terminal-test";
 const AT = "2026-11-24T06:23:32.153Z";
 const common = { isSidechain: false, userType: "external", entrypoint: "cli", cwd: "/work/demo", sessionId: "cc-1", version: "2.1.331", gitBranch: "main" };
@@ -23,7 +22,6 @@ const noise = [
   line({ parentUuid: "u1", ...common, type: "system", subtype: "turn_duration", durationMs: 10, isMeta: false, uuid: "sys-1", timestamp: AT }),
 ].join("");
 
-/** One whole turn: a prompt, thinking, a Bash call, its result, and the answer. */
 const TURN = [
   prompt("u1", null, "List the files"),
   noise,
@@ -73,7 +71,6 @@ describe("Claude Code transcript", () => {
     const parser = createClaudeTranscriptParser(SID);
     for (const part of TURN.split(/(?<=\n)/u)) parser.write(part);
     expect(parser.items()).toEqual(whole);
-    // a window that begins after the prompt (a long file read from its end)
     const window = TURN.slice(TURN.indexOf(answer("a2", "a1", [{ type: "text", text: "Running ls." }], null)));
     const ids = parse(window).map((item) => item.id);
     expect(ids).toEqual(whole.slice(2).map((item) => item.id));

@@ -36,41 +36,24 @@ import {
   type FullAgentHost,
   type RoutingAgentHost,
 } from "./agent-host.js";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "../shared/model-settings.js";
 import type { GjcHostProcess } from "./gjc-host-process.js";
 import type { DeleteSessionOptions } from "./gjc-sdk-lifecycle.js";
 import type { ResolvedMessageInput, SendMessageOptions } from "./gjc-sdk-model.js";
 
-/**
- * The runtimes a controller can register for. GJC is the router's own runtime,
- * and `hermes` exists only in the mock backend, so it never reaches the router.
- */
 export type RoutedRuntimeKind = Exclude<RuntimeKind, "gjc" | "hermes">;
 
 function routedRuntime(runtime: RuntimeKind): runtime is RoutedRuntimeKind {
   return runtime !== "gjc" && runtime !== "hermes";
 }
 
-/**
- * The one session host the main process hands out.
- *
- * Each call that names a session goes to the controller that owns it. A session
- * no other runtime has claimed belongs to GJC, so until a herdr controller is
- * registered every call reaches `GjcSdkController` unchanged, with the same
- * arguments, and returns what it returns.
- *
- * A facet the owning controller lacks is refused with `AgentUnsupportedError`
- * as a rejected promise, never a synchronous throw, so a caller's `.catch`
- * sees it.
- */
 export class AgentRouter implements RoutingAgentHost {
   private readonly runtimes = new Map<RoutedRuntimeKind, AgentRuntimeController>();
-  /** Sessions a registered runtime owns. Every other session is GJC's. */
   private readonly owners = new Map<string, RoutedRuntimeKind>();
   private disposed = false;
 
   constructor(private readonly gjc: FullAgentHost) {}
 
-  /** Puts a controller in charge of a runtime; the returned call takes it back. */
   registerRuntime(
     runtime: RoutedRuntimeKind,
     controller: AgentRuntimeController,
@@ -86,25 +69,21 @@ export class AgentRouter implements RoutingAgentHost {
     };
   }
 
-  /** Records that a registered runtime owns a session. */
   claimSession(sessionId: string, runtime: RoutedRuntimeKind): void {
     if (!this.runtimes.has(runtime))
       throw new Error(`Runtime ${runtime} has no controller`);
     this.owners.set(sessionId, runtime);
   }
 
-  /** Forgets a claim; the session is GJC's again. */
   releaseSession(sessionId: string): void {
     this.owners.delete(sessionId);
   }
 
-  /** The runtime that answers for a session. */
   runtimeOf(sessionId: string): RuntimeKind {
     const runtime = this.owners.get(sessionId);
     return runtime && this.runtimes.has(runtime) ? runtime : "gjc";
   }
 
-  /** The controller that answers for a session. */
   controllerFor(sessionId: string): AgentRuntimeController {
     const runtime = this.owners.get(sessionId);
     return (runtime && this.runtimes.get(runtime)) || this.gjc;
@@ -118,7 +97,6 @@ export class AgentRouter implements RoutingAgentHost {
     return undefined;
   }
 
-  /** Claims a session a controller just produced, when that controller is not GJC. */
   private adopt(
     controller: AgentRuntimeController,
     session: Promise<AgentSession>,
@@ -131,7 +109,6 @@ export class AgentRouter implements RoutingAgentHost {
     });
   }
 
-  /** The owning controller's implementation of a facet call, or a refusal. */
   private facet<K extends keyof (AgentFacets & AgentExtrasFacet)>(
     sessionId: string,
     method: K,
@@ -147,8 +124,6 @@ export class AgentRouter implements RoutingAgentHost {
     return refusal as unknown as (AgentFacets & AgentExtrasFacet)[K];
   }
 
-  // Runtime-wide calls. Only GJC has a connection, saved history or tool ids
-  // the router can place until the herdr controller arrives.
 
   getConnection(): Promise<BackendConnection> {
     return this.gjc.getConnection();
@@ -160,8 +135,6 @@ export class AgentRouter implements RoutingAgentHost {
 
   listSessions(): Promise<AgentSession[]> {
     if (this.runtimes.size === 0) return this.gjc.listSessions();
-    // A runtime that cannot list its sessions hides only its own rows; GJC's
-    // failure still fails the list, as it did before the router.
     const others = [...this.runtimes].map(([runtime, controller]) =>
       controller.listSessions().then(
         (sessions) => {
@@ -194,11 +167,6 @@ export class AgentRouter implements RoutingAgentHost {
     return this.gjc.listHistorySessions();
   }
 
-  /**
-   * The session a tool id names. GJC's ids are its own and carry none; another runtime's start
-   * with their session's id (`<sessionId>:<call id>`, or `<sessionId>/<id>`, design §5.7), which is
-   * how a decision from the window or a phone, which names only the tool, reaches its runtime.
-   */
   sessionOfTool(toolId: string): string | undefined {
     for (const sessionId of this.owners.keys())
       if (toolId.startsWith(`${sessionId}:`) || toolId.startsWith(`${sessionId}/`)) return sessionId;
@@ -228,8 +196,6 @@ export class AgentRouter implements RoutingAgentHost {
 
   watchTranscripts(sessionIds: readonly string[]): void {
     if (this.runtimes.size === 0) return this.gjc.watchTranscripts(sessionIds);
-    // Each controller replaces its own watched set, so every one hears the
-    // call, with an empty list when none of its sessions is watched.
     const watched = new Map<AgentRuntimeController, string[]>([[this.gjc, []]]);
     for (const controller of this.runtimes.values()) watched.set(controller, []);
     for (const sessionId of sessionIds)
@@ -255,7 +221,6 @@ export class AgentRouter implements RoutingAgentHost {
     }
   }
 
-  // Core calls for one session.
 
   renameSession(sessionId: string, title: string): Promise<void> {
     return this.controllerFor(sessionId).renameSession(sessionId, title);
@@ -309,11 +274,6 @@ export class AgentRouter implements RoutingAgentHost {
     return this.controllerFor(sessionId).sendMessage(sessionId, input, options);
   }
 
-  /**
-   * A first message for a session the app just made. A terminal agent's terminal
-   * is started when it has none and the call waits for the agent, which is how a
-   * handoff into Claude Code reaches a session no window has opened yet.
-   */
   sendFirstMessage(
     sessionId: string,
     input: ResolvedMessageInput,
@@ -333,7 +293,6 @@ export class AgentRouter implements RoutingAgentHost {
     return this.controllerFor(sessionId).markSessionRead(sessionId);
   }
 
-  // Facet calls for one session.
 
   steerSession(
     sessionId: string,
@@ -424,7 +383,6 @@ export class AgentRouter implements RoutingAgentHost {
     return this.facet(sessionId, "listSubagents")(sessionId);
   }
 
-  // Extras: GJC has none of them, so a GJC session's call is refused.
 
   getContextBreakdown(sessionId: string): Promise<ContextBreakdown | null> {
     return this.facet(sessionId, "getContextBreakdown")(sessionId);
@@ -456,6 +414,14 @@ export class AgentRouter implements RoutingAgentHost {
 
   getSessionStats(sessionId: string): Promise<SessionUsageStats> {
     return this.facet(sessionId, "getSessionStats")(sessionId);
+  }
+
+  getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot> {
+    return this.facet(sessionId, "getModelSettings")(sessionId);
+  }
+
+  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+    return this.facet(sessionId, "updateModelSettings")(sessionId, change);
   }
 
   exportSessionHtml(sessionId: string, outputPath: string): Promise<string> {
@@ -499,12 +465,10 @@ export class AgentRouter implements RoutingAgentHost {
     );
   }
 
-  /** Whether remote devices must not see or drive a session; only a runtime that says so hides one. */
   hiddenFromRemote(sessionId: string): boolean {
     return this.controllerFor(sessionId).hiddenFromRemote?.(sessionId) ?? false;
   }
 
-  /** A runtime without other hosts has none holding the session, so delete stops nothing. */
   sessionHostElsewhere(
     sessionId: string,
     options?: { reuseUnchangedIndex?: boolean },

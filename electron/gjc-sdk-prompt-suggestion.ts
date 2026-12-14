@@ -1,18 +1,7 @@
 import type { GjcSetting } from "../shared/gjc-settings.js";
 import { listGjcSettings } from "./gjc-config.js";
 
-/**
- * Next-input suggestions for the app composer.
- *
- * GJC computes these only inside its terminal TUI (`utils/prompt-suggestion.ts`,
- * ported there from the OpenAI Codex TUI, openai/codex#47911 and #47929); the SDK
- * has no operation for them. `btw.ask` is the nearest existing one: an ephemeral
- * answer from the session's own model, system prompt and visible-text history that
- * owns no turn and writes nothing to the transcript. The request text and the strict
- * reply contract below are GJC's, kept verbatim so both surfaces behave alike.
- */
 
-/** GJC `prompts/system/prompt-suggestion.md`, unchanged. */
 export const PROMPT_SUGGESTION_REQUEST = `<external_prompt_suggestion>This is an app-generated request for a suggested next user message. The user did not write this message.
 
 Your suggestion will appear in the user's empty message composer. They can accept it, edit it, or ignore it; it will not be sent automatically.
@@ -23,23 +12,14 @@ Return only JSON matching this schema: {"type":"object","properties":{"suggestio
 
 export const PROMPT_SUGGESTION_MAX_CHARS = 240;
 
-/** Codex cancels a suggestion that has not arrived within 30 seconds. */
 export const PROMPT_SUGGESTION_TIMEOUT_MS = 30_000;
 
-/** Control characters and Unicode line or paragraph separators break the one-line contract. */
 const NON_SINGLE_LINE = /[\p{Cc}\u2028\u2029]/u;
 
-/** An unpaired surrogate is a serde error in Codex, so it is no suggestion here. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-/** Rust `str::trim` strips Unicode White_Space (U+0085 included, U+FEFF excluded), unlike `String#trim`. */
 const EDGE_WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
-/**
- * True when the top-level object has more than one member. serde with
- * `deny_unknown_fields` rejects unknown and duplicate fields, while `JSON.parse`
- * silently collapses duplicates. Only called on text that already parsed.
- */
 function hasMultipleTopLevelMembers(json: string): boolean {
   let depth = 0;
   let inString = false;
@@ -56,14 +36,6 @@ function hasMultipleTopLevelMembers(json: string): boolean {
   return false;
 }
 
-/**
- * Accepts only an object whose sole key is `suggestion` holding a non-empty,
- * single-line string of at most 240 characters, which is returned trimmed.
- * Anything else, `{"suggestion": null}` included, is no suggestion.
- *
- * `btw.ask` frames the request as a side-chat question, where a model may wrap
- * its JSON in one code fence; that fence alone is unwrapped.
- */
 export function parsePromptSuggestion(answer: string): string | null {
   const reply = /^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n```\s*$/u.exec(answer)?.[1] ?? answer;
   let parsed: unknown;
@@ -85,7 +57,6 @@ export function parsePromptSuggestion(answer: string): string | null {
 }
 
 export interface PromptSuggestionHost {
-  /** The `promptSuggestions` GJC setting: off means no model call at all. */
   promptSuggestionsEnabled(): Promise<boolean>;
   sdkOperations(sessionId: string): Promise<Set<string>>;
   controlSession(
@@ -96,13 +67,6 @@ export interface PromptSuggestionHost {
   ): Promise<Record<string, unknown> | undefined>;
 }
 
-/**
- * Asks the session's model for the user's likely next message.
- *
- * A failure, a runtime without `btw.ask`, or a reply outside the contract is "no
- * suggestion", never an error: the composer shows nothing and the user is not told
- * about a feature they did not ask for in that moment.
- */
 export async function suggestNextInput(
   host: PromptSuggestionHost,
   sessionId: string,
@@ -124,13 +88,6 @@ export async function suggestNextInput(
 
 const SETTING_TTL_MS = 30_000;
 
-/**
- * The `promptSuggestions` value from `gjc config list`, read once and reused.
- *
- * Applying settings in the app drops the cached value. A change made in a terminal
- * is picked up when the entry expires. An unreadable listing counts as off, because
- * the feature costs a model call the user opted into explicitly.
- */
 export class PromptSuggestionSetting {
   private cached?: { at: number; value: Promise<boolean> };
 

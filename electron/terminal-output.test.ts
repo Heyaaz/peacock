@@ -37,7 +37,6 @@ describe("ReplayBuffer", () => {
       const buffer = new ReplayBuffer(30);
       buffer.push("\x1b[?2004h\x1b[?25l\x1b[?1049hfirst\r\n");
       buffer.push("second line here\r\n");
-      // 46 characters are over the limit already: the first line is cut, and what it set is restored
       expect(buffer.read()).toBe("\x1b[?1049h\x1b[?25l\x1b[?2004h" + "second line here\r\n");
       buffer.push("third line here!!\r\n");
       expect(buffer.read()).toBe("\x1b[?1049h\x1b[?25l\x1b[?2004h" + "third line here!!\r\n");
@@ -109,7 +108,6 @@ describe("createOutputBatcher", () => {
     vi.advanceTimersByTime(5);
     expect(send.mock.calls).toEqual([["a"], ["bc"]]);
 
-    // Still inside the burst: the window reopened after that send.
     batcher.push("d");
     expect(send).toHaveBeenCalledTimes(2);
     vi.advanceTimersByTime(5);

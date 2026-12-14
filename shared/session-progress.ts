@@ -9,10 +9,6 @@ import type {
 
 export const SESSION_PROGRESS_SCHEMA = "gjc.project_progress.v1";
 
-/**
- * The workflow skills `gjc state clear --mode` ends. Verified against gjc/0.19.3,
- * which answers any other mode with "unknown --mode".
- */
 export const ENDABLE_WORKFLOWS = [
   "deep-interview",
   "ralplan",
@@ -112,15 +108,6 @@ function chip(row: Row): WorkflowChip | undefined {
   };
 }
 
-/**
- * One `session.progress` page item, or undefined when it is not a
- * `gjc.project_progress.v1` snapshot.
- *
- * Shape: gjc 0.19.0 `progress/progress-snapshot.ts` (`toProjectProgressSnapshot`).
- * A malformed story, workflow or chip is dropped on its own and the rest of the
- * snapshot still counts. Malformed ultragoal counts drop the whole ledger, since
- * a partial count would misstate progress.
- */
 export function parseSessionProgress(value: unknown): SessionProgress | undefined {
   const snapshot = record(value);
   if (!snapshot || snapshot.schema !== SESSION_PROGRESS_SCHEMA) return undefined;

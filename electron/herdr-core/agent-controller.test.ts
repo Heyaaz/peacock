@@ -168,7 +168,6 @@ describe("HerdrAgentController sessions", () => {
     const omp = await controller.createTerminalSession({ title: "o", workspace: directory, agentKind: "omp" });
     const shell = await controller.createTerminalSession({ title: "s", workspace: directory, agentKind: "shell" });
     expect(claude.surfaces).toEqual(["terminal"]);
-    // omp's chat is its RPC session, so its terminal session shows only the terminal
     expect(omp.surfaces).toEqual(["terminal"]);
     expect(claude.capabilities).toMatchObject({ send: false, cancel: true, approvals: false, attachments: false, streaming: false, goal: false, git: true });
     expect(shell.surfaces).toEqual(["terminal"]);
@@ -187,7 +186,6 @@ describe("HerdrAgentController sessions", () => {
       ["antigravity", true],
       ["shell", false],
     ]);
-    // the listed rows say the same, and a status change does not take it back
     const listed = new Map((await controller.listSessions()).map((row) => [row.agentKind, row.capabilities?.git]));
     expect([...listed].sort()).toEqual([["antigravity", true], ["claude", true], ["codex", true], ["omp", true], ["shell", false]]);
   });
@@ -263,7 +261,6 @@ describe("HerdrAgentController git panel", () => {
       await controller.stageFiles(session.id, ["note.txt"]);
       expect((await controller.commitChanges(session.id, "add note")).files).toEqual([]);
       expect(gitIn(repo, "log", "-1", "--format=%s", worktree.branch).trim()).toBe("add note");
-      // the repository's own working tree is untouched
       expect(gitIn(repo, "log", "-1", "--format=%s", "main").trim()).toBe("seed");
       expect(existsSync(path.join(repo, "note.txt"))).toBe(false);
     } finally {
@@ -287,7 +284,6 @@ describe("HerdrAgentController git panel", () => {
 });
 
 describe("HerdrAgentController sessions in a worktree", () => {
-  /** A repository with one commit; its worktrees land beside it, inside its own parent folder. */
   function repository(): string {
     const parent = realpathSync(mkdtempSync(path.join(tmpdir(), "gajae-agents-repo-")));
     const repo = path.join(parent, "repo");
@@ -448,7 +444,6 @@ describe("HerdrAgentController status", () => {
     fixture.push("status", "t1", STATUS("idle"));
     fixture.push("status", "t1", STATUS("working"));
     fixture.push("status", "t1", STATUS("done"));
-    // a brief null keeps waiting; done is idle with the turn announced
     expect(fixture.statuses()).toEqual(["waiting", "idle", "running", "idle"]);
     expect(fixture.activities()).toEqual(["permission", "completed"]);
     expect(fixture.events.find((event) => event.type === "session.activity")).toEqual({
@@ -507,7 +502,6 @@ describe("HerdrAgentController status", () => {
     fixture.controller.onHook({ event: "SessionStart", session: session.id, payload: { session_id: "new-ref", transcript_path: "/t/new-ref.jsonl", source: "clear" } });
     expect(fixture.store.get(session.id)).toMatchObject({ agentSessionRef: "new-ref", transcriptPath: "/t/new-ref.jsonl" });
 
-    // once 7501 reports, hooks no longer move the status
     fixture.push("status", "t1", STATUS("working"));
     fixture.events.length = 0;
     fixture.controller.onHook({ event: "Stop", session: session.id, payload: {} });
@@ -594,7 +588,6 @@ describe("HerdrAgentController status", () => {
       readiness: { pollMs: 5, timeoutMs: 2000 },
       startTerminal: async (record) => {
         started.push(record.id);
-        // the terminal hc runs: bound, reported, and first showing Claude Code's trust dialog
         fixture.store.bindTerminal(record.id, { coreId: "core-1", terminalAddress: "t9" });
         await fixture.controller.launchPlan(fixture.store.get(record.id)!);
         await vi.waitFor(() => expect(fixture.hc.open).toHaveBeenCalled());
@@ -606,7 +599,6 @@ describe("HerdrAgentController status", () => {
     const sent = fixture.controller.sendWhenReady(session.id, "  Reply OK  ");
     await vi.waitFor(() => expect(started).toEqual([session.id]));
     await new Promise((resolve) => setTimeout(resolve, 40));
-    // nothing typed while the dialog waits on the user
     expect(fixture.calls.filter((call) => call.method === "terminal.send")).toEqual([]);
     fixture.push("status", "t9", STATUS("idle"));
     expect(await sent).toBe("prompt");

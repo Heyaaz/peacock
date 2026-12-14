@@ -17,33 +17,24 @@ import { codePairingInputs, codePairingPsk, linkPairingPsk } from "./pairing-key
 import { decodeHello, encodeReply, fitLanUrls, type Hello } from "./payloads.js";
 import type { StaticKey } from "./static-key.js";
 
-/**
- * What a host that speaks the hybrid kinds holds (contract v1.14): its signed suite record, and its static ML-KEM keys,
- * the current one and, during a rotation's grace, the previous one. A host without it reads hybrid kinds as unknown.
- */
 export interface HostSuite {
   readonly record: Uint8Array;
   readonly kemKeys: readonly KemKeyPair[];
 }
 
-/** A client's first message, read and authenticated by the host but not answered yet. */
 export interface ReadFlight {
-  /** The session's role, whichever kind byte carried it. */
   readonly role: SessionKind;
   readonly suite: "x25519" | "hybrid";
-  /** A typed-code pairing's CPace sid and share. */
   readonly cpace: { readonly sid: Uint8Array; readonly ya: Uint8Array } | undefined;
   readonly handshake: Handshake;
   readonly hello: Hello;
   readonly remoteStatic: Uint8Array;
 }
 
-/** What the host pairs with, chosen by its authorization; a session needs nothing. */
 export type HostPairingSecret =
   | { readonly mode: "code"; readonly code: string }
   | { readonly mode: "link"; readonly linkSecret: Uint8Array };
 
-/** Fixed randomness, for tests only (not exported from the package). */
 export interface HostFlightTestOptions {
   readonly ephemeralSecret?: Uint8Array;
   readonly cpaceScalar?: bigint;
@@ -57,12 +48,6 @@ const HYBRID_ROLES = {
   [HybridKind.SessionPqEph]: SessionKind.Session,
 } as const;
 
-/**
- * Reads a client's first message: splits it by kind, checks a typed code's CPace share before any Noise work, then
- * reads message 1 under the kind's prologue and decodes its payload. Nothing here depends on a pairing secret, so a
- * caller may refuse afterwards without having tested any code. Throws on any failure; a session-pq message naming no
- * static ML-KEM key this host holds throws 4414 before any KEM work.
- */
 export async function readClientFlight(
   bytes: Uint8Array,
   hostId: string,
@@ -125,11 +110,6 @@ function remoteOf(handshake: Handshake): Uint8Array {
   return remoteStatic;
 }
 
-/**
- * Answers an authorized first message: for a pairing, the psk from the secret the host chose (CPace for a typed code,
- * keyed by the code), then message 2 with the LAN URLs, preceded by `Yb` for a typed code. The suite record follows the
- * line for a hybrid kind and for a hello that carried `"pq":1`, and for nothing else (contract v1.14).
- */
 export async function answerClientFlight(
   flight: ReadFlight,
   hostId: string,

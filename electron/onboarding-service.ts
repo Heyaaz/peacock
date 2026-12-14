@@ -13,7 +13,6 @@ import { GjcSignIn, type SpawnSignIn } from './gjc-sign-in.js'
 import { hasNoAvailableModels } from './provider-login.js'
 
 export interface OnboardingServiceOptions {
-  /** False for scripted smokes: nobody is setting anything up. */
   enabled: boolean
   isDone(): boolean
   markDone(): void
@@ -23,30 +22,17 @@ export interface OnboardingServiceOptions {
   install(
     onProgress: (progress: GjcInstallProgress) => void,
   ): Promise<GjcInstallResult>
-  /** Points the runtime at the new GJC and reconnects. A failure here does not undo the install. */
   reconnect(): Promise<void>
-  /** Saves the provider's model profile as the runtime default and reconnects; only a failed save rejects. */
   applyModelPreset(preset: string): Promise<void>
   openExternal(url: string): Promise<void>
   spawn?: SpawnSignIn
-  /** The agent new sessions open, once one is chosen (settings `newSession`). */
   newSession(): NewSessionChoice | undefined
-  /** Saves the agent first-run setup chose as what new sessions open. */
   chooseNewSession(choice: NewSessionChoice): void
-  /** Every agent and whether it is installed here (GJC included). */
   listAgents(): Promise<AgentAvailability[]>
 }
 
-/**
- * First-run setup: choose the agent new sessions open, from the ones installed
- * here (P5: GJC is one choice, not a requirement). Only GJC goes on: install it,
- * then sign in to one provider, all through GJC's own release binary and its own
- * login command. Done once, it stays done, so a Mac already set up from the
- * terminal never sees it.
- */
 export class OnboardingService {
   private signIn: GjcSignIn | undefined
-  /** Set from the call until its process exits, so a second call cannot race the first. */
   private signingIn = false
   private cancelRequested = false
 
@@ -59,16 +45,10 @@ export class OnboardingService {
     return this.gjcStep(choice.agentKind)
   }
 
-  /** The agents first-run setup offers, each with whether it is installed. */
   listAgents(): Promise<AgentAvailability[]> {
     return this.options.listAgents()
   }
 
-  /**
-   * Makes `agentKind` what new sessions open, on its first screen, and answers what
-   * setup still has to do: nothing for an agent that is installed, GJC's install or
-   * sign-in for GJC.
-   */
   async chooseAgent(agentKind: unknown): Promise<OnboardingStep | null> {
     if (!isAgentKindId(agentKind)) throw new Error('Unknown agent')
     if (agentKind !== 'gjc') {
@@ -79,7 +59,6 @@ export class OnboardingService {
     return this.gjcStep(agentKind)
   }
 
-  /** What GJC still needs when it is the chosen agent; any other agent needs nothing more. */
   private async gjcStep(agentKind: AgentKindId): Promise<OnboardingStep | null> {
     if (agentKind !== 'gjc') {
       this.options.markDone()
@@ -89,12 +68,10 @@ export class OnboardingService {
     if (!gjc) return 'install'
     const noModels = await hasNoAvailableModels(this.options.run, gjc)
     if (noModels === true) return 'sign-in'
-    // An unknown listing is not evidence that setup is complete; retry later.
     if (noModels === false) this.options.markDone()
     return null
   }
 
-  /** Whether GJC is installed but has no available models. False when setup is off or the listing is unknown. */
   async needsSignIn(): Promise<boolean> {
     if (!this.options.enabled) return false
     const gjc = await this.options.locateGjc()
@@ -111,16 +88,10 @@ export class OnboardingService {
     const { version } = await this.options.install((progress) =>
       emit({ type: 'install-progress', ...progress }),
     )
-    // GJC is installed either way. A runtime that then fails to attach shows that
-    // on its own connection state, which is where the user can retry it.
     await this.options.reconnect().catch(() => undefined)
     return { version }
   }
 
-  /**
-   * Signs in to one provider. Change the default model only when the pre-login
-   * catalog was confirmed empty, preserving the user's model when it is unknown.
-   */
   async startSignIn(
     providerId: string,
     emit: (event: OnboardingEvent) => void,

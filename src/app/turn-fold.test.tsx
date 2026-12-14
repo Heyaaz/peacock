@@ -50,7 +50,6 @@ describe("turnFolds", () => {
   });
 
   it("counts a refused call apart from a failed one", () => {
-    // Both used to be one failure count, so a call the person turned down read as a breakage in the row.
     const items = [
       user("u1", "10:00"), tool("t1", "failed"), tool("t2", "denied"), tool("t3", "denied"), answer("a1", "10:04"),
     ];
@@ -81,7 +80,6 @@ describe("turnFolds", () => {
     expect(open("rejected")).toEqual([]);
     for (const status of ["answered", "closed"] as const)
       expect(turnFolds([user("u1"), tool("t1"), question("q1", status), answer("a1")], true)).toHaveLength(1);
-    // A diagnostic row nobody can answer is not waiting on anyone.
     expect(turnFolds([user("u1"), tool("t1"), question("q1", "pending", false), answer("a1")], true)).toHaveLength(1);
   });
 
@@ -95,18 +93,14 @@ describe("turnFolds", () => {
   });
 
   it("keeps the replies that run into the final answer out of the fold", () => {
-    // A table the model wrote in one reply and a closing line in the next are one answer.
     const items = [user("u1", "10:00"), tool("t1"), answer("a0", "10:02"), answer("a1", "10:05")];
     expect(turnFolds(items, true)).toEqual([
       { id: "u1", start: 1, end: 2, minutes: 5, failedCount: 0, deniedCount: 0 },
     ]);
-    // A step between two replies makes the earlier one words on the way, which fold.
     const withStep = [user("u1"), tool("t1"), answer("a0"), tool("t2"), answer("a1")];
     expect(turnFolds(withStep, true)[0]).toMatchObject({ start: 1, end: 4 });
-    // A thought between replies stays beside them; one ahead of the first reply is work.
     const thinking = [user("u1"), thought("r0"), tool("t1"), answer("a0"), thought("r1"), answer("a1")];
     expect(turnFolds(thinking, true)[0]).toMatchObject({ start: 1, end: 3 });
-    // Replies and nothing before them have no work to fold.
     expect(turnFolds([user("u1"), answer("a0"), answer("a1")], true)).toEqual([]);
   });
 
@@ -231,7 +225,6 @@ describe("Transcript turn folds", () => {
     expect(view.querySelector(".turn-fold-failed")).toBeNull();
     expect(view.querySelector(".turn-fold-denied")?.textContent).toBe("거절 2개");
     expect(view.querySelector(".turn-fold button")?.textContent).not.toContain("실패");
-    // Both, side by side, when a turn had both.
     await act(async () => root?.unmount());
     host?.remove();
     const both = await render([

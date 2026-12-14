@@ -54,7 +54,6 @@ describe("an approval card's number keys in a conversation", () => {
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-    // happy-dom lays nothing out: give the virtualizer a viewport and rows it can measure.
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 800 });
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
@@ -107,8 +106,6 @@ describe("an approval card's number keys in a conversation", () => {
   it("still answers after a click on the conversation's text, which leaves the focus on the page", async () => {
     const scroller = await render();
     expect(host?.querySelector("button[data-approval-option]")).not.toBeNull();
-    // A click on a message or the empty part of a card focuses the nearest focusable ancestor, or
-    // <body>. The conversation is not one, so the focus stays where it was.
     expect(scroller.hasAttribute("tabindex")).toBe(false);
     await act(async () => scroller.querySelector<HTMLElement>(".message-body")?.click());
     expect(document.activeElement).toBe(document.body);

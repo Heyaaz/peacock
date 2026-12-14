@@ -1,11 +1,6 @@
 import type { WorktreeRemovalOutcome } from "../../shared/agent-contract";
 import { t } from "../i18n";
 
-/**
- * What the window says about a session's worktree after the user asked for it to be removed
- * with the session, when it did not all go as asked; undefined when the worktree is gone.
- * The session is deleted either way, and the line says only what is still on disk.
- */
 export function worktreeRemovalMessage(outcome: WorktreeRemovalOutcome): string | undefined {
   const detail = outcome.detail ? ` ${outcome.detail}` : "";
   if (outcome.status === "removed")

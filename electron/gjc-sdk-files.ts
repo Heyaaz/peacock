@@ -24,16 +24,7 @@ import { execFile, redactSensitiveText } from "./gjc-sdk-foundation.js";
 import { resolveTranscriptBodyArtifact } from "./transcript-body-preview.js";
 import path from "node:path";
 
-/**
- * Identity a cache can trust across an in-place rewrite.
- *
- * Size and mtime are not enough: a writer that restores the modification time
- * after replacing a file's contents leaves both unchanged. ctime moves on every
- * write and cannot be set back through the ordinary file APIs, so including it
- * keeps a same-size overwrite from looking like the previous parse.
- */
 export function statsRevision(info: Stats): string {
-  // The type bundled with this repo still names only the millisecond fields.
   const precise = info as Stats & { mtimeNs?: bigint; ctimeNs?: bigint };
   const mtime =
     precise.mtimeNs === undefined
@@ -48,7 +39,6 @@ export function statsRevision(info: Stats): string {
 
 const SHARED_TRANSCRIPT_CACHE_LIMIT = 8;
 
-/** The controller members artifact storage, file preview and transcript file reads touch. */
 export interface FilesHost {
   readonly transcripts: Map<string, TranscriptItem[]>;
   getTranscript(sessionId: string): Promise<TranscriptItem[]>;
@@ -94,9 +84,6 @@ export async function readArtifact(
   if (!/^[A-Za-z0-9._-]+$/.test(artifactId))
     throw new Error("Invalid artifact id");
   if (artifactId.startsWith(TRANSCRIPT_BODY_ARTIFACT_PREFIX)) {
-    // The installed array is authoritative. Only load it when this window has
-    // not read the session yet; `getTranscript` clones every row, and opening a
-    // large tool body should not copy the whole history each time.
     if (!host.transcripts.has(sessionId))
       await host.getTranscript(sessionId);
     const content = resolveTranscriptBodyArtifact(
@@ -349,10 +336,6 @@ export async function locateSharedTranscriptFile(
   const configuredAgentDirectory = path.resolve(
     process.env.GJC_CODING_AGENT_DIR ?? path.join(homedir(), ".gjc/agent"),
   );
-  // GJC canonicalizes the workspace and the transcript path before matching a
-  // resume target. `/tmp` and `/private/tmp` name one directory but compare as
-  // two, so an agent directory reached through a symlinked temp root produced
-  // `lifecycle_input_refused` for a transcript that was right there.
   const agentDirectory = await realpath(configuredAgentDirectory).catch(
     () => configuredAgentDirectory,
   );
@@ -368,10 +351,6 @@ export async function locateSharedTranscriptFile(
         .filter((entry) => entry.isFile() && entry.name.endsWith(suffix))
         .map((entry) => path.join(directory, entry.name));
       if (candidates.length === 0) continue;
-      // A re-host writes a new timestamped session file and leaves the older ones
-      // in place, so the current generation is the newest match rather than
-      // whichever the directory listing happens to return first. Handing GJC a
-      // stale file made `session.delete` refuse with an unknown outcome.
       const stamped = await Promise.all(
         candidates.map(async (candidate) => ({
           candidate,
@@ -390,12 +369,6 @@ export async function locateSharedTranscriptFile(
   return undefined;
 }
 
-/**
- * Parsed envelopes for an append-only transcript, reusing the previous parse
- * and reading only the appended tail. Re-parsing the whole file on every write
- * cost ~24ms per sync on a 14MB transcript, which several subagents writing at
- * once turned into visible lag.
- */
 export async function readTranscriptEnvelopes(
   host: FilesHost,
   filePath: string,
@@ -408,15 +381,12 @@ export async function readTranscriptEnvelopes(
   ): string => {
     const text = carry + chunk;
     const lines = text.split("\n");
-    // A write can land mid-line, so the trailing fragment is held back until
-    // the newline that completes it arrives.
     const tail = lines.pop() ?? "";
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
         target.push(JSON.parse(line) as Record<string, unknown>);
       } catch {
-        // A torn or malformed line is skipped, matching the full-file parse.
       }
     }
     return tail;
@@ -432,16 +402,11 @@ export async function readTranscriptEnvelopes(
     previous.inode === inode;
 
   if (sameFile && previous.revision === revision) {
-    // An unchanged file is still a read, and the eviction order is what decides
-    // which transcript survives. Returning early without touching it made the
-    // most frequently polled session look like the stalest one.
     previous.bytesRead = 0;
     rememberTranscriptRead(host, filePath, previous);
     return previous.envelopes.slice();
   }
 
-  // Only growth is safe to append to. A rewrite that happens to keep the same
-  // size has to go through the full parse; the revision above tells them apart.
   if (sameFile && info.size > previous.size) {
     const handle = await open(filePath, "r");
     try {
@@ -483,7 +448,6 @@ export async function readTranscriptEnvelopes(
   return envelopes.slice();
 }
 
-/** Caches a parsed transcript, evicting the least recently read one past the limit. */
 function rememberTranscriptRead(
   host: FilesHost,
   filePath: string,
@@ -497,8 +461,6 @@ function rememberTranscriptRead(
     bytesRead: number;
   },
 ): void {
-  // Re-inserting moves the key to the end, so the first key is always the one
-  // read longest ago.
   host.sharedTranscriptReads.delete(filePath);
   host.sharedTranscriptReads.set(filePath, entry);
   while (
@@ -511,7 +473,6 @@ function rememberTranscriptRead(
   }
 }
 
-/** GJC's `diff.list_files` rows: one `diff --git` section per file. */
 function changedFilesFromRows(rows: unknown[]): DiffSnapshot["files"] {
   return rows.flatMap((row) => {
     if (!row || typeof row !== "object") return [];
@@ -525,7 +486,6 @@ function changedFilesFromRows(rows: unknown[]): DiffSnapshot["files"] {
   });
 }
 
-/** Splits `git diff` output into files the way GJC's `diff.list_files` does. */
 export function changedFilesFromDiff(stdout: string): DiffSnapshot["files"] {
   return stdout
     .split(/^diff --git /mu)
@@ -540,14 +500,6 @@ export function changedFilesFromDiff(stdout: string): DiffSnapshot["files"] {
 const NESTED_REPOSITORY_LIMIT = 24;
 const NESTED_DIFF_MAX_BYTES = 1024 * 1024;
 
-/**
- * The changes of the repositories directly inside a workspace that is not one.
- *
- * A folder of checkouts (one per app, say) is a common workspace, and GJC's diff
- * runs `git diff` in the workspace alone, where it fails. This runs the same
- * `git diff` in each child repository, with prefixes that keep every path relative
- * to the workspace. Undefined means there is no child repository either.
- */
 async function nestedRepositoryChanges(workspace: string): Promise<DiffSnapshot["files"] | undefined> {
   const entries = await readdir(workspace, { withFileTypes: true }).catch(() => []);
   const repositories: string[] = [];
@@ -585,8 +537,6 @@ export async function getDiff(host: FilesHost, sessionId: string): Promise<DiffS
     refreshedAt: new Date().toISOString(),
     ...(error ? { error } : {}),
   });
-  // Decided here rather than from GJC's refusal: the CLI reports its
-  // not_git_repository error only as a generic operation failure.
   if (!(await insideGitWorkTree(workspace))) {
     const nested = await nestedRepositoryChanges(workspace);
     return nested
@@ -595,7 +545,6 @@ export async function getDiff(host: FilesHost, sessionId: string): Promise<DiffS
   }
   try {
     await host.ensureAttached(sessionId, false);
-    // Strict: a failed query used to read as "no changed files".
     return snapshot(changedFilesFromRows(
       await host.querySessionItems(sessionId, "diff.list_files", {}, { strict: true }),
     ));

@@ -1,19 +1,3 @@
-/**
- * Drives the built app against a real GJC runtime and records evidence per journey.
- *
- * Unlike the other smoke scripts nothing here is mocked except two things a script cannot
- * do for a person: the interactive `screencapture` region picker and the native
- * confirmation dialog. Everything else is the app's own path: real window, real preload
- * bridge, real GJC child processes, real git, real Tray and Dock badge.
- *
- *   LIVE_ROOT=<fresh dir> LIVE_AGENT_DIR=<isolated GJC agent dir> LIVE_PRESET=<profile> \
- *   LIVE_PRESET_B=<second profile> LIVE_PHASE=1 node scripts/live-journeys.cjs
- *   ... LIVE_PHASE=2 (relaunch against the same LIVE_ROOT) proves resuming a past session.
- *
- * Under Node it launches `electron .` with this file loaded into the main process through
- * NODE_OPTIONS, then prints one `LIVE_JOURNEYS ` report line. Evidence JSON and screenshots
- * land in $LIVE_ROOT/evidence.
- */
 const { spawn, execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -42,8 +26,6 @@ function launch() {
     git('commit', '-qm', 'init')
   }
   fs.writeFileSync(path.join(userData, 'agent-control-desktop-state.json'), JSON.stringify({ environmentReady: true }))
-  // The remote service shells out to `tailscale` by name. A stub first on PATH keeps the
-  // journey from ever reading or rewriting the owner's real Tailscale Serve mapping.
   const fakeBin = path.join(root, 'fake-bin')
   fs.mkdirSync(fakeBin, { recursive: true })
   fs.writeFileSync(path.join(fakeBin, 'tailscale'), '#!/bin/sh\necho "tailscale is not installed (live-journeys stub)" >&2\nexit 127\n', { mode: 0o755 })
@@ -117,7 +99,7 @@ function drive() {
   syncBuiltinESMExports()
 
   const confirmations = []
-  let confirmAnswer = 0 // 0 is Cancel, 1 is Continue in the native dialog
+  let confirmAnswer = 0
   const showMessageBox = dialog.showMessageBox.bind(dialog)
   dialog.showMessageBox = async (...args) => {
     const options = args.at(-1)

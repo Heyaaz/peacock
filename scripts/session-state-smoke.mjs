@@ -16,7 +16,6 @@ try {
   if (!row || row.status !== 'idle') throw new Error('Target must be an existing idle session; no controls were sent');
   const started = events.length;
   await controller.getTranscriptPage(sessionId);
-  // The real SDK performs repeated bounded catch-up reads during this interval.
   for (let i = 0; i < 10; i++) {
     await controller.listSessions();
     await new Promise(resolve => setTimeout(resolve, 1000));

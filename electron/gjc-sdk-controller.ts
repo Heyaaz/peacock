@@ -271,7 +271,6 @@ import {
 
 export * from "./gjc-sdk-foundation.js";
 
-/** Every feature module's host interface, satisfied by the one object the controller builds. */
 type ControllerHost =
   QuestionHost &
   CommandPaletteHost &
@@ -617,7 +616,6 @@ export class GjcSdkController extends GjcSdkState {
     return reconfigure(this.host, preferences);
   }
 
-  /** The title the session list shows, cut to one readable line. */
   sessionTitle(sessionId: string): string | undefined {
     const title = this.sessions.get(sessionId)?.title.replace(/\s+/gu, " ").trim();
     if (!title) return undefined;
@@ -625,9 +623,6 @@ export class GjcSdkController extends GjcSdkState {
   }
 
   async listSessions(): Promise<AgentSession[]> {
-    // Yield during the short steering request, not the whole prompt lifetime.
-    // A prompt can run for minutes; freezing discovery for that entire interval
-    // hides every CLI session opened while the desktop is working.
     if (this.lastDiscovered.length > 0 && this.pendingSteers.size > 0)
       return this.lastDiscovered.map((session) => ({ ...session }));
     if (this.discoveryInFlight) return this.discoveryInFlight;
@@ -823,14 +818,7 @@ export class GjcSdkController extends GjcSdkState {
     this.appendTranscript(message);
   }
 
-  // Waiting work is hidden from the transcript only while it is still waiting.
-  // The count is what makes this correct: two identical queued requests must
-  // survive one being consumed, and the last release must un-hide the bubble so a
-  // consumed steer reads like any other user message.
 
-  // The authoritative queue is the only thing that says what is still waiting.
-  // Anything the app once hid but GJC no longer lists has been consumed, so its
-  // suppression is dropped and the message becomes a visible user bubble.
 
   steerSession(
     sessionId: string,
@@ -952,7 +940,6 @@ export class GjcSdkController extends GjcSdkState {
     return this.workspaceFiles.list(this.repoFor(sessionId));
   }
 
-  /** The real path of a file an `@` mention names in the session workspace. */
   resolveWorkspaceFile(sessionId: string, relativePath: string): Promise<string> {
     return resolveWorkspaceFile(this.repoFor(sessionId), relativePath);
   }
@@ -1017,7 +1004,6 @@ export class GjcSdkController extends GjcSdkState {
     return deleteSession(this.host, sessionId, options);
   }
 
-  /** Another GJC holding the session open, which deleting it would have to stop. */
   sessionHostElsewhere(
     sessionId: string,
     options?: { reuseUnchangedIndex?: boolean },
@@ -1058,7 +1044,6 @@ export class GjcSdkController extends GjcSdkState {
     disposeController(this.host);
   }
 
-  /** The workspace a session's CLI calls must resolve against. */
   private repoFor(sessionId: string): string {
     return this.sessionCwds.get(sessionId) ?? this.workspace;
   }

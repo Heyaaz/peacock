@@ -55,7 +55,6 @@ const row = (id: string, workspace: string, extra: Partial<AgentSession> = {}): 
 const event = { sender: { id: 5 } } as unknown as IpcMainInvokeEvent;
 const exists = (repo: string, branch: string) => git(repo, "branch", "--list", branch).trim() !== "";
 
-/** A session in a worktree this app made, and the removal that sees it and whatever else is listed. */
 async function setup(options: { others?: (worktree: ManagedWorktree, repo: string) => AgentSession[]; answer?: boolean; branch?: string; existing?: boolean } = {}) {
   const { parent, repo } = repository();
   if (options.existing) git(repo, "branch", options.branch!);

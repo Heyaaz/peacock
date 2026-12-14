@@ -26,14 +26,10 @@ export function useProjectModel(
   collapsedProjects: ReadonlySet<string>,
 ) {
   const language = useLanguage();
-  // Git project roots, as the main process resolved them. Empty until that answer
-  // arrives, and empty forever in a renderer with no desktop bridge; the grouping
-  // falls back to workspace paths in that case rather than dropping sessions.
   const [projectResolutions, setProjectResolutions] = useState<
     ProjectPathResolution[]
   >([]);
 
-  // Only local workspaces are resolved against the local filesystem and git.
   const workspaceKey = useMemo(
     () =>
       [...new Set(sessions.filter((session) => !session.machineId).map(projectPathOf))]
@@ -59,8 +55,6 @@ export function useProjectModel(
     () => buildProjectGroups(sessions, projectResolutions),
     [sessions, projectResolutions],
   );
-  // A project whose last session was deleted must not leave the rail filtered by a
-  // row that no longer exists.
   const activeProjectId = useMemo(
     () => resolveProjectSelection(selectedProjectId, projectGroups),
     [selectedProjectId, projectGroups],
@@ -73,7 +67,6 @@ export function useProjectModel(
     () => sessionsOfProject(sessions, projectGroups, activeProjectId),
     [sessions, projectGroups, activeProjectId],
   );
-  // One chosen project has nothing to section by project/machine, so the rail reads by state.
   const projectOf = useMemo(() => {
     if (activeProjectId !== ALL_PROJECTS_ID || grouping === "status") return undefined;
     if (grouping === "machine") {
@@ -102,10 +95,7 @@ export function useProjectModel(
           ...(project.machineId ? { machineId: project.machineId } : {}),
         });
     return (session: AgentSession) => refs.get(session.id);
-    // `language` ensures `t("이 Mac")` recomputes immediately on language switch.
   }, [grouping, activeProjectId, projectGroups, language]);
-  // The digits the main process sends for ⌘1-⌘9 index this list, so it has to be the
-  // rail's own order: the same rows the rail lists, sectioned the same way.
   const shortcutSessions = useMemo(
     () =>
       sessionListModel(

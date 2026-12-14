@@ -30,21 +30,16 @@ declare global {
     readonly remote: RemoteDesktopBridge;
     readonly productivity: ProductivityDesktopBridge;
     readonly automations: AutomationDesktopBridge;
-    /** Pull request watches (#256); absent from an older main. */
     readonly watch?: WatchDesktopBridge;
     readonly repo: RepoDesktopBridge;
     readonly parallel: ParallelDesktopBridge;
     readonly terminal: TerminalDesktopBridge;
     readonly quickInput: QuickInputDesktopBridge;
-    /** Absent from an older main or a window without first-run setup. */
     readonly onboarding?: OnboardingDesktopBridge;
-    /** omp's sign-in for the settings; absent from an older main. */
     readonly ompAccounts?: OmpAccountsDesktopBridge;
-    /** What each subscription has left, read from local traces. */
     readonly usage?: ModelUsageDesktopBridge;
     /** Doriterm-compatible E2EE multi-machine mesh & host uplink bridge. */
     readonly mesh?: MeshDesktopBridge;
-    /** Embedded Chromium WebContentsView browser pane bridge. */
     readonly browserPane?: BrowserPaneDesktopBridge;
     onCycleEffort(listener: () => void): () => void;
     onAbortRun(listener: () => void): () => void;

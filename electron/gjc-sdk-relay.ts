@@ -5,11 +5,9 @@ export interface RelayTransport {
   executable: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
-  /** Per request. */
   timeoutMs?: number;
 }
 
-/** A response with `ok: false`: GJC answered, and the answer was no. */
 export class RelayRefusal extends Error {
   constructor(message: string, readonly code?: string) {
     super(message);
@@ -23,13 +21,6 @@ export interface Relay {
   close(): void;
 }
 
-/**
- * One authenticated connection to a session's host through `gjc sdk serve --stdio`.
- *
- * Every `gjc sdk session raw` call is a process and a connection of its own; a
- * relay keeps one open, for state GJC ties to the connection (staged images) and
- * for requests too frequent to pay a process each.
- */
 export function openRelay(transport: RelayTransport, sessionId: string): Relay {
   const child = spawn(transport.executable, ["sdk", "serve", "--stdio", "--session", sessionId], {
     cwd: transport.cwd,
@@ -131,7 +122,6 @@ export function openRelay(transport: RelayTransport, sessionId: string): Relay {
     query: (query, input = {}) => request(query, (id) => ({ type: "query_request", id, query, input })),
     close(): void {
       clearTimeout(handshake);
-      // Only the relay is ours; the session host it attached to keeps running.
       child.kill("SIGTERM");
     },
   };

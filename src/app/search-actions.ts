@@ -13,16 +13,12 @@ export interface SearchAction {
   id: string;
   title: string;
   subtitle?: string;
-  /** Extra words that should find it (an agent's id, an English name). */
   keywords?: string;
-  /** The right-hand label; a shortcut when there is one. */
   shortcut?: string;
-  /** A new session's agent and screen, when the action opens one. */
   agentKind?: AgentKindId;
   surface?: SessionSurface;
 }
 
-/** Actions matching every word of the query, in the order the shell gave them. */
 export function filterSearchActions(
   actions: readonly SearchAction[],
   query: string,

@@ -5,10 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { withMentionText } from "../composer-mentions";
 import { Composer, saveComposerQueue, type ComposerProps } from "./composer";
 
-/**
- * `@` on a phone (design M6): the host suggests a local session's file names, and the chosen
- * name goes into the draft as text. Nothing of the Mac is attached from a phone.
- */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

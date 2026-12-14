@@ -7,22 +7,11 @@ import { DesktopIntegration } from '../dist-electron/electron/desktop-integratio
 import { desktopStatusRenderer } from '../dist-electron/electron/desktop-status.js'
 import { electronStatusSurface, menuBarIcon } from '../dist-electron/electron/desktop-status-surface.js'
 
-/**
- * Drives the real menu bar item and Dock badge from synthetic session events.
- *
- * The model is unit tested; this proves the Electron adapter applies it: a real
- * Tray with a template image, its title, the menu it actually holds, the click
- * routing, and `app.dock.getBadge()`.
- *
- * Run with `npm run desktop:menu-bar-smoke` after a build. Exits non-zero on any
- * regression.
- */
 const appPath = path.resolve(import.meta.dirname, '..')
 const iconPath = path.join(appPath, 'src/assets/peacock-menubar-Template.png')
 
 app.setName('Peacock Menu Bar Smoke')
 
-// Tray has no getter for its menu, so the smoke reads the one the adapter set.
 let liveTray
 let liveMenu
 const setContextMenu = Tray.prototype.setContextMenu

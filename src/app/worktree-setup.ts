@@ -22,11 +22,6 @@ function copyReason(reason: string): string {
   }
 }
 
-/**
- * What the window says when a new worktree's setup did not go as asked. The session was
- * created either way, and the line says so: the user has to know the worktree may be missing
- * a file or a dependency, not that the session is lost.
- */
 export function worktreeSetupMessage(report: WorktreeSetupReport): string {
   const parts = [t("새 worktree를 준비하는 중 문제가 있었습니다. 세션은 그대로 열었습니다.")];
   if (report.copyProblems && report.copyProblems.length > 0)

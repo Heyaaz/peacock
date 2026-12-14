@@ -22,20 +22,15 @@ export type DiffRowKind = "add" | "del" | "context" | "hunk";
 
 export interface DiffRow {
   kind: DiffRowKind;
-  /** The line without its `+`/`-`/space mark; a hunk's header as written. */
   text: string;
-  /** The line's number before the change, when a hunk header gave a start. */
   oldLine?: number;
-  /** The line's number after the change. */
   newLine?: number;
 }
 
 export type DiffFileStatus = "changed" | "added" | "deleted" | "renamed";
 
 export interface DiffFile {
-  /** The path the change names (the new one for a rename); empty for a diff that names none. */
   path: string;
-  /** The path before, for a rename. */
   from?: string;
   status: DiffFileStatus;
   rows: DiffRow[];
@@ -47,7 +42,6 @@ export interface ParsedDiff {
   files: DiffFile[];
   added: number;
   removed: number;
-  /** Rows across every file, hunk headers included. */
   rowCount: number;
 }
 
@@ -57,31 +51,25 @@ const HEADER_ONLY =
   /^(index |similarity index|dissimilarity index|rename (?:from|to) |copy (?:from|to) |old mode|new mode|Binary files )/u;
 const DEV_NULL = "/dev/null";
 
-/** A path as a header writes it: no `a/` or `b/`, no timestamp after a tab, no quotes. */
 function headerPath(header: string): string {
   const path = (header.split("\t")[0] ?? "").trim().replace(/^"|"$/gu, "");
   return path === DEV_NULL ? path : path.replace(/^[ab]\//u, "");
 }
 
-/** Whether a language label on a fenced block names a diff. */
 export function isDiffLanguage(language: string | undefined): boolean {
   return language !== undefined && /^(?:diff|patch|udiff)$/iu.test(language);
 }
 
 export function parseUnifiedDiff(text: string): ParsedDiff {
   const lines = text.replace(/\r\n?/gu, "\n").split("\n");
-  // The line ending after the last line is not a line.
   if (lines.at(-1) === "") lines.pop();
 
   const files: DiffFile[] = [];
   let file: DiffFile | undefined;
-  // Where the next old and new line are numbered from, once a hunk header has said.
   let oldLine: number | undefined;
   let newLine: number | undefined;
-  // How many lines the hunk header said are still to come, on each side.
   let oldLeft = 0;
   let newLeft = 0;
-  // The `+++` line that went with the `---` just read.
   let consumed = -1;
 
   const begin = (path = "", from?: string): DiffFile => {
@@ -101,8 +89,6 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
 
   for (const [index, line] of lines.entries()) {
     if (index === consumed) continue;
-    // A line of a hunk's body starts with its mark, so `diff --git` is a header wherever it
-    // stands, even where the last hunk's header over-counted its lines.
     const git = GIT_HEADER.exec(line);
     if (git) {
       begin(headerPath(git[2] ?? ""), headerPath(git[1] ?? ""));
@@ -110,13 +96,10 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
     }
     const next = lines[index + 1] ?? "";
     const counted = oldLeft > 0 || newLeft > 0;
-    // Inside a counted hunk body `---` is a removed line, unless a hunk header follows the
-    // `+++` line: then it is the next file's header and the counts were wrong.
     if (!counted || HUNK.test(lines[index + 2] ?? "")) {
       if (line.startsWith("--- ") && next.startsWith("+++ ")) {
         const from = headerPath(line.slice(4));
         const to = headerPath(next.slice(4));
-        // After `diff --git` these name the same file; otherwise they start one.
         const target = file && file.rows.length === 0 ? file : begin();
         if (to === DEV_NULL) {
           target.path = from;
@@ -147,8 +130,6 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
 
     const hunk = HUNK.exec(line);
     if (hunk) {
-      // A hunk header starts a hunk even where the last one's counts were wrong: no line of
-      // code starts with `@@ -`, since every one starts with its mark.
       const at = file ?? begin();
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[3]);
@@ -157,13 +138,11 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
       at.rows.push({ kind: "hunk", text: line });
       continue;
     }
-    // "\ No newline at end of file" is about the patch, not the code.
     if (line.startsWith("\\")) continue;
 
     const at = file ?? begin();
     const mark = line.charAt(0);
     const kind: DiffRowKind = mark === "+" ? "add" : mark === "-" ? "del" : "context";
-    // A context line keeps what follows its space; a line with no mark at all is kept whole.
     const body = mark === "+" || mark === "-" || mark === " " ? line.slice(1) : line;
     const row: DiffRow = { kind, text: body };
     if (kind !== "add" && oldLine !== undefined) {
@@ -189,19 +168,15 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
   };
 }
 
-/** The number a row shows in the gutter: its old number only when the line no longer exists. */
 export function diffRowNumber(row: DiffRow): number | undefined {
   return row.kind === "del" ? row.oldLine : row.newLine;
 }
 
-/** The last segment of a path, which is what a reader scans for; the whole path is a tooltip. */
 export function diffFileName(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
 }
 
-/** Rows shown before a long diff folds. */
 export const DIFF_FOLD_ROWS = 20;
-/** A fold that would hide fewer rows than this is not worth the click. */
 export const DIFF_FOLD_SLACK = 4;
 
 export interface DiffSlice {
@@ -209,13 +184,6 @@ export interface DiffSlice {
   rows: DiffRow[];
 }
 
-/**
- * The part of a diff shown while it is folded, and how many rows the fold hides.
- *
- * A file's own header counts as a row when there are several, so a diff of many small files
- * folds by what the eye has to cross, not by diff lines alone. Everything is shown when the
- * fold would hide almost nothing.
- */
 export function foldedDiff(
   diff: ParsedDiff,
   limit: number = DIFF_FOLD_ROWS,

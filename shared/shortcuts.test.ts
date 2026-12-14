@@ -44,7 +44,6 @@ describe("matchesShortcut", () => {
   });
 
   it("reads chords that Option or Shift would change from the physical key", () => {
-    // Option turns U into a dead key on macOS, so `key` is not "u".
     expect(
       matchesShortcut("toggleInbox", press("¨", { code: "KeyU", metaKey: true, altKey: true })),
     ).toBe(true);
@@ -53,7 +52,6 @@ describe("matchesShortcut", () => {
       matchesShortcut("sideChat", press("B", { code: "KeyB", metaKey: true, shiftKey: true })),
     ).toBe(true);
     expect(matchesShortcut("sideChat", press("b", { code: "KeyB", metaKey: true }))).toBe(false);
-    // no `code` on the event (the main process has none) never matches a code chord
     expect(matchesShortcut("sideChat", press("b", { metaKey: true, shiftKey: true }))).toBe(false);
   });
 
@@ -75,7 +73,6 @@ describe("matchesShortcut", () => {
   });
 
   it("reads ⌘B from the physical key, apart from ⌘⇧B, which is the side chat", () => {
-    // a Korean layout writes another letter for the B key, so the letter is not what is asked
     expect(matchesShortcut("toggleSidebar", press("ㅠ", { code: "KeyB", metaKey: true }))).toBe(true);
     expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB", metaKey: true }))).toBe(true);
     expect(matchesShortcut("toggleSidebar", press("B", { code: "KeyB", metaKey: true, shiftKey: true }))).toBe(false);
@@ -83,27 +80,21 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB" }))).toBe(false);
     expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB", ctrlKey: true }))).toBe(false);
     expect(matchesShortcut("toggleSidebar", press("b", { code: "KeyB", metaKey: true, altKey: true }))).toBe(false);
-    // no `code` on the event (the main process has none) never matches a code chord
     expect(matchesShortcut("toggleSidebar", press("b", { metaKey: true }))).toBe(false);
   });
 
   it("still answers the chords that worked before matching was exact, without listing them", () => {
-    // finding: ⌘⇧F and ⌃⇧F by letter, ⌥⌘F by position (Option makes the letter "ƒ")
     expect(matchesShortcut("findInConversation", press("f", { metaKey: true, shiftKey: true }))).toBe(true);
     expect(matchesShortcut("findInConversation", press("F", { ctrlKey: true, shiftKey: true }))).toBe(true);
     expect(matchesShortcut("findInConversation", press("ƒ", { code: "KeyF", metaKey: true, altKey: true }))).toBe(true);
     expect(matchesShortcut("findInConversation", press("f", { metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
-    // allowing: ⌘⇧↵ and ⌥⌘↵
     expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, shiftKey: true }))).toBe(true);
     expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, altKey: true }))).toBe(true);
     expect(matchesShortcut("approveTool", press("Enter", { metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
-    // rejecting: ⌘⇧⌫
     expect(matchesShortcut("rejectTool", press("Backspace", { metaKey: true, shiftKey: true }))).toBe(true);
     expect(matchesShortcut("rejectTool", press("Backspace", { metaKey: true, altKey: true }))).toBe(false);
-    // an alias never turns into another shortcut's chord
     expect(matchesShortcut("approveTool", press("Backspace", { metaKey: true, shiftKey: true }))).toBe(false);
     expect(matchesShortcut("rejectTool", press("Enter", { metaKey: true, shiftKey: true }))).toBe(false);
-    // and it is not a slot of its own: the slot index and the native menu only know the listed chords
     expect(matchedComboIndex("approveTool", press("Enter", { metaKey: true, shiftKey: true }))).toBeUndefined();
     expect(shortcutAccelerators("approveTool")).toEqual(["CommandOrControl+Return"]);
     expect(shortcutAccelerators("findInConversation")).toEqual(["CommandOrControl+F"]);
@@ -129,7 +120,6 @@ describe("matchesShortcut", () => {
     expect(sessionShortcutForInput(input("t"))).toEqual({ type: "new" });
     expect(sessionShortcutForInput(input("4"))).toEqual({ type: "select", index: 3 });
     expect(sessionShortcutForInput(input("Escape", false))).toEqual({ type: "abort" });
-    // ⌘K is the renderer's shortcut, not one of the session keys
     expect(sessionShortcutForInput(input("k"))).toBeUndefined();
   });
 });
@@ -255,7 +245,6 @@ describe("the registry and the handlers stay in step", () => {
     .map((file) => ({ file: path.relative(root, file), text: readFileSync(file, "utf8") }));
 
   it("reads every declared shortcut in a handler or in the native menu", () => {
-    // A row in the list that nothing acts on would promise a key that does nothing.
     const unread = SHORTCUTS.map((shortcut) => shortcut.id).filter(
       (id: ShortcutId) =>
         !sources.some(({ text }) =>
@@ -266,10 +255,6 @@ describe("the registry and the handlers stay in step", () => {
   });
 
   it("has no handler that checks a letter key, a physical key or an accelerator on its own", () => {
-    // A shortcut checked by hand never reaches the list. These are the spellings the
-    // handlers used before the registry; a new one must be declared in shared/shortcuts.ts
-    // and read through matchesShortcut instead. Keys that act inside one control (Enter,
-    // the arrows, Escape on a dialog's own field) are not shortcuts and are not looked for.
     const byHand = [
       /\.code\s*[!=]==\s*["'`](?:Key|Digit)/u,
       /toLowerCase\(\)\s*[!=]==\s*["'][a-z0-9/,.[\]]["']/u,

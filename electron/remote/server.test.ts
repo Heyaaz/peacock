@@ -26,7 +26,6 @@ afterEach(async () => {
 
 const CLAUDE_EMAIL = "owner@example.com";
 
-/** What the desktop reads, account name and all: nothing of it may reach a device as it is. */
 function rawUsage(): ModelUsageReport {
   return {
     readAt: new Date(0).toISOString(),
@@ -199,7 +198,6 @@ async function harness(
   options: {
     identity?: () => Promise<{ login: string } | undefined>;
     stalledStreamMs?: number;
-    /** Reuse an earlier harness's folder, as a host process restart does. */
     directory?: string;
   } = {},
 ): Promise<Harness> {
@@ -841,8 +839,6 @@ describe("remote server control idempotency", () => {
     const before = await post(first, device.token, REMOTE_API.messages("s-1"), body);
     expect(before.body).toMatchObject({ state: "completed", result: "prompt" });
     expect(first.host.calls).toEqual(["send:s-1"]);
-    // The same folder and device registry, a new process: only the receipt on disk
-    // can tell the retry what the first run did.
     await first.server.stop();
     const restarted = await harness({ directory: first.directory });
     const after = await post(restarted, device.token, REMOTE_API.messages("s-1"), body);
@@ -860,8 +856,6 @@ describe("remote server control idempotency", () => {
     expect((await post(first, device.token, REMOTE_API.messages("s-1"), body)).status).toBe(200);
     await first.server.stop();
     const restarted = await harness({ directory: first.directory });
-    // A retry minutes later is a new instruction: the phone's own request timeout
-    // is 15 seconds, so a receipt this old cannot belong to one still in flight.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 11 * 60_000);
     try {
@@ -889,11 +883,8 @@ describe("remote server control idempotency", () => {
     const second = post(base, device.token, REMOTE_API.messages("s-1"), body);
     for (let attempt = 0; attempt < 100 && finishes.length < 1; attempt += 1)
       await new Promise((resolve) => setTimeout(resolve, 5));
-    // Give a duplicate a chance to start the host instruction before releasing it.
     await new Promise((resolve) => setTimeout(resolve, 20));
     const started = [...base.host.calls];
-    // Release every run that did start so a failing (pre-fix) case cannot leave
-    // the two HTTP requests hanging.
     for (const finish of finishes) finish();
     const [firstResult, secondResult] = await Promise.all([first, second]);
     expect(started).toEqual(["send:s-1"]);
@@ -925,8 +916,6 @@ describe("remote server control idempotency", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     finish();
     const [firstResult, secondResult] = await Promise.all([first, second]);
-    // The first request owns the ID; the second receives its outcome and does not
-    // execute its own route.
     expect(firstResult.body).toMatchObject({ state: "completed", result: "prompt" });
     expect(secondResult.body).toEqual(firstResult.body);
     expect(base.host.calls).toEqual(["send:s-1"]);
@@ -994,7 +983,6 @@ describe("remote server revocation", () => {
     const stream = await SseReader.open(base.url(REMOTE_API.events), device.token, base.origin);
     const hello = await stream.next();
     expect(hello.event).toBe("hello");
-    // The instance lets a client distinguish a gap from a restarted event log.
     expect(typeof hello.data.instance).toBe("string");
     base.devices.revoke(device.deviceId);
     const revoked = await stream.next();
@@ -1078,8 +1066,6 @@ describe("remote server event stream", () => {
   it("delivers an event larger than the queue cap and keeps the device attached", async () => {
     const base = await harness();
     const device = await base.pair("view");
-    // A whole-history sync of a long session is one event over the 1 MiB cap. The
-    // device used to be dropped on it, and each reconnect replayed it into the same drop.
     base.server.publish(updated("x".repeat(1536 * 1024)));
     base.server.publish(updated("after-replay"));
     const stream = await SseReader.open(base.url(REMOTE_API.events), device.token, base.origin, 0);
@@ -1087,7 +1073,6 @@ describe("remote server event stream", () => {
     expect(replayedLarge.data).toMatchObject({ seq: 1 });
     const replayedNext = await stream.next(6000);
     expect(replayedNext.data).toMatchObject({ seq: 2 });
-    // The hello follows the replay, so its position is one the device really reached.
     const hello = await stream.next(6000);
     expect(hello.event).toBe("hello");
     expect(hello.data).toMatchObject({ seq: 2 });
@@ -1142,7 +1127,6 @@ describe("tailnet identity access", () => {
   const OWNER = "owner@example.com";
   const TAILNET = "100.101.102.103";
 
-  /** The headers Serve puts on a request from the owner's own device. */
   const serveHeaders = (login = OWNER, forwarded: string | null = TAILNET) => ({
     "tailscale-user-login": login,
     ...(forwarded === null ? {} : { "x-forwarded-for": forwarded }),
@@ -1180,8 +1164,6 @@ describe("tailnet identity access", () => {
   });
 
   it("refuses an identity claim that Serve did not forward", async () => {
-    // Without X-Forwarded-For there is no proof the request came through Serve at
-    // all: any local process can send a login header.
     const base = await harness({ identity: async () => ({ login: OWNER }) });
     const missing = await rawRequest(base, REMOTE_API.state, {
       headers: serveHeaders(OWNER, null),
@@ -1225,8 +1207,6 @@ describe("tailnet identity access", () => {
   });
 
   it("records the tailnet address Serve forwarded instead of loopback", async () => {
-    // Every peer reaches the server through the local tailscaled, so the socket
-    // address is 127.0.0.1; the device list is only useful with the real one.
     const base = await harness();
     const pairing = base.devices.issuePairingCode("view");
     const paired = await fetch(base.url(REMOTE_API.pair), {

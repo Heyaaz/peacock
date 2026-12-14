@@ -26,12 +26,9 @@ export function NotifyPromptCard({
   bridge = notificationBridge(),
   sample = showSampleNotification,
 }: {
-  /** The notification preferences as the window holds them now. */
   preferences: NotificationPreferences;
-  /** The preferences the host saved, so the window's copy follows. */
   onSaved?: (saved: NotificationPreferences) => void;
   bridge?: SettingsDesktopBridge;
-  /** Shows the sample notification; replaced in tests. */
   sample?: () => Promise<unknown>;
 }) {
   useLanguage();
@@ -45,12 +42,10 @@ export function NotifyPromptCard({
     setError("");
     try {
       const next = withNotificationsOn(preferences);
-      // Already on is the usual case: only the permission is left to ask for.
       if (next !== preferences) {
         const saved = await save.setNotificationPreferences(next);
         onSaved?.(saved);
       }
-      // The sample is the part macOS may refuse; it never keeps the card from being answered.
       void sample().catch(() => undefined);
       answerNotifyPrompt("enabled");
     } catch (cause) {

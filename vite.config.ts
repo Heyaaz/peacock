@@ -5,10 +5,6 @@ export function contentSecurityPolicy(development: boolean): string {
   if (development) {
     return "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src data: 'self'; connect-src 'self' http://127.0.0.1:5173 ws://127.0.0.1:5173 http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
   }
-  // `http://127.0.0.1:*` is the desktop event stream. It listens on an ephemeral port on
-  // loopback (`electron/desktop-event-stream.ts`), so the port cannot be named here, and
-  // the window's preload reads frames from it. Nothing else on the network is reachable:
-  // the origin is loopback, the scheme is http, and the port is whatever the stream took.
   return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src data: 'self'; connect-src http://127.0.0.1:* 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
 }
 
@@ -33,11 +29,9 @@ const cspPlugin = {
   },
 }
 
-// https://vite.dev/config/
 export default defineConfig({
   base: './',
   plugins: [react(), cspPlugin],
-  // The unpackaged smoke run loads this production bundle with ?backend=mock.
   define: {
     __GAJAE_INCLUDE_MOCK__: 'true',
   },

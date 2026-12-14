@@ -6,14 +6,12 @@ import { createCompositionAwareSender } from "./terminal-composition";
 
 const tick = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A host with a textarea that, like xterm's CompositionHelper, sends composed text from a 0 ms timeout. */
 function setup(fallbackMs?: number) {
   const host = document.createElement("div");
   const textarea = document.createElement("textarea");
   host.append(textarea);
   document.body.append(host);
   const sent: string[] = [];
-  // happy-dom leaves CompositionEvent.data empty, so the committed syllable is fixed here.
   textarea.addEventListener("compositionend", () => {
     setTimeout(() => sent.push("ㅋ"), 0);
   });

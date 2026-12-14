@@ -15,7 +15,6 @@ import {
 import { formatShortcut, shortcut } from "../../shared/shortcuts";
 import { t, useLanguage } from "../i18n";
 
-/** What the list can offer, in the order it is shown. */
 export type PanelLauncherItemId =
   | "browser"
   | "files"
@@ -26,10 +25,6 @@ export type PanelLauncherItemId =
   | "tree"
   | "handoff";
 
-/**
- * Each entry is offered only where its callback is given: the shell passes the ones this session
- * can use, under the conditions the header's own buttons used to have.
- */
 export interface PanelLauncherProps {
   onOpenBrowser?: () => void;
   onOpenFiles?: () => void;
@@ -37,11 +32,8 @@ export interface PanelLauncherProps {
   onOpenInspector?: () => void;
   onOpenSubagents?: () => void;
   onOpenSideChat?: () => void;
-  /** Opens a dialog, not a panel. */
   onOpenTree?: () => void;
-  /** Opens a dialog, not a panel. */
   onHandoff?: () => void;
-  /** Closes the list (Escape, the close button). */
   onClose: () => void;
 }
 
@@ -50,14 +42,9 @@ interface LauncherEntry {
   label: string;
   icon: ReactNode;
   onSelect: () => void;
-  /** The shortcut that does the same, printed at the end of the row. */
   hint?: string;
 }
 
-/**
- * The entries a set of callbacks stands for, in display order. The shell calls it too, to know
- * whether there is anything to list (a session with nothing to open has no panel button).
- */
 export function panelLauncherItems(props: Omit<PanelLauncherProps, "onClose">): PanelLauncherItemId[] {
   const offered: [PanelLauncherItemId, (() => void) | undefined][] = [
     ["browser", props.onOpenBrowser],
@@ -72,7 +59,6 @@ export function panelLauncherItems(props: Omit<PanelLauncherProps, "onClose">): 
   return offered.flatMap(([id, callback]) => (callback ? [id] : []));
 }
 
-/** The attributes the header's buttons carried that other code and the smoke scripts look for. */
 const MARKERS: Partial<Record<PanelLauncherItemId, Record<string, string>>> = {
   inspector: { "data-session-info": "" },
   handoff: { "data-handoff": "" },
@@ -93,7 +79,6 @@ export function PanelLauncher(props: PanelLauncherProps) {
   const listRef = useRef<HTMLUListElement>(null);
   const openerRef = useRef<Element | null>(null);
 
-  // The focus goes to the first entry, and comes back to the button that opened the list.
   useEffect(() => {
     openerRef.current = document.activeElement;
     listRef.current?.querySelector<HTMLButtonElement>("button[data-launcher-item]")?.focus();
@@ -183,11 +168,6 @@ export function PanelLauncher(props: PanelLauncherProps) {
   );
 }
 
-/**
- * The one button a header holds for every panel: it opens the list, or closes the panels (and the
- * list) that are open, and reads as pressed meanwhile. The chat's header and a terminal session's
- * both draw it, so the two cannot drift apart; the shell decides what pressing it does.
- */
 export function PanelToggleButton({ open, onClick }: { open: boolean; onClick: () => void }) {
   return (
     <button
@@ -204,10 +184,6 @@ export function PanelToggleButton({ open, onClick }: { open: boolean; onClick: (
   );
 }
 
-/**
- * The small button in an open panel's header that goes back to the list of panels: the panel
- * is replaced by the list, so another can be chosen.
- */
 export function PanelListButton({ onClick }: { onClick: () => void }) {
   return (
     <button

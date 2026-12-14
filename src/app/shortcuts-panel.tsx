@@ -9,11 +9,6 @@ import {
 } from "../../shared/shortcuts";
 import { t } from "../i18n";
 
-/**
- * A shortcut's keys, each its own cap: ⇧⌘B is three. A range prints its first and last chord
- * (⌘1 – ⌘9); the line `formatShortcut` makes is the label a screen reader hears instead of
- * the glyphs one by one.
- */
 export function ShortcutKeys({ definition }: { definition: ShortcutDefinition }) {
   const combos = listedCombos(definition);
   return (
@@ -36,11 +31,6 @@ export function ShortcutKeys({ definition }: { definition: ShortcutDefinition })
   );
 }
 
-/**
- * Every shortcut the registry declares, by group. The shortcut dialog (⌘/) and Settings › 일반
- * both show this, so the two cannot disagree with each other or with the handlers. In Settings
- * (`card`) each group is a card of its own, two side by side where the page is wide.
- */
 export function ShortcutTable({ card = false }: { card?: boolean }) {
   const idBase = useId();
   return (
@@ -64,9 +54,7 @@ export function ShortcutTable({ card = false }: { card?: boolean }) {
   );
 }
 
-/** ⌘/: the list of shortcuts, from anywhere in the window. */
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
-  // Read while rendering: the close button's autoFocus runs before this effect does.
   const [opener] = useState(() =>
     typeof document === "undefined" ? null : document.activeElement,
   );
@@ -77,8 +65,6 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
     [opener],
   );
   useEffect(() => {
-    // In the capture phase so a dialog underneath (Settings closes itself on Escape) does not
-    // see the key: Escape closes this list and nothing else.
     function closeWithEscape(event: globalThis.KeyboardEvent): void {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();

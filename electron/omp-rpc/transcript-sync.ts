@@ -1,16 +1,8 @@
 import type { AgentEvent, TranscriptItem } from "../../shared/agent-contract.js";
 import { transcriptItemEqual } from "../../shared/transcript-item-equal.js";
 
-/** More changed rows than this at once travel as one synced window instead of one event each. */
 const APPEND_EVENT_LIMIT = 16;
 
-/**
- * What a window that holds `previous` must hear to hold `next`. Rows only added or changed in
- * place go as `transcript.appended`; rows replaced (a live turn read back from the session file
- * under the file's ids) go as one `transcript.synced` tail that starts at the last row both share,
- * which the window keeps everything before (mergeTranscriptTail), or as the whole list when they
- * share no first row.
- */
 export function transcriptSyncEvents(sessionId: string, previous: readonly TranscriptItem[] | undefined, next: readonly TranscriptItem[]): AgentEvent[] {
   if (!previous) return [];
   let shared = 0;

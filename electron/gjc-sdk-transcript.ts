@@ -33,14 +33,6 @@ import { DEFAULT_MODEL_PRESET } from "../shared/agent-contract.js";
 import type { SessionMetadataStore } from "./session-metadata-store.js";
 
 
-/**
- * Transcript and event shapes.
- *
- * Gajae reads these updates from the session's own file under
- * `~/.gjc/agent/sessions/` and from `gjc sdk session tail` frames, so the shapes
- * are declared here instead of imported from a protocol package. The field names
- * match what GJC persists, which is what both sources carry.
- */
 import {
   ATTACH_RETRY_INTERVAL_MS,
   AvailableCommand,
@@ -114,8 +106,6 @@ export async function transcriptHeadLines(
       0,
     );
     const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
-    // Only when the window actually filled: a file smaller than the window ends
-    // with a complete line, and dropping it would lose a one-message session.
     if (bytesRead === HISTORY_SUMMARY_HEAD_BYTES) lines.pop();
     return lines;
   } finally {
@@ -145,7 +135,6 @@ export async function readTranscriptTail(
         try {
           rows.push(JSON.parse(text) as Record<string, unknown>);
         } catch {
-          // A torn line at either edge of the window is skipped.
         }
       }
       const turn = persistedTurnState(rows);
@@ -203,14 +192,6 @@ export function cloneTranscriptItem(item: TranscriptItem): TranscriptItem {
   return { ...item, images: item.images.map((image) => ({ ...image })) };
 }
 
-/**
- * Whether a rescan produced an equivalent item, so it does not need to be
- * republished.
- *
- * Field comparison replaces `JSON.stringify` of the whole row. A tool output
- * that changed without changing length still counts as a change, and an
- * unchanged output is not serialised just to learn that.
- */
 export function sameTranscriptItem(
   left: TranscriptItem,
   right: TranscriptItem,
@@ -218,21 +199,8 @@ export function sameTranscriptItem(
   return transcriptItemEqual(left, right);
 }
 
-// The prefixes the live wire names its own rows with, the same list the renderer
-// retires those rows by (src/transcript-utils.ts, which this file must not import:
-// the two sides mirror each other instead). A recorded rebuild of the same block is
-// named from the row it was written under -- `shared-message-*`, `shared-thought-*` --
-// so ids alone can never pair a streamed row with its rebuild; the text is what does.
 export const LIVE_MESSAGE_PREFIXES = ["gjc-message-", "local-prompt-"] as const;
 export const LIVE_THOUGHT_PREFIX = "gjc-thought-";
-/**
- * Tool statuses that still owe an outcome.
- *
- * These are the statuses a cancel clears (see `cancelOpenTools`), so a card that is
- * retained while it owes work is also retired by the cancel that ended it. A decided
- * call -- approved, denied -- or a finished one is not this window's to keep: the
- * recorded row accounts for it.
- */
 export const LIVE_TOOL_STATUSES: ReadonlySet<ToolActivity["status"]> = new Set([
   "pending",
   "running",
@@ -243,15 +211,6 @@ export function hasLivePrefix(id: string, prefixes: readonly string[]): boolean 
   return prefixes.some((prefix) => id.startsWith(prefix));
 }
 
-/**
- * Whether a row exists only in this process's account of the session.
- *
- * The live wire marks its rows: a streamed reply or reasoning block is `streaming`
- * until the block is finalized, and a tool card reports its own status, which reads
- * as owing an outcome while the runtime is still working the call. Everything else
- * in the transcript was built from a durable read, and the rebuild is authoritative
- * over it.
- */
 export function isLiveOnlyRow(row: TranscriptItem): boolean {
   if (row.kind === "message" || row.kind === "thought")
     return row.streaming === true;
@@ -259,14 +218,6 @@ export function isLiveOnlyRow(row: TranscriptItem): boolean {
   return false;
 }
 
-/**
- * The comparable text of a transcript row.
- *
- * An attachment block is not part of what a row says -- it names the files the app
- * attached -- and the renderer strips it before pairing a rebuild with the row it
- * replaces. Whitespace is collapsed because a streamed row and its recorded twin can
- * differ only in how the streamed parts were joined.
- */
 export function comparableRowText(content: string): string {
   return content
     .replace(
@@ -277,22 +228,6 @@ export function comparableRowText(content: string): string {
     .trim();
 }
 
-/**
- * The durable row that accounts for a live row, when the read carries one.
- *
- * A tool call reconciles by id: the live card is named with the runtime's own
- * `toolCallId`, which the recorded call carries too. Messages and thoughts do not --
- * the wire names a streamed reply `gjc-message-<messageId>` while the recorded row is
- * `shared-message-<row>` -- so the block itself is what pairs them, compared with the
- * renderer's rule: the same prefix, the same role, and the same text once the
- * attachment block and whitespace are normalized away.
- *
- * A rebuild that carries no outcome for a call this window still shows as working is
- * not an account of it (the renderer's `supersedesRunningTool` rule): the broker
- * records no status on a tool block, so a call in flight comes back reading
- * `cancelled` with nothing in it. Taking that row would put a finished-looking card
- * over live work, so the live row keeps the block and the next read decides again.
- */
 export function durableTwinOf(
   items: readonly TranscriptItem[],
   live: TranscriptItem,
@@ -331,13 +266,6 @@ export function durableTwinOf(
   return undefined;
 }
 
-/**
- * The last row before `index` in `previous` that the durable read still carries.
- *
- * It is the boundary a live row belongs after: whatever the read holds past it was
- * recorded after the live row was streamed, so it is also what says whether the row's
- * own turn is still open.
- */
 export function precedingSharedRow(
   previous: readonly TranscriptItem[],
   index: number,
@@ -350,13 +278,6 @@ export function precedingSharedRow(
   return undefined;
 }
 
-/**
- * Waits out one read window, or ends as soon as the follower is detached.
- *
- * `detached` is created once per follower: the loop polls for as long as the session
- * stays attached, and a listener per poll would pile them onto the same signal.
- */
-/** Capped exponential wait before re-issuing a tail read that failed transiently. */
 export function tailRetryPause(
   detached: Promise<void>,
   failures: number,
@@ -382,23 +303,12 @@ export function tailReadPause(detached: Promise<void>): Promise<void> {
   ]);
 }
 
-/**
- * Whether the durable read records a finished assistant turn after `anchor`.
- *
- * The read is the whole session, so an older turn's reply says nothing about a row
- * streamed after it: only a terminal assistant row past the last row the live block
- * followed proves the file moved past that block's own turn. A read that shows the
- * turn over without carrying the live row's block is what retires it -- the
- * alternative is a streamed card outliving every account of it.
- */
 export function durableTurnEnded(
   items: readonly TranscriptItem[],
   anchor: TranscriptItem | undefined,
 ): boolean {
   let start = 0;
   if (anchor) {
-    // A duplicated id makes the position ambiguous; the later row is the safer
-    // boundary, because it retires only what the read has clearly moved past.
     for (let at = items.length - 1; at >= 0; at -= 1) {
       if (items[at]!.id === anchor.id) {
         start = at + 1;
@@ -418,15 +328,6 @@ export function durableTurnEnded(
   return false;
 }
 
-/**
- * Put rows the durable read cannot account for back into it.
- *
- * Each one goes where it was -- directly after the rebuilt row it followed -- rather
- * than at the end. A rebuild that has written past a live block would otherwise
- * render that block after newer rows, and a row that jumps position is republished
- * as though the history had been rewritten. Rows with no shared row before them are
- * the newest this window made, so they stay at the end.
- */
 export function composeTranscriptRows(
   items: TranscriptItem[],
   retained: ReadonlyArray<{ row: TranscriptItem; afterId: string | undefined }>,
@@ -509,20 +410,12 @@ export function messageTextWithFiles(input: ResolvedMessageInput): string {
   return `${input.text.trim()}${attachedPathsText(input)}`.trim();
 }
 
-/** Slash forms that cross the same confirmation boundary as their explicit action. */
 export type DestructiveSlashAction =
   | "session-delete"
   | "compact"
   | "goal-complete"
   | "goal-drop";
 
-/**
- * The destructive operation this message names, if any.
- *
- * The desktop IPC layer asks this before prompting, and the slash dispatcher asks
- * again before running one. Attachments already route a message to the prompt path,
- * so they are not a destructive command however the text reads.
- */
 export function destructiveSlashAction(
   input: Pick<ResolvedMessageInput, "text" | "images" | "files">,
 ): DestructiveSlashAction | undefined {
@@ -540,7 +433,6 @@ export function destructiveSlashAction(
   return undefined;
 }
 
-/** The confirmation copy for one destructive slash operation. */
 export function destructiveSlashMessage(
   action: DestructiveSlashAction,
 ): string {
@@ -556,7 +448,6 @@ export function destructiveSlashMessage(
   }
 }
 
-/** Whether this message names a destructive operation. */
 export function destructiveSlashCommand(
   input: Pick<ResolvedMessageInput, "text" | "images" | "files">,
 ): boolean {
@@ -567,7 +458,6 @@ export function normalizeQueuedRequestText(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-/** Unified diff produced by an edit/write tool, wherever the transport parked it. */
 export function toolDiffText(...candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
     if (typeof candidate === "string" && candidate.startsWith("@@"))
@@ -582,19 +472,6 @@ export function toolDiffText(...candidates: unknown[]): string | undefined {
   return undefined;
 }
 
-/**
- * The readable text a recorded tool result actually holds.
- *
- * `body` is preferred when it has content, but an empty or missing body is not an
- * answer: the recorded text content still carries what the tool returned. That
- * fall-through matters after a durable rebuild, where the caller has only the row
- * -- an empty body used to win over populated content and end the search, so the
- * tool card came back empty for a result the file had recorded in full.
- *
- * Structured `details` is kept as full, redacted JSON because it is the only
- * place a structured reply survives a rebuild. Nothing here interprets it: a
- * recorded result is shown as data, not classified into an activity kind.
- */
 export function toolResultText(
   result: Record<string, unknown>,
   diff?: string,
@@ -604,7 +481,6 @@ export function toolResultText(
   const details = fullToolText(result.details);
   const parts = [
     ...(text ? [text] : []),
-    // A diff already rendered on its own is not repeated as structured payload.
     ...(details && details !== text && details !== diff
       ? [`details\n${details}`]
       : []),
@@ -612,7 +488,6 @@ export function toolResultText(
   return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 
-/** Image parts of a tool result: inline base64, or a content-addressed blob id. */
 export function toolImageRefs(content: unknown): ToolImage[] {
   if (!Array.isArray(content)) return [];
   return content
@@ -648,10 +523,6 @@ export function toolImageRefs(content: unknown): ToolImage[] {
     .slice(0, 4);
 }
 
-/**
- * Images a prompt carried, as GJC recorded them. A staged upload is stored as a blob
- * id, which stays in `data` until the transcript read swaps in the blob's bytes.
- */
 function userImages(content: unknown, sourceId: string): ImageAttachment[] {
   return toolImageRefs(content).map((image, index) => ({
     id: `shared-image-${sourceId}-${index}`,
@@ -663,7 +534,6 @@ function userImages(content: unknown, sourceId: string): ImageAttachment[] {
   }));
 }
 
-/** Model id reported by the most recent assistant turn in a shared transcript. */
 export function lastReportedModel(rows: unknown[]): string | undefined {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
@@ -702,10 +572,6 @@ export function configuredProfileDefaultThinking(
   return undefined;
 }
 
-/**
- * Stop reasons for a turn that ended without finishing. Tool rows written after
- * one of these are leftovers from the abandoned turn, not a run still in flight.
- */
 export const ABANDONED_STOP_REASONS = new Set([
   "aborted",
   "cancelled",
@@ -723,14 +589,6 @@ export const TERMINAL_STOP_REASONS = new Set([
   "max_tokens",
 ]);
 
-/**
- * Subagent snapshot statuses that release a launch marker.
- *
- * GJC 0.18.12 (`packages/coding-agent/src/tools/subagent.ts`) treats
- * `completed`, `failed`, and `cancelled` as terminal, and its group summary
- * counts `already_completed` with `completed`. Anything else, including an
- * unrecognized string, is not evidence the work ended.
- */
 const TERMINAL_SUBAGENT_STATUSES = new Set([
   "completed",
   "failed",
@@ -738,7 +596,6 @@ const TERMINAL_SUBAGENT_STATUSES = new Set([
   "already_completed",
 ]);
 
-/** Statuses that say the same subagent is still work. Last explicit one wins. */
 const LIVE_SUBAGENT_STATUSES = new Set(["running", "paused", "queued"]);
 
 function subagentIdentifiers(record: Record<string, unknown>): string[] {
@@ -753,42 +610,15 @@ function subagentIdentifiers(record: Record<string, unknown>): string[] {
   return ids;
 }
 
-/**
- * How long a reconciliation of detached-task launch markers is trusted.
- *
- * A marker the runtime still reports as running has to be re-checked eventually:
- * a pause or cancel writes no release row, so only a later look at the job list
- * can notice that the work ended. The delay keeps that look off the poll loop.
- */
 export const PENDING_ASYNC_RECONCILE_INTERVAL_MS = 15_000;
 
 export interface PersistedTurnState {
   running: boolean;
-  /** Launch markers of detached work no later row has released. */
   pendingAsyncJobIds: string[];
-  /**
-   * The markers are the only reason this reads running: the newest terminal
-   * assistant row closed the cycle after they were written, and no tool row or
-   * user request came later. Only the runtime can settle that verdict, because a
-   * job paused or cancelled from outside writes no release row.
-   */
   pendingAsyncWorkOnly: boolean;
   hasUserBoundary: boolean;
 }
 
-/**
- * Whole-cycle state recovered from the durable transcript.
- *
- * A detached `task` returns immediately with `details.async.state=running`, so an
- * assistant can write a terminal response while the task is still alive. GJC later
- * appends `custom_message/async-result` and automatically resumes the model without a
- * new user row. Treating that first response as the turn boundary is the exact
- * running -> idle -> running flicker this state machine must prevent.
- *
- * A job the user paused or cancelled delivers no such row, so its launch marker
- * outlives the work it described. `pendingAsyncWorkOnly` names the one verdict the
- * transcript cannot settle alone.
- */
 export function persistedTurnState(rows: unknown[]): PersistedTurnState {
   let lastUser = -1;
   let lastTerminalAssistant = -1;
@@ -815,9 +645,6 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
           if (typeof jobId === "string") pendingAsyncJobs.delete(jobId);
         }
       }
-      // An async result is an input that tells the model to resume. It bridges the
-      // completed detached job to the assistant row that will actually close the
-      // continued cycle. An abandoned/cancelled turn is deliberately not reopened.
       if (!abandoned) lastActivity = index;
     }
     const message =
@@ -849,10 +676,6 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
       message.role === "toolResult" &&
       message.toolName === "subagent"
     ) {
-      // Explicit await/inspect results carry structured subagent snapshots.
-      // Records in one result can disagree; the last explicit status for an id
-      // wins, and only a status that was actually pending can be released or
-      // restored. A missing id or an unrecognized status changes nothing.
       const releasedHere = new Set<string>();
       const keptLive = new Set<string>();
       if (Array.isArray(details?.subagents)) {
@@ -878,8 +701,6 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
           }
         }
       }
-      // Legacy explicit await completion IDs remain authoritative, except where
-      // this same result's snapshot says that id is still live.
       if (Array.isArray(details?.terminalIds)) {
         for (const jobId of details.terminalIds)
           if (typeof jobId === "string" && !keptLive.has(jobId))
@@ -891,10 +712,6 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
       message.toolName === "job" &&
       Array.isArray(details?.jobs)
     ) {
-      // The generic job inspector is the fallback completion channel used when a
-      // detached task is polled instead of awaited through `subagent`. Its snapshot
-      // includes running entries too, so only explicit terminal task states release
-      // durable launch markers.
       for (const candidate of details.jobs) {
         if (!candidate || typeof candidate !== "object" || Array.isArray(candidate))
           continue;
@@ -921,11 +738,6 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
       lastTerminalAssistant = index;
       abandoned = ABANDONED_STOP_REASONS.has(message.stopReason);
     }
-    // An assistant row that stopped to call a tool, or a tool result, is work in
-    // progress. Tracking only the last user row missed the case where the request
-    // has not been flushed yet but the reply to it already has: the newest rows
-    // were mid-turn, while the last user row still pointed at the previous turn,
-    // so a working session read as finished.
     if (
       (message.role === "assistant" &&
         typeof message.stopReason === "string" &&
@@ -933,8 +745,6 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
       value.type === "toolResult" ||
       message.role === "toolResult"
     ) {
-      // Rows after an abandoned turn are that turn's leftovers, not new work. Only a
-      // fresh request reopens the session, and that is handled by the user-row check.
       if (!abandoned) lastActivity = index;
     }
   }
@@ -945,20 +755,16 @@ export function persistedTurnState(rows: unknown[]): PersistedTurnState {
   return {
     running: pendingAsyncWork || workAfterTerminal || userAfterTerminal,
     pendingAsyncJobIds,
-    // A launch marker is itself a tool result row, so `!workAfterTerminal` already
-    // proves the newest terminal assistant row is newer than the newest marker.
     pendingAsyncWorkOnly:
       pendingAsyncWork && !workAfterTerminal && !userAfterTerminal,
     hasUserBoundary: lastUser >= 0,
   };
 }
 
-/** A persisted cycle is active until all continuations reach a terminal assistant row. */
 export function persistedTranscriptRunning(rows: unknown[]): boolean {
   return persistedTurnState(rows).running;
 }
 
-/** How many finished compactions the persisted transcript records. */
 export function compactionRecordCount(rows: unknown[]): number {
   let count = 0;
   for (const row of rows) {
@@ -1086,18 +892,10 @@ export function taskSubagents(
   });
 }
 
-/**
- * The stable transcript id of this window's todo snapshot row.
- *
- * The id names the app's presentation row, not a task: the runtime returns no task
- * identity this controller can rely on, so every read updates the same row instead
- * of inventing per-task rows.
- */
 export function todoSnapshotRowId(sessionId: string): string {
   return `app-todo-${sessionId}`;
 }
 
-/** One runtime task row, as data. Unknown fields are dropped, never guessed. */
 export function todoSnapshotTask(value: unknown): TodoSnapshotTask | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -1120,15 +918,6 @@ export function todoSnapshotTask(value: unknown): TodoSnapshotTask | undefined {
   };
 }
 
-/**
- * The runtime's todo rows as phases, without inventing a shape.
- *
- * GJC stores `TodoPhase { name, tasks: TodoItem[] }`, and the renderer draws this
- * checklist from the real status strings. A row that carries no `tasks` array is
- * kept as a single unnamed task when it has a text field, and a row that matches
- * neither is left out -- its raw JSON is still on screen in `content`, so dropping
- * it here cannot hide data.
- */
 export function todoSnapshotPhases(rows: readonly unknown[]): TodoSnapshotPhase[] {
   const phases: TodoSnapshotPhase[] = [];
   for (const row of rows) {
@@ -1149,24 +938,13 @@ export function todoSnapshotPhases(rows: readonly unknown[]): TodoSnapshotPhase[
   return phases;
 }
 
-/**
- * The runtime's todo store as this window last observed it.
- *
- * `rows` and `json` only exist once a read succeeded, which is what lets a failed
- * read report the previous snapshot as stale instead of an empty list.
- */
 export interface TodoSnapshotState {
-  /** The row currently published for this session's todo store. */
   row: SystemNoticeActivity;
-  /** The records the last successful read returned. */
   rows?: unknown[];
-  /** The bounded JSON of those records, as shown in the row. */
   json?: string;
-  /** When that successful read was observed. */
   observedAt?: string;
 }
 
-/** One redacted line describing why a todo read could not answer. */
 export function todoQueryErrorText(error: string | undefined): string {
   const line = error?.split("\n")[0]?.trim();
   return redactSensitiveText(line || "the runtime did not answer");
@@ -1187,7 +965,6 @@ function skillName(details: unknown): string | undefined {
   return typeof name === "string" && name.trim() ? name.trim() : undefined;
 }
 
-/** The `/skill:<name> <args>` request a `skill-prompt` record's details describe. */
 function skillRequest(details: unknown): string | undefined {
   const name = skillName(details);
   if (!name) return undefined;
@@ -1213,24 +990,8 @@ export function sharedTranscriptItems(
         : [],
     ),
   );
-  // A tool call with no result row is only still running while the turn itself is.
-  // A finished turn leaves its last `toolUse` call resultless in the persisted file, and
-  // reporting that as running kept the composer showing stop and routing every later
-  // message into a steer long after the turn ended.
-  //
-  // Once the turn is over it reads `cancelled`, never `completed`. The broker writes no
-  // status on a tool block at all -- 55 blocks in a live session, none with one -- so a
-  // resultless call is one whose outcome was never recorded, not one that succeeded. The
-  // turn-running read comes from a bounded tail and can lag by a beat, and in that window
-  // `completed` put 완료 on the card of a tool that was still working. `cancelled` is
-  // accurate either way and carries no spinner.
   const unresolvedToolStatus: ToolActivity["status"] =
     options?.turnRunning === false ? "cancelled" : "running";
-  // A call without a result was cancelled only if its own turn was abandoned:
-  // an aborted assistant row at or after it. Deciding this once for the whole
-  // history marked every in-flight call of a session that had *ever* been
-  // aborted as Cancelled while it was still running. A finished turn's leftover
-  // calls are already cancelled through `turnRunning === false`.
   let lastAbortedIndex = -1;
   records.forEach((row, index) => {
     const message =
@@ -1298,19 +1059,9 @@ export function sharedTranscriptItems(
         typeof row.content === "string"
           ? row.content.trim()
           : sharedContentText(row.content).trim();
-      // `display: false` is the runtime's instruction to its own renderer, not a
-      // reason to drop the row: activity the runtime recorded as hidden is still
-      // recorded activity, and this window shows it as system material. The flag
-      // travels with the row so a card can say it was marked hidden, and the
-      // recorded `customType` travels as its source label -- an unrecognized one
-      // stays unrecognized rather than being folded into a known activity kind.
       if (content) {
         const sourceType =
           typeof row.customType === "string" ? row.customType.trim() : "";
-        // GJC records a skill run as the expanded skill only. The request that ran
-        // it is the user's turn, written the way it was sent, so the window's echo
-        // of `/skill:<name> <args>` finds its durable twin instead of drifting below
-        // the reply.
         const skill = sourceType === "skill-prompt" ? skillRequest(row.details) : undefined;
         const promptSkill = sourceType === "skill-prompt" ? skillName(row.details) : undefined;
         if (skill)
@@ -1384,10 +1135,6 @@ export function sharedTranscriptItems(
       continue;
     }
     let emittedAssistantText = false;
-    // One assistant row can carry several text parts -- a short lead-in, a
-    // thinking part, then the full answer. Every part must get its own id: they
-    // all shared `shared-message-${sourceId}`, and a transcript keyed by id
-    // rendered the same row twice, once above and once below the tool card.
     const pushAssistantText = (value: string): void => {
       if (!value) return;
       items.push({

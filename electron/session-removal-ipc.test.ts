@@ -75,7 +75,6 @@ const row = (id: string, workspace: string, extra: Partial<AgentSession> = {}): 
   ...extra,
 });
 
-/** The host's own dialogs, with the order they were asked in. */
 function dialogs(answers: { worktree?: boolean } = {}) {
   const log: string[] = [];
   const confirmWorktree = vi.fn(async () => {
@@ -132,7 +131,6 @@ describe("deleting a GJC session or omp chat that has a worktree", () => {
     expect(await call(GJC_IPC.confirmSessionRemoval, "s1", "delete")).toBe(true);
     expect(confirmWorktree).toHaveBeenCalledTimes(1);
     const outcome = await call(GJC_IPC.deleteSession, "s1");
-    // the question is not asked a second time, and the worktree goes only after the session
     expect(confirmWorktree).toHaveBeenCalledTimes(1);
     expect(deleteSession).toHaveBeenCalledTimes(1);
     expect(log).toEqual(["delete confirmation", "worktree question", "delete authorization", "session deleted (worktree still there)"]);
@@ -195,7 +193,6 @@ describe("deleting a GJC session or omp chat that has a worktree", () => {
     const { worktree, deleteSession } = await setup();
     await call(GJC_IPC.confirmSessionRemoval, "s1", "delete");
     deleteSession.mockImplementationOnce(async () => {
-      // the agent's last write lands while the session is being ended
       writeFileSync(path.join(worktree.path, "last-write.txt"), "x");
     });
     expect(await call(GJC_IPC.deleteSession, "s1")).toEqual({ worktree: { status: "kept", reason: "changed" } });

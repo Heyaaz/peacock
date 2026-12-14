@@ -16,10 +16,6 @@ import {
 } from "../shared/provider-handoff.js";
 import type { ResolvedMessageInput } from "./gjc-sdk-model.js";
 
-/**
- * The part of a session host a handoff needs. `AgentRouter` and
- * `GjcSdkController` both satisfy it.
- */
 export interface ProviderHandoffHost {
   listSessions(): Promise<AgentSession[]>;
   getTranscript(sessionId: string): Promise<TranscriptItem[]>;
@@ -29,7 +25,6 @@ export interface ProviderHandoffHost {
     sessionId: string,
     input: ResolvedMessageInput,
   ): Promise<MessageDelivery>;
-  /** Starts a terminal agent's terminal and waits for it; required for Claude Code. */
   sendFirstMessage?(
     sessionId: string,
     input: ResolvedMessageInput,
@@ -41,7 +36,6 @@ export interface ProviderHandoffOptions {
   log?: (message: string, error?: unknown) => void;
 }
 
-/** The validation IPC applies before the service sees the request. */
 export function handoffRequest(value: unknown): HandoffSessionInput {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Handoff request must be an object");
@@ -61,20 +55,6 @@ export function handoffRequest(value: unknown): HandoffSessionInput {
   return { sourceSessionId, targetAgentKind: candidate.targetAgentKind };
 }
 
-/**
- * Creates a session of another agent in the same folder and sends it the source's
- * conversation as its first message.
- *
- * The new session carries the original request, the recent exchange, a previous
- * compaction and the files tools touched, within the budget `buildHandoffPrompt`
- * enforces. A chat target that refuses the message ends the handoff: the empty
- * session is removed rather than left behind.
- *
- * Claude Code opens only a terminal here, so its prompt is typed once the agent
- * can take input. That wait can include a folder-trust answer the user makes in
- * the terminal, so the call returns with the session and delivery continues in
- * the background instead of holding the request open.
- */
 export async function handoffSession(
   host: ProviderHandoffHost,
   input: HandoffSessionInput,

@@ -22,9 +22,7 @@ export function useCreateSession(
   setSessions: Dispatch<SetStateAction<AgentSession[]>>,
   setSelectedId: Dispatch<SetStateAction<string | null>>,
   setTranscripts: Dispatch<SetStateAction<Record<string, TranscriptItem[]>>>,
-  /** A terminal session was created, to open on the screen its dialog chose. */
   onTerminalCreated?: (session: AgentSession, choice: NewSessionChoice) => void,
-  /** What the dialog chose, to come first next time. */
   rememberChoice?: (choice: NewSessionChoice) => void,
 ) {
   const createSession = useCallback(
@@ -33,7 +31,6 @@ export function useCreateSession(
         setAppError("");
         const agentKind = input.agentKind ?? "shell";
         const choice: NewSessionChoice = { agentKind, surface: input.surface ?? agentCatalogEntry(agentKind).defaultSurface };
-        // omp and Antigravity chats are RPC conversations of their own; every other screen is a herdr terminal
         const runtime = sessionRuntimeFor(agentKind, choice.surface);
         const worktree = input.isolation === "worktree";
         const request = {
@@ -62,8 +59,6 @@ export function useCreateSession(
             .catch((error: unknown) => {
               throw new Error(humanErrorMessage(error));
             });
-        // A worktree takes a moment, and a setup script as long as it takes: the session shows at
-        // once as one that is starting, the way a GJC session does, and the dialog is not held.
         const draftId = `draft-${crypto.randomUUID()}`;
         const draft: AgentSession = {
           id: draftId,
@@ -101,7 +96,6 @@ export function useCreateSession(
               delete next[draftId];
               return next;
             });
-            // The session is open either way; this only says its new worktree is not as asked.
             if (session.worktreeSetup) setAppError(worktreeSetupMessage(session.worktreeSetup));
           })
           .catch((error: unknown) => {
@@ -150,8 +144,6 @@ export function useCreateSession(
       pendingSessions.current.set(draftId, creation);
       void creation
         .then((session) => {
-          // Only the real id outlives this draft, so the prompt waits for it.
-          // It is never sent from here: the user reads it and presses send.
           if (input.initialPrompt || input.initialImages)
             prefillComposerDraft(
               session.id,
@@ -173,7 +165,6 @@ export function useCreateSession(
             delete next[draftId];
             return cacheTranscript(next, session.id, items);
           });
-          // The session is open either way; this only says its new worktree is not as asked.
           if (session.worktreeSetup) setAppError(worktreeSetupMessage(session.worktreeSetup));
         })
         .catch((error) => {

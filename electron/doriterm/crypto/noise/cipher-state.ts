@@ -6,7 +6,6 @@ const MAX_NONCE = 2n ** 64n - 1n;
 const ZEROS = new Uint8Array(32);
 const EMPTY = new Uint8Array(0);
 
-/** The ChaChaPoly nonce: 32 zero bits followed by the 64-bit counter, little-endian. */
 function nonceBytes(n: bigint): Uint8Array {
   const nonce = new Uint8Array(12);
   new DataView(nonce.buffer).setBigUint64(4, n, true);
@@ -17,10 +16,6 @@ export class DecryptError extends Error {
   override readonly name = "DecryptError";
 }
 
-/**
- * A Noise CipherState. With a `rekeyInterval`, it runs `REKEY()` after every `rekeyInterval` messages; the nonce
- * keeps counting across rekeys, as the spec defines.
- */
 export class CipherState {
   #key: Uint8Array | undefined;
   #nonce = 0n;
@@ -66,7 +61,6 @@ export class CipherState {
     return plaintext;
   }
 
-  /** Noise `REKEY()`: the first 32 bytes of ENCRYPT(k, 2^64-1, empty, zeros). */
   rekey(): void {
     const key = this.#key;
     if (key === undefined) return;

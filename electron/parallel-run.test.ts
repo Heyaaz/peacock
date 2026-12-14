@@ -146,7 +146,6 @@ describe("parallel group records on disk", () => {
       parseParallelGroup({ ...group, state: { kind: "adopted", attemptId: "9" } }),
     ).toBeUndefined();
     expect(parseParallelGroup({ ...group, attempts: group.attempts.slice(0, 1) })).toBeUndefined();
-    // P6: a terminal agent's group keeps its agent; one no parallel run can drive is no record
     expect(parseParallelGroup({ ...group, agentKind: "claude" })).toEqual({ ...group, agentKind: "claude" });
     expect(parseParallelGroup({ ...group, agentKind: "gjc" })).toEqual(group);
     expect(parseParallelGroup({ ...group, agentKind: "shell" })).toBeUndefined();

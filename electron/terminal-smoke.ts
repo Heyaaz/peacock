@@ -5,10 +5,6 @@ import path from "node:path";
 import { ipcMain } from "electron";
 import { TERMINAL_IPC } from "../shared/terminal-ipc.js";
 
-/**
- * Opens the mock chat, switches to Terminal, and checks that a real login
- * shell echoed a marker. Saves a screenshot either way.
- */
 export function attachTerminalSmoke(
   window: BrowserWindow,
   exit: (code: number) => void = (code) => app.exit(code),

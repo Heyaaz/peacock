@@ -3,14 +3,12 @@
  * apps/web/src/terminal/kitty-png.ts
  */
 
-/** A decoded image: straight (not premultiplied) RGBA, row by row. */
 export interface Rgba {
   readonly width: number;
   readonly height: number;
   readonly rgba: Uint8Array;
 }
 
-/** Decodes a PNG; null if it is not one, or is too big to hold decoded. */
 export type PngDecoder = (png: Uint8Array) => Promise<Rgba | null>;
 
 const ESC = 0x1b;
@@ -21,15 +19,10 @@ const SEMICOLON = ";".charCodeAt(0);
 const CAN = 0x18;
 const SUB = 0x1a;
 const INTRODUCER = Uint8Array.of(ESC, APC_INTRODUCER, GRAPHICS);
-/** The Ghostty engine keeps at most this many image bytes per terminal. */
 export const MAX_DECODED_BYTES = 32 * 1024 * 1024;
-/** A PNG (inflated, if it came compressed) is never bigger than the pixels it may decode to. */
 export const MAX_PNG_BYTES = MAX_DECODED_BYTES;
-/** The base64 payload of a PNG of MAX_PNG_BYTES, over all its chunks. */
 export const MAX_PAYLOAD_BYTES = Math.ceil(MAX_PNG_BYTES / 3) * 4;
-/** A graphics command's keys are a few dozen bytes; one whose keys run on is not read. */
 const MAX_CONTROL_BYTES = 4096;
-/** Base64 characters per re-sent chunk, a multiple of 4 as the Kitty protocol asks. */
 const CHUNK_CHARS = 4096;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -65,7 +58,6 @@ function toBase64Chunks(bytes: Uint8Array): string[] {
   return chunks.length > 0 ? chunks : [""];
 }
 
-/** Inflates zlib data, giving up (null) once the output would pass `cap` bytes: a small bomb never grows big. */
 export async function inflateCapped(bytes: Uint8Array, cap: number): Promise<Uint8Array | null> {
   const reader = new Blob([bytes as Uint8Array<ArrayBuffer>])
     .stream()
@@ -89,14 +81,12 @@ export async function inflateCapped(bytes: Uint8Array, cap: number): Promise<Uin
   }
 }
 
-/** The width and height a PNG's header declares, or null if it is not a PNG. */
 export function pngSize(png: Uint8Array): { width: number; height: number } | null {
   if (png.byteLength < 24 || PNG_SIGNATURE.some((byte, index) => png[index] !== byte)) return null;
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
   return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
-/** Decodes a PNG with the browser's own decoder (any bit depth, palette or interlacing it reads). */
 export const browserPngDecoder: PngDecoder = async (png) => {
   const size = pngSize(png);
   if (size === null || size.width * size.height * 4 > MAX_DECODED_BYTES) return null;
@@ -129,20 +119,17 @@ function parseKeys(control: string): Keys {
   return keys;
 }
 
-/** A command carrying image data the Ghostty engine cannot read: a PNG (f=100) sent directly (t=d). */
 function carriesPng(keys: Keys): boolean {
   const action = keys.get("a") ?? "t";
   return keys.get("f") === "100" && (keys.get("t") ?? "d") === "d" && ["T", "t", "q", "f"].includes(action);
 }
 
-/** A continuation chunk carries only `m` (and `q`). */
 function isContinuation(keys: Keys): boolean {
   return [...keys.keys()].every((key) => key === "m" || key === "q");
 }
 
 const command = (control: string, payload: string): string => `\u001b_G${control};${payload}\u001b\\`;
 
-/** The same command as raw RGBA (f=32) of the decoded size, re-sent in protocol-sized chunks. */
 function rgbaCommand(keys: Keys, image: Rgba): Uint8Array {
   const first = new Map(keys);
   first.delete("m");
@@ -163,12 +150,10 @@ function rgbaCommand(keys: Keys, image: Rgba): Uint8Array {
   return ascii.encode(chunks.map((payload, index) => command(control(index), payload)).join(""));
 }
 
-/** Output in order; `bytes` is null while the command in it is still decoding. */
 interface Slot {
   bytes: Uint8Array | null;
 }
 
-/** A PNG transmission being received: its first command's keys, and its payload so far, in parts. */
 interface Transmission {
   readonly keys: Keys;
   readonly control: string;
@@ -179,10 +164,6 @@ interface Transmission {
 
 type Mode = "text" | "control" | "payload" | "pass" | "drop";
 
-/**
- * Turns Kitty graphics commands carrying a PNG (`f=100`), which the WebAssembly Ghostty engine
- * refuses, into the same commands carrying raw RGBA (`f=32`), which it renders natively.
- */
 export class KittyPngTranscoder {
   readonly #write: (bytes: Uint8Array) => void;
   readonly #decode: PngDecoder;
@@ -202,7 +183,6 @@ export class KittyPngTranscoder {
     this.#decode = decode;
   }
 
-  /** Forgets everything held: the stream it came from is gone. */
   reset(): void {
     this.#epoch += 1;
     this.#queue = [];

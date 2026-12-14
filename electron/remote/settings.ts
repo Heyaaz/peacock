@@ -2,27 +2,16 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { REMOTE_DEFAULT_PORT, parseRemotePort } from "../../shared/remote-protocol.js";
 
-/**
- * Remote access settings live in their own file rather than in the renderer's
- * preferences record: the desktop settings dialog round-trips the whole
- * preferences object, and a host-side security switch should not be something
- * that object can silently drop.
- */
 
 export interface RemoteSettings {
   enabled: boolean;
   port: number;
-  /**
-   * The other computers (mesh machine IDs) whose shells a phone with terminal access may open. Empty is off,
-   * and a file written before this field reads as empty: the switch starts off and stays off until turned on.
-   */
   terminalMachines: string[];
 }
 
 const MACHINE_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MAX_TERMINAL_MACHINES = 64;
 
-/** A list as the switch may hold it: machine IDs only, each once. Anything else is dropped, not trusted. */
 export function parseTerminalMachines(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const machines = value.filter((item): item is string => typeof item === "string" && MACHINE_ID.test(item));

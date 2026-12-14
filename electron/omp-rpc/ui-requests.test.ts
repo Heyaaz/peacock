@@ -33,7 +33,6 @@ describe("approval prompts", () => {
     const calls = [call("a", "cat a.txt", 2), call("b", "pwd", 1)];
     expect(pairApproval("Allow tool: bash\nCommand: something else", calls, new Set())?.callId).toBe("b");
     expect(pairApproval("Allow tool: edit\nPath: x", calls, new Set())).toBeUndefined();
-    // a short command that only appears inside another line loses to the call printed whole
     expect(pairApproval("Allow tool: bash\nCommand: echo else", [call("x", "ls", 1), call("y", "echo else", 2)], new Set())?.callId).toBe("y");
     expect(pairApproval("not an approval", calls, new Set())).toBeUndefined();
   });
@@ -44,7 +43,6 @@ describe("approval prompts", () => {
       { option: { optionId: "allow_session", kind: "allow_session", name: "Allow for this session" }, label: "Approve bash for this session" },
       { option: { optionId: "reject_once", kind: "reject_once", name: "Reject" }, label: "Deny" },
     ]);
-    // always-ask-cached: grants first, then this call ("Approve Once"), then Deny
     const cached = approvalChoices(["Approve Directory: src", "Approve File", "Always Approve Directory: src", "Always Approve File", "Approve Once", "Deny"]);
     expect(cached.map((choice) => [choice.label, choice.option.optionId, choice.option.kind, choice.option.grant])).toEqual([
       ["Approve Directory: src", "grant-folder", "allow_session", { scope: "folder", target: "src" }],
@@ -54,7 +52,6 @@ describe("approval prompts", () => {
       ["Approve Once", "allow_once", "allow_once", undefined],
       ["Deny", "reject_once", "reject_once", undefined],
     ]);
-    // a target grant that is not a file is "Approve" beside "Approve Once"
     expect(approvalChoices(["Approve", "Always Approve", "Approve Once", "Deny"]).map((choice) => choice.option.optionId)).toEqual([
       "grant-target",
       "grant-target-always",

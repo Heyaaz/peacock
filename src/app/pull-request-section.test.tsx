@@ -164,7 +164,6 @@ describe("the pull request step of the diff panel", () => {
       });
       await settle();
       expect(pushChanges).toHaveBeenCalledWith("a");
-      // pushed: the pull request is looked up now
       expect(findPullRequest).toHaveBeenCalledWith("a");
       expect(button("PR 만들기")).toBeDefined();
     });

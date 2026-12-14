@@ -23,7 +23,6 @@ export const readHcVersion: VersionReader = async (binary) => {
   }
 };
 
-/** ditto keeps the bundle's signature, extended attributes and modes exactly. */
 export const dittoCopy: BundleCopier = async (from, to) => {
   await execFileAsync("/usr/bin/ditto", [from, to], { timeout: 60_000 });
 };
@@ -42,15 +41,6 @@ export interface InstalledCore {
   version: number[];
 }
 
-/**
- * Installs the bundled Herdr Core.app as `<root>/<version>/Herdr Core.app` and returns the hc to run.
- *
- * The core and its terminal holders outlive the app, and an app update replaces the bundle they
- * started from, so they run from this copy. Each version gets a folder of its own: hc refuses to
- * swap a signed bundle in place (`hc update --from` answers "isn't writable", P1 measurement), and
- * holders an older core started keep running from their own folder until their terminals end.
- * A newer version already installed (left by a newer Gajae before a rollback) wins: hc never goes back.
- */
 export async function installHerdrCore(options: {
   source: string;
   root: string;

@@ -40,16 +40,10 @@ function callbacks() {
   };
 }
 
-/**
- * The grip beside a sidebar in a shell. The test has no layout engine, so it says how big the two are
- * on the screen: a zoomed shell draws a 292px sidebar wider than that.
- */
 async function mountGrip(
   props: Partial<Parameters<typeof SidebarGrip>[0]> = {},
   sizes: { sidebarCss?: number; sidebarScreen?: number; shellScreen?: number } = {},
 ) {
-  // The grip reads its parent element as the shell and the shell's `.sidebar` as the sidebar, so the
-  // shell is the React root and the sidebar is put beside the grip once it is drawn.
   shell = document.createElement("div");
   shell.getBoundingClientRect = () => ({ width: sizes.shellScreen ?? 0 }) as DOMRect;
   document.body.append(shell);
@@ -154,7 +148,6 @@ describe("dragging the edge", () => {
       pointer(grip, "pointermove", 320);
       pointer(grip, "pointermove", 340);
     });
-    // both moves are folded into the one frame, at the latest position
     expect(onWidthChange).not.toHaveBeenCalled();
     await nextFrame();
     expect(onWidthChange).toHaveBeenCalledTimes(1);
@@ -189,7 +182,6 @@ describe("dragging the edge", () => {
     await act(async () => pointer(grip, "pointercancel", 380));
     expect(onWidthCommit).not.toHaveBeenCalled();
     expect(onResizingChange).toHaveBeenLastCalledWith(false);
-    // and a frame that was waiting for the move does nothing
     await nextFrame();
   });
 
@@ -200,7 +192,6 @@ describe("dragging the edge", () => {
   });
 
   it("starts from the width the sidebar is drawn at, not the one that was chosen", async () => {
-    // chosen 400 in a window that holds it to 320: the edge is under the pointer at 320
     const { grip, onWidthCommit } = await mountGrip({ width: 400 }, { sidebarCss: 320, sidebarScreen: 320, shellScreen: 1600 });
     await act(async () => pointer(grip, "pointerdown", 320));
     await act(async () => pointer(grip, "pointermove", 340));
@@ -209,7 +200,6 @@ describe("dragging the edge", () => {
   });
 
   it("divides the pointer's movement by the zoom the shell is drawn at", async () => {
-    // 1.1x: the 292px sidebar is 321.2px on the screen
     const { grip, onWidthCommit } = await mountGrip({}, { sidebarCss: 292, sidebarScreen: 321.2, shellScreen: 1760 });
     await act(async () => pointer(grip, "pointerdown", 321));
     await act(async () => pointer(grip, "pointermove", 365));
@@ -218,7 +208,6 @@ describe("dragging the edge", () => {
   });
 
   it("stops at 40% of the window, measured in the shell's own pixels", async () => {
-    // a 990px-wide window at 1.1x is 900 of the shell's: 40% of it is 360
     const { grip, onWidthCommit } = await mountGrip({}, { sidebarCss: 292, sidebarScreen: 321.2, shellScreen: 990 });
     await act(async () => pointer(grip, "pointerdown", 321));
     await act(async () => pointer(grip, "pointermove", 900));

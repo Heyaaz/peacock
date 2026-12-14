@@ -25,10 +25,6 @@ function message(id: string, content: string, images = false): TranscriptItem {
   } as TranscriptItem;
 }
 
-/**
- * The transcript mounts only the rows near the view. A lightbox owned by the row its picture
- * sits in would close the moment that row left the window; the transcript owns it instead.
- */
 describe("the image lightbox in the transcript", () => {
   let root: Root | undefined;
   let host: HTMLDivElement | undefined;
@@ -39,7 +35,6 @@ describe("the image lightbox in the transcript", () => {
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-    // happy-dom lays nothing out. Give the virtualizer a viewport so that it mounts rows.
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 800 });
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,

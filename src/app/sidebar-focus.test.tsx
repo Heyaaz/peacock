@@ -91,7 +91,6 @@ describe("moveSidebarFocus", () => {
 describe("useSidebarToggles", () => {
   const toggled = vi.fn();
 
-  /** A sidebar that is drawn open or closed the way the shell draws it, with the hook's two toggles. */
   function Host() {
     const [open, setOpen] = useState(true);
     const { toggleByClick, toggleByKey } = useSidebarToggles(open, (options) => {
@@ -138,8 +137,6 @@ describe("useSidebarToggles", () => {
   it("reads where the focus was when the key was pressed, and passes the key's instant on", async () => {
     const host = await mount();
     host.querySelector<HTMLInputElement>(".field")!.focus();
-    // the stand-in for the key is a button, which takes the focus when it is clicked for real, so
-    // the origin is read in the handler before that matters: it is the sidebar's field here
     const key = host.querySelector<HTMLButtonElement>(".key")!;
     await act(async () => {
       key.dispatchEvent(new MouseEvent("click", { bubbles: true }));

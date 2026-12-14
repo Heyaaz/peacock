@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Runs the same install.sh as the curl installer. Files npm and curl download
-// carry no quarantine flag, so the ad-hoc signed app opens without Gatekeeper.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 

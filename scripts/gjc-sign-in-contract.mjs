@@ -1,10 +1,3 @@
-// Checks the two GJC outputs first-run setup reads, against the GJC at GJC_BIN:
-// `gjc models` with no credential says "No models available", and the app's own
-// login runner finds the URL and the question in `auth-broker login anthropic`.
-// Runs as a Mac that has never used GJC: an empty HOME and agent dir, and no
-// provider keys in the environment (GJC counts those, and ~/.aws, as credentials).
-// The login is cancelled at its question, so no credential is read or written.
-// Needs a build (dist-electron).
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

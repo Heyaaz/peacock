@@ -14,10 +14,8 @@ import { AgentMark } from "./agent-mark";
 import { pollModelUsage } from "./model-usage-poll";
 import { windowLabel } from "./usage-window";
 
-/** Long enough to cross from a ring to the card above it without the card closing. */
 const HOVER_CLOSE_MS = 180;
 
-/** Red at a fifth or less left, yellow at half or less, green above. */
 export function usageLevel(remainingPercent: number): "low" | "mid" | "high" {
   if (remainingPercent <= 20) return "low";
   if (remainingPercent <= 50) return "mid";
@@ -39,7 +37,6 @@ function noteText(note: ModelUsageNote | undefined): string {
   }
 }
 
-/** "12분 전 기록": the numbers are only as new as the session that wrote them. */
 function ageText(recordedAt: string | undefined, now: number): string {
   if (!recordedAt) return "";
   const at = Date.parse(recordedAt);
@@ -52,10 +49,6 @@ function ageText(recordedAt: string | undefined, now: number): string {
   return t("하루 이상 전 기록");
 }
 
-/**
- * How long until a window resets, as the card reads it: "45분", "3시간 9분", "6일 14시간".
- * Empty when the provider named no time or the time has passed (the next reading moves it).
- */
 export function resetCountdown(resetsAt: string | undefined, now: number): string {
   if (!resetsAt) return "";
   const at = Date.parse(resetsAt);
@@ -72,11 +65,6 @@ export function resetCountdown(resetsAt: string | undefined, now: number): strin
   return restHours > 0 ? t`${days}일 ${restHours}시간` : t`${days}일`;
 }
 
-/**
- * A window as it stands now. The numbers come from the last session's trace; once the
- * window's reset time has passed, what that trace said is spent no longer, so the window
- * reads as full again until a new trace says otherwise.
- */
 export function liveWindow(window: ModelUsageWindow, now: number): ModelUsageWindow & { lapsed?: boolean } {
   if (!window.resetsAt) return window;
   const at = Date.parse(window.resetsAt);
@@ -84,16 +72,6 @@ export function liveWindow(window: ModelUsageWindow, now: number): ModelUsageWin
   return { ...window, remainingPercent: 100, lapsed: true };
 }
 
-/**
- * The limits row closest to running out, shown when the provider names none as the
- * signed-in one.
- *
- * A provider can meter more than one name -- two Claude sign-ins, or Antigravity's
- * model groups -- and mixing the smallest of one row's windows with the smallest of
- * another's reported a five-hour number and a weekly number from different accounts,
- * which read as if one window decided the other. The row shows the account or group
- * that will hit a limit first.
- */
 function bindingRow(source: ModelUsageSource): ModelUsageRow | undefined {
   let binding: ModelUsageRow | undefined;
   let worst = Number.POSITIVE_INFINITY;
@@ -107,11 +85,6 @@ function bindingRow(source: ModelUsageSource): ModelUsageRow | undefined {
   return binding;
 }
 
-/**
- * The rows a provider leads with. One sign-in at a time, so an account provider shows the
- * signed-in one (or the one closest to a limit). Separate meters each count once they have
- * been used; a provider's only meter always counts.
- */
 export function shownRows(source: ModelUsageSource): ModelUsageRow[] {
   if (source.rowKind === "account") {
     const row = source.rows.find((candidate) => candidate.active) ?? bindingRow(source);
@@ -125,11 +98,6 @@ export function shownRows(source: ModelUsageSource): ModelUsageRow[] {
   return row ? [row] : [];
 }
 
-/**
- * What a provider's two rings fill to: the five-hour window outside, the weekly one inside,
- * each at the least left across the rows it leads with. A provider that meters neither gets
- * one ring for its tightest named limit.
- */
 export function ringWindows(
   source: ModelUsageSource,
   now: number = Date.now(),
@@ -153,7 +121,6 @@ const RING_SIZE = 32;
 const RING_STROKE = 1.5;
 const RING_GAP = 1.5;
 
-/** One circle of a ring, emptying as its window runs down. */
 function RingArc({ radius, percent, className }: { radius: number; percent: number; className: string }) {
   const circumference = 2 * Math.PI * radius;
   const center = RING_SIZE / 2;
@@ -174,7 +141,6 @@ function RingArc({ radius, percent, className }: { radius: number; percent: numb
   );
 }
 
-/** A provider's mark inside two rings: the five-hour window outside, the weekly one inside. */
 function UsageRing({ source, rings }: { source: ModelUsageSource; rings: NonNullable<ReturnType<typeof ringWindows>> }) {
   const outer = (RING_SIZE - RING_STROKE) / 2;
   const inner = outer - RING_STROKE - RING_GAP;
@@ -244,16 +210,7 @@ function ringLabel(source: ModelUsageSource, rings: NonNullable<ReturnType<typeo
   return [source.label, part(rings.outer), ...(rings.inner ? [part(rings.inner)] : [])].join(", ");
 }
 
-/**
- * What is left of each subscription, at the foot of the rail: a ring per provider with its
- * mark inside, emptying as its tightest window runs down. Resting on a ring, reaching it with
- * Tab, or pressing it opens that provider's card: each window as a bar, what is left, and how
- * long until it resets. A pressed card stays until it is pressed again, Escape, or a press
- * anywhere else.
- */
 export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
-  // The desktop rail is the only place this renders; a static render (tests, the
-  // web build) has no host to ask.
   const host = bridge ?? (typeof window === "undefined" ? undefined : window.agentControlDesktop?.usage);
   const [report, setReport] = useState<ModelUsageReport | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -270,10 +227,8 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
       setNow(Date.now());
     });
   }, [host]);
-  // A ring the pointer rests on is shown over a pressed one; the pressed one comes back after.
   const openId = hoveredId ?? pinnedId ?? focusedId;
   const open = openId !== null;
-  // The countdowns are read when a card opens and once a minute while one stays open.
   useEffect(() => {
     if (!open) return;
     setNow(Date.now());
@@ -291,7 +246,6 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
-  // A pressed card closes on a press anywhere outside the rings and the card.
   useEffect(() => {
     if (pinnedId === null) return;
     const onDown = (event: PointerEvent | MouseEvent) => {
@@ -311,7 +265,6 @@ export function UsageFooter({ bridge }: { bridge?: ModelUsageDesktopBridge }) {
     window.clearTimeout(closeTimer.current);
     setHoveredId(id);
   }, []);
-  // Leaving a ring for the card above keeps the card: the card counts as the ring.
   const keep = useCallback(() => window.clearTimeout(closeTimer.current), []);
   const leave = useCallback(() => {
     window.clearTimeout(closeTimer.current);

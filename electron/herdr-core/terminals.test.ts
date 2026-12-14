@@ -9,7 +9,6 @@ interface FakeTerminal {
   labels: Record<string, string>;
 }
 
-/** A core that keeps terminals in a map and records every call and attach. */
 function fakeCore(initial: FakeTerminal[] = []) {
   const terminals = new Map(initial.map((terminal) => [terminal.address, { ...terminal }]));
   let next = terminals.size + 1;

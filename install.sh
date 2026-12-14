@@ -1,11 +1,4 @@
 #!/bin/sh
-# Installs or updates Peacock (formerly Gajae) from the latest GitHub release.
-#
-#   curl -fsSL https://raw.githubusercontent.com/Heyaaz/peacock/main/install.sh | sh
-#
-# GAJAE_VERSION=0.1.0 pins a release. GAJAE_INSTALL_DIR overrides the target
-# folder, which is /Applications when writable and ~/Applications otherwise.
-# GAJAE_RELEASES_URL points at a mirror laid out like GitHub's releases.
 set -eu
 
 releases="${GAJAE_RELEASES_URL:-https://github.com/Heyaaz/peacock/releases}"
@@ -20,8 +13,6 @@ fail() {
 
 version="${GAJAE_VERSION:-}"
 if [ -z "$version" ]; then
-  # The latest-release page redirects to /releases/tag/<tag>. Reading the
-  # redirect avoids the GitHub API and its 60-an-hour anonymous limit.
   latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") ||
     fail "could not reach the release server."
   case "$latest" in
@@ -44,7 +35,6 @@ url="$releases/download/v$version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Releases since the rename ship Peacock-<version>-darwin-arm64.zip; earlier ones Gajae-….
 app=Peacock
 name="$app-$version-darwin-arm64.zip"
 if ! curl -fsSIL -o /dev/null "$url/$name" 2>/dev/null; then
@@ -70,10 +60,6 @@ if pgrep -x "$app" >/dev/null 2>&1; then
   done
 fi
 
-# Swap in the new copy only after it verified and unpacked, so a failed
-# download never leaves the old app half replaced. A Gajae.app from before the
-# rename stays where it is: Peacock copies its data on first launch and never
-# deletes the old app or its folder.
 rm -rf "$target/$app.app"
 mv "$work/app/$app.app" "$target/$app.app"
 

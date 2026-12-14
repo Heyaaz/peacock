@@ -18,10 +18,6 @@ function store(
 
 describe("SessionMetadataStore hidden ids", () => {
   it("forgets hidden ids the agent no longer knows about", () => {
-    // `hidden` exists to keep a deleted session out of discovery. Once the agent has
-    // forgotten the session there is nothing left to filter, but ids stayed on disk
-    // forever -- 629 of them against three aliases on this machine -- and every
-    // write rewrote the whole file.
     const gone = Array.from({ length: 200 }, (_, index) => `gone-${index}`);
     const { directory, open } = store({
       aliases: {},
@@ -39,12 +35,9 @@ describe("SessionMetadataStore hidden ids", () => {
       const dropped = metadata.forgetHiddenOutside(new Set(["still-known"]));
 
       expect(dropped).toBe(200);
-      // The id the agent still reports has to stay hidden, otherwise a deleted
-      // session reappears in the list.
       expect(metadata.isHidden("still-known")).toBe(true);
       expect(metadata.isHidden("gone-0")).toBe(false);
       expect(readFileSync(file, "utf8").length).toBeLessThan(before);
-      // The pruning is persisted, not just applied in memory.
       expect(open().isHidden("gone-0")).toBe(false);
       expect(open().isHidden("still-known")).toBe(true);
     } finally {
@@ -53,8 +46,6 @@ describe("SessionMetadataStore hidden ids", () => {
   });
 
   it("does not rewrite the file when every hidden id is still known", () => {
-    // A write on every discovery pass would rewrite the whole file each poll for no
-    // change at all.
     const { directory, open } = store({
       aliases: {},
       workspaces: {},
@@ -80,8 +71,6 @@ describe("SessionMetadataStore hidden ids", () => {
   });
 
   it("keeps hiding a session while the agent still lists it", () => {
-    // Discovery filters on this set, so dropping an id the broker still reports
-    // would bring a session the user deleted back onto the list.
     const { directory, open } = store();
     try {
       const metadata = open();

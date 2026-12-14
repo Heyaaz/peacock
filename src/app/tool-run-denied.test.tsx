@@ -48,7 +48,6 @@ describe("a collapsed tool run with refused calls", () => {
         } as never),
       );
     });
-    // A run that needs a look starts open; the person folds it by hand, and the summary keeps the count.
     await act(async () => host!.querySelector<HTMLButtonElement>(".tool-run-collapse")!.click());
     return host.querySelector(".tool-run-summary")?.textContent ?? "";
   }

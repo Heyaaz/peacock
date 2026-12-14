@@ -37,7 +37,6 @@ function machine(overrides: Partial<RemoteMachineSummary> = {}): RemoteMachineSu
   };
 }
 
-/** No default relay and nothing saved: the state the host reports before anyone sets one up. */
 function meshState(overrides: Partial<MeshState> = {}): MeshState {
   return {
     deviceName: "Studio Mac",
@@ -219,10 +218,8 @@ describe("기기 연결 page", () => {
     expect(markup).toContain('data-node="client:c1"');
     expect(markup).toContain('data-node="machine:m1"');
     expect(markup).toContain("기기를 누르면 상태와 할 수 있는 일이 열립니다.");
-    // The developer words are gone from the page.
     for (const word of ["E2EE", "페어링", "핑거프린트", "Fingerprint", "herdr-core", "CPace", "doriface://", "Uplink"])
       expect(markup).not.toContain(word);
-    // The signed list waits, folded, under 고급.
     expect(markup).toMatch(/<details class="device-advanced">/u);
     expect(markup).toContain("고급 › 기기 신뢰 목록");
   });
@@ -247,7 +244,6 @@ describe("기기 연결 page", () => {
       expect(onOpenSession).toHaveBeenCalledWith("session-9");
       await page.clickText("삭제");
       expect(mesh.bridge.removeMachine).toHaveBeenCalledWith("m1");
-      // Pressing the node again closes its detail.
       await page.click('[data-node="machine:m1"]');
       expect(page.host.querySelector(".device-detail")).toBeNull();
     } finally {
@@ -312,7 +308,6 @@ describe("+ 기기 추가", () => {
       const flow = page.host.querySelector(".add-device")!;
       expect(flow.textContent).toContain("원격 접속(Tailscale) 켜기");
       expect(flow.textContent).toContain("같은 계정 기기끼리 직접 잇는 앱");
-      // Codes cannot be issued until remote access is on.
       const codeButton = [...flow.querySelectorAll("button")].find((button) => button.textContent?.includes("보기 전용 코드"));
       expect(codeButton?.disabled).toBe(true);
       await act(async () => flow.querySelector<HTMLButtonElement>('[data-switch="remote-access"]')!.click());
@@ -336,16 +331,13 @@ describe("+ 기기 추가", () => {
       await act(async () => type(code, "ABCD 2345"));
       const lookup = [...flow.querySelectorAll("button")].find((button) => button.textContent === "확인")!;
       expect(lookup.disabled).toBe(true);
-      // Typing a relay address is enough to go on.
       const relay = flow.querySelector<HTMLInputElement>('input[placeholder="wss://relay.example.com"]')!;
       await act(async () => type(relay, "wss://relay.example"));
       expect(lookup.disabled).toBe(false);
       expect(relay.isConnected).toBe(true);
       await act(async () => lookup.click());
       expect(mesh.bridge.lookupCode).toHaveBeenCalledWith({ code: "ABCD 2345", relayUrl: "wss://relay.example" });
-      // The looked-up security code is there to compare before connecting.
       expect(flow.querySelector<HTMLInputElement>('input[value="XXXX YYYY"]')).not.toBeNull();
-      // Another relay: what was looked up on the first one is put away.
       await act(async () => type(relay, "wss://other.example"));
       expect(flow.querySelector<HTMLInputElement>('input[value="XXXX YYYY"]')).toBeNull();
     } finally {
@@ -424,7 +416,6 @@ describe("+ 기기 추가", () => {
       expect(offer.textContent).toContain("WXYZ 2345");
       expect(offer.textContent).toContain("OFFER FFFF");
       expect(offer.textContent).toContain("9분 남음");
-      // The raw desktop link stays out of sight; it is copied, not shown.
       expect(offer.textContent).not.toContain("doriface://");
     } finally {
       page.unmount();

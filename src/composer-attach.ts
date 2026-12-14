@@ -24,12 +24,7 @@ export const IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
 
 export type AttachKind = "image" | "file";
 
-/** One file that did not become an attachment, and why. */
 export interface RejectedFile {
-  /**
-   * Not the name: two files with one name (a `screenshot.png` from two folders) are an ordinary
-   * drop, and each must keep its own line.
-   */
   id: string;
   name: string;
   reason: string;
@@ -45,10 +40,6 @@ export function limitReason(kind: AttachKind): string {
     : t`메시지당 파일은 최대 ${MAX_MESSAGE_FILES}개라 추가하지 못했습니다`;
 }
 
-/**
- * Why a file cannot be attached from what the file itself says, or undefined when it can.
- * Reading it can still fail afterwards; that is reported by `unreadableReason`.
- */
 export function screenAttachment(
   file: { type: string; size: number },
   kind: AttachKind,
@@ -62,29 +53,22 @@ export function screenAttachment(
   return undefined;
 }
 
-/** The host refuses without saying more, so this is as precise as the app can be. */
 export function unreadableReason(kind: AttachKind): string {
   return kind === "image"
     ? t("이미지를 읽지 못했습니다. 이동·삭제됐거나 읽는 중 바뀌었을 수 있습니다.")
     : t("파일을 읽지 못했습니다. 폴더이거나 이동·삭제됐을 수 있습니다.");
 }
 
-/** Why an attachment the last page held is not back: it cannot be leased again, or its file is gone. */
 export function reattachReason(cause: "lost" | "gone"): string {
   return cause === "gone"
     ? t("파일을 찾지 못했습니다. 다시 첨부하세요.")
     : t("앱을 다시 시작하거나 새로 고친 뒤에는 되살릴 수 없습니다. 다시 첨부하세요.");
 }
 
-/** What the batch is told about the files kept out, one line each, in the order they arrived. */
 export function rejection(name: string, reason: string): RejectedFile {
   return { id: `rejected-${crypto.randomUUID()}`, name, reason };
 }
 
-/**
- * Join prepared attachments to the ones a draft already holds, up to `limit`, and say which were
- * left out so the caller can name them and give their leases back.
- */
 export function mergeWithinLimit<T>(
   current: readonly T[],
   prepared: readonly T[],
@@ -106,20 +90,11 @@ export interface Intake {
   rejected: RejectedFile[];
 }
 
-/**
- * Prepare each file of a drop, paste or pick on its own.
- *
- * A refused file never takes another down with it: it is listed with its reason and the rest are
- * attached. `room` is how many more of each kind the message can take, so files past it are listed
- * as left out instead of being cut after the fact.
- */
 export async function prepareIntake(input: {
   files: readonly File[];
   room: { images: number; files: number };
-  /** Without the desktop bridge (a remote device) an image is read in and a file cannot be attached. */
   bridge: AttachmentBridge | undefined;
   inlineImage: (file: File) => Promise<ImageAttachment>;
-  /** Fixes the kind of every file, for a picker that only offers one; by default the file's type decides. */
   kind?: AttachKind;
 }): Promise<Intake> {
   const intake: Intake = { images: [], files: [], rejected: [] };
@@ -163,7 +138,6 @@ export async function prepareIntake(input: {
   return intake;
 }
 
-/** How many of each kind a draft can still take, counting what is already on its way in. */
 export function attachmentRoom(
   held: { images: number; files: number },
   inFlight: { images: number; files: number },
