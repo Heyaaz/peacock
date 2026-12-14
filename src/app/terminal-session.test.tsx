@@ -119,7 +119,7 @@ describe("new session dialog", () => {
     });
   });
 
-  it("offers omp's chat with its own default of asking before each tool", async () => {
+  it("opens omp only on its chat, with its own default of asking before each tool", async () => {
     const onCreate = vi.fn<(input: NewSessionInput) => Promise<void>>().mockResolvedValue();
     Object.assign(window, {
       agentControlDesktop: {
@@ -130,14 +130,14 @@ describe("new session dialog", () => {
       createElement(NewSessionDialog, {
         defaultWorkspace: "/work/repo",
         terminalSessions: true,
-        choice: { agentKind: "omp", surface: "chat" },
+        choice: { agentKind: "omp", surface: "terminal" },
         onCancel: noop,
         onCreate,
       }),
     );
     await act(async () => undefined);
     Reflect.deleteProperty(window, "agentControlDesktop");
-    expect(node.querySelector('[aria-pressed="true"]')?.textContent).toBe("채팅");
+    expect(node.querySelector(".session-kind-switch")).toBeNull();
     expect(modeLabel(node)).toBe("매번 묻기 (기본)");
     await submit(node);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith({
@@ -148,9 +148,6 @@ describe("new session dialog", () => {
       surface: "chat",
       remember: true,
     });
-    const terminalButton = [...node.querySelectorAll("button")].find((button) => button.textContent === "터미널")!;
-    await act(async () => terminalButton.click());
-    expect(modeLabel(node)).toBe("에이전트 기본값");
   });
 
   it("keeps a handed-over request on a GJC session whatever was chosen before", async () => {

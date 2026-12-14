@@ -110,6 +110,8 @@ function parseAgents(candidate: Record<string, unknown>): AgentPreferencesMap {
 function parseNewSession(candidate: Record<string, unknown>, stored: boolean): NewSessionChoice | undefined {
   const chosen = parseNewSessionChoice(candidate.newSession)
   if (chosen) return chosen
+  const saved = candidate.newSession as { agentKind?: unknown; surface?: unknown } | null | undefined
+  if (saved?.agentKind === 'omp' && saved.surface === 'terminal') return { agentKind: 'omp', surface: 'chat' }
   if (candidate.newSession === null) return undefined
   if (candidate.newSessionKind === 'cli') return { agentKind: 'shell', surface: 'terminal' }
   if (candidate.newSessionKind === 'app' || (stored && candidate.newSession === undefined)) return { agentKind: 'gjc', surface: 'chat' }
