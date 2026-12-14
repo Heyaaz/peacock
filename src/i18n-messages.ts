@@ -2084,4 +2084,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "받아쓰기": "Dictation",
   "웹 검색": "Web search",
   "판정": "Judge",
+  "서브에이전트 {0}개 실행 중": "{0} subagents running",
+  "서브에이전트 {0}개": "{0} subagents",
+  "완료 {0}": "{0} done",
+  "실패 {0}": "{0} failed",
+  "외 {0}개": "{0} more",
+  "서브에이전트 패널 열기": "Open the subagents panel",
 };

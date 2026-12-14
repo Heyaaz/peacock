@@ -10302,6 +10302,107 @@ button.diff-line-number:hover {
 .turn-status-task-icon.is-active {
   color: var(--accent);
 }
+.subagent-strip {
+  display: grid;
+  gap: 4px;
+  margin: 0 4px 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.subagent-strip.is-live {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+.subagent-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.subagent-strip-head:disabled {
+  cursor: default;
+}
+.subagent-strip-head:not(:disabled):hover {
+  color: var(--text-primary);
+}
+.subagent-strip-summary {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-strip-pulse {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--success);
+  border-radius: 50%;
+}
+.subagent-strip.is-live .subagent-strip-pulse {
+  background: var(--accent);
+  animation: subagent-strip-pulse 1.4s ease-in-out infinite;
+}
+@keyframes subagent-strip-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .subagent-strip.is-live .subagent-strip-pulse {
+    animation: none;
+  }
+}
+.subagent-strip > ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 0 13px;
+  list-style: none;
+}
+.subagent-strip-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.subagent-strip-row > strong {
+  flex: none;
+  max-width: 30%;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-strip-doing {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-strip-row > small,
+.subagent-strip-more {
+  flex: none;
+  color: var(--text-tertiary);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
 .subagents-panel {
   display: flex;
   width: 340px;

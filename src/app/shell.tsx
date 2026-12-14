@@ -108,7 +108,7 @@ import { useTurnNudges } from "./use-turn-nudges";
 import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
-import { SubagentsPanel, TurnStatusLine } from "./turn-status";
+import { SubagentStrip, SubagentsPanel, TurnStatusLine } from "./turn-status";
 import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
@@ -2281,6 +2281,12 @@ export default function App() {
                   </>
                 ) : (
                 <>
+                {ompChat && !subagentsPanelShown && selectedSession.liveStatus?.subagents && (
+                  <SubagentStrip
+                    subagents={selectedSession.liveStatus.subagents}
+                    {...(chatShown ? { onOpen: openSubagentsPanel } : {})}
+                  />
+                )}
                 {selectedSession.liveStatus && (
                   <TurnStatusLine
                     status={selectedSession.liveStatus}

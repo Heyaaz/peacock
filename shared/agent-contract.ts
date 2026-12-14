@@ -433,6 +433,7 @@ export interface SessionLiveStatus {
   contextWindow?: number;
   queued?: QueuedMessage[];
   modes?: RuntimeModeState[];
+  subagents?: SubagentSnapshot[];
 }
 
 export type RuntimeModeId = "fast" | "slow" | "autoCompaction" | "autoRetry";
@@ -1114,6 +1115,7 @@ export interface SubagentSnapshot {
   contextWindow?: number;
   toolCount?: number;
   elapsedMs?: number;
+  startedAtMs?: number;
   recent?: string;
   sessionFile?: string;
 }
