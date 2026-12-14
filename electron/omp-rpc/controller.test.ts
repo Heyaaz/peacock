@@ -39,7 +39,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean; configRunner?: OmpConfigRunner; picker?: () => Record<string, unknown> } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean; configRunner?: OmpConfigRunner; picker?: () => Record<string, unknown>; runningSubagents?: () => Record<string, unknown>[] } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -193,6 +193,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
       else if (frame.type === "promote_queued_message") answer({ promoted: frame.message === "later" });
       else if (frame.type === "remove_queued_message") answer({ removed: frame.queue === "steering" && frame.message === "now" });
       else if (frame.type === "cancel_subagent") answer({ cancelled: frame.subagentId === "sa-1" });
+      else if (frame.type === "get_subagents" && options.runningSubagents) answer({ subagents: options.runningSubagents() });
       else if (frame.type === "get_subagent_messages")
         answer({
           sessionFile: "/tmp/sa-1.jsonl",
@@ -1094,6 +1095,68 @@ describe("OmpRpcController subagents on the status line", () => {
       expect(context.events.filter((event) => event.type === "session.updated").at(-1)).toMatchObject({
         session: { id: session.id, liveStatus: { subagents: [expect.objectContaining({ id: "sa-1", toolCount: 1 })] } },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("OmpRpcController background subagents", () => {
+  const started = (id: string, parentToolCallId = "call-task") => ({
+    type: "subagent_lifecycle",
+    payload: { id, agent: "task", agentSource: "bundled", status: "started", index: 0, parentToolCallId, detached: true },
+  });
+  const progress = (id: string, status: string) => ({
+    type: "subagent_progress",
+    payload: { index: 0, agent: "task", agentSource: "bundled", task: "t", detached: true, progress: { id, status, toolCount: 1 } },
+  });
+
+  it("keeps a session whose task spawned background agents working after the turn ends, and points at the task card", async () => {
+    const context = setup();
+    const session = await newChat(context);
+    await context.controller.sendMessage(session.id, { text: "go", images: [], files: [] });
+    const child = context.processes[0]!.child;
+    child.emitFrames({ type: "agent_start" }, started("RustCore"), progress("RustCore", "running"));
+    child.emitFrames({ type: "prompt_result", id: child.sent("prompt")[0]!.id, agentInvoked: true, status: "completed", sessionSettled: true });
+    await settle();
+    const row = (await context.controller.listSessions())[0]!;
+    expect(row).toMatchObject({ status: "idle", phase: "subagents" });
+    expect(row.liveStatus?.subagents).toEqual([
+      expect.objectContaining({ id: "RustCore", status: "running", toolItemId: `${session.id}:call-task` }),
+    ]);
+  });
+
+  it("takes an ended lifecycle over the last progress, and a restart over the old end", async () => {
+    const context = setup();
+    const session = await newChat(context);
+    await context.controller.refreshSessionContext(session.id);
+    const child = context.processes[0]!.child;
+    child.emitFrames(started("RustCore"), progress("RustCore", "running"), { type: "subagent_lifecycle", payload: { id: "RustCore", agent: "task", agentSource: "bundled", status: "completed", index: 0 } });
+    child.emitFrames(progress("RustCore", "running"));
+    await settle();
+    expect((await context.controller.listSubagents(session.id)).map((agent) => agent.status)).toEqual(["completed"]);
+    const row = (await context.controller.listSessions())[0]!;
+    expect(row.phase).toBeUndefined();
+    expect(row.liveStatus?.subagents).toBeUndefined();
+    child.emitFrames(started("RustCore"));
+    await settle();
+    expect((await context.controller.listSubagents(session.id)).map((agent) => agent.status)).toEqual(["running"]);
+  });
+
+  it("ends a subagent omp no longer lists, once its events have gone quiet", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let running: Record<string, unknown>[] = [{ id: "RustCore", status: "running", progress: { id: "RustCore", status: "running" } }];
+      const context = setup({ runningSubagents: () => running });
+      const session = await newChat(context);
+      await context.controller.refreshSessionContext(session.id);
+      const child = context.processes[0]!.child;
+      child.emitFrames(started("RustCore"), progress("RustCore", "running"));
+      await settle();
+      running = [];
+      expect((await context.controller.listSubagents(session.id)).map((agent) => agent.status)).toEqual(["running"]);
+      vi.setSystemTime(Date.now() + 6_000);
+      expect((await context.controller.listSubagents(session.id)).map((agent) => agent.status)).toEqual(["completed"]);
     } finally {
       vi.useRealTimers();
     }

@@ -109,6 +109,7 @@ import { useTranscriptStore } from "./use-transcript-store";
 import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
 import { SubagentStrip, SubagentsPanel, TurnStatusLine } from "./turn-status";
+import { LiveSubagentToolsContext, NO_LIVE_SUBAGENT_TOOLS } from "./live-subagent-tools";
 import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
@@ -721,6 +722,13 @@ export default function App() {
       ? selectedSession
       : null;
   const ompChat = selectedSession?.runtime === "omp-rpc" ? selectedSession : null;
+  const liveSubagentToolKey = (ompChat?.liveStatus?.subagents ?? [])
+    .flatMap((agent) => ((agent.status === "running" || agent.status === "waiting") && agent.toolItemId ? [agent.toolItemId] : []))
+    .join("\n");
+  const liveSubagentTools = useMemo(
+    () => (liveSubagentToolKey ? new Set(liveSubagentToolKey.split("\n")) : NO_LIVE_SUBAGENT_TOOLS),
+    [liveSubagentToolKey],
+  );
   const gjcOffline = runtimeUnavailable && (!selectedSession || selectedSession.runtime === "gjc");
   const selectedCapabilities = selectedSession ? capabilitiesOf(selectedSession) : null;
   const selectedSessionId = terminalRuntime || !selectedCapabilities?.goal ? undefined : selectedSession?.id;
@@ -2124,6 +2132,7 @@ export default function App() {
           }
         />
       ) : selectedSession ? (
+        <LiveSubagentToolsContext.Provider value={liveSubagentTools}>
         <main className="workspace" data-surface={viewSurface}>
           <ChatHeader
             selectedSession={selectedSession}
@@ -2551,6 +2560,7 @@ export default function App() {
             )}
           </div>
         </main>
+        </LiveSubagentToolsContext.Provider>
       ) : (
         <main
           className={`workspace workspace--empty${browserOpen && browserBridge ? " workspace--with-browser" : ""}`}

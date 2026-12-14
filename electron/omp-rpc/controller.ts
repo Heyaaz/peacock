@@ -49,7 +49,7 @@ import { AgentUnsupportedError, type AgentRuntimeController } from "../agent-hos
 import type { ResolvedMessageInput } from "../gjc-sdk-model.js";
 import { recentLabel, timestampMs } from "../gjc-sdk-model.js";
 import { withoutInherited } from "../herdr-core/env.js";
-import { bounded, clockLabel, record, string, stripTerminalControls, toolRow, TranscriptRows } from "../herdr-core/transcript/transcript-records.js";
+import { bounded, callIdPart, clockLabel, record, string, stripTerminalControls, toolRow, TranscriptRows } from "../herdr-core/transcript/transcript-records.js";
 import { TranscriptFollower } from "../herdr-core/transcript/transcripts.js";
 import { parseContextReport } from "./context-report.js";
 import { commitChanges, getGitStatus, pushChanges, sessionWorktreePath, stageFiles, unstageFiles, type GitScope } from "../gjc-sdk-git.js";
@@ -183,6 +183,7 @@ interface ChatRuntime {
   thoughtDurations: Map<string, number>;
   subagents: Map<string, Record<string, unknown>>;
   subagentTimer?: ReturnType<typeof setTimeout>;
+  subagentCheck?: ReturnType<typeof setTimeout>;
   readingOutput: number;
   goal?: GoalSnapshot;
   autoRetry?: boolean;
@@ -320,6 +321,7 @@ export class OmpRpcController implements AgentRuntimeController {
     const chat = this.chats.get(sessionId);
     if (chat?.resyncTimer) clearTimeout(chat.resyncTimer);
     if (chat?.subagentTimer) clearTimeout(chat.subagentTimer);
+    if (chat?.subagentCheck) clearTimeout(chat.subagentCheck);
     this.chats.delete(sessionId);
     for (const [requestId, pending] of this.pendingUi) if (pending.sessionId === sessionId) this.pendingUi.delete(requestId);
     this.pairedCalls.delete(sessionId);
@@ -837,8 +839,10 @@ export class OmpRpcController implements AgentRuntimeController {
         this.remindStaleTodo(sessionId, client, frame);
         break;
       case "subagent_lifecycle":
+        this.noteSubagent(sessionId, record(frame.payload), true);
+        break;
       case "subagent_progress":
-        this.noteSubagent(sessionId, record(frame.payload));
+        this.noteSubagent(sessionId, record(frame.payload), false);
         break;
       case "prompt_result":
         this.onTurnEnd(sessionId, client, frame as unknown as RpcPromptResult);
@@ -1337,19 +1341,46 @@ export class OmpRpcController implements AgentRuntimeController {
     this.emitUpdated(sessionId);
   }
 
-  private noteSubagent(sessionId: string, payload: Record<string, unknown>): void {
+  private noteSubagent(sessionId: string, payload: Record<string, unknown>, lifecycle: boolean): void {
     const id = string(payload.id, payload.subagentId, record(payload.progress).id);
     if (!id) return;
     const chat = this.chat(sessionId);
-    chat.subagents.set(id, { ...(chat.subagents.get(id) ?? {}), ...payload, seenAt: Date.now() });
+    const previous = chat.subagents.get(id) ?? {};
+    const status = string(payload.status);
+    if (lifecycle && status === "started") chat.subagents.set(id, { ...payload, seenAt: Date.now() });
+    else if (lifecycle && status && ENDED_SUBAGENT.has(status)) chat.subagents.set(id, { ...previous, ...payload, ended: status, seenAt: Date.now() });
+    else if (!previous.ended) chat.subagents.set(id, { ...previous, ...payload, seenAt: Date.now() });
+    else return;
     if (chat.subagentTimer) return;
     chat.subagentTimer = setTimeout(() => {
       chat.subagentTimer = undefined;
       if (this.chats.get(sessionId) !== chat) return;
       this.bump(sessionId);
       this.emitUpdated(sessionId);
+      this.checkSubagentsLater(sessionId);
     }, 250);
     chat.subagentTimer.unref?.();
+  }
+
+  private checkSubagentsLater(sessionId: string): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.subagentCheck || !shownSubagents(sessionId, chat).some(isLiveSubagent)) return;
+    chat.subagentCheck = setTimeout(() => {
+      chat.subagentCheck = undefined;
+      if (this.chats.get(sessionId) !== chat) return;
+      const before = JSON.stringify(shownSubagents(sessionId, chat).map((agent) => [agent.id, agent.status]));
+      void this.listSubagents(sessionId)
+        .catch(() => undefined)
+        .then(() => {
+          if (this.chats.get(sessionId) !== chat) return;
+          if (JSON.stringify(shownSubagents(sessionId, chat).map((agent) => [agent.id, agent.status])) !== before) {
+            this.bump(sessionId);
+            this.emitUpdated(sessionId);
+          }
+          this.checkSubagentsLater(sessionId);
+        });
+    }, SUBAGENT_CHECK_MS);
+    chat.subagentCheck.unref?.();
   }
 
   async listSubagents(sessionId: string): Promise<SubagentSnapshot[]> {
@@ -1357,12 +1388,23 @@ export class OmpRpcController implements AgentRuntimeController {
     const client = this.client(sessionId);
     if (client) {
       const data = await client.call<{ subagents?: unknown }>({ type: "get_subagents" }).catch(() => undefined);
-      for (const entry of Array.isArray(data?.subagents) ? data.subagents.map(record) : []) {
-        const id = string(entry.id);
-        if (id) chat.subagents.set(id, { ...(chat.subagents.get(id) ?? {}), ...entry });
+      if (Array.isArray(data?.subagents)) {
+        const running = new Set<string>();
+        for (const entry of data.subagents.map(record)) {
+          const id = string(entry.id);
+          if (!id) continue;
+          running.add(id);
+          const previous = chat.subagents.get(id) ?? {};
+          if (!previous.ended) chat.subagents.set(id, { ...previous, ...entry });
+        }
+        const settledBefore = Date.now() - SUBAGENT_LIST_GRACE_MS;
+        for (const [id, entry] of chat.subagents) {
+          const seenAt = typeof entry.seenAt === "number" ? entry.seenAt : 0;
+          if (!running.has(id) && !entry.ended && seenAt < settledBefore) chat.subagents.set(id, { ...entry, ended: "completed" });
+        }
       }
     }
-    return [...chat.subagents.entries()].map(([id, entry]) => subagentSnapshot(id, entry));
+    return [...chat.subagents.entries()].map(([id, entry]) => subagentSnapshot(sessionId, id, entry));
   }
 
   private applyCommands(sessionId: string, value: unknown): void {
@@ -1888,7 +1930,9 @@ export class OmpRpcController implements AgentRuntimeController {
     };
     const state = chat?.state;
     const queued = chat ? queuedMessages(chat.queue) : [];
-    const subagents = chat ? shownSubagents(chat) : [];
+    const subagents = chat ? shownSubagents(session.id, chat) : [];
+    if (!chat?.compacting && chat?.turnStartedAt === undefined && subagents.some(isLiveSubagent))
+      live.phase = "subagents";
     if (!state)
       return chat?.turnStartedAt !== undefined || queued.length > 0 || subagents.length > 0
         ? {
@@ -2132,17 +2176,25 @@ function liveSince(started: number | undefined, ended: number | undefined, durat
   return duration !== undefined && typeof seenAt === "number" ? seenAt - duration : undefined;
 }
 
-function shownSubagents(chat: { subagents: Map<string, Record<string, unknown>>; turnStartedAt?: number }): SubagentSnapshot[] {
+const ENDED_SUBAGENT = new Set(["completed", "failed", "aborted"]);
+const SUBAGENT_LIST_GRACE_MS = 5_000;
+const SUBAGENT_CHECK_MS = 15_000;
+
+function isLiveSubagent(agent: SubagentSnapshot): boolean {
+  return agent.status === "running" || agent.status === "waiting";
+}
+
+function shownSubagents(sessionId: string, chat: { subagents: Map<string, Record<string, unknown>>; turnStartedAt?: number }): SubagentSnapshot[] {
   const turnStarted = chat.turnStartedAt;
   return [...chat.subagents.entries()].flatMap(([id, entry]) => {
-    const snapshot = subagentSnapshot(id, entry);
-    if (snapshot.status === "running" || snapshot.status === "waiting") return [snapshot];
+    const snapshot = subagentSnapshot(sessionId, id, entry);
+    if (isLiveSubagent(snapshot)) return [snapshot];
     const seenAt = typeof entry.seenAt === "number" ? entry.seenAt : undefined;
     return turnStarted !== undefined && seenAt !== undefined && seenAt >= turnStarted ? [snapshot] : [];
   });
 }
 
-function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentSnapshot {
+function subagentSnapshot(sessionId: string, id: string, entry: Record<string, unknown>): SubagentSnapshot {
   const progress = record(entry.progress);
   const pick = (...keys: string[]): unknown => {
     for (const key of keys) {
@@ -2151,7 +2203,7 @@ function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentS
     }
     return undefined;
   };
-  const raw = string(pick("status")) ?? "running";
+  const raw = string(entry.ended) ?? string(pick("status")) ?? "running";
   const status: SubagentSnapshot["status"] =
     raw === "completed" || raw === "done" ? "completed" : raw === "failed" || raw === "aborted" || raw === "error" ? "failed" : raw === "pending" || raw === "parked" || raw === "waiting" ? "waiting" : "running";
   const number = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
@@ -2178,6 +2230,7 @@ function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentS
     ...(since !== undefined ? { startedAtMs: since } : {}),
     ...(recent ? { recent: recent.slice(0, 200) } : {}),
     ...(string(entry.sessionFile) ? { sessionFile: string(entry.sessionFile)! } : {}),
+    ...(string(entry.parentToolCallId) ? { toolItemId: `${sessionId}:${callIdPart(string(entry.parentToolCallId)!)}` } : {}),
   };
 }
 

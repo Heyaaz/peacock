@@ -4,6 +4,7 @@ import { defaultRulePrefix, normalizeRulePrefix } from "../../shared/command-rul
 import { compactToolCommand, compactToolText } from "../composer-utils";
 import { Check, ChevronDown, ShieldCheck, Square, TerminalSquare, X } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
+import { LiveSubagentToolsContext } from "./live-subagent-tools";
 import type { MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { humanRuntimeText, toolDisplayName, toolStatusLabel } from "./format";
 import { LightboxImage } from "./image-lightbox";
@@ -178,6 +179,9 @@ export function ToolCard({
 }: ToolCardProps) {
   const approvalRequired = tool.status === "approval-required";
   const isSubagentCall = SUBAGENT_TOOL_NAME.test(tool.name);
+  const backgroundLive = useContext(LiveSubagentToolsContext).has(tool.id) && tool.status === "completed";
+  const shownStatus = backgroundLive ? "running" : tool.status;
+  const statusText = backgroundLive ? t("백그라운드 실행 중") : toolStatusLabel(tool.status);
   const [expanded, setExpanded] = useState(false);
   const [rejectComment, setRejectComment] = useState("");
   const [editedRulePrefix, setEditedRulePrefix] = useState<string>();
@@ -408,11 +412,11 @@ export function ToolCard({
               <button type="button" className="tool-stop" title={t("이 명령만 멈춥니다")} onClick={() => onStop(tool.id)}>
                 <Square size={10} aria-hidden="true" /> {t("중지")}
               </button>
-              <span className={`tool-status tool-status--${tool.status}`}>{toolStatusLabel(tool.status)}</span>
+              <span className={`tool-status tool-status--${shownStatus}`}>{statusText}</span>
             </span>
           ) : (
-            <span className={`tool-status tool-status--${tool.status}`}>
-              {toolStatusLabel(tool.status)}
+            <span className={`tool-status tool-status--${shownStatus}`}>
+              {statusText}
             </span>
           )}
         </header>

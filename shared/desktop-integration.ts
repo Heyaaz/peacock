@@ -49,7 +49,7 @@ export type SessionAttentionGroup = "needs-input" | "working" | "completed";
 export function sessionAttentionGroup(
   session: Pick<AgentSession, "status" | "phase">,
 ): SessionAttentionGroup {
-  if (session.phase === "compacting") return "working";
+  if (session.phase === "compacting" || session.phase === "subagents") return "working";
   if (session.status === "failed" || session.status === "waiting")
     return "needs-input";
   if (session.status === "running" || session.status === "starting")
