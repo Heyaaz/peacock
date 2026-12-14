@@ -166,6 +166,51 @@ describe("gesture window follow latch", () => {
     expect(scroll.scrollTop).toBe(scroll.bottom());
   });
 
+  it("opens rows that come back from the empty state on the newest one in the same commit", async () => {
+    // An evicted transcript is read again, so the conversation passes through the empty
+    // state and mounts a new scroll element. Geometry is stubbed on the prototype because
+    // that element only exists inside the commit being tested.
+    const tops = new WeakMap<Element, number>();
+    const scroller = (element: Element): boolean => element.classList.contains("transcript");
+    // happy-dom defines these on different levels of the element prototype chain.
+    const owner = (name: string): HTMLElement => {
+      let proto: object | null = HTMLDivElement.prototype;
+      while (proto && !Object.getOwnPropertyDescriptor(proto, name)) proto = Object.getPrototypeOf(proto);
+      if (!proto) throw new Error(`no prototype defines ${name}`);
+      return proto as HTMLElement;
+    };
+    vi.spyOn(owner("scrollHeight"), "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return scroller(this) ? 3_000 : 0;
+    });
+    vi.spyOn(owner("clientHeight"), "clientHeight", "get").mockImplementation(function (this: Element) {
+      return scroller(this) ? 400 : 0;
+    });
+    vi.spyOn(owner("scrollTop"), "scrollTop", "get").mockImplementation(function (this: Element) {
+      return tops.get(this) ?? 0;
+    });
+    vi.spyOn(owner("scrollTop"), "scrollTop", "set").mockImplementation(function (this: Element, value: number) {
+      tops.set(this, Number(value));
+    });
+    vi.spyOn(owner("scrollTo"), "scrollTo").mockImplementation(function (
+      this: Element,
+      options?: ScrollToOptions | number,
+    ) {
+      if (typeof options === "object" && options.top !== undefined) tops.set(this, options.top);
+    });
+    try {
+      const rows = [message("m-1", "hello"), message("m-2", "next")];
+      const { update } = await render(rows);
+      await update([]);
+      expect(host?.querySelector(".transcript")).toBeNull();
+      await update(rows);
+      const element = host?.querySelector(".transcript");
+      if (!(element instanceof HTMLElement)) throw new Error("transcript did not mount again");
+      expect(element.scrollTop).toBe(3_000 - 400);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("loads the earlier page with the visible row and offset as its prepend anchor", async () => {
     const onLoadEarlier = vi.fn();
     const { element, scroll } = await render([message("m-anchor", "visible")], {
