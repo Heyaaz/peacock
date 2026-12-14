@@ -22,6 +22,9 @@ const BrowserPaneLazy = lazy(() =>
 const FileViewerPaneLazy = lazy(() =>
   import("./file-viewer-pane").then((mod) => ({ default: mod.FileViewerPane })),
 );
+const OmpModelsDialogLazy = lazy(() =>
+  import("./omp-models-dialog").then((mod) => ({ default: mod.OmpModelsDialog })),
+);
 const RemoteTerminalPaneLazy = lazy(() =>
   import("./remote-terminal-pane").then((mod) => ({ default: mod.RemoteTerminalPane })),
 );
@@ -80,4 +83,10 @@ export function DeferredRemoteTerminalPane(
   props: ComponentProps<typeof import("./remote-terminal-pane").RemoteTerminalPane>,
 ) {
   return whenMounted(<RemoteTerminalPaneLazy {...props} />);
+}
+
+export function DeferredOmpModelsDialog(
+  props: ComponentProps<typeof import("./omp-models-dialog").OmpModelsDialog>,
+) {
+  return whenMounted(<OmpModelsDialogLazy {...props} />);
 }

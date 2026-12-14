@@ -12,6 +12,7 @@ const SHEETS = [
   "src/app/approval-dock.css",
   "src/app/compact-sidebar.css",
   "src/app/reader-rows.css",
+  "src/app/omp-models-dialog.css",
 ];
 
 describe("stylesheets", () => {

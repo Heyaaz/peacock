@@ -72,8 +72,10 @@ import {
   DeferredProjectList,
   DeferredRemoteTerminalPane,
   DeferredRepoView,
+  DeferredOmpModelsDialog,
   DeferredSettingsDialog,
 } from "./deferred-views";
+import type { ModelSettingsChange } from "../../shared/model-settings";
 import { PanelLauncher, panelLauncherItems, type PanelLauncherProps } from "./panel-launcher";
 import { ResizableSidePanel } from "./resizable-split";
 import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
@@ -263,6 +265,27 @@ export default function App() {
     [backend, contextDialogFor],
   );
   const closeContextDialog = useCallback(() => setContextDialogFor(null), []);
+  const [modelsDialogFor, setModelsDialogFor] = useState<string | null>(null);
+  const loadModelSettings = useCallback(
+    () =>
+      modelsDialogFor && backend.getModelSettings
+        ? backend.getModelSettings(modelsDialogFor)
+        : Promise.reject(new Error("no model settings")),
+    [backend, modelsDialogFor],
+  );
+  const updateModelSettings = useCallback(
+    (change: ModelSettingsChange) =>
+      modelsDialogFor && backend.updateModelSettings
+        ? backend.updateModelSettings(modelsDialogFor, change)
+        : Promise.reject(new Error("no model settings")),
+    [backend, modelsDialogFor],
+  );
+  const switchDialogModel = useCallback(
+    (value: string) => (modelsDialogFor ? backend.setSessionConfig(modelsDialogFor, "model", value) : Promise.resolve()),
+    [backend, modelsDialogFor],
+  );
+  const openModelsDialog = useCallback(() => setModelsDialogFor(selectedIdRef.current), []);
+  const closeModelsDialog = useCallback(() => setModelsDialogFor(null), []);
   const [treeDialogFor, setTreeDialogFor] = useState<string | null>(null);
   const loadSessionTree = useCallback(
     () => (treeDialogFor && backend.getSessionTree ? backend.getSessionTree(treeDialogFor) : Promise.resolve([])),
@@ -2347,6 +2370,14 @@ export default function App() {
                     onCompact={selectedCapabilities?.compact && !remoteViewOnly && can.compactSession ? onComposerCompact : undefined}
                   />
                 )}
+                {modelsDialogFor === selectedSession.id && (
+                  <DeferredOmpModelsDialog
+                    load={loadModelSettings}
+                    update={updateModelSettings}
+                    onSwitchModel={!remoteViewOnly && can.sessionConfig ? switchDialogModel : undefined}
+                    onClose={closeModelsDialog}
+                  />
+                )}
                 <NotifyPromptCard
                   preferences={preferences.notificationPreferences}
                   onSaved={(saved) => setPreferences((current) => ({ ...current, notificationPreferences: saved }))}
@@ -2381,6 +2412,7 @@ export default function App() {
                   onResumePicker={!rpcChat && !remoteViewOnly && can.resumeSession ? openResumePickerStable : undefined}
                   onWorkspaceChange={can.createSession ? onComposerWorkspaceChange : undefined}
                   onConfigChange={can.sessionConfig ? onComposerConfigChange : undefined}
+                  onOpenModels={ompChat && !remoteViewOnly && backend.getModelSettings ? openModelsDialog : undefined}
                   onCycleThinking={can.cycleThinking ? onComposerCycleThinking : undefined}
                   onCommandPaletteOpen={onCommandPaletteOpen}
                   readOnly={remoteViewOnly}

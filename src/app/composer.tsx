@@ -179,6 +179,7 @@ export interface ComposerProps {
   onNewSession?: () => void;
   onLogin?: () => void;
   onResumePicker?: () => void;
+  onOpenModels?: () => void;
   onWorkspaceChange?: (workspace: string) => void;
   onConfigChange?: (configId: string, value: string) => void;
   onCycleThinking?: () => void;
@@ -211,6 +212,7 @@ export const Composer = memo(function Composer({
   onNewSession,
   onLogin,
   onResumePicker,
+  onOpenModels,
   onWorkspaceChange,
   onConfigChange,
   onCycleThinking,
@@ -322,7 +324,8 @@ export const Composer = memo(function Composer({
             (onResumePicker || command.name !== "resume") &&
             (onCompact || command.name !== "compact") &&
             (onNewSession || command.name !== "new") &&
-            (onConfigChange || (command.name !== "model" && command.name !== "effort")) &&
+            (onConfigChange || onOpenModels || (command.name !== "model" && command.name !== "effort")) &&
+            (onConfigChange || command.name !== "effort") &&
             command.name !== "!" &&
             command.name.toLowerCase().includes(commandQuery),
         );
@@ -995,6 +998,12 @@ export const Composer = memo(function Composer({
       onLogin();
       return;
     }
+    if (onOpenModels && /^\/model\s*$/iu.test(typed) && !attached) {
+      if (textareaRef.current) textareaRef.current.value = "";
+      setValue("");
+      onOpenModels();
+      return;
+    }
     if (onResumePicker && /^\/resume\s*$/iu.test(typed) && !attached) {
       if (textareaRef.current) textareaRef.current.value = "";
       setValue("");
@@ -1145,6 +1154,11 @@ export const Composer = memo(function Composer({
     if (command.name === "resume" && onResumePicker) {
       setValue("");
       onResumePicker();
+      return;
+    }
+    if (command.name === "model" && onOpenModels) {
+      setValue("");
+      onOpenModels();
       return;
     }
     if (command.name === "model") {
