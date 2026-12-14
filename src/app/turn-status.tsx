@@ -130,6 +130,70 @@ function tokens(value: number): string {
   return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
 }
 
+const STRIP_ROWS = 3;
+
+export function SubagentStrip({
+  subagents,
+  onOpen,
+}: {
+  subagents: readonly SubagentSnapshot[];
+  onOpen?: () => void;
+}) {
+  const live = subagents.filter((agent) => agent.status === "running" || agent.status === "waiting");
+  const done = subagents.filter((agent) => agent.status === "completed").length;
+  const failed = subagents.filter((agent) => agent.status === "failed").length;
+  const ticking = live.some((agent) => agent.startedAtMs !== undefined);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticking]);
+  if (subagents.length === 0) return null;
+  const summary = [
+    live.length > 0 ? t`서브에이전트 ${live.length}개 실행 중` : t`서브에이전트 ${subagents.length}개`,
+    done > 0 ? t`완료 ${done}` : undefined,
+    failed > 0 ? t`실패 ${failed}` : undefined,
+  ].filter(Boolean).join(" · ");
+  return (
+    <section className={`subagent-strip${live.length > 0 ? " is-live" : ""}`} role="status" aria-label={t("서브에이전트")}>
+      <button
+        type="button"
+        className="subagent-strip-head"
+        disabled={!onOpen}
+        title={onOpen ? t("서브에이전트 패널 열기") : undefined}
+        onClick={onOpen}
+      >
+        <span className="subagent-strip-pulse" aria-hidden="true" />
+        <span className="subagent-strip-summary">{summary}</span>
+        {onOpen && <ChevronRight size={12} aria-hidden="true" />}
+      </button>
+      {live.length > 0 && (
+        <ul>
+          {live.slice(0, STRIP_ROWS).map((agent) => {
+            const elapsed = agent.startedAtMs !== undefined ? now - agent.startedAtMs : agent.elapsedMs;
+            const doing = agent.recent ?? agent.objective ?? t(SUBAGENT_STATUS[agent.status]);
+            const meta = [
+              agent.toolCount !== undefined ? t`도구 ${agent.toolCount}` : undefined,
+              elapsed !== undefined ? elapsedLabel(elapsed) : undefined,
+            ].filter(Boolean);
+            return (
+              <li key={agent.id} className={`subagent-strip-row subagent-strip-row--${agent.status}`}>
+                <strong>{agent.label}</strong>
+                <span className="subagent-strip-doing" title={doing}>
+                  {doing}
+                </span>
+                {meta.length > 0 && <small>{meta.join(" · ")}</small>}
+              </li>
+            );
+          })}
+          {live.length > STRIP_ROWS && <li className="subagent-strip-more">{t`외 ${live.length - STRIP_ROWS}개`}</li>}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export interface SubagentControl {
   cancel(subagentId: string): Promise<unknown>;
   steer(subagentId: string, message: string): Promise<unknown>;

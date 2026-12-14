@@ -182,6 +182,7 @@ interface ChatRuntime {
   activity?: string;
   thoughtDurations: Map<string, number>;
   subagents: Map<string, Record<string, unknown>>;
+  subagentTimer?: ReturnType<typeof setTimeout>;
   readingOutput: number;
   goal?: GoalSnapshot;
   autoRetry?: boolean;
@@ -318,6 +319,7 @@ export class OmpRpcController implements AgentRuntimeController {
   protected forget(sessionId: string): void {
     const chat = this.chats.get(sessionId);
     if (chat?.resyncTimer) clearTimeout(chat.resyncTimer);
+    if (chat?.subagentTimer) clearTimeout(chat.subagentTimer);
     this.chats.delete(sessionId);
     for (const [requestId, pending] of this.pendingUi) if (pending.sessionId === sessionId) this.pendingUi.delete(requestId);
     this.pairedCalls.delete(sessionId);
@@ -1340,6 +1342,14 @@ export class OmpRpcController implements AgentRuntimeController {
     if (!id) return;
     const chat = this.chat(sessionId);
     chat.subagents.set(id, { ...(chat.subagents.get(id) ?? {}), ...payload, seenAt: Date.now() });
+    if (chat.subagentTimer) return;
+    chat.subagentTimer = setTimeout(() => {
+      chat.subagentTimer = undefined;
+      if (this.chats.get(sessionId) !== chat) return;
+      this.bump(sessionId);
+      this.emitUpdated(sessionId);
+    }, 250);
+    chat.subagentTimer.unref?.();
   }
 
   async listSubagents(sessionId: string): Promise<SubagentSnapshot[]> {
@@ -1878,14 +1888,16 @@ export class OmpRpcController implements AgentRuntimeController {
     };
     const state = chat?.state;
     const queued = chat ? queuedMessages(chat.queue) : [];
+    const subagents = chat ? shownSubagents(chat) : [];
     if (!state)
-      return chat?.turnStartedAt !== undefined || queued.length > 0
+      return chat?.turnStartedAt !== undefined || queued.length > 0 || subagents.length > 0
         ? {
             ...live,
             liveStatus: {
               ...(chat?.turnStartedAt !== undefined ? { turnStartedAtMs: chat.turnStartedAt } : {}),
               ...(chat?.activity ? { activity: chat.activity } : {}),
               ...(queued.length > 0 ? { queued } : {}),
+              ...(subagents.length > 0 ? { subagents } : {}),
             },
           }
         : live;
@@ -1903,6 +1915,7 @@ export class OmpRpcController implements AgentRuntimeController {
       ...(typeof usage.tokens === "number" && Number.isFinite(usage.tokens) ? { contextTokens: usage.tokens } : {}),
       ...(typeof usage.contextWindow === "number" && usage.contextWindow > 0 ? { contextWindow: usage.contextWindow } : {}),
       ...(queued.length > 0 ? { queued } : {}),
+      ...(subagents.length > 0 ? { subagents } : {}),
       modes: runtimeModes(state, chat?.autoRetry),
     };
     return {
@@ -2113,6 +2126,22 @@ export function subagentMessages(value: unknown): SubagentMessage[] {
   });
 }
 
+function liveSince(started: number | undefined, ended: number | undefined, duration: number | undefined, seenAt: unknown): number | undefined {
+  if (ended !== undefined) return undefined;
+  if (started !== undefined) return started;
+  return duration !== undefined && typeof seenAt === "number" ? seenAt - duration : undefined;
+}
+
+function shownSubagents(chat: { subagents: Map<string, Record<string, unknown>>; turnStartedAt?: number }): SubagentSnapshot[] {
+  const turnStarted = chat.turnStartedAt;
+  return [...chat.subagents.entries()].flatMap(([id, entry]) => {
+    const snapshot = subagentSnapshot(id, entry);
+    if (snapshot.status === "running" || snapshot.status === "waiting") return [snapshot];
+    const seenAt = typeof entry.seenAt === "number" ? entry.seenAt : undefined;
+    return turnStarted !== undefined && seenAt !== undefined && seenAt >= turnStarted ? [snapshot] : [];
+  });
+}
+
 function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentSnapshot {
   const progress = record(entry.progress);
   const pick = (...keys: string[]): unknown => {
@@ -2133,6 +2162,7 @@ function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentS
   const recentTool = Array.isArray(tools) ? tools.map((tool) => (typeof tool === "string" ? tool : string(record(tool).name, record(tool).tool))).filter(Boolean).at(-1) : undefined;
   const recent = string(pick("lastActivity", "activity", "currentTool", "lastMessage")) ?? recentTool;
   const model = pick("model");
+  const since = status === "running" ? liveSince(started, ended, duration, entry.seenAt) : undefined;
   return {
     id,
     label: string(pick("agent", "name"), entry.description) ?? id,
@@ -2145,6 +2175,7 @@ function subagentSnapshot(id: string, entry: Record<string, unknown>): SubagentS
     ...(number(pick("contextWindow")) !== undefined ? { contextWindow: number(pick("contextWindow"))! } : {}),
     ...(number(pick("toolCount")) !== undefined ? { toolCount: number(pick("toolCount"))! } : {}),
     ...(duration !== undefined ? { elapsedMs: duration } : started !== undefined ? { elapsedMs: Math.max(0, (ended ?? Date.now()) - started) } : {}),
+    ...(since !== undefined ? { startedAtMs: since } : {}),
     ...(recent ? { recent: recent.slice(0, 200) } : {}),
     ...(string(entry.sessionFile) ? { sessionFile: string(entry.sessionFile)! } : {}),
   };

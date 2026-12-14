@@ -4,7 +4,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SubagentsPanel, TurnStatusLine } from "./turn-status";
+import { SubagentStrip, SubagentsPanel, TurnStatusLine } from "./turn-status";
 import { ThoughtCard } from "./transcript-item-view";
 import { DiffView } from "./primitives";
 
@@ -77,6 +77,51 @@ describe("TurnStatusLine", () => {
     });
     expect(escape.defaultPrevented).toBe(true);
     expect(node.querySelector(".turn-status-todo-menu")).toBeNull();
+  });
+});
+
+describe("SubagentStrip", () => {
+  it("shows each running subagent's step, tools and time on the chat, and opens the panel", async () => {
+    const onOpen = vi.fn();
+    const node = await mount(
+      createElement(SubagentStrip, {
+        onOpen,
+        subagents: [
+          { id: "a", label: "scout", status: "running", objective: "find the parser", recent: "grep parser", toolCount: 3, startedAtMs: Date.now() - 42_000 },
+          { id: "b", label: "planner", status: "waiting", objective: "plan the fix" },
+          { id: "c", label: "reviewer", status: "completed" },
+          { id: "d", label: "tester", status: "failed" },
+        ],
+      }),
+    );
+    expect(node.querySelector(".subagent-strip")?.className).toBe("subagent-strip is-live");
+    expect(node.querySelector(".subagent-strip-summary")?.textContent).toBe("서브에이전트 2개 실행 중 · 완료 1 · 실패 1");
+    expect([...node.querySelectorAll(".subagent-strip-row")].map((row) => row.textContent)).toEqual([
+      "scoutgrep parser도구 3 · 42s",
+      "plannerplan the fix",
+    ]);
+    await act(async () => node.querySelector<HTMLButtonElement>(".subagent-strip-head")!.click());
+    expect(onOpen).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a finished turn's count without rows, and shows nothing with no subagents", async () => {
+    const node = await mount(createElement(SubagentStrip, { subagents: [{ id: "c", label: "reviewer", status: "completed" }] }));
+    expect(node.querySelector(".subagent-strip")?.className).toBe("subagent-strip");
+    expect(node.querySelector(".subagent-strip-summary")?.textContent).toBe("서브에이전트 1개 · 완료 1");
+    expect(node.querySelector(".subagent-strip ul")).toBeNull();
+    expect(node.querySelector<HTMLButtonElement>(".subagent-strip-head")!.disabled).toBe(true);
+    act(() => root!.render(createElement(SubagentStrip, { subagents: [] })));
+    expect(node.querySelector(".subagent-strip")).toBeNull();
+  });
+
+  it("folds subagents past three into a count", async () => {
+    const node = await mount(
+      createElement(SubagentStrip, {
+        subagents: ["a", "b", "c", "d", "e"].map((id) => ({ id, label: id, status: "running" as const })),
+      }),
+    );
+    expect(node.querySelectorAll(".subagent-strip-row")).toHaveLength(3);
+    expect(node.querySelector(".subagent-strip-more")?.textContent).toBe("외 2개");
   });
 });
 

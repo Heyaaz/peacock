@@ -1045,6 +1045,61 @@ describe("OmpRpcController status line and subagents (P6)", () => {
   });
 });
 
+describe("OmpRpcController subagents on the status line", () => {
+  it("shows the subagents that run, and those this turn finished, until the turn ends", async () => {
+    const context = setup();
+    const session = await newChat(context);
+    await context.controller.sendMessage(session.id, { text: "go", images: [], files: [] });
+    const child = context.processes[0]!.child;
+    child.emitFrames(
+      { type: "agent_start" },
+      { type: "subagent_lifecycle", payload: { id: "sa-1", agent: "scout", agentSource: "bundled", status: "started", description: "find the parser", index: 0 } },
+      {
+        type: "subagent_progress",
+        payload: { index: 0, agent: "scout", agentSource: "bundled", task: "find the parser", progress: { id: "sa-1", status: "running", toolCount: 2, durationMs: 4000, recentTools: [{ name: "grep" }] } },
+      },
+      { type: "subagent_lifecycle", payload: { id: "sa-2", agent: "reviewer", agentSource: "bundled", status: "completed", index: 1 } },
+    );
+    await settle();
+    const during = (await context.controller.listSessions())[0]!.liveStatus?.subagents;
+    expect(during).toEqual([
+      expect.objectContaining({ id: "sa-1", label: "scout", status: "running", objective: "find the parser", toolCount: 2, recent: "grep", startedAtMs: expect.any(Number) }),
+      expect.objectContaining({ id: "sa-2", label: "reviewer", status: "completed" }),
+    ]);
+    expect(during![1]).not.toHaveProperty("startedAtMs");
+    child.emitFrames({ type: "prompt_result", id: child.sent("prompt")[0]!.id, agentInvoked: true, status: "completed", sessionSettled: true });
+    await settle();
+    expect((await context.controller.listSessions())[0]!.liveStatus?.subagents).toEqual([expect.objectContaining({ id: "sa-1", status: "running" })]);
+  });
+
+  it("tells the app when a subagent moves, without waiting for the panel", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const context = setup();
+      const session = await newChat(context);
+      await context.controller.refreshSessionContext(session.id);
+      const child = context.processes[0]!.child;
+      const updates = () => context.events.filter((event) => event.type === "session.updated").length;
+      await settle();
+      const before = updates();
+      child.emitFrames(
+        { type: "subagent_lifecycle", payload: { id: "sa-1", agent: "scout", agentSource: "bundled", status: "started", index: 0 } },
+        { type: "subagent_progress", payload: { index: 0, agent: "scout", agentSource: "bundled", task: "t", progress: { id: "sa-1", status: "running", toolCount: 1 } } },
+      );
+      await settle();
+      expect(updates()).toBe(before);
+      vi.advanceTimersByTime(250);
+      await settle();
+      expect(updates()).toBe(before + 1);
+      expect(context.events.filter((event) => event.type === "session.updated").at(-1)).toMatchObject({
+        session: { id: session.id, liveStatus: { subagents: [expect.objectContaining({ id: "sa-1", toolCount: 1 })] } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("OmpRpcController context breakdown", () => {
   it("reads omp's /context report with no model call or row, with the model and where auto-compaction starts", async () => {
     const context = setup();
