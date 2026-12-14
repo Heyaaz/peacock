@@ -196,18 +196,35 @@ export interface TranscriptProps {
 // the bottom it opened on was a screen above the newest message, and the view sat on an
 // older reply for a few frames before the follow below caught up. Keyed by row id, so a
 // row that changed since is measured again as it mounts and new rows use the estimate.
-const MEASURED_SESSIONS = 24;
+const REMEMBERED_SESSIONS = 24;
 const measuredRows = new Map<string, VirtualItem[]>();
 const NO_MEASUREMENTS: VirtualItem[] = [];
+// Where the reader was in older content when they left each session. A session left while
+// following the newest content has no entry and opens on the newest message again.
+const readingPositions = new Map<string, TranscriptViewportAnchor>();
 
-function rememberMeasuredRows(sessionId: string, rows: VirtualItem[]): void {
-  if (rows.length === 0) return;
-  measuredRows.delete(sessionId);
-  measuredRows.set(sessionId, rows);
-  if (measuredRows.size > MEASURED_SESSIONS) {
-    const oldest = measuredRows.keys().next().value;
-    if (oldest !== undefined) measuredRows.delete(oldest);
+function rememberFor<T>(memory: Map<string, T>, sessionId: string, value: T): void {
+  memory.delete(sessionId);
+  memory.set(sessionId, value);
+  if (memory.size > REMEMBERED_SESSIONS) {
+    const oldest = memory.keys().next().value;
+    if (oldest !== undefined) memory.delete(oldest);
   }
+}
+
+/**
+ * Read from the size cache rather than takeSnapshot(): that walks the current layout, and by
+ * the time a session change is seen the layout already holds the next session's rows. The
+ * cache is keyed by row id and only cleared by the reset, so it still holds the rows left.
+ * The virtualizer reads nothing but the key and size of a remembered row.
+ */
+function rememberMeasuredRows(sessionId: string, sizes: ReadonlyMap<VirtualItem["key"], number>): void {
+  if (sizes.size === 0) return;
+  rememberFor(
+    measuredRows,
+    sessionId,
+    [...sizes].map(([key, size], index) => ({ key, size, index, start: 0, end: size, lane: 0 })),
+  );
 }
 
 const exampleRequests = (): string[] => [
@@ -261,7 +278,10 @@ export function Transcript({
   // regardless of the persisted preference, rather than requiring a second control.
   const effectiveThoughtsExpanded = toolViewMode === "detailed" || thoughtsExpanded;
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const followingRef = useRef(true);
+  // A session the reader left while reading older content mounts back on that position
+  // (applied once its rows are here, below), so it starts out not following.
+  const [mountedReading] = useState(() => readingPositions.get(sessionId) ?? null);
+  const followingRef = useRef(mountedReading === null);
   // Set while the code below is correcting the scroll position. Those writes fire the
   // scroll handler just like a user gesture, and mid-correction the view is legitimately
   // short of the bottom, so without this marker the handler concluded the user had
@@ -276,7 +296,15 @@ export function Transcript({
   // small scroll read as "still at the bottom" and was pulled straight back -- net movement
   // 0px. It is deliberately direction-agnostic: a scroll back down a little is a position
   // on the way to the newest content, not permission to follow it again.
-  const scrolledAwayRef = useRef(false);
+  const scrolledAwayRef = useRef(mountedReading !== null);
+  // Where the reader is in older content, re-read on every scroll so that leaving the
+  // session can keep it. Read at the switch itself it would describe the next session's
+  // rows, which are already in the DOM by then.
+  const readingPositionRef = useRef<TranscriptViewportAnchor | null>(mountedReading);
+  // A remembered reading position waiting for its session's rows.
+  const pendingReadingRef = useRef<{ sessionId: string; anchor: TranscriptViewportAnchor } | null>(
+    mountedReading ? { sessionId, anchor: mountedReading } : null,
+  );
   // When the last upward gesture happened -- the shape of claim whose own opening scroll events
   // report the bottom it is leaving. Those events read as "arrived" before the gesture has
   // moved anything, which would erase the claim that took the view, so a claim stays in force
@@ -337,7 +365,7 @@ export function Transcript({
     itemCount: number;
   } | null>(null);
   const earlierRequestSessionRef = useRef<{ sessionId: string } | null>(null);
-  const [following, setFollowing] = useState(true);
+  const [following, setFollowing] = useState(mountedReading === null);
   const [atHistoryStart, setAtHistoryStart] = useState(false);
   // The send this view has already answered for. Seeded with the token it mounted with so
   // opening a session is not read as a request that was just typed.
@@ -585,6 +613,18 @@ export function Transcript({
     startResizeRestore();
   }, [items, rows.length, virtualizer]);
 
+  /** Keeps what the session being left needs to open where the reader was. */
+  function rememberLeftSession(id: string): void {
+    rememberMeasuredRows(id, virtualizer.itemSizeCache);
+    const reading = pendingReadingRef.current?.sessionId === id
+      ? pendingReadingRef.current.anchor
+      : !followingRef.current || scrolledAwayRef.current
+        ? readingPositionRef.current
+        : null;
+    if (reading) rememberFor(readingPositions, id, reading);
+    else readingPositions.delete(id);
+  }
+
   function rememberViewport(): void {
     const scroller = transcriptRef.current;
     const content = scroller?.querySelector<HTMLElement>(".transcript-window");
@@ -628,14 +668,17 @@ export function Transcript({
     // A pending restoration belongs to the session the user left.
     cancelResizeRestore();
     cancelHandBack();
-    rememberMeasuredRows(sessionRef.current, virtualizer.takeSnapshot());
+    rememberLeftSession(sessionRef.current);
     sessionRef.current = sessionId;
+    const reading = readingPositions.get(sessionId) ?? null;
     setAtHistoryStart(false);
     stableViewportRef.current = null;
     readAnchorRef.current = null;
     foldedTurnsRef.current = [];
-    followingRef.current = true;
-    scrolledAwayRef.current = false;
+    followingRef.current = reading === null;
+    scrolledAwayRef.current = reading !== null;
+    readingPositionRef.current = reading;
+    pendingReadingRef.current = reading ? { sessionId, anchor: reading } : null;
     selectionHoldRef.current = NO_SELECTION_HOLD;
     resumePendingRef.current = false;
     gestureAtRef.current = 0;
@@ -644,12 +687,12 @@ export function Transcript({
     gestureReleaseTimerRef.current = 0;
     touchYRef.current = undefined;
     selfScrollingRef.current = true;
-    setFollowing(true);
+    setFollowing(reading === null);
     // Emptied first so the reset lays the rows out from this session's remembered heights
     // rather than the estimate.
     virtualizer.measurementsCache = [];
     virtualizer.measure();
-    if (rows.length > 0)
+    if (rows.length > 0 && reading === null)
       virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
     const frame = requestAnimationFrame(() => {
       const element = transcriptRef.current;
@@ -660,10 +703,52 @@ export function Transcript({
     return () => cancelAnimationFrame(frame);
   }, [rows.length, sessionId, virtualizer]);
 
-  useEffect(
-    () => () => rememberMeasuredRows(sessionRef.current, virtualizer.takeSnapshot()),
-    [virtualizer],
-  );
+  // Opening a terminal session unmounts the transcript, so leaving is saved here too.
+  useEffect(() => () => rememberLeftSession(sessionRef.current), [virtualizer]);
+
+  // Puts the reader back where they were in older content. Waits for the session's rows --
+  // a session whose cached rows were evicted is read again and arrives later -- and goes to
+  // the newest content instead when the page that came back no longer holds that row.
+  useLayoutEffect(() => {
+    const pending = pendingReadingRef.current;
+    if (!pending) return;
+    if (pending.sessionId !== sessionId) {
+      pendingReadingRef.current = null;
+      return;
+    }
+    if (rows.length === 0) return;
+    pendingReadingRef.current = null;
+    // A search hit or a rail request opened this session at a row of its own; the reveal
+    // below takes the view.
+    if (revealId !== undefined) return;
+    const scroller = transcriptRef.current;
+    const content = scroller?.querySelector<HTMLElement>(".transcript-window");
+    const index = rows.findIndex((row) => row.id === pending.anchor.key);
+    const windowTop = content && scroller ? layoutTopWithin(content, scroller) : null;
+    // getTotalSize lays the rows out again: the reset on a session change emptied the layout
+    // this reads, and the virtualizer only rebuilds it when asked.
+    const total = virtualizer.getTotalSize();
+    const start = index < 0 ? undefined : virtualizer.measurementsCache[index]?.start;
+    if (!scroller || !content || windowTop === null || start === undefined) {
+      scrollToLatest();
+      return;
+    }
+    // The reset only re-renders when the visible range changes, so the DOM can still hold
+    // the previous layout's height and clamp the write below to it. The height the re-render
+    // will write is put there now, and the re-render is asked for.
+    content.style.height = `${total}px`;
+    forceRender();
+    // Written once now so the first frame already shows the position; the restoration
+    // then corrects it while the rows around it are measured.
+    selfScrollingRef.current = true;
+    scroller.scrollTop = Math.max(0, transcriptAnchorScrollTop(windowTop, start, pending.anchor.offset));
+    stableViewportRef.current = {
+      width: transcriptReadingWidth(scroller),
+      follow: false,
+      anchor: pending.anchor,
+    };
+    startResizeRestore();
+  }, [rows, sessionId, virtualizer]);
 
   // Measure slots the first time they mount.
   //
@@ -1632,6 +1717,12 @@ export function Transcript({
             lastScrollTopRef.current = scrolled.scrollTop;
           }
           updateScrollFollowing();
+          if (!pendingReadingRef.current && scrolled) {
+            readingPositionRef.current =
+              followingRef.current && !scrolledAwayRef.current
+                ? null
+                : currentViewportAnchor(scrolled, 0);
+          }
           scheduleTurnRead();
           const scroller = transcriptRef.current;
           setAtHistoryStart(Boolean(scroller && scroller.scrollTop <= 24));

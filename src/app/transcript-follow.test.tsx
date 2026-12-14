@@ -82,6 +82,8 @@ describe("gesture window follow latch", () => {
   afterEach(() => {
     act(() => root?.unmount());
     host?.remove();
+    root = undefined;
+    host = undefined;
     vi.unstubAllGlobals();
   });
 
@@ -255,6 +257,125 @@ describe("gesture window follow latch", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  describe("reading position across sessions", () => {
+    // Every row is 700px in a 400px viewport. Rows sit at their transforms, and the scroller
+    // and its content report the positions a real layout would.
+    function stubLayout(): void {
+      const tops = new WeakMap<Element, number>();
+      const scroller = (element: Element): boolean => element.classList.contains("transcript");
+      const scrollerOf = (element: Element): Element | null => element.closest(".transcript");
+      const topOf = (element: Element | null): number => (element ? tops.get(element) ?? 0 : 0);
+      vi.spyOn(owner("offsetHeight"), "offsetHeight", "get").mockImplementation(function (this: Element) {
+        if (scroller(this)) return 400;
+        return this.classList.contains("transcript-slot") ? 700 : 0;
+      });
+      vi.spyOn(owner("offsetWidth"), "offsetWidth", "get").mockImplementation(function (this: Element) {
+        return scroller(this) ? 600 : 0;
+      });
+      vi.spyOn(owner("clientHeight"), "clientHeight", "get").mockImplementation(function (this: Element) {
+        return scroller(this) ? 400 : 0;
+      });
+      vi.spyOn(owner("scrollHeight"), "scrollHeight", "get").mockImplementation(function (this: Element) {
+        if (!scroller(this)) return 0;
+        return Number.parseFloat(this.querySelector<HTMLElement>(".transcript-window")?.style.height ?? "") || 0;
+      });
+      vi.spyOn(owner("scrollTop"), "scrollTop", "get").mockImplementation(function (this: Element) {
+        return tops.get(this) ?? 0;
+      });
+      vi.spyOn(owner("scrollTop"), "scrollTop", "set").mockImplementation(function (this: Element, value: number) {
+        if (!scroller(this)) return;
+        const max = Math.max(0, this.scrollHeight - 400);
+        tops.set(this, Math.min(max, Math.max(0, Number(value))));
+      });
+      vi.spyOn(owner("scrollTo"), "scrollTo").mockImplementation(function (this: Element, options?: ScrollToOptions | number) {
+        if (typeof options === "object" && options.top !== undefined) this.scrollTop = options.top;
+      });
+      vi.spyOn(owner("getBoundingClientRect"), "getBoundingClientRect").mockImplementation(function (this: Element) {
+        let top = 0;
+        let height = 0;
+        if (scroller(this)) height = 400;
+        else if (this.classList.contains("transcript-window")) top = -topOf(scrollerOf(this));
+        else if (this.classList.contains("transcript-slot")) {
+          const start = Number.parseFloat((this as HTMLElement).style.transform.match(/-?[\d.]+/u)?.[0] ?? "0");
+          top = start - topOf(scrollerOf(this));
+          height = 700;
+        }
+        return { top, bottom: top + height, left: 0, right: 600, width: 600, height, x: 0, y: top, toJSON: () => ({}) };
+      });
+    }
+
+    const conversation = (prefix: string, count: number): TranscriptItem[] =>
+      Array.from({ length: count }, (_, index) => message(`${prefix}-${index}`, `${prefix} ${index}`));
+    const first = conversation("read-a", 10);
+    const second = conversation("read-b", 5);
+
+    async function show(sessionId: string, items: TranscriptItem[]): Promise<HTMLElement> {
+      if (!host || !root) {
+        host = document.createElement("div");
+        document.body.append(host);
+        root = createRoot(host);
+      }
+      await act(async () => {
+        root!.render(createElement(Transcript, { sessionId, items, onResolveTool: () => undefined }) as ReactNode);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      const element = host.querySelector(".transcript");
+      if (!(element instanceof HTMLElement)) throw new Error("transcript did not mount");
+      return element;
+    }
+
+    async function readOlder(element: HTMLElement, top: number): Promise<void> {
+      await act(async () => {
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true, cancelable: true }));
+        element.scrollTop = top;
+        element.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, GESTURE_WINDOW_MS + 50));
+      });
+    }
+
+    it("opens a session left while reading older content where the reader was", async () => {
+      stubLayout();
+      try {
+        const element = await show("read-1", first);
+        expect(element.scrollTop).toBe(7_000 - 400);
+        await readOlder(element, 2_150);
+        expect(element.dataset.away).toBe("true");
+        await show("read-2", second);
+        expect(host?.querySelector<HTMLElement>(".transcript")?.scrollTop).toBe(3_500 - 400);
+        const back = await show("read-1", first);
+        expect(back.scrollTop).toBe(2_150);
+        expect(back.dataset.away).toBe("true");
+        // The session that was left on its newest message opens on it again.
+        expect((await show("read-2", second)).scrollTop).toBe(3_500 - 400);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("keeps the reading position when the transcript itself was unmounted", async () => {
+      stubLayout();
+      try {
+        const element = await show("read-3", first);
+        await readOlder(element, 1_450);
+        await act(async () => {
+          root?.unmount();
+        });
+        root = undefined;
+        host?.remove();
+        host = undefined;
+        const back = await show("read-3", first);
+        expect(back.scrollTop).toBe(1_450);
+        expect(back.dataset.away).toBe("true");
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 
   it("loads the earlier page with the visible row and offset as its prepend anchor", async () => {
