@@ -75,6 +75,8 @@ const EXTRA_CALLS = new Set([
   "removeQueuedMessage",
   "setRuntimeMode",
   "getSessionStats",
+  "getModelSettings",
+  "updateModelSettings",
   "exportSessionHtml",
   "getSessionTree",
   "navigateSessionTree",

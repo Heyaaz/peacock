@@ -26,6 +26,7 @@ import type {
   RuntimeModeId,
 } from "../shared/agent-contract.js";
 import type { HandoffSessionInput } from "../shared/provider-handoff.js";
+import type { ModelSettingsChange } from "../shared/model-settings.js";
 import type { UsageReportQuery } from "../shared/usage-report.js";
 import type { ProductivityDesktopBridge } from "../shared/productivity-ipc.js";
 import { OMP_ACCOUNTS_IPC, type OmpAccountsDesktopBridge, type OmpLoginAnswer, type OmpLoginEvent } from "../shared/omp-accounts.js";
@@ -373,6 +374,10 @@ const gjc: GjcDesktopBridge = Object.freeze({
     ipcRenderer.invoke(GJC_IPC.setRuntimeMode, sessionId, mode, enabled),
   getSessionStats: (sessionId: string) =>
     ipcRenderer.invoke(GJC_IPC.getSessionStats, sessionId),
+  getModelSettings: (sessionId: string) =>
+    ipcRenderer.invoke(GJC_IPC.getModelSettings, sessionId),
+  updateModelSettings: (sessionId: string, change: ModelSettingsChange) =>
+    ipcRenderer.invoke(GJC_IPC.updateModelSettings, sessionId, change),
   exportSessionHtml: (sessionId: string) =>
     ipcRenderer.invoke(GJC_IPC.exportSessionHtml, sessionId),
   getSessionTree: (sessionId: string) =>

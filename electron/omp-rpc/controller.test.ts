@@ -11,6 +11,8 @@ import { OmpRpcSessionStore } from "./session-store.js";
 import { PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-prompt-suggestion.js";
 import { TODO_REMINDER_BODY, TODO_REMINDER_MESSAGE, TODO_REMINDER_TITLE } from "../../shared/todo-reminder.js";
 import type { PrepareWorktree } from "../worktree-service.js";
+import { fakeOmpConfig } from "./fake-config.test-util.js";
+import type { OmpConfigRunner } from "./model-settings.js";
 
 type Row = { dir: string; frame: Record<string, unknown> };
 
@@ -37,7 +39,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean; configRunner?: OmpConfigRunner; picker?: () => Record<string, unknown> } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -65,6 +67,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
   const bashCalls: { child: FakeRpcProcess; frame: Record<string, unknown> }[] = [];
   let treeLeaf: string | undefined;
   let todoPhases = options.todoPhases;
+  const configInputs: { binary: string; cwd: string; env: Record<string, string> }[] = [];
   const spawn = vi.fn((command: string, args: readonly string[], spawnOptions: { cwd: string; env: Record<string, string> }) => {
     const child = new FakeRpcProcess();
     processes.push({ child, command, args, env: spawnOptions.env });
@@ -125,8 +128,10 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
           prompts += 1;
           answer();
         }
-      } else if (frame.type === "get_model_picker")
-        answer({
+      } else if (frame.type === "get_login_providers")
+        answer({ providers: [{ id: "opencodex", name: "OpenCodex", available: true, authenticated: true }] });
+      else if (frame.type === "get_model_picker")
+        answer(options.picker ? options.picker() : {
           rows: [
             { provider: "opencodex", id: "deepseek-flash", name: "DeepSeek Flash", current: true },
             { provider: "anthropic", id: "claude-x", name: "Claude X", roles: [{ role: "smol", label: "SMOL" }] },
@@ -230,12 +235,14 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
     ...(options.prepareWorktree ? { prepareWorktree: options.prepareWorktree } : {}),
     ...(options.promptSuggestions !== undefined ? { promptSuggestionsEnabled: () => options.promptSuggestions! } : {}),
     ...(options.todoReminder !== undefined ? { todoReminderEnabled: () => options.todoReminder! } : {}),
+    ...(options.configRunner ? { configRunner: (input: { binary: string; cwd: string; env: Record<string, string> }) => { configInputs.push(input); return options.configRunner!; } } : {}),
+    modelSettleMs: 1,
   });
   const answerBash = (data: Record<string, unknown>) => {
     const call = bashCalls.shift()!;
     call.child.emitFrames({ id: call.frame.id, type: "response", command: "bash", success: true, data });
   };
-  return { directory, workspace, sessionFile, store, events, claim, detect, controller, processes, spawn, prompts: () => prompts, addRule, bashCalls, answerBash, setBusyPrompt: (value: boolean) => { busyPrompt = value; }, setTodoPhases: (value: unknown[]) => { todoPhases = value; } };
+  return { directory, workspace, sessionFile, store, events, claim, detect, controller, processes, spawn, configInputs, prompts: () => prompts, addRule, bashCalls, answerBash, setBusyPrompt: (value: boolean) => { busyPrompt = value; }, setTodoPhases: (value: unknown[]) => { todoPhases = value; } };
 }
 
 async function newChat(context: ReturnType<typeof setup>, title = "chat") {
@@ -1204,6 +1211,120 @@ describe("OmpRpcController session statistics", () => {
       premiumRequests: 0,
     });
     expect(context.prompts()).toBe(0);
+  });
+});
+
+describe("OmpRpcController model settings", () => {
+  const ROLES = { default: "opencodex/deepseek-flash:low", smol: "anthropic/claude-x" };
+  const row = (provider: string, id: string, name: string, roles: { role: string; auto?: boolean }[] = [], current = false) => ({
+    provider,
+    id,
+    name,
+    ...(roles.length > 0 ? { roles } : {}),
+    ...(current ? { current: true } : {}),
+  });
+  const picked = {
+    rows: [row("opencodex", "deepseek-flash", "DeepSeek Flash", [{ role: "default" }], true), row("anthropic", "claude-x", "Claude X", [{ role: "smol" }])],
+    recent: 1,
+    total: 2,
+  };
+  const rolesOf = (snapshot: { models: { value: string; roles?: { role: string }[] }[] }, value: string) => snapshot.models.find((model) => model.value === value)?.roles?.map((role) => role.role);
+
+  it("answers the dialog from this chat's omp (picker, catalog, sign-ins) and omp's own settings", async () => {
+    const config = fakeOmpConfig({ modelRoles: ROLES, "retry.fallbackChains": { default: ["anthropic/claude-x"] } });
+    const context = setup({ configRunner: config.run });
+    const session = await newChat(context);
+    const snapshot = await context.controller.getModelSettings(session.id);
+    expect(context.configInputs).toEqual([{ binary: "/bin/omp", cwd: context.workspace, env: { PATH: "/usr/bin", HOME: "/Users/me" } }]);
+    expect(config.calls).toEqual([["list", "--json"]]);
+    expect(snapshot.models.map((model) => [model.value, model.name, model.current, model.recent])).toEqual([
+      ["opencodex/deepseek-flash", "DeepSeek Flash", true, true],
+      ["anthropic/claude-x", "Claude X", undefined, undefined],
+    ]);
+    expect(snapshot.models[1]).toMatchObject({ intelligence: 61.5, contextWindow: 200000, cost: { input: 3, output: 15 } });
+    expect(snapshot.currentModel).toBe("opencodex/deepseek-flash");
+    expect(snapshot.roles.find((role) => role.id === "default")).toMatchObject({ model: "opencodex/deepseek-flash", thinking: "low", fallbacks: ["anthropic/claude-x"], cycle: 2 });
+    expect(snapshot.roles.find((role) => role.id === "smol")).toMatchObject({ model: "anthropic/claude-x", cycle: 1 });
+    expect(snapshot.providers).toEqual([{ id: "opencodex", models: 1, signedIn: true }, { id: "anthropic", models: 1 }]);
+    const child = context.processes[0]!.child;
+    expect(child.sent("get_login_providers")).toHaveLength(1);
+    expect(child.sent("get_model_picker")[0]).toMatchObject({ limit: 1000 });
+  });
+
+  it("starts omp for a chat that has none yet, and reads the dialog twice from the one process", async () => {
+    const context = setup({ configRunner: fakeOmpConfig({ modelRoles: ROLES }).run });
+    const session = await newChat(context);
+    expect(context.spawn).not.toHaveBeenCalled();
+    await context.controller.getModelSettings(session.id);
+    await context.controller.getModelSettings(session.id);
+    expect(context.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes a change through omp config, waits for the picker to show the new role, and refreshes the composer's models and state", async () => {
+    const config = fakeOmpConfig({ modelRoles: ROLES });
+    let pickerCalls = 0;
+    const fresh = { rows: [row("opencodex", "deepseek-flash", "DeepSeek Flash", [{ role: "default" }, { role: "slow" }], true), row("anthropic", "claude-x", "Claude X", [{ role: "smol" }])], recent: 1, total: 2 };
+    const context = setup({ configRunner: config.run, picker: () => (++pickerCalls <= 2 ? picked : fresh) });
+    const session = await newChat(context);
+    const snapshot = await context.controller.updateModelSettings(session.id, { type: "role", role: "slow", model: "opencodex/deepseek-flash", thinking: "high" });
+    expect(config.store.modelRoles).toEqual({ ...ROLES, slow: "opencodex/deepseek-flash:high" });
+    expect(config.writes()).toEqual([["set", "modelRoles", expect.any(String)]]);
+    const child = context.processes[0]!.child;
+    expect(child.sent("get_model_picker")).toHaveLength(3);
+    expect(rolesOf(snapshot, "opencodex/deepseek-flash")).toEqual(["default", "slow"]);
+    expect(snapshot.roles.find((role) => role.id === "slow")).toMatchObject({ model: "opencodex/deepseek-flash", thinking: "high" });
+    expect(child.sent("get_available_models")).toHaveLength(1);
+    expect(child.sent("get_state").length).toBeGreaterThanOrEqual(2);
+    const configEvent = context.events.filter((event) => event.type === "session.config").at(-1);
+    expect(JSON.stringify(configEvent)).toContain('"role":"slow"');
+  });
+
+  it("does not wait for the picker when a change leaves the roles alone", async () => {
+    const config = fakeOmpConfig({ modelRoles: ROLES });
+    const context = setup({ configRunner: config.run });
+    const session = await newChat(context);
+    const snapshot = await context.controller.updateModelSettings(session.id, { type: "cycle", order: ["default", "slow"] });
+    expect(context.processes[0]!.child.sent("get_model_picker")).toHaveLength(1);
+    expect(config.store.cycleOrder).toEqual(["default", "slow"]);
+    expect(snapshot.roles.find((role) => role.id === "slow")).toMatchObject({ cycle: 2 });
+  });
+
+  it("gives up waiting for a role the picker never shows and still answers", async () => {
+    const config = fakeOmpConfig({ modelRoles: ROLES });
+    const context = setup({ configRunner: config.run, picker: () => picked });
+    const session = await newChat(context);
+    const snapshot = await context.controller.updateModelSettings(session.id, { type: "role", role: "slow", model: "opencodex/deepseek-flash" });
+    expect(snapshot.roles.find((role) => role.id === "slow")).toMatchObject({ model: "opencodex/deepseek-flash" });
+    expect(context.processes[0]!.child.sent("get_model_picker").length).toBeGreaterThan(5);
+  });
+
+  it("applies changes one at a time, each from the settings the one before left", async () => {
+    const config = fakeOmpConfig({ modelRoles: ROLES }, { delayMs: 5 });
+    const context = setup({ configRunner: config.run });
+    const session = await newChat(context);
+    await Promise.all([
+      context.controller.updateModelSettings(session.id, { type: "role", role: "vision", model: "anthropic/claude-x" }),
+      context.controller.updateModelSettings(session.id, { type: "role", role: "tiny", model: "opencodex/deepseek-flash" }),
+      context.controller.updateModelSettings(session.id, { type: "fallbacks", role: "default", chain: ["anthropic/claude-x"] }),
+    ]);
+    expect(config.store.modelRoles).toMatchObject({ ...ROLES, vision: "anthropic/claude-x", tiny: "opencodex/deepseek-flash" });
+    expect(config.store["retry.fallbackChains"]).toEqual({ default: ["anthropic/claude-x"] });
+  });
+
+  it("fails with omp's reason, leaves the composer's models alone, and takes the next change", async () => {
+    const config = fakeOmpConfig({ modelRoles: ROLES }, { failSet: "cycleOrder" });
+    const context = setup({ configRunner: config.run });
+    const session = await newChat(context);
+    await expect(context.controller.updateModelSettings(session.id, { type: "cycle", order: ["default"] })).rejects.toThrow("omp config set cycleOrder failed");
+    expect(context.processes[0]!.child.sent("get_model_picker")).toHaveLength(0);
+    await expect(context.controller.updateModelSettings(session.id, { type: "compaction", model: "anthropic/claude-x", tokens: 90000 })).resolves.toMatchObject({
+      compaction: { modelThresholds: { "anthropic/claude-x": 90000 } },
+    });
+  });
+
+  it("refuses a chat that does not exist", async () => {
+    const context = setup({ configRunner: fakeOmpConfig().run });
+    await expect(context.controller.getModelSettings("omp-00000000-0000-0000-0000-000000000000")).rejects.toThrow("omp chat not found");
   });
 });
 

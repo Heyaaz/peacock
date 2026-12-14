@@ -36,6 +36,7 @@ import {
   type FullAgentHost,
   type RoutingAgentHost,
 } from "./agent-host.js";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "../shared/model-settings.js";
 import type { GjcHostProcess } from "./gjc-host-process.js";
 import type { DeleteSessionOptions } from "./gjc-sdk-lifecycle.js";
 import type { ResolvedMessageInput, SendMessageOptions } from "./gjc-sdk-model.js";
@@ -413,6 +414,14 @@ export class AgentRouter implements RoutingAgentHost {
 
   getSessionStats(sessionId: string): Promise<SessionUsageStats> {
     return this.facet(sessionId, "getSessionStats")(sessionId);
+  }
+
+  getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot> {
+    return this.facet(sessionId, "getModelSettings")(sessionId);
+  }
+
+  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+    return this.facet(sessionId, "updateModelSettings")(sessionId, change);
   }
 
   exportSessionHtml(sessionId: string, outputPath: string): Promise<string> {

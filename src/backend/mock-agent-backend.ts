@@ -39,6 +39,8 @@ import type {
 } from "../../shared/pull-request";
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import { readmeSample, readmeStartSample } from "./mock-sample-readme";
+import { MockModelSettings } from "./mock-model-settings";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "../../shared/model-settings";
 import { transcriptDelivery } from "../../shared/transcript-item-equal";
 import {
   selectTranscriptPage,
@@ -507,6 +509,7 @@ export class MockAgentBackend implements AgentBackend {
   private capabilitiesEmitted = new Set<string>();
   private readonly gitStores = new Map<string, GitStatusSnapshot>();
   private readonly pullRequests = new Map<string, GithubPullSummary>();
+  private readonly modelSettings = new MockModelSettings();
 
   constructor(sample?: string | null) {
     this.sample = sampleNamed(sample);
@@ -1286,6 +1289,14 @@ export class MockAgentBackend implements AgentBackend {
     const stats = this.sample.sessionStats?.(sessionId);
     if (!stats) throw new Error(`No usage for session: ${sessionId}`);
     return stats;
+  }
+
+  async getModelSettings(_sessionId: string): Promise<ModelSettingsSnapshot> {
+    return this.modelSettings.snapshot();
+  }
+
+  async updateModelSettings(_sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+    return this.modelSettings.update(change);
   }
 
   async getSessionTree(sessionId: string): Promise<SessionTreeEntry[]> {

@@ -12,6 +12,7 @@ import {
   createSessionInput,
   gitPaths,
   messageInput,
+  modelSettingsChange,
   pullRequestInput,
   questionIdempotencyKey,
   questionSubmission,
@@ -504,6 +505,17 @@ export function registerGjcIpcHandlers(
     const id = requiredId(sessionId, "Session ID");
     if (!controller.getSessionStats) throw new AgentUnsupportedError("getSessionStats", id);
     return controller.getSessionStats(id);
+  });
+  handle(GJC_IPC.getModelSettings, (_event, sessionId: unknown) => {
+    const id = requiredId(sessionId, "Session ID");
+    if (!controller.getModelSettings) throw new AgentUnsupportedError("getModelSettings", id);
+    return controller.getModelSettings(id);
+  });
+  handle(GJC_IPC.updateModelSettings, (_event, sessionId: unknown, change: unknown) => {
+    const id = requiredId(sessionId, "Session ID");
+    const checked = modelSettingsChange(change);
+    if (!controller.updateModelSettings) throw new AgentUnsupportedError("updateModelSettings", id);
+    return controller.updateModelSettings(id, checked);
   });
   handle(GJC_IPC.getSubagentMessages, (_event, sessionId: unknown, subagentId: unknown) => {
     const id = requiredId(sessionId, "Session ID");

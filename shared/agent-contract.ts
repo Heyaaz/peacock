@@ -12,6 +12,7 @@ import type { UsageReport, UsageReportQuery } from "./usage-report.js";
 import type { DiffScope, TurnDiffState } from "./turn-diff.js";
 import type { GithubPullSummary } from "./repo-ipc.js";
 import type { HandoffResult, HandoffSessionInput } from "./provider-handoff.js";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "./model-settings.js";
 
 export type RuntimeKind = "gjc" | "hermes" | "herdr" | "omp-rpc" | "antigravity-acp";
 
@@ -1159,6 +1160,8 @@ export interface GjcDesktopBridge {
   removeQueuedMessage(sessionId: string, text: string, mode: QueuedMessage["mode"]): Promise<boolean>;
   setRuntimeMode(sessionId: string, mode: RuntimeModeId, enabled: boolean): Promise<void>;
   getSessionStats(sessionId: string): Promise<SessionUsageStats>;
+  getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot>;
+  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot>;
   exportSessionHtml(sessionId: string): Promise<string | null>;
   getSessionTree(sessionId: string): Promise<SessionTreeEntry[]>;
   navigateSessionTree(sessionId: string, entryId: string): Promise<string>;

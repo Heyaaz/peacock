@@ -46,6 +46,7 @@ import type {
 } from "../../shared/pull-request";
 import type { GithubPullSummary } from "../../shared/repo-ipc";
 import type { DiffScope } from "../../shared/turn-diff";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "../../shared/model-settings";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import { StreamDeltaCoalescer } from "./stream-delta-coalescer";
 
@@ -233,6 +234,14 @@ export class GjcAgentBackend implements AgentBackend {
 
   getSessionStats(sessionId: string): Promise<SessionUsageStats> {
     return this.bridge.getSessionStats(sessionId);
+  }
+
+  getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot> {
+    return this.bridge.getModelSettings(sessionId);
+  }
+
+  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+    return this.bridge.updateModelSettings(sessionId, change);
   }
 
   exportSessionHtml(sessionId: string): Promise<string | null> {

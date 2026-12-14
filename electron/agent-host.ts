@@ -27,6 +27,7 @@ import type {
   TranscriptPageRequest,
   WorkspaceFileIndex,
 } from "../shared/agent-contract.js";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "../shared/model-settings.js";
 import type { GjcHostProcess } from "./gjc-host-process.js";
 import type { ResolvedMessageInput, SendMessageOptions } from "./gjc-sdk-model.js";
 import type { DeleteSessionOptions } from "./gjc-sdk-lifecycle.js";
@@ -167,6 +168,8 @@ export interface AgentExtrasFacet {
   removeQueuedMessage(sessionId: string, text: string, mode: QueuedMessage["mode"]): Promise<boolean>;
   setRuntimeMode(sessionId: string, mode: RuntimeModeId, enabled: boolean): Promise<void>;
   getSessionStats(sessionId: string): Promise<SessionUsageStats>;
+  getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot>;
+  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot>;
   exportSessionHtml(sessionId: string, outputPath: string): Promise<string>;
   getSessionTree(sessionId: string): Promise<SessionTreeEntry[]>;
   navigateSessionTree(sessionId: string, entryId: string): Promise<string>;

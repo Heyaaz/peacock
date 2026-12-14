@@ -18,6 +18,7 @@ import { normalizeRulePrefix } from "../shared/command-rules.js";
 import { safeBranchName, safeModelPreset } from "../shared/parallel-run.js";
 import { checkedPullRequestInput } from "../shared/pull-request.js";
 import type { PullRequestInput } from "../shared/pull-request.js";
+import type { ModelSettingsChange } from "../shared/model-settings.js";
 
 
 export function requiredString(value: unknown, label: string): string {
@@ -451,6 +452,67 @@ export function pullRequestInput(value: unknown): PullRequestInput {
   if (typeof candidate.title !== "string" || typeof candidate.body !== "string")
     throw new Error("Pull request title and body must be strings");
   return checkedPullRequestInput({ title: candidate.title, body: candidate.body });
+}
+
+const MODEL_ROLE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
+const MODEL_PRESET_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
+const MODEL_THINKING = /^[a-z]{2,16}$/u;
+
+function modelRoleId(value: unknown): string {
+  const role = requiredString(value, "Model role");
+  if (!MODEL_ROLE_ID.test(role)) throw new Error("Model role is invalid");
+  return role;
+}
+
+function modelSelectorList(value: unknown, label: string, max: number): string[] {
+  if (!Array.isArray(value) || value.length > max) throw new Error(`${label} must be a list of at most ${max} models`);
+  return value.map((entry) => requiredString(entry, "Model"));
+}
+
+export function modelSettingsChange(value: unknown): ModelSettingsChange {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Model settings change must be an object");
+  const candidate = value as Record<string, unknown>;
+  const only = (...keys: string[]): void => {
+    for (const key of Object.keys(candidate)) if (key !== "type" && !keys.includes(key)) throw new Error("Model settings change contains an unknown field");
+  };
+  switch (candidate.type) {
+    case "role": {
+      only("role", "model", "thinking");
+      const thinking = candidate.thinking;
+      if (thinking !== undefined && thinking !== null && (typeof thinking !== "string" || !MODEL_THINKING.test(thinking)))
+        throw new Error("Thinking level is invalid");
+      return {
+        type: "role",
+        role: modelRoleId(candidate.role),
+        model: candidate.model === null ? null : requiredString(candidate.model, "Model"),
+        ...(thinking === undefined ? {} : { thinking }),
+      };
+    }
+    case "fallbacks":
+      only("role", "chain");
+      return { type: "fallbacks", role: modelRoleId(candidate.role), chain: modelSelectorList(candidate.chain, "Fallback chain", 16) };
+    case "cycle": {
+      only("order");
+      if (!Array.isArray(candidate.order) || candidate.order.length > 32) throw new Error("Model cycle must be a list of at most 32 roles");
+      return { type: "cycle", order: candidate.order.map(modelRoleId) };
+    }
+    case "compaction": {
+      only("model", "tokens");
+      const tokens = candidate.tokens;
+      if (tokens !== null && (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0 || tokens > 1_000_000_000))
+        throw new Error("Compaction tokens must be a positive whole number or null");
+      return { type: "compaction", model: requiredString(candidate.model, "Model"), tokens };
+    }
+    case "save-preset":
+    case "apply-preset": {
+      only("name");
+      const name = requiredString(candidate.name, "Preset name");
+      if (!MODEL_PRESET_NAME.test(name)) throw new Error("Preset name is invalid");
+      return { type: candidate.type, name };
+    }
+    default:
+      throw new Error("Unknown model settings change");
+  }
 }
 
 export function gitPaths(value: unknown): string[] {

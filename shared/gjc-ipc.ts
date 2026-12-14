@@ -37,6 +37,8 @@ export const GJC_IPC = {
   removeQueuedMessage: "agent-control:gjc:remove-queued-message",
   setRuntimeMode: "agent-control:gjc:set-runtime-mode",
   getSessionStats: "agent-control:gjc:get-session-stats",
+  getModelSettings: "agent-control:gjc:get-model-settings",
+  updateModelSettings: "agent-control:gjc:update-model-settings",
   exportSessionHtml: "agent-control:gjc:export-session-html",
   getSessionTree: "agent-control:gjc:get-session-tree",
   navigateSessionTree: "agent-control:gjc:navigate-session-tree",

@@ -57,6 +57,17 @@ import { workspaceDiff } from "../herdr-core/workspace-diff.js";
 import { createSessionWorktree, discardSessionWorktree, type GitRunner, type PrepareWorktree } from "../worktree-service.js";
 import { isLiveRowId, OmpLiveRows } from "./live-rows.js";
 import { OmpRpcClient, type RpcFrame, type RpcProcess, type RpcPromptResult } from "./rpc-client.js";
+import type { ModelSettingsChange, ModelSettingsSnapshot } from "../../shared/model-settings.js";
+import {
+  applyModelSettingsChange,
+  buildModelSettingsSnapshot,
+  MODEL_SETTLE,
+  ompConfigRunner,
+  pickerShowsRoles,
+  readOmpSettings,
+  type OmpConfigRunner,
+  type OmpModelCatalog,
+} from "./model-settings.js";
 import { OMP_RPC_SESSION_PREFIX, type OmpRpcSessionRecord, type OmpRpcSessionStore } from "./session-store.js";
 import { transcriptSyncEvents } from "./transcript-sync.js";
 import { parsePromptSuggestion, PROMPT_SUGGESTION_REQUEST } from "../gjc-sdk-prompt-suggestion.js";
@@ -102,6 +113,8 @@ export interface OmpRpcControllerOptions {
   todoReminderEnabled?(): boolean;
   prepareWorktree?: PrepareWorktree;
   git?: GitRunner;
+  configRunner?(input: { binary: string; cwd: string; env: Record<string, string> }): OmpConfigRunner;
+  modelSettleMs?: number;
 }
 
 interface PendingApproval {
@@ -1212,11 +1225,13 @@ export class OmpRpcController implements AgentRuntimeController {
     }
   }
 
-  private async loadModels(sessionId: string, client: OmpRpcClient): Promise<void> {
-    const [picker, available] = await Promise.all([
-      client.call<{ rows?: unknown; recent?: unknown }>({ type: "get_model_picker", limit: MODEL_PICKER_LIMIT }).catch(() => undefined),
-      client.call<{ models?: unknown }>({ type: "get_available_models" }, 60_000).catch(() => undefined),
-    ]);
+  private async loadModels(sessionId: string, client: OmpRpcClient, read?: { picker: Record<string, unknown>; available?: Record<string, unknown> | undefined }): Promise<void> {
+    const [picker, available] = read
+      ? [read.picker, read.available]
+      : await Promise.all([
+          client.call<{ rows?: unknown; recent?: unknown }>({ type: "get_model_picker", limit: MODEL_PICKER_LIMIT }).catch(() => undefined),
+          client.call<{ models?: unknown }>({ type: "get_available_models" }, 60_000).catch(() => undefined),
+        ]);
     if (!picker) return;
     const facts = new Map<string, Record<string, unknown>>();
     for (const model of Array.isArray(available?.models) ? available.models.map(record) : []) {
@@ -1248,6 +1263,58 @@ export class OmpRpcController implements AgentRuntimeController {
       return [{ value, name: string(row.name) ?? id, group: provider, catalog }];
     });
     this.emitConfig(sessionId);
+  }
+
+
+  async getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot> {
+    const client = await this.ensureProcess(sessionId);
+    const run = await this.ompConfig(sessionId);
+    const [settings, catalog] = await Promise.all([readOmpSettings(run), this.readModelCatalog(client)]);
+    return buildModelSettingsSnapshot(settings, catalog);
+  }
+
+  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+    const turn = this.modelSettingsWrites.then(() => this.writeModelSettings(sessionId, change));
+    this.modelSettingsWrites = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return turn;
+  }
+
+  private modelSettingsWrites: Promise<void> = Promise.resolve();
+
+  private async writeModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+    const client = await this.ensureProcess(sessionId);
+    const run = await this.ompConfig(sessionId);
+    const expectation = await applyModelSettingsChange(run, change);
+    const settings = await readOmpSettings(run);
+    let catalog = await this.readModelCatalog(client);
+    for (let attempt = 1; expectation && attempt < MODEL_SETTLE.attempts && !pickerShowsRoles(expectation, catalog.picker); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, this.options.modelSettleMs ?? MODEL_SETTLE.delayMs));
+      catalog = { ...catalog, picker: record(await client.call({ type: "get_model_picker", limit: MODEL_PICKER_LIMIT })) };
+    }
+    await this.loadModels(sessionId, client, catalog);
+    await this.refreshState(sessionId, client);
+    return buildModelSettingsSnapshot(settings, catalog);
+  }
+
+  private async ompConfig(sessionId: string): Promise<OmpConfigRunner> {
+    const chat = this.options.store.get(sessionId);
+    if (!chat) throw new Error("omp chat not found");
+    const agent = await this.options.detect();
+    if (!agent.installed || !agent.binary) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
+    const input = { binary: agent.binary, cwd: chat.workspace, env: await this.options.environment() };
+    return (this.options.configRunner ?? ompConfigRunner)(input);
+  }
+
+  private async readModelCatalog(client: OmpRpcClient): Promise<OmpModelCatalog> {
+    const [picker, available, login] = await Promise.all([
+      client.call({ type: "get_model_picker", limit: MODEL_PICKER_LIMIT }),
+      client.call({ type: "get_available_models" }, 60_000).catch(() => undefined),
+      client.call({ type: "get_login_providers" }).catch(() => undefined),
+    ]);
+    return { picker: record(picker), available: available === undefined ? undefined : record(available), login: login === undefined ? undefined : record(login) };
   }
 
   private noteActivity(sessionId: string): void {
