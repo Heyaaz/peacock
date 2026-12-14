@@ -74,9 +74,9 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     binaries: ["omp"],
     installDirs: ["~/.local/bin"],
     versionArgs: ["--version"],
-    surfaces: ["terminal", "chat"],
+    surfaces: ["chat"],
     transcript: true,
-    defaultSurface: "terminal",
+    defaultSurface: "chat",
     capabilities: terminalChat,
     chatRuntime: "omp-rpc",
     chatCapabilities: {
