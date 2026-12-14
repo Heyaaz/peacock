@@ -27,7 +27,7 @@ import {
   type TurnSessionHint,
 } from "../transcript-utils";
 import { GajaeProgressRow } from "./gajae-progress";
-import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { ArrowDown, FolderGit2 } from "lucide-react";
 import {
   useCallback,
@@ -186,6 +186,28 @@ export interface TranscriptProps {
   assistantName?: string;
   /** That agent's kind, for the mark beside the label. */
   assistantKind?: AgentKindId | null;
+}
+
+// Row heights measured for each session, kept for when its transcript is shown again.
+//
+// Opening a session that shows its terminal unmounts the transcript, and a session the
+// transcript switches to has its heights thrown away (see the reset below). Either way the
+// rows came back on the estimate: a real session's rows ran 2600px taller than that, so
+// the bottom it opened on was a screen above the newest message, and the view sat on an
+// older reply for a few frames before the follow below caught up. Keyed by row id, so a
+// row that changed since is measured again as it mounts and new rows use the estimate.
+const MEASURED_SESSIONS = 24;
+const measuredRows = new Map<string, VirtualItem[]>();
+const NO_MEASUREMENTS: VirtualItem[] = [];
+
+function rememberMeasuredRows(sessionId: string, rows: VirtualItem[]): void {
+  if (rows.length === 0) return;
+  measuredRows.delete(sessionId);
+  measuredRows.set(sessionId, rows);
+  if (measuredRows.size > MEASURED_SESSIONS) {
+    const oldest = measuredRows.keys().next().value;
+    if (oldest !== undefined) measuredRows.delete(oldest);
+  }
 }
 
 const exampleRequests = (): string[] => [
@@ -503,6 +525,9 @@ export function Transcript({
     // -- once in the measured height, again in layout -- for gaps of -154px to +81px.
     measureElement: (element) => (element as HTMLElement).offsetHeight,
     getItemKey: (index) => rows[index]?.id ?? index,
+    // Read whenever the virtualizer has no rows laid out: on mount, and after the reset
+    // on a session change empties its layout.
+    initialMeasurementsCache: measuredRows.get(sessionId) ?? NO_MEASUREMENTS,
     // Rows are only measured once mounted, and a row's real height runs from 61px to
     // 1415px against a single estimate. Too small an overscan and the rows arriving at the
     // bottom edge get positioned on the estimate before they are measured, so they
@@ -603,6 +628,7 @@ export function Transcript({
     // A pending restoration belongs to the session the user left.
     cancelResizeRestore();
     cancelHandBack();
+    rememberMeasuredRows(sessionRef.current, virtualizer.takeSnapshot());
     sessionRef.current = sessionId;
     setAtHistoryStart(false);
     stableViewportRef.current = null;
@@ -619,6 +645,9 @@ export function Transcript({
     touchYRef.current = undefined;
     selfScrollingRef.current = true;
     setFollowing(true);
+    // Emptied first so the reset lays the rows out from this session's remembered heights
+    // rather than the estimate.
+    virtualizer.measurementsCache = [];
     virtualizer.measure();
     if (rows.length > 0)
       virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
@@ -630,6 +659,11 @@ export function Transcript({
     });
     return () => cancelAnimationFrame(frame);
   }, [rows.length, sessionId, virtualizer]);
+
+  useEffect(
+    () => () => rememberMeasuredRows(sessionRef.current, virtualizer.takeSnapshot()),
+    [virtualizer],
+  );
 
   // Measure slots the first time they mount.
   //
