@@ -463,22 +463,6 @@ export function Transcript({
     }
     readAnchorRef.current = currentViewportAnchor(scroller, 0);
   });
-  // The follow effect below chases the bottom after a frame or two of measuring, and
-  // a reader following the newest content would watch that correction as a jump. A
-  // change in the rows themselves (a fold closing, the progress row leaving) is known
-  // before paint, so the view is put back on the bottom in the same commit.
-  const rowIdentity = useMemo(() => rows.map((row) => row.id).join("\u0000"), [rows]);
-  useLayoutEffect(() => {
-    const scroller = transcriptRef.current;
-    if (!scroller || !followingRef.current || scrolledAwayRef.current) return;
-    const previous = selfScrollingRef.current;
-    selfScrollingRef.current = true;
-    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
-    const frame = requestAnimationFrame(() => {
-      selfScrollingRef.current = previous;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [rowIdentity]);
 
   // Only the blocks near the viewport are mounted. A full session used to keep ~800
   // entries and 20,000 nodes live, which made every width change -- opening the detail
@@ -526,6 +510,29 @@ export function Transcript({
     // mounted and measured before they matter.
     overscan: 12,
   });
+
+  // The follow effect below chases the bottom after a frame or two of measuring, and
+  // a reader following the newest content would watch that correction as a jump. A
+  // change in the rows themselves (a fold closing, the progress row leaving) is known
+  // before paint, so the view is put back on the bottom in the same commit.
+  //
+  // Declared after useVirtualizer on purpose. A transcript that comes back from the empty
+  // state (its cached rows were evicted, so the page is read again) mounts a new scroll
+  // element, and the virtualizer's own layout effect scrolls that element to the offset it
+  // remembered from the old one. Run before it, this write was overwritten and the session
+  // opened at the top until the deferred follow below caught up.
+  const rowIdentity = useMemo(() => rows.map((row) => row.id).join("\u0000"), [rows]);
+  useLayoutEffect(() => {
+    const scroller = transcriptRef.current;
+    if (!scroller || !followingRef.current || scrolledAwayRef.current) return;
+    const previous = selfScrollingRef.current;
+    selfScrollingRef.current = true;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    const frame = requestAnimationFrame(() => {
+      selfScrollingRef.current = previous;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rowIdentity]);
 
   const virtualItems = virtualizer.getVirtualItems();
   const measureInCommit = useCallback(
