@@ -64,7 +64,7 @@ export function Dropdown<T extends string>({
         onClick={() => setOpen((current) => !current)}
       >
         {icon}
-        <span>{selected?.shortLabel ?? selected?.label ?? value}</span>
+        <span title={selected?.label}>{selected?.shortLabel ?? selected?.label ?? value}</span>
         <ChevronDown size={13} />
       </button>
       {open && (
@@ -76,6 +76,7 @@ export function Dropdown<T extends string>({
               role="option"
               aria-selected={option.value === value}
               className={option.value === value ? "is-selected" : ""}
+              title={option.description ? undefined : option.label}
               onClick={() => pick(option.value)}
             >
               <Check size={12} />
