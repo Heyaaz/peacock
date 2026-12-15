@@ -278,6 +278,7 @@ export function SettingsDialog({
   }, [opener]);
   const preferencesRef = useRef(preferences);
   const settingsBridge = window.agentControlDesktop?.settings;
+  const nativeRuntime = window.agentControlDesktop?.nativeRuntime === true;
   const managementBridge = window.agentControlDesktop?.management;
   const runtimeDirty =
     preferences.modelPreset !== original.modelPreset ||
@@ -1103,7 +1104,7 @@ export function SettingsDialog({
               <WatchSettingsSection bridge={window.agentControlDesktop?.watch} />
 
               <SettingsSection title={t("데스크톱")}>
-                {(
+                {!nativeRuntime && (
                   [
                     {
                       key: "preventSleep",
@@ -1155,24 +1156,26 @@ export function SettingsDialog({
 
               <SettingsSection title={t("업데이트")}>
                 <AppUpdateRow bridge={settingsBridge} />
-                <div className="settings-toggle-row">
-                  <span>
-                    <strong>{t("새 버전 알림")}</strong>
-                    <small>{t("하루에 한 번 GitHub 릴리스를 확인하고, 새 버전마다 한 번만 알립니다. 내려받지는 않습니다.")}</small>
-                  </span>
-                  <input
-                    type="checkbox"
-                    aria-label={t("새 버전 알림")}
-                    checked={preferences.desktopIntegration.checkAppUpdates}
-                    disabled={!settingsBridge}
-                    onChange={(event) =>
-                      void persistDesktopIntegration({
-                        ...preferencesRef.current.desktopIntegration,
-                        checkAppUpdates: event.target.checked,
-                      })
-                    }
-                  />
-                </div>
+                {!nativeRuntime && (
+                  <div className="settings-toggle-row">
+                    <span>
+                      <strong>{t("새 버전 알림")}</strong>
+                      <small>{t("하루에 한 번 GitHub 릴리스를 확인하고, 새 버전마다 한 번만 알립니다. 내려받지는 않습니다.")}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label={t("새 버전 알림")}
+                      checked={preferences.desktopIntegration.checkAppUpdates}
+                      disabled={!settingsBridge}
+                      onChange={(event) =>
+                        void persistDesktopIntegration({
+                          ...preferencesRef.current.desktopIntegration,
+                          checkAppUpdates: event.target.checked,
+                        })
+                      }
+                    />
+                  </div>
+                )}
               </SettingsSection>
 
               <SettingsSection

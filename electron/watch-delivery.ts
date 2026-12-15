@@ -1,7 +1,7 @@
 import { WATCH_DIGEST_INTERVAL_MS } from "../shared/watch-ipc.js";
 import type { PullWatch, WatchDigestCadence, WatchFinding } from "../shared/watch-ipc.js";
 import { hostFormat, hostText } from "./host-text.js";
-import type { WatchRecord } from "./watch-diff.js";
+import type { WatchRecord } from "../shared/watch-diff.js";
 
 
 export type WatchNotice =

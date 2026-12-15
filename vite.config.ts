@@ -1,29 +1,36 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-export function contentSecurityPolicy(development: boolean): string {
+export function contentSecurityPolicy(development: boolean, native = false): string {
+  if (native) {
+    if (development) {
+      return "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src data: 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:5173 ws://127.0.0.1:5173 http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+    return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src data: 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:* 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  }
   if (development) {
     return "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src data: 'self'; connect-src 'self' http://127.0.0.1:5173 ws://127.0.0.1:5173 http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
   }
   return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src data: 'self'; connect-src http://127.0.0.1:* 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
 }
 
-export function replaceCspMarker(html: string, development: boolean): string {
+export function replaceCspMarker(html: string, development: boolean, native = false): string {
   const marker = /<meta id="gajae-csp"[^>]*>/gu
   const matches = html.match(marker)
   if (matches?.length !== 1)
     throw new Error(`Expected exactly one Gajae CSP marker, found ${matches?.length ?? 0}`)
   return html.replace(
     marker,
-    `<meta id="gajae-csp" http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(development)}" />`,
+    `<meta id="gajae-csp" http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(development, native)}" />`,
   )
 }
 
 const cspPlugin = {
   name: 'gajae-csp',
-  transformIndexHtml(_: string, ctx: { command: 'build' | 'serve' }) {
+  transformIndexHtml(html: string, ctx: { command: 'build' | 'serve'; filename?: string; path?: string }) {
+    const native = (ctx.filename ?? ctx.path ?? '').endsWith('native.html')
     return {
-      html: replaceCspMarker(_, ctx.command === 'serve'),
+      html: replaceCspMarker(html, ctx.command === 'serve', native),
       tags: [],
     }
   },
@@ -34,5 +41,13 @@ export default defineConfig({
   plugins: [react(), cspPlugin],
   define: {
     __GAJAE_INCLUDE_MOCK__: 'true',
+  },
+  build: {
+    rollupOptions: {
+      input: {
+        main: 'index.html',
+        native: 'native.html',
+      },
+    },
   },
 })

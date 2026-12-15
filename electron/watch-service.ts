@@ -33,8 +33,8 @@ import {
   parsePullSnapshot,
   PULL_WATCH_FIELDS,
   removeMute,
-} from "./watch-diff.js";
-import type { PullSnapshot, WatchRecord } from "./watch-diff.js";
+} from "../shared/watch-diff.js";
+import type { PullSnapshot, WatchRecord } from "../shared/watch-diff.js";
 import { collectDigest, immediateNotices, isDigestDue, nextDigestAt } from "./watch-delivery.js";
 import type { WatchNotice } from "./watch-delivery.js";
 

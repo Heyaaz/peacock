@@ -1,7 +1,7 @@
-import type { webcrypto } from "node:crypto";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { generateKeyPair } from "./generate-key-pair.js";
 import type { KeyPair } from "./identity.js";
+import type { NativeCryptoKey } from "./generate-key-pair.js";
 
 export interface StaticKey {
   readonly publicKey: Uint8Array;
@@ -25,7 +25,7 @@ export async function supportsWebCryptoX25519(): Promise<boolean> {
   }
 }
 
-export function webCryptoStaticKey(privateKey: webcrypto.CryptoKey, publicKey: Uint8Array): StaticKey {
+export function webCryptoStaticKey(privateKey: NativeCryptoKey, publicKey: Uint8Array): StaticKey {
   return {
     publicKey,
     async dh(remotePublic) {
@@ -38,7 +38,7 @@ export function webCryptoStaticKey(privateKey: webcrypto.CryptoKey, publicKey: U
 }
 
 export async function generateWebCryptoStaticKey(): Promise<{
-  readonly privateKey: webcrypto.CryptoKey;
+  readonly privateKey: NativeCryptoKey;
   readonly staticKey: StaticKey;
 }> {
   const pair = await generateKeyPair(crypto.subtle, X25519, ["deriveBits"]);

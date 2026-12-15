@@ -1,0 +1,11 @@
+{
+  "identifier": "quick-input",
+  "description": "Quick input window events",
+  "webviews": [
+    "quick-input"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

@@ -28,7 +28,7 @@ export const ed25519FromSecret = (secretKey: Uint8Array): KeyPair => ({
 export const hostIdOf = (signPub: Uint8Array): string => base32Encode(sha256(signPub).subarray(0, 16));
 
 export function fingerprintOf(noiseStaticPub: Uint8Array): string {
-  const hex = Buffer.from(sha256(noiseStaticPub).subarray(0, 20)).toString("hex").toUpperCase();
+  const hex = Array.from(sha256(noiseStaticPub).subarray(0, 20), (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
   return Array.from({ length: 10 }, (_, i) => hex.slice(i * 4, i * 4 + 4)).join(" ");
 }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WatchState } from "../shared/watch-ipc.js";
 import type { WatchNotice } from "./watch-delivery.js";
+import { WATCH_INTERVAL_MS } from "../shared/watch-ipc.js";
 import type { CommandRunner } from "./repo-service.js";
 import {
   validateFindingIds,

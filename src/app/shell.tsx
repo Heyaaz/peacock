@@ -2019,7 +2019,7 @@ export default function App() {
           git={selectedGit}
           changedFiles={Boolean(selectedCapabilities?.git)}
           diffOpen={diffOpen}
-          splitEnabled={Boolean(window.agentControlDesktop?.terminal)}
+          splitEnabled={Boolean(backend.terminalSessions && window.agentControlDesktop?.terminal)}
           panelsOpen={launcherShown || sidePanelsShown}
           {...(panelListOffered || launcherShown || sidePanelsShown ? { onTogglePanels: togglePanels } : {})}
           onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}

@@ -1,0 +1,222 @@
+import type { AgentSession, TranscriptItem } from "../../shared/agent-contract";
+import type {
+  GlobalSearchResult,
+  LinkPreview,
+  ProductivityDesktopBridge,
+} from "../../shared/productivity-ipc";
+import {
+  matchSessionDigest,
+  orderSessionHits,
+  searchTerms,
+  sessionDigest,
+  sessionSearchTerms,
+  type SessionDigest,
+  type SessionSearchHit,
+} from "../../shared/session-search";
+import {
+  nativeLinkPreview,
+  nativeSessionText,
+  type NativeLinkPreview,
+  type NativeSessionText,
+} from "./native-bridge";
+
+export interface ProductivitySource {
+  listSessions(): Promise<AgentSession[]>;
+  getTranscript(sessionId: string): Promise<TranscriptItem[]>;
+  getTranscriptRevision?(sessionId: string): Promise<string | undefined>;
+  sessionSource?(sessionId: string): { loaded: TranscriptItem[]; sessionFile?: string } | undefined;
+}
+
+export interface TauriProductivityOptions {
+  readSessionText?: (path: string) => Promise<NativeSessionText>;
+  previewLink?: (url: string) => Promise<NativeLinkPreview>;
+  cacheMs?: number;
+}
+
+interface IndexedItem {
+  itemId: string;
+  sessionId: string;
+  sessionTitle: string;
+  workspace: string;
+  kind: string;
+  displayText: string;
+  searchText: string;
+}
+
+interface IndexedSession {
+  session: AgentSession;
+  digest: SessionDigest;
+}
+
+interface SearchIndex {
+  builtAt: number;
+  items: IndexedItem[];
+  sessions: IndexedSession[];
+}
+
+const DEFAULT_CACHE_MS = 2_000;
+
+function displayText(item: TranscriptItem): string {
+  const value = item as unknown as Record<string, unknown>;
+  return [
+    value.kind,
+    value.content,
+    value.description,
+    value.output,
+    value.name,
+    value.command,
+    value.text,
+    value.question,
+    value.answerSummary,
+  ]
+    .filter((entry): entry is string => typeof entry === "string")
+    .join(" ")
+    .slice(0, 100_000);
+}
+
+function searchSnippet(text: string, terms: string[]): string {
+  const lower = text.toLocaleLowerCase();
+  const offsets = terms.map((term) => lower.indexOf(term)).filter((offset) => offset >= 0);
+  const offset = offsets.length > 0 ? Math.min(...offsets) : 0;
+  const start = Math.max(0, offset - 70);
+  const end = Math.min(text.length, offset + 170);
+  return `${start > 0 ? "…" : ""}${text.slice(start, end).replace(/\s+/gu, " ").trim()}${end < text.length ? "…" : ""}`;
+}
+
+function rawMessages(session: AgentSession, text: NativeSessionText): TranscriptItem[] {
+  return text.items.flatMap((item) => {
+    if (item.role !== "user" && item.role !== "assistant") return [];
+    if (!item.text.trim()) return [];
+    return [
+      {
+        id: item.itemId,
+        kind: "message" as const,
+        sessionId: session.id,
+        role: item.role,
+        content: item.text,
+        createdAt: "",
+      },
+    ];
+  });
+}
+
+function digestFromText(session: AgentSession, text: NativeSessionText): SessionDigest {
+  const digest: SessionDigest = {
+    sessionId: session.id,
+    title: session.title,
+    workspace: session.workspace,
+  };
+  for (const item of text.items) {
+    if ((item.role !== "user" && item.role !== "assistant") || !item.text.trim()) continue;
+    const message = { itemId: item.itemId, text: item.text.slice(0, 4000) };
+    if (item.role === "user" && !digest.firstMessage) digest.firstMessage = message;
+    digest.lastMessage = message;
+  }
+  return digest;
+}
+
+export function createTauriProductivityBridge(
+  source: ProductivitySource,
+  options: TauriProductivityOptions = {},
+): ProductivityDesktopBridge {
+  const readSessionText = options.readSessionText ?? nativeSessionText;
+  const preview = options.previewLink ?? nativeLinkPreview;
+  const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
+  let index: SearchIndex | undefined;
+
+  async function buildIndex(): Promise<SearchIndex> {
+    const sessions = await source.listSessions();
+    const items: IndexedItem[] = [];
+    const indexed: IndexedSession[] = [];
+    for (const session of sessions) {
+      const sourceInfo = source.sessionSource?.(session.id);
+      const loaded = sourceInfo?.loaded ?? (await source.getTranscript(session.id).catch(() => []));
+      let transcript = loaded;
+      let digest: SessionDigest;
+      if (loaded.length === 0 && sourceInfo?.sessionFile) {
+        try {
+          const stored = await readSessionText(sourceInfo.sessionFile);
+          digest = digestFromText(session, stored);
+          transcript = rawMessages(session, stored);
+        } catch {
+          digest = sessionDigest(session, []);
+        }
+      } else {
+        digest = sessionDigest(session, transcript);
+      }
+      indexed.push({ session, digest });
+      transcript.forEach((item, position) => {
+        const value = item as unknown as Record<string, unknown>;
+        const text =
+          item.kind === "message" && typeof value.content === "string"
+            ? value.content
+            : displayText(item);
+        if (!text.trim()) return;
+        const kind = typeof value.kind === "string" ? value.kind : "message";
+        const itemId = typeof item.id === "string" && item.id ? item.id : `index-${position}`;
+        items.push({
+          itemId,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          workspace: session.workspace,
+          kind,
+          displayText: text,
+          searchText: `${session.title} ${session.workspace} ${kind} ${text}`.toLocaleLowerCase(),
+        });
+      });
+    }
+    return { builtAt: Date.now(), items, sessions: indexed };
+  }
+
+  async function ensureIndex(): Promise<SearchIndex> {
+    if (index && Date.now() - index.builtAt < cacheMs) return index;
+    index = await buildIndex();
+    return index;
+  }
+
+  function rebuildSearch(): Promise<void> {
+    index = undefined;
+    return Promise.resolve();
+  }
+
+  return {
+    async previewLink(url: string): Promise<LinkPreview> {
+      const result = await preview(url);
+      return result;
+    },
+    async searchTranscripts(query: string, limit = 50): Promise<GlobalSearchResult[]> {
+      const terms = searchTerms(query);
+      if (terms.length === 0) return [];
+      const current = await ensureIndex();
+      const bounded = Math.max(1, Math.min(100, Number.isFinite(limit) ? Math.floor(limit) : 50));
+      const results: GlobalSearchResult[] = [];
+      for (const item of current.items) {
+        if (!terms.every((term) => item.searchText.includes(term))) continue;
+        results.push({
+          sessionId: item.sessionId,
+          itemId: item.itemId,
+          sessionTitle: item.sessionTitle,
+          workspace: item.workspace,
+          kind: item.kind,
+          displayText: item.displayText,
+          snippet: searchSnippet(item.displayText, terms),
+        });
+        if (results.length >= bounded) break;
+      }
+      return results;
+    },
+    async searchSessions(query: string, limit = 20): Promise<SessionSearchHit[]> {
+      const terms = sessionSearchTerms(query);
+      if (terms.length === 0) return [];
+      const current = await ensureIndex();
+      const bounded = Math.max(1, Math.min(50, Number.isFinite(limit) ? Math.floor(limit) : 20));
+      const hits: SessionSearchHit[] = [];
+      for (const entry of current.sessions) {
+        const matched = matchSessionDigest(entry.digest, terms);
+        if (matched.length > 0) hits.push(...matched);
+      }
+      return orderSessionHits(hits).slice(0, bounded);
+    },
+    rebuildSearch,
+  };
+}

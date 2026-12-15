@@ -44,32 +44,39 @@ export function AdvancedSettingsPanel({
   }, [bridge]);
 
   const core = info?.herdrCore;
+  const nativeRuntime = window.agentControlDesktop?.nativeRuntime === true;
   return (
     <div className="settings-stack">
-      <SettingsSection
-        title="herdr-core"
-        description={t("터미널 세션이 도는 곳입니다. 앱을 닫아도 셸과 에이전트는 여기서 계속 실행됩니다.")}
-      >
-        <div className="settings-toggle-row">
-          <span>
-            <strong>
-              {!info
-                ? error || t("확인하는 중…")
-                : !core
-                  ? t("이 Mac에서는 쓰지 않습니다")
-                  : core.running
-                    ? t("실행 중")
-                    : t("실행 중이 아님 · 터미널 세션을 열면 시작합니다")}
-            </strong>
-            {core && (
-              <small>
-                {t`세션 ${core.session} · 버전 ${core.version ?? core.bundledVersion}`}
-              </small>
-            )}
-          </span>
-        </div>
-        <BackgroundTerminalsRow />
-      </SettingsSection>
+      {nativeRuntime ? (
+        <SettingsSection title={t("터미널")}>
+          <BackgroundTerminalsRow />
+        </SettingsSection>
+      ) : (
+        <SettingsSection
+          title="herdr-core"
+          description={t("터미널 세션이 도는 곳입니다. 앱을 닫아도 셸과 에이전트는 여기서 계속 실행됩니다.")}
+        >
+          <div className="settings-toggle-row">
+            <span>
+              <strong>
+                {!info
+                  ? error || t("확인하는 중…")
+                  : !core
+                    ? t("이 Mac에서는 쓰지 않습니다")
+                    : core.running
+                      ? t("실행 중")
+                      : t("실행 중이 아님 · 터미널 세션을 열면 시작합니다")}
+              </strong>
+              {core && (
+                <small>
+                  {t`세션 ${core.session} · 버전 ${core.version ?? core.bundledVersion}`}
+                </small>
+              )}
+            </span>
+          </div>
+          <BackgroundTerminalsRow />
+        </SettingsSection>
+      )}
       <SettingsSection
         title={t("데이터 폴더")}
         description={t("설정, 세션 목록, 원격 기기, 첨부 파일이 저장되는 곳입니다.")}

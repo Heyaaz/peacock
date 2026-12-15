@@ -20,6 +20,7 @@ import type { BrowserPaneDesktopBridge, MeshDesktopBridge } from "../shared/mesh
 declare global {
   interface AgentControlDesktopBridge {
     readonly platform: NodeJS.Platform;
+    readonly nativeRuntime?: boolean;
     readonly versions: {
       readonly chrome: string;
       readonly electron: string;
