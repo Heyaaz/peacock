@@ -22,6 +22,8 @@ const REPLAY_LIMIT: usize = 512 * 1024;
 const MAX_DIMENSION: u32 = 1000;
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARGV: usize = 256;
+const SEND_QUIET: Duration = Duration::from_secs(3);
+const OSC7501_PREFIX: &str = "\x1b]7501;";
 
 const TIOCSWINSZ: c_ulong = 0x80087467;
 const POLLIN: c_short = 0x0001;
@@ -119,9 +121,10 @@ fn resolve_program(program: &str) -> Result<String, String> {
         }
         return Err(format!("not an executable file: {program}"));
     }
-    let path_var = crate::login_shell_path()
+    let base = crate::login_shell_path()
         .or_else(|| std::env::var("PATH").ok())
         .unwrap_or_default();
+    let path_var = crate::runtime_path(&base, home_dir().as_deref());
     for directory in path_var.split(':') {
         if directory.is_empty() {
             continue;
@@ -284,10 +287,11 @@ fn build_environment(
             env.insert(key.to_string(), value.to_string());
         }
     }
-    if let Some(path) = crate::login_shell_path()
+    let base = crate::login_shell_path()
         .or(host_path)
-        .filter(|value| !value.is_empty())
-    {
+        .unwrap_or_default();
+    let path = crate::runtime_path(&base, home_dir().as_deref());
+    if !path.is_empty() {
         env.insert("PATH".into(), path);
     }
     env.entry("SHELL".into()).or_insert_with(|| shell.to_string());
@@ -645,6 +649,145 @@ struct ExitInfo {
     signal: Option<u32>,
 }
 
+fn normalize_osc_state(raw: &str) -> Option<&'static str> {
+    let normalized = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "needs_you" | "need_you" | "waiting" | "attention" | "prompt" => Some("needs_you"),
+        "working" | "running" | "busy" | "thinking" => Some("working"),
+        "done" | "completed" | "finished" | "success" => Some("done"),
+        "idle" | "clear" | "ready" => Some("idle"),
+        _ => None,
+    }
+}
+
+fn parse_osc7501_status(payload: &str) -> Option<Value> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (state, msg) = if trimmed.starts_with('{') {
+        let value: Value = serde_json::from_str(trimmed).ok()?;
+        let state = normalize_osc_state(value.get("state").and_then(Value::as_str)?)?;
+        let msg = value
+            .get("msg")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| text.chars().take(200).collect::<String>());
+        (state, msg)
+    } else if !trimmed.contains(['=', ';', ',']) {
+        (normalize_osc_state(trimmed)?, None)
+    } else {
+        let mut state = None;
+        let mut msg = None;
+        for part in trimmed.split([';', ',']) {
+            let Some((key, value)) = part.split_once('=') else {
+                continue;
+            };
+            match key.trim().to_ascii_lowercase().as_str() {
+                "state" => state = normalize_osc_state(value.trim()),
+                "msg" => {
+                    let text = value.trim();
+                    if !text.is_empty() {
+                        msg = Some(text.chars().take(200).collect::<String>());
+                    }
+                }
+                _ => {}
+            }
+        }
+        (state?, msg)
+    };
+    Some(match state {
+        "needs_you" => {
+            let mut object = serde_json::Map::new();
+            object.insert("state".into(), json!("blocked"));
+            object.insert("kind".into(), json!("permission"));
+            if let Some(msg) = msg {
+                object.insert("msg".into(), json!(msg));
+            }
+            Value::Object(object)
+        }
+        "working" => json!({"state": "working"}),
+        "done" => json!({"state": "done"}),
+        _ => json!({"state": "idle"}),
+    })
+}
+
+struct Osc7501Scanner {
+    tail: String,
+}
+
+impl Osc7501Scanner {
+    fn new() -> Self {
+        Self { tail: String::new() }
+    }
+
+    fn feed(&mut self, chunk: &str) -> Vec<Value> {
+        let combined = format!("{}{}", self.tail, chunk);
+        self.tail.clear();
+        let mut statuses = Vec::new();
+        let mut cursor = 0usize;
+        while let Some(offset) = combined[cursor..].find(OSC7501_PREFIX) {
+            let start = cursor + offset;
+            let body_start = start + OSC7501_PREFIX.len();
+            let bytes = combined.as_bytes();
+            let mut index = body_start;
+            let mut found = None;
+            while index < bytes.len() {
+                if bytes[index] == 0x07 {
+                    found = Some((index, index + 1));
+                    break;
+                }
+                if bytes[index] == 0x1b {
+                    if index + 1 >= bytes.len() {
+                        break;
+                    }
+                    if bytes[index + 1] == b'\\' {
+                        found = Some((index, index + 2));
+                        break;
+                    }
+                }
+                index += 1;
+            }
+            let Some((payload_end, after)) = found else {
+                let tail = &combined[start..];
+                if tail.len() <= 512 {
+                    self.tail = tail.to_string();
+                }
+                return statuses;
+            };
+            if let Some(status) = parse_osc7501_status(&combined[body_start..payload_end]) {
+                statuses.push(status);
+            }
+            cursor = after;
+        }
+        let trailing = &combined[cursor..];
+        if let Some(escape) = trailing.rfind('\x1b') {
+            if trailing.len() - escape <= OSC7501_PREFIX.len() {
+                self.tail = trailing[escape..].to_string();
+            }
+        }
+        statuses
+    }
+}
+
+fn quiet_remaining(now: Instant, last_input: Option<Instant>, quiet: Duration) -> Option<Duration> {
+    let last = last_input?;
+    let elapsed = now.saturating_duration_since(last);
+    (elapsed < quiet).then(|| quiet - elapsed)
+}
+
+fn bracketed_paste(text: &str) -> String {
+    let safe: String = text.chars().filter(|ch| *ch != '\x1b').collect();
+    format!("\x1b[200~{safe}\x1b[201~\r")
+}
+
+struct InputState {
+    holding: bool,
+    held: Vec<String>,
+    last_input: Option<Instant>,
+}
+
 struct SessionState {
     cols: u32,
     rows: u32,
@@ -652,6 +795,10 @@ struct SessionState {
     exit: Option<ExitInfo>,
     replay: ReplayBuffer,
     seq: u64,
+    reported: bool,
+    status: Option<Value>,
+    turn: u64,
+    osc: Osc7501Scanner,
 }
 
 struct HostSession {
@@ -668,6 +815,9 @@ struct HostSession {
     state: Mutex<SessionState>,
     pause_cv: Condvar,
     stop: AtomicBool,
+    send_lock: Mutex<()>,
+    input: Mutex<InputState>,
+    input_cv: Condvar,
 }
 
 struct HostState {
@@ -753,6 +903,21 @@ fn emit_output(state: &Arc<HostState>, session: &Arc<HostSession>, text: String)
         let mut session_state = lock(&session.state);
         session_state.replay.push(&text);
         session_state.seq += text.len() as u64;
+        let reports = session_state.osc.feed(&text);
+        for status in reports {
+            let next_state = status.get("state").and_then(Value::as_str).unwrap_or("");
+            let previous_state = session_state
+                .status
+                .as_ref()
+                .and_then(|value| value.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if next_state == "working" && previous_state != "working" {
+                session_state.turn += 1;
+            }
+            session_state.reported = true;
+            session_state.status = Some(status);
+        }
         session_state.seq
     };
     state.broadcast(json!({
@@ -900,6 +1065,7 @@ fn spawn_waiter(state: Arc<HostState>, session: Arc<HostSession>) {
             }
             session.pause_cv.notify_all();
         }
+        session.input_cv.notify_all();
         {
             let mut writer = lock(&session.writer);
             let _ = writer.take();
@@ -931,6 +1097,9 @@ fn session_info(session: &HostSession) -> Value {
         "title": session.title,
         "labels": *lock(&session.labels),
         "created_ms": session.created_ms,
+        "reported": session_state.reported,
+        "status": session_state.status.clone(),
+        "turn": session_state.turn,
     });
     if let Some(exit) = session_state.exit {
         info["exitCode"] = json!(exit.code);
@@ -955,6 +1124,9 @@ fn session_row(session: &HostSession) -> Value {
         "created_ms": session.created_ms,
         "running": session_state.exit.is_none(),
         "pid": session.pid,
+        "reported": session_state.reported,
+        "status": session_state.status.clone(),
+        "turn": session_state.turn,
     });
     if let Some(exit) = session_state.exit {
         row["exitCode"] = json!(exit.code);
@@ -1114,7 +1286,9 @@ fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
                 }
             }
             resize_session(&existing, cols, rows);
-            return Ok(session_info(&existing));
+            let mut info = session_info(&existing);
+            info["attached"] = json!(true);
+            return Ok(info);
         }
         lock(&state.sessions).remove(&id);
         terminate_session(state, &existing);
@@ -1174,15 +1348,79 @@ fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
             exit: None,
             replay: ReplayBuffer::new(),
             seq: 0,
+            reported: false,
+            status: None,
+            turn: 0,
+            osc: Osc7501Scanner::new(),
         }),
         pause_cv: Condvar::new(),
         stop: AtomicBool::new(false),
+        send_lock: Mutex::new(()),
+        input: Mutex::new(InputState {
+            holding: false,
+            held: Vec::new(),
+            last_input: None,
+        }),
+        input_cv: Condvar::new(),
     });
     state.seen_session.store(true, Ordering::SeqCst);
     lock(&state.sessions).insert(id, session.clone());
     spawn_reader(state.clone(), session.clone(), reader_file);
     spawn_waiter(state.clone(), session.clone());
-    Ok(session_info(&session))
+    let mut info = session_info(&session);
+    info["attached"] = json!(false);
+    Ok(info)
+}
+
+fn write_session_data(session: &HostSession, data: &[u8]) -> Result<(), String> {
+    let mut writer = lock(&session.writer);
+    let Some(file) = writer.as_mut() else {
+        return Err("terminal session has finished".into());
+    };
+    file.write_all(data)
+        .map_err(|error| format!("terminal write failed: {error}"))?;
+    let _ = file.flush();
+    Ok(())
+}
+
+fn send_when_quiet(session: &Arc<HostSession>, data: &str) -> Result<(), String> {
+    let _send = lock(&session.send_lock);
+    {
+        let mut input = lock(&session.input);
+        input.holding = true;
+    }
+    let outcome = (|| -> Result<(), String> {
+        loop {
+            if lock(&session.state).exit.is_some() {
+                return Err("terminal session has finished".into());
+            }
+            let mut input = lock(&session.input);
+            let Some(remaining) = quiet_remaining(Instant::now(), input.last_input, SEND_QUIET) else {
+                break;
+            };
+            let (next, _) = session
+                .input_cv
+                .wait_timeout(input, remaining)
+                .unwrap_or_else(|error| error.into_inner());
+            input = next;
+            if quiet_remaining(Instant::now(), input.last_input, SEND_QUIET).is_none() {
+                break;
+            }
+        }
+        write_session_data(session, data.as_bytes())
+    })();
+    let held = {
+        let mut input = lock(&session.input);
+        input.holding = false;
+        std::mem::take(&mut input.held)
+    };
+    session.input_cv.notify_all();
+    for chunk in held {
+        if write_session_data(session, chunk.as_bytes()).is_err() {
+            break;
+        }
+    }
+    outcome
 }
 
 fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -1198,11 +1436,60 @@ fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String
     let Some(session) = lock(&state.sessions).get(id).cloned() else {
         return Ok(Value::Null);
     };
-    let mut writer = lock(&session.writer);
-    if let Some(file) = writer.as_mut() {
-        let _ = file.write_all(data.as_bytes());
+    {
+        let mut input = lock(&session.input);
+        input.last_input = Some(Instant::now());
+        if input.holding {
+            input.held.push(data.to_string());
+            session.input_cv.notify_all();
+            return Ok(Value::Null);
+        }
     }
+    let _ = write_session_data(&session, data.as_bytes());
     Ok(Value::Null)
+}
+
+fn session_for_command<'a>(
+    state: &'a Arc<HostState>,
+    request: &Value,
+) -> Result<Arc<HostSession>, String> {
+    let id = request
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| "terminal id is invalid".to_string())?;
+    lock(&state.sessions)
+        .get(id)
+        .cloned()
+        .ok_or_else(|| "terminal session not found".to_string())
+}
+
+fn handle_send(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let session = session_for_command(state, request)?;
+    let text = request
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "terminal send text is required".to_string())?;
+    if text.len() > MAX_INPUT_BYTES {
+        return Err("terminal send text is too long".into());
+    }
+    send_when_quiet(&session, &bracketed_paste(text))?;
+    Ok(json!({"sent": true}))
+}
+
+fn handle_keys(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let session = session_for_command(state, request)?;
+    let data = request
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "terminal key data is required".to_string())?;
+    if data.len() > MAX_INPUT_BYTES {
+        return Err("terminal key data is too long".into());
+    }
+    if !data.is_empty() {
+        send_when_quiet(&session, data)?;
+    }
+    Ok(json!({"sent": true}))
 }
 
 fn handle_resize(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -1352,6 +1639,8 @@ fn handle_connection(stream: UnixStream, state: Arc<HostState>) -> Result<(), St
     let response = match command {
         "open" => handle_open(&state, &request),
         "write" => handle_write(&state, &request),
+        "send" => handle_send(&state, &request),
+        "keys" => handle_keys(&state, &request),
         "resize" => handle_resize(&state, &request),
         "pause" => handle_pause(&state, &request),
         "kill" => handle_kill(&state, &request),
@@ -1662,6 +1951,32 @@ pub async fn terminal_write(app: AppHandle, id: String, data: String) -> Result<
     }
     let _ = host_request_if_running(&app, json!({"cmd": "write", "id": id, "data": data})).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn terminal_send(app: AppHandle, id: String, text: String) -> Result<Value, String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    if text.len() > MAX_INPUT_BYTES {
+        return Err("terminal input is too long".into());
+    }
+    host_request_if_running(&app, json!({"cmd": "send", "id": id, "text": text}))
+        .await?
+        .ok_or_else(|| "terminal session not found".to_string())
+}
+
+#[tauri::command]
+pub async fn terminal_keys(app: AppHandle, id: String, data: String) -> Result<Value, String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    if data.len() > MAX_INPUT_BYTES {
+        return Err("terminal input is too long".into());
+    }
+    host_request_if_running(&app, json!({"cmd": "keys", "id": id, "data": data}))
+        .await?
+        .ok_or_else(|| "terminal session not found".to_string())
 }
 
 #[tauri::command]
@@ -2283,6 +2598,154 @@ mod label_tests {
         assert_eq!(missing.unwrap_err(), "terminal session not found");
         let invalid = handle_label(&state, &json!({"id": "t1", "labels": "x"}));
         assert_eq!(invalid.unwrap_err(), "terminal labels must be an object");
+    }
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+
+    fn host_session(writer: Option<File>) -> Arc<HostSession> {
+        Arc::new(HostSession {
+            id: "t1".into(),
+            cwd: "/tmp".into(),
+            argv: vec!["/bin/sh".into()],
+            title: "t1".into(),
+            labels: Mutex::new(json!({})),
+            created_ms: 0,
+            persistent: true,
+            generation: 1,
+            pid: 0,
+            writer: Mutex::new(writer),
+            state: Mutex::new(SessionState {
+                cols: 80,
+                rows: 24,
+                paused: false,
+                exit: None,
+                replay: ReplayBuffer::new(),
+                seq: 0,
+                reported: false,
+                status: None,
+                turn: 0,
+                osc: Osc7501Scanner::new(),
+            }),
+            pause_cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+            send_lock: Mutex::new(()),
+            input: Mutex::new(InputState {
+                holding: false,
+                held: Vec::new(),
+                last_input: None,
+            }),
+            input_cv: Condvar::new(),
+        })
+    }
+
+    #[test]
+    fn osc_status_maps_to_host_status_objects() {
+        assert_eq!(
+            parse_osc7501_status(r#"{"state":"needs_you","msg":"trust this folder"}"#),
+            Some(json!({"state": "blocked", "kind": "permission", "msg": "trust this folder"}))
+        );
+        assert_eq!(
+            parse_osc7501_status("state=working"),
+            Some(json!({"state": "working"}))
+        );
+        assert_eq!(
+            parse_osc7501_status("done"),
+            Some(json!({"state": "done"}))
+        );
+        assert_eq!(parse_osc7501_status("idle"), Some(json!({"state": "idle"})));
+        assert_eq!(parse_osc7501_status("unknown"), None);
+    }
+
+    #[test]
+    fn osc_scanner_handles_split_chunks_and_bell_or_st_terminators() {
+        let mut scanner = Osc7501Scanner::new();
+        assert!(scanner.feed("\x1b]75").is_empty());
+        assert_eq!(
+            scanner.feed("01;working\x07"),
+            vec![json!({"state": "working"})]
+        );
+        assert_eq!(
+            scanner.feed("\x1b]7501;done\x1b\\"),
+            vec![json!({"state": "done"})]
+        );
+        assert_eq!(
+            scanner.feed("noise\x1b]7501;state=needs_you;msg=approve\x07"),
+            vec![json!({"state": "blocked", "kind": "permission", "msg": "approve"})]
+        );
+    }
+
+    #[test]
+    fn output_reports_update_turn_and_status() {
+        let state = Arc::new(HostState::new());
+        let session = host_session(None);
+        emit_output(&state, &session, "\x1b]7501;working\x07".into());
+        emit_output(&state, &session, "\x1b]7501;done\x07".into());
+        emit_output(&state, &session, "\x1b]7501;working\x07".into());
+        let session_state = lock(&session.state);
+        assert!(session_state.reported);
+        assert_eq!(session_state.turn, 2);
+        assert_eq!(session_state.status, Some(json!({"state": "working"})));
+    }
+
+    #[test]
+    fn quiet_remaining_requires_three_seconds_without_input() {
+        let now = Instant::now();
+        assert_eq!(quiet_remaining(now, None, SEND_QUIET), None);
+        let recent = now.checked_sub(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            quiet_remaining(now, Some(recent), SEND_QUIET),
+            Some(Duration::from_secs(2))
+        );
+        let old = now.checked_sub(Duration::from_secs(4)).unwrap();
+        assert_eq!(quiet_remaining(now, Some(old), SEND_QUIET), None);
+    }
+
+    #[test]
+    fn send_and_keys_write_bracketed_paste_and_report_missing_sessions() {
+        let state = Arc::new(HostState::new());
+        assert_eq!(
+            handle_send(&state, &json!({"id": "t1", "text": "hi"})).unwrap_err(),
+            "terminal session not found"
+        );
+        assert_eq!(
+            handle_keys(&state, &json!({"id": "t1", "data": "\x1b"})).unwrap_err(),
+            "terminal session not found"
+        );
+        let unique = format!(
+            "peacock-send-test-{}-{}.txt",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let writer = File::create(&path).unwrap();
+        let session = host_session(Some(writer));
+        lock(&state.sessions).insert("t1".into(), session);
+        assert_eq!(
+            handle_send(&state, &json!({"id": "t1", "text": "hello\x1b"})).unwrap(),
+            json!({"sent": true})
+        );
+        assert_eq!(
+            handle_keys(&state, &json!({"id": "t1", "data": "\x03"})).unwrap(),
+            json!({"sent": true})
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, "\x1b[200~hello\x1b[201~\r\x03");
+        lock(&state.sessions).remove("t1");
+        drop(state);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn finished_session_rejects_send() {
+        let state = Arc::new(HostState::new());
+        lock(&state.sessions).insert("t1".into(), host_session(None));
+        assert_eq!(
+            handle_send(&state, &json!({"id": "t1", "text": "hi"})).unwrap_err(),
+            "terminal session has finished"
+        );
     }
 }
 

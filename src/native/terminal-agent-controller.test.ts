@@ -34,6 +34,7 @@ function statusSnapshot(branch = "feat/x", upstream?: string) {
 function fixture(records: TerminalSessionRecord[], overrides: Partial<TerminalAgentControllerOptions> = {}) {
   const events: AgentEvent[] = [];
   const writes: Array<[string, string]> = [];
+  const sends: Array<[string, string]> = [];
   const replies: Array<[number, string]> = [];
   const files = new Map<string, string>();
   let hookHandler: ((payload: unknown) => void) | undefined;
@@ -61,6 +62,9 @@ function fixture(records: TerminalSessionRecord[], overrides: Partial<TerminalAg
     detect: async (kind) => ({ id: kind, name: kind, installed: true, binary: `/bin/${kind}`, version: "2.1.400" }),
     writeTerminal: async (sessionId, data) => {
       writes.push([sessionId, data]);
+    },
+    sendTerminal: async (sessionId, sentText) => {
+      sends.push([sessionId, sentText]);
     },
     killTerminal: vi.fn(async () => undefined),
     listTerminals: vi.fn(async () => []),
@@ -99,7 +103,7 @@ function fixture(records: TerminalSessionRecord[], overrides: Partial<TerminalAg
   const hook = (event: string, session: string | undefined, payload: Record<string, unknown> = {}, channel?: number) =>
     hookHandler?.({ kind: "hook", event, ...(session ? { session } : {}), payload, ...(channel !== undefined ? { channel } : {}) });
   const rowOf = (id: string) => controller.row(records.find((record) => record.id === id)!);
-  return { controller, events, writes, replies, files, git, confirm, hook, rowOf, records, options, closeHook: (channel: number) => hookHandler?.({ kind: "hook-closed", channel }) };
+  return { controller, events, writes, sends, replies, files, git, confirm, hook, rowOf, records, options, closeHook: (channel: number) => hookHandler?.({ kind: "hook-closed", channel }) };
 }
 
 async function launched(f: ReturnType<typeof fixture>, id = "terminal-a", generation = 1) {
@@ -215,6 +219,25 @@ describe("TerminalAgentController launch", () => {
     expect(f.rowOf("terminal-a").status).toBe("idle");
   });
 
+  it("restores an attached host-reported session after an app restart", async () => {
+    const argv = ["/bin/claude", "--settings", "/hooks/claude-settings.json"];
+    const listTerminals = vi.fn(async () => [
+      { id: "terminal-a", running: true, generation: 7, argv },
+    ]);
+    const f = fixture([claudeRecord()], { listTerminals });
+    await f.controller.start();
+    const plan = await f.controller.prepareLaunch(f.records[0]!);
+    f.controller.observeStart(
+      "terminal-a",
+      { generation: 7, attached: true, reported: true, status: { state: "working" }, argv },
+      plan,
+    );
+    expect(f.rowOf("terminal-a")).toMatchObject({
+      status: "running",
+      capabilities: { send: true, approvals: true },
+    });
+  });
+
   it("adds the omp approval extension only to a recent omp", async () => {
     const record: TerminalSessionRecord = { id: "terminal-o", title: "omp", workspace: "/work", createdAt: AT, agentKind: "omp" };
     const recent = fixture([record], { detect: async (kind) => ({ id: kind, name: kind, installed: true, binary: "/bin/omp", version: "19.2.0" }) });
@@ -251,9 +274,31 @@ describe("TerminalAgentController reconcile", () => {
     await f.controller.start();
     expect(killTerminal).toHaveBeenCalledTimes(1);
     expect(killTerminal).toHaveBeenCalledWith("terminal-gone");
-    expect(f.rowOf("terminal-a")).toMatchObject({ status: "unknown", capabilities: { approvals: true } });
+    expect(f.rowOf("terminal-a")).toMatchObject({ status: "idle", capabilities: { approvals: true, send: false } });
+    f.hook("UserPromptSubmit", "terminal-a");
+    expect(f.rowOf("terminal-a").status).toBe("running");
     expect(f.rowOf("terminal-b").status).toBe("failed");
     expect(f.events.some((event) => event.type === "session.activity")).toBe(false);
+  });
+
+  it("restores a host-reported status after restart instead of clearing it", async () => {
+    const listTerminals = vi.fn(async () => [
+      {
+        id: "terminal-a",
+        running: true,
+        generation: 9,
+        reported: true,
+        status: { state: "working" },
+        turn: 2,
+        argv: ["/bin/claude", "--settings", "/hooks/claude-settings.json"],
+      },
+    ]);
+    const f = fixture([claudeRecord()], { listTerminals });
+    await f.controller.start();
+    expect(f.rowOf("terminal-a")).toMatchObject({
+      status: "running",
+      capabilities: { send: true, approvals: true },
+    });
   });
 });
 
@@ -266,10 +311,8 @@ describe("TerminalAgentController messages", () => {
     );
     f.hook("SessionStart", "terminal-a", {});
     await expect(f.controller.sendMessage("terminal-a", { text: " fix \x1bit ", images: [], files: [] })).resolves.toBe("prompt");
-    expect(f.writes).toEqual([
-      ["terminal-a", "\x1b[200~fix it\x1b[201~"],
-      ["terminal-a", "\r"],
-    ]);
+    expect(f.sends).toEqual([["terminal-a", "fix it"]]);
+    expect(f.writes).toEqual([]);
     f.hook("PermissionRequest", "terminal-a", { tool_name: "Bash", tool_input: { command: "ls" } });
     await expect(f.controller.sendMessage("terminal-a", { text: "more", images: [], files: [] })).resolves.toEqual({
       kind: "not_executed",
@@ -287,13 +330,18 @@ describe("TerminalAgentController messages", () => {
     );
   });
 
-  it("interrupts a running agent with Escape", async () => {
+  it("interrupts an unreported program with ctrl-c and a reported one with Escape", async () => {
     const f = fixture([claudeRecord()]);
     await f.controller.cancelRun("terminal-a");
     expect(f.writes).toEqual([]);
     await launched(f);
     await f.controller.cancelRun("terminal-a");
-    expect(f.writes).toEqual([["terminal-a", "\x1b"]]);
+    f.controller.observeTerminalEvent({ kind: "output", id: "terminal-a", generation: 1, data: "\x1b]7501;working\x07" });
+    await f.controller.cancelRun("terminal-a");
+    expect(f.writes).toEqual([
+      ["terminal-a", "\x03"],
+      ["terminal-a", "\x1b"],
+    ]);
   });
 
   it("starts the terminal and sends once the agent is at its prompt", async () => {
@@ -313,7 +361,7 @@ describe("TerminalAgentController messages", () => {
     f.hook("SessionStart", "terminal-a", {});
     await vi.advanceTimersByTimeAsync(100);
     await expect(delivery).resolves.toBe("prompt");
-    expect(f.writes[0]).toEqual(["terminal-a", "\x1b[200~hello\x1b[201~"]);
+    expect(f.sends[0]).toEqual(["terminal-a", "hello"]);
   });
 
   it("gives up with the state it waited on", async () => {

@@ -2,97 +2,58 @@
 
 ## Run
 
-Developers need Node.js 24 or newer. The local development package uses an
-ad-hoc signature:
+Developers need Node.js 24 or newer, Rust, and the Tauri prerequisites for
+macOS:
 
 ```bash
 npm install
 npm test
-npm run dev          # Vite renderer
+npm run dev          # Vite renderer only
 npm run dev:web      # remote client renderer in a browser
-npm run dev:desktop  # Electron + Vite
+npm run native:dev   # Tauri app + Rust backend + Vite renderer
 npm run build:web    # dist/web: served by the host, bundled into the app
 ```
 
-Package:
+Build the native app:
 
 ```bash
-npm run package:mac
+npm run native:build
 ```
 
-Packaging rebuilds `node-pty` against Electron and unpacks that module from the
-asar archive, including its `spawn-helper`. The chat header can switch the
-open session between the conversation and a login-shell terminal.
+The Tauri build compiles the Rust backend in `src-tauri/` and produces the app
+bundle under `src-tauri/target/release/bundle/`. The terminal host is embedded
+in `src-tauri/src/terminal.rs` and uses `forkpty` with a Unix socket host, not
+Electron or `node-pty`. The chat header can switch the open session between the
+conversation and a login-shell terminal.
 
-Only packages the Electron main process loads at runtime belong in
-`dependencies`; today that is `node-pty` alone. Vite bundles everything the
-renderer imports, so renderer packages go in `devDependencies`, where packaging
-prunes them. The package also drops `node-pty`'s Node prebuilds and sources,
-source maps, and Chromium locales other than English and Korean. The app comes
-to about 250 MB, or 116 MB zipped.
+The old Electron packaging files (`package-mac.mjs`, `scripts/fetch-herdr-core.mjs`
+and the `package:mac` script) are historical and are not used by the Tauri app.
+Build and package the current app with `npm run native:build`.
 
 For a public release, first store notarization credentials in the login
 Keychain, then provide the Developer ID identity, Keychain profile, and an
 explicit confirmation that the bundled artwork is cleared for redistribution.
-Without `--adhoc`, the release script refuses to create an ad-hoc or
-unnotarized artifact when any gate is missing:
+Never put these credentials in the repository or the packaged application.
 
-```bash
-xcrun notarytool store-credentials gajae-notary \
-  --apple-id release@example.com --team-id TEAMID
-
-GJC_DEVELOPER_IDENTITY='Developer ID Application: Example (TEAMID)' \
-GAJA_NOTARY_KEYCHAIN_PROFILE='gajae-notary' \
-GAJAE_ASSET_RIGHTS_CONFIRMED=1 \
-npm run package:mac -- --public-release
-```
-
-Never put these credentials in the repository or the packaged application. A
-successful public release produces the portable pair:
-
-```text
-release/Peacock-0.1.0-darwin-arm64/Peacock-0.1.0-darwin-arm64.zip
-release/Peacock-0.1.0-darwin-arm64/Peacock-0.1.0-darwin-arm64.zip.sha256
-```
-
-Published version artifacts are immutable. Bump `package.json` before creating a
-different build; the release script refuses to overwrite a same-version ZIP.
-
-The local ad-hoc development package remains at
-`release/Peacock-darwin-arm64/Peacock.app` and is not a public distribution artifact.
-
-### Releasing without a Developer ID
-
-Without a Developer ID, publish an ad-hoc signed release for the installers.
-`install.sh` and the `gajae` npm package (`packages/npm`) download it with
-`curl`. Files downloaded that way carry no quarantine flag, so Gatekeeper never
-assesses the app. A browser download of the same ZIP is blocked, so the README
-points only at the installers.
-
-```bash
-GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
-gh release create v0.1.0 release/Peacock-0.1.0-darwin-arm64/Peacock-0.1.0-darwin-arm64.zip*
-(cd packages/npm && npm publish)
-```
-
-The release tag is `v` plus the `package.json` version. The installers resolve
-`releases/latest` and fetch `Peacock-<version>-darwin-arm64.zip` with its
-`.sha256`, so both assets must be attached. The npm package only wraps
-`install.sh`, so publish a new version of it only when the script changes.
-The repository has to be public for either installer to reach the release.
+Published version artifacts are immutable. Bump the Tauri and package versions
+before creating a different build. `install.sh` and the `gajae` npm package
+(`packages/npm`) expect the release ZIP and `.sha256` assets from the release
+workflow; keep tag, version, and installer assets in sync. The repository has to
+be public for either installer to reach the release.
 
 ## Checks and layout
 
 ```bash
 npm run lint
 npm test
-npm run verify
+npm run typecheck
 ```
 
-- Electron main: `electron/`
-- Remote access host: `electron/remote/`
+- Tauri shell and Rust backend: `src-tauri/`
+- Persistent terminal host: `src-tauri/src/terminal.rs`
 - Renderer: `src/`
 - Remote client: `src/remote/`
+- Native bridge and protocol adapters: `src/native/`
 - IPC and protocol contracts: `shared/`
 - PWA assets and the web build: `web/`, `vite.web.config.ts`
 
@@ -104,20 +65,17 @@ redistribution must be confirmed before distributing a binary release.
 Settings writes go through one of two paths, and the choice is part of the
 contract:
 
-- `settings.savePreferences` replaces the whole preferences object and runs
-  `authorizeDestructive`, which raises the OS “Apply runtime settings?” prompt.
-  Use it for settings that change what the runtime does: workspace, model preset,
-  approval mode, GJC executable.
-- Field-only channels validate one value, rewrite that one field and reuse the
-  store's `persist()` — no prompt. Use them for display and reading preferences.
+- `settings.savePreferences` replaces the whole preferences object, validates it,
+  and runs `confirmDestructive` before saving, which raises the “Apply runtime
+  settings?” confirmation. Use it for settings that change what the runtime does:
+  workspace, model preset, approval mode, GJC executable.
+- Field-only channels validate one value, rewrite that one field and persist it
+  without a confirmation prompt. Use them for display and reading preferences.
   `setWorkspaceLabel` and `setThoughtsExpanded` are the existing ones; a card
   toggle that raised a confirmation modal on every click is why the second exists.
-  A new field-only channel needs all three pieces: an entry in
-  `shared/settings-ipc.ts`, the bridge method in `electron/preload.ts`, and a
-  handler in `electron/settings-ipc-handlers.ts` that validates the value and
-  does not call `authorizeDestructive`. `SettingsStore.validate()` stays the
-  whole-object gate; the field setter checks only its own field, so an unrelated
-  stale value cannot block a display toggle.
+  A new field-only channel needs an entry in `shared/settings-ipc.ts` and a method
+  in `src/native/tauri-settings-bridge.ts` that validates the value and does not
+  call `confirmDestructive`.
 
 Card typography: every text element inside a card sets its own size. An unstyled
 `<p>` or `<small>` inherits the browser's 16px default, which renders larger than

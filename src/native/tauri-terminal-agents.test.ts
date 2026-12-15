@@ -47,6 +47,9 @@ function fixture(initial: TerminalSessionRecord[] = [], extra: Partial<TauriTerm
       case "terminal_pause":
       case "terminal_hook_reply":
         return null;
+      case "terminal_send":
+      case "terminal_keys":
+        return { sent: true };
       default:
         throw new Error(`unexpected ${command}`);
     }
@@ -345,12 +348,12 @@ describe("native first message to a terminal agent", () => {
     const delivery = f.bridge.sendFirstMessage("terminal-h", { text: "continue", images: [], files: [] });
     await vi.advanceTimersByTimeAsync(300);
     expect(f.startRequests()).toHaveLength(1);
-    expect(f.invokeNative).not.toHaveBeenCalledWith("terminal_write", expect.anything());
+    expect(f.invokeNative).not.toHaveBeenCalledWith("terminal_send", expect.anything());
     f.hook("SessionStart", "terminal-h", {});
     await vi.advanceTimersByTimeAsync(100);
     await expect(delivery).resolves.toBe("prompt");
-    expect(f.invokeNative).toHaveBeenCalledWith("terminal_write", { id: "terminal-h", data: "\x1b[200~continue\x1b[201~" });
-    expect(f.invokeNative).toHaveBeenCalledWith("terminal_write", { id: "terminal-h", data: "\r" });
+    expect(f.invokeNative).toHaveBeenCalledWith("terminal_send", { id: "terminal-h", text: "continue" });
+    expect(f.invokeNative).not.toHaveBeenCalledWith("terminal_write", expect.anything());
   });
 });
 

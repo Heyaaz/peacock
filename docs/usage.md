@@ -302,9 +302,9 @@ path, a request over 20,000 characters, or a session id the window does not know
 refused with a notice instead of opening anything. Other `peacock://` links are
 ignored. A link works whether Peacock is running or not: one that starts the app is
 held until the window has loaded, and a second launch hands its link to the running
-instance. The packaged app registers both schemes in its `Info.plist`; a development
-`electron .` run does not register it, and `npm run desktop:deep-link-smoke` drives
-the handlers instead.
+instance. The packaged app registers both schemes in its bundle; a development
+`npm run native:dev` run may not register it with Launch Services, and the
+deep-link handlers are covered by `src/native/native-deep-link.test.ts` instead.
 
 ## Quick input
 
@@ -347,8 +347,8 @@ use that CLI's session picker for owner-local history deletion.
 When the broker cannot settle the delete (an unknown outcome, or the
 `lifecycle_legacy_history_ambiguous` fence that gjc/0.19.2 raises for every
 delete once the agent dir's lifecycle ledger holds legacy rows), Peacock deletes
-through GJC's own interactive `/session delete` instead
-(`electron/gjc-cli-session-delete.ts`). `gjc -p` does not run slash commands
+through GJC's own interactive `/session delete` instead.
+`gjc -p` does not run slash commands
 (it sends them to the model), so Peacock opens the transcript with
 `gjc --resume <path> --no-mcp --no-lsp` in a hidden terminal, with
 `GJC_AUTOMATION=1` so first-run onboarding does not open over the editor. It
@@ -430,12 +430,12 @@ a folder as broad as home, Documents or Desktop is warned about before the sessi
   approvals, sign-in and update (`GJC_BIN` still wins over its executable setting).
   omp's card manages its sign-in (see [omp chat](#omp-chat)); Claude Code and Codex
   sign in through their own terminals.
-- **Terminals.** Agent and shell terminals run in herdr-core, outside the app:
+- **Terminals.** Agent and shell terminals run in Peacock's persistent Rust terminal host (`src-tauri/src/terminal.rs`), outside the window:
   switching sessions or quitting the app leaves them running, and the session
-  reattaches with what it printed. Settings > Advanced shows whether herdr-core is
-  running, and Background terminals > End all ends every one. When herdr-core
-  cannot run, a shell session falls back to an in-app shell; an agent session shows
-  the error instead.
+  reattaches with what it printed. Settings > Advanced and Background terminals
+  show the background terminal host state, and Background terminals > End all ends
+  every one. When the host cannot run, a shell session falls back to an in-app
+  shell; an agent session shows the error instead.
 - **Approvals and status.** Claude Code and omp report their turns and tool
   approvals to Peacock: the sidebar shows running, waiting and idle, notifications
   follow, and an approval waits on a card in the window or on a paired phone.
@@ -489,8 +489,8 @@ or let the project do it for you.
   A branch that must already exist,
   and a fork's pull request, are still GJC's, so a request started from an issue or a CI
   run opens GJC. A terminal session (Claude Code, Codex, a shell, omp on its terminal) needs
-  herdr-core for this, and the window reports it when herdr-core is not running; an omp chat
-  does not.
+  the persistent terminal host for this, and the window reports it when the host is not
+  running; an omp chat does not.
 - **One click.** Settings > Projects keeps, for each project (a repository's main working
   tree, shared by its worktrees): "Start new sessions in a new worktree", a "Setup script"
   and "Files to copy". With the first on, ⌘T makes the session in a new worktree on a
@@ -869,7 +869,7 @@ compare, and an agent that is not installed cannot start. For a terminal agent:
   attempt.
 - Peacock makes each attempt's worktree and branch itself, in the same place GJC
   does (`<repo>.gajae-worktrees/`), and opens the agent there. No window has to
-  show it: the terminal starts in herdr-core, and the request is typed in once
+  show it: the terminal starts in the persistent terminal host, and the request is typed in once
   the agent is at its prompt. Claude Code asks whether to trust a folder it has
   never seen, and that dialog is left to you: the attempt waits (up to ten
   minutes) until it is answered in the attempt's terminal, and fails with what

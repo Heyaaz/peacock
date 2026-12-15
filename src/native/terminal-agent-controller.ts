@@ -53,6 +53,7 @@ export const OMP_APPROVAL_MIN_VERSION = "19.1.1";
 const READY_TIMEOUT_MS = 10 * 60_000;
 const READY_POLL_MS = 500;
 const INTERRUPT_KEY = "\x1b";
+const INTERRUPT_CTRL_C = "\x03";
 const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
 
 export function versionAtLeast(version: string | undefined, minimum: string): boolean {
@@ -163,6 +164,7 @@ export interface TerminalAgentControllerOptions {
   reportAgentSession(sessionId: string, patch: { agentSessionRef?: string; transcriptPath?: string }): void;
   detect(kind: AgentKindId): Promise<AgentAvailability>;
   writeTerminal(sessionId: string, data: string): Promise<void>;
+  sendTerminal(sessionId: string, text: string): Promise<void>;
   startTerminal?(record: TerminalSessionRecord): Promise<void>;
   killTerminal(sessionId: string): Promise<void>;
   listTerminals(): Promise<unknown>;
@@ -223,6 +225,18 @@ function statusOfReport(report: Osc7501Report): NonNullable<TerminalFacts["statu
     default:
       return { state: "idle" };
   }
+}
+
+function statusObject(value: unknown): NonNullable<TerminalFacts["status"]> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const state = text(raw.state);
+  if (!state) return undefined;
+  return {
+    state,
+    ...(typeof raw.kind === "string" || raw.kind === null ? { kind: raw.kind } : {}),
+    ...(typeof raw.msg === "string" ? { msg: raw.msg } : {}),
+  };
 }
 
 function sendable(facts: TerminalFacts | undefined): boolean {
@@ -420,8 +434,20 @@ export class TerminalAgentController {
     if (!record) return;
     const generation = numeric(response.generation);
     const known = this.generations.get(sessionId);
-    const spawned = plan !== undefined && (generation === undefined || known === undefined || generation !== known);
+    const attached = response.attached === true;
+    const spawned =
+      plan !== undefined &&
+      !attached &&
+      (response.attached === false || generation === undefined || known === undefined || generation !== known);
     if (generation !== undefined) this.generations.set(sessionId, generation);
+    if (attached && this.hookPaths && Array.isArray(response.argv)) {
+      const argv = response.argv.filter((item): item is string => typeof item === "string");
+      if (
+        argv.includes(this.hookPaths.claudeSettingsPath) ||
+        argv.includes(this.hookPaths.ompExtensionPath)
+      )
+        this.approvalHooked.add(sessionId);
+    }
     if (spawned && plan) {
       if (plan.hooked) this.approvalHooked.add(sessionId);
       else this.approvalHooked.delete(sessionId);
@@ -443,7 +469,28 @@ export class TerminalAgentController {
       );
       return;
     }
-    if (spawned || this.facts.get(sessionId)?.state !== "live")
+    const replay = typeof response.replay === "string" ? response.replay : "";
+    let replayedStatus: NonNullable<TerminalFacts["status"]> | undefined;
+    if (replay) {
+      let scanner = this.scanners.get(sessionId);
+      if (!scanner) {
+        scanner = new Osc7501Scanner();
+        this.scanners.set(sessionId, scanner);
+      }
+      let latest: Osc7501Report | undefined;
+      for (const report of scanner.feed(replay)) latest = report;
+      if (latest) replayedStatus = statusOfReport(latest);
+    }
+    const observedStatus =
+      response.reported === true ? statusObject(response.status) : undefined;
+    const previous = this.facts.get(sessionId);
+    const restoredStatus = observedStatus ?? (previous?.reported ? undefined : replayedStatus);
+    if (restoredStatus) {
+      this.reportedByTerminal.add(sessionId);
+      this.update(sessionId, { state: "live", reported: true, status: restoredStatus }, false);
+      return;
+    }
+    if (spawned || previous?.state !== "live")
       this.update(sessionId, { state: "live", reported: false, status: null }, false);
   }
 
@@ -561,8 +608,7 @@ export class TerminalAgentController {
     if (facts?.state !== "live") throw new Error("The agent's terminal is not running: open its terminal first");
     if (facts.status?.state === "blocked")
       return { kind: "not_executed", detail: facts.status.msg || facts.status.kind || "blocked" };
-    await this.options.writeTerminal(sessionId, `\x1b[200~${message.replaceAll("\x1b", "")}\x1b[201~`);
-    await this.options.writeTerminal(sessionId, "\r");
+    await this.options.sendTerminal(sessionId, message.replaceAll("\x1b", ""));
     return "prompt";
   }
 
@@ -599,8 +645,10 @@ export class TerminalAgentController {
   }
 
   async cancelRun(sessionId: string): Promise<void> {
-    if (this.facts.get(sessionId)?.state !== "live") return;
-    await this.options.writeTerminal(sessionId, INTERRUPT_KEY);
+    const facts = this.facts.get(sessionId);
+    if (facts?.state !== "live") return;
+    const key = facts.reported ? INTERRUPT_KEY : INTERRUPT_CTRL_C;
+    await this.options.writeTerminal(sessionId, key);
   }
 
   async markSessionRead(sessionId: string): Promise<void> {
@@ -788,7 +836,8 @@ export class TerminalAgentController {
       const row = raw as Record<string, unknown>;
       const id = typeof row.id === "string" ? row.id : undefined;
       if (!id || !isTerminalSessionId(id)) continue;
-      if (!this.options.get(id)) {
+      const record = this.options.get(id);
+      if (!record) {
         orphans += 1;
         await this.options.killTerminal(id).catch((error: unknown) => this.log(`could not end orphan ${id}`, error));
         continue;
@@ -801,7 +850,10 @@ export class TerminalAgentController {
         this.approvalHooked.add(id);
       const generation = numeric(row.generation);
       if (generation !== undefined && !this.generations.has(id)) this.generations.set(id, generation);
-      if (this.facts.has(id)) continue;
+      const existing = this.facts.get(id);
+      if (existing && (existing.state !== "live" || existing.reported)) continue;
+      const reportedStatus =
+        row.reported === true ? statusObject(row.status) : undefined;
       if (row.running === false)
         this.update(
           id,
@@ -815,7 +867,13 @@ export class TerminalAgentController {
           },
           false,
         );
-      else this.update(id, { state: "live", reported: false, status: null }, false);
+      else if (reportedStatus) {
+        this.reportedByTerminal.add(id);
+        this.update(id, { state: "live", reported: true, status: reportedStatus }, false);
+      } else if (row.running === true && record.agentKind === "claude" && this.approvalHooked.has(id)) {
+        this.facts.set(id, { state: "live", reported: false, status: null });
+        this.applyStatus(id, "idle");
+      } else this.update(id, { state: "live", reported: false, status: null }, false);
     }
     if (orphans > 0) console.info(`terminal agents: ended ${orphans} orphan terminal(s)`);
   }

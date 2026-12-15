@@ -685,6 +685,13 @@ export function createTauriTerminalBridge(
         throw parseNativeError(error);
       }
     },
+    sendTerminal: async (sessionId, text) => {
+      try {
+        await invokeNative("terminal_send", { id: sessionId, text });
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    },
     startTerminal: async (record) => {
       await openBackgroundLive(record);
     },
@@ -1710,12 +1717,9 @@ export function createTauriTerminalBridge(
         detail: "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.",
       };
     }
-    const safe = text.replaceAll("\x1b[201~", "");
+    const safe = text.replaceAll("\x1b", "");
     try {
-      await invokeNative("terminal_write", {
-        id: live.id,
-        data: `\x1b[200~${safe}\x1b[201~\r`,
-      });
+      await invokeNative("terminal_send", { id: live.id, text: safe });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       return { kind: "not_executed", detail };

@@ -13,10 +13,10 @@
   <img src="docs/media/peacock-promo.gif?v=0.5.1" alt="Peacock in thirty seconds" width="860">
 </p>
 
-Peacock is an Electron app for running coding agents without living in a terminal.
+Peacock is a native macOS desktop app (Tauri + Rust renderer/backend) for running coding agents without living in a terminal.
 Pick the agent per session: Claude Code, omp (Oh My Pi), Codex, Antigravity, GJC,
 or a plain shell. Peacock never embeds an agent. Claude Code, omp, Codex and
-Antigravity run as their own CLI in a terminal that herdr-core keeps alive across
+Antigravity run as their own CLI in a terminal managed by Peacock's persistent Rust terminal host (`src-tauri/src/terminal.rs`), which keeps it alive across
 app restarts. Claude Code and omp report their turns and tool approvals back, so
 an approval waits on a card in the window or on a paired phone. omp also opens on
 a chat view that Peacock drives over omp's RPC mode, and Antigravity opens on a
@@ -272,11 +272,11 @@ Node.js 24 or newer:
 ```bash
 npm install
 npm test
-npm run dev:desktop    # Electron + Vite
-npm run package:mac    # local, ad-hoc signed app in release/
+npm run native:dev    # Tauri + Vite
+npm run native:build  # bundled macOS app under src-tauri/target/release/bundle/
 ```
 
-See [Developing Peacock](docs/development.md) for public release signing and
+See [Developing Peacock](docs/development.md) for the native build and
 the project layout.
 
 ## License

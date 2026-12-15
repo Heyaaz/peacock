@@ -333,16 +333,42 @@ fn is_core_env_name(name: &str) -> bool {
         .is_some_and(|suffix| suffix.chars().all(|character| character == '_' || character.is_ascii_uppercase()))
 }
 
+pub(crate) fn runtime_directories(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(home) = home {
+        for relative in [".local/bin", ".bun/bin", ".nvm/current/bin", ".volta/bin"] {
+            directories.push(home.join(relative));
+        }
+    }
+    directories.push(PathBuf::from("/opt/homebrew/bin"));
+    directories.push(PathBuf::from("/usr/local/bin"));
+    directories
+}
+
+pub(crate) fn runtime_path(base: &str, home: Option<&Path>) -> String {
+    let mut entries: Vec<String> = base
+        .split(':')
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect();
+    for directory in runtime_directories(home) {
+        let directory = directory.to_string_lossy().into_owned();
+        if !entries.contains(&directory) {
+            entries.push(directory);
+        }
+    }
+    entries.join(":")
+}
+
 pub(crate) fn omp_child_environment() -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(key, _)| key.to_str().is_some_and(is_core_env_name))
         .collect();
-    if let Some(path) = login_shell_path()
+    let base = login_shell_path()
         .or_else(|| std::env::var("PATH").ok())
-        .filter(|value| !value.is_empty())
-    {
-        env.push((OsString::from("PATH"), OsString::from(path)));
-    }
+        .unwrap_or_default();
+    let path = runtime_path(&base, home_dir().as_deref());
+    env.push((OsString::from("PATH"), OsString::from(path)));
     env
 }
 
@@ -1180,6 +1206,8 @@ fn main() {
             mesh::native_mesh_exec,
             terminal::terminal_start,
             terminal::terminal_write,
+            terminal::terminal_send,
+            terminal::terminal_keys,
             terminal::terminal_resize,
             terminal::terminal_pause,
             terminal::terminal_kill,
@@ -1315,6 +1343,17 @@ mod tests {
                 "--approval-mode=always-ask",
             ]
         );
+    }
+
+    #[test]
+    fn runtime_path_appends_interpreter_directories_once() {
+        let home = Path::new("/Users/me");
+        let path = runtime_path("/usr/bin:/opt/homebrew/bin", Some(home));
+        assert_eq!(
+            path,
+            "/usr/bin:/opt/homebrew/bin:/Users/me/.local/bin:/Users/me/.bun/bin:/Users/me/.nvm/current/bin:/Users/me/.volta/bin:/usr/local/bin"
+        );
+        assert_eq!(runtime_path("", None), "/opt/homebrew/bin:/usr/local/bin");
     }
 
     #[test]

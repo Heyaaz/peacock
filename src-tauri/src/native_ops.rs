@@ -1062,23 +1062,15 @@ fn find_executable_for(name: &str, home: Option<PathBuf>) -> Option<PathBuf> {
             }
         }
     }
-    if let Some(home) = home.as_ref() {
-        let candidate = home.join(".local").join("bin").join(&file_name);
+    for directory in crate::runtime_directories(home.as_deref()) {
+        let candidate = directory.join(&file_name);
         if candidate.is_file() {
             return Some(candidate);
         }
     }
-    for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        let candidate = PathBuf::from(directory).join(&file_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    if let Some(home) = home.as_ref() {
-        let candidate = home.join(".bun").join("bin").join(&file_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    let candidate = PathBuf::from("/usr/bin").join(&file_name);
+    if candidate.is_file() {
+        return Some(candidate);
     }
     None
 }
@@ -5475,6 +5467,22 @@ mod tests {
         fs::write(home.join(".local/bin").join(&name), "#!/bin/sh\n").unwrap();
         assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".local/bin").join(&name)));
         assert_eq!(find_executable_for(&name, None), None);
+    }
+
+    #[test]
+    fn executables_are_also_found_in_nvm_and_volta_directories() {
+        let scratch = Scratch::new("home-interpreters");
+        let name = format!("peacock-w4-nvm-tool-{}", std::process::id());
+        let home = scratch.path().to_path_buf();
+        fs::create_dir_all(home.join(".volta/bin")).unwrap();
+        fs::write(home.join(".volta/bin").join(&name), "#!/bin/sh\n").unwrap();
+        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".volta/bin").join(&name)));
+        fs::create_dir_all(home.join(".nvm/current/bin")).unwrap();
+        fs::write(home.join(".nvm/current/bin").join(&name), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            find_executable_for(&name, Some(home.clone())),
+            Some(home.join(".nvm/current/bin").join(&name))
+        );
     }
 
     #[test]

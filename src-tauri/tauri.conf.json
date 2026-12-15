@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "dev.peacock.native",
   "build": {
-    "beforeDevCommand": "npm run dev -- --port 5173 --strictPort",
+    "beforeDevCommand": "npm run dev -- --host 127.0.0.1 --port 5173 --strictPort",
     "beforeBuildCommand": "npx vite build && npm run build:web",
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:5173"
