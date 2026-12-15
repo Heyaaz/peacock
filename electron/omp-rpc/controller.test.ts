@@ -39,7 +39,7 @@ const CONTEXT_REPORT = [
   "  Free             [███░] 83%  793150 tokens",
 ].join("\n");
 
-function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean; configRunner?: OmpConfigRunner; picker?: () => Record<string, unknown>; runningSubagents?: () => Record<string, unknown>[] } = {}) {
+function setup(options: { installed?: boolean; rules?: Record<string, "allow" | "reject">; recapIdleMs?: number; prepareWorktree?: PrepareWorktree; promptSuggestions?: boolean; todoReminder?: boolean; todoPhases?: unknown[]; refuseSteer?: () => boolean; configRunner?: OmpConfigRunner; picker?: () => Record<string, unknown>; runningSubagents?: () => Record<string, unknown>[]; pendingAsync?: () => boolean; jobsReport?: () => string } = {}) {
   const addRule = vi.fn(async () => undefined);
   const commandRules = {
     decide: vi.fn(async (_root: string, _tool: string, command: string) => {
@@ -91,6 +91,7 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
           slowModeSupported: false,
           slowModeEnabled: false,
           ...(todoPhases ? { todoPhases } : {}),
+          ...(options.pendingAsync?.() ? { hasPendingAsyncWork: true } : {}),
         });
       else if (frame.type === "set_fast_mode") {
         modes.fast = frame.enabled === true;
@@ -103,6 +104,13 @@ function setup(options: { installed?: boolean; rules?: Record<string, "allow" | 
         queueMicrotask(() =>
           child.emitFrames(
             { type: "command_output", text: CONTEXT_REPORT },
+            { id: frame.id, type: "response", command: "prompt", success: true, data: { agentInvoked: false } },
+          ),
+        );
+      else if (frame.type === "prompt" && frame.message === "/jobs" && options.jobsReport)
+        queueMicrotask(() =>
+          child.emitFrames(
+            { type: "command_output", text: options.jobsReport!() },
             { id: frame.id, type: "response", command: "prompt", success: true, data: { agentInvoked: false } },
           ),
         );
@@ -1120,7 +1128,7 @@ describe("OmpRpcController background subagents", () => {
     child.emitFrames({ type: "prompt_result", id: child.sent("prompt")[0]!.id, agentInvoked: true, status: "completed", sessionSettled: true });
     await settle();
     const row = (await context.controller.listSessions())[0]!;
-    expect(row).toMatchObject({ status: "idle", phase: "subagents" });
+    expect(row).toMatchObject({ status: "idle", phase: "background" });
     expect(row.liveStatus?.subagents).toEqual([
       expect.objectContaining({ id: "RustCore", status: "running", toolItemId: `${session.id}:call-task` }),
     ]);
@@ -1157,6 +1165,64 @@ describe("OmpRpcController background subagents", () => {
       expect((await context.controller.listSubagents(session.id)).map((agent) => agent.status)).toEqual(["running"]);
       vi.setSystemTime(Date.now() + 6_000);
       expect((await context.controller.listSubagents(session.id)).map((agent) => agent.status)).toEqual(["completed"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("OmpRpcController background jobs", () => {
+  const RUNNING = ["Background Jobs", "Running: 1", "", "```text", "[bg-1] bash (running) \u2014 2m 3s", "  npm run dev", "```"].join("\n");
+
+  it("reads /jobs while omp says async work is pending, shows the running jobs, and stops once none are left", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let report = RUNNING;
+      const context = setup({ pendingAsync: () => true, jobsReport: () => report });
+      const session = await newChat(context);
+      await context.controller.refreshSessionContext(session.id);
+      const child = context.processes[0]!.child;
+      await settle();
+      vi.advanceTimersByTime(300);
+      await settle();
+      expect(child.sent("prompt").filter((frame) => frame.message === "/jobs")).toHaveLength(1);
+      const row = (await context.controller.listSessions())[0]!;
+      expect(row.phase).toBe("background");
+      expect(row.liveStatus?.jobs).toEqual([expect.objectContaining({ id: "bg-1", type: "bash", status: "running", detail: "npm run dev" })]);
+      expect(context.events.some((event) => event.type === "session.notice")).toBe(false);
+      report = "No background jobs running.";
+      vi.advanceTimersByTime(5_000);
+      await settle();
+      expect(child.sent("prompt").filter((frame) => frame.message === "/jobs")).toHaveLength(2);
+      const after = (await context.controller.listSessions())[0]!;
+      expect(after.phase).toBeUndefined();
+      expect(after.liveStatus?.jobs).toBeUndefined();
+      vi.advanceTimersByTime(20_000);
+      await settle();
+      expect(child.sent("prompt").filter((frame) => frame.message === "/jobs")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not read /jobs while a turn runs, nor when omp has no async work", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let pending = false;
+      const context = setup({ pendingAsync: () => pending, jobsReport: () => RUNNING });
+      const session = await newChat(context);
+      await context.controller.refreshSessionContext(session.id);
+      const child = context.processes[0]!.child;
+      vi.advanceTimersByTime(10_000);
+      await settle();
+      expect(child.sent("prompt").filter((frame) => frame.message === "/jobs")).toHaveLength(0);
+      pending = true;
+      await context.controller.sendMessage(session.id, { text: "go", images: [], files: [] });
+      child.emitFrames({ type: "agent_start" });
+      await context.controller.refreshSessionContext(session.id);
+      vi.advanceTimersByTime(10_000);
+      await settle();
+      expect(child.sent("prompt").filter((frame) => frame.message === "/jobs")).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }

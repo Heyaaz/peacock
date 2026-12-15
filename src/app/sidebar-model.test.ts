@@ -45,7 +45,7 @@ describe("sessionGroupOf", () => {
   });
 
   it("keeps an idle session whose background subagents still run in 작업 중", () => {
-    expect(sessionGroupOf(session({ status: "idle", phase: "subagents" }))).toBe("working");
+    expect(sessionGroupOf(session({ status: "idle", phase: "background" }))).toBe("working");
   });
 
   it("treats compaction as work even when the status reads idle", () => {

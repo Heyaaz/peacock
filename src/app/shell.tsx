@@ -2290,9 +2290,10 @@ export default function App() {
                   </>
                 ) : (
                 <>
-                {ompChat && !subagentsPanelShown && selectedSession.liveStatus?.subagents && (
+                {ompChat && !subagentsPanelShown && (selectedSession.liveStatus?.subagents || selectedSession.liveStatus?.jobs) && (
                   <SubagentStrip
-                    subagents={selectedSession.liveStatus.subagents}
+                    subagents={selectedSession.liveStatus.subagents ?? []}
+                    jobs={selectedSession.liveStatus.jobs ?? []}
                     {...(chatShown ? { onOpen: openSubagentsPanel } : {})}
                   />
                 )}
@@ -2432,6 +2433,7 @@ export default function App() {
                   onCommandPaletteOpen={onCommandPaletteOpen}
                   readOnly={remoteViewOnly}
                   onSuggestNextInput={selectedCapabilities?.suggestion ? suggestNextInput : undefined}
+                jobs={selectedSession.liveStatus?.jobs ?? []}
                   turnCompletion={turnCompletion}
                   {...(listMentionFiles && !selectedSession.machineId ? { listMentionFiles } : {})}
                 />

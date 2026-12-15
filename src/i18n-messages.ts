@@ -2090,6 +2090,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "실패 {0}": "{0} failed",
   "외 {0}개": "{0} more",
   "서브에이전트 패널 열기": "Open the subagents panel",
-  "서브에이전트 실행 중": "Subagents running",
+  "백그라운드 작업 중": "Working in background",
+  "백그라운드 작업": "Background jobs",
+  "백그라운드 작업 {0}개": "{0} background jobs",
   "백그라운드 실행 중": "Running in background",
 };

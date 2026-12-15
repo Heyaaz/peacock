@@ -27,6 +27,7 @@ import type {
   SessionUsageStats,
   SubagentMessage,
   SubagentSnapshot,
+  BackgroundJobSnapshot,
   TodoSnapshotPhase,
   QuestionSubmission,
   SessionCapabilities,
@@ -49,6 +50,7 @@ import { AgentUnsupportedError, type AgentRuntimeController } from "../agent-hos
 import type { ResolvedMessageInput } from "../gjc-sdk-model.js";
 import { recentLabel, timestampMs } from "../gjc-sdk-model.js";
 import { withoutInherited } from "../herdr-core/env.js";
+import { parseJobsReport } from "./jobs-report.js";
 import { bounded, callIdPart, clockLabel, record, string, stripTerminalControls, toolRow, TranscriptRows } from "../herdr-core/transcript/transcript-records.js";
 import { TranscriptFollower } from "../herdr-core/transcript/transcripts.js";
 import { parseContextReport } from "./context-report.js";
@@ -184,6 +186,8 @@ interface ChatRuntime {
   subagents: Map<string, Record<string, unknown>>;
   subagentTimer?: ReturnType<typeof setTimeout>;
   subagentCheck?: ReturnType<typeof setTimeout>;
+  jobs?: BackgroundJobSnapshot[];
+  jobsTimer?: ReturnType<typeof setTimeout>;
   readingOutput: number;
   goal?: GoalSnapshot;
   autoRetry?: boolean;
@@ -322,6 +326,7 @@ export class OmpRpcController implements AgentRuntimeController {
     if (chat?.resyncTimer) clearTimeout(chat.resyncTimer);
     if (chat?.subagentTimer) clearTimeout(chat.subagentTimer);
     if (chat?.subagentCheck) clearTimeout(chat.subagentCheck);
+    if (chat?.jobsTimer) clearTimeout(chat.jobsTimer);
     this.chats.delete(sessionId);
     for (const [requestId, pending] of this.pendingUi) if (pending.sessionId === sessionId) this.pendingUi.delete(requestId);
     this.pairedCalls.delete(sessionId);
@@ -798,6 +803,57 @@ export class OmpRpcController implements AgentRuntimeController {
       ...(ompSessionId ? { ompSessionId } : {}),
     });
     this.onState(sessionId, state);
+    this.bump(sessionId);
+    this.emitUpdated(sessionId);
+    this.watchJobs(sessionId, client);
+  }
+
+  private watchJobs(sessionId: string, client: OmpRpcClient): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.jobsTimer || chat.client !== client) return;
+    const running = chat.jobs?.length ?? 0;
+    if (chat.state?.hasPendingAsyncWork !== true && running === 0) return;
+    chat.jobsTimer = setTimeout(() => {
+      chat.jobsTimer = undefined;
+      if (this.disposed || this.chats.get(sessionId) !== chat || chat.client !== client) return;
+      if (chat.working) {
+        this.watchJobs(sessionId, client);
+        return;
+      }
+      void this.readJobs(sessionId, client)
+        .catch(() => undefined)
+        .then(() => {
+          if ((chat.jobs?.length ?? 0) > 0) this.watchJobs(sessionId, client);
+        });
+    }, running > 0 ? JOBS_POLL_MS : JOBS_FIRST_READ_MS);
+    chat.jobsTimer.unref?.();
+  }
+
+  private async readJobs(sessionId: string, client: OmpRpcClient): Promise<void> {
+    const chat = this.chat(sessionId);
+    let text: string | undefined;
+    const stop = client.onFrame((frame) => {
+      if (frame.type === "command_output" && typeof frame.text === "string") text = frame.text;
+    });
+    chat.readingOutput += 1;
+    try {
+      await client.call({ type: "prompt", message: "/jobs" });
+    } finally {
+      stop();
+      chat.readingOutput -= 1;
+    }
+    const parsed = text === undefined ? undefined : parseJobsReport(stripTerminalControls(text));
+    if (!parsed) return;
+    const previous = new Map((chat.jobs ?? []).map((job) => [job.id, job]));
+    const jobs = parsed
+      .filter((job) => job.status === "running")
+      .map((job) => {
+        const known = previous.get(job.id)?.startedAtMs;
+        return known !== undefined ? { ...job, startedAtMs: known } : job;
+      });
+    const changed = JSON.stringify(jobs) !== JSON.stringify(chat.jobs ?? []);
+    chat.jobs = jobs;
+    if (!changed) return;
     this.bump(sessionId);
     this.emitUpdated(sessionId);
   }
@@ -1931,10 +1987,11 @@ export class OmpRpcController implements AgentRuntimeController {
     const state = chat?.state;
     const queued = chat ? queuedMessages(chat.queue) : [];
     const subagents = chat ? shownSubagents(session.id, chat) : [];
-    if (!chat?.compacting && chat?.turnStartedAt === undefined && subagents.some(isLiveSubagent))
-      live.phase = "subagents";
+    const jobs = chat?.jobs ?? [];
+    if (!chat?.compacting && chat?.turnStartedAt === undefined && (subagents.some(isLiveSubagent) || jobs.length > 0))
+      live.phase = "background";
     if (!state)
-      return chat?.turnStartedAt !== undefined || queued.length > 0 || subagents.length > 0
+      return chat?.turnStartedAt !== undefined || queued.length > 0 || subagents.length > 0 || jobs.length > 0
         ? {
             ...live,
             liveStatus: {
@@ -1942,6 +1999,7 @@ export class OmpRpcController implements AgentRuntimeController {
               ...(chat?.activity ? { activity: chat.activity } : {}),
               ...(queued.length > 0 ? { queued } : {}),
               ...(subagents.length > 0 ? { subagents } : {}),
+              ...(jobs.length > 0 ? { jobs } : {}),
             },
           }
         : live;
@@ -1960,6 +2018,7 @@ export class OmpRpcController implements AgentRuntimeController {
       ...(typeof usage.contextWindow === "number" && usage.contextWindow > 0 ? { contextWindow: usage.contextWindow } : {}),
       ...(queued.length > 0 ? { queued } : {}),
       ...(subagents.length > 0 ? { subagents } : {}),
+      ...(jobs.length > 0 ? { jobs } : {}),
       modes: runtimeModes(state, chat?.autoRetry),
     };
     return {
@@ -2179,6 +2238,8 @@ function liveSince(started: number | undefined, ended: number | undefined, durat
 const ENDED_SUBAGENT = new Set(["completed", "failed", "aborted"]);
 const SUBAGENT_LIST_GRACE_MS = 5_000;
 const SUBAGENT_CHECK_MS = 15_000;
+const JOBS_POLL_MS = 5_000;
+const JOBS_FIRST_READ_MS = 300;
 
 function isLiveSubagent(agent: SubagentSnapshot): boolean {
   return agent.status === "running" || agent.status === "waiting";

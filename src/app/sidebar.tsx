@@ -63,7 +63,7 @@ import { t, useLanguage } from "../i18n";
 
 function stateDotKind(session: Pick<AgentSession, "status" | "phase">): string {
   if (session.phase === "compacting") return "compacting";
-  if (session.phase === "subagents" && session.status === "idle") return "running";
+  if (session.phase === "background" && session.status === "idle") return "running";
   return session.status;
 }
 
@@ -374,7 +374,7 @@ export function SessionRow({
             role="img"
             aria-label={t("터미널 세션")}
           />
-        ) : unreadMark && session.status === "idle" && session.phase !== "compacting" && session.phase !== "subagents" ? (
+        ) : unreadMark && session.status === "idle" && session.phase !== "compacting" && session.phase !== "background" ? (
           <span className="unread-dot unread-dot--state" role="img" aria-label={t("새 활동")} title={t("새 활동")} />
         ) : (
           <span
@@ -386,7 +386,7 @@ export function SessionRow({
         )}
         {compact &&
           (isRemote || session.agentKind === "shell") &&
-          (session.status !== "idle" || session.phase === "compacting" || session.phase === "subagents") && (
+          (session.status !== "idle" || session.phase === "compacting" || session.phase === "background") && (
             <span
               className={`session-state-dot session-state-dot--${stateDotKind(session)}`}
               role="img"

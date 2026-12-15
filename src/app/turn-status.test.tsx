@@ -114,6 +114,30 @@ describe("SubagentStrip", () => {
     expect(node.querySelector(".subagent-strip")).toBeNull();
   });
 
+  it("lists background jobs beside the subagents, leaving out the task job a subagent row already shows", async () => {
+    const node = await mount(
+      createElement(SubagentStrip, {
+        subagents: [{ id: "RustCore", label: "RustCore", status: "running", recent: "cargo build" }],
+        jobs: [
+          { id: "RustCore", type: "task", status: "running", agentId: "RustCore", detail: "Implement the Rust backend" },
+          { id: "bg-1", type: "bash", status: "running", detail: "npm run dev", startedAtMs: Date.now() - 125_000 },
+        ],
+      }),
+    );
+    expect(node.querySelector(".subagent-strip-summary")?.textContent).toBe("백그라운드 작업 1개 · 서브에이전트 1개 실행 중");
+    expect([...node.querySelectorAll(".subagent-strip-row")].map((row) => row.textContent)).toEqual([
+      "RustCorecargo build",
+      "bashnpm run dev2m 5s",
+    ]);
+  });
+
+  it("shows background jobs alone when no subagent runs", async () => {
+    const node = await mount(createElement(SubagentStrip, { subagents: [], jobs: [{ id: "bg-2", type: "bash", status: "running", elapsed: "3s" }] }));
+    expect(node.querySelector(".subagent-strip")?.className).toBe("subagent-strip is-live");
+    expect(node.querySelector(".subagent-strip-summary")?.textContent).toBe("백그라운드 작업 1개");
+    expect(node.querySelector(".subagent-strip-row")?.textContent).toBe("bashbg-23s");
+  });
+
   it("folds subagents past three into a count", async () => {
     const node = await mount(
       createElement(SubagentStrip, {

@@ -47,8 +47,8 @@ describe("a task call whose subagents run in the background", () => {
   });
 
   it("labels an idle session with live subagents as running them", () => {
-    expect(statusLabel("idle", "subagents")).toBe("서브에이전트 실행 중");
-    expect(statusLabel("running", "subagents")).toBe("작업 중");
+    expect(statusLabel("idle", "background")).toBe("백그라운드 작업 중");
+    expect(statusLabel("running", "background")).toBe("작업 중");
   });
 });
 
