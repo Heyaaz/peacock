@@ -10177,7 +10177,7 @@ button.diff-line-number:hover {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin: 2px 0 0;
+  margin: 2px 11px 10px 50px;
   color: var(--text-tertiary);
   font-size: 11px;
 }
