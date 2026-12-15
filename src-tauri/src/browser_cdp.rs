@@ -410,6 +410,92 @@ async fn eval_ok(webview: &Webview, script: String) -> CdpResult<Value> {
     ))
 }
 
+async fn eval_async_json(webview: &Webview, script: String) -> CdpResult<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        use block2::RcBlock;
+        use objc2::runtime::AnyObject;
+        use objc2::MainThreadMarker;
+        use objc2_foundation::{NSError, NSString};
+        use objc2_web_kit::{WKContentWorld, WKWebView};
+
+        let (sender, receiver) = oneshot::channel::<Result<String, String>>();
+        let slot = Arc::new(Mutex::new(Some(sender)));
+        let slot_for_block = slot.clone();
+        let body = format!("return await ({script});");
+        let outcome = webview.with_webview(move |platform| {
+            let slot = slot_for_block;
+            let send = |value: Result<String, String>| {
+                if let Some(tx) = slot.lock().ok().and_then(|mut guard| guard.take()) {
+                    let _ = tx.send(value);
+                }
+            };
+            unsafe {
+                let pointer = platform.inner() as *mut WKWebView;
+                if pointer.is_null() {
+                    send(Err("browser webview is unavailable".to_string()));
+                    return;
+                }
+                let Some(marker) = MainThreadMarker::new() else {
+                    send(Err("browser evaluation must run on the main thread".to_string()));
+                    return;
+                };
+                let view = &*pointer;
+                let slot_callback = slot.clone();
+                let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                    let value = if !error.is_null() {
+                        Err((*error).localizedDescription().to_string())
+                    } else if result.is_null() {
+                        Err("browser page returned no value".to_string())
+                    } else {
+                        match (*result).downcast_ref::<NSString>() {
+                            Some(text) => Ok(text.to_string()),
+                            None => Err("browser page returned a non-string value".to_string()),
+                        }
+                    };
+                    if let Some(tx) = slot_callback.lock().ok().and_then(|mut guard| guard.take()) {
+                        let _ = tx.send(value);
+                    }
+                });
+                let world = WKContentWorld::pageWorld(marker);
+                view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(&body),
+                    None,
+                    None,
+                    &world,
+                    Some(&block),
+                );
+            }
+        });
+        outcome.map_err(|error| failure(-32000, format!("evaluate browser page: {error}")))?;
+        let raw = tokio::time::timeout(Duration::from_secs(15), receiver)
+            .await
+            .map_err(|_| failure(-32000, "browser page evaluation timed out"))?
+            .map_err(|_| failure(-32000, "browser page evaluation was cancelled"))?
+            .map_err(|message| failure(-32000, format!("browser page evaluation failed: {message}")))?;
+        browser::parse_js_result(&raw)
+            .ok_or_else(|| failure(-32000, "browser page returned invalid JSON"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        eval_json(webview, script).await
+    }
+}
+
+async fn eval_async_ok(webview: &Webview, script: String) -> CdpResult<Value> {
+    let parsed = eval_async_json(webview, script).await?;
+    if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(parsed.get("value").cloned().unwrap_or(Value::Null));
+    }
+    Err(failure(
+        -32000,
+        parsed
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("browser page script failed"),
+    ))
+}
+
 const RUNTIME_EVAL: &str = r#"(async function () {
   var store = function (value) {
     if (value === null) return undefined;
@@ -612,7 +698,7 @@ async fn execute_command(
             let script = RUNTIME_EVAL
                 .replace("__EXPR__", &encoded)
                 .replace("__BY_VALUE__", if by_value { "true" } else { "false" });
-            eval_ok(webview, script).await.map(|remote| json!({ "result": remote }))
+            eval_async_ok(webview, script).await.map(|remote| json!({ "result": remote }))
         }
         "Runtime.callFunctionOn" => {
             let declaration = string_param(&values, "functionDeclaration")
@@ -635,7 +721,7 @@ async fn execute_command(
                 .replace("__ARGS__", &args.to_string())
                 .replace("__OBJECT__", &object)
                 .replace("__BY_VALUE__", if by_value { "true" } else { "false" });
-            eval_ok(webview, script).await.map(|remote| json!({ "result": remote }))
+            eval_async_ok(webview, script).await.map(|remote| json!({ "result": remote }))
         }
         "Runtime.enable" | "Runtime.disable" | "Runtime.discardConsoleEntries"
         | "Runtime.runIfWaitingForDebugger" | "Page.enable" | "Page.disable"

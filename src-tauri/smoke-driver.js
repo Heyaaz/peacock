@@ -20,6 +20,72 @@
     }
     throw new Error(`timeout waiting for ${label}`);
   };
+  const runBrowser = async () => {
+    const base = reportUrl.replace(/\/report$/, "");
+    const post = (pathName, value) =>
+      fetch(base + pathName, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify(value),
+      }).then((response) => response.text());
+    const waitAsync = async (probe, timeoutMs, label) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const value = await probe();
+        if (value) return value;
+        await sleep(100);
+      }
+      throw new Error(`timeout waiting for ${label}`);
+    };
+    const bridge = await waitFor(() => window.agentControlDesktop?.browserPane, 15000, "browser bridge");
+    const id = "smoke-browser";
+    let latest = null;
+    bridge.onState((state) => {
+      if (state.id === id) latest = state;
+    });
+    await bridge.show(id, base + "/page", { x: 40, y: 80, width: 640, height: 420 });
+    await waitFor(
+      () => latest && !latest.loading && latest.url.includes("/page") && latest.title === "Peacock Smoke Page",
+      20000,
+      "browser page load",
+    );
+    const shot = await bridge.snapshot(id);
+    if (typeof shot !== "string" || !shot.startsWith("data:image/png;base64,") || shot.length < 2000) {
+      throw new Error(`invalid snapshot: ${String(shot).slice(0, 120)}`);
+    }
+    const grant = await bridge.issueGrant(id, "Smoke agent");
+    await post("/grant", { port: grant.port, secret: grant.secret });
+    const controlOf = async () => (await bridge.agentControls()).find((entry) => entry.id === id)?.agentControl;
+    await waitAsync(async () => (await controlOf())?.connectedClients > 0, 20000, "CDP client connection");
+    await waitAsync(async () => (await controlOf())?.control === "help_requested", 30000, "help request");
+    await bridge.takeControl(id);
+    const human = await waitAsync(async () => {
+      const control = await controlOf();
+      return control?.control === "human_control" ? control : null;
+    }, 5000, "human control");
+    await bridge.handBack(id);
+    const back = await waitAsync(async () => {
+      const control = await controlOf();
+      return control?.control === "agent" ? control : null;
+    }, 5000, "agent control");
+    const cdp = JSON.parse(await post("/cdp-wait", {}));
+    await bridge.revoke(id);
+    const afterRevoke = await controlOf();
+    report("pass", JSON.stringify({
+      mode,
+      snapshotBytes: shot.length,
+      grantPort: grant.port,
+      humanRequest: human.request?.state,
+      backRequest: back.request?.state,
+      backOutcome: back.request?.outcome,
+      revoked: afterRevoke === undefined,
+      cdp,
+    }));
+  };
+  if (mode === "browser") {
+    runBrowser().catch((error) => report("fail", `${String(error)} ${JSON.stringify(error && typeof error === "object" ? { ...error } : null)}\n${error && error.stack}\n${document.body.innerText.slice(0, 1000)}`));
+    return;
+  }
   (async () => {
     try {
       const newSession = await waitFor(

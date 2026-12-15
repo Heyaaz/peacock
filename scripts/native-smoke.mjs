@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const realStart = args.includes("--real-start");
+const browserMode = args.includes("--browser");
 const appFlag = args.indexOf("--app");
 const appBinary = appFlag >= 0 && args[appFlag + 1]
   ? path.resolve(args[appFlag + 1])
@@ -138,6 +140,144 @@ if (!realStart) {
   await chmod(fakeOmpPath, 0o755);
 }
 
+
+const smokePage = `<!doctype html><html><head><meta charset="utf-8"><title>Peacock Smoke Page</title>
+<style>body{font:16px sans-serif;margin:24px;background:#f4f0e6}#name{width:220px;height:32px}#go{height:32px}</style></head>
+<body><h1>Peacock smoke</h1><input id="name" autocomplete="off"><button id="go" onclick="document.body.dataset.clicked='yes'">Go</button></body></html>`;
+
+function openCdp(port) {
+  const socket = net.connect(port, "127.0.0.1");
+  socket.setNoDelay(true);
+  let buffer = Buffer.alloc(0);
+  let nextId = 1;
+  const pending = new Map();
+  const events = [];
+  let closed = false;
+  const closedPromise = new Promise((resolve) => socket.on("close", () => { closed = true; resolve(); }));
+  socket.on("error", () => undefined);
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    let index;
+    while ((index = buffer.indexOf(0)) >= 0) {
+      const frame = buffer.subarray(0, index).toString("utf8");
+      buffer = buffer.subarray(index + 1);
+      let message;
+      try { message = JSON.parse(frame); } catch { continue; }
+      if (typeof message.id === "number" && pending.has(message.id)) {
+        const { resolve, reject } = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
+        else resolve(message.result);
+      } else {
+        events.push(message);
+      }
+    }
+  });
+  socket.on("close", () => {
+    for (const { reject } of pending.values()) reject(new Error("connection closed"));
+    pending.clear();
+  });
+  const connected = new Promise((resolve, reject) => {
+    socket.once("connect", resolve);
+    socket.once("error", reject);
+  });
+  return {
+    connected,
+    closedPromise,
+    events,
+    isClosed: () => closed,
+    hello(secret) {
+      socket.write(JSON.stringify({ secret }) + "\0");
+    },
+    call(method, params = {}, sessionId) {
+      const id = nextId++;
+      const frame = { id, method, params, ...(sessionId ? { sessionId } : {}) };
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        socket.write(JSON.stringify(frame) + "\0");
+      });
+    },
+    close() { socket.destroy(); },
+  };
+}
+
+async function runCdpClient(port, secret) {
+  const steps = {};
+  const bad = openCdp(port);
+  await bad.connected;
+  bad.hello("wrong-secret");
+  const badClosed = await Promise.race([
+    bad.closedPromise.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+  ]);
+  bad.close();
+  if (!badClosed) throw new Error("connection with a wrong secret stayed open");
+  steps.wrongSecretRejected = true;
+
+  const cdp = openCdp(port);
+  await cdp.connected;
+  cdp.hello(secret);
+  const targets = await cdp.call("Target.getTargets");
+  const target = targets.targetInfos?.[0];
+  if (!target) throw new Error("no target: " + JSON.stringify(targets));
+  steps.target = { type: target.type, url: target.url, title: target.title };
+  const { sessionId } = await cdp.call("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+  if (typeof sessionId !== "string") throw new Error("attach returned no sessionId");
+  const title = await cdp.call("Runtime.evaluate", { expression: "document.title", returnByValue: true }, sessionId);
+  steps.title = title.result?.value;
+  if (steps.title !== "Peacock Smoke Page") throw new Error("Runtime.evaluate title mismatch: " + JSON.stringify(title));
+  const asyncValue = await cdp.call("Runtime.evaluate", { expression: "Promise.resolve(6 * 7)", awaitPromise: true, returnByValue: true }, sessionId);
+  steps.awaitPromise = asyncValue.result?.value;
+  const doc = await cdp.call("DOM.getDocument", {}, sessionId);
+  const found = await cdp.call("DOM.querySelectorAll", { nodeId: doc.root.nodeId, selector: "#name" }, sessionId);
+  const nodeId = found.nodeIds?.[0];
+  if (!nodeId) throw new Error("DOM.querySelectorAll found nothing: " + JSON.stringify(found));
+  const box = await cdp.call("DOM.getBoxModel", { nodeId }, sessionId);
+  const quad = box.model?.content;
+  if (!Array.isArray(quad) || quad.length < 8) throw new Error("bad box model: " + JSON.stringify(box));
+  const x = (quad[0] + quad[4]) / 2;
+  const y = (quad[1] + quad[5]) / 2;
+  await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }, sessionId);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }, sessionId);
+  await cdp.call("Input.insertText", { text: "peacock" }, sessionId);
+  const typed = await cdp.call("Runtime.evaluate", { expression: "document.querySelector('#name').value", returnByValue: true }, sessionId);
+  steps.typed = typed.result?.value;
+  if (steps.typed !== "peacock") throw new Error("Input.insertText value mismatch: " + JSON.stringify(typed));
+  const button = await cdp.call("DOM.querySelectorAll", { nodeId: doc.root.nodeId, selector: "#go" }, sessionId);
+  const buttonBox = await cdp.call("DOM.getBoxModel", { nodeId: button.nodeIds[0] }, sessionId);
+  const bq = buttonBox.model.content;
+  const bx = (bq[0] + bq[4]) / 2;
+  const by = (bq[1] + bq[5]) / 2;
+  await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", x: bx, y: by, button: "left", clickCount: 1 }, sessionId);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", x: bx, y: by, button: "left", clickCount: 1 }, sessionId);
+  const clicked = await cdp.call("Runtime.evaluate", { expression: "document.body.dataset.clicked || ''", returnByValue: true }, sessionId);
+  steps.clicked = clicked.result?.value;
+  if (steps.clicked !== "yes") throw new Error("click did not reach the button: " + JSON.stringify(clicked));
+  const shot = await cdp.call("Page.captureScreenshot", { format: "png" }, sessionId);
+  steps.screenshotBytes = typeof shot.data === "string" ? shot.data.length : 0;
+  if (steps.screenshotBytes < 2000) throw new Error("Page.captureScreenshot returned too little data");
+  const unsupported = await cdp.call("Network.enable", {}, sessionId).then(() => "accepted", (error) => error.code);
+  steps.unsupportedCode = unsupported;
+
+  const help = await cdp.call("Peacock.requestHelp", { reason: "Smoke sign in", kind: "sign-in" });
+  steps.help = help;
+  const blocked = await cdp.call("Runtime.evaluate", { expression: "1", returnByValue: true }, sessionId).then(() => "allowed", (error) => error.code);
+  steps.blockedWhileHelp = blocked;
+  const statuses = [];
+  let status = help;
+  for (let attempt = 0; attempt < 6 && status.state !== "ended"; attempt += 1) {
+    status = await cdp.call("Peacock.helpStatus", { requestId: help.requestId, waitMs: 20000 });
+    statuses.push({ state: status.state, control: status.control, outcome: status.outcome });
+  }
+  steps.statuses = statuses;
+  if (status.state !== "ended" || status.outcome !== "handed-back") throw new Error("help request did not end as handed-back: " + JSON.stringify(status));
+  const reattach = await cdp.call("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+  const again = await cdp.call("Runtime.evaluate", { expression: "document.querySelector('#name').value", returnByValue: true }, reattach.sessionId);
+  steps.afterHandBack = again.result?.value;
+  steps.controlEvents = cdp.events.filter((event) => event.method === "Peacock.controlChanged").map((event) => event.params?.control);
+  return { cdp, steps };
+}
+
 function parseReport(body) {
   try {
     const parsed = JSON.parse(body);
@@ -168,13 +308,61 @@ const result = await new Promise((resolve) => {
     resolve({ passed, ...value, output });
   };
 
+  let cdpRun = null;
+  let liveCdp = null;
+  let grantPort = 0;
   server = http.createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => { body += chunk; });
-    request.on("end", () => {
-      response.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" });
+    request.on("end", async () => {
+      const route = (request.url ?? "").split("?")[0];
+      const headers = { "access-control-allow-origin": "*" };
+      if (route === "/page") {
+        response.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" });
+        response.end(smokePage);
+        return;
+      }
+      if (route === "/grant") {
+        const grant = JSON.parse(body);
+        grantPort = grant.port;
+        cdpRun = runCdpClient(grant.port, grant.secret).then(
+          ({ cdp, steps }) => { liveCdp = cdp; return { ok: true, steps }; },
+          (error) => ({ ok: false, error: String(error && error.stack || error) }),
+        );
+        response.writeHead(200, { ...headers, "content-type": "text/plain" });
+        response.end("ok");
+        return;
+      }
+      if (route === "/cdp-wait") {
+        const value = cdpRun ? await cdpRun : { ok: false, error: "no grant" };
+        response.writeHead(200, { ...headers, "content-type": "application/json" });
+        response.end(JSON.stringify(value));
+        return;
+      }
+      response.writeHead(200, { ...headers, "content-type": "text/plain" });
       response.end("ok");
       const report = parseReport(body);
+      if (browserMode && report.status === "pass") {
+        const closedOnRevoke = liveCdp
+          ? await Promise.race([liveCdp.closedPromise.then(() => true), new Promise((done) => setTimeout(() => done(false), 3000))])
+          : false;
+        const refused = await new Promise((done) => {
+          const probe = net.connect(grantPort, "127.0.0.1");
+          probe.once("connect", () => { probe.destroy(); done(false); });
+          probe.once("error", () => done(true));
+        });
+        let detail;
+        try { detail = JSON.parse(report.detail); } catch { detail = {}; }
+        const cdpOk = detail.cdp?.ok === true;
+        const passed = cdpOk && closedOnRevoke && refused && detail.revoked === true;
+        void finish(true, { report: { status: passed ? "pass" : "fail", detail: { ...detail, closedOnRevoke, listenerClosedAfterRevoke: refused } } });
+        return;
+      }
+      if (browserMode && cdpRun) {
+        const cdp = await Promise.race([cdpRun, new Promise((done) => setTimeout(() => done({ ok: false, error: "cdp client still running" }), 2000))]);
+        void finish(true, { report, cdp });
+        return;
+      }
       void finish(true, { report });
     });
   });
@@ -189,7 +377,7 @@ const result = await new Promise((resolve) => {
       ...process.env,
       PEACOCK_NATIVE_SMOKE_DATA: tempDir,
       PEACOCK_NATIVE_SMOKE_URL: `http://127.0.0.1:${address.port}/report`,
-      PEACOCK_NATIVE_SMOKE_MODE: realStart ? "start" : "chat",
+      PEACOCK_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : "chat",
     };
     if (realStart) delete env.OMP_PATH;
     else env.OMP_PATH = fakeOmpPath;
@@ -205,7 +393,7 @@ const result = await new Promise((resolve) => {
     child.on("exit", (code) => {
       if (!settled) void finish(false, { error: `app exited before reporting (${code})` });
     });
-    timer = setTimeout(() => void finish(false, { error: "smoke timed out" }), 45000);
+    timer = setTimeout(() => void finish(false, { error: "smoke timed out" }), browserMode ? 120000 : 45000);
   });
 });
 
