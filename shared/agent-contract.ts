@@ -424,6 +424,16 @@ export interface AgentSession {
   liveStatus?: SessionLiveStatus;
 }
 
+export interface BackgroundJobSnapshot {
+  id: string;
+  type: string;
+  status: string;
+  elapsed?: string;
+  startedAtMs?: number;
+  agentId?: string;
+  detail?: string;
+}
+
 export interface SessionLiveStatus {
   turnStartedAtMs?: number;
   activity?: string;
@@ -434,6 +444,7 @@ export interface SessionLiveStatus {
   queued?: QueuedMessage[];
   modes?: RuntimeModeState[];
   subagents?: SubagentSnapshot[];
+  jobs?: BackgroundJobSnapshot[];
 }
 
 export type RuntimeModeId = "fast" | "slow" | "autoCompaction" | "autoRetry";

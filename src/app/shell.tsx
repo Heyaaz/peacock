@@ -37,7 +37,6 @@ import {
   submitComposerInput,
   type ComposerHandle,
 } from "./composer";
-import { composerQueue } from "./composer-session";
 import {
   GlobalSearchDialog,
   NewSessionDialog,
@@ -113,7 +112,6 @@ import { LiveSubagentToolsContext, NO_LIVE_SUBAGENT_TOOLS } from "./live-subagen
 import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
-import { nextRepeatedCallGuard, type RepeatedCallGuardState } from "./repeated-call-guard";
 import { ContextBar, ContextDialog } from "./context-usage";
 import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
@@ -967,7 +965,6 @@ export default function App() {
     [selectedTranscript],
   );
   const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
-  const repeatedCallGuards = useRef(new Map<string, RepeatedCallGuardState>());
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const composerHandleRef = useRef<ComposerHandle>(null);
 
@@ -1825,54 +1822,6 @@ export default function App() {
     );
   })();
 
-  useEffect(() => {
-    const session = selectedSession;
-    if (!session) return;
-    const offered = agentCapabilities(session, remoteViewOnly);
-    const result = nextRepeatedCallGuard(repeatedCallGuards.current.get(session.id), {
-      runId: session.runRevision ?? 0,
-      repeated: repeatedCall !== null,
-      live: composerTurnLive(session, selectedTranscript),
-      status: session.status,
-      canIntervene:
-        !runsInTerminal(session) && !remoteViewOnly && offered.send && offered.cancel,
-      hasQueue: composerQueue(session.id).some((entry) => !entry.delivered),
-    });
-    if (result.state) repeatedCallGuards.current.set(session.id, result.state);
-    else repeatedCallGuards.current.delete(session.id);
-    if (result.action === "nudge") {
-      const text = t(
-        "Peacock 자동 점검: 같은 도구 호출과 결과가 반복되고 있습니다. 같은 호출을 멈추고 다른 접근을 시도하거나, 막혔다면 지금까지의 결과를 요약해 주세요.",
-      );
-      const send = sendMessageRef.current;
-      if (!send) {
-        repeatedCallGuards.current.delete(session.id);
-        return;
-      }
-      void send(
-        session.id,
-        { text: `/steer ${text}`, images: [], files: [] },
-        { quiet: true },
-      ).catch(() => {
-        repeatedCallGuards.current.delete(session.id);
-      });
-    } else if (result.action === "stop") {
-      setAppNotice(t("같은 호출이 반복되어 자동으로 중단하고 요약을 요청합니다."));
-      void cancelRun(session.id).catch(() => {
-        repeatedCallGuards.current.delete(session.id);
-      });
-    } else if (result.action === "summary") {
-      const text = t(
-        "Peacock 자동 요약 요청: 반복 호출로 실행을 중단했습니다. 지금까지 확인한 사실과 시도한 방법, 다음에 시도할 방법을 짧게 요약해 주세요.",
-      );
-      const send = sendMessageRef.current;
-      if (send)
-        void send(session.id, { text, images: [], files: [] }, { quiet: true }).catch(
-          () => undefined,
-        );
-    }
-  }, [cancelRun, remoteViewOnly, repeatedCall, selectedSession, selectedTranscript]);
-
   const toastPlacement = appToastPlacement({
     gjcOffline,
     centerView,
@@ -2290,9 +2239,10 @@ export default function App() {
                   </>
                 ) : (
                 <>
-                {ompChat && !subagentsPanelShown && selectedSession.liveStatus?.subagents && (
+                {ompChat && !subagentsPanelShown && (selectedSession.liveStatus?.subagents || selectedSession.liveStatus?.jobs) && (
                   <SubagentStrip
-                    subagents={selectedSession.liveStatus.subagents}
+                    subagents={selectedSession.liveStatus.subagents ?? []}
+                    jobs={selectedSession.liveStatus.jobs ?? []}
                     {...(chatShown ? { onOpen: openSubagentsPanel } : {})}
                   />
                 )}
@@ -2483,6 +2433,7 @@ export default function App() {
             {subagentsPanelShown && (
               <SubagentsPanel
                 subagents={ompSubagents}
+                jobs={selectedSession.liveStatus?.jobs ?? []}
                 onClose={() => setSubagentsOpen(false)}
                 {...(panelListOffered ? { onBack: showPanelList } : {})}
                 control={

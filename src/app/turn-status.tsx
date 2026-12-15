@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, ChevronRight, Circle, CircleDot, ListChecks, MessageSquarePlus, Square, Timer, X } from "lucide-react";
-import type { SessionLiveStatus, SubagentMessage, SubagentSnapshot, TodoSnapshotTask } from "../../shared/agent-contract";
+import type { BackgroundJobSnapshot, SessionLiveStatus, SubagentMessage, SubagentSnapshot, TodoSnapshotTask } from "../../shared/agent-contract";
 import { t } from "../i18n";
 import { isCompactingLabel } from "./format";
 import { PanelListButton } from "./panel-launcher";
@@ -132,31 +132,68 @@ function tokens(value: number): string {
 
 const STRIP_ROWS = 3;
 
+type StripRow = { key: string; name: string; doing: string; status: string; toolCount?: number; startedAtMs?: number; elapsedMs?: number; elapsed?: string };
+
+export function backgroundJobsBesides(
+  jobs: readonly BackgroundJobSnapshot[],
+  subagents: readonly SubagentSnapshot[],
+): BackgroundJobSnapshot[] {
+  const agents = new Set(subagents.map((agent) => agent.id));
+  return jobs.filter((job) => !(job.type === "task" && (agents.has(job.id) || (job.agentId !== undefined && agents.has(job.agentId)))));
+}
+
 export function SubagentStrip({
   subagents,
+  jobs = [],
   onOpen,
 }: {
   subagents: readonly SubagentSnapshot[];
+  jobs?: readonly BackgroundJobSnapshot[];
   onOpen?: () => void;
 }) {
   const live = subagents.filter((agent) => agent.status === "running" || agent.status === "waiting");
+  const otherJobs = backgroundJobsBesides(jobs, subagents);
   const done = subagents.filter((agent) => agent.status === "completed").length;
   const failed = subagents.filter((agent) => agent.status === "failed").length;
-  const ticking = live.some((agent) => agent.startedAtMs !== undefined);
+  const rows: StripRow[] = [
+    ...live.map((agent) => ({
+      key: `agent:${agent.id}`,
+      name: agent.label,
+      doing: agent.recent ?? agent.objective ?? t(SUBAGENT_STATUS[agent.status]),
+      status: agent.status,
+      ...(agent.toolCount !== undefined ? { toolCount: agent.toolCount } : {}),
+      ...(agent.startedAtMs !== undefined ? { startedAtMs: agent.startedAtMs } : {}),
+      ...(agent.elapsedMs !== undefined ? { elapsedMs: agent.elapsedMs } : {}),
+    })),
+    ...otherJobs.map((job) => ({
+      key: `job:${job.id}`,
+      name: job.type,
+      doing: job.detail ?? job.id,
+      status: "running",
+      ...(job.startedAtMs !== undefined ? { startedAtMs: job.startedAtMs } : {}),
+      ...(job.elapsed !== undefined ? { elapsed: job.elapsed } : {}),
+    })),
+  ];
+  const ticking = rows.some((row) => row.startedAtMs !== undefined);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!ticking) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [ticking]);
-  if (subagents.length === 0) return null;
+  if (subagents.length === 0 && otherJobs.length === 0) return null;
   const summary = [
-    live.length > 0 ? t`서브에이전트 ${live.length}개 실행 중` : t`서브에이전트 ${subagents.length}개`,
+    otherJobs.length > 0 ? t`백그라운드 작업 ${otherJobs.length}개` : undefined,
+    live.length > 0
+      ? t`서브에이전트 ${live.length}개 실행 중`
+      : subagents.length > 0
+        ? t`서브에이전트 ${subagents.length}개`
+        : undefined,
     done > 0 ? t`완료 ${done}` : undefined,
     failed > 0 ? t`실패 ${failed}` : undefined,
   ].filter(Boolean).join(" · ");
   return (
-    <section className={`subagent-strip${live.length > 0 ? " is-live" : ""}`} role="status" aria-label={t("서브에이전트")}>
+    <section className={`subagent-strip${rows.length > 0 ? " is-live" : ""}`} role="status" aria-label={t("백그라운드 작업")}>
       <button
         type="button"
         className="subagent-strip-head"
@@ -168,26 +205,25 @@ export function SubagentStrip({
         <span className="subagent-strip-summary">{summary}</span>
         {onOpen && <ChevronRight size={12} aria-hidden="true" />}
       </button>
-      {live.length > 0 && (
+      {rows.length > 0 && (
         <ul>
-          {live.slice(0, STRIP_ROWS).map((agent) => {
-            const elapsed = agent.startedAtMs !== undefined ? now - agent.startedAtMs : agent.elapsedMs;
-            const doing = agent.recent ?? agent.objective ?? t(SUBAGENT_STATUS[agent.status]);
+          {rows.slice(0, STRIP_ROWS).map((row) => {
+            const elapsed = row.startedAtMs !== undefined ? now - row.startedAtMs : row.elapsedMs;
             const meta = [
-              agent.toolCount !== undefined ? t`도구 ${agent.toolCount}` : undefined,
-              elapsed !== undefined ? elapsedLabel(elapsed) : undefined,
+              row.toolCount !== undefined ? t`도구 ${row.toolCount}` : undefined,
+              elapsed !== undefined ? elapsedLabel(elapsed) : row.elapsed,
             ].filter(Boolean);
             return (
-              <li key={agent.id} className={`subagent-strip-row subagent-strip-row--${agent.status}`}>
-                <strong>{agent.label}</strong>
-                <span className="subagent-strip-doing" title={doing}>
-                  {doing}
+              <li key={row.key} className={`subagent-strip-row subagent-strip-row--${row.status}`}>
+                <strong>{row.name}</strong>
+                <span className="subagent-strip-doing" title={row.doing}>
+                  {row.doing}
                 </span>
                 {meta.length > 0 && <small>{meta.join(" · ")}</small>}
               </li>
             );
           })}
-          {live.length > STRIP_ROWS && <li className="subagent-strip-more">{t`외 ${live.length - STRIP_ROWS}개`}</li>}
+          {rows.length > STRIP_ROWS && <li className="subagent-strip-more">{t`외 ${rows.length - STRIP_ROWS}개`}</li>}
         </ul>
       )}
     </section>
@@ -349,17 +385,20 @@ function SubagentRow({ agent, control }: { agent: SubagentSnapshot; control?: Su
 
 export function SubagentsPanel({
   subagents,
+  jobs = [],
   onClose,
   onBack,
   control,
 }: {
   subagents: readonly SubagentSnapshot[];
+  jobs?: readonly BackgroundJobSnapshot[];
   onClose: () => void;
   onBack?: () => void;
   control?: SubagentControl;
 }) {
   const order: SubagentSnapshot["status"][] = ["running", "waiting", "completed", "failed"];
   const sorted = [...subagents].sort((left, right) => order.indexOf(left.status) - order.indexOf(right.status));
+  const otherJobs = backgroundJobsBesides(jobs, subagents);
   return (
     <aside className="subagents-panel" aria-label={t("서브에이전트")}>
       <header>
@@ -370,10 +409,20 @@ export function SubagentsPanel({
           <X size={14} />
         </button>
       </header>
-      {sorted.length === 0 ? (
+      {sorted.length === 0 && otherJobs.length === 0 ? (
         <p className="subagents-empty">{t("이 대화에서 실행된 서브에이전트가 없습니다")}</p>
       ) : (
         <ul>
+          {otherJobs.map((job) => (
+            <li key={`job:${job.id}`} className="subagent-row subagent-row--running subagent-row--job">
+              <span className="subagent-row-head">
+                <strong>{job.type}</strong>
+                <span className="subagent-status subagent-status--running">{t("백그라운드 작업")}</span>
+              </span>
+              {job.detail && <p className="subagent-objective">{job.detail}</p>}
+              <small className="subagent-meta">{[job.id, job.elapsed].filter(Boolean).join(" · ")}</small>
+            </li>
+          ))}
           {sorted.map((agent) => (
             <SubagentRow key={agent.id} agent={agent} control={control} />
           ))}

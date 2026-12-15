@@ -143,15 +143,6 @@ const call = (id: string, output = "1 failing"): TranscriptItem => ({
   createdAt: "10:01",
   output,
 });
-const user = (id: string, content: string): TranscriptItem => ({
-  id,
-  kind: "message",
-  sessionId: "s-1",
-  role: "user",
-  content,
-  createdAt: "10:02",
-});
-
 describe("the repeated-call chip in the shell", () => {
   let root: Root | undefined;
   let host: HTMLDivElement | undefined;
@@ -268,30 +259,12 @@ describe("the repeated-call chip in the shell", () => {
     expect(chip()).toBeNull();
   });
 
-  it("nudges once, then stops and asks for a summary when the same call continues", async () => {
-    server.cancelRun.mockImplementation(async () => {
-      server.status = "idle";
-    });
+  it("never messages or stops the agent on its own while the same call continues", async () => {
     await mount();
-    expect(server.sent[0]).toContain("/steer");
-    expect(server.sent[0]).toContain("Peacock");
-
-    server.items = [
-      ask,
-      call("c1"),
-      call("c2"),
-      call("c3"),
-      user("auto-nudge", "Peacock 자동 점검"),
-      call("c4"),
-    ];
+    server.items = [ask, call("c1"), call("c2"), call("c3"), call("c4"), call("c5"), call("c6")];
     await refresh();
-    server.items = [...server.items, call("c5"), call("c6")];
-    await refresh();
-
-    expect(server.cancelRun).toHaveBeenCalledTimes(1);
-    expect(server.cancelRun).toHaveBeenCalledWith("s-1");
-
     await emitSession("idle");
-    expect(server.sent.at(-1)).toContain("Peacock 자동 요약 요청");
+    expect(server.sent).toEqual([]);
+    expect(server.cancelRun).not.toHaveBeenCalled();
   });
 });

@@ -105,7 +105,7 @@ export function isCompactingLabel(value: string): boolean {
 
 export function statusLabel(status: AgentSession["status"], phase?: string): string {
   if (phase === "compacting") return t("대화 정리 중");
-  if (phase === "subagents" && status === "idle") return t("서브에이전트 실행 중");
+  if (phase === "background" && status === "idle") return t("백그라운드 작업 중");
   if (status === "starting") return t("시작하는 중");
   if (status === "running") return t("작업 중");
   if (status === "waiting") return t("입력 필요");
