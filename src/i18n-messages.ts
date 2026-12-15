@@ -2021,12 +2021,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "브라우저·파일·Git 패널": "Browser, files and Git panels",
   "전체 단축키 보기": "Show all keyboard shortcuts",
   "에이전트·모델·권한 설정": "Agent, model and permission settings",
-  "Peacock 자동 점검: 같은 도구 호출과 결과가 반복되고 있습니다. 같은 호출을 멈추고 다른 접근을 시도하거나, 막혔다면 지금까지의 결과를 요약해 주세요.":
-    "Peacock automatic check: the same tool call keeps returning the same result. Stop repeating it and try another approach, or summarize what you have if you are stuck.",
-  "같은 호출이 반복되어 자동으로 중단하고 요약을 요청합니다.":
-    "The same call kept repeating, so Peacock stopped it and is asking for a summary.",
-  "Peacock 자동 요약 요청: 반복 호출로 실행을 중단했습니다. 지금까지 확인한 사실과 시도한 방법, 다음에 시도할 방법을 짧게 요약해 주세요.":
-    "Peacock automatic summary request: the run was stopped for a repeated call. Briefly summarize what you confirmed, what you tried, and what to try next.",
   "토큰 수를 숫자로 입력하세요.": "Enter the token count as a number.",
   "역할 이름은 영문 소문자로 시작하고 영문 소문자·숫자·-·_만 씁니다.": "A role name starts with a lowercase letter and uses only lowercase letters, digits, - and _.",
   "omp에 모델 설정을 묻는 중…": "Asking omp for its model settings…",
