@@ -152,6 +152,14 @@ export function GhosttyTerminalView({
     liveCwdRef.current = cwd;
   }, [cwd]);
 
+  const repaintRef = useRef<() => void>(() => undefined);
+  repaintRef.current = () => {
+    requestAnimationFrame(() => {
+      if (hiddenRef.current || document.hidden) return;
+      termRef.current?.setThemeColors(resolvedThemeRef.current.ghostty);
+    });
+  };
+
   useEffect(() => {
     activeRef.current = active;
     if (!active) return;
@@ -159,15 +167,16 @@ export function GhosttyTerminalView({
       if (!activeRef.current) return;
       termRef.current?.fit();
       termRef.current?.focus();
+      repaintRef.current();
     });
   }, [active]);
 
   useEffect(() => {
     hiddenRef.current = hidden;
     pacerRef.current?.setVisible(!hidden);
-    if (!hidden && activeRef.current) {
-      termRef.current?.fit();
-    }
+    if (hidden) return;
+    if (activeRef.current) termRef.current?.fit();
+    repaintRef.current();
   }, [hidden]);
 
   useEffect(() => {
@@ -301,8 +310,11 @@ export function GhosttyTerminalView({
 
       const onVisibilityChange = (): void => {
         pacer.setHidden(document.hidden);
+        if (!document.hidden) repaintRef.current();
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
+      const onContextLost = (): void => repaintRef.current();
+      host.addEventListener("webglcontextlost", onContextLost, true);
 
       const onKeyDown = (event: KeyboardEvent): void => {
         const hangulCtrl = ctrlChordFromHangulKey(event);
@@ -379,6 +391,7 @@ export function GhosttyTerminalView({
         keySender.dispose();
         removeFileInput();
         document.removeEventListener("visibilitychange", onVisibilityChange);
+        host.removeEventListener("webglcontextlost", onContextLost, true);
         host.removeEventListener("keydown", onKeyDown, true);
         host.removeEventListener("click", onClick);
       };

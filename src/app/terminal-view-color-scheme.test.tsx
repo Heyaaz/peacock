@@ -41,6 +41,10 @@ class FakeTerminal {
     return { dispose: () => undefined };
   }
   attachCustomKeyEventHandler(): void {}
+  refreshed: Array<[number, number]> = [];
+  refresh(start: number, end: number): void {
+    this.refreshed.push([start, end]);
+  }
   resize(cols: number, rows: number): void {
     this.cols = cols;
     this.rows = rows;
@@ -265,5 +269,20 @@ describe("XtermTerminalView color scheme reporting", () => {
       await Promise.resolve();
     });
     expect(fake.written).toEqual([]);
+  });
+
+  it("repaints every row when a hidden terminal is shown again", async () => {
+    const fake = createFakeBridge({ backend: "pty" });
+    await mountTerminal(fake);
+    const term = FakeTerminal.last!;
+    const render = (hidden: boolean) =>
+      act(async () => {
+        root!.render(createElement(TerminalView, { cwd: "/repo", active: !hidden, hidden, bridge: fake.bridge }));
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      });
+    await render(true);
+    term.refreshed = [];
+    await render(false);
+    expect(term.refreshed).toContainEqual([0, term.rows - 1]);
   });
 });
