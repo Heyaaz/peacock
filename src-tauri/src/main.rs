@@ -1,7 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod acp;
+mod agent_core;
 mod automation;
+mod host_exec;
+mod legacy;
+mod lifecycle;
 mod native_ops;
+mod notify;
 mod protocol;
 mod browser;
 mod browser_cdp;
@@ -10,6 +16,7 @@ mod mesh;
 mod onboarding;
 mod quick;
 mod remote;
+mod resources;
 mod updates;
 
 use protocol::{build_abort, build_extension_ui_response, build_prompt, error_json, FrameDecoder};
@@ -28,7 +35,8 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, watch, Mutex as AsyncMutex, Notify};
 
 const STDERR_TAIL_LIMIT: usize = 4000;
-const READY_TIMEOUT: Duration = Duration::from_secs(15);
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_GRACE: Duration = Duration::from_secs(3);
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize)]
@@ -92,6 +100,7 @@ impl Handshake {
 }
 
 struct Session {
+    pid: Option<u32>,
     writer: Arc<AsyncMutex<Option<ChildStdin>>>,
     stderr_tail: StdMutex<String>,
     exit: StdMutex<Option<ExitInfo>>,
@@ -153,7 +162,16 @@ impl Default for AppState {
 impl AppState {
     fn next_session_id(&self) -> String {
         let number = self.next_session.fetch_add(1, Ordering::SeqCst) + 1;
-        format!("n{number}")
+        let mut bytes = [0u8; 8];
+        if getrandom::getrandom(&mut bytes).is_err() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default();
+            bytes = (nanos as u64).to_le_bytes();
+        }
+        let suffix: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("n{suffix}{number}")
     }
 
     fn next_request_id(&self) -> String {
@@ -166,6 +184,18 @@ impl AppState {
             .lock()
             .ok()
             .and_then(|map| map.get(id).cloned())
+    }
+
+    fn session_pids(&self) -> Vec<(String, u32)> {
+        self.sessions
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, session)| session.exited_code().is_none())
+                    .filter_map(|(id, session)| session.pid.map(|pid| (id.clone(), pid)))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn remove_session(&self, id: &str) -> Option<Arc<Session>> {
@@ -514,8 +544,22 @@ async fn native_start(
     model: Option<String>,
     model_preset: Option<String>,
     no_session: Option<bool>,
+    executable: Option<String>,
 ) -> Result<NativeSession, String> {
-    let program = resolve_omp_program()?;
+    let program = match executable.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
+        Some(configured) => {
+            let candidate = PathBuf::from(&configured);
+            if !candidate.is_absolute() || !is_executable_file(&candidate) {
+                return Err(error_json(
+                    "omp_not_found",
+                    format!("configured OMP executable is not an executable file: {configured}"),
+                    "",
+                ));
+            }
+            candidate
+        }
+        None => resolve_omp_program()?,
+    };
     let cwd = resolve_cwd(cwd)?;
     let mut args = omp_start_args(
         &cwd,
@@ -546,6 +590,7 @@ async fn native_start(
                 "",
             )
         })?;
+    let pid = child.id();
     let stdin = child
         .stdin
         .take()
@@ -572,6 +617,7 @@ async fn native_start(
         (id, state.next_request_id())
     };
     let session = Arc::new(Session {
+        pid,
         writer: Arc::new(AsyncMutex::new(Some(stdin))),
         stderr_tail: StdMutex::new(String::new()),
         exit: StdMutex::new(None),
@@ -637,9 +683,9 @@ async fn native_start(
     let wait_app = app.clone();
     let wait_id = id.clone();
     tokio::spawn(async move {
-        let exit_result = loop {
+        let exited = loop {
             if *kill_rx.borrow() {
-                let _ = child.start_kill();
+                break None;
             }
             tokio::select! {
                 result = child.wait() => break Some(result),
@@ -650,13 +696,28 @@ async fn native_start(
                 }
             }
         };
+        let exit_result = match exited {
+            Some(result) => Some(result),
+            None => {
+                wait_session.writer.lock().await.take();
+                if let Some(pid) = child.id() {
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    }
+                }
+                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    Ok(result) => Some(result),
+                    Err(_) => {
+                        let _ = child.start_kill();
+                        Some(child.wait().await)
+                    }
+                }
+            }
+        };
         let code = match &exit_result {
             Some(Ok(status)) => status.code(),
             _ => None,
         };
-        if exit_result.is_none() {
-            drop(child);
-        }
         let _ = stdout_handle.await;
         let _ = stderr_handle.await;
         if let Ok(mut slot) = wait_session.exit.lock() {
@@ -916,17 +977,58 @@ fn main() {
         }
         return;
     }
-    let app = tauri::Builder::default()
+    let smoke = cfg!(debug_assertions) && std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some();
+    let mut builder = tauri::Builder::default();
+    if !smoke {
+        builder = builder.plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance));
+    }
+    let app = builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(quick::plugin())
+        .menu(lifecycle::build_menu)
+        .on_menu_event(lifecycle::handle_menu_event)
+        .on_window_event(lifecycle::handle_window_event)
+        .on_page_load(|webview, payload| {
+            if webview.label() == lifecycle::MAIN_WINDOW
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                lifecycle::reset_renderer_ready(webview.app_handle());
+            }
+        })
+        .manage(lifecycle::LifecycleState::default())
         .manage(AppState::default())
         .manage(browser::BrowserState::default())
         .manage(browser_cdp::CdpState::default())
         .manage(quick::QuickState::default())
         .manage(remote::RemoteState::default())
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(debug_assertions)]
             install_smoke_driver(app);
+            if !native_ops::native_smoke_mode() {
+                legacy::run_on_startup(app.handle());
+            }
+            notify::install(app.handle());
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        lifecycle::deliver_deep_link(&handle, url.as_str());
+                    }
+                });
+            }
+            if !smoke {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = automation::resync_all(&handle).await {
+                        eprintln!("automation startup sync failed: {error}");
+                    }
+                });
+            }
+            if !native_ops::native_smoke_mode() {
+                remote::start_if_enabled(app.handle());
+            }
             #[cfg(unix)]
             {
                 let handle = app.handle().clone();
@@ -963,7 +1065,6 @@ fn main() {
             native_ops::native_store_write,
             native_ops::native_data_dir,
             native_ops::native_reveal_data_folder,
-            native_ops::native_notify,
             native_ops::native_smoke_mode,
             native_ops::native_save_attachment,
             native_ops::native_inspect_workspace,
@@ -997,6 +1098,19 @@ fn main() {
             native_ops::native_onboarding_signin_cancel,
             native_ops::native_open_screen_recording_settings,
             native_ops::native_install_gjc,
+            native_ops::native_workspace_file_info,
+            native_ops::native_save_pasted_image,
+            native_ops::native_exclude_gjc_state,
+            native_ops::native_worktree_prepare,
+            acp::native_acp_available,
+            acp::native_acp_start,
+            acp::native_acp_write,
+            acp::native_acp_stop,
+            resources::native_resource_snapshot,
+            agent_core::native_turn_snapshot,
+            agent_core::native_discard_attachments,
+            agent_core::native_claude_transcript_read,
+            agent_core::native_omp_session_read,
             automation::native_automation_list,
             automation::native_automation_create,
             automation::native_automation_update,
@@ -1004,6 +1118,21 @@ fn main() {
             automation::native_automation_runs,
             automation::native_automation_run_now,
             automation::native_automation_set_enabled,
+            automation::native_automation_resync,
+            lifecycle::native_app_packaged,
+            lifecycle::native_desktop_ready,
+            lifecycle::native_desktop_set_tray,
+            lifecycle::native_desktop_set_badge,
+            lifecycle::native_desktop_prevent_sleep,
+            notify::native_notify_send,
+            notify::native_notify_withdraw,
+            host_exec::native_gjc_run,
+            host_exec::native_gjc_resolve,
+            host_exec::native_locate_tool,
+            host_exec::native_run_probe,
+            host_exec::native_path_info,
+            host_exec::native_gjc_models_file,
+            legacy::native_legacy_info,
             updates::native_app_update_check,
             updates::native_app_update_install,
             updates::native_gjc_update_check,
@@ -1024,6 +1153,12 @@ fn main() {
             remote::native_remote_operation_result,
             remote::native_remote_session_listing,
             remote::native_remote_session_file,
+            remote::native_remote_terminals_sync,
+            remote::native_remote_terminal_output,
+            remote::native_remote_terminal_exit,
+            remote::push::native_remote_push_post,
+            remote::native_remote_host_state,
+            remote::native_remote_operation_ack,
             quick::native_quick_state,
             quick::native_quick_capture,
             quick::native_quick_submit,
@@ -1043,9 +1178,6 @@ fn main() {
             mesh::native_mesh_forward_reply,
             mesh::native_mesh_forward_stop,
             mesh::native_mesh_exec,
-            mesh::native_mesh_hc_open,
-            mesh::native_mesh_hc_write,
-            mesh::native_mesh_hc_kill,
             terminal::terminal_start,
             terminal::terminal_write,
             terminal::terminal_resize,
@@ -1054,11 +1186,15 @@ fn main() {
             terminal::terminal_label,
             terminal::terminal_kill_all,
             terminal::terminal_list,
+            terminal::terminal_hooks_start,
+            terminal::terminal_hook_reply,
+            terminal::terminal_transcript_read,
             browser::native_browser_show,
             browser::native_browser_hide,
             browser::native_browser_close,
             browser::native_browser_command,
             browser::native_browser_snapshot,
+            browser::native_browser_watch_input,
             browser_cdp::native_browser_cdp_grant,
             browser_cdp::native_browser_cdp_revoke,
             browser_cdp::native_browser_cdp_write,
@@ -1079,7 +1215,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|app_handle, event| {
+        lifecycle::handle_run_event(app_handle, &event);
         if let RunEvent::Exit = event {
+            quick::cleanup_captures(app_handle);
+            acp::stop_all();
             app_handle.state::<AppState>().shutdown();
         }
     });
@@ -1108,8 +1247,13 @@ mod tests {
         let state = AppState::default();
         assert_eq!(state.next_request_id(), "g1");
         assert_eq!(state.next_request_id(), "g2");
-        assert_eq!(state.next_session_id(), "n1");
-        assert_eq!(state.next_session_id(), "n2");
+        let first = state.next_session_id();
+        let second = state.next_session_id();
+        assert!(first.starts_with('n') && first.ends_with('1') && first.len() == 18);
+        assert!(second.ends_with('2'));
+        assert_ne!(first, second);
+        let restarted = AppState::default();
+        assert_ne!(restarted.next_session_id(), first);
     }
 
     #[test]
@@ -1187,6 +1331,7 @@ mod tests {
     fn stderr_tail_is_bounded() {
         let (kill_tx, _rx) = watch::channel(false);
         let session = Session {
+            pid: None,
             writer: Arc::new(AsyncMutex::new(None)),
             stderr_tail: StdMutex::new(String::new()),
             exit: StdMutex::new(None),
@@ -1201,5 +1346,28 @@ mod tests {
         assert!(tail.len() <= STDERR_TAIL_LIMIT);
         assert!(tail.ends_with("line-1999\n"));
         assert!(!tail.contains("line-0\n"));
+    }
+
+    #[test]
+    fn session_pids_lists_only_live_sessions_with_a_pid() {
+        let session = |pid: Option<u32>, exited: bool| {
+            let (kill_tx, _rx) = watch::channel(false);
+            Arc::new(Session {
+                pid,
+                writer: Arc::new(AsyncMutex::new(None)),
+                stderr_tail: StdMutex::new(String::new()),
+                exit: StdMutex::new(exited.then_some(ExitInfo { code: Some(0) })),
+                kill_tx,
+                exit_notify: Notify::new(),
+                handshake: Arc::new(Handshake::default()),
+            })
+        };
+        let state = AppState::default();
+        if let Ok(mut map) = state.sessions.lock() {
+            map.insert("live".into(), session(Some(42), false));
+            map.insert("done".into(), session(Some(43), true));
+            map.insert("unknown".into(), session(None, false));
+        }
+        assert_eq!(state.session_pids(), vec![("live".to_string(), 42)]);
     }
 }

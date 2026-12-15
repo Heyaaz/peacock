@@ -1,7 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ImageAttachment } from "../../shared/agent-contract";
-import { parseQuickInputSubmission, type QuickInputCapture, type QuickInputDesktopBridge, type QuickInputShortcutStatus } from "../../shared/quick-input";
+import type { AgentSession, ImageAttachment } from "../../shared/agent-contract";
+import {
+  parseQuickInputSubmission,
+  quickInputProjects,
+  type QuickInputCapture,
+  type QuickInputDesktopBridge,
+  type QuickInputShortcutStatus,
+} from "../../shared/quick-input";
 import { parseNativeError } from "./native-bridge";
 
 interface QuickCaptureResponse {
@@ -90,6 +96,19 @@ export async function syncQuickInputProjects(
   } catch (error) {
     throw parseNativeError(error);
   }
+}
+
+export interface QuickInputProjectSource {
+  listSessions: () => Promise<readonly Pick<AgentSession, "workspace" | "worktree" | "updatedAtMs">[]>;
+  fallbackWorkspace: () => Promise<string>;
+  invokeNative?: typeof invoke;
+}
+
+export async function refreshQuickInputProjects(source: QuickInputProjectSource): Promise<string[]> {
+  const [sessions, fallback] = await Promise.all([source.listSessions(), source.fallbackWorkspace()]);
+  const projects = quickInputProjects(sessions, fallback);
+  await syncQuickInputProjects(projects, source.invokeNative);
+  return projects;
 }
 
 export function parseQuickInputHandoff(raw: unknown): QuickInputHandoff | undefined {

@@ -5,7 +5,7 @@ import type {
   TranscriptRequestSummary,
 } from "../shared/agent-contract.js";
 import { transcriptItemEqual } from "../shared/transcript-item-equal.js";
-import { mergeTranscriptItem } from "./transcript-utils.js";
+import { mergeTranscriptItems } from "./transcript-utils.js";
 
 function currentItemsById(items: readonly TranscriptItem[]): Map<string, TranscriptItem> {
   const byId = new Map<string, TranscriptItem>();
@@ -171,14 +171,11 @@ export function mergeTranscriptPatch(
 ): TranscriptItem[] {
   const currentById = currentItemsById(current);
   const patchById = new Map(patch.map((item) => [item.id, item]));
-  let next = current.map((item) => {
+  const next = current.map((item) => {
     const incoming = patchById.get(item.id);
     return incoming ? reuseEqualCurrentItem(incoming, currentById) : item;
   });
-  for (const item of patch) {
-    if (!currentById.has(item.id)) next = mergeTranscriptItem(next, item);
-  }
-  return next;
+  return mergeTranscriptItems(next, patch.filter((item) => !currentById.has(item.id)));
 }
 
 export function mergeTranscriptTail(

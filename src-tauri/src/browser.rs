@@ -11,8 +11,31 @@ use tauri::{
 const BROWSER_STATE_EVENT: &str = "native:browser-state";
 const BROWSER_WEBVIEW_PREFIX: &str = "browser-pane-";
 const BROWSER_PROFILE: [u8; 16] = *b"peacock-browser!";
+const BROWSER_PERSON_INPUT_EVENT: &str = "native:browser-person-input";
 const ZOOM_MIN: f64 = 0.25;
 const ZOOM_MAX: f64 = 3.0;
+const LOAD_POLL: Duration = Duration::from_millis(400);
+const LOAD_WATCH_LIMIT: Duration = Duration::from_secs(300);
+const LOAD_IDLE_POLLS: u8 = 2;
+const LOAD_FAILED_MESSAGE: &str = "Load failed: the page could not be reached";
+const INPUT_POLL: Duration = Duration::from_millis(300);
+const INPUT_WATCH_LIMIT: Duration = Duration::from_secs(60 * 60);
+const PERSON_INPUT_SCRIPT: &str = r#"(function () {
+  try {
+    if (window.__peacockInputProbe) return;
+    var count = 0;
+    var add = EventTarget.prototype.addEventListener;
+    ["pointerdown", "mousedown", "keydown", "wheel", "touchstart"].forEach(function (type) {
+      add.call(window, type, function (event) {
+        if (event.isTrusted) count += 1;
+      }, { capture: true, passive: true });
+    });
+    Object.defineProperty(window, "__peacockInputProbe", {
+      value: function () { return count; },
+      enumerable: false,
+    });
+  } catch (error) {}
+})();"#;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +107,7 @@ pub(crate) struct PaneEntry {
     pending_move: Option<i8>,
     found: Option<BrowserPaneFoundState>,
     shown: bool,
+    load_token: u64,
 }
 
 impl PaneEntry {
@@ -276,6 +300,255 @@ pub(crate) fn mark_navigating(app: &AppHandle, id: &str, url: &str) {
         pane.error = None;
     });
     emit_state(app, id);
+    watch_load(app, id);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NavState {
+    can_go_back: bool,
+    can_go_forward: bool,
+    loading: bool,
+}
+
+#[cfg(target_os = "macos")]
+async fn read_nav_state(webview: &Webview) -> Option<NavState> {
+    use objc2_web_kit::WKWebView;
+    let (sender, receiver) = tokio::sync::oneshot::channel::<Option<NavState>>();
+    webview
+        .with_webview(move |platform| {
+            let state = unsafe {
+                let pointer = platform.inner() as *mut WKWebView;
+                if pointer.is_null() {
+                    None
+                } else {
+                    let view = &*pointer;
+                    Some(NavState {
+                        can_go_back: view.canGoBack(),
+                        can_go_forward: view.canGoForward(),
+                        loading: view.isLoading(),
+                    })
+                }
+            };
+            let _ = sender.send(state);
+        })
+        .ok()?;
+    tokio::time::timeout(Duration::from_secs(2), receiver)
+        .await
+        .ok()?
+        .ok()?
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn read_nav_state(_webview: &Webview) -> Option<NavState> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn reload_from_origin(webview: &Webview) -> Result<(), String> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_web_kit::WKWebView;
+    webview
+        .with_webview(|platform| unsafe {
+            let pointer = platform.inner() as *mut WKWebView;
+            if pointer.is_null() {
+                return;
+            }
+            let view = &*pointer;
+            let _: *mut AnyObject = msg_send![view, reloadFromOrigin];
+        })
+        .map_err(|error| format!("reload browser pane from its origin: {error}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reload_from_origin(webview: &Webview) -> Result<(), String> {
+    webview
+        .eval("window.location.reload()")
+        .map_err(|error| format!("reload browser pane: {error}"))
+}
+
+async fn refresh_history(app: &AppHandle, id: &str) {
+    let Ok(webview) = current_webview(app, id) else {
+        return;
+    };
+    let Some(nav) = read_nav_state(&webview).await else {
+        return;
+    };
+    update_pane(app, id, |pane| {
+        pane.can_go_back = nav.can_go_back;
+        pane.can_go_forward = nav.can_go_forward;
+    });
+    emit_state(app, id);
+}
+
+pub(crate) struct LoadWatch {
+    idle_polls: u8,
+}
+
+impl LoadWatch {
+    pub(crate) fn new() -> Self {
+        Self { idle_polls: 0 }
+    }
+
+    pub(crate) fn failed(&mut self, webview_loading: bool) -> bool {
+        if webview_loading {
+            self.idle_polls = 0;
+            return false;
+        }
+        self.idle_polls = self.idle_polls.saturating_add(1);
+        self.idle_polls >= LOAD_IDLE_POLLS
+    }
+}
+
+fn watch_load(app: &AppHandle, id: &str) {
+    let mut token = 0;
+    update_pane(app, id, |pane| {
+        pane.load_token = pane.load_token.wrapping_add(1);
+        token = pane.load_token;
+    });
+    if token == 0 {
+        return;
+    }
+    let app = app.clone();
+    let id = id.to_string();
+    tauri::async_runtime::spawn(async move {
+        run_load_watch(app, id, token).await;
+    });
+}
+
+async fn run_load_watch(app: AppHandle, id: String, token: u64) {
+    let started = std::time::Instant::now();
+    let mut watch = LoadWatch::new();
+    loop {
+        tokio::time::sleep(LOAD_POLL).await;
+        if started.elapsed() > LOAD_WATCH_LIMIT {
+            return;
+        }
+        let current = {
+            let state = app.state::<BrowserState>();
+            let Ok(panes) = state.panes.lock() else {
+                return;
+            };
+            panes
+                .get(&id)
+                .filter(|pane| pane.load_token == token && pane.loading)
+                .map(|pane| pane.webview.clone())
+        };
+        let Some(webview) = current else {
+            return;
+        };
+        let Some(nav) = read_nav_state(&webview).await else {
+            return;
+        };
+        if !watch.failed(nav.loading) {
+            continue;
+        }
+        let mut applied = false;
+        update_pane(&app, &id, |pane| {
+            if pane.load_token == token && pane.loading {
+                pane.loading = false;
+                pane.error = Some(LOAD_FAILED_MESSAGE.to_string());
+                pane.can_go_back = nav.can_go_back;
+                pane.can_go_forward = nav.can_go_forward;
+                applied = true;
+            }
+        });
+        if applied {
+            emit_state(&app, &id);
+        }
+        return;
+    }
+}
+
+static INPUT_WATCHES: std::sync::LazyLock<Mutex<HashMap<String, u64>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static INPUT_WATCH_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn read_input_count(webview: &Webview) -> Option<u64> {
+    let (sender, receiver) = tokio::sync::oneshot::channel::<Option<u64>>();
+    let slot = std::sync::Arc::new(Mutex::new(Some(sender)));
+    let callback_slot = slot.clone();
+    webview
+        .eval_with_callback(
+            "(function(){try{return typeof window.__peacockInputProbe==='function'?window.__peacockInputProbe():0;}catch(e){return 0;}})()",
+            move |raw| {
+                let value = serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .and_then(|value| value.as_u64());
+                if let Some(sender) = callback_slot.lock().ok().and_then(|mut guard| guard.take()) {
+                    let _ = sender.send(value);
+                }
+            },
+        )
+        .ok()?;
+    tokio::time::timeout(Duration::from_secs(2), receiver)
+        .await
+        .ok()?
+        .ok()?
+}
+
+pub(crate) fn person_input_detected(baseline: &mut u64, count: u64) -> bool {
+    if count < *baseline {
+        *baseline = count;
+        return false;
+    }
+    count > *baseline
+}
+
+async fn run_input_watch(app: AppHandle, id: String, token: u64) {
+    let started = std::time::Instant::now();
+    let mut baseline: Option<u64> = None;
+    loop {
+        let active = INPUT_WATCHES
+            .lock()
+            .map(|watches| watches.get(&id) == Some(&token))
+            .unwrap_or(false);
+        if !active || started.elapsed() > INPUT_WATCH_LIMIT {
+            break;
+        }
+        let Ok(webview) = current_webview(&app, &id) else {
+            break;
+        };
+        if let Some(count) = read_input_count(&webview).await {
+            match baseline.as_mut() {
+                None => baseline = Some(count),
+                Some(known) => {
+                    if person_input_detected(known, count) {
+                        let _ = app.emit(BROWSER_PERSON_INPUT_EVENT, serde_json::json!({ "id": id }));
+                        break;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(INPUT_POLL).await;
+    }
+    if let Ok(mut watches) = INPUT_WATCHES.lock() {
+        if watches.get(&id) == Some(&token) {
+            watches.remove(&id);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn native_browser_watch_input(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    pane_label(&id)?;
+    let token = INPUT_WATCH_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    {
+        let mut watches = INPUT_WATCHES
+            .lock()
+            .map_err(|_| "input watch registry unavailable".to_string())?;
+        if on {
+            watches.insert(id.clone(), token);
+        } else {
+            watches.remove(&id);
+        }
+    }
+    if on {
+        tauri::async_runtime::spawn(async move {
+            run_input_watch(app, id, token).await;
+        });
+    }
+    Ok(())
 }
 
 pub(crate) async fn capture_pane_snapshot(
@@ -423,97 +696,17 @@ pub(crate) fn parse_js_result(raw: &str) -> Option<Value> {
     }
 }
 
-const FIND_SCRIPT: &str = r#"(function () {
-  try {
-    var text = __TEXT__;
-    var forward = __FORWARD__;
-    var next = __NEXT__;
-    var query = String(text).toLocaleLowerCase();
-    var state = window.__peacockPaneFind;
-    var nodes = [];
-    var tree = document.createTreeWalker(
-      document.body || document.documentElement,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode: function (node) {
-          var parent = node.parentElement;
-          if (!parent) return NodeFilter.FILTER_REJECT;
-          if (parent.closest("script, style, noscript, textarea")) return NodeFilter.FILTER_REJECT;
-          return node.nodeValue && node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-        }
-      }
-    );
-    while (tree.nextNode()) nodes.push(tree.currentNode);
-    function matchesIn(node) {
-      var value = node.nodeValue.toLocaleLowerCase();
-      var positions = [];
-      var cursor = 0;
-      while (query && cursor <= value.length) {
-        var found = value.indexOf(query, cursor);
-        if (found === -1) break;
-        positions.push(found);
-        cursor = found + query.length;
-      }
-      return positions;
+const FIND_SCRIPT: &str = include_str!("browser_find.js");
+
+const STOP_FIND_SCRIPT: &str = r#"try {
+  var state = window.__peacockPaneFind;
+  if (state && state.docs) {
+    for (var index = 0; index < state.docs.length; index += 1) {
+      try { state.docs[index].defaultView.CSS.highlights.delete("peacock-find"); } catch (error) {}
     }
-    var total = 0;
-    var counts = [];
-    for (var index = 0; index < nodes.length; index += 1) {
-      var positions = matchesIn(nodes[index]);
-      counts.push(positions);
-      total += positions.length;
-    }
-    if (total === 0) {
-      window.__peacockPaneFind = { query: query, index: -1, total: 0 };
-      return { active: 0, total: 0 };
-    }
-    var activeIndex;
-    if (next && state && state.query === query && typeof state.index === "number" && state.total === total) {
-      activeIndex = state.index + (forward ? 1 : -1);
-    } else if (next && state && state.query === query && typeof state.index === "number") {
-      activeIndex = state.index + (forward ? 1 : -1);
-    } else {
-      activeIndex = forward ? 0 : total - 1;
-    }
-    activeIndex = ((activeIndex % total) + total) % total;
-    var remaining = activeIndex;
-    for (var nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
-      var nodeMatches = counts[nodeIndex];
-      if (remaining >= nodeMatches.length) {
-        remaining -= nodeMatches.length;
-        continue;
-      }
-      var node = nodes[nodeIndex];
-      var value = node.nodeValue;
-      var lower = value.toLocaleLowerCase();
-      var cursor = 0;
-      var position = -1;
-      for (var matchIndex = 0; matchIndex <= remaining; matchIndex += 1) {
-        position = lower.indexOf(query, cursor);
-        cursor = position + query.length;
-      }
-      if (position >= 0) {
-        var range = document.createRange();
-        range.setStart(node, position);
-        range.setEnd(node, Math.min(value.length, position + query.length));
-        var selection = window.getSelection();
-        if (selection) {
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
-        var parent = node.parentElement;
-        if (parent && typeof parent.scrollIntoView === "function") {
-          parent.scrollIntoView({ block: "center", inline: "nearest" });
-        }
-      }
-      break;
-    }
-    window.__peacockPaneFind = { query: query, index: activeIndex, total: total };
-    return { active: activeIndex + 1, total: total };
-  } catch (error) {
-    return { active: 0, total: 0 };
   }
-})()"#;
+  window.__peacockPaneFind = null;
+} catch (error) {}"#;
 
 fn build_find_script(text: &str, forward: bool, next: bool) -> String {
     let encoded = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
@@ -587,7 +780,8 @@ pub async fn native_browser_show(
     let title_id = id.clone();
 
     let builder = WebviewBuilder::new(label.clone(), WebviewUrl::External(target.clone()))
-        .data_directory(profile_dir);
+        .data_directory(profile_dir)
+        .initialization_script(PERSON_INPUT_SCRIPT);
     let builder = if smoke {
         builder.incognito(true)
     } else {
@@ -633,6 +827,15 @@ pub async fn native_browser_show(
                 let _ = webview.set_zoom(factor);
             }
             emit_state(&app_load, &load_id);
+            if started {
+                watch_load(&app_load, &load_id);
+            } else {
+                let refresh_app = app_load.clone();
+                let refresh_id = load_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    refresh_history(&refresh_app, &refresh_id).await;
+                });
+            }
         })
         .on_document_title_changed(move |_webview, title| {
             let next_title = title.trim().to_string();
@@ -677,10 +880,12 @@ pub async fn native_browser_show(
                 pending_move: None,
                 found: None,
                 shown: true,
+                load_token: 0,
             },
         );
     }
     emit_state(&app, &id);
+    watch_load(&app, &id);
     Ok(())
 }
 
@@ -736,7 +941,7 @@ pub(crate) fn current_webview(app: &AppHandle, id: &str) -> Result<Webview, Stri
 }
 
 fn stop_find(app: &AppHandle, id: &str, webview: &Webview) -> Result<(), String> {
-    let _ = webview.eval("try { window.__peacockPaneFind = null; } catch (error) {}");
+    let _ = webview.eval(STOP_FIND_SCRIPT);
     update_pane(app, id, |pane| pane.found = None);
     emit_state(app, id);
     Ok(())
@@ -768,6 +973,7 @@ pub fn native_browser_command(
                 .navigate(target)
                 .map_err(|error| format!("navigate browser pane: {error}"))?;
             emit_state(&app, &id);
+            watch_load(&app, &id);
         }
         BrowserCommand::Back => {
             update_pane(&app, &id, |pane| {
@@ -798,6 +1004,7 @@ pub fn native_browser_command(
                 .reload()
                 .map_err(|error| format!("reload browser pane: {error}"))?;
             emit_state(&app, &id);
+            watch_load(&app, &id);
         }
         BrowserCommand::HardReload => {
             update_pane(&app, &id, |pane| {
@@ -805,10 +1012,9 @@ pub fn native_browser_command(
                 pane.error = None;
                 pane.pending_move = Some(2);
             });
-            webview
-                .eval("window.location.reload()")
-                .map_err(|error| format!("reload browser pane: {error}"))?;
+            reload_from_origin(&webview)?;
             emit_state(&app, &id);
+            watch_load(&app, &id);
         }
         BrowserCommand::Stop => {
             webview
@@ -952,5 +1158,55 @@ mod tests {
         assert!(!script.contains("__TEXT__"));
         assert!(!script.contains("__FORWARD__"));
         assert!(!script.contains("__NEXT__"));
+    }
+
+    #[test]
+    fn find_script_is_embedded_and_clears_previous_highlights() {
+        let script = build_find_script("needle", false, true);
+        assert!(script.contains("\"needle\""));
+        assert!(script.contains("peacock-find"));
+        assert!(script.contains("__peacockPaneFind"));
+        assert!(STOP_FIND_SCRIPT.contains("peacock-find"));
+        assert!(STOP_FIND_SCRIPT.contains("__peacockPaneFind = null"));
+    }
+
+    #[test]
+    fn load_watch_reports_failure_only_after_consecutive_idle_polls() {
+        let mut watch = LoadWatch::new();
+        assert!(!watch.failed(true));
+        assert!(!watch.failed(false));
+        assert!(watch.failed(false));
+    }
+
+    #[test]
+    fn load_watch_resets_when_the_webview_is_loading_again() {
+        let mut watch = LoadWatch::new();
+        assert!(!watch.failed(false));
+        assert!(!watch.failed(true));
+        assert!(!watch.failed(false));
+        assert!(watch.failed(false));
+    }
+
+    #[test]
+    fn person_input_requires_a_higher_trusted_event_count() {
+        let mut baseline = 3;
+        assert!(!person_input_detected(&mut baseline, 3));
+        assert!(person_input_detected(&mut baseline, 4));
+    }
+
+    #[test]
+    fn person_input_rebases_after_the_page_reloads() {
+        let mut baseline = 9;
+        assert!(!person_input_detected(&mut baseline, 0));
+        assert_eq!(baseline, 0);
+        assert!(person_input_detected(&mut baseline, 1));
+    }
+
+    #[test]
+    fn person_input_probe_only_counts_trusted_events() {
+        assert!(PERSON_INPUT_SCRIPT.contains("event.isTrusted"));
+        assert!(PERSON_INPUT_SCRIPT.contains("__peacockInputProbe"));
+        assert!(PERSON_INPUT_SCRIPT.contains("pointerdown"));
+        assert!(PERSON_INPUT_SCRIPT.contains("keydown"));
     }
 }

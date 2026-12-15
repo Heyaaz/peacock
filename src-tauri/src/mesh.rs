@@ -3,7 +3,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::os::unix::process::ExitStatusExt;
@@ -89,6 +89,77 @@ struct WsHandle {
 static MESH_SOCKETS: LazyLock<Mutex<HashMap<String, WsHandle>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+const RETIRED_GENERATION_LIMIT: usize = 16;
+
+#[derive(Default)]
+struct GenerationState {
+    current: Option<String>,
+    retired: VecDeque<String>,
+}
+
+static MESH_GENERATION: LazyLock<Mutex<GenerationState>> =
+    LazyLock::new(|| Mutex::new(GenerationState::default()));
+
+fn adopt_in(state: &Mutex<GenerationState>, generation: &str) -> Result<bool, String> {
+    if !valid_socket_id(generation) {
+        return Err("invalid mesh generation".into());
+    }
+    let mut state = state
+        .lock()
+        .map_err(|_| "mesh generation registry unavailable".to_string())?;
+    if state.current.as_deref() == Some(generation) {
+        return Ok(false);
+    }
+    if state.retired.iter().any(|value| value == generation) {
+        return Err("mesh generation is stale".into());
+    }
+    let previous = state.current.replace(generation.to_string());
+    let replaced = previous.is_some();
+    if let Some(previous) = previous {
+        state.retired.push_back(previous);
+        while state.retired.len() > RETIRED_GENERATION_LIMIT {
+            state.retired.pop_front();
+        }
+    }
+    Ok(replaced)
+}
+
+fn adopt_generation(generation: Option<&str>) -> Result<(), String> {
+    let Some(generation) = generation else {
+        return Ok(());
+    };
+    if adopt_in(&MESH_GENERATION, generation)? {
+        sweep_registries(&MESH_SOCKETS, &MESH_FORWARDS, &MESH_FORWARD_REPLIES);
+    }
+    Ok(())
+}
+
+fn sweep_registries(
+    sockets: &Mutex<HashMap<String, WsHandle>>,
+    forwards: &Mutex<HashMap<String, ForwardEntry>>,
+    replies: &Mutex<HashMap<String, oneshot::Sender<ForwardReply>>>,
+) {
+    let stale_sockets: Vec<WsHandle> = match sockets.lock() {
+        Ok(mut registry) => registry.drain().map(|(_, handle)| handle).collect(),
+        Err(_) => Vec::new(),
+    };
+    for handle in stale_sockets {
+        let _ = handle
+            .tx
+            .send(WsControl::Close(Some(1001), "renderer reloaded".into()));
+    }
+    let stale_forwards: Vec<ForwardEntry> = match forwards.lock() {
+        Ok(mut registry) => registry.drain().map(|(_, entry)| entry).collect(),
+        Err(_) => Vec::new(),
+    };
+    for entry in stale_forwards {
+        entry.abort.abort();
+    }
+    if let Ok(mut registry) = replies.lock() {
+        registry.clear();
+    }
+}
+
 fn emit_ws(app: &AppHandle, event: MeshWsEvent) {
     let _ = app.emit("native:mesh-ws", event);
 }
@@ -125,10 +196,12 @@ pub async fn native_mesh_ws_open(
     app: AppHandle,
     socket_id: String,
     url: String,
+    generation: Option<String>,
 ) -> Result<(), String> {
     if !valid_socket_id(&socket_id) {
         return Err("invalid mesh socket id".into());
     }
+    adopt_generation(generation.as_deref())?;
     if !valid_ws_url(&url) {
         return Err("invalid relay WebSocket URL".into());
     }
@@ -599,10 +672,12 @@ pub async fn native_mesh_forward_start(
     app: AppHandle,
     forward_id: String,
     remote_port: u16,
+    generation: Option<String>,
 ) -> Result<Value, String> {
     if !valid_socket_id(&forward_id) {
         return Err("invalid forward id".into());
     }
+    adopt_generation(generation.as_deref())?;
     if remote_port == 0 {
         return Err("invalid remote port".into());
     }
@@ -737,17 +812,14 @@ fn valid_header_value(value: &str) -> bool {
     value.len() <= 8192 && !value.chars().any(|character| character == '\r' || character == '\n' || character == '\0')
 }
 
-fn header_value_text(value: &Value) -> Option<String> {
+fn header_value_lines(value: &Value) -> Vec<String> {
     match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Array(items) => {
-            let parts: Vec<String> = items
-                .iter()
-                .filter_map(|item| item.as_str().map(|text| text.to_string()))
-                .collect();
-            Some(parts.join(", "))
-        }
-        _ => None,
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -873,58 +945,41 @@ async fn handle_forward_connection(
     let _ = write_http_response(&mut stream, response).await;
 }
 
-async fn write_http_response(stream: &mut TcpStream, response: ForwardReply) -> std::io::Result<()> {
+fn response_head(response: &ForwardReply) -> String {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\n",
         response.status,
         reason_phrase(response.status)
     );
-    if let Value::Object(headers) = response.headers {
+    if let Value::Object(headers) = &response.headers {
         for (name, value) in headers {
             let lower = name.to_ascii_lowercase();
             if lower == "transfer-encoding" || lower == "connection" || lower == "content-length" {
                 continue;
             }
-            if !valid_header_name(&name) {
+            if !valid_header_name(name) {
                 continue;
             }
-            let Some(text) = header_value_text(&value) else {
-                continue;
-            };
-            if !valid_header_value(&text) {
-                continue;
+            for text in header_value_lines(value) {
+                if !valid_header_value(&text) {
+                    continue;
+                }
+                head.push_str(&format!("{name}: {text}\r\n"));
             }
-            head.push_str(&format!("{name}: {text}\r\n"));
         }
     }
     head.push_str(&format!(
         "content-length: {}\r\nconnection: close\r\n\r\n",
         response.body.len()
     ));
+    head
+}
+
+async fn write_http_response(stream: &mut TcpStream, response: ForwardReply) -> std::io::Result<()> {
+    let head = response_head(&response);
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(&response.body).await?;
     stream.shutdown().await
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct MeshHcEvent {
-    process_id: String,
-    kind: &'static str,
-    data: Option<String>,
-    code: Option<i32>,
-}
-
-struct HcProcessHandle {
-    tx: mpsc::UnboundedSender<Vec<u8>>,
-    kill_tx: tokio::sync::watch::Sender<bool>,
-}
-
-static MESH_HC_PROCESSES: LazyLock<Mutex<HashMap<String, HcProcessHandle>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn emit_hc(app: &AppHandle, event: MeshHcEvent) {
-    let _ = app.emit("native:mesh-hc", event);
 }
 
 #[tauri::command]
@@ -934,6 +989,28 @@ pub async fn native_mesh_exec(
     env: Option<HashMap<String, String>>,
     input: Option<String>,
     timeout: Option<u64>,
+) -> Result<Value, String> {
+    let login_path = tokio::task::spawn_blocking(crate::login_shell_path)
+        .await
+        .ok()
+        .flatten();
+    run_exec(argv, cwd, env, input, timeout, login_path).await
+}
+
+fn exec_path(login_path: Option<String>, env: Option<&HashMap<String, String>>) -> Option<String> {
+    if env.is_some_and(|values| values.contains_key("PATH")) {
+        return None;
+    }
+    login_path.filter(|value| !value.is_empty() && !value.contains('\0'))
+}
+
+async fn run_exec(
+    argv: Vec<String>,
+    cwd: Option<String>,
+    env: Option<HashMap<String, String>>,
+    input: Option<String>,
+    timeout: Option<u64>,
+    login_path: Option<String>,
 ) -> Result<Value, String> {
     if argv.is_empty() || argv.len() > 256 || argv.iter().any(|arg| arg.contains('\0') || arg.len() > 65536) {
         return Err("invalid exec argv".into());
@@ -960,6 +1037,9 @@ pub async fn native_mesh_exec(
         .kill_on_drop(true);
     if let Some(directory) = cwd.as_deref() {
         command.current_dir(directory);
+    }
+    if let Some(path) = exec_path(login_path, env.as_ref()) {
+        command.env("PATH", path);
     }
     if let Some(values) = env.as_ref() {
         for (key, value) in values {
@@ -1010,168 +1090,152 @@ pub async fn native_mesh_exec(
     }
 }
 
-#[tauri::command]
-pub async fn native_mesh_hc_open(
-    app: AppHandle,
-    process_id: String,
-    program: String,
-) -> Result<(), String> {
-    if !valid_socket_id(&process_id) {
-        return Err("invalid hc process id".into());
-    }
-    if program.is_empty() || program.len() > 4096 || !Path::new(&program).is_file() {
-        return Err("hc executable is not available".into());
-    }
-    {
-        let processes = MESH_HC_PROCESSES
-            .lock()
-            .map_err(|_| "hc registry unavailable".to_string())?;
-        if processes.contains_key(&process_id) {
-            return Err("hc process already exists".into());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn reply(headers: Value) -> ForwardReply {
+        ForwardReply {
+            status: 200,
+            headers,
+            body: b"ok".to_vec(),
         }
     }
-    let mut command = Command::new(&program);
-    command
-        .arg("connect")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env_clear();
-    for (key, value) in crate::omp_child_environment() {
-        command.env(key, value);
+
+    #[test]
+    fn response_head_writes_each_set_cookie_on_its_own_line() {
+        let head = response_head(&reply(json!({
+            "set-cookie": ["a=1; Path=/", "b=2; HttpOnly"],
+            "content-type": "text/plain",
+            "connection": "keep-alive",
+            "content-length": "999",
+        })));
+        let lines: Vec<&str> = head.split("\r\n").collect();
+        assert_eq!(lines[0], "HTTP/1.1 200 OK");
+        assert!(lines.contains(&"set-cookie: a=1; Path=/"));
+        assert!(lines.contains(&"set-cookie: b=2; HttpOnly"));
+        assert!(lines.contains(&"content-type: text/plain"));
+        assert!(!head.contains("keep-alive"));
+        assert!(!head.contains("999"));
+        assert!(head.ends_with("content-length: 2\r\nconnection: close\r\n\r\n"));
     }
-    if let Ok(session) = std::env::var("HC_SESSION") {
-        if !session.trim().is_empty() {
-            command.env("HC_SESSION", session);
-        }
+
+    #[test]
+    fn response_head_drops_unsafe_header_values() {
+        let head = response_head(&reply(json!({
+            "x-ok": "fine",
+            "x-bad": "a\r\nInjected: yes",
+            "x-list": ["good", "bad\nvalue"],
+        })));
+        assert!(head.contains("x-ok: fine"));
+        assert!(head.contains("x-list: good"));
+        assert!(!head.contains("Injected"));
+        assert!(!head.contains("bad"));
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("start hc connect: {error}"))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "hc stdin unavailable".to_string())?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "hc stdout unavailable".to_string())?;
-    let mut stderr = child.stderr.take();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (kill_tx, mut kill_rx) = tokio::sync::watch::channel(false);
-    {
-        let mut processes = MESH_HC_PROCESSES
-            .lock()
-            .map_err(|_| "hc registry unavailable".to_string())?;
-        processes.insert(
-            process_id.clone(),
-            HcProcessHandle {
-                tx: tx.clone(),
-                kill_tx,
+
+    #[test]
+    fn exec_path_yields_to_an_explicit_path_in_the_request_environment() {
+        let mut env = HashMap::new();
+        env.insert("PATH".to_string(), "/custom".to_string());
+        assert_eq!(exec_path(Some("/login".into()), Some(&env)), None);
+        assert_eq!(
+            exec_path(Some("/login".into()), None),
+            Some("/login".to_string())
+        );
+        assert_eq!(exec_path(Some(String::new()), None), None);
+        assert_eq!(exec_path(None, None), None);
+    }
+
+    #[tokio::test]
+    async fn exec_finds_commands_through_the_login_path() {
+        let directory = std::env::temp_dir().join(format!(
+            "peacock-mesh-exec-{}-{}",
+            std::process::id(),
+            FORWARD_SEQUENCE.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let probe = directory.join("peacock-login-probe");
+        fs::write(&probe, "#!/bin/sh\nprintf probe-ok\n").unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+        let login = format!("{}:/usr/bin:/bin", directory.display());
+        let found = run_exec(
+            vec!["peacock-login-probe".into()],
+            None,
+            None,
+            None,
+            Some(5),
+            Some(login.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found["code"], json!(0));
+        assert_eq!(
+            STANDARD.decode(found["stdout"].as_str().unwrap()).unwrap(),
+            b"probe-ok"
+        );
+        let missing = run_exec(
+            vec!["peacock-login-probe".into()],
+            None,
+            None,
+            None,
+            Some(5),
+            None,
+        )
+        .await;
+        assert!(missing.is_err());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_new_generation_retires_the_previous_one() {
+        let state = Mutex::new(GenerationState::default());
+        assert_eq!(adopt_in(&state, "gen-1"), Ok(false));
+        assert_eq!(adopt_in(&state, "gen-1"), Ok(false));
+        assert_eq!(adopt_in(&state, "gen-2"), Ok(true));
+        assert_eq!(
+            adopt_in(&state, "gen-1"),
+            Err("mesh generation is stale".to_string())
+        );
+        assert_eq!(adopt_in(&state, "gen-2"), Ok(false));
+        assert!(adopt_in(&state, "bad generation").is_err());
+    }
+
+    #[tokio::test]
+    async fn sweeping_closes_sockets_and_stops_forward_listeners() {
+        let sockets: Mutex<HashMap<String, WsHandle>> = Mutex::new(HashMap::new());
+        let forwards: Mutex<HashMap<String, ForwardEntry>> = Mutex::new(HashMap::new());
+        let replies: Mutex<HashMap<String, oneshot::Sender<ForwardReply>>> =
+            Mutex::new(HashMap::new());
+        let (tx, mut rx) = mpsc::unbounded_channel::<WsControl>();
+        sockets.lock().unwrap().insert("s1".into(), WsHandle { tx });
+        let listener = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        forwards.lock().unwrap().insert(
+            "f1".into(),
+            ForwardEntry {
+                local_url: "http://127.0.0.1:1".into(),
+                local_port: 1,
+                abort: listener.abort_handle(),
             },
         );
-    }
-    let task_app = app.clone();
-    let task_id = process_id.clone();
-    tokio::spawn(async move {
-        let writer = tokio::spawn(async move {
-            while let Some(bytes) = rx.recv().await {
-                if stdin.write_all(&bytes).await.is_err() {
-                    break;
-                }
-                if stdin.flush().await.is_err() {
-                    break;
-                }
-            }
-        });
-        let output_app = task_app.clone();
-        let output_id = task_id.clone();
-        let reader = tokio::spawn(async move {
-            let mut buffer = [0u8; 8192];
-            loop {
-                match stdout.read(&mut buffer).await {
-                    Ok(0) => break,
-                    Ok(count) => emit_hc(
-                        &output_app,
-                        MeshHcEvent {
-                            process_id: output_id.clone(),
-                            kind: "data",
-                            data: Some(STANDARD.encode(&buffer[..count])),
-                            code: None,
-                        },
-                    ),
-                    Err(_) => break,
-                }
-            }
-        });
-        if let Some(mut error_stream) = stderr.take() {
-            tokio::spawn(async move {
-                let mut buffer = [0u8; 4096];
-                loop {
-                    match error_stream.read(&mut buffer).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {}
-                    }
-                }
-            });
-        }
-        let exit_code = tokio::select! {
-            _ = kill_rx.changed() => {
-                let _ = child.kill().await;
-                let status = child.wait().await.ok();
-                status.and_then(|value| value.code())
-            }
-            status = child.wait() => {
-                status.ok().and_then(|value| value.code())
-            }
-        };
-        if let Ok(mut processes) = MESH_HC_PROCESSES.lock() {
-            processes.remove(&task_id);
-        }
-        let _ = writer.await;
-        let _ = reader.await;
-        emit_hc(
-            &task_app,
-            MeshHcEvent {
-                process_id: task_id,
-                kind: "exit",
-                data: None,
-                code: exit_code,
-            },
-        );
-    });
-    Ok(())
-}
+        let (reply_tx, reply_rx) = oneshot::channel::<ForwardReply>();
+        replies.lock().unwrap().insert("r1".into(), reply_tx);
 
-#[tauri::command]
-pub fn native_mesh_hc_write(process_id: String, data: String) -> Result<(), String> {
-    let sender = {
-        let processes = MESH_HC_PROCESSES
-            .lock()
-            .map_err(|_| "hc registry unavailable".to_string())?;
-        processes
-            .get(&process_id)
-            .map(|handle| handle.tx.clone())
-            .ok_or_else(|| "hc process is not open".to_string())?
-    };
-    let bytes = STANDARD
-        .decode(data.as_bytes())
-        .map_err(|error| format!("invalid hc input: {error}"))?;
-    sender
-        .send(bytes)
-        .map_err(|_| "hc process is closed".to_string())
-}
+        sweep_registries(&sockets, &forwards, &replies);
 
-#[tauri::command]
-pub fn native_mesh_hc_kill(process_id: String) -> Result<(), String> {
-    let handle = {
-        let mut processes = MESH_HC_PROCESSES
-            .lock()
-            .map_err(|_| "hc registry unavailable".to_string())?;
-        processes.remove(&process_id)
-    };
-    if let Some(handle) = handle {
-        let _ = handle.kill_tx.send(true);
+        assert!(sockets.lock().unwrap().is_empty());
+        assert!(forwards.lock().unwrap().is_empty());
+        assert!(replies.lock().unwrap().is_empty());
+        match rx.recv().await {
+            Some(WsControl::Close(code, reason)) => {
+                assert_eq!(code, Some(1001));
+                assert_eq!(reason, "renderer reloaded");
+            }
+            _ => panic!("the socket should have been told to close"),
+        }
+        assert!(listener.await.unwrap_err().is_cancelled());
+        assert!(reply_rx.await.is_err());
     }
-    Ok(())
 }

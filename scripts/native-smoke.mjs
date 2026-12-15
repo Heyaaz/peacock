@@ -11,6 +11,40 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const args = process.argv.slice(2);
 const realStart = args.includes("--real-start");
 const browserMode = args.includes("--browser");
+const measure = args.includes("--measure");
+
+async function run(command, argv) {
+  const { execFile } = await import("node:child_process");
+  return new Promise((resolve) => {
+    execFile(command, argv, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => resolve(error ? "" : String(stdout)));
+  });
+}
+
+async function webkitPids() {
+  const out = await run("ps", ["-axo", "pid=,comm="]);
+  return new Set(out.split("\n").map((line) => line.trim()).filter((line) => /com\.apple\.WebKit\./u.test(line)).map((line) => Number(line.split(/\s+/u)[0])));
+}
+
+async function footprint(pid) {
+  const out = await run("vmmap", ["--summary", String(pid)]);
+  const match = out.match(/Physical footprint:\s+([\d.]+)([KMG])/u);
+  if (!match) return null;
+  const scale = { K: 1 / 1024, M: 1, G: 1024 }[match[2]];
+  return Number((Number(match[1]) * scale).toFixed(1));
+}
+
+async function measureApp(pid, before) {
+  const after = await webkitPids();
+  const helpers = [...after].filter((id) => !before.has(id));
+  const names = await run("ps", ["-o", "pid=,comm=", "-p", [pid, ...helpers].join(",")]);
+  const rows = [];
+  for (const line of names.split("\n").map((entry) => entry.trim()).filter(Boolean)) {
+    const id = Number(line.split(/\s+/u)[0]);
+    rows.push({ pid: id, name: line.slice(String(id).length).trim().split("/").pop(), footprintMiB: await footprint(id) });
+  }
+  const total = rows.reduce((sum, row) => sum + (row.footprintMiB ?? 0), 0);
+  return { rows, totalMiB: Number(total.toFixed(1)) };
+}
 const appFlag = args.indexOf("--app");
 const appBinary = appFlag >= 0 && args[appFlag + 1]
   ? path.resolve(args[appFlag + 1])
@@ -131,9 +165,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `;
 
 let fakeOmpPath = null;
-let tempDir = null;
+const tempDir = await mkdtemp(path.join(os.tmpdir(), "peacock-native-smoke-"));
 if (!realStart) {
-  tempDir = await mkdtemp(path.join(os.tmpdir(), "peacock-native-smoke-"));
   fakeOmpPath = path.join(tempDir, "fake-omp");
   await writeFile(fakeOmpPath, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeOmpPath + ".mjs")} "$@"\n`);
   await writeFile(fakeOmpPath + ".mjs", fakeOmp);
@@ -287,6 +320,7 @@ function parseReport(body) {
   }
 }
 
+const webkitBefore = measure ? await webkitPids() : new Set();
 const result = await new Promise((resolve) => {
   let child = null;
   let output = "";
@@ -298,6 +332,7 @@ const result = await new Promise((resolve) => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
+    if (measure && child && child.exitCode === null) value = { ...value, memory: await measureApp(child.pid, webkitBefore) };
     if (child && child.exitCode === null) {
       const exited = once(child, "exit");
       child.kill("SIGTERM");

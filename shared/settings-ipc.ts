@@ -44,6 +44,7 @@ export interface SystemInfo {
   userData: string;
   migration?: { from: string; migratedAt: string; files: number; bytes: number };
   legacyUserData?: string;
+  legacyImportNotes?: string[];
   herdrCore?: { session: string; running: boolean; bundledVersion: string; version?: string };
 }
 

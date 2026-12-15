@@ -5543,6 +5543,7 @@ button.diff-line-number:hover {
 .composer textarea {
   display: block;
   width: 100%;
+  overflow-x: hidden;
   min-height: 52px;
   max-height: 196px;
   padding: 15px 16px 8px;

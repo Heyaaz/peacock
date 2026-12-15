@@ -33,15 +33,25 @@ import {
   type PullSnapshot,
   type WatchRecord,
 } from "../../shared/watch-diff";
+import { getLanguage } from "../i18n";
 import {
   nativeStoreRead,
   nativeStoreWrite,
 } from "./native-bridge";
+import {
+  noticeMessage,
+  noticeText,
+  type NoticeLanguage,
+  type WatchNoticeText,
+} from "./watch-notice";
 
 const STATE_FILE = "watch-state.json";
 const RETRY_MS = 10 * 60_000;
 const TICK_MS = 5 * 60_000;
 const START_DELAY_MS = 20_000;
+const WAKE_DELAY_MS = 30_000;
+const HEARTBEAT_MS = 15_000;
+const SKIPPED_LIMIT = 100;
 const RECORD_FILE = /^[0-9a-f-]{36}\.json$/u;
 const GITHUB_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
@@ -50,6 +60,7 @@ interface StoredWatchState {
   digestCadence: WatchDigestCadence;
   lastDigestAt?: string;
   records: WatchRecord[];
+  skipped?: unknown[];
 }
 
 function isRepository(value: unknown): value is string {
@@ -208,11 +219,37 @@ export interface TauriWatchOptions {
   now?: () => number;
   newId?: () => string;
   notify?: (state: WatchState) => void;
-  announce?: (message: string) => void;
+  announce?: (message: string, notice?: WatchNoticeText) => void;
+  language?: () => NoticeLanguage;
+  log?: (message: string) => void;
+  subscribeWake?: (wake: () => void) => () => void;
+  wakeDelayMs?: number;
   tickMs?: number;
   startDelayMs?: number;
   startTimer?: boolean;
   invokeNative?: typeof invoke;
+}
+
+export function browserWakeSource(now: () => number): (wake: () => void) => () => void {
+  return (wake) => {
+    if (typeof window === "undefined" || typeof document === "undefined") return () => undefined;
+    const onVisible = (): void => {
+      if (document.visibilityState === "visible") wake();
+    };
+    let last = now();
+    const heartbeat = setInterval(() => {
+      const current = now();
+      if (current - last > HEARTBEAT_MS * 3) wake();
+      last = current;
+    }, HEARTBEAT_MS);
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(heartbeat);
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  };
 }
 
 export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDesktopBridge {
@@ -221,6 +258,9 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
   const now = options.now ?? Date.now;
   const newId = options.newId ?? (() => crypto.randomUUID());
   const invokeNative = options.invokeNative ?? invoke;
+  const language = options.language ?? ((): NoticeLanguage => getLanguage());
+  const log = options.log ?? ((message: string): void => console.warn(`watch: ${message}`));
+  const subscribeWake = options.subscribeWake ?? browserWakeSource(now);
   const runGh =
     options.runGh ??
     (async (watch) => {
@@ -269,42 +309,68 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
     let parsed: Record<string, unknown> = {};
     if (raw !== null && raw !== undefined) {
       let value: unknown;
+      let failure: string | undefined;
       try {
         value = JSON.parse(raw);
       } catch {
-        throw new Error("watch state could not be read");
+        failure = "watch state could not be parsed";
       }
-      if (!isPlainObject(value)) throw new Error("watch state is invalid");
-      parsed = value;
+      if (failure === undefined && !isPlainObject(value)) failure = "watch state is not an object";
+      if (failure !== undefined) {
+        const backup = `watch-state-corrupt-${now()}.json`;
+        await writeStore(backup, raw);
+        log(`${failure}; the original was kept as ${backup} and the defaults are used`);
+      } else {
+        parsed = value as Record<string, unknown>;
+      }
     }
-    if (parsed.records !== undefined && !Array.isArray(parsed.records))
-      throw new Error("watch state records are invalid");
-    if (parsed.recordFiles !== undefined && !Array.isArray(parsed.recordFiles))
-      throw new Error("watch state record list is invalid");
+    const skipped: unknown[] = Array.isArray(parsed.skipped)
+      ? parsed.skipped.slice(0, SKIPPED_LIMIT)
+      : [];
+    const skip = (entry: unknown, reason: string): void => {
+      log(`${reason}; the entry is skipped and kept`);
+      if (skipped.length < SKIPPED_LIMIT) skipped.push(entry);
+    };
     const records = new Map<string, WatchRecord>();
+    if (parsed.records !== undefined && !Array.isArray(parsed.records))
+      skip(parsed.records, "watch state records are invalid");
     if (Array.isArray(parsed.records)) {
       for (const entry of parsed.records) {
         const valid = parseRecord(entry);
-        if (!valid) throw new Error("watch state contains an invalid record");
-        records.set(valid.watch.id, valid);
+        if (!valid) skip(entry, "watch state contains an invalid record");
+        else records.set(valid.watch.id, valid);
       }
-    } else if (Array.isArray(parsed.recordFiles)) {
+    }
+    if (parsed.recordFiles !== undefined && !Array.isArray(parsed.recordFiles))
+      skip(parsed.recordFiles, "watch state record list is invalid");
+    if (Array.isArray(parsed.recordFiles)) {
       for (const name of parsed.recordFiles) {
-        if (typeof name !== "string" || !RECORD_FILE.test(name))
-          throw new Error("watch state contains an invalid record file");
-        const rawRecord = await readStore(`watch-${name}`);
-        if (!rawRecord) throw new Error("watch record file is missing");
+        if (typeof name !== "string" || !RECORD_FILE.test(name)) {
+          skip(name, "watch state contains an invalid record file name");
+          continue;
+        }
+        let rawRecord: string | null;
+        try {
+          rawRecord = await readStore(`watch-${name}`);
+        } catch (error) {
+          skip({ recordFile: name }, `watch record file ${name} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+          continue;
+        }
+        if (!rawRecord) {
+          skip({ recordFile: name }, `watch record file ${name} is missing`);
+          continue;
+        }
         let value: unknown;
         try {
           value = JSON.parse(rawRecord);
         } catch {
-          throw new Error("watch record file could not be read");
+          skip({ recordFile: name }, `watch record file ${name} could not be parsed`);
+          continue;
         }
         const valid = parseRecord(value);
         const id = name.slice(0, -".json".length);
-        if (!valid || valid.watch.id !== id)
-          throw new Error("watch record file is invalid");
-        records.set(valid.watch.id, valid);
+        if (!valid || valid.watch.id !== id) skip(value, `watch record file ${name} is invalid`);
+        else records.set(valid.watch.id, valid);
       }
     }
     const lastDigestAt =
@@ -320,6 +386,7 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
         : DEFAULT_WATCH_DIGEST_CADENCE,
       ...(lastDigestAt ? { lastDigestAt } : {}),
       records: [...records.values()],
+      ...(skipped.length > 0 ? { skipped } : {}),
     };
     if (!loaded.lastDigestAt) {
       loaded.lastDigestAt = new Date(now()).toISOString();
@@ -414,6 +481,16 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
       return next.watch;
     });
 
+  const tell = (notice: Parameters<typeof noticeText>[0]): void => {
+    if (!options.announce) return;
+    try {
+      const text = noticeText(notice, language());
+      options.announce(noticeMessage(text), text);
+    } catch (error) {
+      log(`watch notice could not be shown: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   const announceFindings = (before: WatchRecord, after: WatchRecord): void => {
     const known = new Set(before.findings.map((finding) => finding.id));
     const fresh = after.findings.filter(
@@ -421,14 +498,7 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
         !known.has(finding.id) && finding.delivery === "immediate" && !finding.dismissedAt,
     );
     if (fresh.length === 0) return;
-    const labels = fresh
-      .map((finding) =>
-        finding.kind === "ci-failed"
-          ? `CI ${finding.check ?? ""}`.trim()
-          : `review ${finding.reviewer ?? ""}`.trim(),
-      )
-      .join(", ");
-    options.announce?.(`${after.watch.repo} #${after.watch.number}: ${labels}`);
+    tell({ kind: "findings", watch: after.watch, findings: fresh });
   };
 
   const look = async (id: string): Promise<void> => {
@@ -490,7 +560,7 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
       await commit(next);
       if (gathered > 0) {
         await changed();
-        if (unseen > 0) options.announce?.(`PR watch digest: ${unseen} new`);
+        if (unseen > 0) tell({ kind: "digest", count: unseen });
       }
     });
   };
@@ -537,6 +607,11 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
     soonTimer.unref?.();
   };
 
+  const wake = (): void => {
+    if (!timer || soonTimer) return;
+    scheduleSoon(options.wakeDelayMs ?? WAKE_DELAY_MS);
+  };
+
   const ensureTimer = async (): Promise<void> => {
     await ensureLoaded();
     if (options.startTimer === false || timer) return;
@@ -545,6 +620,7 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
     }, options.tickMs ?? TICK_MS);
     timer.unref?.();
     scheduleSoon(options.startDelayMs ?? START_DELAY_MS);
+    subscribeWake(wake);
   };
 
   const bridge: WatchDesktopBridge & { tick?: () => Promise<void> } = {
@@ -713,6 +789,11 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
   };
   Object.defineProperty(bridge, "tick", {
     value: tick,
+    enumerable: false,
+    configurable: true,
+  });
+  Object.defineProperty(bridge, "wake", {
+    value: wake,
     enumerable: false,
     configurable: true,
   });

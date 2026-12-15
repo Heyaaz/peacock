@@ -16,6 +16,7 @@ import {
   stopNativeSession,
 } from "./native-bridge";
 import type { NativeEvent } from "./native-state";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 
 const ACCOUNTS_SESSION = "__omp_accounts__";
 const IDLE_MS = 120_000;
@@ -38,6 +39,7 @@ export interface TauriOmpAccountsOptions {
   callRpc?: typeof callNativeRpc;
   stopSession?: typeof stopNativeSession;
   respondExtension?: typeof respondNativeExtension;
+  confirm?: NativeConfirm;
 }
 
 export function createTauriOmpAccountsBridge(
@@ -301,6 +303,15 @@ export function createTauriOmpAccountsBridge(
       await stopSession(ACCOUNTS_SESSION).catch(() => undefined);
     },
     async logout(providerId: string, credentialId: number): Promise<void> {
+      if (typeof providerId !== "string" || !providerId.trim()) throw new Error("Provider ID is required");
+      if (typeof credentialId !== "number" || !Number.isInteger(credentialId))
+        throw new Error("Credential ID must be an integer");
+      const agreed = await confirmed(
+        options.confirm ?? nativeConfirm,
+        "omp에서 이 계정을 로그아웃할까요?",
+        `${providerId} · omp가 저장한 자격 증명을 지웁니다.`,
+      );
+      if (!agreed) throw new Error("Operation cancelled");
       clearIdle();
       try {
         await rpc({ type: "logout", providerId, credentialId });

@@ -61,6 +61,7 @@ export async function startNativeSession(
   sessionId?: string | null,
   launch?: AgentLaunchOptions,
   modelPreset?: string | null,
+  executable?: string | null,
 ): Promise<NativeSession> {
   const raw = await invoke<unknown>("native_start", {
     cwd,
@@ -69,6 +70,7 @@ export async function startNativeSession(
     approvalMode: launch?.permissionMode ?? null,
     model: launch?.model ?? null,
     ...(modelPreset ? { modelPreset } : {}),
+    ...(executable ? { executable } : {}),
   });
   const session = parseNativeSession(raw);
   if (!session) throw new Error("native_start returned an invalid session");
@@ -177,12 +179,93 @@ export async function nativeRevealDataFolder(): Promise<void> {
   await invoke<unknown>("native_reveal_data_folder").catch(() => undefined);
 }
 
-export async function nativeNotify(title: string, body: string): Promise<void> {
-  await invoke<unknown>("native_notify", { title, body });
-}
-
 export async function nativeSmokeMode(): Promise<boolean> {
   return invoke<boolean>("native_smoke_mode").catch(() => false);
+}
+
+export async function nativeDiscardAttachments(paths: readonly string[]): Promise<number> {
+  if (paths.length === 0) return 0;
+  try {
+    const raw = await invoke<unknown>("native_discard_attachments", { paths: [...paths] });
+    return typeof raw === "number" ? raw : 0;
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export type NativeTurnSnapshot =
+  | { kind: "tree"; tree: string }
+  | { kind: "unavailable"; reason: "not-git" | "too-large"; detail?: string };
+
+export async function nativeTurnSnapshot(workspace: string): Promise<NativeTurnSnapshot> {
+  let raw: unknown;
+  try {
+    raw = await invoke<unknown>("native_turn_snapshot", { workspace });
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (record.kind === "tree" && typeof record.tree === "string" && /^[0-9a-f]{40,64}$/u.test(record.tree))
+    return { kind: "tree", tree: record.tree };
+  if (record.kind === "unavailable" && (record.reason === "not-git" || record.reason === "too-large"))
+    return {
+      kind: "unavailable",
+      reason: record.reason,
+      ...(typeof record.detail === "string" && record.detail ? { detail: record.detail } : {}),
+    };
+  throw new Error("native_turn_snapshot returned an invalid snapshot");
+}
+
+export async function nativeClaudeTranscript(path: string): Promise<string> {
+  try {
+    const raw = await invoke<unknown>("native_claude_transcript_read", { path });
+    if (typeof raw !== "string") throw new Error("Claude transcript read returned no text");
+    return raw;
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export async function nativeOmpSessionRead(path: string): Promise<string> {
+  try {
+    const raw = await invoke<unknown>("native_omp_session_read", { path });
+    if (typeof raw !== "string") throw new Error("omp session file read returned no text");
+    return raw;
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export interface NativeRepoRunResult {
+  stdout: string;
+  stderr: string;
+  code: number;
+}
+
+export async function nativeRepoRun(
+  program: "git" | "gh",
+  args: readonly string[],
+  cwd: string,
+  timeoutMs?: number,
+): Promise<NativeRepoRunResult> {
+  let raw: unknown;
+  try {
+    raw = await invoke<unknown>("native_repo_run", {
+      program,
+      args: [...args],
+      cwd,
+      timeoutMs: timeoutMs ?? null,
+      keepTail: null,
+    });
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    stdout: typeof record.stdout === "string" ? record.stdout : "",
+    stderr: typeof record.stderr === "string" ? record.stderr : "",
+    code: typeof record.code === "number" ? record.code : 1,
+  };
 }
 
 export async function nativeSaveAttachment(
@@ -284,8 +367,14 @@ export async function nativePrCreate(
   workspace: string,
   title: string,
   body: string,
+  confirmed?: unknown,
 ): Promise<unknown> {
-  return invoke<unknown>("native_pr_create", { workspace, title, body });
+  return invoke<unknown>("native_pr_create", {
+    workspace,
+    title,
+    body,
+    ...(confirmed === undefined ? {} : { confirmed }),
+  });
 }
 
 export async function nativeResolveWorkspaceFile(

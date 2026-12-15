@@ -929,31 +929,19 @@ fn parse_gjc_update_check(output: &str) -> Result<Value, String> {
     }))
 }
 
-fn resolve_gjc_executable() -> Result<PathBuf, String> {
-    if let Some(raw) = std::env::var_os("GJC_BIN") {
-        let candidate = PathBuf::from(raw);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    if let Some(directory) = std::env::var_os("GJC_INSTALL_DIR") {
-        let candidate = PathBuf::from(directory).join("gjc");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    crate::native_ops::resolve_gjc_executable()
-}
-
-async fn run_gjc(args: &[&str], timeout: Duration) -> Result<(String, String, i32), String> {
-    let program = resolve_gjc_executable()?;
+async fn run_gjc(
+    app: &AppHandle,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(String, String, i32), String> {
+    let program = crate::host_exec::resolve_gjc_for(app)?;
     let program_text = program.to_string_lossy().into_owned();
     let owned: Vec<String> = args.iter().map(|value| value.to_string()).collect();
     run_capture(&program_text, &owned, timeout, true).await
 }
 
-async fn check_gjc_update() -> Result<Value, String> {
-    let (stdout, stderr, code) = run_gjc(&["update", "--check"], GJC_UPDATE_TIMEOUT).await?;
+async fn check_gjc_update(app: &AppHandle) -> Result<Value, String> {
+    let (stdout, stderr, code) = run_gjc(app, &["update", "--check"], GJC_UPDATE_TIMEOUT).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("gjc update --check failed with exit {code}")
@@ -964,8 +952,8 @@ async fn check_gjc_update() -> Result<Value, String> {
     parse_gjc_update_check(&format!("{stdout}\n{stderr}"))
 }
 
-async fn install_gjc_update() -> Result<Value, String> {
-    let (_, stderr, code) = run_gjc(&["update"], GJC_UPDATE_TIMEOUT).await?;
+async fn install_gjc_update(app: &AppHandle) -> Result<Value, String> {
+    let (_, stderr, code) = run_gjc(app, &["update"], GJC_UPDATE_TIMEOUT).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("gjc update failed with exit {code}")
@@ -973,15 +961,15 @@ async fn install_gjc_update() -> Result<Value, String> {
             stderr.trim().to_string()
         });
     }
-    check_gjc_update().await
+    check_gjc_update(app).await
 }
 
 #[tauri::command]
-pub async fn native_gjc_update_check() -> Result<Value, String> {
-    check_gjc_update().await
+pub async fn native_gjc_update_check(app: AppHandle) -> Result<Value, String> {
+    check_gjc_update(&app).await
 }
 
 #[tauri::command]
-pub async fn native_gjc_update_install() -> Result<Value, String> {
-    install_gjc_update().await
+pub async fn native_gjc_update_install(app: AppHandle) -> Result<Value, String> {
+    install_gjc_update(&app).await
 }

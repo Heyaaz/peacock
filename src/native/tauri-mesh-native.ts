@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { sha256 } from "@noble/hashes/sha2.js";
-import type { HcTransport } from "../../electron/herdr-core/connection.js";
 import type { RemoteFileContentResult, RemoteFileListResult } from "../../shared/mesh-ipc";
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -48,6 +47,8 @@ interface NativeEvent {
 }
 
 type NativeListener = (event: NativeEvent) => void;
+
+export const MESH_GENERATION = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
 const meshSockets = new Map<string, NativeRelaySocket>();
 let socketListenerPromise: Promise<void> | undefined;
@@ -178,7 +179,11 @@ class NativeRelaySocket {
   private async connect(): Promise<void> {
     try {
       await ensureSocketListener();
-      await invoke("native_mesh_ws_open", { socketId: this.id, url: this.url });
+      await invoke("native_mesh_ws_open", {
+        socketId: this.id,
+        url: this.url,
+        generation: MESH_GENERATION,
+      });
       if (this.readyState === 2 && this.closeRequest) {
         const request = this.closeRequest;
         this.closeRequest = undefined;
@@ -301,103 +306,6 @@ export async function nativeReadFile(filePath: string): Promise<RemoteFileConten
   return value;
 }
 
-interface MeshHcEventPayload {
-  processId?: string;
-  kind?: string;
-  data?: string;
-  code?: number | null;
-}
-
-let hcProcessSequence = 0;
-
-export function createNativeHcTransport(program: string): HcTransport {
-  const processId = `hc-${++hcProcessSequence}-${Math.random().toString(36).slice(2, 10)}`;
-  const queue: Uint8Array[] = [];
-  let ended = false;
-  let resolveExited: (value: unknown) => void = () => undefined;
-  let rejectExited: (error: Error) => void = () => undefined;
-  let exitSettled = false;
-  let listener: (() => void) | undefined;
-  const wake: Array<() => void> = [];
-  const exited = new Promise<unknown>((resolve, reject) => {
-    resolveExited = (value) => {
-      if (exitSettled) return;
-      exitSettled = true;
-      resolve(value);
-    };
-    rejectExited = (error) => {
-      if (exitSettled) return;
-      exitSettled = true;
-      reject(error);
-    };
-  });
-  const notify = (): void => {
-    const pending = wake.splice(0);
-    for (const resume of pending) resume();
-  };
-  const finish = (error?: unknown): void => {
-    if (ended) return;
-    ended = true;
-    notify();
-    if (error instanceof Error) rejectExited(error);
-    else resolveExited(error);
-    listener?.();
-    listener = undefined;
-  };
-  const ready = listen<MeshHcEventPayload>("native:mesh-hc", (event) => {
-    const payload = event.payload;
-    if (payload?.processId !== processId) return;
-    if (payload.kind === "data" && typeof payload.data === "string") {
-      queue.push(base64ToBytes(payload.data));
-      notify();
-      return;
-    }
-    if (payload.kind === "exit") {
-      finish(typeof payload.code === "number" ? payload.code : undefined);
-    }
-  }).then((unlisten) => {
-    listener = unlisten;
-    if (ended) unlisten();
-  });
-  const opening = ready
-    .then(() => invoke("native_mesh_hc_open", { processId, program }))
-    .then(() => undefined)
-    .catch((error) => {
-      finish(error);
-      throw error;
-    });
-  void opening.catch(() => undefined);
-  const write = (bytes: Uint8Array): void => {
-    if (ended) return;
-    void opening
-      .then(() => invoke("native_mesh_hc_write", { processId, data: bytesToBase64(bytes) }))
-      .catch((error) => finish(error));
-  };
-  const kill = (): void => {
-    finish(undefined);
-    void opening
-      .then(() => invoke("native_mesh_hc_kill", { processId }))
-      .catch(() => undefined);
-    listener?.();
-    listener = undefined;
-  };
-  const readable: AsyncIterable<Uint8Array> = {
-    [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
-      return {
-        async next(): Promise<IteratorResult<Uint8Array>> {
-          while (true) {
-            const chunk = queue.shift();
-            if (chunk) return { value: chunk, done: false };
-            if (ended) return { value: undefined, done: true };
-            await new Promise<void>((resolve) => wake.push(resolve));
-          }
-        },
-      };
-    },
-  };
-  return { readable, write, exited, kill };
-}
-
 export interface NativeForwardInfo {
   localUrl: string;
   localPort: number;
@@ -417,6 +325,7 @@ export async function startNativeForward(forwardId: string, remotePort: number):
   const value = await invoke<NativeForwardInfo>("native_mesh_forward_start", {
     forwardId,
     remotePort,
+    generation: MESH_GENERATION,
   });
   if (!value || typeof value.localUrl !== "string" || typeof value.localPort !== "number") {
     throw new Error("Native port forward returned an invalid result");

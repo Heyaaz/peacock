@@ -51,6 +51,7 @@ function remoteFixture() {
   const bridge = createTauriTerminalBridge(async () => preferences(), {
     invokeNative,
     listenEvents: async () => () => undefined,
+    listenHooks: async () => () => undefined,
     readStore: async () => content ?? null,
     writeStore: async (_file, next) => {
       content = next;

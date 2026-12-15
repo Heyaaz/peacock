@@ -1,6 +1,7 @@
 import type { CommandRule, CommandRuleDecision, ProjectCommandRules } from "../../shared/command-rules";
 import { normalizeRulePrefix } from "../../shared/command-rules";
-import { nativeStoreRead, nativeStoreWrite } from "./native-bridge";
+import { parseWorktreeList } from "../../shared/repo-service-core";
+import { nativeRepoRun, nativeStoreRead, nativeStoreWrite } from "./native-bridge";
 
 const COMMAND_RULES_KEY = "peacock-native:command-rules";
 const COMMAND_RULES_FILE = "command-rules.json";
@@ -76,6 +77,46 @@ function cloneProjects(projects: ProjectCommandRules[]): ProjectCommandRules[] {
   }));
 }
 
+export type ProjectRootResolver = (projectPath: string) => Promise<string>;
+
+const ROOT_CACHE_MS = 30_000;
+
+export function createProjectRootResolver(
+  run: typeof nativeRepoRun = (...args) => nativeRepoRun(...args),
+  now: () => number = Date.now,
+): ProjectRootResolver {
+  const cache = new Map<string, { root: string; at: number }>();
+  const pending = new Map<string, Promise<string>>();
+  return async (projectPath) => {
+    const trimmed = projectPath.trim();
+    if (!trimmed.startsWith("/")) return projectPath;
+    const cached = cache.get(trimmed);
+    if (cached && now() - cached.at < ROOT_CACHE_MS) return cached.root;
+    const inFlight = pending.get(trimmed);
+    if (inFlight) return inFlight;
+    const lookup = (async () => {
+      try {
+        const listed = await run("git", ["worktree", "list", "--porcelain"], trimmed);
+        if (listed.code !== 0) {
+          cache.set(trimmed, { root: trimmed, at: now() });
+          return trimmed;
+        }
+        const root = parseWorktreeList(listed.stdout)[0]?.path ?? trimmed;
+        cache.set(trimmed, { root, at: now() });
+        return root;
+      } catch {
+        return trimmed;
+      }
+    })();
+    pending.set(trimmed, lookup);
+    try {
+      return await lookup;
+    } finally {
+      pending.delete(trimmed);
+    }
+  };
+}
+
 export interface NativeCommandRulesStore {
   list(): Promise<ProjectCommandRules[]>;
   rulesForWorkspace(root: string): Promise<CommandRule[]>;
@@ -83,7 +124,9 @@ export interface NativeCommandRulesStore {
   remove(root: string, prefix: string): Promise<ProjectCommandRules[]>;
 }
 
-export function createNativeCommandRulesStore(): NativeCommandRulesStore {
+export function createNativeCommandRulesStore(
+  resolveRoot: ProjectRootResolver = createProjectRootResolver(),
+): NativeCommandRulesStore {
   let projects: ProjectCommandRules[] | undefined;
   let loading: Promise<ProjectCommandRules[]> | undefined;
 
@@ -127,12 +170,12 @@ export function createNativeCommandRulesStore(): NativeCommandRulesStore {
     async list() {
       return cloneProjects(await ensureLoaded());
     },
-    async rulesForWorkspace(root) {
-      const current = await ensureLoaded();
+    async rulesForWorkspace(workspace) {
+      const [current, root] = await Promise.all([ensureLoaded(), resolveRoot(workspace)]);
       return (current.find((entry) => entry.root === root)?.rules ?? []).map((rule) => ({ ...rule }));
     },
-    async add(root, prefix, decision) {
-      const current = await ensureLoaded();
+    async add(workspace, prefix, decision) {
+      const [current, root] = await Promise.all([ensureLoaded(), resolveRoot(workspace)]);
       const project = current.find((entry) => entry.root === root);
       const rules = project?.rules.filter((rule) => rule.prefix !== prefix) ?? [];
       const next: ProjectCommandRules[] = [

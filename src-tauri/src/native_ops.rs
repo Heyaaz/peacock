@@ -3,6 +3,8 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,7 +12,15 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::{ChildStdin, Command};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
+const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+const GIT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const WORKSPACE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
+const GH_READ_TIMEOUT: Duration = Duration::from_secs(25);
+const GH_CREATE_TIMEOUT: Duration = Duration::from_secs(90);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
+const MANAGED_WORKTREE_REQUIRED: &str = "Git mutation requires a managed Peacock worktree";
+const MANAGED_PULL_REQUEST_REQUIRED: &str = "Pull requests require a managed Peacock worktree";
 const DIFF_MAX_BYTES: usize = 4 * 1024 * 1024;
 const UNTRACKED_LIMIT: usize = 200;
 const WORKSPACE_FILE_LIMIT: usize = 100_000;
@@ -111,33 +121,7 @@ pub async fn native_reveal_data_folder(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn native_smoke_mode() -> bool {
-    std::env::var("PEACOCK_NATIVE_SMOKE_URL").is_ok()
-}
-
-#[tauri::command]
-pub async fn native_notify(title: String, body: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
-        let status = Command::new("osascript")
-            .arg("-e")
-            .arg(script)
-            .arg(title)
-            .arg(body)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map_err(|error| format!("notify: {error}"))?;
-        if !status.success() {
-            return Err("notify failed".into());
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (title, body);
-    }
-    Ok(())
+    cfg!(debug_assertions) && std::env::var("PEACOCK_NATIVE_SMOKE_URL").is_ok()
 }
 
 #[tauri::command]
@@ -232,6 +216,15 @@ async fn run_command(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Result<(String, String, i32), String> {
+    run_command_limited(program, args, cwd, Some(timeout)).await
+}
+
+async fn run_command_limited(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout: Option<Duration>,
+) -> Result<(String, String, i32), String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -265,10 +258,13 @@ async fn run_command(
     let child = command
         .spawn()
         .map_err(|error| format!("failed to start {program}: {error}"))?;
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| format!("{program} timed out"))?
-        .map_err(|error| format!("{program} failed: {error}"))?;
+    let output = match timeout {
+        Some(limit) => tokio::time::timeout(limit, child.wait_with_output())
+            .await
+            .map_err(|_| format!("{program} timed out"))?,
+        None => child.wait_with_output().await,
+    }
+    .map_err(|error| format!("{program} failed: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let clipped_stdout = if stdout.len() > DIFF_MAX_BYTES {
@@ -334,6 +330,66 @@ fn scan_workspace(workspace: &Path, limit: usize) -> Value {
     json!({"files": files, "truncated": false, "source": "scan"})
 }
 
+async fn git_workspace_files(root: &str, limit: usize) -> Option<(Vec<String>, bool)> {
+    use tokio::io::AsyncReadExt;
+    let mut child = Command::new("git")
+        .args([
+            "-C",
+            root,
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let scan = async {
+        'read: loop {
+            let count = stdout.read(&mut chunk).await.ok()?;
+            if count == 0 {
+                break;
+            }
+            pending.extend_from_slice(&chunk[..count]);
+            while let Some(end) = pending.iter().position(|byte| *byte == 0) {
+                let entry: Vec<u8> = pending.drain(..=end).collect();
+                let name = String::from_utf8_lossy(&entry[..entry.len() - 1]).into_owned();
+                if name.is_empty() || !seen.insert(name.clone()) {
+                    continue;
+                }
+                if files.len() == limit {
+                    truncated = true;
+                    break 'read;
+                }
+                files.push(name);
+            }
+        }
+        Some(())
+    };
+    tokio::time::timeout(WORKSPACE_LIST_TIMEOUT, scan).await.ok()??;
+    if truncated {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return Some((files, true));
+    }
+    let status = child.wait().await.ok()?;
+    if !status.success() {
+        return None;
+    }
+    Some((files, false))
+}
+
 #[tauri::command]
 pub async fn native_workspace_files(
     workspace: String,
@@ -345,45 +401,52 @@ pub async fn native_workspace_files(
         return Err("Workspace must be an existing directory".into());
     }
     let root_text = root.to_string_lossy().into_owned();
-    if let Ok((stdout, _, code)) = run_command(
-        "git",
-        &[
-            "-C",
-            &root_text,
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-        None,
-        GIT_TIMEOUT,
-    )
-    .await
+    let key = (root_text.clone(), limit);
+    if let Some(hit) = workspace_list_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key, std::time::Instant::now()))
     {
-        if code == 0 {
-            let mut seen = HashSet::new();
-            let mut files = Vec::new();
-            let mut truncated = false;
-            for part in stdout.split('\0') {
-                if part.is_empty() {
-                    continue;
-                }
-                if seen.insert(part.to_string()) {
-                    if files.len() == limit {
-                        truncated = true;
-                        break;
-                    }
-                    files.push(part.to_string());
-                }
-            }
-            return Ok(json!({"files": files, "truncated": truncated, "source": "git"}));
-        }
+        return Ok(hit);
     }
-    let workspace_owned = root.clone();
-    tauri::async_runtime::spawn_blocking(move || scan_workspace(&workspace_owned, limit))
-        .await
-        .map_err(|error| format!("workspace scan failed: {error}"))
+    let listed = if let Some((files, truncated)) = git_workspace_files(&root_text, limit).await {
+        json!({"files": files, "truncated": truncated, "source": "git"})
+    } else {
+        let workspace_owned = root.clone();
+        tauri::async_runtime::spawn_blocking(move || scan_workspace(&workspace_owned, limit))
+            .await
+            .map_err(|error| format!("workspace scan failed: {error}"))?
+    };
+    if let Ok(mut cache) = workspace_list_cache().lock() {
+        cache.put(key, std::time::Instant::now(), listed.clone());
+    }
+    Ok(listed)
+}
+
+const WORKSPACE_LIST_CACHE_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct WorkspaceListCache {
+    entries: std::collections::HashMap<(String, usize), (std::time::Instant, Value)>,
+}
+
+impl WorkspaceListCache {
+    fn get(&self, key: &(String, usize), now: std::time::Instant) -> Option<Value> {
+        self.entries.get(key).and_then(|(stored, value)| {
+            (now.saturating_duration_since(*stored) < WORKSPACE_LIST_CACHE_TTL).then(|| value.clone())
+        })
+    }
+
+    fn put(&mut self, key: (String, usize), now: std::time::Instant, value: Value) {
+        self.entries
+            .retain(|_, (stored, _)| now.saturating_duration_since(*stored) < WORKSPACE_LIST_CACHE_TTL);
+        self.entries.insert(key, (now, value));
+    }
+}
+
+fn workspace_list_cache() -> &'static std::sync::Mutex<WorkspaceListCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<WorkspaceListCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(WorkspaceListCache::default()))
 }
 
 fn mime_for_path(path: &Path) -> Option<&'static str> {
@@ -497,11 +560,10 @@ pub async fn native_preview_file(workspace: String, file_path: String) -> Result
     }
     if let Some(mime) = mime_for_path(&resolved) {
         if size as usize > PREVIEW_TEXT_LIMIT {
-            let mut value = base("unsupported", mime);
-            value["content"] = Value::String(String::new());
-            return Ok(value);
+            return Err("Text preview exceeds 2 MiB".into());
         }
-        let content = fs::read_to_string(&resolved).map_err(|error| format!("read file: {error}"))?;
+        let content = String::from_utf8_lossy(&fs::read(&resolved).map_err(|error| format!("read file: {error}"))?)
+            .into_owned();
         let kind = if extension == "md" || extension == "markdown" {
             "markdown"
         } else if extension == "html" || extension == "htm" {
@@ -613,7 +675,7 @@ async fn git_status_value(workspace: &str) -> Result<Value, String> {
             "--branch",
         ],
         None,
-        GIT_TIMEOUT,
+        GIT_STATUS_TIMEOUT,
     )
     .await?;
     if code != 0 {
@@ -795,28 +857,95 @@ async fn validate_paths(workspace: &str, paths: &[String]) -> Result<(), String>
     Ok(())
 }
 
+async fn managed_worktree_root(workspace: &str, requirement: &str) -> Result<PathBuf, String> {
+    managed_worktree(workspace, requirement)
+        .await
+        .map(|(root, _)| root)
+}
+
+async fn managed_worktree(workspace: &str, requirement: &str) -> Result<(PathBuf, PathBuf), String> {
+    let candidate = PathBuf::from(workspace);
+    if !candidate.is_absolute() || !candidate.is_dir() {
+        return Err(requirement.into());
+    }
+    let resolved = fs::canonicalize(&candidate).map_err(|_| requirement.to_string())?;
+    let resolved_text = resolved.to_string_lossy().into_owned();
+    let (stdout, _, code) = run_command(
+        "git",
+        &[
+            "-C",
+            &resolved_text,
+            "rev-parse",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+        None,
+        GIT_TIMEOUT,
+    )
+    .await?;
+    let reported: Vec<&str> = stdout.lines().map(str::trim).collect();
+    if code != 0 || reported.len() < 3 || reported.iter().take(3).any(|line| line.is_empty()) {
+        return Err(requirement.into());
+    }
+    let resolve_reported = |value: &str| -> Option<PathBuf> {
+        let path = PathBuf::from(value);
+        let absolute = if path.is_absolute() { path } else { resolved.join(path) };
+        fs::canonicalize(absolute).ok()
+    };
+    let top_level = resolve_reported(reported[0]).ok_or_else(|| requirement.to_string())?;
+    if top_level != resolved {
+        return Err("Managed worktree path verification failed".into());
+    }
+    let git_dir = resolve_reported(reported[1]).ok_or_else(|| requirement.to_string())?;
+    let common_dir = resolve_reported(reported[2]).ok_or_else(|| requirement.to_string())?;
+    if git_dir == common_dir {
+        return Err(requirement.into());
+    }
+    let source = match (common_dir.file_name().and_then(|name| name.to_str()), common_dir.parent()) {
+        (Some(".git"), Some(parent)) => parent.to_path_buf(),
+        _ => return Err(requirement.into()),
+    };
+    let (Some(source_parent), Some(source_name)) = (
+        source.parent(),
+        source.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Err(requirement.into());
+    };
+    let home = source_parent.join(format!("{source_name}.gajae-worktrees"));
+    let home = fs::canonicalize(&home).map_err(|_| requirement.to_string())?;
+    if resolved.parent() != Some(home.as_path()) || resolved.file_name().is_none() {
+        return Err(requirement.into());
+    }
+    Ok((resolved, source))
+}
+
 #[tauri::command]
 pub async fn native_git_stage(workspace: String, paths: Vec<String>) -> Result<Value, String> {
-    validate_paths(&workspace, &paths).await?;
-    let mut args = vec!["-C", &workspace, "add", "--"];
+    let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
+    let root_text = root.to_string_lossy().into_owned();
+    validate_paths(&root_text, &paths).await?;
+    let mut args = vec!["-C", root_text.as_str(), "add", "--"];
     args.extend(paths.iter().map(String::as_str));
-    let (_, stderr, code) = run_command("git", &args, None, GIT_TIMEOUT).await?;
+    let (_, stderr, code) = run_command("git", &args, None, GIT_WRITE_TIMEOUT).await?;
     if code != 0 {
         return Err(format!("git add failed: {}", stderr.trim()));
     }
-    git_status_value(&workspace).await
+    git_status_value(&root_text).await
 }
 
 #[tauri::command]
 pub async fn native_git_unstage(workspace: String, paths: Vec<String>) -> Result<Value, String> {
-    validate_paths(&workspace, &paths).await?;
-    let mut args = vec!["-C", &workspace, "restore", "--staged", "--"];
+    let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
+    let root_text = root.to_string_lossy().into_owned();
+    validate_paths(&root_text, &paths).await?;
+    let mut args = vec!["-C", root_text.as_str(), "restore", "--staged", "--"];
     args.extend(paths.iter().map(String::as_str));
-    let (_, stderr, code) = run_command("git", &args, None, GIT_TIMEOUT).await?;
+    let (_, stderr, code) = run_command("git", &args, None, GIT_WRITE_TIMEOUT).await?;
     if code != 0 {
         return Err(format!("git restore --staged failed: {}", stderr.trim()));
     }
-    git_status_value(&workspace).await
+    git_status_value(&root_text).await
 }
 
 #[tauri::command]
@@ -825,17 +954,19 @@ pub async fn native_git_commit(workspace: String, message: String) -> Result<Val
     if text.is_empty() || text.chars().count() > 512 {
         return Err("Commit message is required and bounded".into());
     }
-    let (_, stderr, code) = run_command(
+    let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
+    let root_text = root.to_string_lossy().into_owned();
+    let (_, stderr, code) = run_command_limited(
         "git",
-        &["-C", &workspace, "commit", "-m", text],
+        &["-C", root_text.as_str(), "commit", "-m", text],
         None,
-        GIT_TIMEOUT,
+        None,
     )
     .await?;
     if code != 0 {
         return Err(format!("git commit failed: {}", stderr.trim()));
     }
-    git_status_value(&workspace).await
+    git_status_value(&root_text).await
 }
 
 async fn current_branch(workspace: &str) -> Result<String, String> {
@@ -906,6 +1037,10 @@ async fn upstream_branch(workspace: &str) -> Option<String> {
 }
 
 pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
+    find_executable_for(name, std::env::var_os("HOME").map(PathBuf::from))
+}
+
+fn find_executable_for(name: &str, home: Option<PathBuf>) -> Option<PathBuf> {
     let file_name = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -927,7 +1062,7 @@ pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = home.as_ref() {
         let candidate = home.join(".local").join("bin").join(&file_name);
         if candidate.is_file() {
             return Some(candidate);
@@ -935,6 +1070,12 @@ pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
     }
     for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         let candidate = PathBuf::from(directory).join(&file_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(home) = home.as_ref() {
+        let candidate = home.join(".bun").join("bin").join(&file_name);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -993,11 +1134,7 @@ pub async fn native_omp_version() -> Result<String, String> {
     Ok(stdout.trim().to_string())
 }
 
-#[tauri::command]
-pub async fn native_resolve_workspace_file(
-    workspace: String,
-    relative_path: String,
-) -> Result<String, String> {
+fn resolve_workspace_file_path(workspace: &str, relative_path: &str) -> Result<PathBuf, String> {
     if relative_path.is_empty()
         || Path::new(&relative_path).is_absolute()
         || relative_path.contains('\0')
@@ -1006,8 +1143,8 @@ pub async fn native_resolve_workspace_file(
     {
         return Err("Mentioned file must be a workspace-relative path".into());
     }
-    let root = fs::canonicalize(&workspace).map_err(|error| format!("workspace unavailable: {error}"))?;
-    let resolved = fs::canonicalize(root.join(&relative_path))
+    let root = fs::canonicalize(workspace).map_err(|error| format!("workspace unavailable: {error}"))?;
+    let resolved = fs::canonicalize(root.join(relative_path))
         .map_err(|error| format!("mentioned file unavailable: {error}"))?;
     if resolved == root || !resolved.starts_with(&root) {
         return Err("Mentioned file must be inside the session workspace".into());
@@ -1016,11 +1153,94 @@ pub async fn native_resolve_workspace_file(
     if !info.is_file() {
         return Err("Mentioned path is not a file".into());
     }
-    Ok(resolved.to_string_lossy().into_owned())
+    Ok(resolved)
+}
+
+#[tauri::command]
+pub async fn native_resolve_workspace_file(
+    workspace: String,
+    relative_path: String,
+) -> Result<String, String> {
+    resolve_workspace_file_path(&workspace, &relative_path)
+        .map(|resolved| resolved.to_string_lossy().into_owned())
+}
+
+const ATTACHMENT_MAX_BYTES: u64 = 25 * 1024 * 1024;
+
+fn attachment_mime(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "txt" | "ini" | "conf" | "config" | "properties" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "json" => "application/json",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "xml" => "application/xml",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "scss" => "text/x-scss",
+        "js" | "jsx" | "mjs" | "cjs" => "text/javascript",
+        "ts" | "tsx" => "text/typescript",
+        "py" => "text/x-python",
+        "rb" => "text/x-ruby",
+        "go" => "text/x-go",
+        "rs" => "text/x-rust",
+        "java" => "text/x-java-source",
+        "kt" | "kts" => "text/x-kotlin",
+        "swift" => "text/x-swift",
+        "c" | "h" => "text/x-c",
+        "cc" | "cpp" | "hpp" => "text/x-c++",
+        "sh" | "bash" | "zsh" | "fish" => "text/x-shellscript",
+        "sql" => "application/sql",
+        "graphql" => "application/graphql",
+        _ => "application/octet-stream",
+    }
+}
+
+#[tauri::command]
+pub async fn native_workspace_file_info(
+    workspace: String,
+    relative_path: String,
+) -> Result<Value, String> {
+    let resolved = resolve_workspace_file_path(&workspace, &relative_path)?;
+    let info = fs::metadata(&resolved).map_err(|error| format!("mentioned file unavailable: {error}"))?;
+    let name = resolved
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if info.len() > ATTACHMENT_MAX_BYTES {
+        return Err(format!("{name} exceeds the 25 MiB limit"));
+    }
+    Ok(json!({
+        "path": resolved.to_string_lossy(),
+        "name": name,
+        "mimeType": attachment_mime(&resolved),
+        "size": info.len(),
+    }))
+}
+
+fn pushes_to_upstream(branch: &str, upstream: Option<&str>) -> bool {
+    if branch.is_empty() {
+        return false;
+    }
+    let Some(upstream) = upstream else {
+        return false;
+    };
+    match upstream.split_once('/') {
+        Some((_, tail)) => tail == branch,
+        None => upstream == branch,
+    }
 }
 
 #[tauri::command]
 pub async fn native_git_push(workspace: String) -> Result<Value, String> {
+    let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
+    let workspace = root.to_string_lossy().into_owned();
     let branch = current_branch(&workspace).await?;
     if branch.is_empty() {
         return Err("Cannot push a detached HEAD; check out a branch first".into());
@@ -1037,11 +1257,7 @@ pub async fn native_git_push(workspace: String) -> Result<Value, String> {
         ));
     }
     let upstream = upstream_branch(&workspace).await;
-    let matches_upstream = upstream
-        .as_deref()
-        .and_then(|value| value.rsplit_once('/'))
-        .map(|(_, tail)| tail == branch)
-        .unwrap_or(false);
+    let matches_upstream = pushes_to_upstream(&branch, upstream.as_deref());
     let args: Vec<&str> = if matches_upstream {
         vec!["-C", &workspace, "push"]
     } else {
@@ -1056,30 +1272,94 @@ pub async fn native_git_push(workspace: String) -> Result<Value, String> {
 
 const PULL_FIELDS: &str = "number,title,state,isDraft,url,author,headRefName,baseRefName,reviewDecision,updatedAt,statusCheckRollup";
 
+const DETAIL_LIMIT: usize = 200;
+const DETAIL_SCAN_LIMIT: usize = 1_000;
+
+fn credential_run_end(chars: &[char], start: usize, accept: impl Fn(char) -> bool) -> usize {
+    let mut end = start;
+    while end < chars.len() && accept(chars[end]) {
+        end += 1;
+    }
+    end
+}
+
+fn credential_end(chars: &[char], index: usize) -> Option<usize> {
+    let literal = |offset: usize, text: &str| {
+        text.chars()
+            .enumerate()
+            .all(|(position, expected)| chars.get(offset + position) == Some(&expected))
+    };
+    if chars[index] == 'g'
+        && chars.get(index + 1) == Some(&'h')
+        && matches!(chars.get(index + 2), Some('p' | 'o' | 'u' | 's' | 'r'))
+        && chars.get(index + 3) == Some(&'_')
+    {
+        let end = credential_run_end(chars, index + 4, |ch| ch.is_ascii_alphanumeric());
+        if end - (index + 4) >= 10 {
+            return Some(end);
+        }
+    }
+    if literal(index, "github_pat_") {
+        let start = index + "github_pat_".len();
+        let end = credential_run_end(chars, start, |ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if end - start >= 10 {
+            return Some(end);
+        }
+    }
+    let segment = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
+    let first_end = credential_run_end(chars, index, segment);
+    if first_end - index >= 30 && chars.get(first_end) == Some(&'.') {
+        let second_start = first_end + 1;
+        let second_end = credential_run_end(chars, second_start, segment);
+        if second_end - second_start >= 20 && chars.get(second_end) == Some(&'.') {
+            let third_start = second_end + 1;
+            let third_end = credential_run_end(chars, third_start, segment);
+            if third_end - third_start >= 20 {
+                return Some(third_end);
+            }
+        }
+    }
+    None
+}
+
+fn redact_credentials(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if let Some(end) = credential_end(&chars, index) {
+            output.push_str("[redacted]");
+            index = end;
+        } else {
+            output.push(chars[index]);
+            index += 1;
+        }
+    }
+    output
+}
+
 fn redact_detail(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let redacted = if collapsed.contains("ghp_")
-        || collapsed.contains("gho_")
-        || collapsed.contains("github_pat_")
-    {
-        "[redacted]".to_string()
-    } else {
-        collapsed
-    };
-    if redacted.chars().count() > 300 {
-        format!("{}…", redacted.chars().take(299).collect::<String>())
+    let scanned: String = collapsed.chars().take(DETAIL_SCAN_LIMIT).collect();
+    let redacted = redact_credentials(&scanned);
+    if redacted.chars().count() > DETAIL_LIMIT {
+        format!("{}…", redacted.chars().take(DETAIL_LIMIT - 1).collect::<String>())
     } else {
         redacted
     }
 }
 
+fn github_cli_missing(lower: &str) -> bool {
+    lower.contains("enoent")
+        || lower.contains("command not found")
+        || lower.contains("not recognized as an internal or external command")
+        || (lower.contains("failed to start")
+            && (lower.contains("no such file") || lower.contains("not found")))
+}
+
 fn classify_github_failure(message: &str) -> Value {
     let lower = message.to_lowercase();
-    if lower.contains("no such file")
-        || lower.contains("not found")
-        || lower.contains("failed to start")
-        || lower.contains("command not found")
-    {
+    if github_cli_missing(&lower) {
         return json!({"state": "no-cli", "detail": "GitHub CLI(gh)를 찾을 수 없습니다."});
     }
     let reason = redact_detail(message);
@@ -1265,7 +1545,7 @@ fn parse_pr_url(stdout: &str) -> Option<(String, u64)> {
 async fn git_read(workspace: &str, args: &[&str]) -> Result<String, String> {
     let mut full = vec!["-C", workspace];
     full.extend_from_slice(args);
-    let (stdout, stderr, code) = run_command("git", &full, None, GIT_TIMEOUT).await?;
+    let (stdout, stderr, code) = run_command("git", &full, None, GIT_READ_TIMEOUT).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             stdout.trim().to_string()
@@ -1280,7 +1560,7 @@ async fn gh_json(workspace: &str, args: &[&str]) -> Result<Value, String> {
     let program = find_executable("gh")
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| "gh".to_string());
-    let (stdout, stderr, code) = run_command(&program, args, Some(Path::new(workspace)), Duration::from_secs(30)).await?;
+    let (stdout, stderr, code) = run_command(&program, args, Some(Path::new(workspace)), GH_READ_TIMEOUT).await?;
     if code != 0 {
         let message = if !stderr.trim().is_empty() {
             stderr.trim().to_string()
@@ -1482,13 +1762,87 @@ async fn pr_find_inner(workspace: &str) -> Value {
     })
 }
 
-#[tauri::command]
-pub async fn native_pr_find(workspace: String) -> Result<Value, String> {
-    Ok(pr_find_inner(&workspace).await)
+#[cfg(unix)]
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    fs::create_dir(path)
+}
+
+#[cfg(unix)]
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)
+}
+
+fn random_hex(bytes: usize) -> Result<String, String> {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::getrandom(&mut buffer).map_err(|error| format!("random source unavailable: {error}"))?;
+    Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+struct PullRequestBodyFile {
+    directory: PathBuf,
+    file: PathBuf,
+}
+
+impl PullRequestBodyFile {
+    fn create(body: &str) -> Result<Self, String> {
+        let directory = std::env::temp_dir().join(format!("peacock-pr-{}", random_hex(8)?));
+        create_private_directory(&directory)
+            .map_err(|error| format!("create pull request body directory: {error}"))?;
+        let file = directory.join("body.md");
+        let created = Self { directory, file };
+        write_private_file(&created.file, body.as_bytes())
+            .map_err(|error| format!("write pull request body: {error}"))?;
+        Ok(created)
+    }
+}
+
+impl Drop for PullRequestBodyFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn same_pull_request_target(expected: &Value, actual: &Value) -> bool {
+    ["repo", "base", "branch", "head"]
+        .iter()
+        .all(|key| expected.get(*key).and_then(Value::as_str) == actual.get(*key).and_then(Value::as_str))
+        && expected.get("fork").and_then(Value::as_bool).unwrap_or(false)
+            == actual.get("fork").and_then(Value::as_bool).unwrap_or(false)
 }
 
 #[tauri::command]
-pub async fn native_pr_create(workspace: String, title: String, body: String) -> Result<Value, String> {
+pub async fn native_pr_find(workspace: String) -> Result<Value, String> {
+    let root = managed_worktree_root(&workspace, MANAGED_PULL_REQUEST_REQUIRED).await?;
+    Ok(pr_find_inner(&root.to_string_lossy()).await)
+}
+
+#[tauri::command]
+pub async fn native_pr_create(
+    workspace: String,
+    title: String,
+    body: String,
+    confirmed: Option<Value>,
+) -> Result<Value, String> {
     let title = title.trim().to_string();
     if title.is_empty() || title.contains('\n') || title.contains('\r') || title.chars().count() > 256 {
         return Err("Pull request title must be one line of at most 256 characters".into());
@@ -1497,12 +1851,22 @@ pub async fn native_pr_create(workspace: String, title: String, body: String) ->
     if body.chars().count() > 60_000 || body.contains('\0') {
         return Err("Pull request body must be at most 60000 characters".into());
     }
+    let root = managed_worktree_root(&workspace, MANAGED_PULL_REQUEST_REQUIRED).await?;
+    let workspace = root.to_string_lossy().into_owned();
     let found = pr_find_inner(&workspace).await;
     if found.get("state").and_then(Value::as_str) != Some("ok") {
         return Ok(found);
     }
     let value = found.get("value").cloned().unwrap_or_else(|| json!({}));
     let target = value.get("target").cloned().unwrap_or_else(|| json!({}));
+    if let Some(expected) = confirmed.as_ref().filter(|expected| !expected.is_null()) {
+        if !same_pull_request_target(expected, &target) {
+            return Ok(json!({
+                "state": "error",
+                "detail": "확인한 뒤 대상이 바뀌었습니다. 다시 확인해 주세요.",
+            }));
+        }
+    }
     if let Some(pull) = value.get("pull").filter(|pull| !pull.is_null()) {
         return Ok(json!({"state": "ok", "value": pull}));
     }
@@ -1516,16 +1880,29 @@ pub async fn native_pr_create(workspace: String, title: String, body: String) ->
     let program = find_executable("gh")
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| "gh".to_string());
+    let body_file = PullRequestBodyFile::create(&body)?;
+    let body_path = body_file.file.to_string_lossy().into_owned();
     let result = run_command(
         &program,
         &[
-            "pr", "create", "--repo", repo, "--head", head, "--base", base, "--title", &title, "--body",
-            &body,
+            "pr",
+            "create",
+            "--repo",
+            repo,
+            "--head",
+            head,
+            "--base",
+            base,
+            "--title",
+            &title,
+            "--body-file",
+            &body_path,
         ],
         Some(Path::new(&workspace)),
-        Duration::from_secs(90),
+        GH_CREATE_TIMEOUT,
     )
     .await;
+    drop(body_file);
     let (stdout, stderr, code) = match result {
         Ok(value) => value,
         Err(error) => return Ok(classify_github_failure(&error)),
@@ -1826,78 +2203,678 @@ pub async fn native_session_text(path: String) -> Result<Value, String> {
     Ok(parse_session_file_text(&text))
 }
 
-fn valid_public_url(input: &str) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 {
+const LINK_MAX_URL: usize = 2048;
+const LINK_MAX_BODY: usize = 512 * 1024;
+const LINK_HEADER_ALLOWANCE: usize = 64 * 1024;
+const LINK_MAX_REDIRECTS: usize = 5;
+const LINK_HOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkUrl {
+    https: bool,
+    host: String,
+    literal: Option<Ipv4Addr>,
+    port: u16,
+    path: String,
+}
+
+impl LinkUrl {
+    fn default_port(&self) -> bool {
+        self.port == if self.https { 443 } else { 80 }
+    }
+
+    fn scheme(&self) -> &'static str {
+        if self.https {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
+    fn authority(&self) -> String {
+        if self.default_port() {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    fn to_url(&self) -> String {
+        format!("{}://{}{}", self.scheme(), self.authority(), self.path)
+    }
+
+    fn hostname(&self) -> &str {
+        self.host.trim_end_matches('.')
+    }
+}
+
+struct LinkResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl LinkResponse {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0
+        || a == 10
+        || (a == 100 && (64..=127).contains(&b))
+        || a == 127
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224
+}
+
+fn private_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return private_ipv4(mapped);
+    }
+    let s = ip.segments();
+    if s[..6].iter().all(|segment| *segment == 0) {
+        return true;
+    }
+    if s[0] == 0x64 && s[1] == 0xff9b {
+        if s[2..6].iter().all(|segment| *segment == 0) {
+            let embedded = Ipv4Addr::new((s[6] >> 8) as u8, (s[6] & 0xff) as u8, (s[7] >> 8) as u8, (s[7] & 0xff) as u8);
+            return private_ipv4(embedded);
+        }
+        if s[2] == 1 {
+            return true;
+        }
+    }
+    (s[0] == 0x100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+        || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x20)
+        || (s[0] == 0x2001 && s[1] == 0xdb8)
+        || s[0] == 0x2002
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xff00) == 0xff00
+}
+
+fn private_address(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(value) => private_ipv4(*value),
+        IpAddr::V6(value) => private_ipv6(*value),
+    }
+}
+
+fn ipv4_number(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let (digits, radix) = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        (hex, 16)
+    } else if part.len() > 1 && part.starts_with('0') {
+        (&part[1..], 8)
+    } else {
+        (part, 10)
+    };
+    if digits.is_empty() {
+        return Some(0);
+    }
+    if !digits.chars().all(|ch| ch.is_digit(radix)) {
+        return None;
+    }
+    u64::from_str_radix(digits, radix).ok()
+}
+
+fn host_ends_in_number(host: &str) -> bool {
+    let mut labels: Vec<&str> = host.split('.').collect();
+    if labels.len() > 1 && labels.last() == Some(&"") {
+        labels.pop();
+    }
+    let Some(last) = labels.last() else {
+        return false;
+    };
+    if last.is_empty() {
+        return false;
+    }
+    if last.chars().all(|ch| ch.is_ascii_digit()) {
+        return true;
+    }
+    last.strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|rest| rest.chars().all(|ch| ch.is_ascii_hexdigit()))
+}
+
+fn parse_ipv4_host(host: &str) -> Option<Ipv4Addr> {
+    let mut parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 1 && parts.last() == Some(&"") {
+        parts.pop();
+    }
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let numbers: Vec<u64> = parts.iter().map(|part| ipv4_number(part)).collect::<Option<Vec<_>>>()?;
+    let (last, head) = numbers.split_last()?;
+    if head.iter().any(|value| *value > 255) {
+        return None;
+    }
+    if *last >= 256u64.pow((5 - numbers.len()) as u32) {
+        return None;
+    }
+    let mut address = *last;
+    for (index, value) in head.iter().enumerate() {
+        address += value * 256u64.pow((3 - index) as u32);
+    }
+    Some(Ipv4Addr::from(address as u32))
+}
+
+fn punycode_digit(value: u32) -> char {
+    if value < 26 {
+        (b'a' + value as u8) as char
+    } else {
+        (b'0' + (value - 26) as u8) as char
+    }
+}
+
+fn punycode_adapt(delta: u32, points: u32, first: bool) -> u32 {
+    const BASE: u32 = 36;
+    const T_MIN: u32 = 1;
+    const T_MAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    let mut delta = if first { delta / DAMP } else { delta / 2 };
+    delta += delta / points;
+    let mut k = 0;
+    while delta > ((BASE - T_MIN) * T_MAX) / 2 {
+        delta /= BASE - T_MIN;
+        k += BASE;
+    }
+    k + (BASE - T_MIN + 1) * delta / (delta + SKEW)
+}
+
+fn punycode_encode(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const T_MIN: u32 = 1;
+    const T_MAX: u32 = 26;
+    let chars: Vec<u32> = input.chars().map(|ch| ch as u32).collect();
+    let mut output: String = input.chars().filter(char::is_ascii).collect();
+    let basic = output.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        output.push('-');
+    }
+    let mut n: u32 = 128;
+    let mut delta: u32 = 0;
+    let mut bias: u32 = 72;
+    while (handled as usize) < chars.len() {
+        let next = chars.iter().copied().filter(|value| *value >= n).min()?;
+        delta = delta.checked_add((next - n).checked_mul(handled + 1)?)?;
+        n = next;
+        for &value in &chars {
+            if value < n {
+                delta = delta.checked_add(1)?;
+            }
+            if value == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let threshold = if k <= bias {
+                        T_MIN
+                    } else if k >= bias + T_MAX {
+                        T_MAX
+                    } else {
+                        k - bias
+                    };
+                    if q < threshold {
+                        break;
+                    }
+                    output.push(punycode_digit(threshold + (q - threshold) % (BASE - threshold)));
+                    q = (q - threshold) / (BASE - threshold);
+                    k += BASE;
+                }
+                output.push(punycode_digit(q));
+                bias = punycode_adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n += 1;
+    }
+    Some(output)
+}
+
+fn link_host_ascii(host: &str) -> Option<String> {
+    let mut labels = Vec::new();
+    for label in host.split('.') {
+        if label.is_ascii() {
+            labels.push(label.to_ascii_lowercase());
+        } else {
+            labels.push(format!("xn--{}", punycode_encode(&label.to_lowercase())?));
+        }
+    }
+    Some(labels.join("."))
+}
+
+fn public_link_hostname(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    trimmed.contains('.')
+        && trimmed != "localhost"
+        && ![".localhost", ".local", ".internal", ".home.arpa", ".test", ".invalid", ".example"]
+            .iter()
+            .any(|suffix| trimmed.ends_with(suffix))
+}
+
+fn encode_link_path(path: &str) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        match byte {
+            b'"' => encoded.push_str("%22"),
+            b'<' => encoded.push_str("%3C"),
+            b'>' => encoded.push_str("%3E"),
+            b'`' => encoded.push_str("%60"),
+            b'{' => encoded.push_str("%7B"),
+            b'}' => encoded.push_str("%7D"),
+            0x80..=0xff => encoded.push_str(&format!("%{byte:02X}")),
+            _ => encoded.push(byte as char),
+        }
+    }
+    encoded
+}
+
+fn remove_dot_segments(path: &str) -> String {
+    let mut output: Vec<&str> = Vec::new();
+    let segments: Vec<&str> = path.split('/').collect();
+    let last = segments.len().saturating_sub(1);
+    for (index, segment) in segments.iter().enumerate().skip(1) {
+        match *segment {
+            "." => {
+                if index == last {
+                    output.push("");
+                }
+            }
+            ".." => {
+                output.pop();
+                if index == last {
+                    output.push("");
+                }
+            }
+            other => output.push(other),
+        }
+    }
+    format!("/{}", output.join("/"))
+}
+
+fn parse_link_url(input: &str) -> Result<LinkUrl, String> {
+    if input.is_empty() || input.len() > LINK_MAX_URL {
         return Err("Invalid URL".into());
     }
-    let rest = if let Some(value) = trimmed.strip_prefix("https://") {
-        value
-    } else if let Some(value) = trimmed.strip_prefix("http://") {
-        value
-    } else {
-        return Err("URL must use http or https".into());
-    };
-    if rest.contains('@') && rest.split('/').next().unwrap_or_default().contains('@') {
-        return Err("URL credentials are not allowed".into());
+    let text = input.trim_matches(|ch: char| ch <= ' ');
+    if text.is_empty() || text.chars().any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\') {
+        return Err("Invalid URL".into());
     }
-    let host_port = rest.split('/').next().unwrap_or_default();
-    let host = host_port
-        .strip_prefix('[')
-        .and_then(|value| value.split(']').next())
-        .unwrap_or_else(|| host_port.split(':').next().unwrap_or_default())
-        .to_ascii_lowercase();
-    if host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host.ends_with(".home.arpa")
-        || host == "::1"
-        || host.starts_with("fc")
-        || host.starts_with("fd")
-        || host.starts_with("fe80")
+    let Some(colon) = text.find(':') else {
+        return Err("Invalid URL".into());
+    };
+    let scheme = text[..colon].to_ascii_lowercase();
+    if scheme.is_empty()
+        || !scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        || !scheme.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
     {
+        return Err("Invalid URL".into());
+    }
+    if scheme != "http" && scheme != "https" {
         return Err("URL is not public".into());
     }
-    let is_ipv4 = || -> Option<[u8; 4]> {
-        let parts: Vec<&str> = host.split('.').collect();
-        if parts.len() != 4 {
-            return None;
-        }
-        let mut octets = [0u8; 4];
-        for (index, part) in parts.iter().enumerate() {
-            octets[index] = part.parse::<u8>().ok()?;
-        }
-        Some(octets)
+    let Some(rest) = text[colon + 1..].strip_prefix("//") else {
+        return Err("Invalid URL".into());
     };
-    if let Some(octets) = is_ipv4() {
-        let private = octets[0] == 0
-            || octets[0] == 10
-            || octets[0] == 127
-            || (octets[0] == 169 && octets[1] == 254)
-            || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-            || (octets[0] == 192 && octets[1] == 168)
-            || octets[0] >= 224;
-        if private {
-            return Err("URL resolves to a private address".into());
-        }
-    } else if !host.contains('.') {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let remainder = &rest[authority_end..];
+    let remainder = remainder.split('#').next().unwrap_or_default();
+    if authority.contains('@') {
         return Err("URL is not public".into());
     }
-    Ok(trimmed.to_string())
+    if authority.starts_with('[') {
+        return Err("URL is not public".into());
+    }
+    let https = scheme == "https";
+    let (host_part, port_part) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if host_part.contains(':') || host_part.contains('%') || host_part.is_empty() {
+        return Err("Invalid URL".into());
+    }
+    let port = match port_part {
+        None | Some("") => {
+            if https {
+                443
+            } else {
+                80
+            }
+        }
+        Some(value) => {
+            if !value.chars().all(|ch| ch.is_ascii_digit()) {
+                return Err("Invalid URL".into());
+            }
+            value.parse::<u16>().map_err(|_| "Invalid URL".to_string())?
+        }
+    };
+    let host = link_host_ascii(host_part).ok_or_else(|| "Invalid URL".to_string())?;
+    if host.len() > 253 || host.starts_with('.') || host.contains("..") {
+        return Err("Invalid URL".into());
+    }
+    if !host.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')) {
+        return Err("Invalid URL".into());
+    }
+    if host.trim_end_matches('.').split('.').any(|label| label.len() > 63) {
+        return Err("Invalid URL".into());
+    }
+    let (host, literal) = if host_ends_in_number(&host) {
+        let address = parse_ipv4_host(&host).ok_or_else(|| "Invalid URL".to_string())?;
+        (address.to_string(), Some(address))
+    } else {
+        (host, None)
+    };
+    if !public_link_hostname(&host) {
+        return Err("URL is not public".into());
+    }
+    let (path_part, query_part) = match remainder.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (remainder, None),
+    };
+    let path_text = if path_part.is_empty() { "/" } else { path_part };
+    let mut path = encode_link_path(&remove_dot_segments(path_text));
+    if let Some(query) = query_part {
+        path.push('?');
+        path.push_str(&encode_link_path(query));
+    }
+    Ok(LinkUrl { https, host, literal, port, path })
+}
+
+fn resolve_link_redirect(base: &LinkUrl, location: &str) -> Result<LinkUrl, String> {
+    let location = location.trim();
+    if location.is_empty() {
+        return Err("Invalid redirect".into());
+    }
+    let scheme_end = location.find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')));
+    let has_scheme = location.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && scheme_end.is_some_and(|index| location[index..].starts_with(':'));
+    let absolute = if has_scheme {
+        location.to_string()
+    } else if let Some(rest) = location.strip_prefix("//") {
+        format!("{}://{}", base.scheme(), rest)
+    } else if location.starts_with('/') {
+        format!("{}://{}{}", base.scheme(), base.authority(), location)
+    } else if location.starts_with('?') {
+        let path = base.path.split('?').next().unwrap_or("/");
+        format!("{}://{}{}{}", base.scheme(), base.authority(), path, location)
+    } else if location.starts_with('#') {
+        base.to_url()
+    } else {
+        let path = base.path.split('?').next().unwrap_or("/");
+        let directory = &path[..path.rfind('/').map(|index| index + 1).unwrap_or(0)];
+        format!("{}://{}{}{}", base.scheme(), base.authority(), directory, location)
+    };
+    parse_link_url(&absolute).map_err(|_| "Invalid redirect".to_string())
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+fn parse_link_response(raw: &[u8]) -> Result<LinkResponse, String> {
+    let mut offset = 0;
+    loop {
+        let end = find_subslice(&raw[offset..], b"\r\n\r\n")
+            .map(|position| position + offset)
+            .ok_or_else(|| "Invalid response".to_string())?;
+        let head = String::from_utf8_lossy(&raw[offset..end]).into_owned();
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .ok_or_else(|| "Invalid response".to_string())?;
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|line| {
+                line.split_once(':')
+                    .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim().to_string()))
+            })
+            .collect();
+        offset = end + 4;
+        if (100..200).contains(&status) && status != 101 {
+            continue;
+        }
+        return Ok(LinkResponse { status, headers, body: raw[offset..].to_vec() });
+    }
+}
+
+fn html_content_type(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["text/html", "application/xhtml+xml"].iter().any(|prefix| {
+        lower
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with(';'))
+    })
+}
+
+async fn follow_link<R, RF, F, FF>(
+    start: LinkUrl,
+    resolve: R,
+    fetch: F,
+) -> Result<(LinkUrl, String), String>
+where
+    R: Fn(LinkUrl) -> RF,
+    RF: Future<Output = Result<Vec<IpAddr>, String>>,
+    F: Fn(LinkUrl, Vec<IpAddr>) -> FF,
+    FF: Future<Output = Result<LinkResponse, String>>,
+{
+    let mut current = start;
+    let mut redirects = 0usize;
+    loop {
+        let hop = async {
+            let addresses = resolve(current.clone()).await?;
+            if addresses.is_empty() || addresses.iter().any(private_address) {
+                return Err("URL resolves to a private address".to_string());
+            }
+            fetch(current.clone(), addresses).await
+        };
+        let response = tokio::time::timeout(LINK_HOP_TIMEOUT, hop)
+            .await
+            .map_err(|_| "Link preview timed out".to_string())??;
+        if (300..400).contains(&response.status) {
+            if let Some(location) = response.header("location") {
+                if redirects >= LINK_MAX_REDIRECTS {
+                    return Err("Too many redirects".into());
+                }
+                current = resolve_link_redirect(&current, location)?;
+                redirects += 1;
+                continue;
+            }
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(format!("HTTP {}", response.status));
+        }
+        if let Some(content_type) = response.header("content-type") {
+            if !html_content_type(content_type) {
+                return Err("URL did not return HTML".into());
+            }
+        }
+        if response.body.len() > LINK_MAX_BODY {
+            return Err("Response too large".into());
+        }
+        let html = String::from_utf8_lossy(&response.body).into_owned();
+        return Ok((current, html));
+    }
+}
+
+async fn resolve_link_host(target: LinkUrl) -> Result<Vec<IpAddr>, String> {
+    if let Some(address) = target.literal {
+        return Ok(vec![IpAddr::V4(address)]);
+    }
+    let host = target.hostname().to_string();
+    let resolved = tokio::net::lookup_host((host.as_str(), target.port))
+        .await
+        .map_err(|error| format!("Could not resolve {host}: {error}"))?;
+    let mut addresses: Vec<IpAddr> = Vec::new();
+    for socket in resolved {
+        let address = socket.ip();
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    Ok(addresses)
+}
+
+async fn fetch_link_once(target: LinkUrl, addresses: Vec<IpAddr>) -> Result<LinkResponse, String> {
+    use tokio::io::AsyncReadExt;
+    let mut command = Command::new("/usr/bin/curl");
+    command.args([
+        "-q",
+        "-sS",
+        "-g",
+        "--noproxy",
+        "*",
+        "--proto",
+        "=http,https",
+        "--max-time",
+        "8",
+        "--max-filesize",
+        "524288",
+        "-A",
+        "Peacock/1.0",
+        "-D",
+        "-",
+        "-o",
+        "-",
+    ]);
+    if target.literal.is_none() {
+        let pinned: Vec<String> = addresses
+            .iter()
+            .map(|address| match address {
+                IpAddr::V4(value) => value.to_string(),
+                IpAddr::V6(value) => format!("[{value}]"),
+            })
+            .collect();
+        command.arg("--resolve");
+        command.arg(format!("{}:{}:{}", target.host, target.port, pinned.join(",")));
+    }
+    command.arg("--url").arg(target.to_url());
+    command
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start curl: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "curl stdout unavailable".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "curl stderr unavailable".to_string())?;
+    let stderr_reader = tokio::spawn(async move {
+        let mut collected = Vec::new();
+        let _ = stderr.take(16_000).read_to_end(&mut collected).await;
+        collected
+    });
+    let cap = LINK_MAX_BODY + LINK_HEADER_ALLOWANCE;
+    let mut raw = Vec::new();
+    stdout
+        .take(cap as u64 + 1)
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|error| format!("curl output: {error}"))?;
+    if raw.len() > cap {
+        let _ = child.kill().await;
+        return Err("Response too large".into());
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|error| format!("curl failed: {error}"))?;
+    let detail = String::from_utf8_lossy(&stderr_reader.await.unwrap_or_default()).into_owned();
+    match status.code() {
+        Some(0) => parse_link_response(&raw),
+        Some(63) => Err("Response too large".into()),
+        Some(28) => Err("Link preview timed out".into()),
+        code => Err(if detail.trim().is_empty() {
+            format!("link preview failed with exit {}", code.unwrap_or(-1))
+        } else {
+            redact_detail(&detail)
+        }),
+    }
+}
+
+fn decode_code_point(value: Option<u32>) -> char {
+    value.and_then(char::from_u32).unwrap_or('\u{FFFD}')
 }
 
 fn decode_html_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        output.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        let semicolon = tail
+            .char_indices()
+            .take(12)
+            .find(|(_, ch)| *ch == ';')
+            .map(|(index, _)| index);
+        let decoded = semicolon.and_then(|end| {
+            let entity = &tail[1..end];
+            let lower = entity.to_ascii_lowercase();
+            let character = match lower.as_str() {
+                "amp" => Some('&'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                _ => {
+                    if let Some(hex) = lower.strip_prefix("#x") {
+                        (!hex.is_empty() && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
+                            .then(|| decode_code_point(u32::from_str_radix(hex, 16).ok()))
+                    } else if let Some(decimal) = lower.strip_prefix('#') {
+                        (!decimal.is_empty() && decimal.chars().all(|ch| ch.is_ascii_digit()))
+                            .then(|| decode_code_point(decimal.parse::<u32>().ok()))
+                    } else {
+                        None
+                    }
+                }
+            };
+            character.map(|value| (value, end + 1))
+        });
+        match decoded {
+            Some((character, consumed)) => {
+                output.push(character);
+                rest = &tail[consumed..];
+            }
+            None => {
+                output.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn html_text(raw: &str) -> String {
+    decode_html_entities(&raw.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 fn html_attribute(tag: &str, name: &str) -> Option<String> {
@@ -1927,7 +2904,7 @@ fn html_meta(html: &str, key: &str) -> Option<String> {
             .is_some_and(|value| value.eq_ignore_ascii_case(key));
         if matches {
             if let Some(content) = html_attribute(tag, "content") {
-                return Some(decode_html_entities(content.trim()));
+                return Some(html_text(&content));
             }
         }
         search_from = end;
@@ -1938,40 +2915,32 @@ fn html_meta(html: &str, key: &str) -> Option<String> {
     None
 }
 
-fn parse_link_preview_html(url: &str, html: &str) -> Value {
-    let host = url
-        .split("://")
-        .nth(1)
-        .and_then(|rest| rest.split('/').next())
-        .unwrap_or_default();
+fn first_meta(html: &str, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| html_meta(html, key).filter(|value| !value.is_empty()))
+}
+
+fn parse_link_preview_html(url: &str, hostname: &str, html: &str) -> Value {
     let lower = html.to_ascii_lowercase();
     let title_tag = lower.find("<title").and_then(|start| {
         let content_start = lower[start..].find('>').map(|value| start + value + 1)?;
         let end = lower[content_start..].find("</title").map(|value| content_start + value)?;
-        Some(decode_html_entities(html[content_start..end].trim()))
+        Some(html_text(&html[content_start..end]))
     });
-    let title = html_meta(html, "og:title")
-        .or_else(|| html_meta(html, "twitter:title"))
-        .or(title_tag)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| host.to_string());
-    let description = html_meta(html, "og:description")
-        .or_else(|| html_meta(html, "twitter:description"))
-        .or_else(|| html_meta(html, "description"))
+    let title = first_meta(html, &["og:title", "twitter:title"])
+        .or(title_tag.filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| hostname.to_string());
+    let description = first_meta(html, &["og:description", "twitter:description", "description"])
         .unwrap_or_default();
-    let site_name = html_meta(html, "og:site_name")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| host.to_string());
+    let site_name = first_meta(html, &["og:site_name"]).unwrap_or_else(|| hostname.to_string());
     let mut value = json!({
         "url": url,
         "title": title,
         "description": description,
         "siteName": site_name,
     });
-    if let Some(image) = html_meta(html, "og:image").or_else(|| html_meta(html, "twitter:image")) {
-        if !image.is_empty() {
-            value["image"] = Value::String(image);
-        }
+    if let Some(image) = first_meta(html, &["og:image", "twitter:image"]) {
+        value["image"] = Value::String(image);
     }
     value
 }
@@ -1994,7 +2963,8 @@ pub async fn native_repo_run(
     {
         return Err("Repository command arguments are invalid".into());
     }
-    let resolved = find_executable(&program).ok_or_else(|| format!("{program} executable not found"))?;
+    let resolved = find_executable(&program)
+        .ok_or_else(|| format!("{program}: command not found (ENOENT)"))?;
     let resolved_text = resolved.to_string_lossy().into_owned();
     let cwd_path = match cwd {
         Some(value) => {
@@ -2006,7 +2976,10 @@ pub async fn native_repo_run(
         }
         None => None,
     };
-    let timeout = Duration::from_millis(timeout_ms.unwrap_or(25_000).clamp(1_000, 120_000));
+    let default_timeout = if program == "git" { GIT_READ_TIMEOUT } else { GH_READ_TIMEOUT };
+    let timeout = timeout_ms
+        .map(|value| Duration::from_millis(value.clamp(1_000, 120_000)))
+        .unwrap_or(default_timeout);
     let mut command = Command::new(&resolved_text);
     command
         .args(&args)
@@ -2511,102 +3484,6 @@ pub async fn native_open_screen_recording_settings() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) async fn native_quick_capture(app: AppHandle, now_ms: Option<u64>) -> Result<Value, String> {
-    let directory = app_data(&app)?.join("quick-captures");
-    fs::create_dir_all(&directory).map_err(|error| format!("create capture directory: {error}"))?;
-    let now_value = now_ms.unwrap_or_else(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|value| value.as_millis() as u64)
-            .unwrap_or(0)
-    });
-    if let Ok(entries) = fs::read_dir(&directory) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("capture-") || !name.ends_with(".png") {
-                continue;
-            }
-            let stale = entry
-                .metadata()
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-                .map(|value| now_value.saturating_sub(value.as_millis() as u64) > 24 * 60 * 60 * 1000)
-                .unwrap_or(false);
-            if stale {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-    let id = format!("capture-{now_value}-{}", SIGNIN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-    let name = format!("capture-{id}.png");
-    let file = directory.join(&name);
-    let args = vec![
-        "-i".to_string(),
-        "-x".to_string(),
-        "-t".to_string(),
-        "png".to_string(),
-        file.to_string_lossy().into_owned(),
-    ];
-    let result = run_isolated_command(
-        "/usr/sbin/screencapture",
-        &args,
-        None,
-        Duration::from_secs(90),
-    )
-    .await;
-    let code = match result {
-        Ok((_, stderr, code)) => {
-            if code != 0 {
-                let _ = fs::remove_file(&file);
-                return Ok(json!({
-                    "outcome": "failed",
-                    "message": if stderr.trim().is_empty() {
-                        format!("screen capture exited with code {code}")
-                    } else {
-                        stderr.trim().to_string()
-                    }
-                }));
-            }
-            code
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&file);
-            return Ok(match error {
-                ref message if message.contains("timed out") => {
-                    json!({"outcome": "failed", "message": "화면 캡처가 시간 초과되었습니다."})
-                }
-                message => json!({"outcome": "failed", "message": message}),
-            });
-        }
-    };
-    let _ = code;
-    let meta = match fs::metadata(&file) {
-        Ok(meta) if meta.len() > 0 => meta,
-        _ => {
-            let _ = fs::remove_file(&file);
-            return Ok(json!({"outcome": "cancelled"}));
-        }
-    };
-    if meta.len() > 10 * 1024 * 1024 {
-        let _ = fs::remove_file(&file);
-        return Ok(json!({
-            "outcome": "failed",
-            "message": "캡처가 10 MiB 제한을 초과합니다. 더 작은 영역을 선택해 주세요."
-        }));
-    }
-    let bytes = fs::read(&file).map_err(|error| format!("read capture: {error}"))?;
-    Ok(json!({
-        "outcome": "captured",
-        "capture": {
-            "id": id,
-            "name": name,
-            "data": STANDARD.encode(bytes),
-        },
-        "file": file.to_string_lossy(),
-    }))
-}
-
 fn stable_release_tag(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() >= 6
@@ -2833,37 +3710,518 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn native_link_preview(url: String) -> Result<Value, String> {
-    let url = valid_public_url(&url)?;
-    let output = run_command(
-        "/usr/bin/curl",
-        &[
-            "-fsSL",
-            "--max-time",
-            "8",
-            "--max-filesize",
-            "524288",
-            "--max-redirs",
-            "5",
-            "-A",
-            "Peacock/1.0",
-            &url,
-        ],
+    let start = parse_link_url(&url)?;
+    let (resolved, html) = follow_link(start, resolve_link_host, fetch_link_once).await?;
+    Ok(parse_link_preview_html(&resolved.to_url(), resolved.hostname(), &html))
+}
+
+const PASTE_IMAGE_MAX_BYTES: usize = 25 * 1024 * 1024;
+
+fn pasted_image_extension(mime_type: &str) -> Option<&'static str> {
+    match mime_type {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub async fn native_save_pasted_image(mime_type: String, data: String) -> Result<String, String> {
+    let extension =
+        pasted_image_extension(&mime_type).ok_or_else(|| "Pasted image type is not supported".to_string())?;
+    let bytes = STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| "Pasted image data is invalid".to_string())?;
+    if bytes.is_empty() {
+        return Err("Pasted image is empty".into());
+    }
+    if bytes.len() > PASTE_IMAGE_MAX_BYTES {
+        return Err("Pasted image is too large".into());
+    }
+    let directory = std::env::temp_dir().join("peacock-paste");
+    create_private_directory_all(&directory)
+        .map_err(|error| format!("create paste directory: {error}"))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or(0);
+    let path = directory.join(format!("paste-{stamp}-{}.{extension}", random_hex(4)?));
+    write_private_file(&path, &bytes).map_err(|error| format!("write pasted image: {error}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(unix)]
+fn create_private_directory_all(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_directory_all(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)
+}
+
+const GJC_STATE_PATTERN: &str = ".gjc/";
+
+fn gjc_state_ignored(current: &str) -> bool {
+    current
+        .lines()
+        .any(|line| matches!(line.trim(), ".gjc" | ".gjc/" | "/.gjc" | "/.gjc/"))
+}
+
+async fn exclude_gjc_state(workspace: &str) -> Result<bool, String> {
+    let (stdout, _, code) = run_command(
+        "git",
+        &["-C", workspace, "rev-parse", "--git-common-dir"],
         None,
-        Duration::from_secs(10),
+        GIT_TIMEOUT,
     )
     .await?;
-    let (stdout, stderr, code) = output;
+    let reported = stdout.trim();
+    if code != 0 || reported.is_empty() {
+        return Ok(false);
+    }
+    let reported_path = PathBuf::from(reported);
+    let common_dir = if reported_path.is_absolute() {
+        reported_path
+    } else {
+        Path::new(workspace).join(reported_path)
+    };
+    let file = common_dir.join("info").join("exclude");
+    let current = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("read {}: {error}", file.display())),
+    };
+    if gjc_state_ignored(&current) {
+        return Ok(true);
+    }
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    let separator = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
+    let mut handle = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&file)
+        .map_err(|error| format!("open {}: {error}", file.display()))?;
+    use std::io::Write;
+    handle
+        .write_all(format!("{separator}{GJC_STATE_PATTERN}\n").as_bytes())
+        .map_err(|error| format!("write {}: {error}", file.display()))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn native_exclude_gjc_state(workspace: String) -> Result<bool, String> {
+    let path = PathBuf::from(&workspace);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("Workspace must be an absolute directory".into());
+    }
+    Ok(exclude_gjc_state(&workspace).await.unwrap_or(false))
+}
+
+const COPY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+const COPY_FILES_LIMIT: usize = 50;
+const COPY_PATH_LIMIT: usize = 512;
+const SETUP_SCRIPT_LIMIT: usize = 8000;
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const SETUP_OUTPUT_LIMIT: usize = 32 * 1024;
+const SETUP_KILL_GRACE: Duration = Duration::from_secs(2);
+
+fn normalize_copy_path(value: &str) -> Option<String> {
+    let text = value.trim();
+    if text.is_empty() || text.chars().count() > COPY_PATH_LIMIT {
+        return None;
+    }
+    if text.chars().any(|ch| (ch as u32) < 32 || ch as u32 == 127) || text.contains('\\') {
+        return None;
+    }
+    if text.starts_with('/') || text.starts_with('~') || text.ends_with('/') {
+        return None;
+    }
+    let segments: Vec<&str> = text
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    if segments
+        .iter()
+        .any(|segment| *segment == ".." || segment.eq_ignore_ascii_case(".git"))
+    {
+        return None;
+    }
+    Some(segments.join("/"))
+}
+
+fn strictly_inside(parent: &Path, child: &Path) -> bool {
+    child != parent && child.starts_with(parent)
+}
+
+fn nearest_existing(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    loop {
+        if fs::symlink_metadata(&current).is_ok() {
+            return current;
+        }
+        match current.parent() {
+            Some(parent) => current = parent.to_path_buf(),
+            None => return current,
+        }
+    }
+}
+
+fn copy_one_project_file(
+    source_root: &Path,
+    source_real: &Path,
+    target_root: &Path,
+    target_real: &Path,
+    tracked: &HashSet<String>,
+    file: &str,
+) -> Result<(), &'static str> {
+    let source = source_root.join(file);
+    let destination = target_root.join(file);
+    let info = match fs::symlink_metadata(&source) {
+        Ok(info) => info,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            return Err("missing");
+        }
+        Err(_) => return Err("failed"),
+    };
+    if info.file_type().is_symlink() {
+        return Err("symlink");
+    }
+    if !info.is_file() {
+        return Err("not-a-file");
+    }
+    if info.len() > COPY_FILE_MAX_BYTES {
+        return Err("too-large");
+    }
+    match fs::canonicalize(&source) {
+        Ok(real) if strictly_inside(source_real, &real) => {}
+        Ok(_) => return Err("outside"),
+        Err(_) => return Err("failed"),
+    }
+    if tracked.contains(file) {
+        return Err("tracked");
+    }
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err("exists");
+    }
+    let folder = destination.parent().ok_or("failed")?;
+    let ancestor = fs::canonicalize(nearest_existing(folder)).map_err(|_| "failed")?;
+    if ancestor != target_real && !strictly_inside(target_real, &ancestor) {
+        return Err("outside");
+    }
+    fs::create_dir_all(folder).map_err(|_| "failed")?;
+    let created = fs::canonicalize(folder).map_err(|_| "failed")?;
+    if created != target_real && !strictly_inside(target_real, &created) {
+        return Err("outside");
+    }
+    let mut reader = fs::File::open(&source).map_err(|_| "failed")?;
+    let mut writer = match fs::OpenOptions::new().write(true).create_new(true).open(&destination) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err("exists"),
+        Err(_) => return Err("failed"),
+    };
+    if std::io::copy(&mut reader, &mut writer).is_err() {
+        drop(writer);
+        let _ = fs::remove_file(&destination);
+        return Err("failed");
+    }
+    let _ = fs::set_permissions(&destination, info.permissions());
+    Ok(())
+}
+
+async fn tracked_among(directory: &Path, files: &[String]) -> Result<HashSet<String>, String> {
+    if files.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let directory_text = directory.to_string_lossy().into_owned();
+    let mut args = vec![
+        "-C",
+        directory_text.as_str(),
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--",
+    ];
+    args.extend(files.iter().map(String::as_str));
+    let (stdout, stderr, code) = run_command("git", &args, None, GIT_TIMEOUT).await?;
     if code != 0 {
-        return Err(if stderr.trim().is_empty() {
-            format!("link preview failed with exit {code}")
-        } else {
-            redact_detail(&stderr)
+        return Err(stderr.trim().to_string());
+    }
+    Ok(stdout
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+async fn copy_project_files(source_root: &Path, target_root: &Path, requested: &[String]) -> Value {
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut wanted: Vec<String> = Vec::new();
+    for file in requested {
+        match normalize_copy_path(file) {
+            None => skipped.push(json!({"path": file, "reason": "invalid"})),
+            Some(normalized) => {
+                if !wanted.contains(&normalized) {
+                    wanted.push(normalized);
+                }
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return json!({"copied": Vec::<String>::new(), "skipped": skipped});
+    }
+    let prepared = async {
+        let source_real = fs::canonicalize(source_root).map_err(|error| error.to_string())?;
+        let target_real = fs::canonicalize(target_root).map_err(|error| error.to_string())?;
+        let mut tracked = tracked_among(source_root, &wanted).await?;
+        tracked.extend(tracked_among(target_root, &wanted).await?);
+        Ok::<_, String>((source_real, target_real, tracked))
+    }
+    .await;
+    let Ok((source_real, target_real, tracked)) = prepared else {
+        for file in &wanted {
+            skipped.push(json!({"path": file, "reason": "failed"}));
+        }
+        return json!({"copied": Vec::<String>::new(), "skipped": skipped});
+    };
+    let source_root = source_root.to_path_buf();
+    let target_root = target_root.to_path_buf();
+    let worked = tauri::async_runtime::spawn_blocking(move || {
+        let mut copied: Vec<String> = Vec::new();
+        let mut refused: Vec<(String, &'static str)> = Vec::new();
+        for file in &wanted {
+            match copy_one_project_file(&source_root, &source_real, &target_root, &target_real, &tracked, file) {
+                Ok(()) => copied.push(file.clone()),
+                Err(reason) => refused.push((file.clone(), reason)),
+            }
+        }
+        (copied, refused)
+    })
+    .await;
+    match worked {
+        Ok((copied, refused)) => {
+            for (path, reason) in refused {
+                skipped.push(json!({"path": path, "reason": reason}));
+            }
+            json!({"copied": copied, "skipped": skipped})
+        }
+        Err(error) => json!({
+            "copied": Vec::<String>::new(),
+            "skipped": [{"path": format!("{error}"), "reason": "failed"}],
+        }),
+    }
+}
+
+fn interpreter_path(base: &str) -> String {
+    let mut entries: Vec<String> = base
+        .split(':')
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for relative in [".local/bin", ".bun/bin", ".nvm/current/bin", ".volta/bin"] {
+            let candidate = home.join(relative).to_string_lossy().into_owned();
+            if !entries.contains(&candidate) {
+                entries.push(candidate);
+            }
+        }
+    }
+    for fixed in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        if !entries.iter().any(|entry| entry == fixed) {
+            entries.push(fixed.to_string());
+        }
+    }
+    entries.join(":")
+}
+
+struct SetupRun {
+    status: &'static str,
+    exit_code: Option<i32>,
+    output: String,
+    duration_ms: u128,
+}
+
+#[cfg(unix)]
+fn signal_process_group(pid: u32, signal: i32) {
+    unsafe {
+        libc::kill(-(pid as i32), signal);
+    }
+}
+
+#[cfg(not(unix))]
+fn signal_process_group(_pid: u32, _signal: i32) {}
+
+async fn run_setup_script(
+    script: &str,
+    cwd: &Path,
+    extra_env: &[(&str, &str)],
+    timeout: Duration,
+    output_limit: usize,
+) -> SetupRun {
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::io::AsyncReadExt;
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
+    let started = std::time::Instant::now();
+    let finish = |status: &'static str, exit_code: Option<i32>, output: Vec<u8>| SetupRun {
+        status,
+        exit_code,
+        output: String::from_utf8_lossy(&output).into_owned(),
+        duration_ms: started.elapsed().as_millis(),
+    };
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(script)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.as_std_mut().process_group(0);
+    let base_path = crate::login_shell_path()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    command.env("PATH", interpreter_path(&base_path));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return finish("error", None, error.to_string().into_bytes()),
+    };
+    let pid = child.id();
+    let tail: Arc<StdMutex<Vec<u8>>> = Arc::new(StdMutex::new(Vec::new()));
+    let mut readers = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let tail = Arc::clone(&tail);
+        readers.push(tokio::spawn(async move {
+            let mut buffer = vec![0u8; 8192];
+            while let Ok(count) = stdout.read(&mut buffer).await {
+                if count == 0 {
+                    break;
+                }
+                append_tail(&tail, &buffer[..count], output_limit);
+            }
+        }));
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let tail = Arc::clone(&tail);
+        readers.push(tokio::spawn(async move {
+            let mut buffer = vec![0u8; 8192];
+            while let Ok(count) = stderr.read(&mut buffer).await {
+                if count == 0 {
+                    break;
+                }
+                append_tail(&tail, &buffer[..count], output_limit);
+            }
+        }));
+    }
+    let outcome = tokio::time::timeout(timeout, child.wait()).await;
+    let (status, exit_code) = match outcome {
+        Ok(Ok(exit)) => match exit.code() {
+            Some(0) => ("ok", Some(0)),
+            Some(code) => ("failed", Some(code)),
+            None => ("failed", None),
+        },
+        Ok(Err(_)) => ("error", None),
+        Err(_) => {
+            if let Some(pid) = pid {
+                signal_process_group(pid, libc::SIGTERM);
+            }
+            if tokio::time::timeout(SETUP_KILL_GRACE, child.wait()).await.is_err() {
+                if let Some(pid) = pid {
+                    signal_process_group(pid, libc::SIGKILL);
+                }
+                let _ = child.wait().await;
+            }
+            ("timeout", None)
+        }
+    };
+    for reader in readers {
+        if tokio::time::timeout(SETUP_KILL_GRACE, reader).await.is_err() {
+            continue;
+        }
+    }
+    let output = tail.lock().map(|guard| guard.clone()).unwrap_or_default();
+    finish(status, exit_code, output)
+}
+
+fn append_tail(tail: &std::sync::Mutex<Vec<u8>>, chunk: &[u8], limit: usize) {
+    if let Ok(mut guard) = tail.lock() {
+        guard.extend_from_slice(chunk);
+        if guard.len() > limit {
+            let excess = guard.len() - limit;
+            guard.drain(..excess);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn native_worktree_prepare(
+    source_root: String,
+    worktree_path: String,
+    branch: String,
+    copy_files: Vec<String>,
+    setup_script: String,
+) -> Result<Value, String> {
+    if copy_files.len() > COPY_FILES_LIMIT {
+        return Err("Project copy files has too many entries".into());
+    }
+    if setup_script.chars().count() > SETUP_SCRIPT_LIMIT || setup_script.contains('\0') {
+        return Err("Project setup script is invalid".into());
+    }
+    if branch.is_empty() || branch.len() > 256 || branch.chars().any(char::is_control) {
+        return Err("Worktree branch is invalid".into());
+    }
+    let (worktree, source) = managed_worktree(&worktree_path, "Worktree preparation requires a managed Peacock worktree").await?;
+    let requested_source = fs::canonicalize(&source_root)
+        .map_err(|error| format!("source workspace unavailable: {error}"))?;
+    if requested_source != source {
+        return Err("Worktree does not belong to the source workspace".into());
+    }
+    let mut report = serde_json::Map::new();
+    if !copy_files.is_empty() {
+        report.insert("copy".into(), copy_project_files(&source, &worktree, &copy_files).await);
+    }
+    if !setup_script.trim().is_empty() {
+        let source_text = source.to_string_lossy().into_owned();
+        let worktree_text = worktree.to_string_lossy().into_owned();
+        let run = run_setup_script(
+            &setup_script,
+            &worktree,
+            &[
+                ("PEACOCK_ROOT_PATH", source_text.as_str()),
+                ("PEACOCK_WORKTREE_PATH", worktree_text.as_str()),
+                ("PEACOCK_WORKTREE_BRANCH", branch.as_str()),
+            ],
+            SETUP_TIMEOUT,
+            SETUP_OUTPUT_LIMIT,
+        )
+        .await;
+        let mut setup = json!({
+            "status": run.status,
+            "output": run.output,
+            "durationMs": run.duration_ms as u64,
         });
+        if let Some(code) = run.exit_code {
+            setup["exitCode"] = json!(code);
+        }
+        report.insert("setup".into(), setup);
     }
-    if stdout.len() > 512 * 1024 {
-        return Err("Response too large".into());
-    }
-    Ok(parse_link_preview_html(&url, &stdout))
+    Ok(Value::Object(report))
 }
 
 #[cfg(test)]
@@ -2935,13 +4293,472 @@ mod tests {
     }
 
     #[test]
-    fn validates_public_link_urls() {
-        assert!(valid_public_url("https://example.com/page").is_ok());
-        assert!(valid_public_url("http://127.0.0.1:3000/").is_err());
-        assert!(valid_public_url("https://localhost/").is_err());
-        assert!(valid_public_url("https://10.0.0.1/").is_err());
-        assert!(valid_public_url("file:///etc/passwd").is_err());
-        assert!(valid_public_url("https://user:pass@example.com/").is_err());
+    fn link_urls_accept_public_hosts_and_normalize_them() {
+        let url = parse_link_url("HTTPS://Example.COM:8443/a/../b?q=1#frag").unwrap();
+        assert!(url.https);
+        assert_eq!(url.host, "example.com");
+        assert_eq!(url.port, 8443);
+        assert_eq!(url.to_url(), "https://example.com:8443/b?q=1");
+        assert_eq!(parse_link_url("http://example.com").unwrap().to_url(), "http://example.com/");
+        assert_eq!(parse_link_url("https://example.com:443/x").unwrap().to_url(), "https://example.com/x");
+        assert_eq!(parse_link_url("https://example.com/a b").unwrap_err(), "Invalid URL");
+        assert!(parse_link_url("https://8.8.8.8/").unwrap().literal.is_some());
+    }
+
+    #[test]
+    fn link_urls_do_not_block_hosts_that_merely_start_with_ipv6_prefixes() {
+        for host in ["fcc.gov", "fda.gov", "fdic.gov", "fe80.example.com", "fd.example.org", "fc.com"] {
+            let url = format!("https://{host}/");
+            assert!(parse_link_url(&url).is_ok(), "{host} should be allowed");
+        }
+    }
+
+    #[test]
+    fn link_urls_reject_private_and_unusual_hosts() {
+        for blocked in [
+            "http://localhost/",
+            "http://app.localhost/",
+            "http://printer.local/",
+            "http://db.internal/",
+            "http://router.home.arpa/",
+            "http://site.test/",
+            "http://site.invalid/",
+            "http://site.example/",
+            "http://intranet/",
+            "http://[::1]/",
+            "http://[2001:db8::1]/",
+            "https://user:pass@example.com/",
+            "https://user@example.com/",
+            "https://example.com\\@127.0.0.1/",
+            "ftp://example.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https:example.com",
+            "example.com",
+            "",
+            "https://",
+            "https://exa mple.com/",
+            "https://example.com:99999/",
+            "https://example.com:80a/",
+            "https://exa%6dple.com/",
+        ] {
+            assert!(parse_link_url(blocked).is_err(), "{blocked} should be rejected");
+        }
+    }
+
+    #[test]
+    fn link_urls_resolve_numeric_ipv4_spellings_before_judging_them() {
+        for spelled in [
+            "http://127.0.0.1/",
+            "http://0x7f.0.0.1/",
+            "http://0x7f000001/",
+            "http://2130706433/",
+            "http://0177.0.0.1/",
+            "http://127.1/",
+            "http://127.0.1/",
+            "http://0/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://0xa9.0xfe.0xa9.0xfe/",
+            "http://10.0.0.1./",
+            "http://192.168.1.1/",
+        ] {
+            let url = parse_link_url(spelled).unwrap_or_else(|error| panic!("{spelled}: {error}"));
+            let address = url.literal.unwrap_or_else(|| panic!("{spelled} should be numeric"));
+            assert!(private_address(&IpAddr::V4(address)), "{spelled} -> {address}");
+        }
+        assert_eq!(parse_link_url("http://0x7f.0.0.1/").unwrap().host, "127.0.0.1");
+        assert_eq!(parse_link_url("http://2130706433/").unwrap().host, "127.0.0.1");
+        assert_eq!(parse_link_url("http://134744072/").unwrap().host, "8.8.8.8");
+        assert_eq!(parse_link_url("http://256.1.1.1/").unwrap_err(), "Invalid URL");
+        assert_eq!(parse_link_url("http://1.2.3.4.5/").unwrap_err(), "Invalid URL");
+        assert_eq!(parse_link_url("http://example.0x/").unwrap_err(), "Invalid URL");
+        assert_eq!(parse_link_url("http://999999999999/").unwrap_err(), "Invalid URL");
+    }
+
+    #[test]
+    fn private_address_covers_reserved_ranges() {
+        for address in [
+            "0.0.0.0", "10.1.2.3", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254",
+            "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.5", "192.88.99.1", "192.168.0.1",
+            "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.9", "224.0.0.1", "240.0.0.1",
+            "255.255.255.255", "::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::7f00:1",
+            "64:ff9b::7f00:1", "64:ff9b:1::1", "100::1", "2001:20::1", "2001:db8::1", "2002::1",
+            "fc00::1", "fd12:3456::1", "fe80::1", "febf::1", "ff02::1",
+        ] {
+            let ip: IpAddr = address.parse().unwrap();
+            assert!(private_address(&ip), "{address} should be private");
+        }
+        for address in [
+            "8.8.8.8", "1.1.1.1", "172.15.255.255", "172.32.0.1", "100.63.255.255", "100.128.0.1",
+            "198.17.0.1", "198.20.0.1", "223.255.255.255", "::ffff:8.8.8.8", "2606:4700:4700::1111",
+            "64:ff9b::808:808", "fec0::1",
+        ] {
+            let ip: IpAddr = address.parse().unwrap();
+            assert!(!private_address(&ip), "{address} should be public");
+        }
+    }
+
+    #[test]
+    fn punycode_encodes_international_hostnames() {
+        assert_eq!(punycode_encode("bücher").as_deref(), Some("bcher-kva"));
+        assert_eq!(punycode_encode("münchen").as_deref(), Some("mnchen-3ya"));
+        assert_eq!(punycode_encode("☃").as_deref(), Some("n3h"));
+        assert_eq!(punycode_encode("日本語").as_deref(), Some("wgv71a119e"));
+        assert_eq!(
+            parse_link_url("https://Bücher.example.de/x").unwrap().host,
+            "xn--bcher-kva.example.de"
+        );
+        assert_eq!(parse_link_url("https://日本語.jp/").unwrap().host, "xn--wgv71a119e.jp");
+    }
+
+    #[test]
+    fn redirects_resolve_against_the_current_address() {
+        let base = parse_link_url("https://example.com/docs/guide/index.html?x=1").unwrap();
+        let go = |location: &str| resolve_link_redirect(&base, location).map(|url| url.to_url());
+        assert_eq!(go("https://other.com/a"), Ok("https://other.com/a".into()));
+        assert_eq!(go("//cdn.example.net/a"), Ok("https://cdn.example.net/a".into()));
+        assert_eq!(go("/root"), Ok("https://example.com/root".into()));
+        assert_eq!(go("next.html"), Ok("https://example.com/docs/guide/next.html".into()));
+        assert_eq!(go("../up"), Ok("https://example.com/docs/up".into()));
+        assert_eq!(go("?q=2"), Ok("https://example.com/docs/guide/index.html?q=2".into()));
+        assert_eq!(go("#top"), Ok("https://example.com/docs/guide/index.html?x=1".into()));
+        for blocked in [
+            "http://127.0.0.1/admin",
+            "http://localhost/",
+            "ftp://example.com/",
+            "javascript:alert(1)",
+            "http://user:pw@example.com/",
+            "http://[::1]/",
+            "",
+        ] {
+            let result = go(blocked);
+            match blocked {
+                "http://127.0.0.1/admin" => assert!(result.is_ok(), "numeric hosts are judged after DNS: {result:?}"),
+                _ => assert_eq!(result, Err("Invalid redirect".into()), "{blocked}"),
+            }
+        }
+    }
+
+    #[test]
+    fn link_responses_parse_headers_and_skip_interim_blocks() {
+        let raw = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200 \r\nContent-Type: text/html; charset=utf-8\r\nLocation: /x\r\n\r\n<html>";
+        let response = parse_link_response(raw).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(response.header("location"), Some("/x"));
+        assert_eq!(response.body, b"<html>");
+        assert!(parse_link_response(b"HTTP/1.1 200 OK\r\nno terminator").is_err());
+        assert!(parse_link_response(b"garbage\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn only_html_content_types_are_previewed() {
+        for accepted in ["text/html", "TEXT/HTML; charset=utf-8", "text/html ;charset=x", "application/xhtml+xml", "application/xhtml+xml; charset=utf-8"] {
+            assert!(html_content_type(accepted), "{accepted}");
+        }
+        for rejected in ["application/json", "image/png", "text/htmlx", "text/plain", "application/octet-stream", "text/html5"] {
+            assert!(!html_content_type(rejected), "{rejected}");
+        }
+    }
+
+    fn page(body: &str) -> LinkResponse {
+        LinkResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "text/html; charset=utf-8".into())],
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn redirect(status: u16, location: &str) -> LinkResponse {
+        LinkResponse {
+            status,
+            headers: vec![("location".into(), location.into())],
+            body: Vec::new(),
+        }
+    }
+
+    fn public_ip() -> Result<Vec<IpAddr>, String> {
+        Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+    }
+
+    fn resolve_like_dns(target: &LinkUrl) -> Result<Vec<IpAddr>, String> {
+        match target.literal {
+            Some(address) => Ok(vec![IpAddr::V4(address)]),
+            None => public_ip(),
+        }
+    }
+
+    async fn follow_with(
+        start: &str,
+        resolver: impl Fn(&LinkUrl) -> Result<Vec<IpAddr>, String>,
+        pages: impl Fn(&LinkUrl) -> Result<LinkResponse, String>,
+    ) -> Result<(LinkUrl, String), String> {
+        follow_link(
+            parse_link_url(start).unwrap(),
+            |target| {
+                let result = resolver(&target);
+                async move { result }
+            },
+            |target, _addresses| {
+                let result = pages(&target);
+                async move { result }
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn follow_link_returns_the_final_page() {
+        let (url, html) = follow_with(
+            "https://short.example.com/x",
+            |_| public_ip(),
+            |target| match target.hostname() {
+                "short.example.com" => Ok(redirect(301, "https://www.example.com/real")),
+                _ => Ok(page("<title>Real</title>")),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(url.to_url(), "https://www.example.com/real");
+        assert_eq!(html, "<title>Real</title>");
+    }
+
+    #[tokio::test]
+    async fn follow_link_rechecks_every_redirect_target() {
+        let loopback = follow_with(
+            "https://example.com/",
+            resolve_like_dns,
+            |target| match target.hostname() {
+                "example.com" => Ok(redirect(302, "http://127.0.0.1:8080/admin")),
+                other => panic!("must not fetch {other}"),
+            },
+        )
+        .await;
+        assert_eq!(loopback.unwrap_err(), "URL resolves to a private address");
+
+        let metadata = follow_with(
+            "https://example.com/",
+            resolve_like_dns,
+            |target| match target.hostname() {
+                "example.com" => Ok(redirect(307, "http://0xa9fea9fe/latest/meta-data/")),
+                other => panic!("must not fetch {other}"),
+            },
+        )
+        .await;
+        assert_eq!(metadata.unwrap_err(), "URL resolves to a private address");
+
+        let rebinding = follow_with(
+            "https://example.com/",
+            |target| match target.hostname() {
+                "example.com" => public_ip(),
+                _ => Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]),
+            },
+            |target| match target.hostname() {
+                "example.com" => Ok(redirect(302, "https://internal-looking.example.org/")),
+                other => panic!("must not fetch {other}"),
+            },
+        )
+        .await;
+        assert_eq!(rebinding.unwrap_err(), "URL resolves to a private address");
+
+        let scheme = follow_with(
+            "https://example.com/",
+            |_| public_ip(),
+            |_| Ok(redirect(302, "file:///etc/passwd")),
+        )
+        .await;
+        assert_eq!(scheme.unwrap_err(), "Invalid redirect");
+    }
+
+    #[tokio::test]
+    async fn follow_link_rejects_a_host_with_any_private_record() {
+        let mixed = follow_with(
+            "https://example.com/",
+            |_| Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), IpAddr::V6(Ipv6Addr::LOCALHOST)]),
+            |_| panic!("must not fetch"),
+        )
+        .await;
+        assert_eq!(mixed.unwrap_err(), "URL resolves to a private address");
+        let none = follow_with("https://example.com/", |_| Ok(Vec::new()), |_| panic!("must not fetch")).await;
+        assert_eq!(none.unwrap_err(), "URL resolves to a private address");
+        let failed = follow_with(
+            "https://example.com/",
+            |_| Err("Could not resolve example.com".into()),
+            |_| panic!("must not fetch"),
+        )
+        .await;
+        assert_eq!(failed.unwrap_err(), "Could not resolve example.com");
+    }
+
+    #[tokio::test]
+    async fn follow_link_limits_redirects_and_checks_the_response() {
+        let looping = follow_with(
+            "https://example.com/a",
+            |_| public_ip(),
+            |_| Ok(redirect(302, "/a")),
+        )
+        .await;
+        assert_eq!(looping.unwrap_err(), "Too many redirects");
+
+        let json = follow_with(
+            "https://example.com/",
+            |_| public_ip(),
+            |_| {
+                Ok(LinkResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: b"{}".to_vec(),
+                })
+            },
+        )
+        .await;
+        assert_eq!(json.unwrap_err(), "URL did not return HTML");
+
+        let missing = follow_with(
+            "https://example.com/",
+            |_| public_ip(),
+            |_| Ok(LinkResponse { status: 404, headers: Vec::new(), body: Vec::new() }),
+        )
+        .await;
+        assert_eq!(missing.unwrap_err(), "HTTP 404");
+
+        let large = follow_with(
+            "https://example.com/",
+            |_| public_ip(),
+            |_| Ok(page(&"x".repeat(LINK_MAX_BODY + 1))),
+        )
+        .await;
+        assert_eq!(large.unwrap_err(), "Response too large");
+
+        let untyped = follow_with(
+            "https://example.com/",
+            |_| public_ip(),
+            |_| Ok(LinkResponse { status: 200, headers: Vec::new(), body: b"<title>x</title>".to_vec() }),
+        )
+        .await;
+        assert!(untyped.is_ok());
+
+        let redirect_without_location = follow_with(
+            "https://example.com/",
+            |_| public_ip(),
+            |_| Ok(LinkResponse { status: 302, headers: Vec::new(), body: Vec::new() }),
+        )
+        .await;
+        assert_eq!(redirect_without_location.unwrap_err(), "HTTP 302");
+    }
+
+    fn serve_once(
+        listener: std::net::TcpListener,
+        response: Vec<u8>,
+    ) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = stream.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..count]);
+            }
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+            String::from_utf8_lossy(&request).into_owned()
+        })
+    }
+
+    fn http_response(status: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
+        let mut response = format!("HTTP/1.1 {status}\r\n").into_bytes();
+        for header in headers {
+            response.extend_from_slice(header.as_bytes());
+            response.extend_from_slice(b"\r\n");
+        }
+        response.extend_from_slice(format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+        response.extend_from_slice(body);
+        response
+    }
+
+    #[tokio::test]
+    async fn curl_fetch_pins_the_validated_address_and_returns_headers_and_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(
+            listener,
+            http_response("200 OK", &["Content-Type: text/html; charset=utf-8"], b"<title>Pinned</title>"),
+        );
+        let target = parse_link_url(&format!("http://pinned.example.com:{port}/page?x=1")).unwrap();
+        let response = fetch_link_once(target, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(response.body, b"<title>Pinned</title>");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /page?x=1 HTTP/1.1"), "{request}");
+        assert!(request.to_ascii_lowercase().contains(&format!("host: pinned.example.com:{port}")), "{request}");
+        assert!(request.contains("User-Agent: Peacock/1.0"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn curl_fetch_does_not_expand_brackets_in_the_url_into_several_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(listener, http_response("200 OK", &["Content-Type: text/html"], b"once"));
+        let target = parse_link_url(&format!("http://pinned.example.com:{port}/a[1-2]?b={{x}}")).unwrap();
+        let response = fetch_link_once(target, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]).await.unwrap();
+        assert_eq!(response.body, b"once");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /a[1-2]?b=%7Bx%7D HTTP/1.1"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn curl_fetch_pins_ipv6_addresses_in_brackets() {
+        let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(listener, http_response("200 OK", &["Content-Type: text/html"], b"v6"));
+        let target = parse_link_url(&format!("http://pinned6.example.com:{port}/")).unwrap();
+        let response = fetch_link_once(target, vec![IpAddr::V6(Ipv6Addr::LOCALHOST)]).await.unwrap();
+        assert_eq!(response.body, b"v6");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn curl_fetch_hands_redirects_back_instead_of_following_them() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(
+            listener,
+            http_response("302 Found", &["Location: http://127.0.0.1:1/admin"], b""),
+        );
+        let target = parse_link_url(&format!("http://pinned.example.com:{port}/")).unwrap();
+        let response = fetch_link_once(target, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]).await.unwrap();
+        assert_eq!(response.status, 302);
+        assert_eq!(response.header("location"), Some("http://127.0.0.1:1/admin"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn curl_fetch_refuses_bodies_over_the_limit() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = vec![b'a'; LINK_MAX_BODY + 4096];
+        let server = serve_once(listener, http_response("200 OK", &["Content-Type: text/html"], &body));
+        let target = parse_link_url(&format!("http://pinned.example.com:{port}/")).unwrap();
+        let result = fetch_link_once(target, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]).await;
+        assert_eq!(result.err().as_deref(), Some("Response too large"));
+        let _ = server.join();
+    }
+
+    #[test]
+    fn html_entities_decode_exactly_once() {
+        assert_eq!(decode_html_entities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(decode_html_entities("a &amp; b &quot;c&quot; &apos;d&apos; &lt;e&gt;"), "a & b \"c\" 'd' <e>");
+        assert_eq!(decode_html_entities("&#39;x&#x27; &#X41; &#65;"), "'x' A A");
+        assert_eq!(decode_html_entities("&#xD800; &#1114112;"), "\u{FFFD} \u{FFFD}");
+        assert_eq!(decode_html_entities("fish &chips; & more &amp"), "fish &chips; & more &amp");
+        assert_eq!(decode_html_entities("한글 &amp; 日本"), "한글 & 日本");
     }
 
     #[test]
@@ -2952,10 +4769,720 @@ mod tests {
             "<meta property=\"og:image\" content=\"https://example.com/a.png\">",
             "</head></html>"
         );
-        let preview = parse_link_preview_html("https://example.com/page", html);
+        let preview = parse_link_preview_html("https://example.com/page", "example.com", html);
         assert_eq!(preview["title"], "Hello & World");
         assert_eq!(preview["description"], "A test page");
         assert_eq!(preview["siteName"], "example.com");
         assert_eq!(preview["image"], "https://example.com/a.png");
+    }
+
+    #[test]
+    fn link_preview_falls_back_like_the_electron_parser() {
+        let html = "<title>\n  Plain\n  title </title><meta property=\"og:description\" content=\"\"><meta name=\"twitter:description\" content=\"Second\">";
+        let preview = parse_link_preview_html("https://example.com:8443/", "example.com", html);
+        assert_eq!(preview["title"], "Plain title");
+        assert_eq!(preview["description"], "Second");
+        assert_eq!(preview["siteName"], "example.com");
+        assert!(preview.get("image").is_none());
+        let bare = parse_link_preview_html("https://example.com/", "example.com", "<html></html>");
+        assert_eq!(bare["title"], "example.com");
+        assert_eq!(bare["description"], "");
+    }
+
+    #[test]
+    fn redacts_every_github_token_flavor_and_jwts() {
+        for token in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+            let text = format!("bad {token}abcdefghij0123 end");
+            assert_eq!(redact_detail(&text), "bad [redacted] end", "{token}");
+        }
+        assert_eq!(redact_detail("ghp_short"), "ghp_short");
+        assert_eq!(
+            redact_detail("token github_pat_11ABCDEFG0abcdefghijklmnop_xyz failed"),
+            "token [redacted] failed"
+        );
+        let jwt = format!("{}.{}.{}", "a".repeat(30), "b".repeat(20), "c".repeat(25));
+        assert_eq!(redact_detail(&format!("auth {jwt} rejected")), "auth [redacted] rejected");
+        assert_eq!(redact_detail("one.two.three"), "one.two.three");
+        assert_eq!(redact_detail("  several\n\tlines   here "), "several lines here");
+        let long = redact_detail(&"y".repeat(500));
+        assert_eq!(long.chars().count(), DETAIL_LIMIT);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn github_failures_are_classified_like_the_shared_core() {
+        let state = |message: &str| classify_github_failure(message)["state"].as_str().unwrap().to_string();
+        assert_eq!(state("gh: command not found (ENOENT)"), "no-cli");
+        assert_eq!(state("spawn gh ENOENT"), "no-cli");
+        assert_eq!(state("failed to start gh: No such file or directory (os error 2)"), "no-cli");
+        assert_eq!(state("'gh' is not recognized as an internal or external command"), "no-cli");
+        assert_eq!(state("HTTP 404: Not Found (https://api.github.com/repos/acme/missing)"), "error");
+        assert_eq!(state("GraphQL: Could not resolve to a Repository with the name 'acme/x'. not found"), "error");
+        assert_eq!(state("no such file or directory: body.md"), "error");
+        assert_eq!(state("To get started with GitHub CLI, please run: gh auth login"), "unauthenticated");
+        assert_eq!(state("HTTP 401: Bad credentials"), "unauthenticated");
+        assert_eq!(state("dial tcp: lookup api.github.com: no such host"), "unreachable");
+        assert_eq!(state("HTTP 502 Bad Gateway"), "unreachable");
+        assert_eq!(state("something odd"), "error");
+        assert_eq!(
+            classify_github_failure("gh: command not found (ENOENT)")["detail"],
+            "GitHub CLI(gh)를 찾을 수 없습니다."
+        );
+    }
+
+    #[test]
+    fn push_follows_an_upstream_whose_branch_name_contains_slashes() {
+        assert!(pushes_to_upstream("peacock/abc", Some("origin/peacock/abc")));
+        assert!(pushes_to_upstream("main", Some("origin/main")));
+        assert!(!pushes_to_upstream("peacock/abc", Some("origin/other")));
+        assert!(!pushes_to_upstream("peacock/abc", Some("origin/abc")));
+        assert!(!pushes_to_upstream("peacock/abc", None));
+        assert!(!pushes_to_upstream("", Some("origin/")));
+    }
+
+    #[test]
+    fn pull_request_targets_must_match_the_confirmed_one() {
+        let target = json!({"repo": "a/b", "base": "main", "branch": "x", "head": "x", "fork": false});
+        assert!(same_pull_request_target(&target, &target.clone()));
+        assert!(same_pull_request_target(&json!({"repo": "a/b", "base": "main", "branch": "x", "head": "x"}), &target));
+        assert!(!same_pull_request_target(&json!({"repo": "a/c", "base": "main", "branch": "x", "head": "x", "fork": false}), &target));
+        assert!(!same_pull_request_target(&json!({"repo": "a/b", "base": "main", "branch": "x", "head": "u:x", "fork": true}), &target));
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!("peacock-w4-{label}-{}-{nanos}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(fs::canonicalize(dir).unwrap())
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn text(&self, relative: &str) -> String {
+            self.0.join(relative).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git_ok(directory: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(directory)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git is required for these tests");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn init_repo(scratch: &Scratch, name: &str) -> PathBuf {
+        let repo = scratch.path().join(name);
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.email", "w4@example.com"),
+            ("user.name", "W4"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_ok(&repo, &["config", key, value]);
+        }
+        git_ok(&repo, &["config", "core.hooksPath", &repo.join(".githooks").to_string_lossy()]);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git_ok(&repo, &["add", "README.md"]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        repo
+    }
+
+    fn add_peacock_worktree(repo: &Path, suffix: &str, branch: &str) -> PathBuf {
+        let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+        let home = repo.parent().unwrap().join(format!("{name}.gajae-worktrees"));
+        fs::create_dir_all(&home).unwrap();
+        let path = home.join(suffix);
+        git_ok(repo, &["worktree", "add", "-q", "-b", branch, &path.to_string_lossy()]);
+        fs::canonicalize(path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn managed_worktree_guard_accepts_only_peacock_worktrees() {
+        let scratch = Scratch::new("guard");
+        let repo = init_repo(&scratch, "repo");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let (root, source) = managed_worktree(&managed.to_string_lossy(), MANAGED_WORKTREE_REQUIRED)
+            .await
+            .unwrap();
+        assert_eq!(root, managed);
+        assert_eq!(source, repo);
+
+        let denied = |result: Result<(PathBuf, PathBuf), String>| result.unwrap_err();
+        assert_eq!(
+            denied(managed_worktree(&repo.to_string_lossy(), MANAGED_WORKTREE_REQUIRED).await),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        fs::create_dir_all(managed.join("src")).unwrap();
+        assert_eq!(
+            denied(managed_worktree(&managed.join("src").to_string_lossy(), MANAGED_WORKTREE_REQUIRED).await),
+            "Managed worktree path verification failed"
+        );
+        let elsewhere = scratch.path().join("elsewhere");
+        git_ok(&repo, &["worktree", "add", "-q", "-b", "other", &elsewhere.to_string_lossy()]);
+        assert_eq!(
+            denied(managed_worktree(&elsewhere.to_string_lossy(), MANAGED_WORKTREE_REQUIRED).await),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        let plain = scratch.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(
+            denied(managed_worktree(&plain.to_string_lossy(), MANAGED_WORKTREE_REQUIRED).await),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        assert_eq!(
+            denied(managed_worktree("relative/path", MANAGED_WORKTREE_REQUIRED).await),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        assert_eq!(
+            denied(managed_worktree(&scratch.text("missing"), MANAGED_PULL_REQUEST_REQUIRED).await),
+            MANAGED_PULL_REQUEST_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn git_mutations_are_refused_outside_a_managed_worktree() {
+        let scratch = Scratch::new("mutate-guard");
+        let repo = init_repo(&scratch, "repo");
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        let repo_text = repo.to_string_lossy().into_owned();
+        assert_eq!(
+            native_git_stage(repo_text.clone(), vec!["a.txt".into()]).await.unwrap_err(),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        assert_eq!(
+            native_git_unstage(repo_text.clone(), vec!["a.txt".into()]).await.unwrap_err(),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        assert_eq!(
+            native_git_commit(repo_text.clone(), "msg".into()).await.unwrap_err(),
+            MANAGED_WORKTREE_REQUIRED
+        );
+        assert_eq!(native_git_push(repo_text.clone()).await.unwrap_err(), MANAGED_WORKTREE_REQUIRED);
+        assert_eq!(native_pr_find(repo_text.clone()).await.unwrap_err(), MANAGED_PULL_REQUEST_REQUIRED);
+        assert_eq!(
+            native_pr_create(repo_text, "title".into(), "body".into(), None).await.unwrap_err(),
+            MANAGED_PULL_REQUEST_REQUIRED
+        );
+        assert!(git_ok(&repo, &["status", "--porcelain"]).contains("?? a.txt"));
+    }
+
+    #[tokio::test]
+    async fn stages_unstages_and_commits_inside_a_managed_worktree_despite_a_slow_hook() {
+        let scratch = Scratch::new("mutate");
+        let repo = init_repo(&scratch, "repo");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed_text = managed.to_string_lossy().into_owned();
+        let hooks = repo.join(".githooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        fs::write(&hook, "#!/bin/sh\nsleep 1\necho hook-ran >> \"$(git rev-parse --show-toplevel)/hook.log\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(managed.join("a.txt"), "a\n").unwrap();
+        fs::write(managed.join("b.txt"), "b\n").unwrap();
+        let staged = native_git_stage(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
+        let entry = |status: &Value, path: &str| {
+            status["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|file| file["path"] == path)
+                .cloned()
+        };
+        assert_eq!(entry(&staged, "a.txt").unwrap()["index"], "A");
+        assert_eq!(entry(&staged, "b.txt").unwrap()["index"], "?");
+        let unstaged = native_git_unstage(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
+        assert_eq!(entry(&unstaged, "a.txt").unwrap()["index"], "?");
+        assert!(native_git_stage(managed_text.clone(), vec!["../escape".into()]).await.is_err());
+        native_git_stage(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
+        let committed = native_git_commit(managed_text.clone(), "add a".into()).await.unwrap();
+        assert!(entry(&committed, "a.txt").is_none());
+        assert!(entry(&committed, "b.txt").is_some());
+        assert_eq!(fs::read_to_string(managed.join("hook.log")).unwrap().trim(), "hook-ran");
+        assert_eq!(git_ok(&managed, &["log", "-1", "--format=%s"]).trim(), "add a");
+    }
+
+    #[tokio::test]
+    async fn limited_commands_time_out_and_unlimited_ones_do_not() {
+        let slow = run_command_limited("sh", &["-c", "sleep 5"], None, Some(Duration::from_millis(100))).await;
+        assert_eq!(slow.unwrap_err(), "sh timed out");
+        let patient = run_command_limited("sh", &["-c", "sleep 0.4; echo done"], None, None).await.unwrap();
+        assert_eq!(patient.0.trim(), "done");
+        assert_eq!(patient.2, 0);
+    }
+
+    #[tokio::test]
+    async fn workspace_file_listing_is_not_cut_at_four_mebibytes() {
+        let scratch = Scratch::new("listing");
+        let repo = init_repo(&scratch, "repo");
+        let hash = {
+            let mut child = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(b"x").unwrap();
+            String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
+        };
+        let mut index = String::new();
+        let total = 70_000usize;
+        for number in 0..total {
+            index.push_str(&format!(
+                "100644 {hash}\tgenerated/{}/file-{number:06}.txt\n",
+                "d".repeat(60)
+            ));
+        }
+        {
+            use std::io::Write;
+            let mut child = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["update-index", "--add", "--index-info"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(index.as_bytes()).unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+        let (files, truncated) = git_workspace_files(&repo.to_string_lossy(), 100_000).await.unwrap();
+        assert!(!truncated);
+        assert_eq!(files.len(), total + 1);
+        assert!(files.iter().map(|name| name.len() + 1).sum::<usize>() > DIFF_MAX_BYTES);
+        assert!(files.contains(&"README.md".to_string()));
+        assert!(files.iter().any(|name| name.ends_with("file-069999.txt")));
+        let (limited, was_cut) = git_workspace_files(&repo.to_string_lossy(), 10).await.unwrap();
+        assert!(was_cut);
+        assert_eq!(limited.len(), 10);
+        assert!(git_workspace_files(&scratch.text("missing"), 10).await.is_none());
+    }
+
+    #[test]
+    fn the_workspace_listing_cache_expires_after_ten_seconds() {
+        let started = std::time::Instant::now();
+        let key = ("/work".to_string(), 100usize);
+        let mut cache = WorkspaceListCache::default();
+        assert!(cache.get(&key, started).is_none());
+        cache.put(key.clone(), started, json!({"files": ["a"]}));
+        assert_eq!(cache.get(&key, started + Duration::from_secs(9)).unwrap()["files"][0], "a");
+        assert!(cache.get(&key, started + Duration::from_secs(10)).is_none());
+        assert!(cache.get(&("/work".to_string(), 5), started).is_none());
+        assert!(cache.get(&("/other".to_string(), 100), started).is_none());
+        cache.put(("/other".to_string(), 100), started + Duration::from_secs(11), json!({}));
+        assert_eq!(cache.entries.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_listings_are_served_from_the_cache_within_the_window() {
+        let scratch = Scratch::new("list-cache");
+        let repo = init_repo(&scratch, "repo");
+        let repo_text = repo.to_string_lossy().into_owned();
+        let first = native_workspace_files(repo_text.clone(), Some(1234)).await.unwrap();
+        assert!(first["files"].as_array().unwrap().iter().any(|file| file == "README.md"));
+        fs::write(repo.join("later.txt"), "x").unwrap();
+        let second = native_workspace_files(repo_text.clone(), Some(1234)).await.unwrap();
+        assert_eq!(first, second);
+        let other_limit = native_workspace_files(repo_text, Some(1235)).await.unwrap();
+        assert!(other_limit["files"].as_array().unwrap().iter().any(|file| file == "later.txt"));
+    }
+
+    #[tokio::test]
+    async fn text_previews_tolerate_invalid_utf8_and_refuse_huge_files_like_electron() {
+        let scratch = Scratch::new("preview");
+        let workspace = scratch.path().join("ws");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("legacy.txt"), [b'h', b'i', 0xff, b'!']).unwrap();
+        fs::File::create(workspace.join("huge.json")).unwrap().set_len(PREVIEW_TEXT_LIMIT as u64 + 1).unwrap();
+        fs::write(workspace.join("data.bin"), [1u8, 2]).unwrap();
+        let workspace_text = workspace.to_string_lossy().into_owned();
+        let legacy = native_preview_file(workspace_text.clone(), "legacy.txt".into()).await.unwrap();
+        assert_eq!(legacy["kind"], "text");
+        assert_eq!(legacy["content"], "hi\u{FFFD}!");
+        assert_eq!(
+            native_preview_file(workspace_text.clone(), "huge.json".into()).await.unwrap_err(),
+            "Text preview exceeds 2 MiB"
+        );
+        assert_eq!(native_preview_file(workspace_text, "data.bin".into()).await.unwrap()["kind"], "unsupported");
+    }
+
+    #[test]
+    fn attachment_mime_follows_the_electron_table() {
+        assert_eq!(attachment_mime(Path::new("a.scss")), "text/x-scss");
+        assert_eq!(attachment_mime(Path::new("a.TS")), "text/typescript");
+        assert_eq!(attachment_mime(Path::new("a.md")), "text/markdown");
+        assert_eq!(attachment_mime(Path::new("a.conf")), "text/plain");
+        assert_eq!(attachment_mime(Path::new("a.bin")), "application/octet-stream");
+        assert_eq!(attachment_mime(Path::new("noextension")), "application/octet-stream");
+    }
+
+    #[tokio::test]
+    async fn workspace_file_info_reports_the_real_size_and_type() {
+        let scratch = Scratch::new("info");
+        let workspace = scratch.path().join("ws");
+        fs::create_dir_all(workspace.join("src")).unwrap();
+        fs::write(workspace.join("src/app.ts"), "export const a = 1;\n").unwrap();
+        let outside = scratch.path().join("secret.txt");
+        fs::write(&outside, "secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, workspace.join("link.txt")).unwrap();
+        let big = workspace.join("big.bin");
+        fs::File::create(&big).unwrap().set_len(ATTACHMENT_MAX_BYTES + 1).unwrap();
+        let workspace_text = workspace.to_string_lossy().into_owned();
+        let info = native_workspace_file_info(workspace_text.clone(), "src/app.ts".into()).await.unwrap();
+        assert_eq!(info["size"], 20);
+        assert_eq!(info["mimeType"], "text/typescript");
+        assert_eq!(info["name"], "app.ts");
+        assert!(info["path"].as_str().unwrap().ends_with("src/app.ts"));
+        assert!(native_workspace_file_info(workspace_text.clone(), "../secret.txt".into()).await.is_err());
+        #[cfg(unix)]
+        assert!(native_workspace_file_info(workspace_text.clone(), "link.txt".into()).await.is_err());
+        assert!(native_workspace_file_info(workspace_text.clone(), "src".into()).await.is_err());
+        assert!(native_workspace_file_info(workspace_text.clone(), "missing.txt".into()).await.is_err());
+        assert!(native_workspace_file_info(workspace_text.clone(), "/etc/passwd".into()).await.is_err());
+        assert_eq!(
+            native_workspace_file_info(workspace_text, "big.bin".into()).await.unwrap_err(),
+            "big.bin exceeds the 25 MiB limit"
+        );
+    }
+
+    #[tokio::test]
+    async fn pasted_images_go_to_a_private_temporary_file() {
+        let saved = native_save_pasted_image("image/png".into(), STANDARD.encode([137u8, 80, 78, 71])).await.unwrap();
+        let path = PathBuf::from(&saved);
+        assert!(path.starts_with(std::env::temp_dir().join("peacock-paste")));
+        assert_eq!(path.extension().and_then(|value| value.to_str()), Some("png"));
+        assert_eq!(fs::read(&path).unwrap(), vec![137u8, 80, 78, 71]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o077, 0);
+        }
+        let jpeg = native_save_pasted_image("image/jpeg".into(), STANDARD.encode([1u8])).await.unwrap();
+        assert!(jpeg.ends_with(".jpg"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&jpeg);
+        assert_eq!(
+            native_save_pasted_image("image/svg+xml".into(), STANDARD.encode([1u8])).await.unwrap_err(),
+            "Pasted image type is not supported"
+        );
+        assert_eq!(
+            native_save_pasted_image("image/png".into(), "not base64!".into()).await.unwrap_err(),
+            "Pasted image data is invalid"
+        );
+        assert_eq!(
+            native_save_pasted_image("image/png".into(), String::new()).await.unwrap_err(),
+            "Pasted image is empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn gjc_state_is_excluded_once_for_every_worktree() {
+        let scratch = Scratch::new("exclude");
+        let repo = init_repo(&scratch, "repo");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let exclude = repo.join(".git/info/exclude");
+        let before = fs::read_to_string(&exclude).unwrap_or_default();
+        assert!(!gjc_state_ignored(&before));
+        assert!(native_exclude_gjc_state(managed.to_string_lossy().into_owned()).await.unwrap());
+        assert!(native_exclude_gjc_state(repo.to_string_lossy().into_owned()).await.unwrap());
+        let after = fs::read_to_string(&exclude).unwrap();
+        assert_eq!(after.lines().filter(|line| *line == ".gjc/").count(), 1);
+        fs::create_dir_all(managed.join(".gjc")).unwrap();
+        fs::write(managed.join(".gjc/state.json"), "{}").unwrap();
+        assert!(!git_ok(&managed, &["status", "--porcelain", "-uall"]).contains(".gjc"));
+        assert!(native_exclude_gjc_state("relative".into()).await.is_err());
+    }
+
+    #[test]
+    fn gjc_state_ignore_detection_accepts_the_usual_spellings() {
+        for line in [".gjc", ".gjc/", "/.gjc", "/.gjc/", "  .gjc/  "] {
+            assert!(gjc_state_ignored(&format!("# c\n{line}\n")), "{line}");
+        }
+        assert!(!gjc_state_ignored("# .gjc/\nnode_modules\n.gjc-other/\n"));
+    }
+
+    #[tokio::test]
+    async fn gjc_state_exclusion_keeps_an_exclude_file_without_a_trailing_newline() {
+        let scratch = Scratch::new("exclude-nl");
+        let repo = init_repo(&scratch, "repo");
+        let exclude = repo.join(".git/info/exclude");
+        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        fs::write(&exclude, "target").unwrap();
+        assert!(exclude_gjc_state(&repo.to_string_lossy()).await.unwrap());
+        assert_eq!(fs::read_to_string(&exclude).unwrap(), "target\n.gjc/\n");
+        let plain = scratch.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert!(!exclude_gjc_state(&plain.to_string_lossy()).await.unwrap());
+    }
+
+    #[test]
+    fn copy_paths_are_normalized_like_the_project_settings() {
+        assert_eq!(normalize_copy_path(" ./config//local.json ").as_deref(), Some("config/local.json"));
+        assert_eq!(normalize_copy_path(".env").as_deref(), Some(".env"));
+        for bad in ["", "   ", "/etc/passwd", "~/x", "dir/", "../x", "a/../b", ".git/config", "a/.GIT/x", "a\\b", "a\u{7}b", "."] {
+            assert_eq!(normalize_copy_path(bad), None, "{bad:?}");
+        }
+        assert_eq!(normalize_copy_path(&"a".repeat(COPY_PATH_LIMIT + 1)), None);
+    }
+
+    fn reasons(report: &Value) -> Vec<(String, String)> {
+        report["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["path"].as_str().unwrap().to_string(),
+                    entry["reason"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn project_files_are_copied_with_every_safety_check() {
+        let scratch = Scratch::new("copy");
+        let repo = init_repo(&scratch, "repo");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+        fs::create_dir_all(repo.join("config/nested")).unwrap();
+        fs::write(repo.join("config/nested/local.json"), "{}").unwrap();
+        fs::write(repo.join("exists.txt"), "source").unwrap();
+        fs::write(managed.join("exists.txt"), "kept").unwrap();
+        fs::write(repo.join("big.bin"), "x").unwrap();
+        fs::File::create(repo.join("big.bin")).unwrap().set_len(COPY_FILE_MAX_BYTES + 1).unwrap();
+        fs::create_dir_all(repo.join("dir")).unwrap();
+        let outside = scratch.path().join("outside.txt");
+        fs::write(&outside, "outside").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, repo.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("config/escape")).unwrap();
+        }
+        let requested: Vec<String> = [
+            ".env",
+            "config/nested/local.json",
+            "README.md",
+            "exists.txt",
+            "missing.txt",
+            "big.bin",
+            "dir",
+            "link.txt",
+            "../outside.txt",
+            "/abs",
+            ".env",
+            "config/./nested/local.json",
+        ]
+        .iter()
+        .map(|entry| entry.to_string())
+        .collect();
+        let report = copy_project_files(&repo, &managed, &requested).await;
+        let copied: Vec<&str> = report["copied"].as_array().unwrap().iter().map(|entry| entry.as_str().unwrap()).collect();
+        assert_eq!(copied, vec![".env", "config/nested/local.json"]);
+        let skipped = reasons(&report);
+        for expected in [
+            ("README.md", "tracked"),
+            ("exists.txt", "exists"),
+            ("missing.txt", "missing"),
+            ("big.bin", "too-large"),
+            ("dir", "not-a-file"),
+            ("../outside.txt", "invalid"),
+            ("/abs", "invalid"),
+        ] {
+            assert!(skipped.contains(&(expected.0.to_string(), expected.1.to_string())), "{expected:?} in {skipped:?}");
+        }
+        #[cfg(unix)]
+        assert!(skipped.contains(&("link.txt".to_string(), "symlink".to_string())));
+        assert_eq!(fs::read_to_string(managed.join(".env")).unwrap(), "SECRET=1\n");
+        assert_eq!(fs::read_to_string(managed.join("config/nested/local.json")).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(managed.join("exists.txt")).unwrap(), "kept");
+        assert!(!managed.join("big.bin").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_files_never_follow_a_symlinked_directory_out_of_the_worktree() {
+        let scratch = Scratch::new("copy-escape");
+        let repo = init_repo(&scratch, "repo");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        fs::write(repo.join(".env"), "x").unwrap();
+        let outside = scratch.path().join("outside-dir");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, managed.join("nested")).unwrap();
+        fs::create_dir_all(repo.join("nested")).unwrap();
+        fs::write(repo.join("nested/.env"), "y").unwrap();
+        let report = copy_project_files(&repo, &managed, &["nested/.env".to_string()]).await;
+        assert_eq!(reasons(&report), vec![("nested/.env".to_string(), "outside".to_string())]);
+        assert!(!outside.join(".env").exists());
+        fs::remove_file(managed.join("nested")).unwrap();
+        std::os::unix::fs::symlink(&outside, managed.join("deep")).unwrap();
+        fs::create_dir_all(repo.join("deep/sub")).unwrap();
+        fs::write(repo.join("deep/sub/.env"), "z").unwrap();
+        let second = copy_project_files(&repo, &managed, &["deep/sub/.env".to_string()]).await;
+        assert_eq!(reasons(&second), vec![("deep/sub/.env".to_string(), "outside".to_string())]);
+        assert!(!outside.join("sub").exists());
+    }
+
+    #[tokio::test]
+    async fn setup_scripts_report_success_failure_timeout_and_a_bounded_tail() {
+        let scratch = Scratch::new("setup");
+        let dir = scratch.path().to_path_buf();
+        let ok = run_setup_script("echo ready; echo $PEACOCK_WORKTREE_BRANCH", &dir, &[("PEACOCK_WORKTREE_BRANCH", "peacock/s1")], Duration::from_secs(20), 1024).await;
+        assert_eq!((ok.status, ok.exit_code), ("ok", Some(0)));
+        assert_eq!(ok.output.trim(), "ready\npeacock/s1");
+
+        let failed = run_setup_script("echo oops >&2; exit 3", &dir, &[], Duration::from_secs(20), 1024).await;
+        assert_eq!((failed.status, failed.exit_code), ("failed", Some(3)));
+        assert_eq!(failed.output.trim(), "oops");
+
+        let tail = run_setup_script("i=0; while [ $i -lt 500 ]; do echo line-$i; i=$((i+1)); done", &dir, &[], Duration::from_secs(20), 64).await;
+        assert_eq!(tail.status, "ok");
+        assert!(tail.output.len() <= 64);
+        assert!(tail.output.trim_end().ends_with("line-499"));
+
+        let started = std::time::Instant::now();
+        let slow = run_setup_script("echo started; sleep 30", &dir, &[], Duration::from_millis(300), 1024).await;
+        assert_eq!(slow.status, "timeout");
+        assert_eq!(slow.exit_code, None);
+        assert!(slow.output.contains("started"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let missing = run_setup_script("true", &dir.join("not-a-directory"), &[], Duration::from_secs(5), 64).await;
+        assert_eq!(missing.status, "error");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_setup_script_takes_its_children_down_with_it() {
+        let scratch = Scratch::new("setup-group");
+        let dir = scratch.path().to_path_buf();
+        let marker = dir.join("child-survived");
+        let script = format!("(sleep 2; touch '{}') & sleep 30", marker.display());
+        let run = run_setup_script(&script, &dir, &[], Duration::from_millis(300), 1024).await;
+        assert_eq!(run.status, "timeout");
+        tokio::time::sleep(Duration::from_millis(2600)).await;
+        assert!(!marker.exists(), "the background child was not stopped");
+    }
+
+    #[tokio::test]
+    async fn worktree_preparation_copies_files_and_runs_the_project_script() {
+        let scratch = Scratch::new("prepare");
+        let repo = init_repo(&scratch, "repo");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        fs::write(repo.join(".env"), "TOKEN=1\n").unwrap();
+        let report = native_worktree_prepare(
+            repo.to_string_lossy().into_owned(),
+            managed.to_string_lossy().into_owned(),
+            "peacock/s1".into(),
+            vec![".env".into(), "missing.cfg".into()],
+            "pwd > where.txt; echo $PEACOCK_ROOT_PATH > root.txt; echo $PEACOCK_WORKTREE_PATH > wt.txt; echo $PEACOCK_WORKTREE_BRANCH > br.txt".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report["copy"]["copied"], json!([".env"]));
+        assert_eq!(reasons(&report["copy"]), vec![("missing.cfg".to_string(), "missing".to_string())]);
+        assert_eq!(report["setup"]["status"], "ok");
+        assert_eq!(report["setup"]["exitCode"], 0);
+        assert_eq!(fs::read_to_string(managed.join(".env")).unwrap(), "TOKEN=1\n");
+        let at = |name: &str| fs::read_to_string(managed.join(name)).unwrap().trim().to_string();
+        assert_eq!(fs::canonicalize(at("where.txt")).unwrap(), managed);
+        assert_eq!(at("root.txt"), repo.to_string_lossy());
+        assert_eq!(at("wt.txt"), managed.to_string_lossy());
+        assert_eq!(at("br.txt"), "peacock/s1");
+
+        let nothing = native_worktree_prepare(
+            repo.to_string_lossy().into_owned(),
+            managed.to_string_lossy().into_owned(),
+            "peacock/s1".into(),
+            Vec::new(),
+            "   ".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(nothing, json!({}));
+    }
+
+    #[tokio::test]
+    async fn worktree_preparation_only_runs_inside_the_source_repositorys_peacock_worktrees() {
+        let scratch = Scratch::new("prepare-guard");
+        let repo = init_repo(&scratch, "repo");
+        let other = init_repo(&scratch, "other");
+        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let prepare = |source: &Path, target: &Path, script: &str, files: Vec<String>| {
+            native_worktree_prepare(
+                source.to_string_lossy().into_owned(),
+                target.to_string_lossy().into_owned(),
+                "b".into(),
+                files,
+                script.into(),
+            )
+        };
+        assert!(prepare(&repo, &repo, "touch ran", vec![]).await.is_err());
+        assert!(!repo.join("ran").exists());
+        assert!(prepare(&other, &managed, "touch ran", vec![]).await.is_err());
+        assert!(!managed.join("ran").exists());
+        assert!(prepare(&repo, &managed, &"x".repeat(SETUP_SCRIPT_LIMIT + 1), vec![]).await.is_err());
+        assert!(prepare(&repo, &managed, "true", vec!["a".into(); COPY_FILES_LIMIT + 1]).await.is_err());
+        assert!(native_worktree_prepare(
+            repo.to_string_lossy().into_owned(),
+            managed.to_string_lossy().into_owned(),
+            String::new(),
+            vec![],
+            "true".into()
+        )
+        .await
+        .is_err());
+    }
+
+    #[test]
+    fn executables_are_also_found_in_the_bun_and_local_bin_directories() {
+        let scratch = Scratch::new("home");
+        let name = format!("peacock-w4-tool-{}", std::process::id());
+        let home = scratch.path().to_path_buf();
+        assert_eq!(find_executable_for(&name, Some(home.clone())), None);
+        fs::create_dir_all(home.join(".bun/bin")).unwrap();
+        fs::write(home.join(".bun/bin").join(&name), "#!/bin/sh\n").unwrap();
+        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".bun/bin").join(&name)));
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::write(home.join(".local/bin").join(&name), "#!/bin/sh\n").unwrap();
+        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".local/bin").join(&name)));
+        assert_eq!(find_executable_for(&name, None), None);
+    }
+
+    #[test]
+    fn interpreter_path_keeps_the_order_and_appends_missing_directories_once() {
+        let joined = interpreter_path("/usr/bin:/bin:/opt/homebrew/bin");
+        let parts: Vec<&str> = joined.split(':').collect();
+        assert_eq!(&parts[..3], ["/usr/bin", "/bin", "/opt/homebrew/bin"]);
+        assert_eq!(parts.iter().filter(|part| **part == "/opt/homebrew/bin").count(), 1);
+        assert!(parts.contains(&"/usr/local/bin"));
     }
 }

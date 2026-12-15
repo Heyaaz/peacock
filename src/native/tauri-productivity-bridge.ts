@@ -55,6 +55,8 @@ interface SearchIndex {
 }
 
 const DEFAULT_CACHE_MS = 2_000;
+const LINK_URL_LIMIT = 2048;
+const LINK_CACHE_LIMIT = 128;
 
 function displayText(item: TranscriptItem): string {
   const value = item as unknown as Record<string, unknown>;
@@ -123,48 +125,89 @@ export function createTauriProductivityBridge(
   const preview = options.previewLink ?? nativeLinkPreview;
   const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
   let index: SearchIndex | undefined;
+  const sessionIndexes = new Map<
+    string,
+    { digest: SessionDigest; items: IndexedItem[]; signature: string }
+  >();
+  const linkCache = new Map<string, LinkPreview>();
+
+  function rememberLink(key: string, result: LinkPreview): void {
+    linkCache.delete(key);
+    linkCache.set(key, result);
+    while (linkCache.size > LINK_CACHE_LIMIT) {
+      const oldest = linkCache.keys().next();
+      if (oldest.done) break;
+      linkCache.delete(oldest.value);
+    }
+  }
+
+  async function indexSession(
+    session: AgentSession,
+  ): Promise<{ digest: SessionDigest; items: IndexedItem[]; signature: string }> {
+    const sourceInfo = source.sessionSource?.(session.id);
+    const loaded = sourceInfo?.loaded ?? (await source.getTranscript(session.id).catch(() => []));
+    const revision = await source.getTranscriptRevision?.(session.id).catch(() => undefined);
+    const last = loaded.at(-1);
+    const signature = [
+      session.title,
+      session.workspace,
+      session.updatedAtMs ?? "",
+      sourceInfo?.sessionFile ?? "",
+      revision ?? "",
+      loaded.length,
+      last ? `${last.id}:${displayText(last).length}` : "",
+    ].join("\u0000");
+    const known = sessionIndexes.get(session.id);
+    if (known && known.signature === signature) return known;
+    let transcript = loaded;
+    let digest: SessionDigest;
+    if (loaded.length === 0 && sourceInfo?.sessionFile) {
+      try {
+        const stored = await readSessionText(sourceInfo.sessionFile);
+        digest = digestFromText(session, stored);
+        transcript = rawMessages(session, stored);
+      } catch {
+        digest = sessionDigest(session, []);
+      }
+    } else {
+      digest = sessionDigest(session, transcript);
+    }
+    const items: IndexedItem[] = [];
+    transcript.forEach((item, position) => {
+      const value = item as unknown as Record<string, unknown>;
+      const text =
+        item.kind === "message" && typeof value.content === "string"
+          ? value.content
+          : displayText(item);
+      if (!text.trim()) return;
+      const kind = typeof value.kind === "string" ? value.kind : "message";
+      const itemId = typeof item.id === "string" && item.id ? item.id : `index-${position}`;
+      items.push({
+        itemId,
+        sessionId: session.id,
+        sessionTitle: session.title,
+        workspace: session.workspace,
+        kind,
+        displayText: text,
+        searchText: `${session.title} ${session.workspace} ${kind} ${text}`.toLocaleLowerCase(),
+      });
+    });
+    return { digest, items, signature };
+  }
 
   async function buildIndex(): Promise<SearchIndex> {
     const sessions = await source.listSessions();
     const items: IndexedItem[] = [];
     const indexed: IndexedSession[] = [];
+    const seen = new Set<string>();
     for (const session of sessions) {
-      const sourceInfo = source.sessionSource?.(session.id);
-      const loaded = sourceInfo?.loaded ?? (await source.getTranscript(session.id).catch(() => []));
-      let transcript = loaded;
-      let digest: SessionDigest;
-      if (loaded.length === 0 && sourceInfo?.sessionFile) {
-        try {
-          const stored = await readSessionText(sourceInfo.sessionFile);
-          digest = digestFromText(session, stored);
-          transcript = rawMessages(session, stored);
-        } catch {
-          digest = sessionDigest(session, []);
-        }
-      } else {
-        digest = sessionDigest(session, transcript);
-      }
-      indexed.push({ session, digest });
-      transcript.forEach((item, position) => {
-        const value = item as unknown as Record<string, unknown>;
-        const text =
-          item.kind === "message" && typeof value.content === "string"
-            ? value.content
-            : displayText(item);
-        if (!text.trim()) return;
-        const kind = typeof value.kind === "string" ? value.kind : "message";
-        const itemId = typeof item.id === "string" && item.id ? item.id : `index-${position}`;
-        items.push({
-          itemId,
-          sessionId: session.id,
-          sessionTitle: session.title,
-          workspace: session.workspace,
-          kind,
-          displayText: text,
-          searchText: `${session.title} ${session.workspace} ${kind} ${text}`.toLocaleLowerCase(),
-        });
-      });
+      const entry = await indexSession(session);
+      sessionIndexes.set(session.id, entry);
+      seen.add(session.id);
+      indexed.push({ session, digest: entry.digest });
+      items.push(...entry.items);
     }
+    for (const id of [...sessionIndexes.keys()]) if (!seen.has(id)) sessionIndexes.delete(id);
     return { builtAt: Date.now(), items, sessions: indexed };
   }
 
@@ -176,12 +219,20 @@ export function createTauriProductivityBridge(
 
   function rebuildSearch(): Promise<void> {
     index = undefined;
+    sessionIndexes.clear();
     return Promise.resolve();
   }
 
   return {
     async previewLink(url: string): Promise<LinkPreview> {
+      if (typeof url !== "string" || url.length === 0 || url.length > LINK_URL_LIMIT)
+        throw new Error("Invalid URL");
+      const key = url.trim();
+      const cached = linkCache.get(key);
+      if (cached) return cached;
       const result = await preview(url);
+      rememberLink(key, result);
+      if (result.url !== key) rememberLink(result.url, result);
       return result;
     },
     async searchTranscripts(query: string, limit = 50): Promise<GlobalSearchResult[]> {

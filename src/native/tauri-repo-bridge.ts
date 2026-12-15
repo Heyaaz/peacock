@@ -41,10 +41,20 @@ function repoPath(value: unknown, label: string): string {
   return value.trim();
 }
 
+function resolveAbsolute(path: string): string {
+  const segments: string[] = [];
+  for (const segment of path.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") segments.pop();
+    else segments.push(segment);
+  }
+  return `/${segments.join("/")}`;
+}
+
 function absoluteRepoPath(value: unknown, label: string): string {
   const candidate = repoPath(value, label);
   if (!candidate.startsWith("/")) throw new Error(`${label} must be an absolute path`);
-  return candidate;
+  return resolveAbsolute(candidate);
 }
 
 function repoPaths(value: unknown): string[] {
@@ -117,7 +127,9 @@ async function runNative(
     }
     return { stdout, stderr };
   } catch (error) {
-    throw parseNativeError(error);
+    const failure = parseNativeError(error) as Error & { code?: string | number };
+    if (failure.code === undefined && /\(ENOENT\)/u.test(failure.message)) failure.code = "ENOENT";
+    throw failure;
   }
 }
 

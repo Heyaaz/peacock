@@ -1,16 +1,22 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
+import { TerminalModeTracker } from "../../electron/terminal-modes";
+import { matchCommandRule, type CommandRule, type CommandRuleDecision } from "../../shared/command-rules";
 import { AGENT_CATALOG, agentCatalogEntry } from "../../shared/agent-catalog";
 import type {
   AgentControlPreferences,
   AgentKindId,
   AgentSession,
+  ManagedWorktree,
   MessageDelivery,
   MessageInput,
   SessionRemovalResult,
+  TranscriptItem,
 } from "../../shared/agent-contract";
 import { isAgentKindId, parseManagedWorktree } from "../../shared/agent-contract";
-import { launchArgs, launchOptions, type AgentLaunchOptions } from "../../shared/agent-launch";
+import { launchOptions, type AgentLaunchOptions } from "../../shared/agent-launch";
 import {
   TERMINAL_SESSION_PREFIX,
   isTerminalSessionId,
@@ -26,13 +32,39 @@ import {
 } from "../../shared/terminal-ipc";
 import {
   nativeFindExecutable,
+  nativeGitCommit,
+  nativeGitDiff,
+  nativeGitPush,
+  nativeGitStage,
+  nativeGitStatus,
+  nativeGitUnstage,
+  nativePrCreate,
+  nativePrFind,
   nativeProgramVersion,
-  nativeSaveAttachment,
+  nativeRepoRun,
   nativeStoreRead,
   nativeStoreWrite,
   parseNativeError,
 } from "./native-bridge";
-import { checkedAbsoluteWorkspace } from "./native-worktree";
+import {
+  checkedAbsoluteWorkspace,
+  checkedWorktreeBranch,
+  createNativeWorktree,
+  type NativeWorktreeCreation,
+  type NativeWorktreeRequest,
+} from "./native-worktree";
+import { SessionWorktreeRemoval, discardNativeSessionWorktree } from "./native-session-worktree";
+import { readClaudeTerminalTranscript } from "./native-claude-transcript";
+import { nativeSavePastedImage } from "./native-workspace-ops";
+import {
+  TerminalAgentController,
+  timestampMs,
+  type TerminalAgentGit,
+  type TerminalHookPaths,
+  type TerminalLaunchPlan,
+} from "./terminal-agent-controller";
+import type { TerminalCommandRules } from "./terminal-agent-approvals";
+import type { TranscriptChunk, TranscriptLocation } from "./terminal-agent-transcripts";
 import type { Channel, HcConnection } from "../../electron/herdr-core/connection";
 import type { RemoteTerminalCreationContext } from "./tauri-mesh-bridge";
 
@@ -43,28 +75,64 @@ export interface RemoteTerminalConnection {
   machineName: string;
 }
 
+export interface TerminalCommandRulesSource {
+  rulesForWorkspace(root: string): Promise<CommandRule[]>;
+  add(root: string, prefix: string, decision: CommandRuleDecision): Promise<unknown>;
+}
+
+export interface TerminalDragDrop {
+  type: "drop";
+  paths: string[];
+  x: number;
+  y: number;
+}
+
+export type TerminalWorktreeRemoval = Pick<SessionWorktreeRemoval, "remember" | "decide" | "run">;
+
+export interface TerminalSessionCreateRequest extends TerminalSessionCreateInput {
+  worktree?: ManagedWorktree;
+}
+
 export interface TauriTerminalOptions {
   connectRemoteMachine?: (machineId: string) => Promise<RemoteTerminalConnection>;
+  commandRules?: TerminalCommandRulesSource;
+  locale?: () => string | undefined;
+  listenHooks?: (handler: (payload: unknown) => void) => Promise<() => void>;
+  listenDragDrop?: (handler: (event: TerminalDragDrop) => void) => Promise<() => void>;
+  dropTarget?: (x: number, y: number) => Element | null;
+  worktrees?: TerminalWorktreeRemoval;
+  createWorktree?: (request: NativeWorktreeRequest) => Promise<NativeWorktreeCreation>;
+  discardWorktree?: (created: NativeWorktreeCreation) => Promise<void>;
+  git?: TerminalAgentGit;
+  readiness?: { timeoutMs?: number; pollMs?: number };
+  transcripts?: { pollMs?: number; initialBytes?: number };
+  newRef?: () => string;
   findExecutable?: (name: string) => Promise<string | null>;
   programVersion?: (program: string, args: string[]) => Promise<string | null>;
-  saveAttachment?: (name: string, extension: string | null, data: string) => Promise<string>;
+  readClaudeTranscript?: (path: string, sessionId: string) => Promise<TranscriptItem[]>;
   invokeNative?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
   listenEvents?: (handler: (payload: unknown) => void) => Promise<() => void>;
   readStore?: (name: string) => Promise<string | null>;
   writeStore?: (name: string, content: string) => Promise<void>;
-  confirm?: (message: string, detail?: string) => boolean;
+  confirm?: NativeConfirm;
   now?: () => Date;
   newId?: () => string;
   cacheMs?: number;
 }
 
 export interface TauriTerminalBridge extends TerminalDesktopBridge {
+  readonly agents: TerminalAgentController;
+  createSession(input: TerminalSessionCreateRequest): Promise<AgentSession>;
+  getTranscript(sessionId: string): Promise<TranscriptItem[]>;
   sendFirstMessage(sessionId: string, input: MessageInput): Promise<MessageDelivery>;
   openRemoteTerminal(context: RemoteTerminalCreationContext): Promise<{ sessionId: string; machineId: string }>;
 }
 
 const STORE_FILE = "terminal-sessions.json";
 const EVENT_NAME = "terminal:event";
+const HOOK_EVENT_NAME = "terminal:hook";
+const TERMINAL_HOST_SELECTOR = ".terminal-pane__host";
+const MACHINE_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const REPLAY_LIMIT = 512 * 1024;
 const TITLE_LIMIT = 200;
 const MAX_DIMENSION = 1000;
@@ -73,21 +141,6 @@ const AGENT_SESSION_REF = /^[A-Za-z0-9_-]{1,128}$/u;
 
 export function parseAgentVersion(output: string): string | undefined {
   return /\d+\.\d+(?:\.\d+)?/u.exec(output)?.[0];
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  }
-  return btoa(binary);
-}
-
-function pastedImageExtension(mimeType: string): string {
-  if (mimeType === "image/jpeg") return "jpg";
-  if (mimeType === "image/gif") return "gif";
-  if (mimeType === "image/webp") return "webp";
-  return "png";
 }
 
 function clampDimension(value: unknown, fallback: number): number | undefined {
@@ -102,25 +155,114 @@ function sessionTitle(value: unknown): string {
   return title;
 }
 
-function timestampMs(timestamp: string): number | undefined {
-  const parsed = Date.parse(timestamp);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function recentLabel(timestamp: string, nowMs: number): string {
-  const parsed = Date.parse(timestamp);
-  if (!Number.isFinite(parsed)) return "now";
-  const elapsed = Math.max(0, nowMs - parsed);
-  if (elapsed < 60_000) return "now";
-  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}m`;
-  if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)}h`;
-  return `${Math.floor(elapsed / 86_400_000)}d`;
-}
-
 function baseName(value: string): string {
   const trimmed = value.replace(/\/+$/u, "");
   const index = trimmed.lastIndexOf("/");
   return index >= 0 ? trimmed.slice(index + 1) : trimmed;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function worktreeSuffix(): string {
+  const bytes = new Uint8Array(3);
+  crypto.getRandomValues(bytes);
+  return `${Date.now().toString(36)}-${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function parseHookPaths(raw: unknown): TerminalHookPaths {
+  const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (typeof value.claudeSettingsPath !== "string" || typeof value.ompExtensionPath !== "string")
+    throw new Error("terminal_hooks_start returned an invalid response");
+  return { claudeSettingsPath: value.claudeSettingsPath, ompExtensionPath: value.ompExtensionPath };
+}
+
+function parseTranscriptChunk(raw: unknown): TranscriptChunk | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  if (value.missing === true) return undefined;
+  const number = (field: unknown): number =>
+    typeof field === "number" && Number.isFinite(field) ? field : 0;
+  if (typeof value.identity !== "string" || typeof value.path !== "string") return undefined;
+  return {
+    path: value.path,
+    size: number(value.size),
+    identity: value.identity,
+    text: typeof value.text === "string" ? value.text : "",
+    consumed: number(value.consumed),
+    read: number(value.read),
+  };
+}
+
+async function nativeCall<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+const nativeTerminalGit: TerminalAgentGit = {
+  diff: (sessionId, workspace) => nativeCall(() => nativeGitDiff(sessionId, workspace)),
+  status: (workspace) => nativeCall(() => nativeGitStatus(workspace)),
+  stage: (workspace, paths) => nativeCall(() => nativeGitStage(workspace, paths)),
+  unstage: (workspace, paths) => nativeCall(() => nativeGitUnstage(workspace, paths)),
+  commit: (workspace, message) => nativeCall(() => nativeGitCommit(workspace, message)),
+  push: (workspace) => nativeCall(() => nativeGitPush(workspace)),
+  toplevel: async (workspace) => {
+    const result = await nativeRepoRun("git", ["rev-parse", "--show-toplevel"], workspace);
+    if (result.code !== 0) throw new Error(result.stderr.trim() || "git rev-parse failed");
+    return result.stdout;
+  },
+  findPull: (workspace) => nativeCall(() => nativePrFind(workspace)),
+  createPull: (workspace, title, body) => nativeCall(() => nativePrCreate(workspace, title, body)),
+};
+
+function defaultListenDragDrop(handler: (event: TerminalDragDrop) => void): Promise<() => void> {
+  return getCurrentWebview().onDragDropEvent((event) => {
+    const payload = event.payload;
+    if (payload.type !== "drop") return;
+    const scale = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    handler({ type: "drop", paths: payload.paths, x: payload.position.x / scale, y: payload.position.y / scale });
+  });
+}
+
+const REPLAY_LINE_SEARCH = 4096;
+
+export class ReplayBuffer {
+  private chunks: string[] = [];
+  private length = 0;
+  private trimmed = false;
+  private readonly dropped = new TerminalModeTracker();
+  private readonly limit: number;
+
+  constructor(limit: number) {
+    this.limit = limit;
+  }
+
+  push(chunk: string): void {
+    if (!chunk) return;
+    this.chunks.push(chunk);
+    this.length += chunk.length;
+    while (this.chunks.length > 1 && this.length - this.chunks[0]!.length >= this.limit) {
+      const dropped = this.chunks.shift()!;
+      this.length -= dropped.length;
+      this.dropped.feed(dropped);
+      this.trimmed = true;
+    }
+  }
+
+  read(): string {
+    const text = this.chunks.join("");
+    if (!this.trimmed && text.length <= this.limit) return text;
+    const kept = text.slice(-this.limit);
+    const newline = kept.slice(0, REPLAY_LINE_SEARCH).indexOf("\n");
+    const tail = newline < 0 ? kept : kept.slice(newline + 1);
+    const modes = this.dropped.clone();
+    modes.feed(text.slice(0, text.length - tail.length));
+    return modes.restore() + tail;
+  }
 }
 
 function parseRecord(raw: unknown): TerminalSessionRecord[] {
@@ -301,7 +443,7 @@ interface LiveTerminal {
   cwd: string;
   generation?: number;
   views: Set<number>;
-  replay: string;
+  replay: ReplayBuffer;
   lastSeq: number;
   exitCode?: number;
   exitSignal?: number;
@@ -319,7 +461,7 @@ export function createTauriTerminalBridge(
 ): TauriTerminalBridge {
   const findExecutable = options.findExecutable ?? nativeFindExecutable;
   const programVersion = options.programVersion ?? nativeProgramVersion;
-  const saveAttachment = options.saveAttachment ?? nativeSaveAttachment;
+  const readClaudeTranscript = options.readClaudeTranscript ?? readClaudeTerminalTranscript;
   const invokeNative =
     options.invokeNative ??
     ((command: string, args?: Record<string, unknown>) => tauriInvoke<unknown>(command, args));
@@ -329,13 +471,28 @@ export function createTauriTerminalBridge(
       tauriListen<unknown>(EVENT_NAME, (event) => handler(event.payload)));
   const readStore = options.readStore ?? nativeStoreRead;
   const writeStore = options.writeStore ?? nativeStoreWrite;
-  const confirm =
-    options.confirm ??
-    ((message: string, detail?: string) =>
-      window.confirm(detail ? `${message}\n\n${detail}` : message));
+  const confirm: NativeConfirm = options.confirm ?? nativeConfirm;
   const now = options.now ?? (() => new Date());
   const newId = options.newId ?? (() => crypto.randomUUID());
   const cacheMs = options.cacheMs ?? 5_000;
+  const locale =
+    options.locale ??
+    (() =>
+      typeof navigator !== "undefined" && typeof navigator.language === "string" ? navigator.language : undefined);
+  const createWorktree =
+    options.createWorktree ?? ((request: NativeWorktreeRequest) => createNativeWorktree(request));
+  const discardWorktree =
+    options.discardWorktree ?? ((created: NativeWorktreeCreation) => discardNativeSessionWorktree(created));
+  const commandRulesSource = options.commandRules;
+  const commandRules: TerminalCommandRules | undefined = commandRulesSource
+    ? {
+        decide: async (root, toolName, command) =>
+          matchCommandRule(await commandRulesSource.rulesForWorkspace(root), toolName, command),
+        add: async (root, prefix, decision) => {
+          await commandRulesSource.add(root, prefix, decision);
+        },
+      }
+    : undefined;
 
   let cached: { at: number; agents: AgentAvailability[] } | undefined;
 
@@ -473,33 +630,95 @@ export function createTauriTerminalBridge(
     });
   }
 
-  function toAgentSession(record: TerminalSessionRecord): AgentSession {
-    const agentKind = record.agentKind ?? "shell";
-    const agent = agentCatalogEntry(agentKind);
-    const folder = baseName(record.workspace) || record.workspace;
-    const nowMs = now().getTime();
-    return {
-      id: record.id,
-      title: record.title,
-      subtitle: agentKind === "shell" ? folder : `${agent.name} · ${folder}`,
-      workspace: record.workspace,
-      runtime: "herdr",
-      status: "idle",
-      updatedAt: recentLabel(record.createdAt, nowMs),
-      updatedAtMs: timestampMs(record.createdAt),
-      pinned: false,
-      unread: false,
-      accent: "#56d4dd",
-      ownership: "gajae",
-      attachment: "attached",
-      agentKind,
-      surfaces: agent.chatRuntime ? ["terminal"] : [...agent.surfaces],
-      ...(record.worktree ? { worktree: { ...record.worktree } } : {}),
-      ...(record.machineId ? { machineId: record.machineId } : {}),
-      ...(record.machineName ? { machineName: record.machineName } : {}),
-      ...(record.terminalAddress ? { terminalAddress: record.terminalAddress } : {}),
-    } as AgentSession;
+  function reportAgentSession(
+    sessionId: string,
+    patch: { agentSessionRef?: string; transcriptPath?: string },
+  ): void {
+    const record = records.find((candidate) => candidate.id === sessionId);
+    if (!record) return;
+    let changed = false;
+    if (
+      patch.agentSessionRef &&
+      AGENT_SESSION_REF.test(patch.agentSessionRef) &&
+      record.agentSessionRef !== patch.agentSessionRef
+    ) {
+      record.agentSessionRef = patch.agentSessionRef;
+      changed = true;
+    }
+    if (
+      patch.transcriptPath &&
+      patch.transcriptPath.startsWith("/") &&
+      patch.transcriptPath.length <= 4096 &&
+      record.transcriptPath !== patch.transcriptPath
+    ) {
+      record.transcriptPath = patch.transcriptPath;
+      changed = true;
+    }
+    if (!changed) return;
+    void enqueue(async () => {
+      await ensureLoaded();
+      await persist([...records]);
+    }).catch((error: unknown) => console.error("terminal sessions: could not save the agent session", error));
   }
+
+  async function detectAgent(kind: AgentKindId): Promise<AgentAvailability> {
+    const agents = await listAgentsCached();
+    return (
+      agents.find((candidate) => candidate.id === kind) ?? {
+        id: kind,
+        name: agentCatalogEntry(kind).name,
+        installed: false,
+        reason: "설치되어 있지 않습니다",
+      }
+    );
+  }
+
+  const agents = new TerminalAgentController({
+    get: (sessionId) => records.find((record) => record.id === sessionId),
+    list: () => records,
+    reportAgentSession,
+    detect: detectAgent,
+    writeTerminal: async (sessionId, data) => {
+      try {
+        await invokeNative("terminal_write", { id: sessionId, data });
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    },
+    startTerminal: async (record) => {
+      await openBackgroundLive(record);
+    },
+    killTerminal: async (sessionId) => {
+      await invokeNative("terminal_kill", { id: sessionId });
+    },
+    listTerminals: () => invokeNative("terminal_list"),
+    startHooks: async () => parseHookPaths(await invokeNative("terminal_hooks_start")),
+    replyHook: async (channel, answer) => {
+      await invokeNative("terminal_hook_reply", { channel, answer });
+    },
+    listenHooks:
+      options.listenHooks ??
+      ((handler) => tauriListen<unknown>(HOOK_EVENT_NAME, (event) => handler(event.payload))),
+    readTranscript: async (location: TranscriptLocation, offset: number, limit: number) => {
+      try {
+        return parseTranscriptChunk(
+          await invokeNative("terminal_transcript_read", { request: { ...location, offset, limit } }),
+        );
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    },
+    git: options.git ?? nativeTerminalGit,
+    confirm,
+    ...(commandRules ? { commandRules } : {}),
+    ...(options.readiness ? { readiness: options.readiness } : {}),
+    ...(options.transcripts ? { transcripts: options.transcripts } : {}),
+    now: () => now().getTime(),
+    ...(options.newRef ? { newRef: options.newRef } : {}),
+  });
+
+  const worktrees: TerminalWorktreeRemoval =
+    options.worktrees ?? new SessionWorktreeRemoval({ listSessions: () => listSessions(), confirm });
 
   const liveById = new Map<string, LiveTerminal>();
   const liveByKey = new Map<string, LiveTerminal>();
@@ -524,11 +743,12 @@ export function createTauriTerminalBridge(
   }
 
   function appendReplay(live: LiveTerminal, data: string): void {
-    live.replay += data;
-    if (live.replay.length <= REPLAY_LIMIT) return;
-    const cut = live.replay.length - REPLAY_LIMIT;
-    const newline = live.replay.indexOf("\n", cut);
-    live.replay = live.replay.slice(newline >= 0 && newline - cut < 4096 ? newline + 1 : cut);
+    live.replay.push(data);
+  }
+
+  function replayText(live: LiveTerminal): string | undefined {
+    const text = live.replay.read();
+    return text ? text : undefined;
   }
 
   function recordAttention(live: LiveTerminal, data: string): void {
@@ -610,6 +830,7 @@ export function createTauriTerminalBridge(
     if (!payload || typeof payload !== "object") return;
     const value = payload as Record<string, unknown>;
     if (typeof value.id !== "string") return;
+    agents.observeTerminalEvent(value);
     const live = liveById.get(value.id);
     if (!live) return;
     const generation =
@@ -701,42 +922,13 @@ export function createTauriTerminalBridge(
     }
   }
 
-  async function planRecordLaunch(
-    record: TerminalSessionRecord,
-  ): Promise<{ argv?: string[]; env?: Record<string, string> }> {
-    const agentKind = record.agentKind ?? "shell";
-    if (agentKind === "shell") return {};
-    if (agentKind === "gjc") throw new Error("GJC runs in the chat, not in a terminal session");
-    const agents = await listAgentsCached();
-    const agent = agents.find((candidate) => candidate.id === agentKind);
-    if (!agent || !agent.installed || !agent.binary) {
-      throw new Error(`${agent?.name ?? agentKind}: ${agent?.reason ?? "not installed"}`);
-    }
-    const env = { GAJAE_SESSION_ID: record.id };
-    const launch = launchArgs(agentKind as AgentKindId, record.launch);
-    if (agentKind === "omp") {
-      return {
-        argv: [
-          agent.binary,
-          ...(record.transcriptPath ? ["--resume", record.transcriptPath] : []),
-          ...launch,
-        ],
-        env,
-      };
-    }
-    if (agentKind === "claude") {
-      const ref = record.agentSessionRef;
-      const resume = ref !== undefined && record.transcriptPath !== undefined;
-      return {
-        argv: [
-          agent.binary,
-          ...(ref ? (resume ? ["--resume", ref] : ["--session-id", ref]) : []),
-          ...launch,
-        ],
-        env,
-      };
-    }
-    return { argv: [agent.binary, ...launch], env };
+  function launchPayload(plan: TerminalLaunchPlan | undefined): Record<string, unknown> {
+    const language = locale();
+    return {
+      ...(plan && plan.argv.length > 0 ? { argv: plan.argv } : {}),
+      ...(plan && Object.keys(plan.env).length > 0 ? { env: plan.env } : {}),
+      ...(typeof language === "string" && language ? { locale: language.slice(0, 64) } : {}),
+    };
   }
 
   function newLive(
@@ -751,7 +943,7 @@ export function createTauriTerminalBridge(
       token,
       cwd,
       views: new Set([token]),
-      replay: "",
+      replay: new ReplayBuffer(REPLAY_LIMIT),
       lastSeq: 0,
       starting: true,
       startEvents: [],
@@ -764,12 +956,14 @@ export function createTauriTerminalBridge(
     if (typeof response.cwd === "string" && response.cwd) live.cwd = response.cwd;
     if (typeof response.generation === "number" && Number.isFinite(response.generation))
       live.generation = response.generation;
-    live.replay = typeof response.replay === "string" ? response.replay : "";
+    const replay = typeof response.replay === "string" ? response.replay : "";
+    live.replay = new ReplayBuffer(REPLAY_LIMIT);
+    if (replay) live.replay.push(replay);
     live.lastSeq =
       typeof response.replaySeq === "number" && Number.isFinite(response.replaySeq)
         ? response.replaySeq
-        : new TextEncoder().encode(live.replay).length;
-    if (live.replay.length > 0) live.lastOutputAt = Date.now();
+        : new TextEncoder().encode(replay).length;
+    if (replay.length > 0) live.lastOutputAt = Date.now();
     if (typeof response.exitCode === "number" && Number.isFinite(response.exitCode)) {
       live.exitCode = response.exitCode;
       if (typeof response.signal === "number" && Number.isFinite(response.signal))
@@ -828,7 +1022,7 @@ export function createTauriTerminalBridge(
       return {
         id: live.id,
         cwd: live.cwd,
-        ...(live.replay ? { replay: live.replay } : {}),
+        ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
         ...(live.exitCode !== undefined ? { exitCode: live.exitCode } : {}),
         backend: "hc",
         remote: true,
@@ -841,7 +1035,7 @@ export function createTauriTerminalBridge(
     return {
       id: live.id,
       cwd: live.cwd,
-      ...(live.replay ? { replay: live.replay } : {}),
+      ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
       ...(live.exitCode !== undefined ? { exitCode: live.exitCode } : {}),
       backend: "pty",
     };
@@ -971,7 +1165,7 @@ export function createTauriTerminalBridge(
       return {
         id: live.id,
         cwd: live.cwd,
-        ...(live.replay ? { replay: live.replay } : {}),
+        ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
         backend: "hc",
         remote: true,
       };
@@ -1068,9 +1262,11 @@ export function createTauriTerminalBridge(
       else forgetLive(current);
     }
     if (stored?.machineId) return startRemoteSession(stored, request, token, cols, rows, key);
+    ensureDragDrop();
     const id = stored ? stored.id : newId();
     const cwd = stored ? stored.workspace : (request.cwd ?? "");
-    const plan = stored ? await planRecordLaunch(stored) : {};
+    if (stored) await agents.start();
+    const plan = stored ? await agents.prepareLaunch(stored) : undefined;
     const live = newLive(id, key, token, cwd);
     liveById.set(id, live);
     liveByKey.set(key, live);
@@ -1084,8 +1280,7 @@ export function createTauriTerminalBridge(
         ...(request.colorScheme ? { colorScheme: request.colorScheme } : {}),
         ...(stored && request.restart ? { restart: true } : {}),
         persistent: Boolean(stored),
-        ...(plan.argv ? { argv: plan.argv } : {}),
-        ...(plan.env ? { env: plan.env } : {}),
+        ...launchPayload(plan),
       };
       let raw: unknown;
       try {
@@ -1100,11 +1295,12 @@ export function createTauriTerminalBridge(
       }
       if (!raw || typeof raw !== "object") throw new Error("terminal_start returned an invalid response");
       const response = raw as Record<string, unknown>;
+      if (stored) agents.observeStart(id, response, plan);
       finalizeLive(live, response);
       return {
         id: live.id,
         cwd: live.cwd,
-        ...(live.replay ? { replay: live.replay } : {}),
+        ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
         ...(live.exitCode !== undefined ? { exitCode: live.exitCode } : {}),
         backend: "pty",
       };
@@ -1177,44 +1373,131 @@ export function createTauriTerminalBridge(
 
   async function listSessions(): Promise<AgentSession[]> {
     await ensureLoaded();
+    void agents.start();
     return [...records]
       .sort(
         (left, right) =>
           (timestampMs(right.createdAt) ?? 0) - (timestampMs(left.createdAt) ?? 0),
       )
-      .map(toAgentSession);
+      .map((record) => agents.row(record));
   }
 
-  async function createSessionRecord(input: TerminalSessionCreateInput): Promise<AgentSession> {
+  async function createRemoteSessionRecord(
+    input: TerminalSessionCreateRequest,
+    title: string,
+    machineId: string,
+  ): Promise<AgentSession> {
+    if (!MACHINE_ID.test(machineId)) throw new Error("Remote machine ID is invalid");
+    if ((input.agentKind ?? "shell") !== "shell")
+      throw new Error("원격 컴퓨터에는 셸 터미널 세션만 만들 수 있습니다.");
+    if (input.isolation === "worktree" || input.worktree !== undefined)
+      throw new Error("원격 컴퓨터의 터미널 세션은 worktree로 격리할 수 없습니다.");
+    if (!options.connectRemoteMachine) throw new Error("Remote machine connection is not available");
+    const requested = typeof input.workspace === "string" ? input.workspace.trim() : "";
+    if (
+      requested.length > 4096 ||
+      [...requested].some((character) => character.charCodeAt(0) <= 31 || character.charCodeAt(0) === 127)
+    )
+      throw new Error("Session workspace is invalid");
+    const connection = await options.connectRemoteMachine(machineId);
+    const machineName =
+      (typeof input.machineName === "string" && input.machineName.trim().slice(0, 128)) ||
+      connection.machineName.trim().slice(0, 128) ||
+      undefined;
+    const record: TerminalSessionRecord = {
+      id: `${TERMINAL_SESSION_PREFIX}${newId()}`,
+      title,
+      workspace: requested || "~",
+      createdAt: now().toISOString(),
+      agentKind: "shell",
+      machineId,
+      ...(machineName ? { machineName } : {}),
+    };
+    remoteContexts.set(record.id, connection);
+    await enqueue(async () => {
+      await ensureLoaded();
+      await persist([record, ...records]);
+    });
+    return agents.created(record);
+  }
+
+  async function createSessionRecord(input: TerminalSessionCreateRequest): Promise<AgentSession> {
     if (!input || typeof input !== "object") throw new Error("Terminal session input is required");
     const title = sessionTitle(input.title);
-    const workspace = checkedAbsoluteWorkspace(input.workspace);
     const agentKind = input.agentKind === undefined ? "shell" : input.agentKind;
     if (!isAgentKindId(agentKind) || agentKind === "gjc")
       throw new Error("Terminal agent is invalid");
     const launch = launchOptions(agentKind, typeof input.launch === "string" ? undefined : input.launch);
     if (input.isolation !== undefined && input.isolation !== "workspace" && input.isolation !== "worktree")
       throw new Error("Session isolation must be workspace or worktree");
-    if (input.isolation === "worktree")
-      throw new Error("A session in its own worktree needs herdr-core");
-    if (input.worktreeBranch !== undefined)
+    if (input.worktreeBranch !== undefined && input.isolation !== "worktree")
       throw new Error("Session worktree branch requires worktree isolation");
-    if (typeof input.machineId === "string" && input.machineId.trim())
-      throw new Error("Remote terminals are not available in the native app");
+    const branch = input.worktreeBranch === undefined ? undefined : checkedWorktreeBranch(input.worktreeBranch);
+    const given = input.worktree === undefined ? undefined : parseManagedWorktree(input.worktree);
+    if (input.worktree !== undefined && !given) throw new Error("Session worktree is invalid");
+    if (given && input.isolation === "worktree")
+      throw new Error("A session given its worktree cannot make another one");
+    const machineId = typeof input.machineId === "string" ? input.machineId.trim() : "";
+    if (machineId) return createRemoteSessionRecord({ ...input, agentKind }, title, machineId);
+    const workspace = checkedAbsoluteWorkspace(input.workspace);
+    if (given) {
+      checkedWorktreeBranch(given.branch);
+      checkedAbsoluteWorkspace(given.sourceWorkspace);
+      if (checkedAbsoluteWorkspace(given.path) !== workspace)
+        throw new Error("Session worktree must be the session workspace");
+    }
+    if (agentKind !== "shell") {
+      const agent = await detectAgent(agentKind);
+      if (!agent.installed) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
+    }
+    const made =
+      input.isolation === "worktree"
+        ? await createWorktree({ workspace, ...(branch ? { branch } : {}), suffix: worktreeSuffix() })
+        : undefined;
     const record: TerminalSessionRecord = {
       id: `${TERMINAL_SESSION_PREFIX}${newId()}`,
       title,
-      workspace,
+      workspace: made?.worktree.path ?? workspace,
       createdAt: now().toISOString(),
       agentKind,
       ...(launch ? { launch } : {}),
+      ...(agentKind === "claude" ? { agentSessionRef: (options.newRef ?? (() => crypto.randomUUID()))() } : {}),
+      ...(made ? { worktree: made.worktree } : given ? { worktree: given } : {}),
     };
-    return enqueue(async () => {
-      await ensureLoaded();
-      const next = [record, ...records];
-      await persist(next);
-      return toAgentSession(record);
-    });
+    try {
+      await enqueue(async () => {
+        await ensureLoaded();
+        await persist([record, ...records]);
+      });
+    } catch (error) {
+      if (made) await discardWorktree(made).catch(() => undefined);
+      throw error;
+    }
+    return agents.created(record);
+  }
+
+  async function getTranscript(sessionId: string): Promise<TranscriptItem[]> {
+    if (typeof sessionId !== "string" || !isTerminalSessionId(sessionId))
+      throw new Error("Terminal session ID is invalid");
+    await ensureLoaded();
+    const record = records.find((candidate) => candidate.id === sessionId);
+    if (!record) throw new Error("Terminal session not found");
+    const kind = record.agentKind ?? "shell";
+    if (record.machineId || kind !== "claude")
+      throw new Error(`${agentCatalogEntry(kind).name} 터미널 세션은 대화 기록을 읽을 수 없습니다.`);
+    const location = agents.transcriptLocation(sessionId);
+    if (!location) return [];
+    let located: unknown;
+    try {
+      located = await invokeNative("terminal_transcript_read", { request: { ...location, offset: 0, limit: 0 } });
+    } catch (error) {
+      throw parseNativeError(error);
+    }
+    const found = located && typeof located === "object" ? (located as Record<string, unknown>) : {};
+    if (found.missing === true) return [];
+    if (typeof found.path !== "string" || !found.path.startsWith("/"))
+      throw new Error("Claude transcript could not be located");
+    return readClaudeTranscript(found.path, sessionId);
   }
 
   async function renameSession(sessionId: string, title: string): Promise<void> {
@@ -1230,6 +1513,7 @@ export function createTauriTerminalBridge(
       );
       await persist(next);
     });
+    agents.renamed(sessionId);
   }
 
   async function confirmSessionRemoval(sessionId: string): Promise<boolean> {
@@ -1244,7 +1528,12 @@ export function createTauriTerminalBridge(
     const detail = [record?.title, "이 세션에서 실행 중인 셸과 프로그램을 종료합니다."]
       .filter(Boolean)
       .join("\n\n");
-    return confirm("터미널 세션을 삭제할까요?", detail);
+    if (!(await confirmed(confirm, "터미널 세션을 삭제할까요?", detail))) return false;
+    if (record?.worktree?.managed)
+      await worktrees
+        .remember(sessionId)
+        .catch((error: unknown) => console.error("terminal sessions: could not ask about the worktree", error));
+    return true;
   }
 
   async function deleteSession(sessionId: string): Promise<SessionRemovalResult | void> {
@@ -1252,9 +1541,11 @@ export function createTauriTerminalBridge(
       throw new Error("Terminal session ID is invalid");
     await ensureLoaded();
     const record = records.find((entry) => entry.id === sessionId);
+    const decision = record?.worktree?.managed ? await worktrees.decide(sessionId) : undefined;
     const handle = remoteHandles.get(sessionId);
     const remoteAddress = handle?.address ?? record?.terminalAddress;
     closeRemoteHandle(sessionId, false);
+    agents.noteKilling([sessionId]);
     if (record?.machineId && remoteAddress) {
       try {
         const connection = await resolveRemoteConnection(record);
@@ -1273,15 +1564,30 @@ export function createTauriTerminalBridge(
         throw parseNativeError(error);
       }
     }
+    const live = liveByKey.get(sessionId);
+    if (live) forgetLive(live);
+    remoteContexts.delete(sessionId);
     await enqueue(async () => {
       await ensureLoaded();
       const next = records.filter((record) => record.id !== sessionId);
       if (next.length === records.length) return;
       await persist(next);
     });
+    agents.deleted(sessionId);
+    if (decision) return { worktree: await worktrees.run(decision) };
   }
 
   async function killBackground(): Promise<number> {
+    if (
+      !(await confirmed(
+        confirm,
+        "백그라운드 터미널을 모두 종료할까요?",
+        "백그라운드에서 실행 중인 셸과 프로그램이 모두 종료됩니다.",
+      ))
+    )
+      throw new Error("Operation cancelled");
+    await ensureLoaded().catch(() => undefined);
+    agents.noteKilling(records.filter((record) => !record.machineId).map((record) => record.id));
     try {
       const count = await invokeNative("terminal_kill_all");
       return typeof count === "number" && Number.isFinite(count) ? count : 0;
@@ -1322,7 +1628,8 @@ export function createTauriTerminalBridge(
   async function openBackgroundLive(record: TerminalSessionRecord): Promise<LiveTerminal> {
     const existing = liveByKey.get(record.id);
     if (existing) return existing;
-    const plan = await planRecordLaunch(record);
+    await agents.start();
+    const plan = await agents.prepareLaunch(record);
     const live = newLive(record.id, record.id, 0, record.workspace);
     live.views.clear();
     liveById.set(record.id, live);
@@ -1336,12 +1643,12 @@ export function createTauriTerminalBridge(
           cols: 120,
           rows: 30,
           persistent: true,
-          ...(plan.argv ? { argv: plan.argv } : {}),
-          ...(plan.env ? { env: plan.env } : {}),
+          ...launchPayload(plan),
         },
       });
       if (!raw || typeof raw !== "object")
         throw new Error("terminal_start returned an invalid response");
+      agents.observeStart(record.id, raw as Record<string, unknown>, plan);
       finalizeLive(live, raw as Record<string, unknown>);
       return live;
     } catch (error) {
@@ -1354,12 +1661,7 @@ export function createTauriTerminalBridge(
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (live.exitCode !== undefined) return false;
-      if (
-        live.replay.length > 0 &&
-        live.lastOutputAt !== undefined &&
-        Date.now() - live.lastOutputAt >= 400
-      )
-        return true;
+      if (live.lastOutputAt !== undefined && Date.now() - live.lastOutputAt >= 400) return true;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     return false;
@@ -1377,6 +1679,14 @@ export function createTauriTerminalBridge(
     const record = records.find((candidate) => candidate.id === sessionId);
     if (!record)
       return { kind: "not_executed", detail: "터미널 세션을 찾지 못했습니다." };
+    await agents.start();
+    if (agents.hooksListening() && agentCatalogEntry(record.agentKind ?? "shell").capabilities.send) {
+      try {
+        return await agents.sendWhenReady(sessionId, text);
+      } catch (error) {
+        return { kind: "not_executed", detail: errorMessage(error) };
+      }
+    }
     let live: LiveTerminal;
     try {
       live = await openBackgroundLive(record);
@@ -1394,7 +1704,7 @@ export function createTauriTerminalBridge(
     if (!ready) {
       return { kind: "not_executed", detail: "터미널이 준비되지 않았습니다." };
     }
-    if (/Do you trust|trust this folder|trust the files/iu.test(live.replay)) {
+    if (/Do you trust|trust this folder|trust the files/iu.test(live.replay.read())) {
       return {
         kind: "not_executed",
         detail: "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.",
@@ -1413,7 +1723,48 @@ export function createTauriTerminalBridge(
     return "prompt";
   }
 
+  const droppedFiles = new WeakMap<File, string>();
+  let dragDropListening: Promise<void> | undefined;
+
+  function handleDragDrop(event: TerminalDragDrop): void {
+    if (event.type !== "drop" || event.paths.length === 0) return;
+    let target: Element | null = null;
+    try {
+      target = (options.dropTarget ?? ((x: number, y: number) => document.elementFromPoint(x, y)))(event.x, event.y);
+    } catch {
+      target = null;
+    }
+    const host = target?.closest?.(TERMINAL_HOST_SELECTOR);
+    if (!host) return;
+    const files = event.paths.map((path) => {
+      const file = new File([], baseName(path) || path);
+      droppedFiles.set(file, path);
+      return file;
+    });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", {
+      value: { types: ["Files"], files, dropEffect: "copy", effectAllowed: "copy" },
+    });
+    host.dispatchEvent(drop);
+  }
+
+  function ensureDragDrop(): void {
+    if (dragDropListening) return;
+    try {
+      dragDropListening = (options.listenDragDrop ?? defaultListenDragDrop)(handleDragDrop).then(
+        () => undefined,
+        (error: unknown) => {
+          console.error("terminal: could not follow dropped files", error);
+        },
+      );
+    } catch (error) {
+      dragDropListening = Promise.resolve();
+      console.error("terminal: could not follow dropped files", error);
+    }
+  }
+
   return {
+    agents,
     start,
     write,
     resize,
@@ -1427,14 +1778,15 @@ export function createTauriTerminalBridge(
     killBackground,
     listAgents,
     pathForFile(file: File): string {
+      const dropped = droppedFiles.get(file);
+      if (dropped !== undefined) return dropped;
       const path = (file as File & { path?: string }).path;
       return typeof path === "string" ? path : "";
     },
-    async savePastedImage(mimeType: string, data: ArrayBuffer): Promise<string> {
-      const extension = pastedImageExtension(mimeType);
-      const encoded = bytesToBase64(new Uint8Array(data));
-      return saveAttachment(`pasted.${extension}`, extension, encoded);
+    savePastedImage(mimeType: string, data: ArrayBuffer): Promise<string> {
+      return nativeSavePastedImage(mimeType, data, options.invokeNative as typeof tauriInvoke | undefined);
     },
+    getTranscript,
     onOutput,
     onExit,
     onAttention,

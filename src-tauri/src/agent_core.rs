@@ -1,0 +1,339 @@
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
+use tokio::process::Command;
+
+const TURN_GIT_TIMEOUT: Duration = Duration::from_secs(60);
+const TURN_INDEX_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+const TURN_UNTRACKED_LIMIT: usize = 5000;
+const TURN_LIST_MAX_BYTES: usize = 2 * 1024 * 1024;
+const TRANSCRIPT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const DISCARD_MAX_PATHS: usize = 200;
+
+struct GitOutput {
+    stdout: Vec<u8>,
+    stderr: String,
+    code: i32,
+}
+
+async fn git(workspace: &Path, args: &[&str], index_file: Option<&Path>) -> Result<GitOutput, String> {
+    let program = crate::native_ops::find_executable("git").ok_or_else(|| "git executable not found".to_string())?;
+    let mut command = Command::new(program);
+    command
+        .arg("-C")
+        .arg(workspace)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(index) = index_file {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let child = command.spawn().map_err(|error| format!("failed to start git: {error}"))?;
+    let output = tokio::time::timeout(TURN_GIT_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| "git timed out".to_string())?
+        .map_err(|error| format!("git failed: {error}"))?;
+    Ok(GitOutput {
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).chars().take(4000).collect(),
+        code: output.status.code().unwrap_or(-1),
+    })
+}
+
+fn git_error(output: &GitOutput) -> String {
+    let detail = output.stderr.trim();
+    if detail.is_empty() {
+        format!("git exited with code {}", output.code)
+    } else {
+        detail.to_string()
+    }
+}
+
+fn count_nul(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|byte| **byte == 0).count()
+}
+
+fn valid_tree(value: &str) -> bool {
+    (40..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn inside(root: &Path, candidate: &Path) -> bool {
+    candidate != root && candidate.starts_with(root)
+}
+
+fn unavailable(reason: &str, detail: Option<String>) -> Value {
+    match detail {
+        Some(detail) => json!({"kind": "unavailable", "reason": reason, "detail": detail}),
+        None => json!({"kind": "unavailable", "reason": reason}),
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn turn_temp_dir() -> Result<TempDir, String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("peacock-turn-{}-{stamp}", std::process::id()));
+    fs::create_dir(&path).map_err(|error| format!("create snapshot folder: {error}"))?;
+    Ok(TempDir(path))
+}
+
+pub(crate) async fn turn_snapshot(workspace: &Path) -> Result<Value, String> {
+    if !workspace.is_absolute() || !workspace.is_dir() {
+        return Err("Turn snapshot workspace must be an existing absolute folder".into());
+    }
+    let inside_tree = git(workspace, &["rev-parse", "--is-inside-work-tree"], None)
+        .await
+        .map(|output| output.code == 0 && String::from_utf8_lossy(&output.stdout).trim() == "true")
+        .unwrap_or(false);
+    if !inside_tree {
+        return Ok(unavailable("not-git", None));
+    }
+    let index = git(workspace, &["rev-parse", "--git-path", "index"], None).await?;
+    if index.code != 0 {
+        return Err(git_error(&index));
+    }
+    let index_text = String::from_utf8_lossy(&index.stdout).trim().to_string();
+    let index_path = if Path::new(&index_text).is_absolute() {
+        PathBuf::from(&index_text)
+    } else {
+        workspace.join(&index_text)
+    };
+    let index_size = fs::metadata(&index_path).map(|info| info.len()).unwrap_or(0);
+    if index_size > TURN_INDEX_LIMIT_BYTES {
+        return Ok(unavailable(
+            "too-large",
+            Some(format!("{}MB", (index_size as f64 / (1024.0 * 1024.0)).round() as u64)),
+        ));
+    }
+    let listed = git(workspace, &["ls-files", "--others", "--exclude-standard", "-z"], None).await?;
+    if listed.code != 0 {
+        return Err(git_error(&listed));
+    }
+    if listed.stdout.len() > TURN_LIST_MAX_BYTES || count_nul(&listed.stdout) > TURN_UNTRACKED_LIMIT {
+        return Ok(unavailable("too-large", Some(format!("untracked > {TURN_UNTRACKED_LIMIT}"))));
+    }
+    let directory = turn_temp_dir()?;
+    let temporary = directory.0.join("index");
+    if index_size > 0 {
+        fs::copy(&index_path, &temporary).map_err(|error| format!("copy git index: {error}"))?;
+    }
+    let added = git(workspace, &["add", "-A"], Some(&temporary)).await?;
+    if added.code != 0 {
+        return Err(git_error(&added));
+    }
+    let written = git(workspace, &["write-tree"], Some(&temporary)).await?;
+    if written.code != 0 {
+        return Err(git_error(&written));
+    }
+    let tree = String::from_utf8_lossy(&written.stdout).trim().to_string();
+    if !valid_tree(&tree) {
+        return Err("git write-tree did not answer with a tree id".into());
+    }
+    Ok(json!({"kind": "tree", "tree": tree}))
+}
+
+#[tauri::command]
+pub async fn native_turn_snapshot(workspace: String) -> Result<Value, String> {
+    turn_snapshot(Path::new(&workspace)).await
+}
+
+pub(crate) fn discard_attachments(root: &Path, paths: &[String]) -> Result<usize, String> {
+    if paths.len() > DISCARD_MAX_PATHS {
+        return Err("Too many attachments to discard".into());
+    }
+    let root = match fs::canonicalize(root) {
+        Ok(value) => value,
+        Err(_) => return Ok(0),
+    };
+    let mut removed = 0;
+    for raw in paths {
+        let candidate = Path::new(raw);
+        if !candidate.is_absolute() {
+            return Err("Attachment path must be absolute".into());
+        }
+        let resolved = match fs::canonicalize(candidate) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        if !inside(&root, &resolved) || resolved.parent() != Some(root.as_path()) {
+            return Err("Attachment is outside the attachment folder".into());
+        }
+        if resolved.is_file() && fs::remove_file(&resolved).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub async fn native_discard_attachments(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
+    let root = crate::native_app_data(&app)?.join("attachments");
+    discard_attachments(&root, &paths)
+}
+
+fn read_jsonl_inside(root: &Path, path: &Path, what: &str, folder: &str) -> Result<String, String> {
+    let root = fs::canonicalize(root).map_err(|error| format!("{folder} unavailable: {error}"))?;
+    let resolved = fs::canonicalize(path).map_err(|error| format!("{what} unavailable: {error}"))?;
+    if !inside(&root, &resolved) || resolved.extension().and_then(|value| value.to_str()) != Some("jsonl") {
+        return Err(format!("{what} is outside the {folder}"));
+    }
+    let info = fs::metadata(&resolved).map_err(|error| format!("read {what} metadata: {error}"))?;
+    if !info.is_file() || info.len() > TRANSCRIPT_MAX_BYTES {
+        return Err(format!("{what} is too large to read"));
+    }
+    let bytes = fs::read(&resolved).map_err(|error| format!("read {what}: {error}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) fn read_claude_transcript(projects: &Path, path: &Path) -> Result<String, String> {
+    read_jsonl_inside(projects, path, "Claude transcript", "Claude projects folder")
+}
+
+pub(crate) fn read_omp_session(agent_dir: &Path, path: &Path) -> Result<String, String> {
+    read_jsonl_inside(agent_dir, path, "omp session file", "omp agent folder")
+}
+
+fn home_directory() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "home directory unavailable".to_string())
+}
+
+#[tauri::command]
+pub async fn native_claude_transcript_read(path: String) -> Result<String, String> {
+    let home = home_directory()?;
+    tokio::task::spawn_blocking(move || read_claude_transcript(&home.join(".claude").join("projects"), Path::new(&path)))
+        .await
+        .map_err(|error| format!("Claude transcript read failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn native_omp_session_read(path: String) -> Result<String, String> {
+    let home = home_directory()?;
+    tokio::task::spawn_blocking(move || read_omp_session(&home.join(".omp").join("agent"), Path::new(&path)))
+        .await
+        .map_err(|error| format!("omp session file read failed: {error}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("peacock-agent-core-{name}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        fs::canonicalize(path).unwrap()
+    }
+
+    #[test]
+    fn recognizes_tree_ids_and_counts_entries() {
+        assert!(valid_tree(&"a".repeat(40)));
+        assert!(!valid_tree("xyz"));
+        assert!(!valid_tree(&"A".repeat(40)));
+        assert_eq!(count_nul(b"a\0b\0"), 2);
+    }
+
+    #[test]
+    fn discards_only_files_directly_in_the_attachment_folder() {
+        let base = scratch("discard");
+        let root = base.join("attachments");
+        fs::create_dir_all(&root).unwrap();
+        let kept = base.join("secret.txt");
+        fs::write(&kept, "x").unwrap();
+        let file = root.join("1-a.txt");
+        fs::write(&file, "x").unwrap();
+        assert_eq!(discard_attachments(&root, &[file.to_string_lossy().into_owned()]).unwrap(), 1);
+        assert!(!file.exists());
+        assert_eq!(discard_attachments(&root, &[file.to_string_lossy().into_owned()]).unwrap(), 0);
+        assert!(discard_attachments(&root, &[kept.to_string_lossy().into_owned()]).is_err());
+        assert!(kept.exists());
+        assert!(discard_attachments(&root, &["relative".into()]).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn reads_claude_transcripts_only_inside_the_projects_folder() {
+        let base = scratch("claude");
+        let projects = base.join("projects");
+        fs::create_dir_all(projects.join("p")).unwrap();
+        let transcript = projects.join("p").join("s.jsonl");
+        fs::write(&transcript, "{}\n").unwrap();
+        let outside = base.join("s.jsonl");
+        fs::write(&outside, "{}\n").unwrap();
+        assert_eq!(read_claude_transcript(&projects, &transcript).unwrap(), "{}\n");
+        assert!(read_claude_transcript(&projects, &outside).is_err());
+        let text = projects.join("p").join("notes.txt");
+        fs::write(&text, "x").unwrap();
+        assert!(read_claude_transcript(&projects, &text).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn reads_omp_session_files_only_inside_the_agent_folder() {
+        let base = scratch("omp");
+        let agent = base.join("agent");
+        fs::create_dir_all(agent.join("sessions").join("w")).unwrap();
+        let session = agent.join("sessions").join("w").join("t_1.jsonl");
+        fs::write(&session, "{\"type\":\"session\"}\n").unwrap();
+        assert_eq!(read_omp_session(&agent, &session).unwrap(), "{\"type\":\"session\"}\n");
+        let outside = base.join("t_1.jsonl");
+        fs::write(&outside, "{}\n").unwrap();
+        assert!(read_omp_session(&agent, &outside).is_err());
+        let escape = agent.join("sessions").join("w").join("..").join("..").join("..").join("t_1.jsonl");
+        assert!(read_omp_session(&agent, &escape).is_err());
+        assert!(read_omp_session(&agent, &agent.join("missing.jsonl")).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn snapshots_the_working_tree_without_touching_the_real_index() {
+        let repo = scratch("turn");
+        let run = |args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap()
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "t"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-qm", "init"]);
+        let first = turn_snapshot(&repo).await.unwrap();
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        fs::write(repo.join("b.txt"), "new\n").unwrap();
+        let second = turn_snapshot(&repo).await.unwrap();
+        assert_eq!(first["kind"], "tree");
+        assert_eq!(second["kind"], "tree");
+        assert_ne!(first["tree"], second["tree"]);
+        let status = String::from_utf8(run(&["status", "--porcelain"]).stdout).unwrap();
+        assert!(status.contains("?? b.txt"));
+        let diff = String::from_utf8(
+            run(&["diff", "--name-only", first["tree"].as_str().unwrap(), second["tree"].as_str().unwrap()]).stdout,
+        )
+        .unwrap();
+        assert_eq!(diff.lines().collect::<Vec<_>>(), vec!["a.txt", "b.txt"]);
+        let plain = scratch("plain");
+        assert_eq!(turn_snapshot(&plain).await.unwrap()["reason"], "not-git");
+        let _ = fs::remove_dir_all(repo);
+        let _ = fs::remove_dir_all(plain);
+    }
+}

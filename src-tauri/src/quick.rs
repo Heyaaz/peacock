@@ -3,9 +3,11 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
     AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
@@ -20,6 +22,12 @@ const MAX_CAPTURES: usize = 6;
 const MAX_PROMPT_CHARS: usize = 100_000;
 const MAX_ACCELERATOR_LEN: usize = 64;
 const MAX_PROJECTS: usize = 100;
+const CAPTURE_DIRECTORY: &str = "quick-captures";
+const CAPTURE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(90);
+const DOWNSCALE_FACTOR: f64 = 0.7;
+const DOWNSCALE_ATTEMPTS: u32 = 8;
+const OVERSIZED_MESSAGE: &str = "캡처가 10 MiB 제한을 초과합니다. 더 작은 영역을 선택해 주세요.";
 
 struct CaptureRecord {
     file: PathBuf,
@@ -283,12 +291,221 @@ pub async fn native_quick_set_projects(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn screen_capture_allowed() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+    }
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_capture_allowed() -> bool {
+    true
+}
+
+fn capture_is_stale(modified_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(modified_ms) > CAPTURE_LIFETIME_MS
+}
+
+fn is_capture_file(name: &str) -> bool {
+    name.starts_with("capture-") && name.ends_with(".png")
+}
+
+fn prune_captures(directory: &Path, now_ms: u64) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !is_capture_file(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let modified_ms = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map(|value| value.as_millis() as u64);
+        if modified_ms.is_some_and(|value| capture_is_stale(value, now_ms)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub fn cleanup_captures(app: &AppHandle) {
+    let Ok(directory) = crate::native_app_data(app) else {
+        return;
+    };
+    let directory = directory.join(CAPTURE_DIRECTORY);
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if is_capture_file(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn parse_sips_dimensions(output: &str) -> Option<(u32, u32)> {
+    let mut width = None;
+    let mut height = None;
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("pixelWidth:") {
+            width = value.trim().parse::<u32>().ok();
+        } else if let Some(value) = line.strip_prefix("pixelHeight:") {
+            height = value.trim().parse::<u32>().ok();
+        }
+    }
+    Some((width.filter(|value| *value > 0)?, height.filter(|value| *value > 0)?))
+}
+
+fn scaled_dimensions(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    (
+        ((width as f64 * scale).round() as u32).max(1),
+        ((height as f64 * scale).round() as u32).max(1),
+    )
+}
+
+async fn run_sips(args: &[String]) -> Result<String, String> {
+    let output = tokio::process::Command::new("/usr/bin/sips")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|error| format!("sips failed to start: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "sips failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+async fn fit_capture_to_limit(file: &Path) -> bool {
+    let Ok(listing) = run_sips(&[
+        "-g".into(),
+        "pixelWidth".into(),
+        "-g".into(),
+        "pixelHeight".into(),
+        file.to_string_lossy().into_owned(),
+    ])
+    .await
+    else {
+        return false;
+    };
+    let Some((width, height)) = parse_sips_dimensions(&listing) else {
+        return false;
+    };
+    let scaled = file.with_extension("scaled.png");
+    let mut scale = 1.0;
+    for _ in 0..DOWNSCALE_ATTEMPTS {
+        scale *= DOWNSCALE_FACTOR;
+        let (next_width, next_height) = scaled_dimensions(width, height, scale);
+        let resized = run_sips(&[
+            "-z".into(),
+            next_height.to_string(),
+            next_width.to_string(),
+            file.to_string_lossy().into_owned(),
+            "--out".into(),
+            scaled.to_string_lossy().into_owned(),
+        ])
+        .await;
+        if resized.is_err() {
+            break;
+        }
+        let size = fs::metadata(&scaled).map(|meta| meta.len()).unwrap_or(0);
+        if size > 0 && size as usize <= CAPTURE_MAX_BYTES {
+            let replaced = fs::rename(&scaled, file).is_ok();
+            if !replaced {
+                let _ = fs::remove_file(&scaled);
+            }
+            return replaced;
+        }
+    }
+    let _ = fs::remove_file(&scaled);
+    false
+}
+
+async fn capture_screen(app: &AppHandle, now_ms: Option<u64>) -> Result<Value, String> {
+    if !screen_capture_allowed() {
+        return Ok(json!({"outcome": "permission-denied"}));
+    }
+    let directory = crate::native_app_data(app)?.join(CAPTURE_DIRECTORY);
+    fs::create_dir_all(&directory).map_err(|error| format!("create capture directory: {error}"))?;
+    let now = now_ms.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0)
+    });
+    prune_captures(&directory, now);
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|error| format!("capture id unavailable: {error}"))?;
+    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let id = format!("capture-{now}-{suffix}");
+    let name = format!("{id}.png");
+    let file = directory.join(&name);
+    let outcome = tokio::time::timeout(
+        CAPTURE_TIMEOUT,
+        tokio::process::Command::new("/usr/sbin/screencapture")
+            .args(["-i", "-x", "-t", "png"])
+            .arg(&file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    match outcome {
+        Err(_) => {
+            let _ = fs::remove_file(&file);
+            return Ok(json!({"outcome": "failed", "message": "화면 캡처가 시간 초과되었습니다."}));
+        }
+        Ok(Err(error)) => {
+            let _ = fs::remove_file(&file);
+            return Ok(json!({"outcome": "failed", "message": format!("screencapture: {error}")}));
+        }
+        Ok(Ok(_)) => {}
+    }
+    let size = fs::metadata(&file).map(|meta| meta.len() as usize).unwrap_or(0);
+    if size == 0 {
+        let _ = fs::remove_file(&file);
+        return Ok(if screen_capture_allowed() {
+            json!({"outcome": "cancelled"})
+        } else {
+            json!({"outcome": "permission-denied"})
+        });
+    }
+    if size > CAPTURE_MAX_BYTES && !fit_capture_to_limit(&file).await {
+        let _ = fs::remove_file(&file);
+        return Ok(json!({"outcome": "failed", "message": OVERSIZED_MESSAGE}));
+    }
+    let bytes = fs::read(&file).map_err(|error| format!("read capture: {error}"))?;
+    if bytes.is_empty() || bytes.len() > CAPTURE_MAX_BYTES {
+        let _ = fs::remove_file(&file);
+        return Ok(json!({"outcome": "failed", "message": OVERSIZED_MESSAGE}));
+    }
+    Ok(json!({
+        "outcome": "captured",
+        "capture": {"id": id, "name": name, "data": STANDARD.encode(bytes)},
+        "file": file.to_string_lossy(),
+    }))
+}
+
 async fn run_capture(
     app: &AppHandle,
     state: &QuickState,
     now_ms: Option<u64>,
 ) -> Result<Value, String> {
-    let mut response = crate::native_ops::native_quick_capture(app.clone(), now_ms).await?;
+    let mut response = capture_screen(app, now_ms).await?;
     if response.get("outcome").and_then(Value::as_str) != Some("captured") {
         return Ok(response);
     }
@@ -508,4 +725,63 @@ pub async fn native_quick_shortcut_status(
     let state = quick_state(&app)?;
     let record = lock(&state.shortcut)?;
     Ok(record.status.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sips_output_yields_dimensions() {
+        let output = "/tmp/a.png\n  pixelWidth: 5120\n  pixelHeight: 2880\n";
+        assert_eq!(parse_sips_dimensions(output), Some((5120, 2880)));
+        assert_eq!(parse_sips_dimensions("pixelWidth: 10\n"), None);
+        assert_eq!(parse_sips_dimensions("pixelWidth: 0\npixelHeight: 4\n"), None);
+    }
+
+    #[test]
+    fn downscaling_keeps_at_least_one_pixel() {
+        assert_eq!(scaled_dimensions(1000, 500, 0.7), (700, 350));
+        assert_eq!(scaled_dimensions(1, 1, 0.1), (1, 1));
+        let mut scale = 1.0;
+        for _ in 0..DOWNSCALE_ATTEMPTS {
+            scale *= DOWNSCALE_FACTOR;
+        }
+        assert!(scale > 0.05 && scale < 0.1);
+    }
+
+    #[test]
+    fn captures_expire_after_a_day() {
+        assert!(!capture_is_stale(1_000, 1_000 + CAPTURE_LIFETIME_MS));
+        assert!(capture_is_stale(1_000, 1_001 + CAPTURE_LIFETIME_MS));
+        assert!(!capture_is_stale(5_000, 1_000));
+        assert!(is_capture_file("capture-1-ab.png"));
+        assert!(!is_capture_file("capture-1-ab.jpg"));
+        assert!(!is_capture_file("note.png"));
+    }
+
+    #[test]
+    fn stale_captures_are_pruned_and_fresh_ones_stay() {
+        let directory = std::env::temp_dir().join(format!(
+            "peacock-quick-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("capture-old.png"), b"x").unwrap();
+        fs::write(directory.join("keep.txt"), b"x").unwrap();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        prune_captures(&directory, now_ms);
+        assert!(directory.join("capture-old.png").exists());
+        prune_captures(&directory, now_ms + CAPTURE_LIFETIME_MS + 60_000);
+        assert!(!directory.join("capture-old.png").exists());
+        assert!(directory.join("keep.txt").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

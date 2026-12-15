@@ -1,0 +1,110 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { FileAttachment } from "../../shared/agent-contract";
+import {
+  TERMINAL_PASTE_IMAGE_EXTENSIONS,
+  TERMINAL_PASTE_IMAGE_MAX_BYTES,
+} from "../../shared/terminal-ipc";
+
+export const WORKSPACE_ATTACH_LIMIT = 5;
+const MAX_RELATIVE_PATH = 4096;
+const BASE64_CHUNK = 0x8000;
+
+export interface NativeWorkspaceAttachment extends FileAttachment {
+  nativePath: string;
+}
+
+interface NativeWorkspaceFileInfo {
+  path?: unknown;
+  name?: unknown;
+  mimeType?: unknown;
+  size?: unknown;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK));
+  return btoa(binary);
+}
+
+function checkedRelativePaths(paths: unknown): string[] {
+  if (!Array.isArray(paths) || paths.length > 500) throw new Error("Workspace paths must be a bounded array");
+  return paths.map((entry) => {
+    if (
+      typeof entry !== "string" ||
+      !entry.trim() ||
+      entry.length > MAX_RELATIVE_PATH ||
+      [...entry].some((character) => {
+        const code = character.charCodeAt(0);
+        return code <= 31 || code === 127;
+      })
+    )
+      throw new Error("Workspace path must be a bounded path");
+    return entry.trim();
+  });
+}
+
+export async function nativeAttachWorkspaceFiles(
+  workspace: string,
+  paths: unknown,
+  invokeNative: typeof invoke = invoke,
+): Promise<NativeWorkspaceAttachment[]> {
+  const relativePaths = checkedRelativePaths(paths);
+  if (relativePaths.length > WORKSPACE_ATTACH_LIMIT)
+    throw new Error("Attach at most " + WORKSPACE_ATTACH_LIMIT + " files per message");
+  const attachments: NativeWorkspaceAttachment[] = [];
+  for (const relativePath of relativePaths) {
+    let info: NativeWorkspaceFileInfo;
+    try {
+      info = await invokeNative<NativeWorkspaceFileInfo>("native_workspace_file_info", {
+        workspace,
+        relativePath,
+      });
+    } catch (error) {
+      console.error("Workspace mention attachment failed for " + relativePath, error);
+      throw new Error(relativePath + ": 파일을 첨부하지 못했습니다");
+    }
+    if (
+      typeof info?.path !== "string" ||
+      typeof info.name !== "string" ||
+      typeof info.mimeType !== "string" ||
+      typeof info.size !== "number"
+    )
+      throw new Error(relativePath + ": 파일을 첨부하지 못했습니다");
+    attachments.push({
+      id: "native-workspace-" + crypto.randomUUID(),
+      name: info.name,
+      mimeType: info.mimeType,
+      size: info.size,
+      token: "native-workspace-" + crypto.randomUUID(),
+      label: relativePath,
+      nativePath: info.path,
+    });
+  }
+  return attachments;
+}
+
+export async function nativeSavePastedImage(
+  mimeType: unknown,
+  data: unknown,
+  invokeNative: typeof invoke = invoke,
+): Promise<string> {
+  if (
+    typeof mimeType !== "string" ||
+    !Object.prototype.hasOwnProperty.call(TERMINAL_PASTE_IMAGE_EXTENSIONS, mimeType)
+  )
+    throw new Error("Pasted image type is not supported");
+  let bytes: Uint8Array;
+  if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+  else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  else throw new Error("Pasted image data is invalid");
+  if (bytes.byteLength > TERMINAL_PASTE_IMAGE_MAX_BYTES) throw new Error("Pasted image is too large");
+  if (bytes.byteLength === 0) throw new Error("Pasted image is empty");
+  const saved = await invokeNative<unknown>("native_save_pasted_image", {
+    mimeType,
+    data: bytesToBase64(bytes),
+  });
+  if (typeof saved !== "string" || !saved.startsWith("/"))
+    throw new Error("Pasted image could not be saved");
+  return saved;
+}

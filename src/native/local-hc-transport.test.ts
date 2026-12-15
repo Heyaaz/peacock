@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { HcConnection } from "../../electron/herdr-core/connection";
-import { createLocalHcTransport } from "./local-hc-transport";
+import { createLocalHcTransport, lastLines } from "./local-hc-transport";
+
+const settle = async (): Promise<void> => {
+  for (let index = 0; index < 30; index += 1) await Promise.resolve();
+};
 
 interface FakeSession {
   id: string;
@@ -20,6 +24,7 @@ interface FakeSession {
 
 function fixture() {
   const sessions = new Map<string, FakeSession>();
+  const starts: Array<Record<string, unknown>> = [];
   let listener: ((payload: unknown) => void) | undefined;
   const invokeNative = async (command: string, args?: Record<string, unknown>) => {
     if (command === "native_mesh_host_info") return { hostname: "TestHost", platform: "macos" };
@@ -50,6 +55,7 @@ function fixture() {
     }
     if (command === "terminal_start") {
       const request = args?.request as Record<string, unknown>;
+      starts.push(request);
       const id = String(request.id);
       let session = sessions.get(id);
       if (!session) {
@@ -141,7 +147,7 @@ function fixture() {
       appVersion: "9.9.9",
     }),
   );
-  return { connection, sessions, emit: (payload: unknown) => listener?.(payload) };
+  return { connection, sessions, starts, emit: (payload: unknown) => listener?.(payload) };
 }
 
 describe("local hc transport", () => {
@@ -208,5 +214,121 @@ describe("local hc transport", () => {
     });
     expect(result.code).toBe(0);
     expect(new TextDecoder().decode(Uint8Array.from(atob(result.stdout), (char) => char.charCodeAt(0)))).toBe("ok");
+  });
+
+  it("pushes terminal lifecycle events to subscribers", async () => {
+    const { connection, emit } = fixture();
+    const lines: Array<{ method: string; params: { type: string; terminal: string; seq: number; data: Record<string, unknown> } }> = [];
+    let pending = "";
+    const opened = await connection.open(
+      "events.subscribe",
+      {},
+      {
+        credit: "manual",
+        onData: (data) => {
+          pending += new TextDecoder().decode(data);
+          let end = pending.indexOf("\n");
+          while (end !== -1) {
+            lines.push(JSON.parse(pending.slice(0, end)));
+            pending = pending.slice(end + 1);
+            end = pending.indexOf("\n");
+          }
+        },
+        onClose: () => undefined,
+      },
+    );
+    expect(opened.result.terminals).toEqual([]);
+    const started = await connection.call("terminal.run", { name: "Pushed", labels: { team: "remote" } });
+    await settle();
+    expect(lines.map((line) => [line.params.type, line.params.terminal])).toEqual([["created", started.address]]);
+    expect(lines[0]!.method).toBe("event");
+    expect(lines[0]!.params.data.labels).toEqual({ team: "remote" });
+
+    emit({ kind: "exit", id: started.address, exitCode: 2, signal: null });
+    await settle();
+    expect(lines[1]!.params.type).toBe("finished");
+    expect(lines[1]!.params.data).toMatchObject({ reason: "exited", exit_code: 2 });
+
+    await connection.call("terminal.kill", { terminal: started.address });
+    await settle();
+    expect(lines.filter((line) => line.params.type === "finished")).toHaveLength(1);
+
+    await connection.call("terminal.rm", { terminal: started.address });
+    await settle();
+    expect(lines.at(-1)!.params.type).toBe("removed");
+    expect(lines.map((line) => line.params.seq)).toEqual([...lines.map((line) => line.params.seq)].sort((a, b) => a - b));
+
+    await opened.channel.close();
+    await settle();
+    const before = lines.length;
+    await connection.call("terminal.run", { name: "After close" });
+    await settle();
+    expect(lines).toHaveLength(before);
+  });
+
+  it("filters events and the initial snapshot by terminal and label", async () => {
+    const { connection } = fixture();
+    const mine = await connection.call("terminal.run", { name: "mine", labels: { team: "a" } });
+    const lines: string[] = [];
+    const opened = await connection.open(
+      "events.subscribe",
+      { labels: { team: "b" } },
+      {
+        credit: "manual",
+        onData: (data) => lines.push(new TextDecoder().decode(data)),
+        onClose: () => undefined,
+      },
+    );
+    expect(opened.result.terminals).toEqual([]);
+    await connection.call("terminal.run", { name: "other", labels: { team: "a" } });
+    await settle();
+    expect(lines).toEqual([]);
+    expect(mine.address).toMatch(/^remote-/u);
+  });
+
+  it("replays only the requested history and attaches passively without resizing", async () => {
+    const { connection, sessions, starts } = fixture();
+    const started = await connection.call("terminal.run", { size: { cols: 100, rows: 30 } });
+    const session = sessions.get(started.address)!;
+    session.replay = "one\r\ntwo\r\nthree\r\nfour\r\n";
+    const attach = async (params: Record<string, unknown>) => {
+      const chunks: string[] = [];
+      const opened = await connection.open(
+        "terminal.attach",
+        { terminal: started.address, cols: 40, rows: 10, ...params },
+        { credit: "manual", onData: (data) => chunks.push(new TextDecoder().decode(data)), onClose: () => undefined },
+      );
+      await settle();
+      return { opened, text: chunks.join("") };
+    };
+    expect((await attach({ history: 2 })).text).toBe("three\r\nfour\r\n");
+    expect((await attach({ history: 0 })).text).toBe("");
+    expect((await attach({})).text).toBe("one\r\ntwo\r\nthree\r\nfour\r\n");
+    expect(starts.at(-1)).toMatchObject({ id: started.address, cols: 40, rows: 10 });
+    const passive = await attach({ history: 1, resumed: true });
+    expect(passive.text).toBe("four\r\n");
+    expect(starts.at(-1)).toMatchObject({ id: started.address, cols: 100, rows: 30 });
+    expect(passive.opened.result.terminal.cols).toBe(100);
+    expect(passive.opened.result.terminal.rows).toBe(30);
+  });
+
+  it("acknowledges channels the peer closes so the peer does not wait for a timeout", async () => {
+    const { connection } = fixture();
+    const started = await connection.call("terminal.run", {});
+    const closed: unknown[] = [];
+    const opened = await connection.open(
+      "terminal.attach",
+      { terminal: started.address, cols: 80, rows: 24 },
+      { credit: "manual", onData: () => undefined, onClose: (reason) => closed.push(reason) },
+    );
+    await opened.channel.close();
+    expect(closed).toHaveLength(1);
+  });
+
+  it("keeps whole lines when trimming history", () => {
+    expect(lastLines("a\nb\nc", 2)).toBe("b\nc");
+    expect(lastLines("a\nb\nc\n", 2)).toBe("b\nc\n");
+    expect(lastLines("a\nb", 5)).toBe("a\nb");
+    expect(lastLines("a\nb", 0)).toBe("");
   });
 });

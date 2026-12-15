@@ -16,6 +16,7 @@ import type { OnboardingDesktopBridge } from "../shared/onboarding";
 import type { OmpAccountsDesktopBridge } from "../shared/omp-accounts";
 import type { ModelUsageDesktopBridge } from "../shared/model-usage";
 import type { BrowserPaneDesktopBridge, MeshDesktopBridge } from "../shared/mesh-ipc";
+import type { ResourcesDesktopBridge } from "../shared/resource-usage";
 
 declare global {
   interface AgentControlDesktopBridge {
@@ -42,6 +43,7 @@ declare global {
     /** Doriterm-compatible E2EE multi-machine mesh & host uplink bridge. */
     readonly mesh?: MeshDesktopBridge;
     readonly browserPane?: BrowserPaneDesktopBridge;
+    readonly resources?: ResourcesDesktopBridge;
     onCycleEffort(listener: () => void): () => void;
     onAbortRun(listener: () => void): () => void;
     onSessionShortcut(

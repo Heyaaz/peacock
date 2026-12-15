@@ -44,7 +44,16 @@ import {
 import { transcriptDelivery } from "../../shared/transcript-item-equal";
 import { transcriptSyncWindow } from "../../shared/transcript-page";
 import { projectTranscriptItemForDelivery } from "../../shared/transcript-body-preview";
-import { parseNativeError } from "./native-bridge";
+import { remotePushKind } from "../../shared/remote-push";
+import { TERMINAL_SESSION_PREFIX } from "../../shared/terminal-ipc";
+import { nativeStoreRead, nativeStoreWrite, parseNativeError } from "./native-bridge";
+import { NativeRemotePush } from "./native-remote-push";
+import {
+  createNativeRemoteTerminals,
+  subscribeRemoteTerminalsChanged,
+  type NativeRemoteTerminalsOptions,
+} from "./native-remote-terminals";
+import { bytesToBase64 } from "./tauri-mesh-native";
 
 const OPERATION_NAMES = new Set<string>([
   "state",
@@ -81,6 +90,32 @@ const OPERATION_NAMES = new Set<string>([
   "session-file",
   "search",
 ]);
+
+const INTERNAL_OPERATION_NAMES = new Set<string>([
+  "push-public-key",
+  "push-subscribe",
+  "push-unsubscribe",
+  "terminal-attach",
+  "terminal-write",
+  "terminal-read",
+  "terminal-pause",
+  "terminal-resume",
+  "terminal-detach",
+]);
+
+type InternalOperationName =
+  | "push-public-key"
+  | "push-subscribe"
+  | "push-unsubscribe"
+  | "terminal-attach"
+  | "terminal-write"
+  | "terminal-read"
+  | "terminal-pause"
+  | "terminal-resume"
+  | "terminal-detach";
+
+const PUSH_STORE_FILE = "remote-push.json";
+const ABANDONED_OPERATION_MESSAGE = "The host reloaded before it could answer";
 
 const RUNTIME_AGENTS: Readonly<Record<string, readonly AgentKindId[]>> = {
   gjc: ["gjc"],
@@ -157,6 +192,8 @@ export interface TauriRemoteBridgeOptions {
   version: string;
   readModelUsage?: () => Promise<ModelUsageReport>;
   search?: () => RemoteSearchSource;
+  terminals?: Pick<NativeRemoteTerminalsOptions, "listSessions" | "connect">;
+  push?: NativeRemotePush;
   invokeNative?: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
   listenNative?: <T>(
     event: string,
@@ -170,7 +207,7 @@ export interface TauriRemoteDesktopBridge extends RemoteDesktopBridge {
 
 interface RemoteOperationRequest {
   requestId: string;
-  operation: RemoteOperationName;
+  operation: RemoteOperationName | InternalOperationName;
   params: Record<string, unknown>;
   body: unknown;
   access: { id: string; name: string; permission: RemotePermission; identity: boolean };
@@ -744,7 +781,7 @@ async function searchRemote(
 async function runOperation(
   host: object,
   options: TauriRemoteBridgeOptions,
-  request: RemoteOperationRequest,
+  request: RemoteOperationRequest & { operation: RemoteOperationName },
   context: OperationContext,
 ): Promise<unknown> {
   const { operation, params, body } = request;
@@ -947,6 +984,7 @@ const configs = new Map<string, AgentConfigOption[]>();
 const transcriptBaselines = new Map<string, { sessionId: string; items: readonly TranscriptItem[] }>();
 const activeBridges = new Set<{
   remember(event: AgentEvent): void;
+  notifyActivity(sessionId: string, category: string): void;
 }>();
 
 function contextConfig(_context: OperationContext, sessionId: string | undefined): readonly AgentConfigOption[] | undefined {
@@ -1012,7 +1050,10 @@ function parseRequest(value: unknown): RemoteOperationRequest {
   if (typeof root.requestId !== "string" || !root.requestId) {
     fail("Remote operation request was invalid");
   }
-  if (typeof root.operation !== "string" || !OPERATION_NAMES.has(root.operation)) {
+  if (
+    typeof root.operation !== "string" ||
+    (!OPERATION_NAMES.has(root.operation) && !INTERNAL_OPERATION_NAMES.has(root.operation))
+  ) {
     fail(`Unsupported remote operation: ${root.operation}`);
   }
   const params = root.params === undefined ? {} : record(root.params);
@@ -1029,7 +1070,7 @@ function parseRequest(value: unknown): RemoteOperationRequest {
   const server = record(root.server);
   return {
     requestId: root.requestId,
-    operation: root.operation as RemoteOperationName,
+    operation: root.operation as RemoteOperationName | InternalOperationName,
     params,
     body: root.body,
     access: {
@@ -1051,6 +1092,10 @@ function errorMessage(error: unknown): string {
   return typeof error === "string" ? error : String(error);
 }
 
+export function notifyTauriRemoteActivity(sessionId: string, category: string): void {
+  for (const bridge of activeBridges) bridge.notifyActivity(sessionId, category);
+}
+
 export async function publishTauriRemoteEvent(event: AgentEvent): Promise<void> {
   for (const bridge of activeBridges) bridge.remember(event);
   try {
@@ -1070,6 +1115,8 @@ export function createTauriRemoteBridge(
   const invokeNative = options.invokeNative ?? invoke;
   const listenNative = options.listenNative ?? listen;
   let disposed = false;
+  const inFlight = new Set<string>();
+  const generation = `remote-host-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
   const call = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     try {
@@ -1091,7 +1138,134 @@ export function createTauriRemoteBridge(
     });
   };
 
+  const desktop = (): {
+    terminal?: { listSessions(): Promise<AgentSession[]> };
+    mesh?: { connectRemoteTerminal?(machineId: string): Promise<{ hc: unknown }> };
+  } | undefined =>
+    typeof window === "undefined"
+      ? undefined
+      : (window as unknown as { agentControlDesktop?: ReturnType<typeof desktop> }).agentControlDesktop;
+
+  const terminals = createNativeRemoteTerminals({
+    listSessions:
+      options.terminals?.listSessions ??
+      (async () => (await desktop()?.terminal?.listSessions()) ?? []),
+    connect:
+      options.terminals?.connect ??
+      (async (machineId) => {
+        const connect = desktop()?.mesh?.connectRemoteTerminal;
+        if (!connect) fail("Remote machines are not available");
+        return (await connect.call(desktop()!.mesh, machineId)) as Awaited<
+          ReturnType<NativeRemoteTerminalsOptions["connect"]>
+        >;
+      }),
+    invokeNative,
+  });
+
+  let terminalSyncing = false;
+  let terminalSyncDirty = false;
+  const syncTerminals = (): void => {
+    if (disposed) return;
+    if (terminalSyncing) {
+      terminalSyncDirty = true;
+      return;
+    }
+    terminalSyncing = true;
+    void (async () => {
+      do {
+        terminalSyncDirty = false;
+        await terminals.sync().catch((error) => {
+          console.warn("Failed to share terminals with remote devices", errorMessage(error));
+        });
+      } while (terminalSyncDirty && !disposed);
+      terminalSyncing = false;
+    })();
+  };
+  const unsubscribeTerminalChanges = subscribeRemoteTerminalsChanged(syncTerminals);
+
+  const push =
+    options.push ??
+    new NativeRemotePush({
+      storage: {
+        read: () => nativeStoreRead(PUSH_STORE_FILE).catch(() => null),
+        write: (text) => nativeStoreWrite(PUSH_STORE_FILE, text),
+      },
+      transport: async ({ endpoint, headers, body }) => {
+        const result = await call<{ status?: unknown }>("native_remote_push_post", {
+          url: endpoint.href,
+          headers,
+          bodyB64: bytesToBase64(body),
+        });
+        return { status: typeof result?.status === "number" ? result.status : 0 };
+      },
+      knownDevices: async () => {
+        const known = parseRemoteState(await call<unknown>("native_remote_state"));
+        return new Set(known.devices.map((device) => device.id));
+      },
+      log: (message) => console.warn(message),
+    });
+
+  const notifyActivity = (sessionId: string, category: string): void => {
+    const kind = remotePushKind(category);
+    if (!kind || disposed || hostHidden(host, sessionId)) return;
+    void (async () => {
+      if ((await push.list()).length === 0) return;
+      const current = parseRemoteState(await call<unknown>("native_remote_state"));
+      if (!current.enabled) return;
+      await push.send({ kind, sessionId });
+    })().catch((error) => {
+      console.warn("Failed to send a remote notification", errorMessage(error));
+    });
+  };
+
+  const runInternal = async (request: RemoteOperationRequest): Promise<unknown> => {
+    switch (request.operation as InternalOperationName) {
+      case "push-public-key":
+        return { publicKey: await push.publicKey() };
+      case "push-subscribe":
+        return pushChange("subscription", () => push.subscribe(request.access.id, request.body));
+      case "push-unsubscribe":
+        return pushChange("unsubscription", () => push.unsubscribe(request.access.id, request.body));
+      case "terminal-attach":
+        return terminals.attach(request.params);
+      case "terminal-write":
+        return terminals.write(request.params);
+      case "terminal-read":
+        return terminals.read(request.params);
+      case "terminal-pause":
+        terminals.pause(request.params);
+        return { ok: true };
+      case "terminal-resume":
+        terminals.resume(request.params);
+        return { ok: true };
+      case "terminal-detach":
+        terminals.detach(request.params);
+        return { ok: true };
+      default:
+        return fail(`Unsupported remote operation: ${request.operation}`);
+    }
+  };
+
+  const pushChange = async (label: string, change: () => Promise<void>): Promise<{ accepted: boolean }> => {
+    try {
+      await change();
+      return { accepted: true };
+    } catch (error) {
+      console.warn(`remote push ${label} refused`, errorMessage(error));
+      return { accepted: false };
+    }
+  };
+
   const remember = (event: AgentEvent): void => {
+    if (
+      (event.type === "session.created" || event.type === "session.updated") &&
+      (event.session.machineId || event.session.id.startsWith(TERMINAL_SESSION_PREFIX))
+    ) {
+      syncTerminals();
+    }
+    if (event.type === "session.deleted" && event.sessionId.startsWith(TERMINAL_SESSION_PREFIX)) {
+      syncTerminals();
+    }
     if (event.type === "session.deleted") {
       configs.delete(event.sessionId);
       return;
@@ -1105,14 +1279,62 @@ export function createTauriRemoteBridge(
       configs.delete(oldest.value);
     }
   };
-  const active = { remember };
+  const active = { remember, notifyActivity };
   activeBridges.add(active);
+  syncTerminals();
+
+  const reply = async (
+    requestId: string,
+    result: unknown,
+    error: string | null,
+  ): Promise<void> => {
+    if (!inFlight.delete(requestId)) return;
+    await call("native_remote_operation_result", { requestId, result, error }).catch((replyError) => {
+      console.error("Failed to report a remote operation result", replyError);
+    });
+  };
+
+  const abandonInFlight = (): void => {
+    const pending = [...inFlight];
+    inFlight.clear();
+    for (const requestId of pending) {
+      void call("native_remote_operation_result", {
+        requestId,
+        result: null,
+        error: ABANDONED_OPERATION_MESSAGE,
+      }).catch(() => undefined);
+    }
+  };
+
+  const requestIdOf = (payload: unknown): string => {
+    const id = record(payload)?.requestId;
+    return typeof id === "string" && id.length > 0 && id.length <= 128 ? id : "";
+  };
+
+  const accept = async (requestId: string): Promise<boolean> => {
+    try {
+      return (await call<unknown>("native_remote_operation_ack", { requestId, generation })) === true;
+    } catch (error) {
+      console.error("Failed to acknowledge a remote operation", errorMessage(error));
+      return false;
+    }
+  };
+
+  const signalHost = (ready: boolean): Promise<void> =>
+    call<void>("native_remote_host_state", { generation, ready }).catch((error) => {
+      console.error("Failed to report the remote host state", errorMessage(error));
+    });
 
   const handleRequest = async (payload: unknown): Promise<void> => {
-    let requestId = "";
+    const requestId = requestIdOf(payload);
+    if (!requestId) {
+      console.error("Rejected a malformed remote operation", "Remote operation request was invalid");
+      return;
+    }
+    if (disposed || !(await accept(requestId)) || disposed) return;
+    inFlight.add(requestId);
     try {
       const request = parseRequest(payload);
-      requestId = request.requestId;
       const baselineSessionId =
         request.params.sessionId === undefined
           ? undefined
@@ -1129,25 +1351,13 @@ export function createTauriRemoteBridge(
         },
         callNative: call,
       };
-      const result = await runOperation(host, options, request, context);
-      await call("native_remote_operation_result", {
-        requestId,
-        result: result === undefined ? null : result,
-        error: null,
-      });
+      if (request.operation === "state") syncTerminals();
+      const result = INTERNAL_OPERATION_NAMES.has(request.operation)
+        ? await runInternal(request)
+        : await runOperation(host, options, request as RemoteOperationRequest & { operation: RemoteOperationName }, context);
+      await reply(requestId, result === undefined ? null : result, null);
     } catch (error) {
-      const message = errorMessage(error);
-      if (requestId) {
-        await call("native_remote_operation_result", {
-          requestId,
-          result: null,
-          error: message,
-        }).catch((replyError) => {
-          console.error("Failed to report a remote operation result", replyError);
-        });
-      } else {
-        console.error("Rejected a malformed remote operation", message);
-      }
+      await reply(requestId, null, errorMessage(error));
     }
   };
 
@@ -1157,7 +1367,10 @@ export function createTauriRemoteBridge(
         void handleRequest(event.payload);
       }),
     )
-    .then((unlisten) => unlisten)
+    .then(async (unlisten) => {
+      await signalHost(true);
+      return unlisten;
+    })
     .catch((error) => {
       console.error("Failed to subscribe to remote operations", error);
       return undefined;
@@ -1187,7 +1400,10 @@ export function createTauriRemoteBridge(
     return permission;
   };
 
-  return {
+  const pageHide = (): void => bridge.dispose();
+  if (typeof window !== "undefined") window.addEventListener("pagehide", pageHide);
+
+  const bridge: TauriRemoteDesktopBridge = {
     async getState() {
       return state("native_remote_state");
     },
@@ -1224,15 +1440,23 @@ export function createTauriRemoteBridge(
     },
     async revokeDevice(deviceId) {
       await configure();
-      return parseRemoteState(
+      const next = parseRemoteState(
         await call("native_remote_revoke_device", { deviceId: validateDeviceId(deviceId) }),
       );
+      void push.removeDevice(deviceId).catch((error) => {
+        console.warn("Failed to drop notification subscriptions", errorMessage(error));
+      });
+      return next;
     },
     async forgetDevice(deviceId) {
       await configure();
-      return parseRemoteState(
+      const next = parseRemoteState(
         await call("native_remote_forget_device", { deviceId: validateDeviceId(deviceId) }),
       );
+      void push.removeDevice(deviceId).catch((error) => {
+        console.warn("Failed to drop notification subscriptions", errorMessage(error));
+      });
+      return next;
     },
     async refresh() {
       return state("native_remote_refresh");
@@ -1260,8 +1484,14 @@ export function createTauriRemoteBridge(
     dispose() {
       if (disposed) return;
       disposed = true;
+      void signalHost(false);
+      abandonInFlight();
       activeBridges.delete(active);
+      unsubscribeTerminalChanges();
+      terminals.dispose();
+      if (typeof window !== "undefined") window.removeEventListener("pagehide", pageHide);
       stopListening();
     },
   };
+  return bridge;
 }

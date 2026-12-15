@@ -164,10 +164,15 @@
         mode,
         approved,
         toolShown,
+        confirmations: window.peacockSmokeConfirmations ?? [],
+        overflowX: [...document.querySelectorAll("*")]
+          .filter((element) => element.scrollWidth > element.clientWidth + 1 && (element.tagName === "TEXTAREA" || element === document.scrollingElement || /auto|scroll/.test(getComputedStyle(element).overflowX)))
+          .slice(0, 12)
+          .map((element) => `${element.tagName}.${String(element.className).slice(0, 60)} ${element.scrollWidth}/${element.clientWidth}`),
         text: text.slice(0, 2000),
       }));
     } catch (error) {
-      report("fail", `${String(error)}\n${document.body.innerText.slice(0, 2000)}`);
+      report("fail", `${String(error)} confirmations=${JSON.stringify(window.peacockSmokeConfirmations ?? [])}\n${document.body.innerText.slice(0, 1500)}`);
     }
   })();
 })();

@@ -7,7 +7,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { GoalSnapshot } from "../../shared/agent-contract";
 import type { AgentSession, TranscriptItem } from "../backend/types";
-import { GoalProgressRow, Inspector, shouldClearCommitMessage } from "./inspector";
+import { DiffPanel, GoalProgressRow, Inspector, shouldClearCommitMessage } from "./inspector";
+import type { AgentBackend } from "../backend/agent-backend";
+import type { DiffSnapshot } from "../../shared/agent-contract";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -314,5 +316,59 @@ describe("GoalProgressRow", () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe("DiffPanel turn scope", () => {
+  const diff = (turn: DiffSnapshot["turn"], scope?: DiffSnapshot["scope"]): DiffSnapshot => ({
+    sessionId: "session-1",
+    workspace: "/tmp/project",
+    files: [],
+    refreshedAt: "now",
+    ...(scope ? { scope } : {}),
+    ...(turn ? { turn } : {}),
+  });
+  const render = (snapshot: DiffSnapshot, onScopeChange: (scope: "all" | "turn") => void = noop): HTMLElement => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const backend = {
+      getGitStatus: async () => ({ workspace: "/tmp/project", branch: "main", ahead: 0, behind: 0, files: [] }),
+    } as unknown as AgentBackend;
+    act(() => {
+      root.render(
+        createElement(DiffPanel, {
+          session: session(),
+          backend,
+          diff: snapshot,
+          loading: false,
+          onRefresh: noop,
+          onClose: noop,
+          scope: "all",
+          onScopeChange,
+        }),
+      );
+    });
+    return container;
+  };
+  const turnButton = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLButtonElement>(".diff-scope__option")].find((button) => button.textContent === "이번 턴");
+
+  it("offers this turn's changes once the backend reports a turn baseline", () => {
+    const onScopeChange = vi.fn();
+    const container = render(diff({ state: "ready", startedAt: "2026-12-15T00:00:00.000Z" }), onScopeChange);
+    const button = turnButton(container);
+    expect(button?.disabled).toBe(false);
+    act(() => button?.click());
+    expect(onScopeChange).toHaveBeenCalledWith("turn");
+  });
+
+  it("explains why this turn cannot be shown and keeps its button off", () => {
+    const container = render(diff({ state: "unavailable", reason: "no-turn" }));
+    expect(turnButton(container)?.disabled).toBe(true);
+    expect(container.querySelector(".diff-scope__reason")?.textContent).toBeTruthy();
+  });
+
+  it("hides the toggle when the backend reports no turn state", () => {
+    expect(render(diff(undefined)).querySelector(".diff-scope")).toBeNull();
   });
 });

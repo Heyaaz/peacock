@@ -43,6 +43,7 @@ import type { SessionLink } from "../../electron/doriterm/relay-client/session-l
 import { HcConnection, type HcTransport, type HelloInfo } from "../../electron/herdr-core/connection.js";
 import { bridgeSecureLinkToHcTransport, byteLinkToHcTransport } from "../../electron/mesh/byte-link-transport.js";
 import { createLocalHcTransport } from "./local-hc-transport";
+import { emitRemoteTerminalsChanged } from "./native-remote-terminals";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -1200,6 +1201,7 @@ export function createTauriMeshBridge(options: TauriMeshOptions = {}): TauriMesh
         ...(remoteArgv ? { remoteArgv } : {}),
         ...(terminal ? { terminal } : {}),
       });
+      emitRemoteTerminalsChanged();
       return { sessionId: created.sessionId, machineId };
     },
 
@@ -1314,6 +1316,9 @@ export function createTauriMeshBridge(options: TauriMeshOptions = {}): TauriMesh
     },
   };
 
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", () => bridge.dispose());
+  }
   void ensureReady().catch(() => undefined);
   return bridge;
 }

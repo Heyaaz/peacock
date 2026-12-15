@@ -11,7 +11,6 @@ import {
 import {
   appendProgressBlock,
   foldCoversBlock,
-  foldTranscriptBlocks,
   lastTurnSettled,
   newestReplyId,
   resolveTurnProgress,
@@ -19,8 +18,6 @@ import {
   transcriptBlockIndexForItem,
   transcriptRowEstimate,
   turnFoldContaining,
-  turnFolds,
-  turnStartBlockIds,
   withoutStatusLineWork,
   type StoredTurnClock,
   type TurnFold,
@@ -72,9 +69,9 @@ import {
   TRANSCRIPT_RAIL_MIN_TURNS,
   activeTurnId,
   railTurns,
-  transcriptTurns,
   type TranscriptTurn,
 } from "./transcript-turns";
+import { TranscriptLayoutCache, nextRowKeys, type RowKeys } from "./transcript-layout";
 import { TranscriptItemView } from "./transcript-item-view";
 import { AssistantAgentKindContext, AssistantNameContext } from "./assistant-name";
 import { ToolRunBlockView } from "./transcript-tool-run";
@@ -119,6 +116,7 @@ export interface TranscriptProps {
   turnSession?: TurnSessionHint | null;
   retry?: SessionRetry;
   onControlRetry?: (action: "now" | "abort") => void;
+  retryNow?: boolean;
   compacting?: boolean;
   thoughtsExpanded?: boolean;
   onToggleThoughtsExpanded?: () => void;
@@ -197,6 +195,7 @@ export function Transcript({
   turnSession = null,
   retry,
   onControlRetry,
+  retryNow = true,
   compacting = false,
   thoughtsExpanded = false,
   onToggleThoughtsExpanded,
@@ -297,10 +296,8 @@ export function Transcript({
   const turnRetrying = turnSession?.retrying;
   const newestSettled = lastTurnSettled(visibleItems, { status: turnStatus, phase: turnPhase });
   const newestReply = useMemo(() => newestReplyId(visibleItems), [visibleItems]);
-  const folds = useMemo(
-    () => (toolViewMode === "detailed" ? [] : turnFolds(visibleItems, newestSettled)),
-    [newestSettled, toolViewMode, visibleItems],
-  );
+  const [layoutCache] = useState(() => new TranscriptLayoutCache());
+  const foldsEnabled = toolViewMode !== "detailed";
   const [openFolds, setOpenFolds] = useState<{ sessionId: string; ids: ReadonlySet<string> }>(
     () => ({ sessionId, ids: new Set() }),
   );
@@ -315,11 +312,18 @@ export function Transcript({
       }),
     [sessionId],
   );
-  const grouped = useMemo(
-    () => foldTranscriptBlocks(visibleItems, folds, openFoldIds),
-    [folds, openFoldIds, visibleItems],
+  const layout = useMemo(
+    () =>
+      layoutCache.build(visibleItems, {
+        folds: foldsEnabled,
+        newestSettled,
+        openFolds: openFoldIds,
+      }),
+    [foldsEnabled, layoutCache, newestSettled, openFoldIds, visibleItems],
   );
-  const turnStarts = useMemo(() => turnStartBlockIds(grouped), [grouped]);
+  const folds = layout.folds;
+  const grouped = layout.blocks;
+  const turnStarts = layout.turnStarts;
   const retryProgress = useCallback(() => {
     onRetryLastRequest?.(sessionId);
   }, [onRetryLastRequest, sessionId]);
@@ -349,7 +353,7 @@ export function Transcript({
     blocksRef.current = rows;
   }, [rows]);
 
-  const turns = useMemo(() => transcriptTurns(rows), [rows]);
+  const turns = layout.turns;
   const turnsRef = useRef<readonly TranscriptTurn[]>(turns);
   useLayoutEffect(() => {
     turnsRef.current = turns;
@@ -387,6 +391,10 @@ export function Transcript({
     readAnchorRef.current = currentViewportAnchor(scroller, 0);
   });
 
+  const rowKeysRef = useRef<RowKeys | null>(null);
+  const rowKeys = nextRowKeys(rowKeysRef.current, rows);
+  rowKeysRef.current = rowKeys;
+
   const measuringInCommitRef = useRef(false);
   const [, forceRender] = useReducer((tick: number) => tick + 1, 0);
   const virtualizer = useVirtualizer({
@@ -404,12 +412,12 @@ export function Transcript({
     estimateSize: (index) =>
       transcriptRowEstimate(rows[index]?.kind === "progress" ? "progress" : "item"),
     measureElement: (element) => (element as HTMLElement).offsetHeight,
-    getItemKey: (index) => rows[index]?.id ?? index,
+    getItemKey: rowKeys.keyOf,
     initialMeasurementsCache: measuredRows.get(sessionId) ?? NO_MEASUREMENTS,
     overscan: 12,
   });
 
-  const rowIdentity = useMemo(() => rows.map((row) => row.id).join("\u0000"), [rows]);
+  const rowIdentity = rowKeys.version;
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
     if (!scroller || !followingRef.current || scrolledAwayRef.current) return;
@@ -1403,6 +1411,7 @@ export function Transcript({
                     queuedMessage={block.queuedMessage}
                     retry={turnRetrying ? retry : undefined}
                     onControlRetry={onControlRetry}
+                    retryNow={retryNow}
                     approval={block.approval}
                     onResolve={onResolveTool}
                     onRetry={onRetryLastRequest ? retryProgress : undefined}

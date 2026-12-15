@@ -13,6 +13,8 @@ import {
   abortNativeSession,
   listenNativeEvents,
   nativeErrorMessage,
+  nativeOmpSessionRead,
+  nativePrCreate,
   nativeStoreRead,
   nativeStoreWrite,
   respondNativeExtension,
@@ -175,5 +177,20 @@ describe("native storage", () => {
     await expect(nativeStoreRead("watch-state.json")).rejects.toThrow("read denied");
     invokeMock.mockRejectedValueOnce(new Error("disk full"));
     await expect(nativeStoreWrite("watch-state.json", "{}")).rejects.toThrow("disk full");
+  });
+
+  it("passes the confirmed pull request target and reads omp session files", async () => {
+    invokeMock.mockResolvedValueOnce({ state: "ok" });
+    const target = { repo: "o/r", base: "main", head: "feat", branch: "feat" };
+    await nativePrCreate("/repo", "T", "body", target);
+    expect(invokeMock).toHaveBeenLastCalledWith("native_pr_create", { workspace: "/repo", title: "T", body: "body", confirmed: target });
+    invokeMock.mockResolvedValueOnce({ state: "ok" });
+    await nativePrCreate("/repo", "T", "body");
+    expect(invokeMock).toHaveBeenLastCalledWith("native_pr_create", { workspace: "/repo", title: "T", body: "body" });
+    invokeMock.mockResolvedValueOnce("{}\n");
+    await expect(nativeOmpSessionRead("/home/u/.omp/agent/sessions/w/a.jsonl")).resolves.toBe("{}\n");
+    expect(invokeMock).toHaveBeenLastCalledWith("native_omp_session_read", { path: "/home/u/.omp/agent/sessions/w/a.jsonl" });
+    invokeMock.mockResolvedValueOnce(null);
+    await expect(nativeOmpSessionRead("/x.jsonl")).rejects.toThrow("omp session file read returned no text");
   });
 });

@@ -3,5 +3,10 @@
   "identifier": "default",
   "description": "Default capability for the main window",
   "webviews": ["main"],
-  "permissions": ["core:default", "dialog:default"]
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize"
+  ]
 }

@@ -2160,6 +2160,7 @@ export default function App() {
                 }}
                 retry={selectedSession.retry}
                 onControlRetry={backend.controlRetry ? controlSelectedRetry : undefined}
+                retryNow={selectedSession.capabilities?.retryNow !== false}
                 compacting={selectedSession.phase === "compacting"}
                 thoughtsExpanded={preferences.thoughtsExpanded}
                 onToggleThoughtsExpanded={toggleThoughtsExpanded}

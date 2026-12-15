@@ -5,6 +5,7 @@ import type { SystemInfo } from "../../shared/settings-ipc";
 import { locale, t } from "../i18n";
 import { BackgroundTerminalsRow } from "./background-terminals-row";
 import { EnvironmentCheckPanel } from "./environment-check-panel";
+import { ResourceUsageSettings } from "./resource-monitor";
 import { SettingsSection } from "./settings-layout";
 
 function bytesText(bytes: number): string {
@@ -108,9 +109,11 @@ export function AdvancedSettingsPanel({
             {info?.legacyUserData && (
               <small>{t("옛 폴더는 지우지 않고 그대로 두었습니다. 더 필요 없으면 직접 지워도 됩니다.")}</small>
             )}
+            {info?.legacyImportNotes?.map((note) => <small key={note}>{note}</small>)}
           </span>
         </div>
       </SettingsSection>
+      <ResourceUsageSettings bridge={window.agentControlDesktop?.resources} />
       <EnvironmentCheckPanel bridge={bridge} onLogin={onLogin} />
     </div>
   );

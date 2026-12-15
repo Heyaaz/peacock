@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentControlPreferences,
   AgentEvent,
+  AgentSession,
   CreateSessionInput,
   MessageInput,
 } from "../../shared/agent-contract";
+import { NativeTurnBaselines } from "./native-turn-diff";
+import { NativeAttachmentLedger } from "./native-guards";
+import { NativeAcpSessionStore } from "./tauri-acp-store";
 import { TODO_REMINDER_MESSAGE } from "../../shared/todo-reminder";
 import type { NativeEvent } from "./native-state";
 import { createNativeCommandRulesStore } from "./command-rules-store";
@@ -34,6 +38,26 @@ const mocks = vi.hoisted(() => ({
   nativePrCreate: vi.fn(),
   nativeResolveWorkspaceFile: vi.fn(),
   nativeWorkspaceFiles: vi.fn(),
+  nativeTurnSnapshot: vi.fn(),
+  nativeRepoRun: vi.fn(),
+  nativeDiscardAttachments: vi.fn(),
+  nativeClaudeTranscript: vi.fn(),
+  confirm: vi.fn(),
+  createNativeWorktree: vi.fn(),
+  excludeGjcState: vi.fn(),
+  nativeAttachWorkspaceFiles: vi.fn(),
+  nativeOmpSessionRead: vi.fn(),
+}));
+
+vi.mock("./native-worktree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./native-worktree")>()),
+  createNativeWorktree: mocks.createNativeWorktree,
+  excludeGjcState: mocks.excludeGjcState,
+}));
+
+vi.mock("./native-workspace-ops", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./native-workspace-ops")>()),
+  nativeAttachWorkspaceFiles: mocks.nativeAttachWorkspaceFiles,
 }));
 
 vi.mock("./native-bridge", () => ({
@@ -59,10 +83,26 @@ vi.mock("./native-bridge", () => ({
   nativePrCreate: mocks.nativePrCreate,
   nativeResolveWorkspaceFile: mocks.nativeResolveWorkspaceFile,
   nativeWorkspaceFiles: mocks.nativeWorkspaceFiles,
+  nativeTurnSnapshot: mocks.nativeTurnSnapshot,
+  nativeRepoRun: mocks.nativeRepoRun,
+  nativeDiscardAttachments: mocks.nativeDiscardAttachments,
+  nativeClaudeTranscript: mocks.nativeClaudeTranscript,
+  nativeOmpSessionRead: mocks.nativeOmpSessionRead,
   parseNativeError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
 }));
 
 const input = (text: string): MessageInput => ({ text, images: [], files: [] });
+
+const WT_PATH = "/repo.gajae-worktrees/a";
+const WORKTREE = { sourceWorkspace: "/repo", path: WT_PATH, branch: "peacock/a", managed: true as const, createdBranch: true };
+const WORK_LINK = { kind: "issue" as const, number: 12, url: "https://github.com/o/r/issues/12" };
+
+const worktreeRecord = () => ({ id: "w1", workspace: WT_PATH, title: "wt", worktree: WORKTREE });
+
+const storeSessions = (records: unknown[]) =>
+  mocks.nativeStoreRead.mockImplementation(async (name: string) =>
+    name === "sessions.json" ? JSON.stringify(records) : null,
+  );
 
 const settle = async (rounds = 8): Promise<void> => {
   for (let index = 0; index < rounds; index += 1) await Promise.resolve();
@@ -72,7 +112,7 @@ const preferencesWith = (omp: { todoReminder?: boolean; promptSuggestions?: bool
   Promise.resolve({ agents: { omp } } as unknown as AgentControlPreferences);
 
 async function setup(options?: TauriGjcBridgeOptions) {
-  const bridge = new TauriGjcBridge(options);
+  const bridge = new TauriGjcBridge({ confirm: mocks.confirm, ...options });
   await bridge.start();
   const events: AgentEvent[] = [];
   bridge.onEvent((event) => events.push(event));
@@ -111,6 +151,11 @@ beforeEach(() => {
   mocks.writeNativeFrame.mockResolvedValue(undefined);
   mocks.nativeStoreRead.mockResolvedValue(null);
   mocks.nativeStoreWrite.mockResolvedValue(undefined);
+  mocks.confirm.mockResolvedValue(true);
+  mocks.nativeRepoRun.mockResolvedValue({ stdout: "", stderr: "", code: 0 });
+  mocks.nativeTurnSnapshot.mockResolvedValue({ kind: "unavailable", reason: "not-git" });
+  mocks.excludeGjcState.mockResolvedValue(true);
+  mocks.nativeOmpSessionRead.mockRejectedValue(new Error("session file missing"));
   mocks.listenNativeEvents.mockImplementation(
     async (handler: (event: NativeEvent) => void) => {
       mocks.listener = handler;
@@ -988,22 +1033,26 @@ describe("TauriGjcBridge", () => {
     });
   });
 
-  it("attaches workspace files with their resolved native path", async () => {
-    mocks.nativeResolveWorkspaceFile.mockResolvedValue("/work/src/example.ts");
+  it("attaches workspace files through the native workspace reader with their real size", async () => {
+    const attached = {
+      id: "native-workspace-1",
+      name: "example.ts",
+      mimeType: "text/plain",
+      size: 120,
+      token: "native-workspace-2",
+      label: "src/example.ts",
+      nativePath: "/work/src/example.ts",
+    };
+    mocks.nativeAttachWorkspaceFiles.mockResolvedValue([attached]);
     const { bridge } = await setup();
     await createSession(bridge);
     const attachments = await bridge.attachWorkspaceFiles("n1", ["src/example.ts"]);
-    expect(mocks.nativeResolveWorkspaceFile).toHaveBeenCalledWith("/work", "src/example.ts");
-    expect(attachments).toEqual([
-      expect.objectContaining({
-        name: "example.ts",
-        label: "src/example.ts",
-        nativePath: "/work/src/example.ts",
-      }),
-    ]);
+    expect(mocks.nativeAttachWorkspaceFiles).toHaveBeenCalledWith("/work", ["src/example.ts"]);
+    expect(attachments).toEqual([attached]);
   });
 
-  it("delegates pull request queries and validates new pull request input", async () => {
+  it("delegates pull request queries for managed worktrees and asks before creating one", async () => {
+    storeSessions([worktreeRecord()]);
     const query = {
       state: "ok",
       value: { target: { repo: "o/r", base: "main", branch: "feat", head: "fork:feat", fork: true }, pull: null, pushed: true, draft: { title: "t", body: "" } },
@@ -1011,14 +1060,511 @@ describe("TauriGjcBridge", () => {
     mocks.nativePrFind.mockResolvedValue(query);
     mocks.nativePrCreate.mockResolvedValue({ state: "ok", value: { number: 7, title: "T", url: "https://github.com/o/r/pull/7" } });
     const { bridge } = await setup();
-    await createSession(bridge);
-    expect(await bridge.findPullRequest("n1")).toEqual(query);
-    expect(mocks.nativePrFind).toHaveBeenCalledWith("/work");
-    await expect(bridge.createPullRequest("n1", { title: " T ", body: "body\r\n" })).resolves.toMatchObject({
+    expect(await bridge.findPullRequest("w1")).toEqual(query);
+    expect(mocks.nativePrFind).toHaveBeenCalledWith(WT_PATH);
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.createPullRequest("w1", { title: " T ", body: "body\r\n" })).rejects.toThrow("Operation cancelled");
+    expect(mocks.nativePrCreate).not.toHaveBeenCalled();
+    await expect(bridge.createPullRequest("w1", { title: " T ", body: "body\r\n" })).resolves.toMatchObject({
       state: "ok",
     });
-    expect(mocks.nativePrCreate).toHaveBeenCalledWith("/work", "T", "body");
-    await expect(bridge.createPullRequest("n1", { title: "", body: "" })).rejects.toThrow("title is required");
+    expect(mocks.confirm).toHaveBeenLastCalledWith(
+      "Pull request를 만들까요?",
+      "o/r\nmain \u2190 fork:feat\n포크의 상위 저장소에 올립니다\n\nT",
+    );
+    expect(mocks.nativePrCreate).toHaveBeenCalledWith(WT_PATH, "T", "body", query.value.target);
+    await expect(bridge.createPullRequest("w1", { title: "", body: "" })).rejects.toThrow("title is required");
     expect(mocks.nativePrCreate).toHaveBeenCalledTimes(1);
+    mocks.nativePrFind.mockResolvedValueOnce({ ...query, value: { ...query.value, pushed: false } });
+    await expect(bridge.createPullRequest("w1", { title: "T", body: "" })).resolves.toEqual({ state: "not-pushed", branch: "feat" });
+    await createSession(bridge);
+    await expect(bridge.findPullRequest("n1")).rejects.toThrow("Pull requests require a managed Peacock worktree");
+  });
+});
+
+describe("TauriGjcBridge parity", () => {
+  it("asks before committing and pushing and does nothing when declined", async () => {
+    mocks.nativeGitCommit.mockResolvedValue({ workspace: "/work", branch: "feat", ahead: 1, behind: 0, files: [] });
+    mocks.nativeGitPush.mockResolvedValue({ workspace: "/work", branch: "feat", ahead: 0, behind: 0, files: [] });
+    mocks.nativeGitStatus.mockResolvedValue({ workspace: "/work", branch: "feat", ahead: 1, behind: 0, files: [] });
+    const { bridge } = await setup();
+    await createSession(bridge);
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.commitChanges("n1", "fix: x")).rejects.toThrow("Operation cancelled");
+    expect(mocks.nativeGitCommit).not.toHaveBeenCalled();
+    await bridge.commitChanges("n1", "fix: x");
+    expect(mocks.confirm).toHaveBeenLastCalledWith("스테이징된 변경을 커밋할까요?", "fix: x");
+    expect(mocks.nativeGitCommit).toHaveBeenCalledWith("/work", "fix: x");
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.pushChanges("n1")).rejects.toThrow("Operation cancelled");
+    expect(mocks.nativeGitPush).not.toHaveBeenCalled();
+    await bridge.pushChanges("n1");
+    expect(mocks.confirm).toHaveBeenLastCalledWith("커밋을 push할까요?", "origin/feat에 push하고 upstream으로 연결합니다");
+    mocks.nativeGitStatus.mockResolvedValue({ workspace: "/work", branch: "feat", upstream: "origin/feat", ahead: 1, behind: 0, files: [] });
+    await bridge.pushChanges("n1");
+    expect(mocks.confirm).toHaveBeenLastCalledWith("커밋을 push할까요?", "origin/feat");
+    expect(mocks.nativeGitPush).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks before destructive slash commands and dropping a goal", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    mocks.callNativeRpc.mockClear();
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.sendMessage("n1", input("/compact"))).rejects.toThrow("Operation cancelled");
+    expect(mocks.confirm).toHaveBeenLastCalledWith("이 세션을 압축할까요? 대화 기록이 다시 작성됩니다.", undefined);
+    expect(mocks.callNativeRpc).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.sendMessage("n1", input("/goal drop"))).rejects.toThrow("Operation cancelled");
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.operateGoal("n1", "drop")).rejects.toThrow("Operation cancelled");
+    expect(mocks.confirm).toHaveBeenLastCalledWith("이 목표를 삭제할까요?", "s");
+    expect(mocks.callNativeRpc).not.toHaveBeenCalled();
+    await bridge.sendMessage("n1", input("/compact"));
+    expect(mocks.callNativeRpc).toHaveBeenCalledWith("n1", { type: "prompt", message: "/compact" }, expect.any(Number));
+    await bridge.sendMessage("n1", input("/compact now please"));
+    expect(mocks.confirm).toHaveBeenCalledTimes(4);
+  });
+
+  it("asks before allowing a tool call and keeps the request pending when declined", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    await bridge.sendMessage("n1", input("run"));
+    frame("n1", { type: "agent_start" });
+    frame("n1", { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "rm -rf build" } });
+    frame("n1", {
+      type: "extension_ui_request",
+      id: "req-1",
+      method: "select",
+      title: "Allow tool: bash\nCommand: rm -rf build",
+      options: ["Approve Once", "Approve rm for this session", "Deny"],
+    });
+    await settle();
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.resolveToolCall("n1:call-1", { optionId: "allow_once" })).rejects.toThrow("Operation cancelled");
+    expect(mocks.confirm).toHaveBeenLastCalledWith("이 도구 실행을 허용할까요?", expect.any(String));
+    expect(mocks.respondNativeExtension).not.toHaveBeenCalled();
+    expect((await bridge.getTranscript("n1")).find((item) => item.kind === "tool")).toMatchObject({ status: "approval-required" });
+    mocks.confirm.mockClear();
+    await bridge.resolveToolCall("n1:call-1", { optionId: "reject_once" });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.respondNativeExtension).toHaveBeenCalledWith("n1", "req-1", { kind: "value", value: "Deny" });
+  });
+
+  it("offers worktree cleanup on delete and returns what happened to the worktree", async () => {
+    storeSessions([worktreeRecord()]);
+    const order: string[] = [];
+    const decision = { sessionId: "w1", worktree: WORKTREE, plan: { worktreePath: WT_PATH, sourceWorkspace: "/repo", uncommittedFiles: 0, detachedCommits: 0 } };
+    const worktreeRemoval = {
+      remember: vi.fn(async () => {
+        order.push("remember");
+      }),
+      decide: vi.fn(async () => {
+        order.push("decide");
+        return decision;
+      }),
+      run: vi.fn(async () => {
+        order.push("run");
+        return { status: "removed" as const };
+      }),
+    };
+    const { bridge, events } = await setup({ worktreeRemoval: worktreeRemoval as never });
+    expect(await bridge.confirmSessionRemoval("w1", "delete")).toBe(true);
+    expect(mocks.confirm).toHaveBeenLastCalledWith(
+      "세션을 삭제할까요?",
+      "wt\n\n목록에서 지우고 이 세션의 omp를 종료합니다. omp의 세션 파일은 omp 기록에 남아 터미널에서 이어 갈 수 있습니다.",
+    );
+    expect(worktreeRemoval.remember).toHaveBeenCalledWith("w1");
+    expect(await bridge.deleteSession("w1")).toEqual({ worktree: { status: "removed" } });
+    expect(order).toEqual(["remember", "decide", "run"]);
+    expect(worktreeRemoval.run).toHaveBeenCalledWith(decision);
+    expect(events.at(-1)).toEqual({ type: "session.deleted", sessionId: "w1" });
+    mocks.confirm.mockResolvedValueOnce(false);
+    await createSession(bridge);
+    expect(await bridge.confirmSessionRemoval("n1", "delete")).toBe(false);
+    expect(worktreeRemoval.remember).toHaveBeenCalledTimes(1);
+    expect(await bridge.deleteSession("n1")).toEqual({});
+    expect(worktreeRemoval.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it("forks a worktree session with its worktree and work link", async () => {
+    storeSessions([{ ...worktreeRecord(), sessionFile: "/s/w1.jsonl", workLink: WORK_LINK }]);
+    mocks.callNativeRpc.mockImplementation(async (sessionId: string, value: { type: string }) => {
+      if (value.type === "get_state") return { success: true, data: { sessionFile: `/s/${sessionId}.jsonl` } };
+      if (value.type === "get_messages") return { success: true, data: { messages: [] } };
+      return { success: true, data: {} };
+    });
+    const { bridge } = await setup();
+    const forked = await bridge.forkSession({ sourceSessionId: "w1" });
+    expect(forked).toMatchObject({ id: "n1", parentId: "w1", worktree: WORKTREE, workLink: WORK_LINK });
+    const stored = JSON.parse(mocks.nativeStoreWrite.mock.calls.at(-1)![1] as string) as { id: string }[];
+    expect(stored.find((entry) => entry.id === "n1")).toMatchObject({ worktree: WORKTREE, workLink: WORK_LINK });
+  });
+
+  it("takes back a fresh worktree when omp does not start", async () => {
+    mocks.createNativeWorktree.mockResolvedValue({ worktree: WORKTREE, branchExisted: false });
+    mocks.startNativeSession.mockRejectedValueOnce(new Error("omp missing"));
+    const { bridge } = await setup();
+    await expect(
+      bridge.createSession({ title: "s", workspace: "/repo", runtime: "gjc", isolation: "worktree" } as CreateSessionInput),
+    ).rejects.toThrow("omp missing");
+    expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["worktree", "remove", "--force", WT_PATH], "/repo", 60_000);
+    expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["branch", "-D", "peacock/a"], "/repo", 60_000);
+    expect(await bridge.listSessions()).toEqual([]);
+    mocks.nativeRepoRun.mockClear();
+    mocks.createNativeWorktree.mockResolvedValue({ worktree: WORKTREE, branchExisted: true });
+    mocks.startNativeSession.mockRejectedValueOnce(new Error("omp missing"));
+    await expect(
+      bridge.createSession({ title: "s", workspace: "/repo", runtime: "gjc", isolation: "worktree" } as CreateSessionInput),
+    ).rejects.toThrow("omp missing");
+    expect(mocks.nativeRepoRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses messages past the attachment limits", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    const image = { id: "i", name: "a.png", mimeType: "image/png", data: "AAAA" };
+    const file = (size: number) => ({ id: "f", name: "a.txt", mimeType: "text/plain", size, token: "t" });
+    await expect(bridge.sendMessage("n1", { text: "x", images: Array(7).fill(image), files: [] })).rejects.toThrow(
+      "Attach at most 6 images per message",
+    );
+    await expect(bridge.sendMessage("n1", { text: "x", images: [], files: Array(6).fill(file(1)) })).rejects.toThrow(
+      "Attach at most 5 files per message",
+    );
+    await expect(bridge.steerSession("n1", { text: "x", images: [], files: [file(26 * 1024 * 1024)] })).rejects.toThrow(
+      "Attachment size limit exceeded",
+    );
+    await expect(
+      bridge.queueFollowUp("n1", { text: "x", images: [], files: [file(20 * 1024 * 1024), file(20 * 1024 * 1024), file(20 * 1024 * 1024)] }),
+    ).rejects.toThrow("Attachment size limit exceeded");
+  });
+
+  it("starts omp with the configured executable and only a preset omp knows", async () => {
+    let preset = "gpt";
+    const preferences = () =>
+      Promise.resolve({ modelPreset: preset, agents: { omp: { executable: "/opt/bin/omp" } } } as unknown as AgentControlPreferences);
+    mocks.nativeOmpConfig.mockResolvedValue(
+      JSON.stringify({ modelRoles: { value: {} }, modelPresets: { value: { gpt: { modelRoles: { default: "a/b" } } } } }),
+    );
+    const { bridge } = await setup({ preferences });
+    await createSession(bridge);
+    expect(mocks.startNativeSession).toHaveBeenLastCalledWith("/work", null, null, undefined, "gpt", "/opt/bin/omp");
+    expect(await bridge.getConnection()).toMatchObject({ modelPreset: "gpt" });
+    preset = "codex-medium";
+    await createSession(bridge);
+    expect(mocks.startNativeSession).toHaveBeenLastCalledWith("/work", null, null, undefined, undefined, "/opt/bin/omp");
+    await bridge.createSession({ title: "s", workspace: "/work", runtime: "gjc", modelPreset: "deep" } as CreateSessionInput);
+    expect(mocks.startNativeSession).toHaveBeenLastCalledWith("/work", null, null, undefined, "deep", "/opt/bin/omp");
+  });
+
+  it("diffs only what changed since the turn started", async () => {
+    const trees = ["a".repeat(40), "b".repeat(40)];
+    const git = vi.fn(async (_cwd: string, args: readonly string[]) =>
+      args.includes("diff") ? "diff --git a/x.ts b/x.ts\n+1\n" : "",
+    );
+    const turnBaselines = new NativeTurnBaselines({
+      snapshot: async () => ({ kind: "tree", tree: trees.shift() ?? "c".repeat(40) }),
+      git,
+      now: () => Date.parse("2026-12-15T00:00:00Z"),
+    });
+    mocks.nativeGitDiff.mockResolvedValue({ sessionId: "n1", workspace: "/work", files: [], refreshedAt: "now" });
+    const { bridge } = await setup({ turnBaselines });
+    await createSession(bridge);
+    expect((await bridge.getDiff("n1")).turn).toEqual({ state: "unavailable", reason: "no-turn" });
+    await bridge.sendMessage("n1", input("go"));
+    await turnBaselines.idle();
+    expect((await bridge.getDiff("n1")).turn).toEqual({ state: "ready", startedAt: "2026-12-15T00:00:00.000Z" });
+    const turn = await bridge.getDiff("n1", { scope: "turn" });
+    expect(turn).toMatchObject({ scope: "turn", files: [{ id: "x.ts", path: "x.ts" }] });
+    expect(git).toHaveBeenCalledWith("/work", expect.arrayContaining(["diff", "a".repeat(40), "b".repeat(40)]));
+    await expect(bridge.getDiff("n1", { scope: "later" } as never)).rejects.toThrow("Diff scope must be all or turn");
+  });
+
+  it("shows why stored history did not load and reads it again on the next open", async () => {
+    storeSessions([{ id: "s1", workspace: "/work", title: "old", sessionFile: "/s/s1.jsonl" }]);
+    let fail = true;
+    mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) => {
+      if (value.type === "get_messages") {
+        if (fail) throw new Error("get_messages timed out");
+        return { success: true, data: { messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] } };
+      }
+      return { success: true, data: {} };
+    });
+    const { bridge } = await setup();
+    await bridge.resumeSession("s1");
+    const first = await bridge.getTranscript("s1");
+    expect(first).toEqual([expect.objectContaining({ kind: "notice", title: "이전 대화를 불러오지 못했습니다", tone: "warning" })]);
+    expect(mocks.callNativeRpc).toHaveBeenCalledWith("s1", { type: "get_messages" }, 30_000);
+    fail = false;
+    await bridge.resumeSession("s1");
+    const second = await bridge.getTranscript("s1");
+    expect(second.map((item) => item.kind)).toEqual(["message"]);
+  });
+
+  it("stops an idle omp quietly and resumes its session file on the next message", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) =>
+        value.type === "get_state" ? { success: true, data: { sessionFile: "/s/n1.jsonl" } } : { success: true, data: {} },
+      );
+      const { bridge } = await setup({ idleSuspendMs: 1000 });
+      await createSession(bridge);
+      frame("n1", { type: "agent_start" });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.stopNativeSession).not.toHaveBeenCalled();
+      frame("n1", { type: "prompt_result", status: "completed", agentInvoked: false });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(mocks.stopNativeSession).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mocks.stopNativeSession).toHaveBeenCalledWith("n1");
+      nativeEvent({ kind: "exited", sessionId: "n1", code: null });
+      expect((await bridge.getTranscript("n1")).some((item) => item.kind === "notice")).toBe(false);
+      expect((await bridge.listSessions())[0]?.status).toBe("idle");
+      mocks.startNativeSession.mockClear();
+      await bridge.sendMessage("n1", input("again"));
+      expect(mocks.startNativeSession).toHaveBeenCalledWith("/work", "/s/n1.jsonl", "n1", undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands a Claude terminal session over by reading its transcript through the terminal bridge", async () => {
+    const claude = {
+      id: "terminal-1",
+      title: "claude work",
+      workspace: "/work",
+      agentKind: "claude",
+      runtime: "terminal",
+      status: "idle",
+      surfaces: ["terminal"],
+    } as unknown as AgentSession;
+    const terminal = {
+      createSession: vi.fn(),
+      listSessions: vi.fn(async () => [claude]),
+      getTranscript: vi.fn(async () => [
+        { id: "m1", kind: "message", sessionId: "terminal-1", role: "user", content: "fix the parser", createdAt: "" },
+        { id: "m2", kind: "message", sessionId: "terminal-1", role: "assistant", content: "done", createdAt: "" },
+      ]),
+    };
+    const { bridge } = await setup({ terminal: terminal as never });
+    const result = await bridge.handoffSession({ sourceSessionId: "terminal-1", targetAgentKind: "omp" });
+    expect(result.delivery).toEqual({ kind: "sent" });
+    expect(terminal.getTranscript).toHaveBeenCalledWith("terminal-1");
+    const prompt = mocks.callNativeRpc.mock.calls.find(([, value]) => value?.type === "prompt")?.[1] as { message: string };
+    expect(prompt.message).toContain("fix the parser");
+    const withoutReader = { createSession: vi.fn(), listSessions: vi.fn(async () => [claude]) };
+    const second = await setup({ terminal: withoutReader as never });
+    await expect(second.bridge.handoffSession({ sourceSessionId: "terminal-1", targetAgentKind: "omp" })).rejects.toThrow(
+      "claude work의 대화를 읽는 경로가 없어 이어갈 수 없습니다.",
+    );
+  });
+
+  it("explains that omp cannot retry at once and reports the capability as off", async () => {
+    const { bridge } = await setup();
+    const session = await createSession(bridge);
+    expect(session.capabilities).toMatchObject({ retryNow: false });
+    await expect(bridge.controlRetry("n1", "now")).rejects.toThrow("omp는 지금 바로 다시 시도하는 기능을 제공하지 않습니다.");
+    await bridge.controlRetry("n1", "abort");
+    expect(mocks.callNativeRpc).toHaveBeenCalledWith("n1", { type: "abort_retry" }, expect.any(Number));
+  });
+
+  it("returns the worktree setup report and keeps GJC state out of a plain workspace", async () => {
+    const report = { setup: { status: "failed" as const, exitCode: 1, output: "npm ci failed" } };
+    mocks.createNativeWorktree.mockResolvedValue({ worktree: WORKTREE, branchExisted: false, setup: report });
+    mocks.startNativeSession.mockResolvedValueOnce({ id: "w1", cwd: WT_PATH, model: "m" });
+    const { bridge } = await setup();
+    const created = await bridge.createSession({ title: "s", workspace: "/repo", runtime: "gjc", isolation: "worktree" } as CreateSessionInput);
+    expect(created.worktreeSetup).toEqual(report);
+    expect((await bridge.listSessions()).find((session) => session.id === "w1")?.worktreeSetup).toBeUndefined();
+    expect(mocks.excludeGjcState).not.toHaveBeenCalled();
+    const plain = await createSession(bridge);
+    expect(plain.worktreeSetup).toBeUndefined();
+    expect(mocks.excludeGjcState).toHaveBeenCalledWith("/work");
+    mocks.excludeGjcState.mockClear();
+    mocks.startNativeSession.mockResolvedValueOnce({ id: "o1", cwd: "/work", model: "m" });
+    await bridge.createSession({ title: "o", workspace: "/work", runtime: "omp-rpc", agentKind: "omp", isolation: "workspace" } as CreateSessionInput);
+    expect(mocks.excludeGjcState).not.toHaveBeenCalled();
+  });
+
+  it("reads the omp session file when omp cannot send the stored history", async () => {
+    const sessionFile = "/home/u/.omp/agent/sessions/w/s1.jsonl";
+    storeSessions([{ id: "s1", workspace: "/work", title: "old", sessionFile }]);
+    mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) => {
+      if (value.type === "get_messages") throw new Error("get_messages timed out");
+      return { success: true, data: {} };
+    });
+    mocks.nativeOmpSessionRead.mockResolvedValue(
+      [
+        JSON.stringify({ type: "session", id: "h", cwd: "/work" }),
+        JSON.stringify({ type: "message", id: "e1", parentId: null, timestamp: "2026-12-01T00:00:00.000Z", message: { role: "user", content: [{ type: "text", text: "hello from file" }] } }),
+        JSON.stringify({ type: "message", id: "e2", parentId: "e1", timestamp: "2026-12-01T00:00:01.000Z", message: { role: "assistant", content: [{ type: "text", text: "answer from file" }] } }),
+      ].join("\n") + "\n",
+    );
+    const { bridge, events } = await setup();
+    await bridge.resumeSession("s1");
+    expect(mocks.nativeOmpSessionRead).toHaveBeenCalledWith(sessionFile);
+    const items = await bridge.getTranscript("s1");
+    expect(items).toEqual([
+      expect.objectContaining({ kind: "message", role: "user", content: "hello from file" }),
+      expect.objectContaining({ kind: "message", role: "assistant", content: "answer from file" }),
+    ]);
+    expect(events.some((event) => event.type === "transcript.synced" && event.sessionId === "s1")).toBe(true);
+    mocks.nativeOmpSessionRead.mockRejectedValue(new Error("omp session file is outside the omp agent folder"));
+    storeSessions([{ id: "s2", workspace: "/work", title: "lost", sessionFile: "/elsewhere/s2.jsonl" }]);
+    const second = await setup();
+    await second.bridge.resumeSession("s2");
+    expect(await second.bridge.getTranscript("s2")).toEqual([
+      expect.objectContaining({
+        kind: "notice",
+        title: "이전 대화를 불러오지 못했습니다",
+        content: expect.stringContaining("omp session file is outside the omp agent folder"),
+      }),
+    ]);
+  });
+
+  it("restarts idle omp at once and busy omp after its turn when settings are applied", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) =>
+        value.type === "get_state" ? { success: true, data: { sessionFile: "/s/n1.jsonl" } } : { success: true, data: {} },
+      );
+      const { bridge } = await setup();
+      await createSession(bridge);
+      mocks.startNativeSession.mockClear();
+      const reconnecting = bridge.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.stopNativeSession).toHaveBeenCalledWith("n1");
+      expect(mocks.startNativeSession).not.toHaveBeenCalled();
+      nativeEvent({ kind: "exited", sessionId: "n1", code: null });
+      await expect(reconnecting).resolves.toMatchObject({ state: "connected" });
+      expect(mocks.startNativeSession).toHaveBeenCalledWith("/work", "/s/n1.jsonl", "n1", undefined);
+      expect((await bridge.getTranscript("n1")).some((item) => item.kind === "notice")).toBe(false);
+
+      mocks.stopNativeSession.mockClear();
+      mocks.startNativeSession.mockClear();
+      frame("n1", { type: "agent_start" });
+      await bridge.reconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mocks.stopNativeSession).not.toHaveBeenCalled();
+      frame("n1", { type: "prompt_result", status: "completed", agentInvoked: false });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(mocks.stopNativeSession).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mocks.stopNativeSession).toHaveBeenCalledWith("n1");
+      nativeEvent({ kind: "exited", sessionId: "n1", code: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.startNativeSession).toHaveBeenCalledWith("/work", "/s/n1.jsonl", "n1", undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a session omp could not restart with the applied settings", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    mocks.stopNativeSession.mockImplementationOnce(async () => {
+      queueMicrotask(() => nativeEvent({ kind: "exited", sessionId: "n1", code: null }));
+    });
+    mocks.startNativeSession.mockRejectedValueOnce(new Error("Model preset not found"));
+    await expect(bridge.reconnect()).rejects.toThrow("바뀐 설정을 적용하려고 omp를 다시 시작하지 못한 세션이 있습니다: s");
+    expect(await bridge.getTranscript("n1")).toContainEqual(
+      expect.objectContaining({ kind: "notice", title: "바뀐 설정으로 omp를 다시 시작하지 못했습니다", tone: "warning" }),
+    );
+  });
+
+  it("lets go of sent attachments so a later discard keeps them", async () => {
+    const discard = vi.fn(async () => undefined);
+    const attachments = new NativeAttachmentLedger(discard);
+    attachments.track("img-1", "/data/attachments/1.png");
+    attachments.track("file-1", "/data/attachments/2.txt");
+    attachments.track("file-2", "/data/attachments/3.txt");
+    const { bridge } = await setup({ attachments });
+    await createSession(bridge);
+    await bridge.sendMessage("n1", {
+      text: "look",
+      images: [{ id: "i", name: "a.png", mimeType: "image/png", token: "img-1", data: "" }],
+      files: [{ id: "f", name: "b.txt", mimeType: "text/plain", size: 3, token: "file-1" }],
+    });
+    mocks.callNativeRpc.mockRejectedValueOnce(new Error("omp is gone"));
+    await expect(
+      bridge.queueFollowUp("n1", {
+        text: "again",
+        images: [],
+        files: [{ id: "g", name: "c.txt", mimeType: "text/plain", size: 3, token: "file-2" }],
+      }),
+    ).rejects.toThrow("omp is gone");
+    await attachments.discard(["img-1", "file-1", "file-2"]);
+    expect(discard).toHaveBeenCalledWith(["/data/attachments/3.txt"]);
+  });
+});
+
+describe("TauriGjcBridge Antigravity routing", () => {
+  const AGY = "agy-00000000-0000-4000-8000-000000000001";
+  const agyRow = { id: AGY, title: "agy chat", workspace: "/work", runtime: "antigravity-acp", agentKind: "antigravity", status: "idle", updatedAtMs: 5 } as unknown as AgentSession;
+
+  async function acpSetup() {
+    const saved = new Map<string, string>([
+      ["antigravity-acp-sessions.json", JSON.stringify({ sessions: [{ id: AGY, title: "agy chat", workspace: "/work", createdAt: "2026-12-15T00:00:00Z" }] })],
+    ]);
+    const acpStore = new NativeAcpSessionStore({ read: async (name) => saved.get(name) ?? null, write: async () => undefined });
+    const acp = {
+      rows: vi.fn(() => [agyRow]),
+      createSession: vi.fn(async () => agyRow),
+      sendMessage: vi.fn(async () => "prompt" as const),
+      deleteSession: vi.fn(async () => undefined),
+      sessionTitle: vi.fn(() => "agy chat"),
+      worktreeOf: vi.fn(() => undefined),
+      workspaceOf: vi.fn(() => "/work"),
+      getTranscript: vi.fn(async () => [{ id: "m1", kind: "message", sessionId: AGY, role: "user", content: "earlier ask", createdAt: "" }]),
+      sessionOfTool: vi.fn((toolId: string) => (toolId.startsWith(AGY) ? AGY : undefined)),
+      toolDecisionInfo: vi.fn(() => ({ name: "Allow once", requiresConfirmation: true })),
+      resolveToolCall: vi.fn(async () => undefined),
+      dispose: vi.fn(),
+    };
+    const { bridge } = await setup({ acpStore, acp: acp as never });
+    return { bridge, acp };
+  }
+
+  it("creates, lists, messages and deletes Antigravity chats through the ACP runtime", async () => {
+    const { bridge, acp } = await acpSetup();
+    const created = await bridge.createSession({ title: "a", workspace: "/work", runtime: "antigravity-acp", agentKind: "antigravity" } as CreateSessionInput);
+    expect(created.id).toBe(AGY);
+    expect(mocks.startNativeSession).not.toHaveBeenCalled();
+    expect((await bridge.listSessions()).map((session) => session.id)).toContain(AGY);
+    const file = { id: "f", name: "a.txt", mimeType: "text/plain", size: 3, token: "t", nativePath: "/data/attachments/a.txt" };
+    await bridge.sendMessage(AGY, { text: "hi", images: [], files: [file] });
+    expect(acp.sendMessage).toHaveBeenCalledWith(AGY, {
+      text: "hi",
+      images: [],
+      files: [{ id: "f", name: "a.txt", mimeType: "text/plain", size: 3, nativePath: "/data/attachments/a.txt" }],
+    });
+    expect(await bridge.confirmSessionRemoval(AGY, "delete")).toBe(true);
+    expect(mocks.confirm).toHaveBeenLastCalledWith(
+      "세션을 삭제할까요?",
+      "agy chat\n\n목록에서 지우고 이 세션의 Antigravity를 종료합니다. 대화는 Antigravity 기록에 남아 CLI에서 이어 갈 수 있습니다.",
+    );
+    await bridge.deleteSession(AGY);
+    expect(acp.deleteSession).toHaveBeenCalledWith(AGY);
+  });
+
+  it("asks before allowing an Antigravity tool call", async () => {
+    const { bridge, acp } = await acpSetup();
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.resolveToolCall(`${AGY}:call-1`, { optionId: "allow-once" })).rejects.toThrow("Operation cancelled");
+    expect(acp.resolveToolCall).not.toHaveBeenCalled();
+    await bridge.resolveToolCall(`${AGY}:call-1`, { optionId: "allow-once" });
+    expect(mocks.confirm).toHaveBeenLastCalledWith("이 도구 실행을 허용할까요?", "Allow once");
+    expect(acp.resolveToolCall).toHaveBeenCalledWith(`${AGY}:call-1`, { optionId: "allow-once" });
+  });
+
+  it("hands an omp chat over to a new Antigravity chat", async () => {
+    const { bridge, acp } = await acpSetup();
+    await createSession(bridge);
+    frame("n1", { type: "message_start", messageId: "u1", message: { role: "user", content: [{ type: "text", text: "port the parser" }] } });
+    const result = await bridge.handoffSession({ sourceSessionId: "n1", targetAgentKind: "antigravity" });
+    expect(result).toMatchObject({ session: { id: AGY }, delivery: { kind: "sent" } });
+    expect(acp.createSession).toHaveBeenCalledWith(expect.objectContaining({ runtime: "antigravity-acp", agentKind: "antigravity", workspace: "/work" }));
+    expect((acp.sendMessage.mock.calls[0] as unknown[])[1]).toMatchObject({ text: expect.stringContaining("port the parser") });
+    await expect(bridge.handoffSession({ sourceSessionId: "n1", targetAgentKind: "gjc" })).rejects.toThrow("OMP를 골라 주세요");
   });
 });

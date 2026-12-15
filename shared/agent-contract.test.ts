@@ -60,6 +60,12 @@ describe("session capability keys", () => {
 });
 
 describe("capabilitiesOf runtime defaults", () => {
+  it("passes an explicit retryNow flag through and leaves it out otherwise", () => {
+    const reported = { ...session("gjc"), capabilities: { ...gjcChat(), retryNow: false } } as AgentSession;
+    expect(capabilitiesOf(reported).retryNow).toBe(false);
+    expect("retryNow" in capabilitiesOf(session("gjc"))).toBe(false);
+  });
+
   it("keeps every feature a GJC chat had before capabilities existed", () => {
     expect(capabilitiesOf(session("gjc"))).toEqual(gjcChat());
   });

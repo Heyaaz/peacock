@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ManagedWorktree, WorktreePull } from "../../shared/agent-contract";
+import type {
+  ManagedWorktree,
+  WorktreePull,
+  WorktreeSetupReport,
+} from "../../shared/agent-contract";
 import { safeBranchName } from "../../shared/parallel-run";
+import type { ProjectSettings } from "../../shared/project-settings";
+import { parseProjectSettingsDocument } from "./native-settings-model";
 
 function worktreeError(error: unknown): Error {
   if (error instanceof Error) return error;
@@ -20,7 +26,11 @@ function worktreeError(error: unknown): Error {
 const MAX_PATH = 4096;
 const SAFE_SUFFIX = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
-const GIT_TIMEOUT_MS = 25_000;
+const GIT_TIMEOUT_MS = 120_000;
+const PROJECT_SETTINGS_FILE = "project-settings.json";
+const PROJECT_SETTINGS_KEY = "peacock-native:project-settings";
+const BENIGN_COPY_SKIPS: ReadonlySet<string> = new Set(["missing", "tracked", "exists"]);
+const REPORT_OUTPUT_LIMIT = 2000;
 
 export interface NativeWorktreeRequest {
   workspace: string;
@@ -33,6 +43,27 @@ export interface NativeWorktreeRequest {
 export interface NativeWorktreeCreation {
   worktree: ManagedWorktree;
   branchExisted: boolean;
+  setup?: WorktreeSetupReport;
+}
+
+export interface NativeWorktreeOptions {
+  readProjectSettings?: (roots: readonly string[]) => Promise<ProjectSettings | undefined>;
+}
+
+interface NativeCopyReport {
+  copied?: unknown;
+  skipped?: unknown;
+}
+
+interface NativeSetupReport {
+  status?: unknown;
+  exitCode?: unknown;
+  output?: unknown;
+}
+
+interface NativePreparation {
+  copy?: NativeCopyReport;
+  setup?: NativeSetupReport;
 }
 
 interface NativeRepoRunResult {
@@ -158,9 +189,123 @@ async function onOneRemote(
   return count === 1;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+async function storedProjectSettings(
+  roots: readonly string[],
+  invokeNative: typeof invoke,
+): Promise<ProjectSettings | undefined> {
+  let stored: unknown;
+  try {
+    const raw = await invokeNative<unknown>("native_store_read", { name: PROJECT_SETTINGS_FILE });
+    if (typeof raw === "string") stored = JSON.parse(raw);
+  } catch {
+    stored = undefined;
+  }
+  if (stored === undefined) {
+    try {
+      const local =
+        typeof localStorage === "undefined" ? null : localStorage.getItem(PROJECT_SETTINGS_KEY);
+      if (local) stored = JSON.parse(local);
+    } catch {
+      stored = undefined;
+    }
+  }
+  if (!isRecord(stored)) return undefined;
+  const projects = parseProjectSettingsDocument(stored);
+  for (const root of roots) {
+    const settings = projects.get(root);
+    if (settings) return settings;
+  }
+  return undefined;
+}
+
+export function worktreeSetupReport(
+  preparation: NativePreparation,
+): WorktreeSetupReport | undefined {
+  const skipped = Array.isArray(preparation.copy?.skipped) ? preparation.copy.skipped : [];
+  const copyProblems = skipped.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.path !== "string" || typeof entry.reason !== "string")
+      return [];
+    return BENIGN_COPY_SKIPS.has(entry.reason) ? [] : [{ path: entry.path, reason: entry.reason }];
+  });
+  const setup = preparation.setup;
+  const failed =
+    isRecord(setup) && setup.status !== "ok" && typeof setup.status === "string"
+      ? (setup as { status: string; exitCode?: unknown; output?: unknown })
+      : undefined;
+  if (copyProblems.length === 0 && !failed) return undefined;
+  const status =
+    failed?.status === "timeout" || failed?.status === "error" ? failed.status : "failed";
+  return {
+    ...(copyProblems.length > 0 ? { copyProblems } : {}),
+    ...(failed
+      ? {
+          setup: {
+            status,
+            ...(typeof failed.exitCode === "number" ? { exitCode: failed.exitCode } : {}),
+            output: (typeof failed.output === "string" ? failed.output : "")
+              .slice(-REPORT_OUTPUT_LIMIT)
+              .trim(),
+          },
+        }
+      : {}),
+  };
+}
+
+export async function excludeGjcState(
+  workspace: string,
+  invokeNative: typeof invoke = invoke,
+): Promise<boolean> {
+  try {
+    return (
+      (await invokeNative<unknown>("native_exclude_gjc_state", {
+        workspace: checkedAbsoluteWorkspace(workspace),
+      })) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function prepareNativeWorktree(
+  input: { root: string; workspace: string; worktree: ManagedWorktree },
+  invokeNative: typeof invoke,
+  options: NativeWorktreeOptions,
+): Promise<WorktreeSetupReport | undefined> {
+  let settings: ProjectSettings | undefined;
+  try {
+    settings = await (options.readProjectSettings ?? ((roots) => storedProjectSettings(roots, invokeNative)))(
+      [...new Set([input.root, input.workspace])],
+    );
+  } catch {
+    settings = undefined;
+  }
+  const copyFiles = settings?.copyFiles ?? [];
+  const setupScript = settings?.setupScript.trim() ? settings.setupScript : "";
+  if (copyFiles.length === 0 && !setupScript) return undefined;
+  try {
+    const preparation = await invokeNative<NativePreparation>("native_worktree_prepare", {
+      sourceRoot: input.root,
+      worktreePath: input.worktree.path,
+      branch: input.worktree.branch,
+      copyFiles: [...copyFiles],
+      setupScript,
+    });
+    return worktreeSetupReport(isRecord(preparation) ? preparation : {});
+  } catch (error) {
+    const output = error instanceof Error ? error.message : String(error);
+    if (setupScript) return { setup: { status: "error", output: output.slice(-REPORT_OUTPUT_LIMIT) } };
+    return { copyProblems: copyFiles.map((path) => ({ path, reason: "failed" })) };
+  }
+}
+
 export async function createNativeWorktree(
   request: NativeWorktreeRequest,
   invokeNative: typeof invoke = invoke,
+  options: NativeWorktreeOptions = {},
 ): Promise<NativeWorktreeCreation> {
   const workspace = checkedAbsoluteWorkspace(request.workspace);
   if (typeof request.suffix !== "string" || !SAFE_SUFFIX.test(request.suffix))
@@ -224,14 +369,14 @@ export async function createNativeWorktree(
     }
     throw error;
   }
-  return {
-    worktree: {
-      sourceWorkspace: root,
-      path: worktreePath,
-      branch,
-      managed: true,
-      createdBranch: !branchExisted,
-    },
-    branchExisted,
+  const worktree: ManagedWorktree = {
+    sourceWorkspace: root,
+    path: worktreePath,
+    branch,
+    managed: true,
+    createdBranch: !branchExisted,
   };
+  await excludeGjcState(worktreePath, invokeNative);
+  const setup = await prepareNativeWorktree({ root, workspace, worktree }, invokeNative, options);
+  return { worktree, branchExisted, ...(setup ? { setup } : {}) };
 }

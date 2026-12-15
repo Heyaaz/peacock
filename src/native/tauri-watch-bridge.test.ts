@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createTauriWatchBridge } from "./tauri-watch-bridge";
+import { describe, expect, it, vi } from "vitest";
+import { browserWakeSource, createTauriWatchBridge } from "./tauri-watch-bridge";
 
 const HOUR = 60 * 60_000;
 const T0 = Date.parse("2026-12-15T00:00:00.000Z");
@@ -80,16 +80,201 @@ describe("createTauriWatchBridge", () => {
     expect(writes).toBe(0);
   });
 
-  it("rejects partial corruption without overwriting it", async () => {
-    let writes = 0;
-    const raw = JSON.stringify({ records: [{ watch: { id: "broken" } }] });
+  it("skips a broken record, loads the rest, and keeps the broken one when saving", async () => {
+    const good = {
+      version: 1,
+      watch: {
+        id: "00000000-0000-4000-8000-000000000001",
+        repo: "acme/widgets",
+        number: 12,
+        title: "Add widget",
+        url: "https://github.com/acme/widgets/pull/12",
+        ci: true,
+        reviews: true,
+        delivery: "immediate",
+        status: "active",
+        mutes: [],
+        notes: [],
+        baselined: true,
+        createdAt: new Date(T0).toISOString(),
+      },
+      findings: [],
+    };
+    const broken = { watch: { id: "broken" } };
+    const store = new Map<string, string>([
+      ["watch-state.json", JSON.stringify({ lastDigestAt: new Date(T0).toISOString(), records: [broken, good] })],
+    ]);
+    const logs: string[] = [];
     const bridge = createTauriWatchBridge({
-      readStore: async () => raw,
-      writeStore: async () => { writes += 1; },
-      runGh: async () => { throw new Error("must not poll"); },
-      now: () => T0, startTimer: false,
+      readStore: async (name) => store.get(name) ?? null,
+      writeStore: async (name, content) => {
+        store.set(name, content);
+      },
+      runGh: async () => {
+        throw new Error("must not poll");
+      },
+      now: () => T0,
+      startTimer: false,
+      log: (message) => logs.push(message),
     });
-    await expect(bridge.read()).rejects.toThrow();
-    expect(writes).toBe(0);
+    const state = await bridge.read();
+    expect(state.watches.map((watch) => watch.id)).toEqual([good.watch.id]);
+    expect(logs).toEqual([expect.stringContaining("invalid record")]);
+    await bridge.setEnabled(false);
+    const persisted = JSON.parse(store.get("watch-state.json")!);
+    expect(persisted.records).toHaveLength(1);
+    expect(persisted.skipped).toEqual([broken]);
+  });
+
+  it("keeps an unreadable state file as a backup and starts from the defaults", async () => {
+    const store = new Map<string, string>([["watch-state.json", "{not json"]]);
+    const logs: string[] = [];
+    const bridge = createTauriWatchBridge({
+      readStore: async (name) => store.get(name) ?? null,
+      writeStore: async (name, content) => {
+        store.set(name, content);
+      },
+      runGh: async () => {
+        throw new Error("must not poll");
+      },
+      now: () => T0,
+      startTimer: false,
+      log: (message) => logs.push(message),
+    });
+    const state = await bridge.read();
+    expect(state.watches).toEqual([]);
+    expect(state.enabled).toBe(true);
+    expect(store.get("watch-state-corrupt-" + T0 + ".json")).toBe("{not json");
+    expect(logs[0]).toContain("could not be parsed");
+  });
+
+  it("does not continue when the unreadable state cannot be kept as a backup", async () => {
+    const writes: string[] = [];
+    const bridge = createTauriWatchBridge({
+      readStore: async () => "[]",
+      writeStore: async (name) => {
+        writes.push(name);
+        throw new Error("disk full");
+      },
+      runGh: async () => {
+        throw new Error("must not poll");
+      },
+      now: () => T0,
+      startTimer: false,
+      log: () => undefined,
+    });
+    await expect(bridge.read()).rejects.toThrow("disk full");
+    expect(writes).toEqual(["watch-state-corrupt-" + T0 + ".json"]);
+  });
+
+  it("announces new findings with a localized title and body", async () => {
+    const store = new Map<string, string>();
+    let current = T0;
+    let id = 0;
+    const answers = [pull(), pull({ statusCheckRollup: [{ name: "lint", status: "COMPLETED", conclusion: "FAILURE" }] })];
+    const heard: { message: string; notice?: { title: string; subtitle?: string; body: string } }[] = [];
+    const bridge = createTauriWatchBridge({
+      readStore: async (name) => store.get(name) ?? null,
+      writeStore: async (name, content) => {
+        store.set(name, content);
+      },
+      runGh: async () => answers.shift()!,
+      now: () => current,
+      newId: () => "00000000-0000-4000-8000-" + String((id += 1)).padStart(12, "0"),
+      startTimer: false,
+      language: () => "ko",
+      announce: (message, notice) => heard.push({ message, notice }),
+    });
+    await bridge.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    const tick = (bridge as unknown as { tick: () => Promise<void> }).tick;
+    await tick();
+    current = T0 + HOUR;
+    await tick();
+    expect(heard).toHaveLength(1);
+    expect(heard[0]!.notice).toEqual({
+      title: "acme/widgets #12",
+      subtitle: "Add widget",
+      body: "CI 실패: lint",
+    });
+    expect(heard[0]!.message).toBe("acme/widgets #12 — Add widget — CI 실패: lint");
+  });
+
+  describe("waking after sleep", () => {
+    it("looks again shortly after a wake signal instead of waiting for the next tick", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = new Map<string, string>();
+        let current = T0;
+        let id = 0;
+        const polled: number[] = [];
+        let wake: (() => void) | undefined;
+        const bridge = createTauriWatchBridge({
+          readStore: async (name) => store.get(name) ?? null,
+          writeStore: async (name, content) => {
+            store.set(name, content);
+          },
+          runGh: async () => {
+            polled.push(current);
+            return pull();
+          },
+          now: () => current,
+          newId: () => "00000000-0000-4000-8000-" + String((id += 1)).padStart(12, "0"),
+          tickMs: 6 * HOUR,
+          startDelayMs: 1_000,
+          wakeDelayMs: 5_000,
+          subscribeWake: (listener) => {
+            wake = listener;
+            return () => undefined;
+          },
+        });
+        await bridge.read();
+        await bridge.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+        await vi.advanceTimersByTimeAsync(10);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(polled).toHaveLength(1);
+        current = T0 + 2 * HOUR;
+        wake?.();
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(polled).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(polled).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("turns browser visibility, network and clock jumps into wake signals", () => {
+      vi.useFakeTimers();
+      try {
+        const windowTarget = new EventTarget();
+        const documentTarget = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+        vi.stubGlobal("window", windowTarget);
+        vi.stubGlobal("document", documentTarget);
+        let current = T0;
+        let woke = 0;
+        const stop = browserWakeSource(() => current)(() => {
+          woke += 1;
+        });
+        documentTarget.dispatchEvent(new Event("visibilitychange"));
+        expect(woke).toBe(0);
+        documentTarget.visibilityState = "visible";
+        documentTarget.dispatchEvent(new Event("visibilitychange"));
+        expect(woke).toBe(1);
+        windowTarget.dispatchEvent(new Event("online"));
+        expect(woke).toBe(2);
+        current += 15_000;
+        vi.advanceTimersByTime(15_000);
+        expect(woke).toBe(2);
+        current += 10 * 60_000;
+        vi.advanceTimersByTime(15_000);
+        expect(woke).toBe(3);
+        stop();
+        windowTarget.dispatchEvent(new Event("online"));
+        expect(woke).toBe(3);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
   });
 });

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { buildNativeModelUsageReport } from "./tauri-usage-bridge";
+import { describe, expect, it, vi } from "vitest";
+import { buildNativeModelUsageReport, createTauriUsageBridge } from "./tauri-usage-bridge";
 
 describe("buildNativeModelUsageReport", () => {
   it("builds report entries from native file tails and antigravity output", () => {
@@ -54,5 +54,27 @@ describe("buildNativeModelUsageReport", () => {
       { id: "codex", rows: [], note: "no_local_record" },
       { id: "antigravity", rows: [], note: "cli_missing" },
     ]);
+  });
+});
+
+describe("createTauriUsageBridge", () => {
+  it("shares one native read between concurrent callers and reads again afterwards", async () => {
+    let release: (() => void) | undefined;
+    const invokeNative = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ nowMs: 1, codexTails: [], claudeMonths: [], claudeSignedInAs: null, antigravity: { installed: false } });
+        }),
+    );
+    const bridge = createTauriUsageBridge(() => 1, invokeNative as never);
+    const first = bridge.read();
+    const second = bridge.read();
+    expect(invokeNative).toHaveBeenCalledTimes(1);
+    release?.();
+    expect(await first).toBe(await second);
+    void bridge.read();
+    expect(invokeNative).toHaveBeenCalledTimes(2);
+    release?.();
   });
 });

@@ -89,12 +89,15 @@ export function buildNativeModelUsageReport(inputs: NativeUsageInputs): ModelUsa
   };
 }
 
-export function createTauriUsageBridge(now: () => number = Date.now): ModelUsageDesktopBridge {
-  return {
-    async read(): Promise<ModelUsageReport> {
+export function createTauriUsageBridge(
+  now: () => number = Date.now,
+  invokeNative: typeof invoke = invoke,
+): ModelUsageDesktopBridge {
+  let inFlight: Promise<ModelUsageReport> | undefined;
+  const readOnce = async (): Promise<ModelUsageReport> => {
       const nowMs = now();
       try {
-        const raw = await invoke<unknown>("native_model_usage_inputs", {
+        const raw = await invokeNative<unknown>("native_model_usage_inputs", {
           claudeMonths: monthsFor(nowMs),
           nowMs,
         });
@@ -138,6 +141,13 @@ export function createTauriUsageBridge(now: () => number = Date.now): ModelUsage
       } catch (error) {
         throw parseNativeError(error);
       }
+  };
+  return {
+    read(): Promise<ModelUsageReport> {
+      inFlight ??= readOnce().finally(() => {
+        inFlight = undefined;
+      });
+      return inFlight;
     },
   };
 }

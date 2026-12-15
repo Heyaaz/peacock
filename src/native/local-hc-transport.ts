@@ -34,6 +34,12 @@ interface Attachment {
   pending: PendingEvent[];
 }
 
+interface EventSubscription {
+  channel: number;
+  terminal?: string;
+  labels?: Record<string, string>;
+}
+
 interface HostedTerminal {
   attachments: Map<number, Attachment>;
   transcript: string;
@@ -79,6 +85,14 @@ function byteQueue(): ByteQueue {
       for (const waiter of waiters.splice(0)) waiter({ done: true, value: undefined });
     },
   };
+}
+
+export function lastLines(text: string, count: number): string {
+  if (count <= 0) return "";
+  const trailing = text.endsWith("\n");
+  const lines = (trailing ? text.slice(0, -1) : text).split("\n");
+  if (lines.length <= count) return text;
+  return lines.slice(-count).join("\n") + (trailing ? "\n" : "");
 }
 
 function clampDimension(value: unknown, fallback: number): number {
@@ -155,6 +169,11 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
   const sink = byteQueue();
   const terminals = new Map<string, HostedTerminal>();
   const attachmentsByChannel = new Map<number, string>();
+  const eventSubscriptions = new Map<number, EventSubscription>();
+  const pendingSubscriptions = new Map<number, EventSubscription>();
+  const knownLabels = new Map<string, Record<string, unknown>>();
+  const finishedTerminals = new Set<string>();
+  let eventSequence = 0;
   let nextChannel = 1;
   let framed = false;
   let plain = new Uint8Array(0);
@@ -189,6 +208,28 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       FRAME_DATA,
       JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message, data: { kind } } }),
     );
+  };
+
+  const labelsMatch = (subscription: EventSubscription, id: string): boolean => {
+    if (subscription.terminal !== undefined && subscription.terminal !== id) return false;
+    if (!subscription.labels) return true;
+    const labels = knownLabels.get(id);
+    return Object.entries(subscription.labels).every(([key, value]) => labels?.[key] === value);
+  };
+
+  const pushEvent = (type: string, terminal: string, data: Record<string, unknown>) => {
+    if (eventSubscriptions.size === 0) return;
+    eventSequence += 1;
+    const line = JSON.stringify({ method: "event", params: { type, terminal, seq: eventSequence, data } }) + "\n";
+    for (const subscription of eventSubscriptions.values()) {
+      if (labelsMatch(subscription, terminal)) sendFrame(subscription.channel, FRAME_DATA, line);
+    }
+  };
+
+  const pushFinished = (id: string, data: Record<string, unknown>) => {
+    if (finishedTerminals.has(id)) return;
+    finishedTerminals.add(id);
+    pushEvent("finished", id, data);
   };
 
   const broadcastData = (id: string, data: string, seq: number | undefined) => {
@@ -227,6 +268,11 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
             entry.attachments.delete(attachment.channel);
             attachmentsByChannel.delete(attachment.channel);
           }
+          pushFinished(event.id, {
+            reason: "exited",
+            exit_code: typeof event.exitCode === "number" ? event.exitCode : 0,
+            ...(typeof event.signal === "number" ? { signal: event.signal } : {}),
+          });
         }
       }).then((stop) => {
         const previous = closeListener;
@@ -296,7 +342,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     const info = record(raw);
     if (!info) throw new Error("terminal_start returned an invalid response");
     terminalState(id).transcript = typeof info.replay === "string" ? info.replay : "";
-    return terminalFromRow({
+    const created = terminalFromRow({
       id,
       cwd: info.cwd,
       cols: info.cols,
@@ -308,6 +354,10 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       running: typeof info.exitCode !== "number",
       exitCode: info.exitCode,
     });
+    finishedTerminals.delete(id);
+    knownLabels.set(id, labels);
+    pushEvent("created", id, created);
+    return created;
   };
 
   const runMethod = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
@@ -458,6 +508,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         entry.attachments.delete(attachment.channel);
         attachmentsByChannel.delete(attachment.channel);
       }
+      pushFinished(id, { reason: "killed", exit_code: null });
       return { ...terminalFromRow({ ...row, running: false, exitCode: null }), reason: "killed" };
     }
     if (method === "terminal.rm") {
@@ -467,11 +518,32 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       } catch {
       }
       terminals.delete(id);
+      finishedTerminals.delete(id);
+      knownLabels.delete(id);
+      pushEvent("removed", id, {});
       return { removed: id };
     }
     if (method === "events.subscribe") {
-      const channel = nextChannel++;
-      return { channel, seq: 0, terminals: (await listRows()).map(terminalFromRow) };
+      await ensureListening();
+      const rows = await listRows();
+      for (const row of rows) {
+        if (typeof row.id === "string") knownLabels.set(row.id, record(row.labels) ?? {});
+      }
+      const filterLabels = record(params.labels);
+      const subscription: EventSubscription = {
+        channel: nextChannel++,
+        ...(typeof params.terminal === "string" && params.terminal ? { terminal: params.terminal } : {}),
+        ...(filterLabels
+          ? {
+              labels: Object.fromEntries(
+                Object.entries(filterLabels).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+              ),
+            }
+          : {}),
+      };
+      const visible = rows.filter((row) => typeof row.id === "string" && labelsMatch(subscription, row.id));
+      pendingSubscriptions.set(subscription.channel, subscription);
+      return { channel: subscription.channel, seq: eventSequence, terminals: visible.map(terminalFromRow) };
     }
     if (method === "server.stop" || method === "server.restart") {
       throw Object.assign(new Error("local host tunnel is managed by Peacock"), { kind: "unsupported" });
@@ -483,8 +555,13 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     const terminalId = typeof params.terminal === "string" ? params.terminal : "";
     const row = (await listRows()).find((entry) => entry.id === terminalId);
     if (!row) throw Object.assign(new Error(`terminal ${terminalId} not found`), { kind: "not_found" });
-    const cols = clampDimension(params.cols, clampDimension(row.cols, 80));
-    const rows = clampDimension(params.rows, clampDimension(row.rows, 24));
+    const passive = params.resumed === true || params.observe === true;
+    const cols = passive ? clampDimension(row.cols, 80) : clampDimension(params.cols, clampDimension(row.cols, 80));
+    const rows = passive ? clampDimension(row.rows, 24) : clampDimension(params.rows, clampDimension(row.rows, 24));
+    const history =
+      typeof params.history === "number" && Number.isFinite(params.history)
+        ? Math.max(0, Math.floor(params.history))
+        : undefined;
     const channel = nextChannel++;
     const entry = terminalState(terminalId);
     const attachment: Attachment = { channel, ready: false, lastSeq: 0, pending: [] };
@@ -508,7 +585,8 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         typeof info.replaySeq === "number" && Number.isFinite(info.replaySeq) ? info.replaySeq : 0;
       attachment.ready = true;
       if (typeof info.replay === "string" && info.replay.length > 0) {
-        sendFrame(channel, FRAME_DATA, info.replay);
+        const replay = history === undefined ? info.replay : lastLines(info.replay, history);
+        if (replay) sendFrame(channel, FRAME_DATA, replay);
       }
       for (const pending of attachment.pending.sort((left, right) => left.seq - right.seq)) {
         if (pending.seq <= attachment.lastSeq) continue;
@@ -541,7 +619,14 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         const operation = method === "terminal.attach" ? attachChannel(id, params) : runMethod(method, params);
         void operation.then(
           (result) => {
-            if (method === "events.subscribe") respond(id, result);
+            if (method !== "events.subscribe") return;
+            respond(id, result);
+            const channel = record(result)?.channel;
+            const subscription = typeof channel === "number" ? pendingSubscriptions.get(channel) : undefined;
+            if (subscription) {
+              pendingSubscriptions.delete(subscription.channel);
+              eventSubscriptions.set(subscription.channel, subscription);
+            }
           },
           (error: unknown) => {
             const kind =
@@ -565,6 +650,13 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       );
       return;
     }
+    if (eventSubscriptions.has(frame.channel)) {
+      if (frame.kind === FRAME_CLOSE) {
+        eventSubscriptions.delete(frame.channel);
+        sendFrame(frame.channel, FRAME_CLOSE, "");
+      }
+      return;
+    }
     const terminalId = attachmentsByChannel.get(frame.channel);
     if (!terminalId) return;
     if (frame.kind === FRAME_DATA || frame.kind === FRAME_AUTOMATIC_INPUT) {
@@ -578,6 +670,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     } else if (frame.kind === FRAME_CLOSE) {
       terminalState(terminalId).attachments.delete(frame.channel);
       attachmentsByChannel.delete(frame.channel);
+      sendFrame(frame.channel, FRAME_CLOSE, "");
     }
   };
 

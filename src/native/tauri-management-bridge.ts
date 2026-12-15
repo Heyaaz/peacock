@@ -20,9 +20,13 @@ import {
   usageRangeDays,
   type UsageDayRow,
 } from "../../shared/usage-report-model";
-import { nativeGjcJson, nativeGjcStatsDbPath, nativeSqliteJson } from "./native-bridge";
+import { invoke } from "@tauri-apps/api/core";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
+import { nativeGjcStatsDbPath, nativeSqliteJson } from "./native-bridge";
 
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
+const STATS_OUTPUT_LIMIT = 16 * 1024 * 1024;
+const COMMAND_TIMEOUT_MS = 30_000;
 const SYNC_MAX_AGE_MS = 60_000;
 const FAILED_STOP_REASONS = ["error", "aborted"] as const;
 const FAILED_SYNC_RETRY_MS = 15_000;
@@ -113,7 +117,9 @@ function failure(error: unknown): string {
 }
 
 export interface TauriManagementOptions {
-  runGjc?: (args: string[], workspace: string) => Promise<string>;
+  runGjc?: (args: string[], workspace: string, outputLimit: number) => Promise<string>;
+  confirm?: NativeConfirm;
+  invokeNative?: typeof invoke;
   statsDbPath?: () => Promise<string | null>;
   sqliteJson?: <T = unknown>(dbPath: string, sql: string) => Promise<T>;
   now?: () => number;
@@ -122,18 +128,38 @@ export interface TauriManagementOptions {
 export function createTauriManagementBridge(
   options: TauriManagementOptions = {},
 ): ManagementDesktopBridge {
-  const runGjc = options.runGjc ?? ((args, workspace) => nativeGjcJson(args, workspace));
+  const invokeNative = options.invokeNative ?? invoke;
+  const ask = options.confirm ?? nativeConfirm;
+  const runGjc =
+    options.runGjc ??
+    (async (args: string[], workspace: string, outputLimit: number) => {
+      const output = await invokeNative<unknown>("native_gjc_run", {
+        args,
+        cwd: workspace,
+        maxOutputBytes: outputLimit,
+        timeoutMs: COMMAND_TIMEOUT_MS,
+      });
+      if (typeof output !== "string") throw new Error("GJC returned an invalid response");
+      return output;
+    });
   const statsDbPath = options.statsDbPath ?? nativeGjcStatsDbPath;
   const sqliteJson = options.sqliteJson ?? nativeSqliteJson;
   const now = options.now ?? Date.now;
   let lastSyncAt: number | undefined;
   let lastFailure: { at: number; message: string } | undefined;
 
-  async function runJson(args: string[], workspace: string): Promise<unknown> {
+  async function runJson(
+    args: string[],
+    workspace: string,
+    limit = OUTPUT_LIMIT,
+  ): Promise<unknown> {
     const cwd = validateWorkspace(workspace);
-    const output = await runGjc(args, cwd);
-    return parseGjcJsonOutput(output);
+    const output = await runGjc(args, cwd, limit);
+    return parseGjcJsonOutput(output, limit);
   }
+
+  const runStatsJson = (workspace: string): Promise<unknown> =>
+    runJson(["stats", "--json"], workspace, STATS_OUTPUT_LIMIT);
 
   async function getSnapshot(workspace: string): Promise<ManagementSnapshot> {
     const [userMcpRaw, projectMcpRaw, skillsRaw, pluginsRaw, statsRaw] = await Promise.all([
@@ -141,7 +167,7 @@ export function createTauriManagementBridge(
       runJson(["mcp", "list", "--project", "--json"], workspace),
       runJson(["skills", "discover", "--json"], workspace),
       runJson(["plugin", "list", "--json"], workspace),
-      runJson(["stats", "--json"], workspace).then((stats) => {
+      runStatsJson(workspace).then((stats) => {
         lastSyncAt = now();
         lastFailure = undefined;
         return stats;
@@ -244,7 +270,14 @@ export function createTauriManagementBridge(
     return { mcpServers, skills, plugins, usage, refreshedAt: new Date(now()).toISOString() };
   }
 
-  async function mutate(workspace: string, args: string[]): Promise<ManagementSnapshot> {
+  async function mutate(
+    workspace: string,
+    args: string[],
+    confirmation: { message: string; detail: string },
+  ): Promise<ManagementSnapshot> {
+    validateWorkspace(workspace);
+    if (!(await confirmed(ask, confirmation.message, confirmation.detail)))
+      throw new Error("Operation cancelled");
     await runJson(args, workspace);
     return getSnapshot(workspace);
   }
@@ -256,7 +289,7 @@ export function createTauriManagementBridge(
     if (lastFailure && current - lastFailure.at < FAILED_SYNC_RETRY_MS)
       return { stale: true, error: lastFailure.message };
     try {
-      await runJson(["stats", "--json"], workspace);
+      await runStatsJson(workspace);
       lastSyncAt = now();
       lastFailure = undefined;
       return { stale: false };
@@ -329,19 +362,23 @@ export function createTauriManagementBridge(
       if (input.type === "stdio") {
         if (!input.command || !input.command.startsWith("/"))
           throw new Error("MCP command must be an absolute executable path");
-        return mutate(workspace, [
-          "mcp",
-          "add",
-          name,
-          "--json",
-          ...scope,
-          "--type",
-          "stdio",
-          "--command",
-          input.command,
-          ...input.args.flatMap((argument) => ["--arg", argument]),
-          ...(input.cwd ? ["--cwd", validateWorkspace(input.cwd)] : []),
-        ]);
+        return mutate(
+          workspace,
+          [
+            "mcp",
+            "add",
+            name,
+            "--json",
+            ...scope,
+            "--type",
+            "stdio",
+            "--command",
+            input.command,
+            ...input.args.flatMap((argument) => ["--arg", argument]),
+            ...(input.cwd ? ["--cwd", validateWorkspace(input.cwd)] : []),
+          ],
+          { message: "MCP 서버를 추가할까요?", detail: name },
+        );
       }
       if (!input.url) throw new Error("MCP URL is required");
       const url = new URL(input.url);
@@ -351,49 +388,48 @@ export function createTauriManagementBridge(
         url.hostname !== "localhost"
       )
         throw new Error("Remote MCP URLs must use HTTPS");
-      return mutate(workspace, [
-        "mcp",
-        "add",
-        name,
-        "--json",
-        ...scope,
-        "--type",
-        input.type,
-        "--url",
-        url.toString(),
-      ]);
+      return mutate(
+        workspace,
+        ["mcp", "add", name, "--json", ...scope, "--type", input.type, "--url", url.toString()],
+        { message: "MCP 서버를 추가할까요?", detail: name },
+      );
     },
     async removeMcpServer(workspace, scope, name) {
       if (scope !== "user" && scope !== "project") throw new Error("MCP scope is invalid");
-      return mutate(workspace, [
-        "mcp",
-        "remove",
-        validateName(name),
-        "--json",
-        ...(scope === "project" ? ["--project"] : []),
-      ]);
+      const serverName = validateName(name);
+      return mutate(
+        workspace,
+        ["mcp", "remove", serverName, "--json", ...(scope === "project" ? ["--project"] : [])],
+        { message: "MCP 서버를 제거할까요?", detail: serverName },
+      );
     },
     async setPluginEnabled(workspace, name, enabled) {
-      return mutate(workspace, [
-        "plugin",
-        enabled ? "enable" : "disable",
-        validateName(name),
-        "--json",
-      ]);
+      if (typeof enabled !== "boolean") throw new Error("Plugin enabled state is invalid");
+      const pluginName = validateName(name);
+      return mutate(workspace, ["plugin", enabled ? "enable" : "disable", pluginName, "--json"], {
+        message: enabled ? "플러그인을 켤까요?" : "플러그인을 끌까요?",
+        detail: pluginName,
+      });
     },
     async installPlugin(workspace, target, scope) {
       if (scope !== "user" && scope !== "project") throw new Error("Plugin scope is invalid");
-      return mutate(workspace, [
-        "plugin",
-        "install",
-        validatePinnedPluginTarget(target),
-        "--scope",
-        scope === "project" ? "project" : "user",
-        "--json",
-      ]);
+      const pluginTarget = validatePinnedPluginTarget(target);
+      return mutate(
+        workspace,
+        ["plugin", "install", pluginTarget, "--scope", scope === "project" ? "project" : "user", "--json"],
+        {
+          message:
+            "플러그인을 설치할까요? 패키지 코드가 설치되고 실행할 수 있게 됩니다. 신뢰하는 정확한 버전인지 확인하세요.",
+          detail: `${pluginTarget} · ${scope}`,
+        },
+      );
     },
     async uninstallPlugin(workspace, name) {
-      return mutate(workspace, ["plugin", "uninstall", validateName(name), "--json"]);
+      const pluginName = validateName(name);
+      return mutate(workspace, ["plugin", "uninstall", pluginName, "--json"], {
+        message: "플러그인을 제거할까요? 설치된 코드가 삭제됩니다.",
+        detail: pluginName,
+      });
     },
     getUsageReport,
   };

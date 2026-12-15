@@ -1,19 +1,27 @@
 import { invoke } from "@tauri-apps/api/core";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 import {
   AGENT_CATALOG,
 } from "../../shared/agent-catalog";
-import type {
-  AgentEvent,
-  AgentKindId,
-  AgentSession,
-  MessageDelivery,
-} from "../../shared/agent-contract";
 import {
+  isAgentKindId,
+  type AgentEvent,
+  type AgentKindId,
+  type AgentSession,
+  type CreateSessionInput,
+  type ManagedWorktree,
+  type MessageDelivery,
+  type MessageInput,
+} from "../../shared/agent-contract";
+import { launchOptions, launchOptionsFault, type AgentLaunchOptions } from "../../shared/agent-launch";
+import {
+  PARALLEL_AGENT_DEFAULT_MODEL,
   PARALLEL_ATTEMPT_MAX,
   PARALLEL_ATTEMPT_MIN,
   PARALLEL_PROMPT_LIMIT,
   applyParallelEvent,
   attemptSessionId,
+  parallelAgentSupport,
   parallelCleanupConfirmation,
   parallelAttemptBranch,
   parseParallelGroup,
@@ -29,8 +37,14 @@ import type {
   ParallelDesktopBridge,
   ParallelStartInput,
 } from "../../shared/parallel-ipc";
+import {
+  isTerminalSessionId,
+  type AgentAvailability,
+  type TerminalSessionCreateInput,
+} from "../../shared/terminal-ipc";
 import type { TauriGjcBridge } from "./tauri-gjc-bridge";
 import { nativeStoreRead, nativeStoreWrite } from "./native-bridge";
+import { createNativeWorktree } from "./native-worktree";
 
 const STORE_FILE = "parallel-groups.json";
 const INTERRUPTED_REASON =
@@ -38,18 +52,6 @@ const INTERRUPTED_REASON =
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function parentAndBase(workspace: string): { parent: string; base: string } {
-  const trimmed = workspace.replace(/\/+$/u, "");
-  const index = trimmed.lastIndexOf("/");
-  if (index <= 0) return { parent: "/", base: trimmed || "workspace" };
-  return { parent: trimmed.slice(0, index), base: trimmed.slice(index + 1) };
-}
-
-function worktreeHome(root: string): string {
-  const { parent, base } = parentAndBase(root);
-  return `${parent}/${base}.gajae-worktrees`;
 }
 
 function splitLines(text: string): string[] {
@@ -67,7 +69,7 @@ async function git(
       program: "git",
       args: [...args],
       cwd: cwd ?? null,
-      timeoutMs: 25_000,
+      timeoutMs: 120_000,
       keepTail: null,
     },
   );
@@ -101,15 +103,27 @@ async function worktreePaths(
   return result;
 }
 
+export interface ParallelTerminalHost {
+  readonly agents?: { onEvent(listener: (event: AgentEvent) => void): () => void };
+  listAgents(): Promise<AgentAvailability[]>;
+  createSession(input: TerminalSessionCreateInput & { worktree?: ManagedWorktree }): Promise<AgentSession>;
+  sendFirstMessage(sessionId: string, input: MessageInput): Promise<MessageDelivery>;
+  deleteSession(sessionId: string): Promise<unknown>;
+}
+
+const TERMINAL_UNAVAILABLE = "이 Mac에서 터미널 에이전트를 실행할 수 없습니다";
+
 export interface TauriParallelOptions {
   bridge: TauriGjcBridge;
+  terminal?: ParallelTerminalHost;
+  createWorktree?: typeof createNativeWorktree;
   readStore?: (name: string) => Promise<string | null>;
   writeStore?: (name: string, content: string) => Promise<void>;
   now?: () => number;
   newId?: () => string;
   notify?: (groups: ParallelGroup[]) => void;
   invokeNative?: typeof invoke;
-  confirm?: (message: string, detail?: string) => boolean;
+  confirm?: NativeConfirm;
 }
 
 export function createTauriParallelBridge(
@@ -120,9 +134,8 @@ export function createTauriParallelBridge(
   const now = options.now ?? Date.now;
   const newId = options.newId ?? (() => crypto.randomUUID());
   const invokeNative = options.invokeNative ?? invoke;
-  const confirm =
-    options.confirm ??
-    ((message: string, detail?: string) => window.confirm(detail ? `${message}\n\n${detail}` : message));
+  const confirm: NativeConfirm = options.confirm ?? nativeConfirm;
+  const createWorktree = options.createWorktree ?? createNativeWorktree;
   const groups = new Map<string, ParallelGroup>();
   const working = new Set<string>();
   const finished = new Set<string>();
@@ -276,6 +289,7 @@ export function createTauriParallelBridge(
   };
 
   options.bridge.onEvent(observe);
+  options.terminal?.agents?.onEvent(observe);
 
   const track = (work: Promise<unknown>): void => {
     pending.add(work);
@@ -301,40 +315,109 @@ export function createTauriParallelBridge(
     await git(["branch", "-D", branch], root, invokeNative);
   };
 
+  const removeAttemptSession = async (sessionId: string): Promise<void> => {
+    if (!isTerminalSessionId(sessionId)) {
+      await options.bridge.hideSession(sessionId);
+      return;
+    }
+    if (!options.terminal) throw new Error(TERMINAL_UNAVAILABLE);
+    await options.terminal.deleteSession(sessionId);
+  };
+
+  const send = (
+    groupId: string,
+    attemptId: string,
+    deliver: () => Promise<MessageDelivery>,
+  ): void => {
+    track(
+      deliver().then(
+        (delivery) => {
+          if (typeof delivery === "object") broken(groupId, attemptId, delivery.detail);
+        },
+        (error: unknown) => broken(groupId, attemptId, messageOf(error)),
+      ),
+    );
+  };
+
+  const chatAttemptSession = (
+    group: ParallelGroup,
+    attempt: ParallelGroup["attempts"][number],
+    launch: Omit<AgentLaunchOptions, "model"> | undefined,
+  ): Promise<AgentSession> => {
+    const model = attempt.preset === PARALLEL_AGENT_DEFAULT_MODEL ? undefined : attempt.preset;
+    const input: CreateSessionInput = {
+      runtime: "omp-rpc",
+      title: `${group.title} · #${attempt.id} ${attempt.preset}`,
+      workspace: group.workspace,
+      isolation: "worktree",
+      worktreeBranch: attempt.branch,
+    };
+    if (group.agentKind === "omp") {
+      const attemptLaunch: AgentLaunchOptions = { ...launch, ...(model ? { model } : {}) };
+      return options.bridge.createSession({
+        ...input,
+        agentKind: "omp",
+        ...(Object.keys(attemptLaunch).length > 0 ? { launch: attemptLaunch } : {}),
+      });
+    }
+    return options.bridge.createSession({ ...input, ...(model ? { modelPreset: model } : {}) });
+  };
+
+  const terminalAttemptSession = async (
+    host: ParallelTerminalHost,
+    group: ParallelGroup,
+    root: string,
+    attempt: ParallelGroup["attempts"][number],
+    launch: Omit<AgentLaunchOptions, "model"> | undefined,
+  ): Promise<AgentSession> => {
+    const created = await createWorktree(
+      {
+        workspace: root,
+        branch: attempt.branch,
+        suffix: `best-of-${group.id.slice(0, 8)}-${attempt.id}`,
+      },
+      invokeNative,
+    );
+    const model = attempt.preset === PARALLEL_AGENT_DEFAULT_MODEL ? undefined : attempt.preset;
+    const attemptLaunch: AgentLaunchOptions = { ...launch, ...(model ? { model } : {}) };
+    try {
+      return await host.createSession({
+        title: `${group.title} · #${attempt.id} ${attempt.preset}`,
+        workspace: created.worktree.path,
+        ...(group.agentKind ? { agentKind: group.agentKind } : {}),
+        isolation: "workspace",
+        worktree: created.worktree,
+        ...(Object.keys(attemptLaunch).length > 0 ? { launch: attemptLaunch } : {}),
+      });
+    } catch (error) {
+      let reason = messageOf(error);
+      try {
+        await removeOwnedWorktree(root, created.worktree.path, attempt.branch);
+      } catch (cleanupError) {
+        reason = `${reason} (${messageOf(cleanupError)})`;
+      }
+      throw new Error(reason);
+    }
+  };
+
   const runGroup = async (
     group: ParallelGroup,
     root: string,
-    presets: Map<string, string>,
+    launch: Omit<AgentLaunchOptions, "model"> | undefined,
   ): Promise<void> => {
+    const host = options.terminal;
+    const terminalAgent = group.agentKind !== undefined && group.agentKind !== "omp";
     for (const attempt of group.attempts) {
-      const worktreePath = `${worktreeHome(root)}/best-of-${group.id.slice(0, 8)}-${attempt.id}`;
       let session: AgentSession;
-      let createdWorktree = false;
       try {
-        const { parent } = parentAndBase(worktreePath);
-        await invokeNative("native_create_dir", { path: parent });
-        await git(
-          ["worktree", "add", "-b", attempt.branch, worktreePath],
-          root,
-          invokeNative,
-        );
-        createdWorktree = true;
-        session = await options.bridge.createSession({
-          runtime: "omp-rpc",
-          title: `${group.title} · #${attempt.id} ${attempt.preset}`,
-          workspace: worktreePath,
-          isolation: "workspace",
-        });
-      } catch (error) {
-        let reason = messageOf(error);
-        if (createdWorktree) {
-          try {
-            await removeOwnedWorktree(root, worktreePath, attempt.branch);
-          } catch (cleanupError) {
-            reason = `${reason} (${messageOf(cleanupError)})`;
-          }
+        if (terminalAgent) {
+          if (!host) throw new Error(TERMINAL_UNAVAILABLE);
+          session = await terminalAttemptSession(host, group, root, attempt, launch);
+        } else {
+          session = await chatAttemptSession(group, attempt, launch);
         }
-        broken(group.id, attempt.id, reason);
+      } catch (error) {
+        broken(group.id, attempt.id, messageOf(error));
         continue;
       }
       try {
@@ -342,32 +425,15 @@ export function createTauriParallelBridge(
           type: "attempt.created",
           attemptId: attempt.id,
           sessionId: session.id,
-          worktreePath,
+          worktreePath: session.worktree?.path ?? session.workspace,
         });
       } catch (error) {
         broken(group.id, attempt.id, messageOf(error));
         continue;
       }
-      const preset = presets.get(attempt.id);
-      if (preset && preset !== "default") {
-        try {
-          await options.bridge.setSessionConfig(session.id, "model", preset);
-        } catch (error) {
-          broken(group.id, attempt.id, messageOf(error));
-          continue;
-        }
-      }
-      try {
-        const delivery: MessageDelivery = await options.bridge.sendMessage(session.id, {
-          text: group.prompt,
-          images: [],
-          files: [],
-        });
-        if (typeof delivery === "object" && delivery.kind === "not_executed")
-          broken(group.id, attempt.id, delivery.detail);
-      } catch (error) {
-        broken(group.id, attempt.id, messageOf(error));
-      }
+      const input: MessageInput = { text: group.prompt, images: [], files: [] };
+      if (terminalAgent && host) send(group.id, attempt.id, () => host.sendFirstMessage(session.id, input));
+      else send(group.id, attempt.id, () => options.bridge.sendMessage(session.id, input));
     }
     try {
       apply(group.id, { type: "interrupted", reason: INTERRUPTED_REASON });
@@ -467,34 +533,35 @@ export function createTauriParallelBridge(
     };
   };
 
+  const parallelAgents = async (): Promise<ParallelAgentOption[]> => {
+    const found = (await options.terminal?.listAgents().catch(() => undefined)) ?? [];
+    return AGENT_CATALOG.map((entry): ParallelAgentOption => {
+      if (entry.id === "gjc") return { id: entry.id, name: entry.name, supported: true };
+      const agent = found.find((candidate) => candidate.id === entry.id);
+      if (entry.id === "omp")
+        return agent && !agent.installed
+          ? parallelAgentSupport(agent)
+          : { id: entry.id, name: entry.name, supported: true };
+      return parallelAgentSupport(
+        agent ?? { id: entry.id, name: entry.name, installed: false, reason: TERMINAL_UNAVAILABLE },
+      );
+    });
+  };
+
   const bridge: ParallelDesktopBridge & { idle?: () => Promise<void> } = {
     list: async () => {
       await load();
       return list();
     },
-    agents: async () =>
-      AGENT_CATALOG.map((entry): ParallelAgentOption => {
-        if (entry.id === "gjc") return { id: entry.id, name: entry.name, supported: true };
-        if (entry.id === "omp")
-          return {
-            id: entry.id,
-            name: entry.name,
-            supported: true,
-          };
-        return {
-          id: entry.id,
-          name: entry.name,
-          supported: false,
-          reason: "네이티브 런타임에서는 OMP 세션으로 병렬 실행합니다",
-        };
-      }),
+    agents: () => parallelAgents(),
     start: async (input: ParallelStartInput) => {
       await load();
-      if (typeof input.title !== "string" || !input.title.trim() || input.title.length > 256)
+      if (!input || typeof input !== "object") throw new Error("Parallel run input is required");
+      if (typeof input.title !== "string" || !input.title.trim() || input.title.trim().length > 256)
         throw new Error("Parallel run title is invalid");
-      if (!input.workspace || !input.workspace.startsWith("/"))
+      if (typeof input.workspace !== "string" || !input.workspace.startsWith("/"))
         throw new Error("Parallel run workspace must be an absolute directory");
-      if (typeof input.prompt !== "string" || !input.prompt.trim() || input.prompt.length > PARALLEL_PROMPT_LIMIT)
+      if (typeof input.prompt !== "string" || !input.prompt.trim() || input.prompt.trim().length > PARALLEL_PROMPT_LIMIT)
         throw new Error("Parallel run needs a request to send");
       if (
         !Array.isArray(input.presets) ||
@@ -508,8 +575,33 @@ export function createTauriParallelBridge(
       if (input.branch !== undefined && !safeBranchName(input.branch))
         throw new Error("Parallel run branch is invalid");
       const agentKind: AgentKindId = input.agentKind ?? "gjc";
-      if (agentKind !== "gjc" && agentKind !== "omp")
-        throw new Error("이 에이전트는 네이티브 병렬 실행에 쓸 수 없습니다");
+      if (!isAgentKindId(agentKind)) throw new Error("Parallel run agent is invalid");
+      let launch: Omit<AgentLaunchOptions, "model"> | undefined;
+      if (agentKind === "gjc") {
+        if (input.launch !== undefined)
+          throw new Error("A GJC parallel run takes model presets, not launch options");
+      } else {
+        for (const preset of input.presets) {
+          const model = preset.trim();
+          const fault =
+            model === PARALLEL_AGENT_DEFAULT_MODEL
+              ? null
+              : launchOptionsFault(agentKind, { model });
+          if (fault) throw new Error(fault);
+        }
+        if (input.launch !== undefined) {
+          if (!input.launch || typeof input.launch !== "object" || Array.isArray(input.launch) || "model" in input.launch)
+            throw new Error("Parallel run launch options are invalid");
+          const fault = launchOptionsFault(agentKind, input.launch);
+          if (fault) throw new Error(fault);
+          const picked = launchOptions(agentKind, input.launch);
+          if (picked && Object.keys(picked).length > 0) launch = picked;
+        }
+        const support = (await parallelAgents()).find((option) => option.id === agentKind);
+        if (!support?.supported)
+          throw new Error(support?.reason ?? "이 에이전트는 병렬 실행에 쓸 수 없습니다");
+        if (agentKind !== "omp" && !options.terminal) throw new Error(TERMINAL_UNAVAILABLE);
+      }
       const root = (await git(["rev-parse", "--show-toplevel"], input.workspace, invokeNative)).trim();
       if (!root) throw new Error("병렬 실행은 Git 저장소에서만 쓸 수 있습니다.");
       const id = newId();
@@ -548,7 +640,7 @@ export function createTauriParallelBridge(
         title: input.title.trim(),
         prompt: input.prompt.trim(),
         ...(agentKind !== "gjc" ? { agentKind } : {}),
-        workspace: root,
+        workspace: input.workspace,
         createdAt: now(),
         attempts,
         state: { kind: "draft" },
@@ -562,13 +654,7 @@ export function createTauriParallelBridge(
         publish();
         throw error;
       }
-      track(
-        runGroup(
-          group,
-          root,
-          new Map(group.attempts.map((attempt) => [attempt.id, attempt.preset])),
-        ),
-      );
+      track(runGroup(group, root, launch));
       return requireGroup(id);
     },
     adopt: async (groupId, attemptId) => {
@@ -593,7 +679,7 @@ export function createTauriParallelBridge(
         const group = activeGroup(groupId);
         const plan = await cleanupPlanFor(group);
         const confirmation = parallelCleanupConfirmation(plan);
-        if (!confirm(confirmation.message, confirmation.detail))
+        if (!(await confirmed(confirm, confirmation.message, confirmation.detail)))
           throw new Error("cleanup cancelled");
         const rechecked = await cleanupPlanFor(requireGroup(groupId));
         if (JSON.stringify(rechecked) !== JSON.stringify(plan))
@@ -621,6 +707,8 @@ export function createTauriParallelBridge(
             throw new Error("채택한 시도의 브랜치는 정리 대상이 될 수 없습니다.");
           if (item.sessionId && busy.has(item.sessionId))
             throw new Error(`시도 #${item.attemptId}이(가) 아직 실행 중입니다. 멈춘 뒤에 정리하세요.`);
+          if (item.sessionId && isTerminalSessionId(item.sessionId) && !options.terminal)
+            throw new Error(TERMINAL_UNAVAILABLE);
           const paths = await worktreePaths(root, invokeNative);
           const ownedPath = paths.get(item.branch);
           if (item.worktreePath) {
@@ -642,7 +730,7 @@ export function createTauriParallelBridge(
           }
           if (item.branchExists)
             await git(["branch", "-D", item.branch], root, invokeNative);
-          if (item.sessionId) await options.bridge.hideSession(item.sessionId);
+          if (item.sessionId) await removeAttemptSession(item.sessionId);
           await applyPersisted(groupId, { type: "attempt.removed", attemptId: item.attemptId });
         }
         return requireGroup(groupId);

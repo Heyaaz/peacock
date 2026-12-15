@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTauriQuickInputBridge } from "./tauri-quick-input-bridge";
+import { createTauriQuickInputBridge, refreshQuickInputProjects } from "./tauri-quick-input-bridge";
 
 describe("createTauriQuickInputBridge", () => {
   it("captures a screenshot and hands the capture to submit", async () => {
@@ -32,5 +32,54 @@ describe("createTauriQuickInputBridge", () => {
         },
       ],
     });
+  });
+});
+
+describe("refreshQuickInputProjects", () => {
+  const worktree = (source: string) => ({
+    sourceWorkspace: source,
+    path: `${source}-wt`,
+    branch: "b",
+    managed: true as const,
+  });
+
+  it("sends projects most recently used first, with worktree sessions mapped to their source project", async () => {
+    const calls: unknown[] = [];
+    const projects = await refreshQuickInputProjects({
+      listSessions: async () => [
+        { workspace: "/old", updatedAtMs: 1 },
+        { workspace: "/repo-wt", worktree: worktree("/repo"), updatedAtMs: 30 },
+        { workspace: "/new", updatedAtMs: 20 },
+        { workspace: "/repo", updatedAtMs: 10 },
+      ],
+      fallbackWorkspace: async () => "/fallback",
+      invokeNative: (async (command: string, payload: unknown) => {
+        calls.push([command, payload]);
+        return null;
+      }) as never,
+    });
+    expect(projects).toEqual(["/repo", "/new", "/old", "/fallback"]);
+    expect(calls).toEqual([["native_quick_set_projects", { projects }]]);
+  });
+
+  it("falls back to the default workspace alone and skips blanks", async () => {
+    const projects = await refreshQuickInputProjects({
+      listSessions: async () => [{ workspace: "", updatedAtMs: 1 }],
+      fallbackWorkspace: async () => "/fallback",
+      invokeNative: (async () => null) as never,
+    });
+    expect(projects).toEqual(["/fallback"]);
+  });
+
+  it("reports a native failure instead of dropping the project list", async () => {
+    await expect(
+      refreshQuickInputProjects({
+        listSessions: async () => [],
+        fallbackWorkspace: async () => "/fallback",
+        invokeNative: (async () => {
+          throw new Error("quick window missing");
+        }) as never,
+      }),
+    ).rejects.toThrow("quick window missing");
   });
 });

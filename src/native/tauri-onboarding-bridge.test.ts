@@ -45,13 +45,16 @@ function setup({
     current = { ...current, modelPreset: preset };
   });
   let nativeHandler: ((payload: unknown) => void) | undefined;
-  const invokeNative = vi.fn(
+  const base =
     handlers?.invokeNative ??
-      (async (command: string) => {
-        if (command === "native_onboarding_gjc_models") return models;
-        return null;
-      }),
+    (async (command: string) => {
+      if (command === "native_onboarding_gjc_models") return models;
+      return null;
+    });
+  const invokeNative = vi.fn(async (command: string, args: Record<string, unknown>) =>
+    command === "native_gjc_resolve" ? (executableValue ?? null) : base(command, args),
   );
+  let smoke = false;
   const bridge = createTauriOnboardingBridge({
     settings: {
       getPreferences: async () => current,
@@ -68,7 +71,7 @@ function setup({
       (async (name, content) => {
         store.set(name, content);
       }),
-    findExecutable: async () => executableValue,
+    smokeMode: async () => smoke,
     listenNative: async (handler) => {
       nativeHandler = handler;
       return () => {
@@ -87,6 +90,9 @@ function setup({
     preferences: () => current,
     setExecutable: (value: string | null) => {
       executableValue = value;
+    },
+    setSmoke: (value: boolean) => {
+      smoke = value;
     },
   };
 }
@@ -107,8 +113,9 @@ describe("createTauriOnboardingBridge", () => {
     expect(await ctx.bridge.pendingStep()).toBeNull();
   });
 
-  it("checks models with the configured GJC executable", async () => {
+  it("checks models with the GJC executable the native side resolves", async () => {
     const ctx = setup({
+      executable: "/custom/gjc",
       preferences: {
         newSession: { agentKind: "gjc", surface: "chat" },
         agents: { gjc: { executable: "/custom/gjc" } },
@@ -227,5 +234,56 @@ describe("createTauriOnboardingBridge", () => {
     await expect(ctx.bridge.pendingStep()).rejects.toThrow("read failed");
     await expect(ctx.bridge.dismiss()).rejects.toThrow("read failed");
     expect(writeStore).not.toHaveBeenCalled();
+  });
+
+  describe("when onboarding is already satisfied", () => {
+    it("is done once the environment check has passed, even without an onboarded record", async () => {
+      const ctx = setup();
+      ctx.store.set("environment-state.json", JSON.stringify({ environmentReady: true }));
+      expect(await ctx.bridge.pendingStep()).toBeNull();
+      expect(ctx.store.has("onboarding.json")).toBe(false);
+    });
+
+    it("notices an environment pass that is recorded after the first look", async () => {
+      const ctx = setup();
+      expect(await ctx.bridge.pendingStep()).toBe("agent");
+      ctx.store.set("environment-state.json", JSON.stringify({ environmentReady: true }));
+      expect(await ctx.bridge.pendingStep()).toBeNull();
+    });
+
+    it("ignores an environment record that is not a pass or not readable", async () => {
+      const ctx = setup();
+      ctx.store.set("environment-state.json", JSON.stringify({ environmentReady: false }));
+      expect(await ctx.bridge.pendingStep()).toBe("agent");
+      ctx.store.set("environment-state.json", "not json");
+      expect(await ctx.bridge.pendingStep()).toBe("agent");
+    });
+
+    it("surfaces a failing environment read", async () => {
+      const ctx = setup({
+        handlers: {
+          readStore: async (name) => {
+            if (name === "environment-state.json") throw new Error("store unavailable");
+            return null;
+          },
+        },
+      });
+      await expect(ctx.bridge.pendingStep()).rejects.toThrow("store unavailable");
+    });
+
+    it("shows no onboarding in a smoke run", async () => {
+      const ctx = setup();
+      ctx.setSmoke(true);
+      expect(await ctx.bridge.pendingStep()).toBeNull();
+      await expect(ctx.bridge.needsSignIn()).resolves.toBe(false);
+    });
+  });
+
+  it("reports GJC as not installed when the native lookup fails to find it", async () => {
+    const ctx = setup({
+      executable: null,
+      preferences: { newSession: { agentKind: "gjc", surface: "chat" } } as unknown as AgentControlPreferences,
+    });
+    expect(await ctx.bridge.pendingStep()).toBe("install");
   });
 });

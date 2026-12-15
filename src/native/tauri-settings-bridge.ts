@@ -1,4 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
+import { legacyImportNotes, parseLegacyImport } from "./native-legacy-import";
+import { getLanguage } from "../i18n";
+
+function legacyImportNotesOf(raw: unknown): { legacyImportNotes?: string[] } {
+  const parsed = parseLegacyImport(raw);
+  return parsed ? { legacyImportNotes: legacyImportNotes(parsed, getLanguage() === "en" ? "en" : "ko") } : {};
+}
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import type {
@@ -15,23 +22,17 @@ import type {
   ToolViewMode,
   UiLanguage,
 } from "../../shared/agent-contract";
-import type { AppUpdateInstallResult, AppUpdateStatus } from "../../shared/app-update";
+import { isToolViewMode, parseNotificationPreferences } from "../../shared/agent-contract";
+import type { AppUpdateInstallResult } from "../../shared/app-update";
 import {
-  DEFAULT_MODEL_PRESET,
-  DEFAULT_NOTIFICATION_PREFERENCES,
-  DEFAULT_TOOL_VIEW_MODE,
-} from "../../shared/agent-contract";
-import {
-  DEFAULT_DESKTOP_INTEGRATION,
+  parseDesktopIntegration,
   type DesktopIntegrationPreferences,
 } from "../../shared/desktop-integration";
-import type { EnvironmentCheckRow } from "../../shared/environment-check";
+import { launchCheckSatisfied, type EnvironmentReport } from "../../shared/environment-check";
 import type { ProjectCommandRules } from "../../shared/command-rules";
 import {
-  createNativeCommandRulesStore,
-  type NativeCommandRulesStore,
-} from "./command-rules-store";
-import {
+  DEFAULT_PROJECT_SETTINGS,
+  isDefaultProjectSettings,
   parseProjectSettings,
   projectSettingsFault,
   type ProjectSettings,
@@ -42,11 +43,46 @@ import {
   type GjcSetting,
   type GjcSettingChange,
 } from "../../shared/gjc-settings";
+import type { SystemInfo } from "../../shared/settings-ipc";
+import {
+  createNativeCommandRulesStore,
+  type NativeCommandRulesStore,
+} from "./command-rules-store";
+import {
+  appUpdateFetcher,
+  createAnnouncedVersionStore,
+  installableStatus,
+  NativeAppUpdateMonitor,
+} from "./native-app-updates";
+import { nativeConfirm, type NativeConfirm } from "./native-confirm";
+import {
+  checkAttachmentFiles,
+  checkAttachmentImages,
+  MAX_FILES_PER_MESSAGE,
+  MAX_IMAGES_PER_MESSAGE,
+  NativeAttachmentLedger,
+} from "./native-guards";
+import { checkEnvironment, nativeEnvironmentContext } from "./native-environment-check";
+import { hostText, setHostLanguage } from "./native-host-text";
+import {
+  agentPreferencePaths,
+  applyValidatedPreferences,
+  firstRunToolView,
+  nativePathInspector,
+  parsePreferences,
+  parseNewSessionChoice,
+  parseProjectSettingsDocument,
+  preferencePaths,
+  preferencesDocument,
+  projectSettingsDocument,
+  validAgentPreferenceChange,
+  validatePreferences,
+  validWorkspaceLabel,
+  type PathInspector,
+} from "./native-settings-model";
 import {
   nativeDataDir,
   nativeInspectWorkspace,
-  nativeOmpConfig,
-  nativeOmpVersion,
   nativeRevealDataFolder,
   nativeSaveAttachment,
   nativeSmokeMode,
@@ -54,6 +90,7 @@ import {
   nativeStoreWrite,
   nativeWorkspace,
 } from "./native-bridge";
+import { quickInputShortcutStatus } from "./tauri-quick-input-bridge";
 
 const PREFERENCES_KEY = "peacock-native:preferences";
 const PROJECT_SETTINGS_KEY = "peacock-native:project-settings";
@@ -61,9 +98,11 @@ const ENVIRONMENT_KEY = "peacock-native:environment";
 const PREFERENCES_FILE = "preferences.json";
 const PROJECT_SETTINGS_FILE = "project-settings.json";
 const ENVIRONMENT_FILE = "environment-state.json";
+const GJC_SETTINGS_TIMEOUT_MS = 30_000;
+const PROJECT_PATH_LIMIT = 4096;
+const SETUP_SCRIPT_DETAIL_LIMIT = 1500;
 
 const fallbackStore = new Map<string, string>();
-const fileQueues = new Map<string, Promise<void>>();
 
 function readText(key: string): string | null {
   try {
@@ -81,70 +120,10 @@ function writeText(key: string, value: string): void {
       return;
     }
   } catch {
+    fallbackStore.set(key, value);
+    return;
   }
   fallbackStore.set(key, value);
-}
-
-function writeJson(key: string, value: unknown): void {
-  try {
-    writeText(key, JSON.stringify(value));
-  } catch {
-  }
-}
-
-function scheduleFileWrite(file: string, content: string): Promise<void> {
-  const operation = (fileQueues.get(file) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(() => nativeStoreWrite(file, content));
-  fileQueues.set(
-    file,
-    operation.then(
-      () => undefined,
-      () => undefined,
-    ),
-  );
-  return operation;
-}
-
-async function loadStoredJson<T>(file: string, key: string): Promise<T | undefined> {
-  const raw = await nativeStoreRead(file);
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-    }
-  }
-  const local = readText(key);
-  if (local) {
-    let parsed: T | undefined;
-    let valid = false;
-    try {
-      parsed = JSON.parse(local) as T;
-      valid = true;
-    } catch {
-    }
-    if (valid) {
-      await scheduleFileWrite(file, JSON.stringify(parsed));
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
-function defaultPreferences(): AgentControlPreferences {
-  return {
-    workspace: "",
-    workspaceLabel: "",
-    modelPreset: DEFAULT_MODEL_PRESET,
-    permissionHandling: "prompt",
-    agents: {},
-    notificationPreferences: DEFAULT_NOTIFICATION_PREFERENCES,
-    desktopIntegration: DEFAULT_DESKTOP_INTEGRATION,
-    language: "ko",
-    toolViewMode: DEFAULT_TOOL_VIEW_MODE,
-    runningSubmission: "queue",
-    thoughtsExpanded: false,
-  };
 }
 
 async function readFileData(file: File): Promise<string> {
@@ -166,82 +145,231 @@ export function attachmentNativePath(attachment: FileAttachment): string | undef
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function confirmDestructive(message: string, unavailable: string): void {
-  const confirm =
-    typeof window !== "undefined" && typeof window.confirm === "function"
-      ? window.confirm.bind(window)
-      : undefined;
-  if (!confirm) throw new Error(unavailable);
-  if (!confirm(message)) throw new Error("Operation cancelled");
+interface StoredDocument {
+  found: boolean;
+  value?: unknown;
+}
+
+export interface TauriSettingsBridgeOptions {
+  invokeNative?: typeof invoke;
+  readStore?: (file: string) => Promise<string | null>;
+  writeStore?: (file: string, content: string) => Promise<void>;
+  defaultWorkspace?: () => Promise<string>;
+  inspectPaths?: PathInspector;
+  confirm?: NativeConfirm;
+  attachments?: NativeAttachmentLedger;
+  saveAttachment?: typeof nativeSaveAttachment;
+  resolveProjectRoot?: (path: string) => Promise<string>;
+  appVersion?: () => Promise<string>;
+  smokeMode?: () => Promise<boolean>;
+  packaged?: () => Promise<boolean>;
+  appUpdates?: Pick<NativeAppUpdateMonitor, "status" | "check">;
+  onDesktopIntegration?: (preferences: DesktopIntegrationPreferences) => void | Promise<void>;
+  onLanguage?: (language: UiLanguage) => void;
+  onPreferencesSaved?: (
+    saved: AgentControlPreferences,
+    previous: AgentControlPreferences,
+  ) => Promise<boolean>;
+  onGjcUpdated?: () => Promise<void>;
+  onGjcSettingsApplied?: (changes: readonly GjcSettingChange[]) => Promise<void>;
+  onViewedSession?: (sessionId: string | null) => void;
+  runGjc?: (args: string[]) => Promise<string>;
+  onError?: (message: string, error: unknown) => void;
+}
+
+export type TauriSettingsBridge = SettingsDesktopBridge & {
+  applyModelPreset(modelPreset: string): Promise<AgentControlPreferences>;
+};
+
+function gjcSettingChanges(value: unknown): GjcSettingChange[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 100)
+    throw new Error("GJC setting changes must be a non-empty list");
+  return value.map((entry) => {
+    const { key, value: setting } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof key !== "string" || !/^[A-Za-z0-9_.-]+$/u.test(key))
+      throw new Error("Invalid GJC setting key");
+    if (typeof setting !== "boolean" && !(typeof setting === "number" && Number.isFinite(setting)))
+      throw new Error(`Invalid value for GJC setting ${key}`);
+    return { key, value: setting };
+  });
+}
+
+function validProjectPath(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    !value.startsWith("/") ||
+    value.length > PROJECT_PATH_LIMIT ||
+    /[\0\r\n]/u.test(value)
+  )
+    throw new Error("Project path is invalid");
+  return value;
+}
+
+function copySettings(settings: Readonly<ProjectSettings>): ProjectSettings {
+  return { ...settings, copyFiles: [...settings.copyFiles] };
 }
 
 export function createTauriSettingsBridge(
   commandRules: NativeCommandRulesStore = createNativeCommandRulesStore(),
-): SettingsDesktopBridge {
+  options: TauriSettingsBridgeOptions = {},
+): TauriSettingsBridge {
+  const invokeNative = options.invokeNative ?? invoke;
+  const readStore = options.readStore ?? nativeStoreRead;
+  const writeStore = options.writeStore ?? nativeStoreWrite;
+  const ask = options.confirm ?? nativeConfirm;
+  const attachments = options.attachments ?? new NativeAttachmentLedger();
+  const saveAttachment = options.saveAttachment ?? nativeSaveAttachment;
+  const defaultWorkspace = options.defaultWorkspace ?? (() => nativeWorkspace().catch(() => ""));
+  const inspectPaths = options.inspectPaths ?? nativePathInspector(invokeNative);
+  const appVersion = options.appVersion ?? (() => getVersion());
+  const smokeMode = options.smokeMode ?? nativeSmokeMode;
+  const reportError = options.onError ?? ((message, error) => console.error(message, error));
+  const resolveProjectRoot = options.resolveProjectRoot ?? (async (path: string) => path);
+  const packaged =
+    options.packaged ??
+    (async () => (await invokeNative<unknown>("native_app_packaged", {})) === true);
+  const runGjc =
+    options.runGjc ??
+    (async (args: string[]) => {
+      const output = await invokeNative<unknown>("native_gjc_run", {
+        args,
+        timeoutMs: GJC_SETTINGS_TIMEOUT_MS,
+      });
+      if (typeof output !== "string") throw new Error("GJC returned an invalid response");
+      return output;
+    });
+  const announced = createAnnouncedVersionStore(readStore, writeStore);
+  const appUpdates =
+    options.appUpdates ??
+    new NativeAppUpdateMonitor({
+      currentVersion: "",
+      fetchStatus: async () =>
+        appUpdateFetcher({
+          currentVersion: await appVersion(),
+          invokeNative,
+          onError: (error) => reportError("App update check failed", error),
+        })(),
+      announced,
+      notify: async () => undefined,
+      onError: reportError,
+    });
+
+  const queues = new Map<string, Promise<void>>();
   let preferences: AgentControlPreferences | undefined;
   let preferencesLoading: Promise<AgentControlPreferences> | undefined;
-  let projectMap: Record<string, ProjectSettings> | undefined;
-  let projectLoading: Promise<Record<string, ProjectSettings>> | undefined;
-  let environmentState: { environmentReady?: boolean } | undefined;
-  let environmentLoading: Promise<{ environmentReady?: boolean }> | undefined;
-  let appUpdate: AppUpdateStatus | undefined;
+  let preferencesLock: Promise<unknown> = Promise.resolve();
+  let projectMap: Map<string, ProjectSettings> | undefined;
+  let projectLoading: Promise<Map<string, ProjectSettings>> | undefined;
+  let projectLock: Promise<unknown> = Promise.resolve();
+  let environmentReady: boolean | undefined;
+  let environmentLoading: Promise<boolean> | undefined;
 
-  const workspaceLabel = (workspace: string): string => {
-    const trimmed = workspace.replace(/[\\/]+$/u, "");
-    const parts = trimmed.split(/[\\/]/u).filter(Boolean);
-    return parts.length <= 2 ? trimmed : `…/${parts.slice(-2).join("/")}`;
+  const scheduleFileWrite = (file: string, content: string): Promise<void> => {
+    const operation = (queues.get(file) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => writeStore(file, content));
+    queues.set(
+      file,
+      operation.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    return operation;
+  };
+
+  const mirror = (key: string, value: string): void => {
+    try {
+      writeText(key, value);
+    } catch (error) {
+      reportError("Settings mirror write failed", error);
+    }
+  };
+
+  const loadDocument = async (file: string, key: string): Promise<StoredDocument> => {
+    const raw = await readStore(file);
+    if (typeof raw === "string") {
+      try {
+        return { found: true, value: JSON.parse(raw) as unknown };
+      } catch (error) {
+        reportError(`${file} is not valid JSON`, error);
+      }
+    }
+    const local = readText(key);
+    if (local) {
+      try {
+        const value = JSON.parse(local) as unknown;
+        await scheduleFileWrite(file, local);
+        return { found: true, value };
+      } catch (error) {
+        reportError(`Local copy of ${file} is not valid JSON`, error);
+      }
+    }
+    return { found: typeof raw === "string" };
+  };
+
+  const exclusive = <T>(lock: "preferences" | "projects", task: () => Promise<T>): Promise<T> => {
+    const previous = lock === "preferences" ? preferencesLock : projectLock;
+    const run = previous.then(task, task);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    if (lock === "preferences") preferencesLock = settled;
+    else projectLock = settled;
+    return run;
+  };
+
+  const confirmDestructive = async (message: string, detail?: string): Promise<void> => {
+    if ((await ask(message, detail)) !== true) throw new Error("Operation cancelled");
   };
 
   const ensurePreferences = async (): Promise<AgentControlPreferences> => {
     if (preferences) return preferences;
-    preferencesLoading ??= loadStoredJson<Partial<AgentControlPreferences>>(
-      PREFERENCES_FILE,
-      PREFERENCES_KEY,
-    ).then(
-      (stored) => {
-        const defaults = defaultPreferences();
-        const merged: AgentControlPreferences = {
-          ...defaults,
-          ...(stored ?? {}),
-          notificationPreferences:
-            stored?.notificationPreferences ?? defaults.notificationPreferences,
-          desktopIntegration: stored?.desktopIntegration ?? defaults.desktopIntegration,
-          agents: stored?.agents ?? defaults.agents,
-        };
-        preferences = merged;
-        return merged;
-      },
-      (error: unknown) => {
-        preferencesLoading = undefined;
-        throw error;
-      },
-    );
+    preferencesLoading ??= (async () => {
+      const [document, workspace] = await Promise.all([
+        loadDocument(PREFERENCES_FILE, PREFERENCES_KEY),
+        defaultWorkspace(),
+      ]);
+      const facts = await inspectPaths(preferencePaths(document.value, workspace));
+      const parsed = parsePreferences(
+        document.value,
+        workspace,
+        facts,
+        firstRunToolView(document.found),
+      );
+      preferences = parsed;
+      return parsed;
+    })().catch((error: unknown) => {
+      preferencesLoading = undefined;
+      throw error;
+    });
     return preferencesLoading;
   };
 
   const writePreferences = async (next: AgentControlPreferences): Promise<void> => {
-    await scheduleFileWrite(PREFERENCES_FILE, JSON.stringify(next));
+    const document = preferencesDocument(next);
+    await scheduleFileWrite(PREFERENCES_FILE, document);
     preferences = next;
-    writeJson(PREFERENCES_KEY, next);
+    mirror(PREFERENCES_KEY, document);
   };
 
-  const update = async (
-    change: Partial<AgentControlPreferences>,
-  ): Promise<AgentControlPreferences> => {
-    const current = await ensurePreferences();
-    const next = { ...current, ...change };
-    await writePreferences(next);
-    return next;
-  };
+  const mutate = <T>(
+    change: (current: AgentControlPreferences) => Promise<AgentControlPreferences> | AgentControlPreferences,
+    result: (saved: AgentControlPreferences) => T,
+  ): Promise<T> =>
+    exclusive("preferences", async () => {
+      const current = await ensurePreferences();
+      const next = await change(current);
+      await writePreferences(next);
+      return result(next);
+    });
 
-  const ensureProjectMap = async (): Promise<Record<string, ProjectSettings>> => {
+  const ensureProjectMap = async (): Promise<Map<string, ProjectSettings>> => {
     if (projectMap) return projectMap;
-    projectLoading ??= loadStoredJson<Record<string, ProjectSettings>>(
-      PROJECT_SETTINGS_FILE,
-      PROJECT_SETTINGS_KEY,
-    ).then(
-      (stored) => {
-        projectMap = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+    projectLoading ??= loadDocument(PROJECT_SETTINGS_FILE, PROJECT_SETTINGS_KEY).then(
+      (document) => {
+        projectMap = parseProjectSettingsDocument(document.value);
         return projectMap;
       },
       (error: unknown) => {
@@ -252,28 +380,18 @@ export function createTauriSettingsBridge(
     return projectLoading;
   };
 
-  const entriesFrom = (
-    map: Record<string, ProjectSettings>,
-  ): ProjectSettingsEntry[] =>
-    Object.entries(map)
-      .map(([root, settings]) => ({ root, settings: parseProjectSettings(settings) }))
+  const entriesFrom = (map: ReadonlyMap<string, ProjectSettings>): ProjectSettingsEntry[] =>
+    [...map]
+      .map(([root, settings]) => ({ root, settings: copySettings(settings) }))
       .sort((left, right) => left.root.localeCompare(right.root));
 
-  const projectEntries = async (): Promise<ProjectSettingsEntry[]> =>
-    entriesFrom(await ensureProjectMap());
-
-  const ensureEnvironmentState = async (): Promise<{ environmentReady?: boolean }> => {
-    if (environmentState) return environmentState;
-    environmentLoading ??= loadStoredJson<{ environmentReady?: boolean }>(
-      ENVIRONMENT_FILE,
-      ENVIRONMENT_KEY,
-    ).then(
-      (stored) => {
-        environmentState =
-          stored && typeof stored === "object" && stored.environmentReady === true
-            ? { environmentReady: true }
-            : {};
-        return environmentState;
+  const ensureEnvironmentReady = async (): Promise<boolean> => {
+    if (environmentReady !== undefined) return environmentReady;
+    environmentLoading ??= loadDocument(ENVIRONMENT_FILE, ENVIRONMENT_KEY).then(
+      (document) => {
+        const value = document.value as { environmentReady?: unknown } | undefined;
+        environmentReady = value?.environmentReady === true;
+        return environmentReady;
       },
       (error: unknown) => {
         environmentLoading = undefined;
@@ -284,36 +402,40 @@ export function createTauriSettingsBridge(
   };
 
   const markEnvironmentReady = async (): Promise<void> => {
-    const current = await ensureEnvironmentState();
-    if (current.environmentReady) return;
-    const next = { ...current, environmentReady: true };
-    await scheduleFileWrite(ENVIRONMENT_FILE, JSON.stringify(next));
-    environmentState = next;
-    writeJson(ENVIRONMENT_KEY, next);
+    if (await ensureEnvironmentReady()) return;
+    const document = JSON.stringify({ environmentReady: true });
+    await scheduleFileWrite(ENVIRONMENT_FILE, document);
+    environmentReady = true;
+    mirror(ENVIRONMENT_KEY, document);
   };
+
+  const listGjcSettingsFromGjc = async (): Promise<GjcSetting[]> =>
+    editableGjcSettings(JSON.parse(await runGjc(["config", "list", "--json"])));
+
+  const validateForSave = async (
+    candidate: unknown,
+  ): Promise<AgentControlPreferences> => {
+    const workspace = await defaultWorkspace();
+    const facts = await inspectPaths(preferencePaths(candidate, workspace));
+    return validatePreferences(candidate, workspace, facts);
+  };
+
+  const persistValidated = (validated: AgentControlPreferences) =>
+    mutate(
+      (current) => applyValidatedPreferences(current, validated),
+      (saved) => saved,
+    );
+
+  const notifySaved = async (
+    saved: AgentControlPreferences,
+    previous: AgentControlPreferences,
+  ): Promise<boolean> => (await options.onPreferencesSaved?.(saved, previous)) ?? false;
 
   const readRules = (): Promise<ProjectCommandRules[]> => commandRules.list();
 
-  const listGjcSettingsFromOmp = async (): Promise<GjcSetting[]> => {
-    const stdout = await nativeOmpConfig(["list", "--json"]);
-    return editableGjcSettings(JSON.parse(stdout));
-  };
-
   return {
-    getPreferences: async () => {
-      let current = await ensurePreferences();
-      if (!current.workspace) {
-        const workspace = await nativeWorkspace().catch(() => "");
-        if (workspace) {
-          current = {
-            ...current,
-            workspace,
-            workspaceLabel: current.workspaceLabel || workspaceLabel(workspace),
-          };
-          await writePreferences(current);
-        }
-      }
-      return current;
+    async getPreferences() {
+      return ensurePreferences();
     },
     async chooseWorkspace(currentPath: string): Promise<string | null> {
       const selected = await open({
@@ -325,182 +447,241 @@ export function createTauriSettingsBridge(
       return typeof selected === "string" ? selected : null;
     },
     async inspectWorkspace(workspace: string) {
-      const inspection = await nativeInspectWorkspace(workspace).catch(() => ({
-        broad: false,
-        git: false,
-      }));
-      const project = (await ensureProjectMap())[workspace];
-      const settings = project ? parseProjectSettings(project) : undefined;
-      return {
-        ...inspection,
-        ...(inspection.git && settings?.newSessionWorktree
-          ? { newSessionWorktreeRoot: workspace }
-          : {}),
-      };
+      if (typeof workspace !== "string" || !workspace.startsWith("/"))
+        return { broad: false, git: false };
+      const inspection = await nativeInspectWorkspace(workspace);
+      if (!inspection.git) return inspection;
+      try {
+        const root = await resolveProjectRoot(workspace);
+        const settings = (await ensureProjectMap()).get(root);
+        return {
+          ...inspection,
+          ...(settings?.newSessionWorktree ? { newSessionWorktreeRoot: root } : {}),
+        };
+      } catch (error) {
+        reportError("Project settings lookup failed", error);
+        return inspection;
+      }
     },
     isNativeFile: (file: File) => Boolean(file && typeof file.arrayBuffer === "function"),
     async prepareImages(files: File[]): Promise<ImageAttachment[]> {
+      checkAttachmentImages(files);
       return Promise.all(
         files.map(async (file) => {
           const data = await readFileData(file);
-          const token = `native-image-${crypto.randomUUID()}`;
           return {
             id: `native-image-${crypto.randomUUID()}`,
             name: file.name,
             mimeType: file.type || "image/png",
-            token,
+            token: `native-image-${crypto.randomUUID()}`,
             data,
           };
         }),
       );
     },
     async prepareFiles(files: File[]): Promise<FileAttachment[]> {
+      const named = files.filter((file) => file.name);
+      checkAttachmentFiles(named);
       const prepared: TauriFileAttachment[] = [];
-      for (const file of files) {
-        if (!file.name) continue;
-        const data = await readFileData(file);
-        const dot = file.name.lastIndexOf(".");
-        const extension = dot > 0 ? file.name.slice(dot + 1) : null;
-        const nativePath = await nativeSaveAttachment(file.name, extension, data);
-        prepared.push({
-          id: `native-file-${crypto.randomUUID()}`,
-          name: file.name,
-          mimeType: file.type || "application/octet-stream",
-          size: file.size,
-          token: `native-file-${crypto.randomUUID()}`,
-          nativePath,
-        });
+      try {
+        for (const file of named) {
+          const data = await readFileData(file);
+          const dot = file.name.lastIndexOf(".");
+          const extension = dot > 0 ? file.name.slice(dot + 1) : null;
+          const nativePath = await saveAttachment(file.name, extension, data);
+          const token = `native-file-${crypto.randomUUID()}`;
+          attachments.track(token, nativePath);
+          prepared.push({
+            id: `native-file-${crypto.randomUUID()}`,
+            name: file.name,
+            mimeType: file.type || "application/octet-stream",
+            size: file.size,
+            token,
+            nativePath,
+          });
+        }
+      } catch (error) {
+        await attachments
+          .discard(prepared.map((attachment) => attachment.token))
+          .catch((cause: unknown) => reportError("Attachment cleanup failed", cause));
+        throw error;
       }
       return prepared;
     },
-    async discardAttachments() {
-      return undefined;
+    async discardAttachments(tokens: string[]) {
+      if (
+        !Array.isArray(tokens) ||
+        tokens.length === 0 ||
+        tokens.length > MAX_IMAGES_PER_MESSAGE + MAX_FILES_PER_MESSAGE ||
+        tokens.some((token) => typeof token !== "string" || !/^[A-Za-z0-9_-]{1,200}$/u.test(token))
+      )
+        throw new Error("첨부 권한이 올바르지 않습니다");
+      await attachments.discard([...new Set(tokens)]);
     },
     async setWorkspaceLabel(label: string) {
-      await update({ workspaceLabel: label });
-      return label;
+      const workspaceLabel = validWorkspaceLabel(label);
+      return mutate(
+        (current) => ({ ...current, workspaceLabel }),
+        (saved) => saved.workspaceLabel,
+      );
     },
     async confirm(message: string, detail?: string) {
-      return window.confirm(detail ? `${message}\n\n${detail}` : message);
+      return (await ask(message, detail)) === true;
     },
     async setThoughtsExpanded(expanded: boolean) {
-      await update({ thoughtsExpanded: expanded });
-      return expanded;
+      if (typeof expanded !== "boolean")
+        throw new Error("Thought card expansion must be a boolean");
+      return mutate(
+        (current) => ({ ...current, thoughtsExpanded: expanded }),
+        (saved) => saved.thoughtsExpanded,
+      );
     },
     async setToolViewMode(mode: ToolViewMode) {
-      await update({ toolViewMode: mode });
-      return mode;
+      if (!isToolViewMode(mode))
+        throw new Error("Tool view mode must be reader, basic, reasoning, or detailed");
+      return mutate(
+        (current) => ({ ...current, toolViewMode: mode }),
+        (saved) => saved.toolViewMode,
+      );
     },
     async setNotificationPreferences(next: NotificationPreferences) {
-      await update({ notificationPreferences: next });
-      return next;
+      const notificationPreferences = parseNotificationPreferences(next);
+      return mutate(
+        (current) => ({ ...current, notificationPreferences }),
+        (saved) => saved.notificationPreferences,
+      );
     },
     async setDesktopIntegration(next: DesktopIntegrationPreferences) {
-      await update({ desktopIntegration: next });
-      return next;
+      if (!next || typeof next !== "object" || Array.isArray(next))
+        throw new Error("Desktop integration settings must be an object");
+      const desktopIntegration = parseDesktopIntegration(next);
+      const saved = await mutate(
+        (current) => ({ ...current, desktopIntegration }),
+        (value) => value.desktopIntegration,
+      );
+      await options.onDesktopIntegration?.(saved);
+      return saved;
     },
     async setLanguage(language: UiLanguage) {
-      await update({ language });
-      return language;
+      if (language !== "ko" && language !== "en") throw new Error("UI language must be ko or en");
+      const saved = await mutate(
+        (current) => ({ ...current, language }),
+        (value) => value.language,
+      );
+      setHostLanguage(saved);
+      options.onLanguage?.(saved);
+      return saved;
     },
     async setRunningSubmission(value: "queue" | "steer") {
-      await update({ runningSubmission: value });
-      return value;
+      if (value !== "queue" && value !== "steer")
+        throw new Error("Running submission must be queue or steer");
+      return mutate(
+        (current) => ({ ...current, runningSubmission: value }),
+        (saved) => saved.runningSubmission,
+      );
     },
     async setNewSession(value: NewSessionChoice | null) {
-      await update({ newSession: value ?? undefined });
-      return value;
+      if (value === null)
+        return mutate(
+          (current) => {
+            const { newSession: _forgotten, ...rest } = current;
+            return rest;
+          },
+          () => null,
+        );
+      const newSession = parseNewSessionChoice(value);
+      if (!newSession) throw new Error("New session must name an agent and a screen it has");
+      return mutate(
+        (current) => ({ ...current, newSession }),
+        () => newSession,
+      );
     },
     async setAgentPreferences(
       agentKind: AgentKindId,
       value: AgentPreferences,
     ): Promise<AgentPreferencesMap> {
-      const current = await ensurePreferences();
-      const agents = { ...current.agents, [agentKind]: value };
-      await update({ agents });
-      return agents;
+      const facts = await inspectPaths(agentPreferencePaths(value));
+      return mutate(
+        (current) => ({
+          ...current,
+          agents: validAgentPreferenceChange(current.agents, agentKind, value, facts),
+        }),
+        (saved) => ({ ...saved.agents }),
+      );
     },
-    async setViewedSession() {
-      return undefined;
+    async setViewedSession(sessionId: string | null) {
+      if (sessionId !== null && (typeof sessionId !== "string" || !sessionId))
+        throw new Error("Viewed session must be a session ID or null");
+      options.onViewedSession?.(sessionId);
     },
     async savePreferences(next: AgentControlPreferences) {
-      const saved = { ...defaultPreferences(), ...next };
-      await writePreferences(saved);
-      return { preferences: saved, runtimeReconnected: false };
+      const validated = await validateForSave(next);
+      await confirmDestructive(
+        "런타임 설정을 적용할까요? GJC 연결이 다시 시작될 수 있습니다.",
+        `${validated.workspace} · ${validated.modelPreset} · ${validated.permissionHandling}`,
+      );
+      const previous = await ensurePreferences();
+      const saved = await persistValidated(validated);
+      return { preferences: saved, runtimeReconnected: await notifySaved(saved, previous) };
+    },
+    async applyModelPreset(modelPreset: string) {
+      const current = await ensurePreferences();
+      const validated = await validateForSave({ ...current, modelPreset });
+      const saved = await persistValidated(validated);
+      await notifySaved(saved, current);
+      return saved;
     },
     async getAppUpdateStatus() {
-      if (appUpdate) return appUpdate;
-      return {
-        state: "unchecked" as const,
-        currentVersion: await getVersion().catch(() => "0.1.0"),
-      };
+      return installableStatus(appUpdates.status(), await packaged());
     },
     async checkAppUpdate() {
-      const currentVersion = await getVersion().catch(() => "0.1.0");
-      try {
-        const status = await invoke<AppUpdateStatus>("native_app_update_check");
-        appUpdate = status;
-        return status;
-      } catch {
-        const status: AppUpdateStatus = {
-          state: "unknown",
-          currentVersion,
-          reason: "unreachable",
-          checkedAtMs: Date.now(),
-        };
-        appUpdate = status;
-        return status;
-      }
+      const status = await appUpdates.check({ notify: false });
+      return installableStatus(status, await packaged());
     },
-    async installAppUpdate() {
-      confirmDestructive(
+    async installAppUpdate(): Promise<AppUpdateInstallResult> {
+      if (!(await packaged())) throw new Error("이 빌드에서는 앱 업데이트를 설치할 수 없습니다.");
+      await confirmDestructive(
         "Peacock을 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.",
-        "이 빌드에서는 앱 업데이트를 설치할 수 없습니다.",
       );
-      const result = await invoke<AppUpdateInstallResult>("native_app_update_install");
-      appUpdate = undefined;
-      return result;
+      return invokeNative<AppUpdateInstallResult>("native_app_update_install", {});
     },
     async checkGjcUpdate() {
-      return invoke<GjcUpdateStatus>("native_gjc_update_check");
+      return invokeNative<GjcUpdateStatus>("native_gjc_update_check", {});
     },
     async installGjcUpdate() {
-      confirmDestructive(
-        "GJC를 업데이트할까요? 업데이트 후 GJC runtime이 다시 연결됩니다.",
-        "이 빌드에서는 GJC를 업데이트할 수 없습니다.",
-      );
-      return invoke<GjcUpdateStatus>("native_gjc_update_install");
+      await confirmDestructive("GJC를 업데이트할까요? 업데이트 후 GJC runtime이 다시 연결됩니다.");
+      const status = await invokeNative<GjcUpdateStatus>("native_gjc_update_install", {});
+      await options.onGjcUpdated?.();
+      return status;
     },
-    async checkEnvironment() {
-      let version = "";
-      let available = true;
-      try {
-        version = await nativeOmpVersion();
-      } catch {
-        available = false;
-      }
-      const rows: EnvironmentCheckRow[] = [
-        available
-          ? { id: "gjc", required: true, status: "ok", detail: version.trim() || "omp" }
-          : {
-              id: "gjc",
-              required: true,
-              status: "missing",
-              problem: "not-found",
-              fix: "omp를 설치하고 PATH 또는 OMP_PATH에 추가하세요",
-            },
-      ];
-      if (available) await markEnvironmentReady();
-      return { rows, ready: available, checkedAtMs: Date.now() };
+    async checkEnvironment(): Promise<EnvironmentReport> {
+      const current = await ensurePreferences();
+      const report = await checkEnvironment(
+        nativeEnvironmentContext({
+          modelPreset: current.modelPreset,
+          gjcRequired: current.newSession?.agentKind === "gjc",
+          invokeNative,
+        }),
+      );
+      if (launchCheckSatisfied(report.rows)) await markEnvironmentReady();
+      return report;
     },
     async listGjcSettings() {
-      return listGjcSettingsFromOmp();
+      return listGjcSettingsFromGjc();
     },
     async applyGjcSettings(changes: GjcSettingChange[]) {
-      const offered = new Map(
-        (await listGjcSettingsFromOmp()).map((setting) => [setting.key, setting]),
+      const parsed = gjcSettingChanges(changes);
+      await confirmDestructive(
+        "GJC 설정을 바꿀까요?",
+        [
+          hostText("터미널의 GJC에도 같이 적용됩니다."),
+          parsed.map((change) => `${change.key} = ${change.value}`).join("\n"),
+        ].join("\n\n"),
       );
-      for (const change of changes) {
+      const offered = new Map(
+        (await listGjcSettingsFromGjc()).map((setting) => [setting.key, setting]),
+      );
+      for (const change of parsed) {
         const setting = offered.get(change.key);
         if (!setting) throw new Error(`GJC setting ${change.key} cannot be changed here`);
         if (
@@ -509,47 +690,89 @@ export function createTauriSettingsBridge(
         )
           throw new Error(`GJC setting ${change.key} needs a ${setting.type}`);
       }
-      for (const change of changes)
-        await nativeOmpConfig(["set", change.key, String(change.value)]);
-      return listGjcSettingsFromOmp();
+      for (const change of parsed)
+        await runGjc(["config", "set", change.key, String(change.value)]);
+      const listing = await listGjcSettingsFromGjc();
+      await options.onGjcSettingsApplied?.(parsed);
+      return listing;
     },
     async listCommandRules() {
       return readRules();
     },
-    async getSystemInfo() {
-      const appVersion = await getVersion().catch(() => "0.1.0");
-      const userData = await nativeDataDir().catch(() => "");
-      return { appVersion, userData };
+    async getSystemInfo(): Promise<SystemInfo> {
+      const [version, userData, legacy] = await Promise.all([
+        appVersion(),
+        nativeDataDir(),
+        invokeNative<unknown>("native_legacy_info", {}),
+      ]);
+      const info = (legacy && typeof legacy === "object" ? legacy : {}) as Record<string, unknown>;
+      const record = (info.migration ?? undefined) as Record<string, unknown> | undefined;
+      const migratedAt = record && typeof record.migratedAtMs === "number" ? record.migratedAtMs : undefined;
+      const migration =
+        record && typeof record.from === "string" && migratedAt !== undefined
+          ? {
+              from: record.from,
+              migratedAt: new Date(migratedAt).toISOString(),
+              files: Number(record.files) || 0,
+              bytes: Number(record.bytes) || 0,
+            }
+          : undefined;
+      return {
+        appVersion: version,
+        userData,
+        ...(migration ? { migration } : {}),
+        ...(typeof info.legacyUserData === "string" ? { legacyUserData: info.legacyUserData } : {}),
+        ...legacyImportNotesOf(info.legacyImport),
+      };
     },
     async revealDataFolder() {
       await nativeRevealDataFolder();
     },
     async removeCommandRule(root: string, prefix: string) {
+      if (typeof root !== "string" || !root || root.length > PROJECT_PATH_LIMIT)
+        throw new Error("Command rule project is invalid");
+      if (typeof prefix !== "string" || !prefix || prefix.length > 200)
+        throw new Error("Command rule prefix is invalid");
       return commandRules.remove(root, prefix);
     },
     async listProjectSettings() {
-      return projectEntries();
+      return entriesFrom(await ensureProjectMap());
     },
     async setProjectSettings(projectPath: string, settings: ProjectSettings) {
+      const path = validProjectPath(projectPath);
       const fault = projectSettingsFault(settings);
       if (fault) throw new Error(fault);
-      const current = await ensureProjectMap();
-      const next = {
-        ...current,
-        [projectPath]: parseProjectSettings(settings),
-      };
-      await scheduleFileWrite(PROJECT_SETTINGS_FILE, JSON.stringify(next));
-      projectMap = next;
-      writeJson(PROJECT_SETTINGS_KEY, next);
-      return entriesFrom(next);
+      const next = parseProjectSettings(settings);
+      return exclusive("projects", async () => {
+        const root = await resolveProjectRoot(path);
+        const current = await ensureProjectMap();
+        const previous = current.get(root) ?? DEFAULT_PROJECT_SETTINGS;
+        if (next.setupScript && next.setupScript !== previous.setupScript) {
+          await confirmDestructive(
+            "setup 스크립트를 저장할까요? 이 프로젝트의 새 worktree를 만들 때마다 실행됩니다.",
+            `${path}\n\n${
+              next.setupScript.length > SETUP_SCRIPT_DETAIL_LIMIT
+                ? `${next.setupScript.slice(0, SETUP_SCRIPT_DETAIL_LIMIT)}…`
+                : next.setupScript
+            }`,
+          );
+        }
+        const updated = new Map(current);
+        if (isDefaultProjectSettings(next)) updated.delete(root);
+        else updated.set(root, next);
+        const document = projectSettingsDocument(updated);
+        await scheduleFileWrite(PROJECT_SETTINGS_FILE, document);
+        projectMap = updated;
+        mirror(PROJECT_SETTINGS_KEY, document);
+        return entriesFrom(updated);
+      });
     },
     async environmentCheckDue() {
-      if (await nativeSmokeMode()) return false;
-      const state = await ensureEnvironmentState();
-      return state.environmentReady !== true;
+      if (await smokeMode()) return false;
+      return !(await ensureEnvironmentReady());
     },
     async quickInputShortcutStatus() {
-      return { state: "off" };
+      return quickInputShortcutStatus(invokeNative);
     },
   };
 }

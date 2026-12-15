@@ -28,6 +28,11 @@ const OUTCOME_LOCK_WAIT_MS: u64 = 30_000;
 const OUTCOME_LOCK_TRIES: u32 = 3;
 const DEFINITIONS_LOCK_RETRY_MS: u64 = 25;
 const KILL_GRACE: Duration = Duration::from_secs(5);
+const NATIVE_LABEL_PREFIX: &str = "dev.peacock.native.automation.";
+const LEGACY_LABEL_PREFIX: &str = "com.gajae.automation.";
+const OWNER_KEY: &str = "PeacockNativeOwner";
+const OWNER_VALUE: &str = "dev.peacock.native";
+const WORKER_FLAG: &str = "--run-automation";
 const LAST_STEP_NOTICE: &str = "마지막 스텝에서는 도구 없이 지금 가진 걸로 결과를 먼저, 못 한 것과 이유를 이어서 답하라.";
 
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -850,7 +855,7 @@ fn plist_for(label: &str, executable: &str, config: &str, schedule: &Value) -> S
         ScheduleKind::Daily => dictionary(schedule.hour, schedule.minute, None),
     };
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array><string>{}</string><string>--run-automation</string><string>{}</string></array><key>StartCalendarInterval</key>{}<key>RunAtLoad</key><false/></dict></plist>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>{OWNER_KEY}</key><string>{OWNER_VALUE}</string><key>ProgramArguments</key><array><string>{}</string><string>{WORKER_FLAG}</string><string>{}</string></array><key>StartCalendarInterval</key>{}<key>RunAtLoad</key><false/></dict></plist>",
         xml_escape(label),
         xml_escape(executable),
         xml_escape(config),
@@ -898,25 +903,71 @@ fn remove_file_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
+pub(crate) fn native_label(id: &str) -> String {
+    format!("{NATIVE_LABEL_PREFIX}{id}")
+}
+
+pub(crate) fn legacy_label(id: &str) -> String {
+    format!("{LEGACY_LABEL_PREFIX}{id}")
+}
+
+pub(crate) fn plist_is_native_owned(contents: &str) -> bool {
+    contents.contains(&format!("<key>{OWNER_KEY}</key>")) || contents.contains(WORKER_FLAG)
+}
+
+pub(crate) fn stale_plist(file_name: &str, contents: Option<&str>, keep: &HashSet<String>) -> bool {
+    let Some(stem) = file_name.strip_suffix(".plist") else {
+        return false;
+    };
+    if let Some(id) = stem.strip_prefix(NATIVE_LABEL_PREFIX) {
+        return !(safe_id(id) && keep.contains(id));
+    }
+    if stem.strip_prefix(LEGACY_LABEL_PREFIX).is_some() {
+        return contents.is_some_and(plist_is_native_owned);
+    }
+    false
+}
+
+async fn unload_and_remove(plist_path: &Path) {
+    if let Err(error) = run_launchctl(&["unload", &plist_path.to_string_lossy()]).await {
+        eprintln!("automation launchctl unload failed: {error}");
+    }
+    if let Err(error) = remove_file_if_exists(plist_path) {
+        eprintln!("automation plist cleanup failed: {error}");
+    }
+}
+
+async fn remove_legacy_native_plist(agents: &Path, id: &str) {
+    let legacy_path = agents.join(format!("{}.plist", legacy_label(id)));
+    let Ok(contents) = fs::read_to_string(&legacy_path) else {
+        return;
+    };
+    if plist_is_native_owned(&contents) {
+        unload_and_remove(&legacy_path).await;
+    }
+}
+
 async fn remove_launchd_file(dir: &Path, id: &str) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let label = format!("com.gajae.automation.{id}");
     if let Some(agents) = agents_dir() {
-        let plist_path = agents.join(format!("{label}.plist"));
+        let plist_path = agents.join(format!("{}.plist", native_label(id)));
         if plist_path.exists() {
-            if let Err(error) = run_launchctl(&["unload", &plist_path.to_string_lossy()]).await {
-                eprintln!("automation launchctl unload failed: {error}");
-            }
+            unload_and_remove(&plist_path).await;
         }
-        if let Err(error) = remove_file_if_exists(&plist_path) {
-            eprintln!("automation plist cleanup failed: {error}");
-        }
+        remove_legacy_native_plist(&agents, id).await;
     }
     if let Err(error) = remove_file_if_exists(&dir.join(format!("config-{id}.json"))) {
         eprintln!("automation worker config cleanup failed: {error}");
     }
+}
+
+fn worker_gjc_executable(dir: &Path) -> Option<PathBuf> {
+    let configured = dir
+        .parent()
+        .and_then(crate::host_exec::configured_gjc_from_dir);
+    crate::host_exec::resolve_gjc(configured.as_deref()).ok()
 }
 
 async fn sync_launchd(dir: &Path, item: &Value) -> Result<(), String> {
@@ -927,10 +978,11 @@ async fn sync_launchd(dir: &Path, item: &Value) -> Result<(), String> {
     if !safe_id(id) {
         return Err("invalid automation id".into());
     }
-    let label = format!("com.gajae.automation.{id}");
+    let label = native_label(id);
     let agents = agents_dir().ok_or_else(|| "LaunchAgents directory unavailable".to_string())?;
     fs::create_dir_all(&agents)
         .map_err(|error| format!("create LaunchAgents directory: {error}"))?;
+    remove_legacy_native_plist(&agents, id).await;
     let plist_path = agents.join(format!("{label}.plist"));
     let config_path = dir.join(format!("config-{id}.json"));
     let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(false);
@@ -948,12 +1000,9 @@ async fn sync_launchd(dir: &Path, item: &Value) -> Result<(), String> {
         "automationId": id,
         "directory": dir.to_string_lossy(),
     });
-    if let Ok(gjc) = crate::native_ops::resolve_gjc_executable() {
+    if let Some(gjc) = worker_gjc_executable(dir) {
         if let Some(object) = config.as_object_mut() {
-            object.insert(
-                "gjcExecutable".into(),
-                json!(gjc.to_string_lossy()),
-            );
+            object.insert("gjcExecutable".into(), json!(gjc.to_string_lossy()));
         }
     }
     atomic_write(
@@ -998,22 +1047,16 @@ async fn prune_launchd(dir: &Path, defs: &[Value]) {
         if let Ok(entries) = fs::read_dir(&agents) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(id) = name
-                    .strip_prefix("com.gajae.automation.")
-                    .and_then(|rest| rest.strip_suffix(".plist"))
-                else {
-                    continue;
-                };
-                if safe_id(id) && keep.contains(id) {
-                    continue;
-                }
                 let path = entry.path();
-                if let Err(error) = run_launchctl(&["unload", &path.to_string_lossy()]).await {
-                    eprintln!("automation stale launchctl unload failed: {error}");
+                let contents = if name.starts_with(LEGACY_LABEL_PREFIX) {
+                    fs::read_to_string(&path).ok()
+                } else {
+                    None
+                };
+                if !stale_plist(&name, contents.as_deref(), &keep) {
+                    continue;
                 }
-                if let Err(error) = remove_file_if_exists(&path) {
-                    eprintln!("automation stale plist cleanup failed: {error}");
-                }
+                unload_and_remove(&path).await;
             }
         }
     }
@@ -1034,6 +1077,29 @@ async fn prune_launchd(dir: &Path, defs: &[Value]) {
             }
         }
     }
+}
+
+pub async fn resync_all(app: &AppHandle) -> Result<usize, String> {
+    let dir = automation_dir(app)?;
+    let defs = read_defs(&dir)?;
+    for item in &defs {
+        if let Err(error) = sync_launchd(&dir, item).await {
+            eprintln!("automation launchd sync failed: {error}");
+        }
+    }
+    prune_launchd(&dir, &defs).await;
+    Ok(defs.len())
+}
+
+#[tauri::command]
+pub async fn native_automation_resync(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<usize, String> {
+    if window.label() != crate::lifecycle::MAIN_WINDOW {
+        return Err("Automations are only available from the main window".into());
+    }
+    resync_all(&app).await
 }
 
 fn skipped_run(item: &Value, trigger: &str, scheduled_for: Option<&str>, reason: &str) -> Value {
@@ -1604,7 +1670,12 @@ async fn execute_automation(
         .to_string();
     let resolved = match gjc_override {
         Some(path) if path.is_absolute() && path.is_file() => Ok(path.to_path_buf()),
-        _ => crate::native_ops::resolve_gjc_executable(),
+        _ => {
+            let configured = dir
+                .parent()
+                .and_then(crate::host_exec::configured_gjc_from_dir);
+            crate::host_exec::resolve_gjc(configured.as_deref())
+        }
     };
     let outcome = match resolved {
         Err(error) => Err(error),
@@ -2029,4 +2100,81 @@ pub async fn native_automation_run_now(app: AppHandle, id: String) -> Result<Val
         .ok_or_else(|| "automation not found".to_string())?
         .clone();
     Ok(execute_automation(&dir, &item, "manual", None, None, None).await)
+}
+
+#[cfg(test)]
+mod launchd_ownership_tests {
+    use super::*;
+
+    const ELECTRON_PLIST: &str = "<?xml version=\"1.0\"?><plist><dict><key>Label</key><string>com.gajae.automation.abc</string><key>ProgramArguments</key><array><string>/Applications/Peacock.app/Contents/MacOS/Peacock</string><string>/Applications/Peacock.app/Contents/Resources/app/dist-electron/automation-worker.js</string><string>/data/config-abc.json</string></array><key>EnvironmentVariables</key><dict><key>ELECTRON_RUN_AS_NODE</key><string>1</string></dict></dict></plist>";
+
+    fn keep(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn electron_schedules_are_never_stale() {
+        assert!(!stale_plist(
+            "com.gajae.automation.abc.plist",
+            Some(ELECTRON_PLIST),
+            &keep(&[])
+        ));
+        assert!(!stale_plist("com.gajae.automation.abc.plist", None, &keep(&[])));
+        assert!(!stale_plist("com.example.other.plist", Some("<plist/>"), &keep(&[])));
+        assert!(!stale_plist("notes.txt", None, &keep(&[])));
+    }
+
+    #[test]
+    fn native_schedules_are_pruned_only_when_unknown() {
+        assert!(stale_plist(
+            "dev.peacock.native.automation.gone.plist",
+            None,
+            &keep(&["abc"])
+        ));
+        assert!(!stale_plist(
+            "dev.peacock.native.automation.abc.plist",
+            None,
+            &keep(&["abc"])
+        ));
+        assert!(stale_plist(
+            "dev.peacock.native.automation.bad id.plist",
+            None,
+            &keep(&["bad id"])
+        ));
+    }
+
+    #[test]
+    fn legacy_native_plists_migrate_to_the_new_label() {
+        let generated = plist_for(
+            "com.gajae.automation.abc",
+            "/Applications/Peacock Native.app/Contents/MacOS/peacock-native",
+            "/data/config-abc.json",
+            &json!({"kind": "daily", "time": "09:00"}),
+        );
+        assert!(plist_is_native_owned(&generated.replace(
+            &format!("<key>{OWNER_KEY}</key><string>{OWNER_VALUE}</string>"),
+            ""
+        )));
+        assert!(stale_plist(
+            "com.gajae.automation.abc.plist",
+            Some(&generated),
+            &keep(&["abc"])
+        ));
+        assert!(!plist_is_native_owned(ELECTRON_PLIST));
+    }
+
+    #[test]
+    fn new_plists_carry_the_native_label_and_owner_marker() {
+        let plist = plist_for(
+            &native_label("abc"),
+            "/App/bin",
+            "/data/config-abc.json",
+            &json!({"kind": "weekdays", "time": "08:30"}),
+        );
+        assert!(plist.contains("<string>dev.peacock.native.automation.abc</string>"));
+        assert!(plist.contains("<key>PeacockNativeOwner</key><string>dev.peacock.native</string>"));
+        assert!(plist.contains("<string>--run-automation</string>"));
+        assert_eq!(legacy_label("abc"), "com.gajae.automation.abc");
+        assert!(plist_is_native_owned(&plist));
+    }
 }

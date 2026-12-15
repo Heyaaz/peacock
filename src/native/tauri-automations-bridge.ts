@@ -10,9 +10,11 @@ import {
   validateAutomationInput,
 } from "../../shared/automation-input";
 import { parseNativeError } from "./native-bridge";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 
 export interface TauriAutomationsOptions {
   invokeNative?: typeof invoke;
+  confirm?: NativeConfirm;
   now?: () => Date;
   newId?: () => string;
 }
@@ -33,6 +35,7 @@ export function createTauriAutomationsBridge(
   options: TauriAutomationsOptions = {},
 ): AutomationDesktopBridge {
   const invokeNative = options.invokeNative ?? invoke;
+  const ask = options.confirm ?? nativeConfirm;
   const now = options.now ?? (() => new Date());
   const newId = options.newId ?? (() => crypto.randomUUID());
 
@@ -44,13 +47,23 @@ export function createTauriAutomationsBridge(
     }
   };
 
+  const list = async (): Promise<Automation[]> => {
+    const raw = await call<unknown>("native_automation_list");
+    return Array.isArray(raw) ? raw.map(asAutomation) : [];
+  };
+
+  const nameOf = async (id: string): Promise<string | undefined> =>
+    (await list()).find((automation) => automation.id === id)?.name;
+
+  const authorize = async (message: string, detail: string | undefined): Promise<void> => {
+    if (!(await confirmed(ask, message, detail))) throw new Error("Operation cancelled");
+  };
+
   return {
-    async list() {
-      const raw = await call<unknown>("native_automation_list");
-      return Array.isArray(raw) ? raw.map(asAutomation) : [];
-    },
+    list,
     async create(value: AutomationInput) {
       const input = validateAutomationInput(value);
+      await authorize("자동화를 만들까요?", input.name);
       const at = now();
       const atIso = at.toISOString();
       const item: Automation = {
@@ -67,6 +80,7 @@ export function createTauriAutomationsBridge(
     async updateEnabled(id: string, enabled: boolean) {
       if (typeof id !== "string" || !id || typeof enabled !== "boolean")
         throw new Error("invalid input");
+      await authorize(enabled ? "자동화를 켤까요?" : "자동화를 끌까요?", await nameOf(id));
       const saved = await call<unknown>("native_automation_set_enabled", {
         id,
         enabled,
@@ -75,6 +89,7 @@ export function createTauriAutomationsBridge(
     },
     async delete(id: string) {
       if (typeof id !== "string" || !id) throw new Error("invalid automation id");
+      await authorize("자동화를 삭제할까요? 되돌릴 수 없습니다.", await nameOf(id));
       await call<void>("native_automation_delete", { id });
     },
     async listRuns(automationId?: string) {
@@ -85,6 +100,7 @@ export function createTauriAutomationsBridge(
     },
     async runNow(id: string) {
       if (typeof id !== "string" || !id) throw new Error("invalid automation id");
+      await authorize("자동화를 지금 실행할까요?", await nameOf(id));
       const raw = await call<unknown>("native_automation_run_now", { id });
       return asRun(raw);
     },

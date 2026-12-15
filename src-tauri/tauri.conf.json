@@ -15,14 +15,25 @@
         "label": "main",
         "url": "native.html",
         "title": "Peacock Native",
-        "width": 1280,
-        "height": 860,
-        "minWidth": 800,
-        "minHeight": 600
+        "width": 1440,
+        "height": 900,
+        "minWidth": 760,
+        "minHeight": 540,
+        "backgroundColor": "#09090a",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 18, "y": 18 }
       }
     ],
     "security": {
       "csp": null
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["peacock", "gajae"]
+      }
     }
   },
   "bundle": {

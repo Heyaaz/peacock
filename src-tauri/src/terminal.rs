@@ -2,10 +2,11 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_int, c_short, c_uint, c_ulong, c_ushort, c_void};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 const EVENT_NAME: &str = "terminal:event";
 const REPLAY_LIMIT: usize = 512 * 1024;
@@ -159,11 +160,119 @@ fn valid_env_entry(key: &str, value: &str) -> bool {
         && value.len() <= 32768
 }
 
+const FALLBACK_UTF8_LOCALE: &str = "en_US.UTF-8";
+
+fn default_locale_region(language: &str) -> Option<&'static str> {
+    Some(match language {
+        "ar" => "SA",
+        "cs" => "CZ",
+        "da" => "DK",
+        "de" => "DE",
+        "el" => "GR",
+        "en" => "US",
+        "es" => "ES",
+        "fi" => "FI",
+        "fr" => "FR",
+        "he" => "IL",
+        "hu" => "HU",
+        "it" => "IT",
+        "ja" => "JP",
+        "ko" => "KR",
+        "nb" => "NO",
+        "nl" => "NL",
+        "no" => "NO",
+        "pl" => "PL",
+        "pt" => "BR",
+        "ru" => "RU",
+        "sv" => "SE",
+        "th" => "TH",
+        "tr" => "TR",
+        "uk" => "UA",
+        "vi" => "VN",
+        "zh" => "CN",
+        _ => return None,
+    })
+}
+
+fn locale_separator(rest: &[u8]) -> bool {
+    rest.is_empty() || matches!(rest[0], b'-' | b'_' | b'.' | b'@')
+}
+
+fn locale_script(rest: &[u8]) -> Option<usize> {
+    (rest.len() >= 5
+        && matches!(rest[0], b'-' | b'_')
+        && rest[1..5].iter().all(u8::is_ascii_alphabetic))
+    .then_some(5)
+}
+
+fn locale_region(rest: &[u8]) -> Option<usize> {
+    if rest.len() >= 3 && matches!(rest[0], b'-' | b'_') {
+        if rest.len() >= 4 && rest[1..4].iter().all(u8::is_ascii_digit) {
+            return Some(4);
+        }
+        if rest[1..3].iter().all(u8::is_ascii_alphabetic) {
+            return Some(3);
+        }
+    }
+    None
+}
+
+fn parse_locale_name(value: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let bytes = value.as_bytes();
+    let letters = bytes.iter().take_while(|byte| byte.is_ascii_alphabetic()).count();
+    for language_length in [3usize, 2] {
+        if letters < language_length {
+            continue;
+        }
+        let rest = &bytes[language_length..];
+        let scripts = [locale_script(rest), None];
+        for script in scripts {
+            let after_script = &rest[script.unwrap_or(0)..];
+            let regions = [locale_region(after_script), None];
+            for region in regions {
+                let after_region = &after_script[region.unwrap_or(0)..];
+                if !locale_separator(after_region) {
+                    continue;
+                }
+                let language = value[..language_length].to_ascii_lowercase();
+                let script_text = script.map(|_| value[language_length + 1..language_length + 5].to_ascii_lowercase());
+                let start = language_length + script.unwrap_or(0) + 1;
+                let region_text = region.map(|length| value[start..start + length - 1].to_string());
+                return Some((language, script_text, region_text));
+            }
+        }
+    }
+    None
+}
+
+fn utf8_locale_name(app_locale: Option<&str>) -> String {
+    let Some((language, script, region)) = parse_locale_name(app_locale.unwrap_or("").trim()) else {
+        return FALLBACK_UTF8_LOCALE.to_string();
+    };
+    if let Some(region) = region.filter(|value| value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphabetic())) {
+        return format!("{language}_{}.UTF-8", region.to_ascii_uppercase());
+    }
+    if language == "zh" && script.as_deref() == Some("hant") {
+        return "zh_TW.UTF-8".to_string();
+    }
+    match default_locale_region(&language) {
+        Some(region) => format!("{language}_{region}.UTF-8"),
+        None => FALLBACK_UTF8_LOCALE.to_string(),
+    }
+}
+
+fn has_locale(env: &BTreeMap<String, String>) -> bool {
+    ["LANG", "LC_ALL", "LC_CTYPE"]
+        .iter()
+        .any(|name| env.get(*name).is_some_and(|value| !value.is_empty()))
+}
+
 fn build_environment(
     extra: Option<&Value>,
     cwd: &str,
     color_scheme: Option<&str>,
     shell: &str,
+    locale: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let host_path = std::env::var("PATH").ok();
@@ -191,11 +300,6 @@ fn build_environment(
             if scheme == "light" { "0;15" } else { "15;0" }.into(),
         );
     }
-    if !env.keys().any(|key| {
-        key == "LANG" || key == "LC_ALL" || key == "LC_CTYPE" || key.starts_with("LC_")
-    }) {
-        env.insert("LANG".into(), "en_US.UTF-8".into());
-    }
     if let Some(extra) = extra {
         let object = extra
             .as_object()
@@ -209,6 +313,9 @@ fn build_environment(
             }
             env.insert(key.clone(), text.to_string());
         }
+    }
+    if !has_locale(&env) {
+        env.insert("LANG".into(), utf8_locale_name(locale));
     }
     Ok(env.into_iter().collect())
 }
@@ -311,33 +418,224 @@ fn spawn_pty(
     Ok((file, pid))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ModeParse {
+    Ground,
+    Escape,
+    Csi,
+    Private,
+    Bang,
+}
+
+#[derive(Clone, Debug)]
+struct TerminalModes {
+    cursor_visible: bool,
+    application_cursor: bool,
+    bracketed_paste: bool,
+    focus_reporting: bool,
+    alt_screen: Option<u32>,
+    mouse_protocol: Option<u32>,
+    mouse_encoding: Option<u32>,
+    parse: ModeParse,
+    params: String,
+}
+
+impl TerminalModes {
+    fn new() -> Self {
+        Self {
+            cursor_visible: true,
+            application_cursor: false,
+            bracketed_paste: false,
+            focus_reporting: false,
+            alt_screen: None,
+            mouse_protocol: None,
+            mouse_encoding: None,
+            parse: ModeParse::Ground,
+            params: String::new(),
+        }
+    }
+
+    fn feed(&mut self, text: &str) {
+        for byte in text.bytes() {
+            self.step(byte);
+        }
+    }
+
+    fn step(&mut self, byte: u8) {
+        if byte == 0x1b {
+            self.parse = ModeParse::Escape;
+            return;
+        }
+        match self.parse {
+            ModeParse::Ground => {}
+            ModeParse::Escape => {
+                if byte == b'c' {
+                    self.reset();
+                }
+                self.parse = if byte == b'[' { ModeParse::Csi } else { ModeParse::Ground };
+            }
+            ModeParse::Csi => {
+                self.params.clear();
+                self.parse = match byte {
+                    b'?' => ModeParse::Private,
+                    b'!' => ModeParse::Bang,
+                    _ => ModeParse::Ground,
+                };
+            }
+            ModeParse::Bang => {
+                if byte == b'p' {
+                    self.cursor_visible = true;
+                    self.application_cursor = false;
+                }
+                self.parse = ModeParse::Ground;
+            }
+            ModeParse::Private => {
+                if byte.is_ascii_digit() || byte == b';' || byte == b':' {
+                    if self.params.len() < 256 {
+                        self.params.push(byte as char);
+                    }
+                    return;
+                }
+                if byte == b'h' || byte == b'l' {
+                    let params = std::mem::take(&mut self.params);
+                    self.apply(&params, byte == b'h');
+                }
+                self.parse = ModeParse::Ground;
+            }
+        }
+    }
+
+    fn restore(&self) -> String {
+        let mut sequences = String::new();
+        let mut set = |mode: u32, on: bool| {
+            sequences.push_str(&format!("\x1b[?{mode}{}", if on { 'h' } else { 'l' }));
+        };
+        if let Some(mode) = self.alt_screen {
+            set(mode, true);
+        }
+        if !self.cursor_visible {
+            set(25, false);
+        }
+        if self.application_cursor {
+            set(1, true);
+        }
+        if self.bracketed_paste {
+            set(2004, true);
+        }
+        if self.focus_reporting {
+            set(1004, true);
+        }
+        if let Some(mode) = self.mouse_protocol {
+            set(mode, true);
+        }
+        if let Some(mode) = self.mouse_encoding {
+            set(mode, true);
+        }
+        sequences
+    }
+
+    fn reset(&mut self) {
+        self.cursor_visible = true;
+        self.application_cursor = false;
+        self.bracketed_paste = false;
+        self.focus_reporting = false;
+        self.alt_screen = None;
+        self.mouse_protocol = None;
+        self.mouse_encoding = None;
+    }
+
+    fn apply(&mut self, params: &str, on: bool) {
+        for param in params.split(';') {
+            let mode = param.split(':').next().unwrap_or("");
+            if !mode.is_empty() && mode.bytes().all(|byte| byte.is_ascii_digit()) {
+                if let Ok(mode) = mode.parse::<u32>() {
+                    self.set(mode, on);
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, mode: u32, on: bool) {
+        match mode {
+            1 => self.application_cursor = on,
+            25 => self.cursor_visible = on,
+            47 | 1047 | 1049 => self.alt_screen = on.then_some(mode),
+            1000 | 1002 | 1003 => {
+                if on {
+                    self.mouse_protocol = Some(mode);
+                } else if self.mouse_protocol == Some(mode) {
+                    self.mouse_protocol = None;
+                }
+            }
+            1005 | 1006 | 1015 => {
+                if on {
+                    self.mouse_encoding = Some(mode);
+                } else if self.mouse_encoding == Some(mode) {
+                    self.mouse_encoding = None;
+                }
+            }
+            1004 => self.focus_reporting = on,
+            2004 => self.bracketed_paste = on,
+            _ => {}
+        }
+    }
+}
+
 struct ReplayBuffer {
     text: String,
+    limit: usize,
+    dropped: TerminalModes,
+    trimmed: bool,
 }
 
 impl ReplayBuffer {
     fn new() -> Self {
-        Self { text: String::new() }
+        Self::with_limit(REPLAY_LIMIT)
+    }
+
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit,
+            dropped: TerminalModes::new(),
+            trimmed: false,
+        }
     }
 
     fn push(&mut self, chunk: &str) {
         self.text.push_str(chunk);
-        if self.text.len() > REPLAY_LIMIT {
-            let mut cut = self.text.len() - REPLAY_LIMIT;
-            while cut < self.text.len() && !self.text.is_char_boundary(cut) {
-                cut += 1;
-            }
-            if let Some(offset) = self.text[cut..].find('\n') {
-                if offset < 4096 {
-                    cut += offset + 1;
-                }
-            }
-            self.text.drain(..cut);
+        if self.text.len() <= self.limit {
+            return;
         }
+        let mut cut = self.text.len() - self.limit;
+        while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        if let Some(offset) = self.text[cut..].find('\n') {
+            if offset < 4096 {
+                cut += offset + 1;
+            }
+        }
+        self.dropped.feed(&self.text[..cut]);
+        let bytes = self.text.as_bytes();
+        while self.dropped.parse != ModeParse::Ground && cut < bytes.len() {
+            self.dropped.step(bytes[cut]);
+            cut += 1;
+        }
+        while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        self.text.drain(..cut);
+        self.trimmed = true;
     }
 
     fn read(&self) -> String {
-        self.text.clone()
+        if !self.trimmed {
+            return self.text.clone();
+        }
+        let mut restored = self.dropped.restore();
+        restored.push_str(&self.text);
+        restored
     }
 }
 
@@ -647,6 +945,7 @@ fn session_row(session: &HostSession) -> Value {
     let session_state = lock(&session.state);
     let mut row = json!({
         "id": session.id,
+        "generation": session.generation,
         "cwd": session.cwd,
         "cols": session_state.cols,
         "rows": session_state.rows,
@@ -655,6 +954,7 @@ fn session_row(session: &HostSession) -> Value {
         "labels": *lock(&session.labels),
         "created_ms": session.created_ms,
         "running": session_state.exit.is_none(),
+        "pid": session.pid,
     });
     if let Some(exit) = session_state.exit {
         row["exitCode"] = json!(exit.code);
@@ -846,7 +1146,11 @@ fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
         }
         _ => default_shell(),
     };
-    let env = build_environment(request.get("env"), &cwd, color_scheme, &shell)?;
+    let locale = request
+        .get("locale")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() <= 64);
+    let env = build_environment(request.get("env"), &cwd, color_scheme, &shell, locale)?;
     let (master, pid) = spawn_pty(&program, &args, &env, &cwd, cols, rows)?;
     let reader_file = master
         .try_clone()
@@ -946,6 +1250,24 @@ fn handle_kill(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
     Ok(json!({"killed": true}))
 }
 
+fn handle_label(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let id = request
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "terminal id is required".to_string())?;
+    let labels = request
+        .get("labels")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or_else(|| "terminal labels must be an object".to_string())?;
+    let session = lock(&state.sessions).get(id).cloned();
+    let Some(session) = session else {
+        return Err("terminal session not found".into());
+    };
+    *lock(&session.labels) = labels;
+    Ok(session_row(&session))
+}
+
 fn handle_kill_all(state: &Arc<HostState>) -> Result<Value, String> {
     let sessions: Vec<Arc<HostSession>> = {
         let mut map = lock(&state.sessions);
@@ -1034,6 +1356,7 @@ fn handle_connection(stream: UnixStream, state: Arc<HostState>) -> Result<(), St
         "pause" => handle_pause(&state, &request),
         "kill" => handle_kill(&state, &request),
         "kill_all" => handle_kill_all(&state),
+        "label" => handle_label(&state, &request),
         "list" => handle_list(&state),
         _ => Err("unknown terminal command".into()),
     };
@@ -1320,6 +1643,7 @@ pub async fn terminal_start(app: AppHandle, request: Value) -> Result<Value, Str
         "persistent",
         "title",
         "labels",
+        "locale",
     ] {
         if let Some(value) = object.get(key) {
             payload[key] = value.clone();
@@ -1368,20 +1692,16 @@ pub async fn terminal_pause(app: AppHandle, id: String, paused: bool) -> Result<
 }
 
 #[tauri::command]
-pub fn terminal_label(app: AppHandle, id: String, labels: Value) -> Result<Value, String> {
+pub async fn terminal_label(app: AppHandle, id: String, labels: Value) -> Result<Value, String> {
     if !valid_id(&id) {
         return Err("terminal id is invalid".into());
     }
     if !labels.is_object() {
         return Err("terminal labels must be an object".into());
     }
-    let state = app.state::<Arc<HostState>>();
-    let session = lock(&state.sessions).get(&id).cloned();
-    let Some(session) = session else {
-        return Err("terminal session not found".into());
-    };
-    *lock(&session.labels) = labels;
-    Ok(session_info(&session))
+    host_request_if_running(&app, json!({"cmd": "label", "id": id, "labels": labels}))
+        .await?
+        .ok_or_else(|| "terminal session not found".to_string())
 }
 
 #[tauri::command]
@@ -1404,7 +1724,850 @@ pub async fn terminal_kill_all(app: AppHandle) -> Result<u32, String> {
 
 #[tauri::command]
 pub async fn terminal_list(app: AppHandle) -> Result<Value, String> {
-    Ok(host_request_if_running(&app, json!({"cmd": "list"}))
-        .await?
-        .unwrap_or_else(|| Value::Array(Vec::new())))
+    let Some(rows) = host_request_if_running(&app, json!({"cmd": "list"})).await? else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    if let Ok(socket) = resolve_socket_path(&app) {
+        let _ = ensure_pump(&app, &socket, false);
+    }
+    Ok(rows)
+}
+
+const HOOK_EVENT_NAME: &str = "terminal:hook";
+const APPROVAL_HOOK_EVENT: &str = "PermissionRequest";
+const APPROVAL_HOOK_TIMEOUT_SECONDS: u64 = 600 + 20;
+const CLAUDE_HOOK_EVENTS: [&str; 8] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "Stop",
+    "SessionEnd",
+    "Notification",
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest",
+];
+const HOOK_SOCKET_LIMIT: usize = 100;
+const HOOK_MESSAGE_LIMIT: u64 = 4 * 1024 * 1024;
+const HOOK_HOLD_IDLE: Duration = Duration::from_secs(30);
+
+struct HookServer {
+    socket: PathBuf,
+    relay: PathBuf,
+    claude_settings: PathBuf,
+    omp_extension: PathBuf,
+    token: String,
+    channels: Mutex<HashMap<u64, UnixStream>>,
+    next_channel: AtomicU64,
+}
+
+static HOOKS: LazyLock<Mutex<Option<Arc<HookServer>>>> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Debug, PartialEq)]
+struct HookMessage {
+    event: String,
+    session: Option<String>,
+    payload: Value,
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn hook_session_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn hook_event_name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn same_token(given: &str, expected: &str) -> bool {
+    let given = given.as_bytes();
+    let expected = expected.as_bytes();
+    if given.len() != expected.len() {
+        return false;
+    }
+    given
+        .iter()
+        .zip(expected.iter())
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+        == 0
+}
+
+fn pick_hook_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, String> {
+    let local = directory.join("h.sock");
+    if local.as_os_str().len() <= HOOK_SOCKET_LIMIT {
+        return Ok(local);
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(directory.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+    let fallback = temporary.join(format!("gajae-hooks-{hex}")).join("h.sock");
+    if fallback.as_os_str().len() <= HOOK_SOCKET_LIMIT {
+        return Ok(fallback);
+    }
+    Err("No hook socket path is short enough on this machine".into())
+}
+
+fn relay_script(socket: &Path, token_file: &Path) -> String {
+    [
+        "#!/bin/sh".to_string(),
+        format!("SOCK={}", shell_quote(&socket.to_string_lossy())),
+        format!("TOKEN=$(cat {} 2>/dev/null)", shell_quote(&token_file.to_string_lossy())),
+        "PAYLOAD=$(tr -d '\\n\\r')".to_string(),
+        "[ -n \"$PAYLOAD\" ] || PAYLOAD='{}'".to_string(),
+        "case \"$GAJAE_SESSION_ID\" in *[!A-Za-z0-9_-]*) GAJAE_SESSION_ID= ;; esac".to_string(),
+        "LINE=$(printf '{\"token\":\"%s\",\"event\":\"%s\",\"session\":\"%s\",\"payload\":%s}' \"$TOKEN\" \"$1\" \"$GAJAE_SESSION_ID\" \"$PAYLOAD\")".to_string(),
+        format!("if [ \"$1\" = \"{APPROVAL_HOOK_EVENT}\" ]; then"),
+        format!(
+            "  ANSWER=$( {{ printf '%s\\n' \"$LINE\"; i=0; while [ $i -lt {} ] && sleep 0.2; do echo; i=$((i+1)); done; }} | /usr/bin/nc -U \"$SOCK\" 2>/dev/null )",
+            APPROVAL_HOOK_TIMEOUT_SECONDS * 5
+        ),
+        "  case \"$ANSWER\" in '{\"hookSpecificOutput\":'*) printf '%s\\n' \"$ANSWER\" ;; esac".to_string(),
+        "  exit 0".to_string(),
+        "fi".to_string(),
+        "printf '%s\\n' \"$LINE\" | /usr/bin/nc -U -w 2 \"$SOCK\" >/dev/null 2>&1".to_string(),
+        "exit 0".to_string(),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+fn claude_hook_settings(relay: &Path) -> Value {
+    let relay = shell_quote(&relay.to_string_lossy());
+    let mut hooks = serde_json::Map::new();
+    for event in CLAUDE_HOOK_EVENTS {
+        let mut command = json!({
+            "type": "command",
+            "command": format!("/bin/sh {relay} {event}"),
+        });
+        if event == APPROVAL_HOOK_EVENT {
+            command["timeout"] = json!(APPROVAL_HOOK_TIMEOUT_SECONDS);
+        }
+        hooks.insert(event.to_string(), json!([{ "hooks": [command] }]));
+    }
+    json!({ "hooks": hooks })
+}
+
+// Adapted from Ovis (https://github.com/devswha/ovis) server/approvals/extension.ts and omp.ts,
+// MIT License, Copyright (c) 2026 devswha. See THIRD_PARTY_NOTICES.md.
+const OMP_APPROVAL_EXTENSION: &str = r#"import { spawn } from "node:child_process";
+const RELAY = __RELAY__;
+const REMEMBERED = 64;
+
+function askGajae(request, signal) {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    let child;
+    const stop = () => { try { child?.kill(); } catch {} };
+    const finish = (decision) => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", stop);
+      resolve(decision);
+    };
+    try {
+      child = spawn(RELAY.command, RELAY.args, { stdio: ["pipe", "pipe", "ignore"] });
+    } catch {
+      finish(null);
+      return;
+    }
+    signal.addEventListener("abort", stop, { once: true });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stdin.on("error", () => {});
+    child.on("error", () => finish(null));
+    child.on("close", () => {
+      let behavior;
+      try { behavior = JSON.parse(out)?.hookSpecificOutput?.decision?.behavior; } catch {}
+      finish(behavior === "allow" || behavior === "deny" ? behavior : null);
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+const gajaeDecision = (request, signal) => askGajae(request, signal).then((decision) => decision ?? new Promise(() => {}));
+
+export default function gajaeApprovals(pi) {
+  const calls = new Map();
+  const requested = [];
+  const wrapped = new WeakSet();
+  pi.on("tool_call", (event) => {
+    if (typeof event?.toolCallId !== "string") return undefined;
+    calls.set(event.toolCallId, { toolName: event.toolName, input: event.input });
+    if (calls.size > REMEMBERED) calls.delete(calls.keys().next().value);
+    return undefined;
+  });
+  pi.on("tool_approval_requested", (event) => {
+    if (typeof event?.toolCallId !== "string" || typeof event?.toolName !== "string") return undefined;
+    requested.push({ toolCallId: event.toolCallId, toolName: event.toolName, reason: event.reason });
+    if (requested.length > REMEMBERED) requested.shift();
+    return undefined;
+  });
+  pi.on("tool_result", (event) => { calls.delete(event?.toolCallId); });
+  pi.on("session_start", (_event, ctx) => {
+    const ui = ctx?.ui;
+    if (ctx?.mode !== "tui" || !ctx.hasUI || typeof ui?.approve !== "function" || wrapped.has(ui)) return;
+    wrapped.add(ui);
+    const approve = ui.approve.bind(ui);
+    let asked = Promise.resolve();
+    ui.approve = async (prompt, opts) => {
+      const head = requested[0];
+      const named = head !== undefined && typeof prompt?.full === "string" && prompt.full.includes(head.toolName);
+      if (named) requested.shift();
+      const request = named && !prompt.grants?.length
+        ? {
+            hook_event_name: "PermissionRequest",
+            agent: "omp",
+            tool_use_id: head.toolCallId,
+            tool_name: head.toolName,
+            tool_input: calls.get(head.toolCallId)?.input ?? {},
+            reason: typeof head.reason === "string" ? head.reason : null,
+            prompt: prompt.full,
+          }
+        : null;
+      const before = asked;
+      let answered;
+      const mine = new Promise((resolve) => { answered = resolve; });
+      asked = before.then(() => mine);
+      if (request === null) return approve(prompt, opts).finally(answered);
+      const closing = new AbortController();
+      const signal = opts?.signal ? AbortSignal.any([closing.signal, opts.signal]) : closing.signal;
+      try {
+        return await Promise.race([
+          approve(prompt, { ...opts, signal }),
+          before.then(() => gajaeDecision(request, signal)).then((decision) => (decision === "allow" ? "once" : "deny")),
+        ]);
+      } finally {
+        closing.abort();
+        answered();
+      }
+    };
+  });
+}
+"#;
+
+fn omp_approval_extension(relay: &Path) -> String {
+    let relay = json!({
+        "command": "/bin/sh",
+        "args": [relay.to_string_lossy(), APPROVAL_HOOK_EVENT],
+    });
+    OMP_APPROVAL_EXTENSION.replace("__RELAY__", &relay.to_string())
+}
+
+fn parse_hook_line(line: &str, token: &str) -> Option<HookMessage> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    let object = value.as_object()?;
+    let given = object.get("token").and_then(Value::as_str)?;
+    if !same_token(given, token) {
+        return None;
+    }
+    let event = object
+        .get("event")
+        .and_then(Value::as_str)
+        .filter(|event| hook_event_name(event))?
+        .to_string();
+    let payload = object
+        .get("payload")
+        .filter(|payload| payload.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let session = object
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|session| hook_session_id(session))
+        .map(str::to_string);
+    Some(HookMessage {
+        event,
+        session,
+        payload,
+    })
+}
+
+fn write_private(file: &Path, content: &str, mode: u32) -> Result<(), String> {
+    let temporary = file.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&temporary, content)
+        .map_err(|error| format!("write {}: {error}", temporary.display()))?;
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("chmod {}: {error}", temporary.display()))?;
+    std::fs::rename(&temporary, file).map_err(|error| format!("rename {}: {error}", file.display()))
+}
+
+fn hook_token(path: &Path) -> Result<String, String> {
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = existing.trim();
+    if existing.len() == 64 && existing.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+        return Ok(existing.to_string());
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|error| format!("hook token: {error}"))?;
+    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    write_private(path, &format!("{token}\n"), 0o600)?;
+    Ok(token)
+}
+
+fn hook_paths(server: &HookServer) -> Value {
+    json!({
+        "listening": true,
+        "claudeSettingsPath": server.claude_settings.to_string_lossy(),
+        "ompExtensionPath": server.omp_extension.to_string_lossy(),
+        "relayPath": server.relay.to_string_lossy(),
+        "socketPath": server.socket.to_string_lossy(),
+    })
+}
+
+fn read_hook_line<R: BufRead>(reader: &mut R) -> Option<String> {
+    let mut buffer = Vec::new();
+    let read = reader.take(HOOK_MESSAGE_LIMIT + 1).read_until(b'\n', &mut buffer).ok()?;
+    if read == 0 || buffer.last() != Some(&b'\n') {
+        return None;
+    }
+    String::from_utf8(buffer).ok()
+}
+
+fn hook_event_payload(message: &HookMessage, channel: Option<u64>) -> Value {
+    let mut payload = json!({
+        "kind": "hook",
+        "event": message.event,
+        "payload": message.payload,
+    });
+    if let Some(session) = &message.session {
+        payload["session"] = json!(session);
+    }
+    if let Some(channel) = channel {
+        payload["channel"] = json!(channel);
+    }
+    payload
+}
+
+fn serve_hook_connection<E: Fn(Value)>(emit: E, server: Arc<HookServer>, stream: UnixStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let Ok(reader_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let message = read_hook_line(&mut reader).and_then(|line| parse_hook_line(&line, &server.token));
+    let Some(message) = message else {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    };
+    if message.event != APPROVAL_HOOK_EVENT {
+        let _ = stream.shutdown(Shutdown::Both);
+        emit(hook_event_payload(&message, None));
+        return;
+    }
+    let Ok(held) = stream.try_clone() else {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    };
+    let channel = server.next_channel.fetch_add(1, Ordering::SeqCst);
+    lock(&server.channels).insert(channel, held);
+    emit(hook_event_payload(&message, Some(channel)));
+    let _ = stream.set_read_timeout(Some(HOOK_HOLD_IDLE));
+    let mut sink = [0u8; 256];
+    loop {
+        match reader.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => continue,
+        }
+    }
+    if let Some(held) = lock(&server.channels).remove(&channel) {
+        let _ = held.shutdown(Shutdown::Both);
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+    emit(json!({"kind": "hook-closed", "channel": channel}));
+}
+
+fn reply_hook(server: &HookServer, channel: u64, answer: &str) {
+    let Some(mut stream) = lock(&server.channels).remove(&channel) else {
+        return;
+    };
+    if !answer.is_empty() {
+        let _ = stream.write_all(format!("{answer}\n").as_bytes());
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn start_hook_server(app: &AppHandle) -> Result<Arc<HookServer>, String> {
+    let mut slot = lock(&HOOKS);
+    if let Some(server) = slot.as_ref() {
+        return Ok(server.clone());
+    }
+    let directory = crate::native_app_data(app)?.join("agent-hooks");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("create {}: {error}", directory.display()))?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("chmod {}: {error}", directory.display()))?;
+    let token = hook_token(&directory.join("token"))?;
+    let socket = pick_hook_socket(&directory, &std::env::temp_dir())?;
+    let relay = directory.join("relay.sh");
+    let claude_settings = directory.join("claude-settings.json");
+    let omp_extension = directory.join("omp-approvals.js");
+    write_private(&relay, &relay_script(&socket, &directory.join("token")), 0o700)?;
+    let settings = serde_json::to_string_pretty(&claude_hook_settings(&relay))
+        .map_err(|error| format!("hook settings: {error}"))?;
+    write_private(&claude_settings, &format!("{settings}\n"), 0o600)?;
+    write_private(&omp_extension, &omp_approval_extension(&relay), 0o600)?;
+    if let Some(parent) = socket.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("chmod {}: {error}", socket.display()))?;
+    let server = Arc::new(HookServer {
+        socket,
+        relay,
+        claude_settings,
+        omp_extension,
+        token,
+        channels: Mutex::new(HashMap::new()),
+        next_channel: AtomicU64::new(1),
+    });
+    let accept_server = server.clone();
+    let accept_app = app.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            let app = accept_app.clone();
+            let server = accept_server.clone();
+            thread::spawn(move || {
+                serve_hook_connection(
+                    move |payload| {
+                        let _ = app.emit_to("main", HOOK_EVENT_NAME, payload);
+                    },
+                    server,
+                    stream,
+                )
+            });
+        }
+    });
+    *slot = Some(server.clone());
+    Ok(server)
+}
+
+#[tauri::command]
+pub async fn terminal_hooks_start(app: AppHandle) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || start_hook_server(&app).map(|server| hook_paths(&server)))
+        .await
+        .map_err(|error| format!("hook channel task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn terminal_hook_reply(channel: u64, answer: String) -> Result<(), String> {
+    if answer.len() > 64 * 1024 || answer.contains('\n') {
+        return Err("hook answer is invalid".into());
+    }
+    let Some(server) = lock(&HOOKS).clone() else {
+        return Err("the agent hook channel is not running".into());
+    };
+    tokio::task::spawn_blocking(move || reply_hook(&server, channel, &answer))
+        .await
+        .map_err(|error| format!("hook reply task failed: {error}"))
+}
+
+const TRANSCRIPT_READ_LIMIT: u64 = 8 * 1024 * 1024;
+
+fn claude_project_directory(home: &Path, cwd: &str) -> PathBuf {
+    let real = std::fs::canonicalize(cwd)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| cwd.to_string());
+    let encoded: String = real
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    home.join(".claude").join("projects").join(encoded)
+}
+
+fn transcript_path_allowed(home: &Path, path: &Path) -> bool {
+    if !path.is_absolute()
+        || path.components().any(|component| {
+            matches!(component, std::path::Component::ParentDir | std::path::Component::CurDir)
+        })
+        || path.extension().and_then(|extension| extension.to_str()) != Some("jsonl")
+    {
+        return false;
+    }
+    [home.join(".claude").join("projects"), home.join(".omp").join("agent")]
+        .iter()
+        .any(|root| path.starts_with(root) && path != root.as_path())
+}
+
+fn transcript_target(home: &Path, request: &Value) -> Result<PathBuf, String> {
+    if let Some(path) = request.get("path").and_then(Value::as_str) {
+        if path.len() > 4096 {
+            return Err("transcript path is too long".into());
+        }
+        return Ok(PathBuf::from(path));
+    }
+    let cwd = request
+        .get("claudeCwd")
+        .and_then(Value::as_str)
+        .filter(|value| value.starts_with('/') && value.len() <= 4096)
+        .ok_or_else(|| "transcript location is required".to_string())?;
+    let session = request
+        .get("claudeSession")
+        .and_then(Value::as_str)
+        .filter(|value| hook_session_id(value))
+        .ok_or_else(|| "Claude session id is invalid".to_string())?;
+    Ok(claude_project_directory(home, cwd).join(format!("{session}.jsonl")))
+}
+
+fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
+    let path = transcript_target(home, request)?;
+    if !transcript_path_allowed(home, &path) {
+        return Err("transcript path is outside the agent transcript folders".into());
+    }
+    let shown = path.to_string_lossy().into_owned();
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return Ok(json!({"path": shown, "missing": true})),
+    };
+    let size = metadata.len();
+    let identity = format!("{}:{}", metadata.dev(), metadata.ino());
+    let offset = request.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let limit = request
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(TRANSCRIPT_READ_LIMIT);
+    if limit == 0 || offset >= size {
+        return Ok(json!({"path": shown, "size": size, "identity": identity, "text": "", "consumed": 0, "read": 0}));
+    }
+    let length = limit.min(size - offset);
+    let mut file = File::open(&path).map_err(|error| format!("open transcript: {error}"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("seek transcript: {error}"))?;
+    let mut buffer = Vec::with_capacity(length as usize);
+    file.take(length)
+        .read_to_end(&mut buffer)
+        .map_err(|error| format!("read transcript: {error}"))?;
+    let (text, consumed) = match buffer.iter().rposition(|byte| *byte == b'\n') {
+        Some(end) => (String::from_utf8_lossy(&buffer[..=end]).into_owned(), end + 1),
+        None => (String::new(), 0),
+    };
+    Ok(json!({
+        "path": shown,
+        "size": size,
+        "identity": identity,
+        "text": text,
+        "consumed": consumed,
+        "read": buffer.len(),
+    }))
+}
+
+#[tauri::command]
+pub async fn terminal_transcript_read(request: Value) -> Result<Value, String> {
+    let home = home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
+    tokio::task::spawn_blocking(move || read_transcript(&home, &request))
+        .await
+        .map_err(|error| format!("transcript task failed: {error}"))?
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn label_requests_fail_without_a_session() {
+        let state = Arc::new(HostState::new());
+        let missing = handle_label(&state, &json!({"id": "t1", "labels": {"a": "b"}}));
+        assert_eq!(missing.unwrap_err(), "terminal session not found");
+        let invalid = handle_label(&state, &json!({"id": "t1", "labels": "x"}));
+        assert_eq!(invalid.unwrap_err(), "terminal labels must be an object");
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let unique = format!(
+            "peacock-terminal-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+fn test_server(token: &str) -> Arc<HookServer> {
+        Arc::new(HookServer {
+            socket: PathBuf::from("/tmp/h.sock"),
+            relay: PathBuf::from("/tmp/relay.sh"),
+            claude_settings: PathBuf::from("/tmp/claude-settings.json"),
+            omp_extension: PathBuf::from("/tmp/omp-approvals.js"),
+            token: token.to_string(),
+            channels: Mutex::new(HashMap::new()),
+            next_channel: AtomicU64::new(1),
+        })
+    }
+
+    #[test]
+    fn a_plain_hook_is_emitted_and_its_connection_closed() {
+        let token = "c".repeat(64);
+        let server = test_server(&token);
+        let (mut client, served) = UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let serving = thread::spawn({
+            let server = server.clone();
+            move || serve_hook_connection(move |payload| sender.send(payload).unwrap(), server, served)
+        });
+        client
+            .write_all(format!("{{\"token\":\"{token}\",\"event\":\"Stop\",\"session\":\"terminal-1\",\"payload\":{{}}}}\n").as_bytes())
+            .unwrap();
+        serving.join().unwrap();
+        let event = receiver.recv().unwrap();
+        assert_eq!(event, json!({"kind": "hook", "event": "Stop", "session": "terminal-1", "payload": {}}));
+        let mut rest = String::new();
+        client.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "");
+        assert!(lock(&server.channels).is_empty());
+    }
+
+    #[test]
+    fn an_approval_is_held_until_it_is_answered() {
+        let token = "d".repeat(64);
+        let server = test_server(&token);
+        let (client, served) = UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let serving = thread::spawn({
+            let server = server.clone();
+            move || serve_hook_connection(move |payload| sender.send(payload).unwrap(), server, served)
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(
+                format!("{{\"token\":\"{token}\",\"event\":\"PermissionRequest\",\"payload\":{{\"tool_name\":\"Bash\"}}}}\n\n\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let held = receiver.recv().unwrap();
+        assert_eq!(held["channel"], json!(1));
+        assert_eq!(held["payload"]["tool_name"], json!("Bash"));
+        assert!(lock(&server.channels).contains_key(&1));
+        reply_hook(&server, 1, "{\"hookSpecificOutput\":{}}");
+        let mut answer = String::new();
+        BufReader::new(client.try_clone().unwrap()).read_line(&mut answer).unwrap();
+        assert_eq!(answer, "{\"hookSpecificOutput\":{}}\n");
+        drop(writer);
+        drop(client);
+        serving.join().unwrap();
+        assert_eq!(receiver.recv().unwrap(), json!({"kind": "hook-closed", "channel": 1}));
+        assert!(lock(&server.channels).is_empty());
+    }
+
+    #[test]
+    fn a_hook_with_the_wrong_token_is_dropped() {
+        let server = test_server(&"e".repeat(64));
+        let (mut client, served) = UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel::<Value>();
+        let serving = thread::spawn({
+            let server = server.clone();
+            move || serve_hook_connection(move |payload| sender.send(payload).unwrap(), server, served)
+        });
+        client
+            .write_all(format!("{{\"token\":\"{}\",\"event\":\"Stop\",\"payload\":{{}}}}\n", "f".repeat(64)).as_bytes())
+            .unwrap();
+        serving.join().unwrap();
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn trimmed_replay_restores_the_modes_its_dropped_part_set() {
+        let mut replay = ReplayBuffer::with_limit(64);
+        replay.push("\x1b[?1049h\x1b[?2004h\x1b[?25l\x1b[?1000h\x1b[?1006h");
+        for index in 0..20 {
+            replay.push(&format!("line {index}\r\n"));
+        }
+        let text = replay.read();
+        assert!(text.starts_with("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h"));
+        assert!(text.ends_with("line 19\r\n"));
+        assert!(!text.contains("line 0\r\n"));
+    }
+
+    #[test]
+    fn trimmed_replay_forgets_modes_that_were_turned_off_again() {
+        let mut replay = ReplayBuffer::with_limit(32);
+        replay.push("\x1b[?1049h\x1b[?2004h");
+        replay.push("\x1b[?1049l\x1b[?2004l");
+        for index in 0..10 {
+            replay.push(&format!("row {index}\n"));
+        }
+        let text = replay.read();
+        assert!(!text.contains("\x1b[?1049h"));
+        assert!(!text.contains("\x1b[?2004h"));
+        assert!(text.ends_with("row 9\n"));
+    }
+
+    #[test]
+    fn trimmed_replay_never_starts_inside_a_mode_sequence() {
+        let mut replay = ReplayBuffer::with_limit(8);
+        replay.push("abcdefgh\x1b[?2004hijkl");
+        let text = replay.read();
+        assert!(text.starts_with("\x1b[?2004h"));
+        assert!(text.ends_with("ijkl"));
+        assert!(!text.contains("?2004hijkl\x1b"));
+    }
+
+    #[test]
+    fn untrimmed_replay_is_returned_as_written() {
+        let mut replay = ReplayBuffer::with_limit(1024);
+        replay.push("\x1b[?1049hhello");
+        assert_eq!(replay.read(), "\x1b[?1049hhello");
+    }
+
+    #[test]
+    fn utf8_locale_follows_the_app_locale() {
+        assert_eq!(utf8_locale_name(Some("ko-KR")), "ko_KR.UTF-8");
+        assert_eq!(utf8_locale_name(Some("ko")), "ko_KR.UTF-8");
+        assert_eq!(utf8_locale_name(Some("en-GB")), "en_GB.UTF-8");
+        assert_eq!(utf8_locale_name(Some("ja_JP.UTF-8")), "ja_JP.UTF-8");
+        assert_eq!(utf8_locale_name(Some("zh-Hant")), "zh_TW.UTF-8");
+        assert_eq!(utf8_locale_name(Some("zh-Hant-HK")), "zh_HK.UTF-8");
+        assert_eq!(utf8_locale_name(Some("zh-Hans")), "zh_CN.UTF-8");
+        assert_eq!(utf8_locale_name(Some("es-419")), "es_ES.UTF-8");
+        assert_eq!(utf8_locale_name(Some("xx")), FALLBACK_UTF8_LOCALE);
+        assert_eq!(utf8_locale_name(Some("english")), FALLBACK_UTF8_LOCALE);
+        assert_eq!(utf8_locale_name(Some("")), FALLBACK_UTF8_LOCALE);
+        assert_eq!(utf8_locale_name(None), FALLBACK_UTF8_LOCALE);
+    }
+
+    #[test]
+    fn a_locale_is_only_added_when_none_is_set() {
+        let mut env = BTreeMap::new();
+        assert!(!has_locale(&env));
+        env.insert("LC_MESSAGES".to_string(), "C".to_string());
+        assert!(!has_locale(&env));
+        env.insert("LC_CTYPE".to_string(), "UTF-8".to_string());
+        assert!(has_locale(&env));
+        let mut lang = BTreeMap::new();
+        lang.insert("LANG".to_string(), String::new());
+        assert!(!has_locale(&lang));
+    }
+
+    #[test]
+    fn the_terminal_environment_keeps_an_explicit_locale() {
+        let env = build_environment(Some(&json!({"LANG": "de_DE.UTF-8"})), "/tmp", None, "/bin/zsh", Some("ko"))
+            .unwrap();
+        let lang = env.iter().find(|(key, _)| key == "LANG").map(|(_, value)| value.as_str());
+        assert_eq!(lang, Some("de_DE.UTF-8"));
+    }
+
+    #[test]
+    fn hook_lines_need_the_token_and_a_valid_event() {
+        let token = "a".repeat(64);
+        let line = format!(r#"{{"token":"{token}","event":"Stop","session":"terminal-1","payload":{{"session_id":"x"}}}}"#);
+        assert_eq!(
+            parse_hook_line(&line, &token),
+            Some(HookMessage {
+                event: "Stop".into(),
+                session: Some("terminal-1".into()),
+                payload: json!({"session_id": "x"}),
+            })
+        );
+        assert_eq!(parse_hook_line(&line, &"b".repeat(64)), None);
+        let bad_event = format!(r#"{{"token":"{token}","event":"Stop!","payload":{{}}}}"#);
+        assert_eq!(parse_hook_line(&bad_event, &token), None);
+        let odd = format!(r#"{{"token":"{token}","event":"Stop","session":"a b","payload":[1]}}"#);
+        assert_eq!(
+            parse_hook_line(&odd, &token),
+            Some(HookMessage { event: "Stop".into(), session: None, payload: json!({}) })
+        );
+        assert_eq!(parse_hook_line("not json", &token), None);
+    }
+
+    #[test]
+    fn the_relay_and_settings_name_the_socket_and_every_hook() {
+        let relay = relay_script(Path::new("/tmp/h it's.sock"), Path::new("/data/token"));
+        assert!(relay.starts_with("#!/bin/sh\n"));
+        assert!(relay.contains("SOCK='/tmp/h it'\\''s.sock'"));
+        assert!(relay.contains("TOKEN=$(cat '/data/token' 2>/dev/null)"));
+        assert!(relay.contains("while [ $i -lt 3100 ]"));
+        assert!(relay.contains("/usr/bin/nc -U -w 2 \"$SOCK\""));
+        let settings = claude_hook_settings(Path::new("/data/relay.sh"));
+        let hooks = settings["hooks"].as_object().unwrap();
+        assert_eq!(hooks.len(), CLAUDE_HOOK_EVENTS.len());
+        assert_eq!(hooks["Stop"][0]["hooks"][0]["command"], json!("/bin/sh '/data/relay.sh' Stop"));
+        assert_eq!(hooks["Stop"][0]["hooks"][0].get("timeout"), None);
+        assert_eq!(hooks["PermissionRequest"][0]["hooks"][0]["timeout"], json!(620));
+        let extension = omp_approval_extension(Path::new("/data/relay.sh"));
+        assert!(extension.contains(r#""args":["/data/relay.sh","PermissionRequest"]"#));
+        assert!(!extension.contains("__RELAY__"));
+    }
+
+    #[test]
+    fn a_long_hook_folder_puts_its_socket_in_the_temporary_folder() {
+        let short = pick_hook_socket(Path::new("/data/agent-hooks"), Path::new("/tmp")).unwrap();
+        assert_eq!(short, PathBuf::from("/data/agent-hooks/h.sock"));
+        let long = format!("/{}", "d".repeat(120));
+        let fallback = pick_hook_socket(Path::new(&long), Path::new("/tmp")).unwrap();
+        assert!(fallback.starts_with("/tmp"));
+        assert!(fallback.to_string_lossy().contains("gajae-hooks-"));
+        assert!(fallback.ends_with("h.sock"));
+    }
+
+    #[test]
+    fn transcripts_are_read_by_whole_lines_inside_the_agent_folders() {
+        let home = scratch("home");
+        let folder = home.join(".claude").join("projects").join("-work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("abc.jsonl");
+        std::fs::write(&file, "{\"a\":1}\n{\"b\":2}\n{\"c\"").unwrap();
+        let read = read_transcript(&home, &json!({"path": file, "offset": 0, "limit": 1024})).unwrap();
+        assert_eq!(read["text"], json!("{\"a\":1}\n{\"b\":2}\n"));
+        assert_eq!(read["consumed"], json!(16));
+        assert_eq!(read["read"], json!(20));
+        assert_eq!(read["size"], json!(20));
+        let partial = read_transcript(&home, &json!({"path": file, "offset": 16, "limit": 1024})).unwrap();
+        assert_eq!(partial["consumed"], json!(0));
+        assert_eq!(partial["read"], json!(4));
+        let stat = read_transcript(&home, &json!({"path": file})).unwrap();
+        assert_eq!(stat["size"], json!(20));
+        assert_eq!(stat["text"], json!(""));
+        let missing = read_transcript(&home, &json!({"path": folder.join("gone.jsonl")})).unwrap();
+        assert_eq!(missing["missing"], json!(true));
+        let outside = home.join("notes.jsonl");
+        assert!(read_transcript(&home, &json!({"path": outside})).is_err());
+        let escape = format!("{}/../../../etc/x.jsonl", folder.display());
+        assert!(read_transcript(&home, &json!({"path": escape})).is_err());
+        let other = folder.join("abc.txt");
+        assert!(read_transcript(&home, &json!({"path": other})).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn claude_transcripts_are_located_from_the_real_working_folder() {
+        let home = scratch("claude-home");
+        let work = scratch("claude-work");
+        let real = std::fs::canonicalize(&work).unwrap();
+        let encoded: String = real
+            .to_string_lossy()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        let folder = home.join(".claude").join("projects").join(&encoded);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("s-1.jsonl"), "{}\n").unwrap();
+        let read = read_transcript(
+            &home,
+            &json!({"claudeCwd": work, "claudeSession": "s-1", "limit": 64}),
+        )
+        .unwrap();
+        assert_eq!(read["path"], json!(folder.join("s-1.jsonl")));
+        assert_eq!(read["text"], json!("{}\n"));
+        assert!(read_transcript(&home, &json!({"claudeCwd": work, "claudeSession": "../x"})).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&work);
+    }
 }

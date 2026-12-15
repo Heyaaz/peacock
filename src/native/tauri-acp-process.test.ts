@@ -1,0 +1,74 @@
+import { describe, expect, it, vi } from "vitest";
+import { acpAvailability, spawnTauriAcp } from "./tauri-acp-process";
+
+function harness(start: () => Promise<unknown> = async () => ({ id: "x", pid: 42 })) {
+  let handler: ((payload: unknown) => void) | undefined;
+  const order: string[] = [];
+  const unlisten = vi.fn();
+  const calls: [string, unknown][] = [];
+  const invokeNative = vi.fn(async (command: string, args?: unknown) => {
+    calls.push([command, args]);
+    order.push(command);
+    if (command === "native_acp_start") return start();
+    return undefined;
+  });
+  const listenEvents = vi.fn(async (next: (payload: unknown) => void) => {
+    order.push("listen");
+    handler = next;
+    return unlisten;
+  });
+  return { invokeNative, listenEvents, unlisten, calls, order, emit: (payload: unknown) => handler?.(payload) };
+}
+
+describe("spawnTauriAcp", () => {
+  it("listens before starting agy and relays its lines, stderr and exit", async () => {
+    const h = harness();
+    const child = await spawnTauriAcp("agy-1", "/work", { invokeNative: h.invokeNative as never, listenEvents: h.listenEvents });
+    expect(h.order.slice(0, 2)).toEqual(["listen", "native_acp_start"]);
+    const id = (h.calls[0]![1] as { id: string; cwd: string }).id;
+    expect(h.calls[0]![1]).toEqual({ id, cwd: "/work" });
+    expect(child.pid).toBe(42);
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const exits: [number | null, string | null][] = [];
+    child.stdout?.on("data", (chunk) => lines.push(chunk));
+    child.stderr?.on("data", (chunk) => errors.push(chunk));
+    child.on("exit", (code, signal) => exits.push([code, signal]));
+    h.emit({ kind: "line", id: "someone-else", line: "{}" });
+    h.emit({ kind: "line", id, line: '{"jsonrpc":"2.0"}' });
+    h.emit({ kind: "stderr", id, text: "warn" });
+    expect(lines).toEqual(['{"jsonrpc":"2.0"}\n']);
+    expect(errors).toEqual(["warn"]);
+    child.stdin?.write('{"id":1}\n');
+    await vi.waitFor(() => expect(h.calls.some(([command]) => command === "native_acp_write")).toBe(true));
+    expect(h.calls.find(([command]) => command === "native_acp_write")?.[1]).toEqual({ id, data: '{"id":1}\n' });
+    child.kill("SIGTERM");
+    child.kill("SIGKILL");
+    expect(h.calls.filter(([command]) => command === "native_acp_stop")).toEqual([["native_acp_stop", { id }]]);
+    h.emit({ kind: "exit", id, code: null, signal: 15 });
+    expect(exits).toEqual([[null, "SIGTERM"]]);
+    expect(h.unlisten).toHaveBeenCalledTimes(1);
+    expect(child.stdin?.write("late")).toBe(false);
+  });
+
+  it("stops listening when agy cannot start", async () => {
+    const h = harness(async () => {
+      throw "agy missing";
+    });
+    await expect(spawnTauriAcp("agy-2", "/work", { invokeNative: h.invokeNative as never, listenEvents: h.listenEvents })).rejects.toThrow(
+      "agy missing",
+    );
+    expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports whether agy is installed", async () => {
+    expect(await acpAvailability((async () => ({ installed: true, binary: "/bin/agy" })) as never)).toEqual({
+      installed: true,
+      binary: "/bin/agy",
+    });
+    expect(await acpAvailability((async () => ({ installed: false, reason: "no agy" })) as never)).toEqual({
+      installed: false,
+      reason: "no agy",
+    });
+  });
+});

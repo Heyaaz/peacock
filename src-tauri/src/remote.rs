@@ -19,6 +19,13 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
+mod host;
+pub(crate) mod push;
+mod receipts;
+#[cfg(test)]
+mod test_support;
+mod terminals;
+
 const REMOTE_DEFAULT_PORT: u16 = 8791;
 const REMOTE_MIN_PORT: u16 = 1024;
 const REMOTE_MAX_PORT: u16 = 65535;
@@ -1038,6 +1045,7 @@ impl Default for EventBus {
 struct OperationEntry {
     outcome: Value,
     at: Instant,
+    at_ms: u64,
 }
 
 struct OperationStore {
@@ -1060,6 +1068,7 @@ impl Default for OperationStore {
 enum BusMessage {
     Frame { seq: u64, data: String },
     Revoke(String),
+    Terminals(Option<String>),
     Stop,
 }
 
@@ -1069,7 +1078,11 @@ pub struct Shared {
     runtime: StdMutex<Runtime>,
     events: StdMutex<EventBus>,
     operations: StdMutex<OperationStore>,
+    receipt_appends: StdMutex<usize>,
+    terminals: StdMutex<terminals::TerminalHub>,
     waiters: StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
+    host: StdMutex<host::HostLink>,
+    host_phase: watch::Sender<host::HostPhase>,
     bus: broadcast::Sender<BusMessage>,
     apply_lock: AsyncMutex<()>,
     config: StdMutex<Config>,
@@ -1087,7 +1100,11 @@ impl Shared {
             runtime: StdMutex::new(Runtime::default()),
             events: StdMutex::new(EventBus::default()),
             operations: StdMutex::new(OperationStore::default()),
+            receipt_appends: StdMutex::new(0),
+            terminals: StdMutex::new(terminals::TerminalHub::default()),
             waiters: StdMutex::new(HashMap::new()),
+            host: StdMutex::new(host::HostLink::default()),
+            host_phase: watch::channel(host::HostPhase::Starting).0,
             bus,
             apply_lock: AsyncMutex::new(()),
             config: StdMutex::new(Config::default()),
@@ -1105,6 +1122,8 @@ impl Shared {
         *lock(&shared.settings) = settings;
         *lock(&shared.devices) = devices;
         *lock(&shared.data_dir) = Some(directory.to_path_buf());
+        shared.restore_receipts(directory);
+        shared.host_signal("test-host", true);
         Ok(shared)
     }
 
@@ -1120,8 +1139,90 @@ impl Shared {
         let devices = DeviceStore::load(&directory.join("remote-devices.json"))?;
         *lock(&self.settings) = settings;
         *lock(&self.devices) = devices;
+        self.restore_receipts(&directory);
         *lock(&self.data_dir) = Some(directory);
         Ok(())
+    }
+
+    fn receipts_path(&self) -> Option<PathBuf> {
+        lock(&self.data_dir)
+            .as_ref()
+            .map(|directory| directory.join("remote-operation-receipts.jsonl"))
+    }
+
+    fn restore_receipts(&self, directory: &Path) {
+        let mut stored = receipts::load(&directory.join("remote-operation-receipts.jsonl"));
+        stored.sort_by_key(|receipt| receipt.at_ms);
+        let now = now_ms();
+        let ttl_ms = OPERATION_LOG_TTL.as_millis() as u64;
+        let mut operations = lock(&self.operations);
+        for receipt in stored {
+            let age = now.saturating_sub(receipt.at_ms);
+            if age > ttl_ms {
+                continue;
+            }
+            let at = Instant::now()
+                .checked_sub(Duration::from_millis(age))
+                .unwrap_or_else(Instant::now);
+            if !operations.entries.contains_key(&receipt.key) {
+                operations.order.push_back(receipt.key.clone());
+            } else {
+                operations.order.retain(|value| value != &receipt.key);
+                operations.order.push_back(receipt.key.clone());
+            }
+            operations.entries.insert(
+                receipt.key,
+                OperationEntry {
+                    outcome: receipt.outcome,
+                    at,
+                    at_ms: receipt.at_ms,
+                },
+            );
+        }
+        while operations.entries.len() > OPERATION_LOG_LIMIT {
+            let Some(oldest) = operations.order.pop_front() else {
+                break;
+            };
+            operations.entries.remove(&oldest);
+        }
+    }
+
+    fn receipt_snapshot(&self) -> Vec<receipts::Receipt> {
+        let operations = lock(&self.operations);
+        operations
+            .order
+            .iter()
+            .filter_map(|key| {
+                let entry = operations.entries.get(key)?;
+                if entry.at.elapsed() > OPERATION_LOG_TTL {
+                    return None;
+                }
+                Some(receipts::Receipt {
+                    key: key.clone(),
+                    outcome: entry.outcome.clone(),
+                    at_ms: entry.at_ms,
+                })
+            })
+            .collect()
+    }
+
+    fn persist_receipt_blocking(&self, receipt: &receipts::Receipt) {
+        let Some(path) = self.receipts_path() else {
+            return;
+        };
+        let mut appends = lock(&self.receipt_appends);
+        if let Err(error) = receipts::append(&path, receipt) {
+            eprintln!("remote operation receipt was not saved: {error}");
+            return;
+        }
+        *appends += 1;
+        if *appends < OPERATION_LOG_LIMIT {
+            return;
+        }
+        *appends = 0;
+        if let Err(error) = receipts::compact(&path, &self.receipt_snapshot()) {
+            eprintln!("remote operation receipts could not be compacted: {error}");
+        }
     }
 
     fn settings_path(&self) -> Result<PathBuf, String> {
@@ -1834,8 +1935,7 @@ async fn build_state(
     }
 }
 
-async fn state_value(app: &AppHandle, shared: &Arc<Shared>, fresh: bool) -> Result<Value, String> {
-    shared.ensure_initialized(app)?;
+async fn apply_first_time(app: &AppHandle, shared: &Arc<Shared>) {
     let should_apply = {
         let mut runtime = lock(&shared.runtime);
         if runtime.applied_once {
@@ -1848,6 +1948,30 @@ async fn state_value(app: &AppHandle, shared: &Arc<Shared>, fresh: bool) -> Resu
     if should_apply {
         apply_now(app, shared).await;
     }
+}
+
+pub fn start_if_enabled(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = tauri::Manager::state::<RemoteState>(&app);
+        let shared = Arc::clone(&state.shared);
+        if let Err(error) = shared.ensure_initialized(&app) {
+            eprintln!("remote access could not start: {error}");
+            return;
+        }
+        {
+            let mut config = lock(&shared.config);
+            if config.version.is_empty() {
+                config.version = app.package_info().version.to_string();
+            }
+        }
+        apply_first_time(&app, &shared).await;
+    });
+}
+
+async fn state_value(app: &AppHandle, shared: &Arc<Shared>, fresh: bool) -> Result<Value, String> {
+    shared.ensure_initialized(app)?;
+    apply_first_time(app, shared).await;
     let state = build_state(app, shared, fresh).await;
     serde_json::to_value(state).map_err(|error| describe(error))
 }
@@ -1969,6 +2093,8 @@ pub async fn native_remote_set_device_permission(
         return Err("Permission must be view or control".into());
     }
     lock(&shared.devices).set_permission(&device_id, &permission)?;
+    terminals::revalidate(shared, Some(&device_id));
+    terminals::notify_changed(shared, Some(device_id));
     state_value(&app, shared, false).await
 }
 
@@ -1984,6 +2110,7 @@ pub async fn native_remote_revoke_device(
         return Err("Device ID is invalid".into());
     }
     if lock(&shared.devices).revoke(&device_id)? {
+        terminals::revalidate(shared, Some(&device_id));
         let _ = shared.bus.send(BusMessage::Revoke(device_id));
     }
     state_value(&app, shared, false).await
@@ -2001,6 +2128,7 @@ pub async fn native_remote_forget_device(
         return Err("Device ID is invalid".into());
     }
     if lock(&shared.devices).remove(&device_id)? {
+        terminals::revalidate(shared, Some(&device_id));
         let _ = shared.bus.send(BusMessage::Revoke(device_id));
     }
     state_value(&app, shared, false).await
@@ -2019,6 +2147,8 @@ pub async fn native_remote_set_device_terminal(
         return Err("Device ID is invalid".into());
     }
     lock(&shared.devices).set_terminal(&device_id, enabled)?;
+    terminals::revalidate(shared, Some(&device_id));
+    terminals::notify_changed(shared, Some(device_id));
     state_value(&app, shared, false).await
 }
 
@@ -2052,7 +2182,46 @@ pub async fn native_remote_set_terminal_machine(
         terminal_machines: machines,
     };
     shared.save_settings(next)?;
+    terminals::notify_changed(shared, None);
     state_value(&app, shared, false).await
+}
+
+#[tauri::command]
+pub fn native_remote_terminals_sync(
+    state: State<'_, RemoteState>,
+    records: Vec<Value>,
+) -> Result<(), String> {
+    terminals::sync_records(&state.shared, &records);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_remote_terminal_output(
+    app: AppHandle,
+    state: State<'_, RemoteState>,
+    attach_id: String,
+    data: String,
+) -> Result<(), String> {
+    terminals::push_output(&state.shared, &app, &attach_id, data)
+}
+
+#[tauri::command]
+pub fn native_remote_terminal_exit(
+    state: State<'_, RemoteState>,
+    attach_id: String,
+    exit_code: i64,
+    signal: Option<i64>,
+    disconnected: Option<bool>,
+) -> Result<(), String> {
+    let mut end = Map::new();
+    end.insert("exitCode".into(), json!(exit_code));
+    if let Some(signal) = signal {
+        end.insert("signal".into(), json!(signal));
+    }
+    if disconnected == Some(true) {
+        end.insert("disconnected".into(), json!(true));
+    }
+    terminals::push_exit(&state.shared, &attach_id, Value::Object(end))
 }
 
 const REMOTE_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -2392,6 +2561,7 @@ pub fn native_remote_operation_result(
     error: Option<String>,
 ) -> Result<(), String> {
     let sender = lock(&state.shared.waiters).remove(&request_id);
+    state.shared.release_request(&request_id);
     let Some(sender) = sender else {
         return Err("Unknown remote operation request".into());
     };
@@ -2401,6 +2571,31 @@ pub fn native_remote_operation_result(
     };
     let _ = sender.send(outcome);
     Ok(())
+}
+
+#[tauri::command]
+pub fn native_remote_host_state(
+    state: State<'_, RemoteState>,
+    generation: String,
+    ready: bool,
+) -> Result<(), String> {
+    if !host::valid_generation(&generation) {
+        return Err("Host generation is invalid".into());
+    }
+    state.shared.host_signal(&generation, ready);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_remote_operation_ack(
+    state: State<'_, RemoteState>,
+    request_id: String,
+    generation: String,
+) -> Result<bool, String> {
+    if !host::valid_generation(&generation) || request_id.is_empty() || request_id.len() > 128 {
+        return Err("Remote operation acknowledgement is invalid".into());
+    }
+    Ok(state.shared.acknowledge(&request_id, &generation))
 }
 
 struct HttpRequest {
@@ -3050,17 +3245,29 @@ async fn handle_pair(
     }
 }
 
-async fn dispatch_host_operation(
-    app: &AppHandle,
+pub(crate) trait HostEmit: Clone + Send + Sync + 'static {
+    fn emit_host(&self, event: &str, payload: Value) -> Result<(), String>;
+}
+
+impl HostEmit for AppHandle {
+    fn emit_host(&self, event: &str, payload: Value) -> Result<(), String> {
+        self.emit(event, payload).map_err(|error| error.to_string())
+    }
+}
+
+async fn dispatch_host_operation<H: HostEmit>(
+    app: &H,
     shared: &Arc<Shared>,
     access: &Access,
     operation: &str,
     params: Value,
     body: Value,
 ) -> Result<Value, String> {
+    let generation = shared.await_host().await?;
     let request_id = format!("remote-{}", uuid_v4());
     let (sender, receiver) = oneshot::channel();
     lock(&shared.waiters).insert(request_id.clone(), sender);
+    let acknowledgement = shared.expect_ack(&request_id);
     let config = lock(&shared.config).clone();
     let payload = json!({
         "requestId": request_id,
@@ -3079,18 +3286,39 @@ async fn dispatch_host_operation(
             "protocol": REMOTE_PROTOCOL_VERSION,
         },
     });
-    if let Err(error) = app.emit("native:remote-operation", payload) {
-        lock(&shared.waiters).remove(&request_id);
+    if let Err(error) = app.emit_host("native:remote-operation", payload) {
+        shared.forget_request(&request_id);
         return Err(format!("remote host unavailable: {error}"));
     }
-    match tokio::time::timeout(HOST_OPERATION_TIMEOUT, receiver).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("The host did not answer".into()),
-        Err(_) => {
-            lock(&shared.waiters).remove(&request_id);
-            Err("The host did not answer".into())
-        }
+    if let Err(message) = shared
+        .await_ack(&request_id, acknowledgement, generation)
+        .await
+    {
+        shared.forget_request(&request_id);
+        return Err(message);
     }
+    let outcome = match tokio::time::timeout(HOST_OPERATION_TIMEOUT, receiver).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) | Err(_) => Err("The host did not answer".into()),
+    };
+    shared.forget_request(&request_id);
+    outcome
+}
+
+async fn persist_receipt(shared: &Arc<Shared>, key: &str) {
+    let receipt = {
+        let operations = lock(&shared.operations);
+        operations.entries.get(key).map(|entry| receipts::Receipt {
+            key: key.to_string(),
+            outcome: entry.outcome.clone(),
+            at_ms: entry.at_ms,
+        })
+    };
+    let Some(receipt) = receipt else {
+        return;
+    };
+    let shared = Arc::clone(shared);
+    let _ = tokio::task::spawn_blocking(move || shared.persist_receipt_blocking(&receipt)).await;
 }
 
 fn log_get(shared: &Arc<Shared>, key: &str) -> Option<Value> {
@@ -3118,6 +3346,7 @@ fn log_set(shared: &Arc<Shared>, key: String, outcome: Value) {
         .insert(key, OperationEntry {
             outcome,
             at: Instant::now(),
+            at_ms: now_ms(),
         });
     while operations.entries.len() > OPERATION_LOG_LIMIT {
         let Some(oldest) = operations.order.pop_front() else {
@@ -3137,9 +3366,9 @@ fn log_set(shared: &Arc<Shared>, key: String, outcome: Value) {
     }
 }
 
-async fn run_read(
+async fn run_read<H: HostEmit>(
     stream: &mut TcpStream,
-    app: &AppHandle,
+    app: &H,
     shared: &Arc<Shared>,
     access: &Access,
     operation: &str,
@@ -3156,14 +3385,21 @@ async fn run_read(
             let _ = send_json(stream, 200, Some(&json!({ "result": result })), head_only).await;
         }
         Err(message) => {
-            let _ = send_error(stream, 502, "unavailable", &message, head_only).await;
+            let _ = send_error(
+                stream,
+                host::failure_status(&message),
+                "unavailable",
+                &message,
+                head_only,
+            )
+            .await;
         }
     }
 }
 
-async fn run_control(
+async fn run_control<H: HostEmit>(
     stream: &mut TcpStream,
-    app: &AppHandle,
+    app: &H,
     shared: &Arc<Shared>,
     access: &Access,
     operation: &str,
@@ -3248,6 +3484,12 @@ async fn run_control(
             "result": result,
             "at": at(),
         }),
+        Err(message) if host::is_unavailable(&message) => {
+            lock(&shared.operations).inflight.remove(&key);
+            drop(sender);
+            let _ = send_error(stream, 503, "unavailable", &message, false).await;
+            return;
+        }
         Err(message) => json!({
             "operationId": operation_id,
             "state": "failed",
@@ -3256,6 +3498,7 @@ async fn run_control(
         }),
     };
     log_set(shared, key.clone(), outcome.clone());
+    persist_receipt(shared, &key).await;
     {
         let mut operations = lock(&shared.operations);
         operations.inflight.remove(&key);
@@ -3405,6 +3648,26 @@ async fn handle_events(
                             break;
                         }
                     }
+                    Ok(BusMessage::Terminals(target)) => {
+                        let notify = match target {
+                            Some(device_id) => !access.identity && access.id == device_id,
+                            None => {
+                                let device = if access.identity {
+                                    None
+                                } else {
+                                    lock(&shared.devices).get(&access.id).cloned()
+                                };
+                                terminals::device_allowed(access.identity, device.as_ref())
+                            }
+                        };
+                        if notify {
+                            let seq = lock(&shared.events).sequence;
+                            let frame = format!("id: {seq}\nevent: terminals\ndata: {{\"changed\":true}}\n\n");
+                            if writer.write_all(frame.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     Ok(BusMessage::Stop) => {
                         break;
                     }
@@ -3498,15 +3761,12 @@ async fn handle_connection(
         handle_events(stream, shared, app, access, query).await;
         return;
     }
+    if path.starts_with("/api/push/") {
+        push::handle(&mut stream, &request, path, &shared, &app, &access).await;
+        return;
+    }
     if path == "/api/terminals" || path.starts_with("/api/terminals/") {
-        let _ = send_error(
-            &mut stream,
-            403,
-            "forbidden",
-            "This device has no terminal access",
-            method == "HEAD",
-        )
-        .await;
+        terminals::handle(stream, &request, path, query, shared, app, access).await;
         return;
     }
     if path == "/api/state" {
@@ -3539,7 +3799,14 @@ async fn handle_connection(
                 let _ = send_json(&mut stream, 200, Some(&body), head_only).await;
             }
             Err(message) => {
-                let _ = send_error(&mut stream, 502, "unavailable", &message, head_only).await;
+                let _ = send_error(
+                    &mut stream,
+                    host::failure_status(&message),
+                    "unavailable",
+                    &message,
+                    head_only,
+                )
+                .await;
             }
         }
         return;

@@ -1,0 +1,131 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AgentSession, ManagedWorktree } from "../../shared/agent-contract";
+import {
+  SessionWorktreeRemoval,
+  discardNativeSessionWorktree,
+  isPeacockWorktree,
+  planWorktreeRemoval,
+  usesWorktree,
+  worktreeRemovalConfirmation,
+  type NativeGitRunner,
+} from "./native-session-worktree";
+
+const WORKTREE: ManagedWorktree = {
+  sourceWorkspace: "/repo",
+  path: "/repo.gajae-worktrees/a",
+  branch: "peacock/a",
+  managed: true,
+  createdBranch: true,
+};
+
+const LISTING = [
+  "worktree /repo",
+  "HEAD 1111",
+  "branch refs/heads/main",
+  "",
+  "worktree /repo.gajae-worktrees/a",
+  "HEAD 2222",
+  "branch refs/heads/peacock/a",
+  "",
+].join("\n");
+
+function fakeGit(overrides: Record<string, string | Error> = {}) {
+  const calls: string[] = [];
+  const git: NativeGitRunner = async (cwd, args) => {
+    const key = `${cwd} ${args.join(" ")}`;
+    calls.push(key);
+    const answer = overrides[key];
+    if (answer instanceof Error) throw answer;
+    if (answer !== undefined) return answer;
+    if (args[0] === "worktree" && args[1] === "list") return LISTING;
+    if (args[0] === "status") return " M a.ts\n?? b.ts\n";
+    if (args[0] === "rev-parse") return "2222\n";
+    if (args[0] === "rev-list") return "3\n";
+    return "";
+  };
+  return { git, calls };
+}
+
+const session = (id: string, workspace: string, worktree?: ManagedWorktree): AgentSession =>
+  ({ id, title: id, workspace, ...(worktree ? { worktree } : {}) }) as AgentSession;
+
+describe("native session worktree removal", () => {
+  it("plans removal with uncommitted files and unpushed commits on an owned branch", async () => {
+    const { git } = fakeGit();
+    const plan = await planWorktreeRemoval(git, WORKTREE);
+    expect(plan).toEqual({
+      worktreePath: "/repo.gajae-worktrees/a",
+      sourceWorkspace: "/repo",
+      uncommittedFiles: 2,
+      detachedCommits: 0,
+      branch: { name: "peacock/a", unpushedCommits: 3 },
+    });
+    expect(worktreeRemovalConfirmation(plan!)).toEqual({
+      message: "이 세션의 worktree도 지울까요?",
+      detail: [
+        "worktree 삭제: /repo.gajae-worktrees/a (커밋하지 않은 변경 2개가 사라집니다)",
+        "브랜치 삭제: peacock/a (push하지 않은 커밋 3개가 사라집니다)",
+        "",
+        "세션은 지우기로 했습니다. 남겨 두기를 고르면 worktree와 브랜치는 그대로 둡니다.",
+      ].join("\n"),
+    });
+  });
+
+  it("only treats folders beside the repository as Peacock worktrees", () => {
+    expect(isPeacockWorktree(WORKTREE)).toBe(true);
+    expect(isPeacockWorktree({ sourceWorkspace: "/repo", path: "/elsewhere/a" })).toBe(false);
+    expect(isPeacockWorktree({ sourceWorkspace: "/repo", path: "/repo.gajae-worktrees/a/../b" })).toBe(true);
+    expect(usesWorktree(session("x", "/repo.gajae-worktrees/a/sub"), WORKTREE.path)).toBe(true);
+    expect(usesWorktree(session("x", "/repo.gajae-worktrees/ab"), WORKTREE.path)).toBe(false);
+  });
+
+  it("asks once, removes the worktree and branch, and keeps a shared worktree", async () => {
+    const { git, calls } = fakeGit();
+    const confirm = vi.fn(async () => true);
+    let sessions: AgentSession[] = [session("s1", WORKTREE.path, WORKTREE)];
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm, git });
+    await removal.remember("s1");
+    const decision = await removal.decide("s1");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(decision?.plan.branch?.name).toBe("peacock/a");
+    sessions = [];
+    expect(await removal.run(decision!)).toEqual({ status: "removed" });
+    expect(calls).toContain("/repo worktree remove --force /repo.gajae-worktrees/a");
+    expect(calls).toContain("/repo worktree prune");
+    expect(calls).toContain("/repo branch -D peacock/a");
+    sessions = [session("s2", "/repo.gajae-worktrees/a")];
+    expect(await removal.run(decision!)).toEqual({ status: "kept", reason: "shared" });
+  });
+
+  it("keeps the worktree when the plan changed or the user said no", async () => {
+    const { git } = fakeGit();
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const declined = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm: async () => false, git });
+    expect(await declined.decide("s1")).toBeUndefined();
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => [], confirm: async () => true, git });
+    const changed = await removal.run({
+      sessionId: "s1",
+      worktree: WORKTREE,
+      plan: { worktreePath: WORKTREE.path, sourceWorkspace: "/repo", uncommittedFiles: 0, detachedCommits: 0 },
+    });
+    expect(changed).toEqual({ status: "kept", reason: "changed" });
+  });
+
+  it("reports a branch it could not delete after removing the worktree", async () => {
+    const { git } = fakeGit({ "/repo branch -D peacock/a": new Error("not fully merged") });
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm: async () => true, git });
+    const decision = await removal.decide("s1");
+    sessions.length = 0;
+    expect(await removal.run(decision!)).toEqual({ status: "removed", branchKept: "peacock/a", detail: "not fully merged" });
+  });
+
+  it("discards a just-created worktree and only deletes a branch it created", async () => {
+    const { git, calls } = fakeGit();
+    await discardNativeSessionWorktree({ worktree: WORKTREE, branchExisted: false }, git);
+    expect(calls).toEqual(["/repo worktree remove --force /repo.gajae-worktrees/a", "/repo branch -D peacock/a"]);
+    calls.length = 0;
+    await discardNativeSessionWorktree({ worktree: WORKTREE, branchExisted: true }, git);
+    expect(calls).toEqual(["/repo worktree remove --force /repo.gajae-worktrees/a"]);
+  });
+});

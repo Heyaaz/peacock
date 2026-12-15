@@ -24,7 +24,7 @@ import {
 } from "../../shared/gjc-signin-parser";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import {
-  nativeFindExecutable,
+  nativeSmokeMode,
   nativeStoreRead,
   nativeStoreWrite,
   parseNativeError,
@@ -32,6 +32,7 @@ import {
 
 const ONBOARDING_EVENT = "native:onboarding";
 const STATE_FILE = "onboarding.json";
+const ENVIRONMENT_FILE = "environment-state.json";
 const PROMPT_SETTLE_MS = 150;
 
 interface OnboardingState {
@@ -55,7 +56,8 @@ export interface NativeOnboardingOptions {
   openExternal: (url: string) => Promise<void>;
   invokeNative?: typeof invoke;
   listenNative?: (handler: (payload: unknown) => void) => Promise<UnlistenFn>;
-  findExecutable?: (name: string) => Promise<string | null>;
+  locateGjc?: () => Promise<string | undefined>;
+  smokeMode?: () => Promise<boolean>;
   readStore?: (name: string) => Promise<string | null>;
   writeStore?: (name: string, content: string) => Promise<void>;
 }
@@ -71,7 +73,7 @@ export function createTauriOnboardingBridge(
 ): OnboardingDesktopBridge {
   const invokeNative = options.invokeNative ?? invoke;
   const listenNative = options.listenNative ?? defaultListen;
-  const findExecutable = options.findExecutable ?? nativeFindExecutable;
+  const smokeMode = options.smokeMode ?? nativeSmokeMode;
   const readStore = options.readStore ?? nativeStoreRead;
   const writeStore = options.writeStore ?? nativeStoreWrite;
   let state: OnboardingState | undefined;
@@ -198,12 +200,30 @@ export function createTauriOnboardingBridge(
     }
   };
 
-  const locateGjc = async (): Promise<string | undefined> => {
-    const preferences = await options.settings.getPreferences().catch(() => undefined);
-    const configured = preferences?.agents?.gjc?.executable?.trim();
-    if (configured) return configured;
-    const found = await findExecutable("gjc").catch(() => null);
-    return found ?? undefined;
+  const locateGjc =
+    options.locateGjc ??
+    (async (): Promise<string | undefined> => {
+      try {
+        const found = await invokeNative<unknown>("native_gjc_resolve", {});
+        return typeof found === "string" && found ? found : undefined;
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    });
+
+  const environmentReady = async (): Promise<boolean> => {
+    let raw: string | null;
+    try {
+      raw = await readStore(ENVIRONMENT_FILE);
+    } catch (error) {
+      throw parseNativeError(error);
+    }
+    if (!raw) return false;
+    try {
+      return (JSON.parse(raw) as { environmentReady?: unknown }).environmentReady === true;
+    } catch {
+      return false;
+    }
   };
 
   const signInStep = async (agentKind: AgentKindId): Promise<OnboardingStep | null> => {
@@ -227,8 +247,9 @@ export function createTauriOnboardingBridge(
 
   return {
     async pendingStep(): Promise<OnboardingStep | null> {
+      if (await smokeMode()) return null;
       const current = await ensureState();
-      if (current.onboarded) return null;
+      if (current.onboarded || (await environmentReady())) return null;
       const choice = (await options.settings.getPreferences()).newSession;
       if (!choice) return "agent";
       return signInStep(choice.agentKind);
@@ -253,6 +274,7 @@ export function createTauriOnboardingBridge(
       return signInStep(agentKind);
     },
     async needsSignIn(): Promise<boolean> {
+      if (await smokeMode()) return false;
       const gjc = await locateGjc();
       return gjc ? (await hasNoAvailableModels(runModels, gjc)) === true : false;
     },

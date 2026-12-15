@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { QuickInput } from "../app/quick-input";
 import {
   ensureEnglishDictionary,
@@ -10,6 +11,7 @@ import {
   setLanguageMode,
 } from "../i18n";
 import { initializeTheme } from "../theme";
+import { installQuickWindowDrag } from "./quick-window-drag";
 import { createTauriQuickInputBridge } from "./tauri-quick-input-bridge";
 import "../index.css";
 
@@ -22,6 +24,7 @@ export async function mountQuickWindow(container?: HTMLElement | null): Promise<
   if (isLanguageMode(record.language)) setLanguageMode(record.language);
   if (getLanguage() === "en") await ensureEnglishDictionary();
   initializeTheme();
+  installQuickWindowDrag(document, () => getCurrentWindow().startDragging());
   const bridge = createTauriQuickInputBridge({ projects: () => [] });
   createRoot(mount).render(
     <StrictMode>
