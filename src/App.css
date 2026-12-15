@@ -8791,6 +8791,14 @@ button.diff-line-number:hover {
 .project-bar .dropdown-trigger {
   width: 100%;
 }
+.project-bar .dropdown {
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-bar .dropdown-trigger > span {
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+}
 .project-bar .dropdown-trigger {
   height: 32px;
   padding: 0 9px 0 10px;
