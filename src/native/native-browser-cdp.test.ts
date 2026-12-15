@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CdpError } from "../../electron/mesh/pane-cdp-policy";
-import type { DebuggerListener, PaneDebugger } from "../../electron/mesh/pane-cdp-session";
+import { CdpError } from "../../core/mesh/pane-cdp-policy";
+import type { DebuggerListener, PaneDebugger } from "../../core/mesh/pane-cdp-session";
 import { NativePaneCdpGateway, cdpKeyOf, type NativeCdpBackend } from "./native-browser-cdp";
 
 class FakeDebugger implements PaneDebugger {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentControlPreferences } from "../../shared/agent-contract";
-import type { Channel, ChannelHandlers, HcConnection } from "../../electron/herdr-core/connection";
+import type { Channel, ChannelHandlers, HcConnection } from "../../core/herdr-core/connection";
 import { createTauriTerminalBridge } from "./tauri-terminal-bridge";
 
 const preferences = () => ({ agents: {} }) as unknown as AgentControlPreferences;

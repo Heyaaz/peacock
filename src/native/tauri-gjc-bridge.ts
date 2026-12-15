@@ -22,7 +22,7 @@ import {
   type NativeAttachmentLedger,
 } from "./native-guards";
 import { nativeAttachWorkspaceFiles } from "./native-workspace-ops";
-import { createOmpTranscriptParser } from "../../electron/herdr-core/transcript/omp-transcript";
+import { createOmpTranscriptParser } from "../../core/herdr-core/transcript/omp-transcript";
 import type {
   AgentCommand,
   AgentConfigOption,

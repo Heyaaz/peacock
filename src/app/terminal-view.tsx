@@ -542,6 +542,15 @@ function XtermTerminalView({
     });
   }, [active]);
 
+  useEffect(() => {
+    if (hidden) return;
+    const frame = requestAnimationFrame(() => {
+      const term = termRef.current;
+      if (term) term.refresh(0, term.rows - 1);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hidden]);
+
   const handleCopy = useCallback(() => {
     const selected = termRef.current?.getSelection();
     if (selected) void navigator.clipboard?.writeText(selected).catch(() => undefined);

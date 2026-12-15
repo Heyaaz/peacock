@@ -20,5 +20,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "shared/agent-contract.ts", "shared/repo-ipc.ts", "shared/terminal-ipc.ts"]
+  "include": ["src", "core", "shared/agent-contract.ts", "shared/repo-ipc.ts", "shared/terminal-ipc.ts"]
 }

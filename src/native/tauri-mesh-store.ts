@@ -2,7 +2,7 @@ import type { MeshLedgerMember, MeshLedgerSummary } from "../../shared/mesh-ipc"
 import {
   base64urlDecode,
   base64urlEncode,
-} from "../../electron/doriterm/crypto/encoding.js";
+} from "../../core/doriterm/crypto/encoding.js";
 import {
   generateHostIdentity,
   generateX25519,
@@ -11,7 +11,7 @@ import {
   x25519FromSecret,
   type HostIdentity,
   type KeyPair,
-} from "../../electron/doriterm/crypto/identity.js";
+} from "../../core/doriterm/crypto/identity.js";
 import {
   hashOf,
   mergeAtDoor,
@@ -24,7 +24,7 @@ import {
   type RecordBody,
   type RevokeReason,
   type Signed,
-} from "../../electron/doriterm/mesh/index.js";
+} from "../../core/doriterm/mesh/index.js";
 import { nativeHostInfo, fingerprintOf } from "./tauri-mesh-native";
 import { nativeStoreRead, nativeStoreWrite } from "./native-bridge";
 

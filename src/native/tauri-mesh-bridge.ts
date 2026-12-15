@@ -11,7 +11,7 @@ import type {
   RemoteMachineSummary,
   RemoteTerminalSummary,
 } from "../../shared/mesh-ipc";
-import { base64urlDecode } from "../../electron/doriterm/crypto/encoding.js";
+import { base64urlDecode } from "../../core/doriterm/crypto/encoding.js";
 import {
   buildPairingDeepLink,
   buildPairingUrl,
@@ -23,25 +23,25 @@ import {
   pairingSlotOf,
   parsePairingLink,
   type PairingOffer,
-} from "../../electron/doriterm/crypto/pairing.js";
+} from "../../core/doriterm/crypto/pairing.js";
 import {
   secureLink,
   type ClientHello,
-} from "../../electron/doriterm/crypto/secure-link.js";
-import { CloseCode } from "../../electron/doriterm/crypto/link.js";
-import { SessionKind } from "../../electron/doriterm/crypto/kinds.js";
-import { rawStaticKey } from "../../electron/doriterm/crypto/static-key.js";
-import type { PairingSecret } from "../../electron/doriterm/crypto/client-flight.js";
-import type { SecureLink } from "../../electron/doriterm/crypto/secured-link.js";
-import { ed25519Signer } from "../../electron/doriterm/relay-client/signer.js";
-import { systemWakeClock } from "../../electron/doriterm/relay-client/wake-watch.js";
-import { Uplink, type UplinkState } from "../../electron/doriterm/relay-client/uplink.js";
-import { connectRelayClient } from "../../electron/doriterm/relay-client/connector.js";
-import { lookupPairSlot } from "../../electron/doriterm/relay-client/pair-lookup.js";
-import { pairSlotOf } from "../../electron/doriterm/relay-client/wire/index.js";
-import type { SessionLink } from "../../electron/doriterm/relay-client/session-link.js";
-import { HcConnection, type HcTransport, type HelloInfo } from "../../electron/herdr-core/connection.js";
-import { bridgeSecureLinkToHcTransport, byteLinkToHcTransport } from "../../electron/mesh/byte-link-transport.js";
+} from "../../core/doriterm/crypto/secure-link.js";
+import { CloseCode } from "../../core/doriterm/crypto/link.js";
+import { SessionKind } from "../../core/doriterm/crypto/kinds.js";
+import { rawStaticKey } from "../../core/doriterm/crypto/static-key.js";
+import type { PairingSecret } from "../../core/doriterm/crypto/client-flight.js";
+import type { SecureLink } from "../../core/doriterm/crypto/secured-link.js";
+import { ed25519Signer } from "../../core/doriterm/relay-client/signer.js";
+import { systemWakeClock } from "../../core/doriterm/relay-client/wake-watch.js";
+import { Uplink, type UplinkState } from "../../core/doriterm/relay-client/uplink.js";
+import { connectRelayClient } from "../../core/doriterm/relay-client/connector.js";
+import { lookupPairSlot } from "../../core/doriterm/relay-client/pair-lookup.js";
+import { pairSlotOf } from "../../core/doriterm/relay-client/wire/index.js";
+import type { SessionLink } from "../../core/doriterm/relay-client/session-link.js";
+import { HcConnection, type HcTransport, type HelloInfo } from "../../core/herdr-core/connection.js";
+import { bridgeSecureLinkToHcTransport, byteLinkToHcTransport } from "../../core/mesh/byte-link-transport.js";
 import { createLocalHcTransport } from "./local-hc-transport";
 import { emitRemoteTerminalsChanged } from "./native-remote-terminals";
 import {

@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AgentSession } from "../../shared/agent-contract";
 import { toRemoteSession } from "../../shared/remote-protocol";
-import { CoreAttachSession } from "../../electron/herdr-core/attach-session";
-import type { HcConnection } from "../../electron/herdr-core/connection";
+import { CoreAttachSession } from "../../core/herdr-core/attach-session";
+import type { HcConnection } from "../../core/herdr-core/connection";
 
 const PASSIVE_HISTORY_LINES = 1000;
 const MAX_DIMENSION = 1000;
