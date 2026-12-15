@@ -18,7 +18,7 @@ yourself, run its installer:
 curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/main/scripts/install.sh | sh
 ```
 
-The app is version `0.5.5`; that is the desktop app release version and is
+The app is version `0.6.0`; that is the desktop app release version and is
 separate from the GJC CLI version. Update each independently.
 
 Lookup order for the executable:
@@ -302,9 +302,7 @@ path, a request over 20,000 characters, or a session id the window does not know
 refused with a notice instead of opening anything. Other `peacock://` links are
 ignored. A link works whether Peacock is running or not: one that starts the app is
 held until the window has loaded, and a second launch hands its link to the running
-instance. The packaged app registers both schemes in its `Info.plist`; a development
-`electron .` run does not register it, and `npm run desktop:deep-link-smoke` drives
-the handlers instead.
+instance. The packaged app registers both schemes in its `Info.plist`.
 
 ## Quick input
 
@@ -347,9 +345,8 @@ use that CLI's session picker for owner-local history deletion.
 When the broker cannot settle the delete (an unknown outcome, or the
 `lifecycle_legacy_history_ambiguous` fence that gjc/0.19.2 raises for every
 delete once the agent dir's lifecycle ledger holds legacy rows), Peacock deletes
-through GJC's own interactive `/session delete` instead
-(`electron/gjc-cli-session-delete.ts`). `gjc -p` does not run slash commands
-(it sends them to the model), so Peacock opens the transcript with
+through GJC's own interactive `/session delete` instead. `gjc -p` does not run
+slash commands (it sends them to the model), so Peacock opens the transcript with
 `gjc --resume <path> --no-mcp --no-lsp` in a hidden terminal, with
 `GJC_AUTOMATION=1` so first-run onboarding does not open over the editor. It
 types the command, chooses Yes only on GJC's own deletion prompt with Yes

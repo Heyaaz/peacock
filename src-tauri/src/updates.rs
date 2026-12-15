@@ -973,3 +973,33 @@ pub async fn native_gjc_update_check(app: AppHandle) -> Result<Value, String> {
 pub async fn native_gjc_update_install(app: AppHandle) -> Result<Value, String> {
     install_gjc_update(&app).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_asset_selects_native_macos_archive_and_checksum() {
+        let prefix =
+            format!("https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/v0.6.0/");
+        let archive = "Peacock-Native-0.6.0-darwin-arm64.zip";
+        let checksum = format!("{archive}.sha256");
+        let old_archive = "Peacock-0.5.5-darwin-arm64.zip";
+        let archive_url = format!("{prefix}{archive}");
+        let checksum_url = format!("{prefix}{checksum}");
+        let old_archive_url = format!("{prefix}{old_archive}");
+        let release = json!({
+            "assets": [
+                { "name": old_archive, "browser_download_url": old_archive_url },
+                { "name": archive, "browser_download_url": archive_url.clone() },
+                { "name": checksum, "browser_download_url": checksum_url.clone() }
+            ]
+        });
+
+        let selected = release_asset(&release).expect("native release asset");
+
+        assert_eq!(selected["archiveName"].as_str(), Some(archive));
+        assert_eq!(selected["archiveUrl"].as_str(), Some(archive_url.as_str()));
+        assert_eq!(selected["checksumUrl"].as_str(), Some(checksum_url.as_str()));
+    }
+}

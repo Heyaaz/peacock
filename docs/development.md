@@ -2,16 +2,16 @@
 
 ## Run
 
-Developers need Node.js 24 or newer. The local development package uses an
-ad-hoc signature:
+Developers need Node.js 24 or newer, Rust stable, and the Xcode command line
+tools. The local development package uses an ad-hoc signature:
 
 ```bash
 npm install
 npm test
 npm run dev          # Vite renderer
 npm run dev:web      # remote client renderer in a browser
-npm run dev:desktop  # Electron + Vite
-npm run build:web    # dist/web: served by the host, bundled into the app
+npm run native:dev   # Tauri desktop app with Vite
+npm run build        # typecheck renderer and build dist/ and dist/web/
 ```
 
 Package:
@@ -20,16 +20,10 @@ Package:
 npm run package:mac
 ```
 
-Packaging rebuilds `node-pty` against Electron and unpacks that module from the
-asar archive, including its `spawn-helper`. The chat header can switch the
-open session between the conversation and a login-shell terminal.
-
-Only packages the Electron main process loads at runtime belong in
-`dependencies`; today that is `node-pty` alone. Vite bundles everything the
-renderer imports, so renderer packages go in `devDependencies`, where packaging
-prunes them. The package also drops `node-pty`'s Node prebuilds and sources,
-source maps, and Chromium locales other than English and Korean. The app comes
-to about 250 MB, or 116 MB zipped.
+Packaging runs `tauri build --bundles app --no-sign`, signs the
+`Peacock Native.app` bundle, and copies it to
+`release/Peacock-Native-darwin-arm64/Peacock Native.app`. The local package is
+ad-hoc signed and is not a public distribution artifact.
 
 For a public release, first store notarization credentials in the login
 Keychain, then provide the Developer ID identity, Keychain profile, and an
@@ -51,15 +45,13 @@ Never put these credentials in the repository or the packaged application. A
 successful public release produces the portable pair:
 
 ```text
-release/Peacock-0.1.0-darwin-arm64/Peacock-0.1.0-darwin-arm64.zip
-release/Peacock-0.1.0-darwin-arm64/Peacock-0.1.0-darwin-arm64.zip.sha256
+release/Peacock-Native-0.6.0-darwin-arm64/Peacock-Native-0.6.0-darwin-arm64.zip
+release/Peacock-Native-0.6.0-darwin-arm64/Peacock-Native-0.6.0-darwin-arm64.zip.sha256
 ```
 
-Published version artifacts are immutable. Bump `package.json` before creating a
-different build; the release script refuses to overwrite a same-version ZIP.
-
-The local ad-hoc development package remains at
-`release/Peacock-darwin-arm64/Peacock.app` and is not a public distribution artifact.
+Published version artifacts are immutable. Bump `package.json`,
+`src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` together before creating
+a different build; the release script refuses to overwrite a same-version ZIP.
 
 ### Releasing without a Developer ID
 
@@ -71,29 +63,30 @@ points only at the installers.
 
 ```bash
 GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
-gh release create v0.1.0 release/Peacock-0.1.0-darwin-arm64/Peacock-0.1.0-darwin-arm64.zip*
+gh release create v0.6.0 release/Peacock-Native-0.6.0-darwin-arm64/Peacock-Native-0.6.0-darwin-arm64.zip*
 (cd packages/npm && npm publish)
 ```
 
 The release tag is `v` plus the `package.json` version. The installers resolve
-`releases/latest` and fetch `Peacock-<version>-darwin-arm64.zip` with its
-`.sha256`, so both assets must be attached. The npm package only wraps
-`install.sh`, so publish a new version of it only when the script changes.
-The repository has to be public for either installer to reach the release.
+`releases/latest` and fetch `Peacock-Native-<version>-darwin-arm64.zip` with its
+`.sha256`, so both assets must be attached. The app updater selects the release
+asset whose name contains `native`. The npm package only wraps `install.sh`, so
+publish a new version of it only when the script changes. The repository has to
+be public for either installer to reach the release.
 
 ## Checks and layout
 
 ```bash
 npm run lint
 npm test
-npm run verify
+npm run typecheck
 ```
 
-- Electron main: `electron/`
-- Remote access host: `electron/remote/`
+- Native app: `src-tauri/`
+- Native bridge: `src/native/`
 - Renderer: `src/`
 - Remote client: `src/remote/`
-- IPC and protocol contracts: `shared/`
+- Shared contracts and modules: `shared/`, `core/`
 - PWA assets and the web build: `web/`, `vite.web.config.ts`
 
 ## Developer notes
@@ -104,20 +97,16 @@ redistribution must be confirmed before distributing a binary release.
 Settings writes go through one of two paths, and the choice is part of the
 contract:
 
-- `settings.savePreferences` replaces the whole preferences object and runs
-  `authorizeDestructive`, which raises the OS “Apply runtime settings?” prompt.
-  Use it for settings that change what the runtime does: workspace, model preset,
-  approval mode, GJC executable.
-- Field-only channels validate one value, rewrite that one field and reuse the
-  store's `persist()` — no prompt. Use them for display and reading preferences.
-  `setWorkspaceLabel` and `setThoughtsExpanded` are the existing ones; a card
-  toggle that raised a confirmation modal on every click is why the second exists.
-  A new field-only channel needs all three pieces: an entry in
-  `shared/settings-ipc.ts`, the bridge method in `electron/preload.ts`, and a
-  handler in `electron/settings-ipc-handlers.ts` that validates the value and
-  does not call `authorizeDestructive`. `SettingsStore.validate()` stays the
-  whole-object gate; the field setter checks only its own field, so an unrelated
-  stale value cannot block a display toggle.
+- `settings.savePreferences` validates and replaces the whole preferences
+  object, then asks for confirmation before applying runtime settings: workspace,
+  model preset, approval mode, GJC executable.
+- Field-only bridge methods validate one value, update only that field, and
+  persist without a confirmation prompt. Use them for display and reading
+  preferences. `setWorkspaceLabel`, `setThoughtsExpanded`, and
+  `setToolViewMode` are existing examples; a card toggle that raised a
+  confirmation modal on every click is why the second path exists. A new
+  field-only channel needs an entry in `shared/settings-ipc.ts` and a validating
+  method in `src/native/tauri-settings-bridge.ts`.
 
 Card typography: every text element inside a card sets its own size. An unstyled
 `<p>` or `<small>` inherits the browser's 16px default, which renders larger than

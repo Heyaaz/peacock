@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Peacock Native",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "identifier": "dev.peacock.native",
   "build": {
     "beforeDevCommand": "npm run dev -- --port 5173 --strictPort",
-    "beforeBuildCommand": "npx vite build && npm run build:web",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:5173"
   },

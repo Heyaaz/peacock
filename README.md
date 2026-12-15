@@ -10,13 +10,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/peacock-promo.gif?v=0.5.5" alt="Peacock in thirty seconds" width="860">
+  <img src="docs/media/peacock-promo.gif?v=0.6.0" alt="Peacock in thirty seconds" width="860">
 </p>
 
-Peacock is an Electron app for running coding agents without living in a terminal.
+Peacock is a native macOS app for running coding agents without living in a terminal.
 Pick the agent per session: Claude Code, omp (Oh My Pi), Codex, Antigravity, GJC,
 or a plain shell. Peacock never embeds an agent. Claude Code, omp, Codex and
-Antigravity run as their own CLI in a terminal that herdr-core keeps alive across
+Antigravity run as their own CLI in a terminal that stays alive across
 app restarts. Claude Code and omp report their turns and tool approvals back, so
 an approval waits on a card in the window or on a paired phone. omp also opens on
 a chat view that Peacock drives over omp's RPC mode, and Antigravity opens on a
@@ -34,13 +34,13 @@ approval cards, global search and parallel runs.
 ## Demo
 
 <p align="center">
-  <img src="docs/media/demo.gif?v=0.5.5" alt="A request runs, asks a question, and finishes" width="860">
+  <img src="docs/media/demo.gif?v=0.6.0" alt="A request runs, asks a question, and finishes" width="860">
 </p>
 
 The app running on its built-in sample data, in a GJC session. A request reads
 code and runs the tests, stops to ask which retry policy to use, then edits and
 finishes while the goal above the composer ticks to 3/3. Full quality:
-[demo.mp4](docs/media/demo.mp4?v=0.5.5), [promo.mp4](docs/media/peacock-promo.mp4?v=0.5.5).
+[demo.mp4](docs/media/demo.mp4?v=0.6.0), [promo.mp4](docs/media/peacock-promo.mp4?v=0.6.0).
 
 ## Feature tour
 
@@ -50,13 +50,13 @@ Each clip is the real app on its built-in sample data.
   <tr>
     <td width="50%" valign="top">
       <strong>Pick the agent per session</strong><br>
-      <img src="docs/media/feature-agents.gif?v=0.5.5" alt="Choosing an agent in the new session dialog">
+      <img src="docs/media/feature-agents.gif?v=0.6.0" alt="Choosing an agent in the new session dialog">
       <sub>Claude Code, omp, Codex, Antigravity, GJC or a shell. omp and
       Antigravity also open on their chat, the others on their terminal or conversation.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>omp chat at a glance</strong><br>
-      <img src="docs/media/feature-omp.gif?v=0.5.5" alt="omp's todo list, context breakdown and conversation tree">
+      <img src="docs/media/feature-omp.gif?v=0.6.0" alt="omp's todo list, context breakdown and conversation tree">
       <sub>The running step and todo list, a context breakdown with the session's
       cost, and the conversation tree.</sub>
     </td>
@@ -64,13 +64,13 @@ Each clip is the real app on its built-in sample data.
   <tr>
     <td width="50%" valign="top">
       <strong>Approve once, skip the rest</strong><br>
-      <img src="docs/media/feature-approval.gif?v=0.5.5" alt="Saving a command prefix as an allow rule from an approval card">
+      <img src="docs/media/feature-approval.gif?v=0.6.0" alt="Saving a command prefix as an allow rule from an approval card">
       <sub>Edit the command prefix on an approval card and always allow it. The
       next matching command runs without asking.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>Side chat</strong><br>
-      <img src="docs/media/feature-side-chat.gif?v=0.5.5" alt="Asking a side question while the session keeps working">
+      <img src="docs/media/feature-side-chat.gif?v=0.6.0" alt="Asking a side question while the session keeps working">
       <sub>Press ⌘⇧B to ask about the session while it keeps working. The answer
       stays out of the transcript.</sub>
     </td>
@@ -78,12 +78,12 @@ Each clip is the real app on its built-in sample data.
   <tr>
     <td width="50%" valign="top">
       <strong>Diagrams in chat</strong><br>
-      <img src="docs/media/feature-mermaid.gif?v=0.5.5" alt="A Mermaid diagram rendering in a reply">
+      <img src="docs/media/feature-mermaid.gif?v=0.6.0" alt="A Mermaid diagram rendering in a reply">
       <sub>Mermaid blocks in a reply render as diagrams.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>Next-input suggestion</strong> <sub>GJC</sub><br>
-      <img src="docs/media/feature-suggestion.gif?v=0.5.5" alt="A suggested next message accepted with Tab">
+      <img src="docs/media/feature-suggestion.gif?v=0.6.0" alt="A suggested next message accepted with Tab">
       <sub>When a turn ends, a suggested next message appears in the empty
       composer. Tab accepts it.</sub>
     </td>
@@ -91,26 +91,26 @@ Each clip is the real app on its built-in sample data.
   <tr>
     <td width="50%" valign="top">
       <strong>Queue while it runs</strong><br>
-      <img src="docs/media/feature-queue.gif?v=0.5.5" alt="Queued follow-ups being reordered and removed">
+      <img src="docs/media/feature-queue.gif?v=0.6.0" alt="Queued follow-ups being reordered and removed">
       <sub>Queue follow-ups during a turn, reorder them with the arrows, or
       discard one.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>Model picker</strong><br>
-      <img src="docs/media/feature-model-picker.gif?v=0.5.5" alt="Searching and starring models in the model picker">
+      <img src="docs/media/feature-model-picker.gif?v=0.6.0" alt="Searching and starring models in the model picker">
       <sub>Search, set the thinking level and Fast mode, and star favorites.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>Review the changes</strong> <sub>GJC, omp, Claude Code and Antigravity (Codex: view only)</sub><br>
-      <img src="docs/media/feature-review.gif?v=0.5.5" alt="Commenting on diff lines in the changed files panel">
+      <img src="docs/media/feature-review.gif?v=0.6.0" alt="Commenting on diff lines in the changed files panel">
       <sub>Select diff lines, comment, and send the comments back to the agent
       as one review.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>Projects rail</strong><br>
-      <img src="docs/media/feature-projects.gif?v=0.5.5" alt="The sidebar switching from projects to status">
+      <img src="docs/media/feature-projects.gif?v=0.6.0" alt="The sidebar switching from projects to status">
       <sub>Sessions group by project. One click switches to the by-status
       view.</sub>
     </td>
@@ -181,8 +181,8 @@ Each clip is the real app on its built-in sample data.
 
 <table>
   <tr>
-    <td><img src="docs/media/question-dark.png?v=0.5.5" alt="A question card in the dark theme"></td>
-    <td><img src="docs/media/done-light.png?v=0.5.5" alt="A finished run with its goal in the light theme"></td>
+    <td><img src="docs/media/question-dark.png?v=0.6.0" alt="A question card in the dark theme"></td>
+    <td><img src="docs/media/done-light.png?v=0.6.0" alt="A finished run with its goal in the light theme"></td>
   </tr>
 </table>
 
@@ -198,16 +198,15 @@ curl -fsSL https://raw.githubusercontent.com/Heyaaz/peacock/main/install.sh | sh
 ```
 
 The installer downloads the latest release, checks its SHA-256, puts
-`Peacock.app` in `/Applications` (or `~/Applications` if that is not writable)
+`Peacock Native.app` in `/Applications` (or `~/Applications` if that is not writable)
 and opens it. Run it again to update, or use the Update button that appears
 beside Settings when a release is out.
 
-Peacock was called Gajae before. On its first launch it copies Gajae's data
-folder (`~/Library/Application Support/Agent Control`) to
-`~/Library/Application Support/Peacock`, checks the copy, and leaves the old
-folder and `Gajae.app` as they are. Quit Gajae first: Peacock does not start
-while it runs. macOS sees Peacock as a new app, so notifications and screen
-recording are allowed again, and `gajae://` links keep working.
+On first launch, Peacock copies sessions, settings and other data from the
+previous Electron app's folder (`~/Library/Application Support/Peacock`) into
+its own folder and leaves the old folder as it is. Quit the old `Peacock.app`
+first: importing waits while it is running. You can remove the old app when you
+no longer need it.
 
 The app is not notarized yet. macOS blocks a copy downloaded in a browser, so
 use the installer rather than the ZIP on the releases page.
@@ -272,8 +271,8 @@ Node.js 24 or newer:
 ```bash
 npm install
 npm test
-npm run dev:desktop    # Electron + Vite
-npm run package:mac    # local, ad-hoc signed app in release/
+npm run native:dev     # Tauri + Vite
+npm run package:mac    # local, ad-hoc signed Peacock Native.app in release/
 ```
 
 See [Developing Peacock](docs/development.md) for public release signing and

@@ -35,12 +35,9 @@ url="$releases/download/v$version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-app=Peacock
-name="$app-$version-darwin-arm64.zip"
-if ! curl -fsSIL -o /dev/null "$url/$name" 2>/dev/null; then
-  app=Gajae
-  name="$app-$version-darwin-arm64.zip"
-fi
+app="Peacock Native"
+process="peacock-native"
+name="Peacock-Native-$version-darwin-arm64.zip"
 printf 'Downloading %s %s...\n' "$app" "$version"
 curl -fL --progress-bar -o "$work/$name" "$url/$name" || fail "download failed: $url/$name"
 curl -fsSL -o "$work/$name.sha256" "$url/$name.sha256" || fail "checksum download failed."
@@ -49,11 +46,11 @@ curl -fsSL -o "$work/$name.sha256" "$url/$name.sha256" || fail "checksum downloa
 ditto -x -k "$work/$name" "$work/app"
 [ -d "$work/app/$app.app" ] || fail "the archive does not contain $app.app."
 
-if pgrep -x "$app" >/dev/null 2>&1; then
+if pgrep -x "$process" >/dev/null 2>&1; then
   printf 'Quitting the running %s...\n' "$app"
   osascript -e "quit app \"$app\"" >/dev/null 2>&1 || true
   i=0
-  while pgrep -x "$app" >/dev/null 2>&1; do
+  while pgrep -x "$process" >/dev/null 2>&1; do
     i=$((i + 1))
     [ "$i" -le 20 ] || fail "$app is still running. Quit it and run the installer again."
     sleep 0.5
@@ -64,6 +61,6 @@ rm -rf "$target/$app.app"
 mv "$work/app/$app.app" "$target/$app.app"
 
 printf 'Installed %s %s in %s.\n' "$app" "$version" "$target"
-[ "$app" = Gajae ] || ! [ -d "$target/Gajae.app" ] ||
-  printf 'Gajae.app is still in %s; quit it before opening Peacock, and remove it when you no longer need it.\n' "$target"
+[ ! -d "$target/Peacock.app" ] ||
+  printf 'The old Electron Peacock.app is still in %s. Quit it before opening %s; the first launch copies its data, and you can remove it when you no longer need it.\n' "$target" "$app"
 [ "${GAJAE_NO_OPEN:-}" = "1" ] || open "$target/$app.app"
