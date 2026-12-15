@@ -6,7 +6,8 @@ import { platform } from 'node:os'
 import { homedir } from 'node:os'
 import type { Automation, AutomationInput, AutomationRun, AutomationSchedule } from '../shared/automation-ipc.js'
 import { applyRunOutcome } from '../shared/automation-fatigue.js'
-import { isValidMaxSteps, resolveMaxSteps, stepLimitOf, withLastStepNotice } from '../shared/automation-step-limit.js'
+import { stepLimitOf, withLastStepNotice } from '../shared/automation-step-limit.js'
+import { validateAutomationInput } from '../shared/automation-input.js'
 
 const LOCK_RECOVERY_STALE_MS = 30_000
 const LOCK_OWNERLESS_STALE_MS = 30_000
@@ -133,24 +134,7 @@ export function automationRunPlan(
   }
 }
 
-const validThinking = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
-
-export function validateAutomationInput(input: unknown): AutomationInput {
-  if (!input || typeof input !== 'object') throw new Error('automation input must be an object')
-  const value = input as Record<string, unknown>
-  if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > MAX_NAME) throw new Error('invalid automation name')
-  if (typeof value.prompt !== 'string' || !value.prompt.trim() || value.prompt.length > MAX_PROMPT) throw new Error('invalid automation prompt')
-  if (typeof value.workspace !== 'string' || !path.isAbsolute(value.workspace)) throw new Error('workspace must be absolute')
-  const schedule = value.schedule as Record<string, unknown> | undefined
-  if (!schedule || !['daily', 'weekdays', 'weekly'].includes(String(schedule.kind)) || typeof schedule.time !== 'string' || !validTime.test(schedule.time)) throw new Error('invalid schedule')
-  if (schedule.kind === 'weekly' && (!Number.isInteger(schedule.weekday) || Number(schedule.weekday) < 0 || Number(schedule.weekday) > 6)) throw new Error('weekly schedule requires weekday')
-  if (schedule.weekday !== undefined && (!Number.isInteger(schedule.weekday) || Number(schedule.weekday) < 0 || Number(schedule.weekday) > 6)) throw new Error('invalid weekday')
-  if (typeof value.enabled !== 'boolean' || typeof value.worktree !== 'boolean') throw new Error('enabled and worktree are required')
-  if (value.modelProfile !== undefined && (typeof value.modelProfile !== 'string' || value.modelProfile.length > 200)) throw new Error('invalid model profile')
-  if (value.thinking !== undefined && (typeof value.thinking !== 'string' || !validThinking.has(value.thinking))) throw new Error('invalid thinking')
-  if (value.maxSteps !== undefined && !isValidMaxSteps(value.maxSteps)) throw new Error('invalid max steps')
-  return { name: value.name.trim(), prompt: value.prompt, workspace: value.workspace, schedule: { kind: schedule.kind as AutomationSchedule['kind'], time: schedule.time as AutomationSchedule['time'], ...(schedule.weekday === undefined ? {} : { weekday: schedule.weekday as number }) }, enabled: value.enabled, modelProfile: value.modelProfile as string | undefined, thinking: value.thinking as string | undefined, worktree: value.worktree, maxSteps: resolveMaxSteps(value.maxSteps as number | undefined) }
-}
+export { validateAutomationInput } from '../shared/automation-input.js'
 
 export function launchCalendarInterval(schedule: AutomationSchedule): Record<string, number> | Array<Record<string, number>> {
   const [hour, minute] = schedule.time.split(':').map(Number)

@@ -1,43 +1,17 @@
 import { execFile as execFileCallback } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { GjcSetting, GjcSettingChange } from '../shared/gjc-settings.js'
+import {
+  editableGjcSettings,
+  type GjcSetting,
+  type GjcSettingChange,
+} from '../shared/gjc-settings.js'
 import { runtimeEnvironment } from './runtime-path.js'
+
+export { editableGjcSettings }
 
 const execFile = promisify(execFileCallback)
 
 export type ConfigRunner = (executable: string, args: string[]) => Promise<{ stdout: string }>
-
-const HIDDEN_ROOTS = new Set([
-  'autocompleteMaxVisible', 'clearOnShrink', 'collapseChangelog', 'colorBlindMode',
-  'display', 'emojiAutocomplete', 'hideThinkingBlock', 'mouse', 'sdk',
-  'showHardwareCursor', 'startup', 'statusLine', 'syntaxHighlighting', 'tasksPane',
-  'terminal', 'theme', 'tui',
-])
-const HIDDEN_KEYS = new Set([
-  'goal.statusInFooter', 'irc.sidebar.enabled', 'notifications.terminalBell',
-  'notifications.bellOnComplete', 'notifications.bellOnApproval', 'notifications.bellOnAsk',
-])
-
-export function editableGjcSettings(listing: unknown): GjcSetting[] {
-  if (!listing || typeof listing !== 'object' || Array.isArray(listing))
-    throw new Error('gjc config list returned an unexpected shape')
-  const settings: GjcSetting[] = []
-  for (const [key, entry] of Object.entries(listing)) {
-    if (HIDDEN_KEYS.has(key) || HIDDEN_ROOTS.has(key.split('.')[0]!)) continue
-    if (!entry || typeof entry !== 'object') continue
-    const { type, value, description } = entry as Record<string, unknown>
-    if (type !== 'boolean' && type !== 'number') continue
-    if (value !== null && typeof value !== type) continue
-    if (type === 'number' && value !== null && !Number.isFinite(value)) continue
-    settings.push({
-      key,
-      type,
-      value: value as GjcSetting['value'],
-      ...(typeof description === 'string' && description ? { description } : {}),
-    })
-  }
-  return settings.sort((left, right) => left.key.localeCompare(right.key))
-}
 
 export async function listGjcSettings(executable: string, runner: ConfigRunner = run): Promise<GjcSetting[]> {
   const { stdout } = await runner(executable, ['config', 'list', '--json'])

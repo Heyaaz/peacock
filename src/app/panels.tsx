@@ -506,7 +506,7 @@ export function AutomationPanel({
             onChange={(event) => setMaxSteps(event.target.value)}
           />
         </div>
-        {!GJC_STEP_LIMIT_ENFORCED && (
+        {!(GJC_STEP_LIMIT_ENFORCED || window.agentControlDesktop?.nativeRuntime === true) && (
           <small className="automation-note">
             {t("GJC가 스텝 상한 옵션을 지원하지 않아 상한은 기록만 하고, 프롬프트 끝에 마지막 스텝 안내를 붙입니다. 실행은 타임아웃으로만 끝납니다.")}
           </small>

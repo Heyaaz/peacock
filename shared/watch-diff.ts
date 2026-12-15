@@ -6,8 +6,8 @@ import type {
   WatchMute,
   WatchReviewState,
 } from "../shared/watch-ipc.js";
-import { asList, asRecord, entryOutcome, redactDetail } from "./repo-service.js";
-import type { GithubFailureClassification } from "./repo-service.js";
+import { asList, asRecord, entryOutcome, redactDetail } from "./repo-service-core.js";
+import type { GithubFailureClassification } from "./repo-service-core.js";
 
 
 export const PULL_WATCH_FIELDS = "number,title,url,state,author,headRefOid,statusCheckRollup,reviews";

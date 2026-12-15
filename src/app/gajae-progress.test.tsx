@@ -81,6 +81,16 @@ describe("GajaeProgressRow", () => {
     expect(markup).toContain("오류가 났어요");
   });
 
+  it("offers to retry at once only when the runtime can", () => {
+    const retry = { attempt: 2, maxAttempts: 5, retryAt: Date.now() + 30_000, error: "rate limited" };
+    const offered = render({ kind: "thinking", retry, onControlRetry: () => undefined });
+    expect(offered).toContain("재시도 취소");
+    expect(offered).toContain("지금 재시도");
+    const withheld = render({ kind: "thinking", retry, onControlRetry: () => undefined, retryNow: false });
+    expect(withheld).toContain("재시도 취소");
+    expect(withheld).not.toContain("지금 재시도");
+  });
+
   it("keeps a plain completion summary without elapsed time", () => {
     const markup = render({ kind: "done" });
     expect(markup).toContain('data-emoticon="celebrate"');

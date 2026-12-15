@@ -504,6 +504,65 @@ describe("settings desktop preferences (일반)", () => {
     }
   });
 
+  it("keeps every desktop toggle available in the native runtime", async () => {
+    const setDesktopIntegration = vi.fn(
+      async (value: AgentControlPreferences["desktopIntegration"]) => value,
+    );
+    const bridge = window as unknown as { agentControlDesktop?: unknown };
+    bridge.agentControlDesktop = {
+      nativeRuntime: true,
+      settings: {
+        getPreferences: async () => loaded,
+        listCommandRules: async () => [],
+        removeCommandRule: async () => [],
+        setDesktopIntegration,
+        getAppUpdateStatus: async () => ({ state: "unchecked", currentVersion: "0.1.0" }),
+        checkAppUpdate: async () => ({ state: "unchecked", currentVersion: "0.1.0" }),
+        quickInputShortcutStatus: async () => ({ state: "off" }),
+      },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(SettingsDialog, {
+            connection: {
+              state: "connected",
+              backend: "gjc",
+              label: "GJC",
+              detail: "",
+              workspace: "/tmp",
+            },
+            thoughtsExpanded: false,
+            onToggleThoughtsExpanded: () => undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+            updateStatus: null,
+            updateBusy: null,
+            updateError: "",
+            onCheckUpdate: () => undefined,
+            onInstallUpdate: () => undefined,
+          }),
+        );
+      });
+      const toggle = (label: string) =>
+        host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+      for (const label of ["작업 중 잠자기 막기", "메뉴바에 상태 표시", "Dock 배지", "새 버전 알림"])
+        expect(toggle(label), label).not.toBeNull();
+      await act(async () => toggle("작업 중 잠자기 막기")?.click());
+      expect(setDesktopIntegration).toHaveBeenLastCalledWith({
+        ...DEFAULT_DESKTOP_INTEGRATION,
+        preventSleep: false,
+      });
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      delete bridge.agentControlDesktop;
+    }
+  });
+
   it("turns the quick input shortcut off and on, and shows a registration failure", async () => {
     let status: QuickInputShortcutStatus = {
       state: "registered",

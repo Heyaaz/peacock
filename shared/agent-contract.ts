@@ -67,6 +67,7 @@ export interface SessionCapabilities {
   exportHtml: boolean;
   sessionTree: boolean;
   userShell: boolean;
+  retryNow?: boolean;
 }
 
 function uniformCapabilities(value: boolean): SessionCapabilities {
@@ -129,6 +130,8 @@ export function capabilitiesOf(
     const value = (reported as Record<string, unknown>)[key];
     if (typeof value === "boolean") capabilities[key] = value;
   }
+  const retryNow = (reported as Record<string, unknown>).retryNow;
+  if (typeof retryNow === "boolean") capabilities.retryNow = retryNow;
   return capabilities;
 }
 

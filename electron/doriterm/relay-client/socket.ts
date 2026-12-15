@@ -34,7 +34,7 @@ export function createRelaySocket(_env: Env | undefined): CreateSocket {
 }
 
 export const defaultCreateSocket: CreateSocket = createRelaySocket(
-  typeof process === "undefined" ? undefined : process.env,
+  (globalThis as { process?: { env?: NodeJS.ProcessEnv } }).process?.env,
 );
 
 const OPEN = 1;

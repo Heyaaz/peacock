@@ -132,6 +132,24 @@ describe("NewSessionDialog worktree option", () => {
     expect(container.querySelector(".isolation-options")).toBeNull();
   });
 
+  it("adopts a default folder that arrives after the dialog opens", async () => {
+    const { container } = await open({}, { defaultWorkspace: "" });
+    const submitButton = () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitButton().disabled).toBe(true);
+    await act(async () => {
+      root!.render(
+        createElement(NewSessionDialog, {
+          defaultWorkspace: "/work/project",
+          terminalSessions: true,
+          choice: { agentKind: "claude", surface: "terminal" },
+          onCancel: () => undefined,
+          onCreate: () => undefined,
+        }),
+      );
+    });
+    expect(submitButton().disabled).toBe(false);
+  });
+
   it("takes a handed-over worktree for any agent, but only GJC for a request with a prompt or a branch that must exist", async () => {
     const plain = await open({}, { prefill: { workspace: "/work/project", isolation: "worktree", worktreeBranch: "feat/handed" } });
     expect(plain.container.querySelector(".agent-options")).not.toBeNull();

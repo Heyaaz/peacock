@@ -13,6 +13,7 @@ export { transcriptDelivery, transcriptItemEqual, transcriptItemsEqual };
 
 
 export const MAX_CACHED_TRANSCRIPTS = 3;
+export const TRANSCRIPT_CACHE_BUDGET_BYTES = 48 * 1024 * 1024;
 
 export type TurnActivityKind =
   | "thinking"
@@ -989,11 +990,61 @@ function isLiveEcho(id: string): boolean {
   return id.includes(":live:");
 }
 
+const itemByteEstimates = new WeakMap<TranscriptItem, number>();
+const transcriptByteEstimates = new WeakMap<readonly TranscriptItem[], number>();
+
+function estimatedValueBytes(value: unknown, depth: number): number {
+  if (typeof value === "string") return 16 + value.length * 2;
+  if (typeof value !== "object" || value === null) return 8;
+  if (depth > 4) return 16;
+  let total = 32;
+  if (Array.isArray(value)) {
+    for (const entry of value) total += 8 + estimatedValueBytes(entry, depth + 1);
+    return total;
+  }
+  for (const entry of Object.values(value)) total += 16 + estimatedValueBytes(entry, depth + 1);
+  return total;
+}
+
+function estimatedItemBytes(item: TranscriptItem): number {
+  const cached = itemByteEstimates.get(item);
+  if (cached !== undefined) return cached;
+  const bytes = estimatedValueBytes(item, 0);
+  itemByteEstimates.set(item, bytes);
+  return bytes;
+}
+
+export function estimateTranscriptBytes(items: readonly TranscriptItem[]): number {
+  const cached = transcriptByteEstimates.get(items);
+  if (cached !== undefined) return cached;
+  let bytes = 0;
+  for (const item of items) bytes += estimatedItemBytes(item);
+  transcriptByteEstimates.set(items, bytes);
+  return bytes;
+}
+
+function evictOverBudget(
+  cached: Record<string, TranscriptItem[]>,
+  kept: string,
+  budgetBytes: number,
+): void {
+  const keys = Object.keys(cached);
+  const sizes = keys.map((key) => estimateTranscriptBytes(cached[key]!));
+  let total = sizes.reduce((sum, size) => sum + size, 0);
+  for (let index = 0; index < keys.length && total > budgetBytes; index += 1) {
+    const key = keys[index]!;
+    if (key === kept) continue;
+    delete cached[key];
+    total -= sizes[index]!;
+  }
+}
+
 export function cacheTranscript(
   transcripts: Record<string, TranscriptItem[]>,
   sessionId: string,
   items: TranscriptItem[],
   maximum = MAX_CACHED_TRANSCRIPTS,
+  budgetBytes = TRANSCRIPT_CACHE_BUDGET_BYTES,
 ): Record<string, TranscriptItem[]> {
   const previous = transcripts[sessionId];
   if (previous) {
@@ -1102,6 +1153,7 @@ export function cacheTranscript(
     if (oldest === undefined) break;
     delete cached[oldest];
   }
+  if (previous === undefined) evictOverBudget(cached, sessionId, budgetBytes);
   return cached;
 }
 
@@ -1135,9 +1187,253 @@ export function applyTranscriptPatch(
       return transcripts;
     return cacheTranscript(transcripts, sessionId, previous);
   }
-  let items = previous ?? [];
-  for (const item of patch) items = mergeTranscriptItem(items, item);
-  return cacheTranscript(transcripts, sessionId, items);
+  return cacheTranscript(transcripts, sessionId, mergeTranscriptItems(previous ?? [], patch));
+}
+
+type ChatItem = Extract<TranscriptItem, { kind: "message" }>;
+
+const RENDERER_ECHO_PREFIX = "local-prompt-renderer-";
+const LIVE_MESSAGE_PREFIX = "gjc-message-";
+const requestTextCache = new WeakMap<ChatItem, string>();
+
+function cachedRequestText(item: ChatItem): string {
+  const cached = requestTextCache.get(item);
+  if (cached !== undefined) return cached;
+  const text = requestText(item.content);
+  requestTextCache.set(item, text);
+  return text;
+}
+
+function isUserMessage(item: TranscriptItem): item is ChatItem {
+  return item.kind === "message" && item.role === "user";
+}
+
+function sortedInsert(list: number[], value: number): void {
+  if (list.length === 0 || list[list.length - 1]! < value) {
+    list.push(value);
+    return;
+  }
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (list[middle]! < value) low = middle + 1;
+    else high = middle;
+  }
+  list.splice(low, 0, value);
+}
+
+function sortedRemove(list: number[], value: number): void {
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (list[middle]! < value) low = middle + 1;
+    else high = middle;
+  }
+  if (list[low] === value) list.splice(low, 1);
+}
+
+class IndexBuckets<K> {
+  private readonly buckets = new Map<K, number[]>();
+
+  add(key: K, index: number): void {
+    const bucket = this.buckets.get(key);
+    if (bucket) sortedInsert(bucket, index);
+    else this.buckets.set(key, [index]);
+  }
+
+  remove(key: K, index: number): void {
+    const bucket = this.buckets.get(key);
+    if (!bucket) return;
+    sortedRemove(bucket, index);
+    if (bucket.length === 0) this.buckets.delete(key);
+  }
+
+  first(key: K): number {
+    return this.buckets.get(key)?.[0] ?? -1;
+  }
+}
+
+interface EchoIndexes {
+  rendererEchoes: number[];
+  liveEchoes: number[];
+  localEchoTexts: IndexBuckets<string>;
+  replaceableMessages: IndexBuckets<string>;
+  localCancelNotices: IndexBuckets<string>;
+}
+
+class TranscriptBatchMerge {
+  private readonly source: TranscriptItem[];
+  private readonly ids: Map<string, number>;
+  private items: TranscriptItem[];
+  private copied = false;
+  private indexes: EchoIndexes | undefined;
+
+  constructor(source: TranscriptItem[], ids: Map<string, number>) {
+    this.source = source;
+    this.ids = ids;
+    this.items = source;
+  }
+
+  result(): TranscriptItem[] {
+    return this.items;
+  }
+
+  apply(item: TranscriptItem): void {
+    const index = this.ids.get(item.id);
+    if (index !== undefined) {
+      if (supersedesRunningTool(this.items[index]!, item)) return;
+      this.replace(index, item);
+      return;
+    }
+    if (
+      isUserMessage(item) &&
+      !item.id.startsWith(LIVE_MESSAGE_PREFIX) &&
+      !item.id.startsWith(RENDERER_ECHO_PREFIX)
+    ) {
+      const pending = this.pendingRendererEcho(item);
+      if (pending >= 0) {
+        this.replace(pending, withLocalImages(item, this.items[pending]!));
+        return;
+      }
+    }
+    if (isRendererEcho(item.id) && isUserMessage(item) && this.liveEchoMatches(item)) return;
+    if (this.duplicatesLocalEcho(item)) return;
+    const superseded = this.supersededIndex(item);
+    if (superseded >= 0) {
+      this.replace(superseded, withLocalImages(item, this.items[superseded]!));
+      return;
+    }
+    this.append(item);
+  }
+
+  private writable(): TranscriptItem[] {
+    if (!this.copied) {
+      this.items = this.source.slice();
+      this.copied = true;
+    }
+    return this.items;
+  }
+
+  private replace(index: number, next: TranscriptItem): void {
+    const previous = this.items[index]!;
+    if (previous === next) return;
+    this.writable()[index] = next;
+    if (previous.id !== next.id) {
+      this.ids.delete(previous.id);
+      this.ids.set(next.id, index);
+    }
+    if (this.indexes) {
+      this.unindex(this.indexes, previous, index);
+      this.index(this.indexes, next, index);
+    }
+  }
+
+  private append(item: TranscriptItem): void {
+    const items = this.writable();
+    items.push(item);
+    const index = items.length - 1;
+    this.ids.set(item.id, index);
+    if (this.indexes) this.index(this.indexes, item, index);
+  }
+
+  private echoIndexes(): EchoIndexes {
+    if (this.indexes) return this.indexes;
+    const indexes: EchoIndexes = {
+      rendererEchoes: [],
+      liveEchoes: [],
+      localEchoTexts: new IndexBuckets(),
+      replaceableMessages: new IndexBuckets(),
+      localCancelNotices: new IndexBuckets(),
+    };
+    this.items.forEach((item, index) => this.index(indexes, item, index));
+    this.indexes = indexes;
+    return indexes;
+  }
+
+  private index(indexes: EchoIndexes, item: TranscriptItem, index: number): void {
+    if (item.kind === "notice") {
+      if (hasLocalPrefix(item.id, LOCAL_NOTICE_PREFIXES))
+        indexes.localCancelNotices.add(item.title, index);
+      return;
+    }
+    if (item.kind !== "message") return;
+    if (hasLocalPrefix(item.id, LOCAL_MESSAGE_PREFIXES) || isLiveEcho(item.id))
+      indexes.replaceableMessages.add(`${item.role}:${cachedRequestText(item)}`, index);
+    if (item.role !== "user") return;
+    if (item.id.startsWith(RENDERER_ECHO_PREFIX)) sortedInsert(indexes.rendererEchoes, index);
+    if (isLiveEcho(item.id)) sortedInsert(indexes.liveEchoes, index);
+    if (isLocalEcho(item.id)) indexes.localEchoTexts.add(cachedRequestText(item), index);
+  }
+
+  private unindex(indexes: EchoIndexes, item: TranscriptItem, index: number): void {
+    if (item.kind === "notice") {
+      if (hasLocalPrefix(item.id, LOCAL_NOTICE_PREFIXES))
+        indexes.localCancelNotices.remove(item.title, index);
+      return;
+    }
+    if (item.kind !== "message") return;
+    if (hasLocalPrefix(item.id, LOCAL_MESSAGE_PREFIXES) || isLiveEcho(item.id))
+      indexes.replaceableMessages.remove(`${item.role}:${cachedRequestText(item)}`, index);
+    if (item.role !== "user") return;
+    if (item.id.startsWith(RENDERER_ECHO_PREFIX)) sortedRemove(indexes.rendererEchoes, index);
+    if (isLiveEcho(item.id)) sortedRemove(indexes.liveEchoes, index);
+    if (isLocalEcho(item.id)) indexes.localEchoTexts.remove(cachedRequestText(item), index);
+  }
+
+  private pendingRendererEcho(item: ChatItem): number {
+    for (const index of this.echoIndexes().rendererEchoes) {
+      if (sameUserRequest(this.items[index] as ChatItem, item)) return index;
+    }
+    return -1;
+  }
+
+  private liveEchoMatches(item: ChatItem): boolean {
+    return this.echoIndexes().liveEchoes.some((index) =>
+      sameUserRequest(this.items[index] as ChatItem, item),
+    );
+  }
+
+  private duplicatesLocalEcho(item: TranscriptItem): boolean {
+    if (!isUserMessage(item) || !item.id.startsWith(LIVE_MESSAGE_PREFIX)) return false;
+    const body = requestText(item.content);
+    if (!body) return false;
+    return this.echoIndexes().localEchoTexts.first(body) >= 0;
+  }
+
+  private supersededIndex(item: TranscriptItem): number {
+    if (
+      item.kind === "message" &&
+      !isLocalEcho(item.id) &&
+      !isLiveEcho(item.id) &&
+      !item.id.startsWith(LIVE_MESSAGE_PREFIX)
+    ) {
+      const body = requestText(item.content);
+      if (!body) return -1;
+      return this.echoIndexes().replaceableMessages.first(`${item.role}:${body}`);
+    }
+    if (item.kind === "notice" && item.id.startsWith("shared-cancelled-"))
+      return this.echoIndexes().localCancelNotices.first(item.title);
+    return -1;
+  }
+}
+
+export function mergeTranscriptItems(
+  items: TranscriptItem[],
+  incoming: readonly TranscriptItem[],
+): TranscriptItem[] {
+  if (incoming.length === 0) return items;
+  if (incoming.length === 1) return mergeTranscriptItem(items, incoming[0]!);
+  const ids = new Map<string, number>();
+  for (let index = 0; index < items.length; index += 1) {
+    const id = items[index]!.id;
+    if (ids.has(id)) return incoming.reduce<TranscriptItem[]>(mergeTranscriptItem, items);
+    ids.set(id, index);
+  }
+  const merge = new TranscriptBatchMerge(items, ids);
+  for (const item of incoming) merge.apply(item);
+  return merge.result();
 }
 
 export function mergeTranscriptItem(

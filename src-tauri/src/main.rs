@@ -1,0 +1,1373 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod acp;
+mod agent_core;
+mod automation;
+mod host_exec;
+mod legacy;
+mod lifecycle;
+mod native_ops;
+mod notify;
+mod protocol;
+mod browser;
+mod browser_cdp;
+mod terminal;
+mod mesh;
+mod onboarding;
+mod quick;
+mod remote;
+mod resources;
+mod updates;
+
+use protocol::{build_abort, build_extension_ui_response, build_prompt, error_json, FrameDecoder};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStdin, Command};
+use tokio::sync::{oneshot, watch, Mutex as AsyncMutex, Notify};
+
+const STDERR_TAIL_LIMIT: usize = 4000;
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_GRACE: Duration = Duration::from_secs(3);
+const STATE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Serialize)]
+struct NativeSession {
+    id: String,
+    cwd: String,
+    model: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum NativeEvent {
+    Frame {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        frame: Value,
+    },
+    Stderr {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        text: String,
+    },
+    Exited {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        code: Option<i32>,
+    },
+}
+
+struct ExitInfo {
+    code: Option<i32>,
+}
+
+#[derive(Default)]
+struct Handshake {
+    ready: StdMutex<Option<oneshot::Sender<()>>>,
+    responses: StdMutex<HashMap<String, oneshot::Sender<Value>>>,
+}
+
+impl Handshake {
+    fn dispatch(&self, frame: &Value) {
+        let frame_type = frame.get("type").and_then(Value::as_str);
+        if frame_type == Some("ready") {
+            if let Some(sender) = self.ready.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = sender.send(());
+            }
+        }
+        if frame_type == Some("response") {
+            if let Some(id) = frame.get("id").and_then(Value::as_str) {
+                let waiter = self
+                    .responses
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| map.remove(id));
+                if let Some(sender) = waiter {
+                    let _ = sender.send(frame.clone());
+                }
+            }
+        }
+    }
+}
+
+struct Session {
+    pid: Option<u32>,
+    writer: Arc<AsyncMutex<Option<ChildStdin>>>,
+    stderr_tail: StdMutex<String>,
+    exit: StdMutex<Option<ExitInfo>>,
+    kill_tx: watch::Sender<bool>,
+    exit_notify: Notify,
+    handshake: Arc<Handshake>,
+}
+
+impl Session {
+    fn tail(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    fn exited_code(&self) -> Option<Option<i32>> {
+        self.exit
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|info| info.code))
+    }
+
+    fn append_stderr(&self, text: &str) {
+        let Ok(mut tail) = self.stderr_tail.lock() else {
+            return;
+        };
+        tail.push_str(text);
+        if tail.len() > STDERR_TAIL_LIMIT {
+            let mut cut = tail.len() - STDERR_TAIL_LIMIT;
+            while cut < tail.len() && !tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            tail.drain(..cut);
+        }
+    }
+
+    fn error(&self, code: &'static str, message: impl Into<String>) -> String {
+        error_json(code, message, &self.tail())
+    }
+}
+
+struct AppState {
+    sessions: StdMutex<HashMap<String, Arc<Session>>>,
+    next_session: AtomicU64,
+    next_request: AtomicU64,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            sessions: StdMutex::new(HashMap::new()),
+            next_session: AtomicU64::new(0),
+            next_request: AtomicU64::new(0),
+        }
+    }
+}
+
+impl AppState {
+    fn next_session_id(&self) -> String {
+        let number = self.next_session.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut bytes = [0u8; 8];
+        if getrandom::getrandom(&mut bytes).is_err() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default();
+            bytes = (nanos as u64).to_le_bytes();
+        }
+        let suffix: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("n{suffix}{number}")
+    }
+
+    fn next_request_id(&self) -> String {
+        let number = self.next_request.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("g{number}")
+    }
+
+    fn get_session(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).cloned())
+    }
+
+    fn session_pids(&self) -> Vec<(String, u32)> {
+        self.sessions
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, session)| session.exited_code().is_none())
+                    .filter_map(|(id, session)| session.pid.map(|pid| (id.clone(), pid)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn remove_session(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions.lock().ok().and_then(|mut map| map.remove(id))
+    }
+
+    fn shutdown(&self) {
+        if let Ok(mut map) = self.sessions.lock() {
+            for (_, session) in map.drain() {
+                let _ = session.kill_tx.send(true);
+            }
+        }
+    }
+}
+
+impl Drop for AppState {
+    fn drop(&mut self) {
+        if let Ok(map) = self.sessions.get_mut() {
+            for (_, session) in map.drain() {
+                let _ = session.kill_tx.send(true);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
+}
+
+fn executable_name() -> &'static str {
+    if cfg!(windows) {
+        "omp.exe"
+    } else {
+        "omp"
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+const LOGIN_PATH_START: &str = "__PEACOCK_PATH_START__";
+const LOGIN_PATH_END: &str = "__PEACOCK_PATH_END__";
+
+static LOGIN_SHELL_PATH: LazyLock<Option<String>> = LazyLock::new(resolve_login_shell_path);
+
+pub(crate) fn login_shell_path() -> Option<String> {
+    LOGIN_SHELL_PATH.clone()
+}
+
+fn resolve_login_shell_path() -> Option<String> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|value| value.starts_with('/') && is_executable_file(Path::new(value)))
+        .unwrap_or_else(|| "/bin/zsh".to_string());
+    if !is_executable_file(Path::new(&shell)) {
+        return None;
+    }
+    let script = format!(
+        "printf '\\n{LOGIN_PATH_START}\\n%s\\n{LOGIN_PATH_END}\\n' \"$PATH\""
+    );
+    let mut child = std::process::Command::new(&shell)
+        .args(["-l", "-i", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buffer = Vec::new();
+        let _ = stdout.by_ref().take(256 * 1024).read_to_end(&mut buffer);
+        let _ = sender.send(buffer);
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                break;
+            }
+        }
+    }
+    let output = receiver
+        .recv_timeout(Duration::from_millis(500))
+        .ok()?;
+    let text = String::from_utf8_lossy(&output);
+    let lines: Vec<&str> = text.split(['\r', '\n']).collect();
+    let start = lines.iter().position(|line| *line == LOGIN_PATH_START)?;
+    let value = lines.get(start + 1)?.trim();
+    if lines.get(start + 2) != Some(&LOGIN_PATH_END) || value.is_empty() {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+fn is_core_env_name(name: &str) -> bool {
+    matches!(
+        name,
+        "HOME"
+            | "USER"
+            | "LOGNAME"
+            | "SHELL"
+            | "LANG"
+            | "TZ"
+            | "TMPDIR"
+            | "SSH_AUTH_SOCK"
+            | "__CF_USER_TEXT_ENCODING"
+    ) || name
+        .strip_prefix("LC_")
+        .is_some_and(|suffix| suffix.chars().all(|character| character == '_' || character.is_ascii_uppercase()))
+}
+
+pub(crate) fn omp_child_environment() -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(key, _)| key.to_str().is_some_and(is_core_env_name))
+        .collect();
+    if let Some(path) = login_shell_path()
+        .or_else(|| std::env::var("PATH").ok())
+        .filter(|value| !value.is_empty())
+    {
+        env.push((OsString::from("PATH"), OsString::from(path)));
+    }
+    env
+}
+
+fn find_in_path_list(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    for directory in std::env::split_paths(path_var) {
+        let candidate = directory.join(executable_name());
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_omp_program() -> Result<PathBuf, String> {
+    if let Some(raw) = std::env::var_os("OMP_PATH") {
+        if !raw.is_empty() {
+            let candidate = PathBuf::from(raw);
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+            return Err(error_json(
+                "omp_not_found",
+                format!(
+                    "OMP_PATH is not an executable file: {}",
+                    candidate.display()
+                ),
+                "",
+            ));
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        if let Some(found) = find_in_path_list(&path_var) {
+            return Ok(found);
+        }
+    }
+    if let Some(login_path) = login_shell_path() {
+        if let Some(found) = find_in_path_list(std::ffi::OsStr::new(&login_path)) {
+            return Ok(found);
+        }
+    }
+    if let Some(home) = home_dir() {
+        for relative in [
+            [".local", "bin"].as_slice(),
+            [".npm-global", "bin"].as_slice(),
+            [".volta", "bin"].as_slice(),
+            [".bun", "bin"].as_slice(),
+        ] {
+            let mut candidate = home.clone();
+            for segment in relative {
+                candidate.push(segment);
+            }
+            candidate.push(executable_name());
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+    for directory in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let candidate = PathBuf::from(directory).join(executable_name());
+        if is_executable_file(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(error_json(
+        "omp_not_found",
+        "OMP executable not found. Set OMP_PATH or install omp in PATH (also checked ~/.local/bin/omp, ~/.npm-global/bin/omp, /opt/homebrew/bin/omp and /usr/local/bin/omp).",
+        "",
+    ))
+}
+
+pub(crate) fn native_app_data(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some() {
+        let path = std::env::var_os("PEACOCK_NATIVE_SMOKE_DATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_dir())
+            .ok_or_else(|| "Smoke mode requires an isolated data directory".to_string())?;
+        return Ok(path);
+    }
+    let dir = app.path().app_data_dir()
+        .map_err(|error| format!("app data directory unavailable: {error}"))?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create app data directory: {error}"))?;
+    Ok(dir)
+}
+
+fn resolve_cwd(input: Option<String>) -> Result<String, String> {
+    if let Some(cwd) = input {
+        if !cwd.trim().is_empty() {
+            return Ok(cwd);
+        }
+    }
+    if let Ok(current) = std::env::current_dir() {
+        if current.is_dir() && current.parent().is_some() {
+            return Ok(current.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(home) = home_dir() {
+        if home.is_dir() {
+            return Ok(home.to_string_lossy().into_owned());
+        }
+    }
+    Err(error_json(
+        "cwd_unavailable",
+        "Could not determine a usable working directory",
+        "",
+    ))
+}
+
+async fn write_frame(session: &Session, frame: &Value) -> Result<(), String> {
+    if let Some(code) = session.exited_code() {
+        return Err(session.error(
+            "session_exited",
+            format!(
+                "omp process has exited ({})",
+                code.map(|value| value.to_string())
+                    .unwrap_or_else(|| "terminated by signal".into())
+            ),
+        ));
+    }
+    let mut line = serde_json::to_string(frame)
+        .map_err(|error| session.error("encode_failed", error.to_string()))?;
+    line.push('\n');
+    let mut guard = session.writer.lock().await;
+    let stdin = guard
+        .as_mut()
+        .ok_or_else(|| session.error("session_closed", "omp stdin is closed"))?;
+    stdin.write_all(line.as_bytes()).await.map_err(|error| {
+        session.error("write_failed", format!("omp stdin write failed: {error}"))
+    })?;
+    stdin.flush().await.map_err(|error| {
+        session.error("write_failed", format!("omp stdin flush failed: {error}"))
+    })?;
+    Ok(())
+}
+
+fn extract_model(frame: &Value) -> Option<String> {
+    let model = frame.get("data")?.get("model")?;
+    model
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .or_else(|| model.get("id").and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+}
+
+fn session_or_error(app: &AppHandle, session_id: &str) -> Result<Arc<Session>, String> {
+    app.state::<AppState>()
+        .get_session(session_id)
+        .ok_or_else(|| {
+            error_json(
+                "session_not_found",
+                format!("unknown session: {session_id}"),
+                "",
+            )
+        })
+}
+
+const OMP_APPROVAL_MODES: [&str; 4] = ["always-ask", "always-ask-cached", "write", "yolo"];
+
+fn omp_start_args(
+    cwd: &str,
+    resume_file: Option<&str>,
+    approval_mode: Option<&str>,
+    model: Option<&str>,
+    no_session: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--mode".to_string(),
+        "rpc-ui".to_string(),
+        "--cwd".to_string(),
+        cwd.to_string(),
+    ];
+    if no_session {
+        args.push("--no-session".to_string());
+    }
+    if let Some(file) = resume_file.filter(|value| !value.trim().is_empty() && Path::new(value).exists()) {
+        args.push("--resume".to_string());
+        args.push(file.to_string());
+    }
+    let approval = approval_mode
+        .filter(|value| OMP_APPROVAL_MODES.contains(value))
+        .unwrap_or("always-ask");
+    args.push(format!("--approval-mode={approval}"));
+    if let Some(model) = model.filter(|value| {
+        !value.is_empty() && !value.chars().any(|character| character.is_whitespace() || character.is_control())
+    }) {
+        args.push(format!("--model={model}"));
+    }
+    args
+}
+
+#[tauri::command]
+async fn native_start(
+    app: AppHandle,
+    cwd: Option<String>,
+    resume_file: Option<String>,
+    session_id: Option<String>,
+    approval_mode: Option<String>,
+    model: Option<String>,
+    model_preset: Option<String>,
+    no_session: Option<bool>,
+    executable: Option<String>,
+) -> Result<NativeSession, String> {
+    let program = match executable.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
+        Some(configured) => {
+            let candidate = PathBuf::from(&configured);
+            if !candidate.is_absolute() || !is_executable_file(&candidate) {
+                return Err(error_json(
+                    "omp_not_found",
+                    format!("configured OMP executable is not an executable file: {configured}"),
+                    "",
+                ));
+            }
+            candidate
+        }
+        None => resolve_omp_program()?,
+    };
+    let cwd = resolve_cwd(cwd)?;
+    let mut args = omp_start_args(
+        &cwd,
+        resume_file.as_deref(),
+        approval_mode.as_deref(),
+        model.as_deref(),
+        no_session.unwrap_or(false),
+    );
+    if let Some(preset) = model_preset.filter(|_| model.is_none()) {
+        if preset.trim().is_empty() || preset.chars().any(char::is_control) {
+            return Err(error_json("invalid_preset", "Invalid model preset", ""));
+        }
+        args.push(format!("--preset={preset}"));
+    }
+    let mut child = Command::new(&program)
+        .args(&args)
+        .env_clear()
+        .envs(omp_child_environment())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            error_json(
+                "spawn_failed",
+                format!("failed to start {}: {error}", program.display()),
+                "",
+            )
+        })?;
+    let pid = child.id();
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| error_json("spawn_failed", "omp stdin unavailable", ""))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| error_json("spawn_failed", "omp stdout unavailable", ""))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| error_json("spawn_failed", "omp stderr unavailable", ""))?;
+    let (kill_tx, mut kill_rx) = watch::channel(false);
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let handshake = Arc::new(Handshake::default());
+    if let Ok(mut slot) = handshake.ready.lock() {
+        *slot = Some(ready_tx);
+    }
+    let (id, request_id) = {
+        let state = app.state::<AppState>();
+        let id = session_id
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| state.next_session_id());
+        (id, state.next_request_id())
+    };
+    let session = Arc::new(Session {
+        pid,
+        writer: Arc::new(AsyncMutex::new(Some(stdin))),
+        stderr_tail: StdMutex::new(String::new()),
+        exit: StdMutex::new(None),
+        kill_tx,
+        exit_notify: Notify::new(),
+        handshake: handshake.clone(),
+    });
+    {
+        let state = app.state::<AppState>();
+        if let Ok(mut map) = state.sessions.lock() {
+            map.insert(id.clone(), session.clone());
+        };
+    }
+    let stdout_session = session.clone();
+    let stdout_app = app.clone();
+    let stdout_id = id.clone();
+    let stdout_handle = tokio::spawn(async move {
+        let mut decoder = FrameDecoder::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match stdout.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => {
+                    for frame in decoder.feed(&buffer[..read]) {
+                        stdout_session.handshake.dispatch(&frame);
+                        let _ = stdout_app.emit_to("main",
+                            "native:event",
+                            NativeEvent::Frame {
+                                session_id: stdout_id.clone(),
+                                frame,
+                            },
+                        );
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let stderr_session = session.clone();
+    let stderr_app = app.clone();
+    let stderr_id = id.clone();
+    let stderr_handle = tokio::spawn(async move {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match stderr.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => {
+                    let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    stderr_session.append_stderr(&text);
+                    let _ = stderr_app.emit_to("main",
+                        "native:event",
+                        NativeEvent::Stderr {
+                            session_id: stderr_id.clone(),
+                            text,
+                        },
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let wait_session = session.clone();
+    let wait_app = app.clone();
+    let wait_id = id.clone();
+    tokio::spawn(async move {
+        let exited = loop {
+            if *kill_rx.borrow() {
+                break None;
+            }
+            tokio::select! {
+                result = child.wait() => break Some(result),
+                changed = kill_rx.changed() => {
+                    if changed.is_err() {
+                        break None;
+                    }
+                }
+            }
+        };
+        let exit_result = match exited {
+            Some(result) => Some(result),
+            None => {
+                wait_session.writer.lock().await.take();
+                if let Some(pid) = child.id() {
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    }
+                }
+                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    Ok(result) => Some(result),
+                    Err(_) => {
+                        let _ = child.start_kill();
+                        Some(child.wait().await)
+                    }
+                }
+            }
+        };
+        let code = match &exit_result {
+            Some(Ok(status)) => status.code(),
+            _ => None,
+        };
+        let _ = stdout_handle.await;
+        let _ = stderr_handle.await;
+        if let Ok(mut slot) = wait_session.exit.lock() {
+            *slot = Some(ExitInfo { code });
+        }
+        wait_session.exit_notify.notify_one();
+        let _ = wait_app.emit_to("main",
+            "native:event",
+            NativeEvent::Exited {
+                session_id: wait_id,
+                code,
+            },
+        );
+    });
+
+    let failed_early = session.exited_code().is_some();
+    let ready_ok = if failed_early {
+        false
+    } else {
+        tokio::select! {
+            _ = ready_rx => true,
+            _ = tokio::time::sleep(READY_TIMEOUT) => false,
+            _ = session.exit_notify.notified() => false,
+        }
+    };
+    if !ready_ok {
+        let exited = session.exited_code();
+        let _ = session.kill_tx.send(true);
+        app.state::<AppState>().remove_session(&id);
+        return Err(match exited {
+            Some(code) => session.error(
+                "omp_exited",
+                format!(
+                    "omp exited before it was ready ({})",
+                    code.map(|value| value.to_string())
+                        .unwrap_or_else(|| "terminated by signal".into())
+                ),
+            ),
+            None => session.error(
+                "omp_ready_timeout",
+                format!(
+                    "omp did not report ready within {}s",
+                    READY_TIMEOUT.as_secs()
+                ),
+            ),
+        });
+    }
+
+    let mut model = "default".to_string();
+    if session.exited_code().is_none() {
+        let (state_tx, state_rx) = oneshot::channel();
+        if let Ok(mut waiters) = handshake.responses.lock() {
+            waiters.insert(request_id.clone(), state_tx);
+        }
+        let request = json!({"type": "get_state", "id": request_id});
+        if write_frame(&session, &request).await.is_ok() {
+            let response = tokio::select! {
+                result = state_rx => result.ok(),
+                _ = tokio::time::sleep(STATE_TIMEOUT) => None,
+                _ = session.exit_notify.notified() => None,
+            };
+            if let Ok(mut waiters) = handshake.responses.lock() {
+                waiters.remove(&request_id);
+            }
+            if let Some(frame) = response.and_then(|frame| extract_model(&frame)) {
+                model = frame;
+            }
+        }
+    }
+    Ok(NativeSession { id, cwd, model })
+}
+
+#[tauri::command]
+fn native_workspace() -> Result<String, String> {
+    resolve_cwd(None)
+}
+
+#[tauri::command]
+async fn native_send(
+    app: AppHandle,
+    session_id: String,
+    message: String,
+    streaming_behavior: Option<String>,
+    images: Option<Vec<Value>>,
+) -> Result<(), String> {
+    let session = session_or_error(&app, &session_id)?;
+    let id = app.state::<AppState>().next_request_id();
+    let mut frame = build_prompt(&id, &message, streaming_behavior.as_deref());
+    if let Some(images) = images.filter(|value| !value.is_empty()) {
+        if let Some(object) = frame.as_object_mut() {
+            object.insert("images".into(), Value::Array(images));
+        }
+    }
+    write_frame(&session, &frame).await
+}
+
+#[tauri::command]
+async fn native_rpc(
+    app: AppHandle,
+    session_id: String,
+    mut frame: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, String> {
+    let session = session_or_error(&app, &session_id)?;
+    let id = app.state::<AppState>().next_request_id();
+    let object = frame
+        .as_object_mut()
+        .ok_or_else(|| session.error("encode_failed", "RPC frame must be a JSON object"))?;
+    object.insert("id".into(), Value::String(id.clone()));
+    let frame = Value::Object(std::mem::take(object));
+    let (sender, receiver) = oneshot::channel();
+    {
+        let mut waiters = session
+            .handshake
+            .responses
+            .lock()
+            .map_err(|_| session.error("rpc_channel_closed", "RPC waiters unavailable"))?;
+        waiters.insert(id.clone(), sender);
+    }
+    if let Err(error) = write_frame(&session, &frame).await {
+        if let Ok(mut waiters) = session.handshake.responses.lock() {
+            waiters.remove(&id);
+        }
+        return Err(error);
+    }
+    let timeout = timeout_ms.unwrap_or(30_000);
+    let result = tokio::select! {
+        response = receiver => response.map_err(|_| session.error("rpc_channel_closed", "RPC response channel closed")),
+        _ = async move {
+            if timeout == 0 {
+                std::future::pending::<()>().await
+            } else {
+                tokio::time::sleep(Duration::from_millis(timeout)).await
+            }
+        } => Err(session.error("rpc_timeout", format!("RPC request timed out after {timeout} ms"))),
+        _ = session.exit_notify.notified() => {
+            let code = session.exited_code().flatten();
+            Err(session.error(
+                "session_exited",
+                format!(
+                    "omp process has exited ({})",
+                    code.map(|value| value.to_string())
+                        .unwrap_or_else(|| "terminated by signal".into())
+                ),
+            ))
+        }
+    };
+    if let Ok(mut waiters) = session.handshake.responses.lock() {
+        waiters.remove(&id);
+    }
+    result
+}
+
+#[tauri::command]
+async fn native_write_frame(
+    app: AppHandle,
+    session_id: String,
+    mut frame: Value,
+) -> Result<(), String> {
+    let session = session_or_error(&app, &session_id)?;
+    let id = app.state::<AppState>().next_request_id();
+    let object = frame
+        .as_object_mut()
+        .ok_or_else(|| session.error("encode_failed", "RPC frame must be a JSON object"))?;
+    object.insert("id".into(), Value::String(id));
+    write_frame(&session, &frame).await
+}
+
+#[tauri::command]
+async fn native_abort(app: AppHandle, session_id: String) -> Result<(), String> {
+    let session = session_or_error(&app, &session_id)?;
+    let id = app.state::<AppState>().next_request_id();
+    let frame = build_abort(&id);
+    write_frame(&session, &frame).await
+}
+
+#[tauri::command]
+async fn native_extension_response(
+    app: AppHandle,
+    session_id: String,
+    id: String,
+    value: Option<String>,
+    confirmed: Option<bool>,
+    cancelled: bool,
+    payload: Option<Value>,
+) -> Result<(), String> {
+    let session = session_or_error(&app, &session_id)?;
+    let mut frame = build_extension_ui_response(&id, value.as_deref(), confirmed, cancelled);
+    if let (Some(target), Some(Value::Object(extra))) = (frame.as_object_mut(), payload) {
+        for (key, value) in extra {
+            if key != "type" && key != "id" {
+                target.insert(key, value);
+            }
+        }
+    }
+    write_frame(&session, &frame).await
+}
+
+#[tauri::command]
+async fn native_stop(app: AppHandle, session_id: String) -> Result<(), String> {
+    if let Some(session) = app.state::<AppState>().remove_session(&session_id) {
+        let _ = session.kill_tx.send(true);
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn install_smoke_driver(app: &tauri::App) {
+    let Ok(report_url) = std::env::var("PEACOCK_NATIVE_SMOKE_URL") else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let mode = std::env::var("PEACOCK_NATIVE_SMOKE_MODE").unwrap_or_else(|_| "chat".to_string());
+    let script = include_str!("../smoke-driver.js")
+        .replace(
+            "__REPORT_URL__",
+            &serde_json::to_string(&report_url).unwrap_or_default(),
+        )
+        .replace(
+            "__SMOKE_MODE__",
+            &serde_json::to_string(&mode).unwrap_or_default(),
+        );
+    let _ = window.eval(&script);
+}
+
+#[tauri::command]
+fn native_focus_main(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window unavailable".to_string())?;
+    let _ = window.show();
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+fn main() {
+    if terminal::run_host_if_requested() {
+        return;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(position) = args.iter().position(|value| value == "--run-automation") {
+        let Some(config) = args.get(position + 1) else {
+            eprintln!("missing automation config path");
+            std::process::exit(2);
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|error| {
+                eprintln!("failed to build runtime: {error}");
+                std::process::exit(1);
+            });
+        if let Err(error) = runtime.block_on(automation::run_automation_config(config)) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let smoke = cfg!(debug_assertions) && std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some();
+    let mut builder = tauri::Builder::default();
+    if !smoke {
+        builder = builder.plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance));
+    }
+    let app = builder
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(quick::plugin())
+        .menu(lifecycle::build_menu)
+        .on_menu_event(lifecycle::handle_menu_event)
+        .on_window_event(lifecycle::handle_window_event)
+        .on_page_load(|webview, payload| {
+            if webview.label() == lifecycle::MAIN_WINDOW
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                lifecycle::reset_renderer_ready(webview.app_handle());
+            }
+        })
+        .manage(lifecycle::LifecycleState::default())
+        .manage(AppState::default())
+        .manage(browser::BrowserState::default())
+        .manage(browser_cdp::CdpState::default())
+        .manage(quick::QuickState::default())
+        .manage(remote::RemoteState::default())
+        .setup(move |app| {
+            #[cfg(debug_assertions)]
+            install_smoke_driver(app);
+            if !native_ops::native_smoke_mode() {
+                legacy::run_on_startup(app.handle());
+            }
+            notify::install(app.handle());
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        lifecycle::deliver_deep_link(&handle, url.as_str());
+                    }
+                });
+            }
+            if !smoke {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = automation::resync_all(&handle).await {
+                        eprintln!("automation startup sync failed: {error}");
+                    }
+                });
+            }
+            if !native_ops::native_smoke_mode() {
+                remote::start_if_enabled(app.handle());
+            }
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::signal::unix::{signal, SignalKind};
+                    let Ok(mut terminate) = signal(SignalKind::terminate()) else {
+                        return;
+                    };
+                    let Ok(mut interrupt) = signal(SignalKind::interrupt()) else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = terminate.recv() => {}
+                        _ = interrupt.recv() => {}
+                    }
+                    handle.state::<AppState>().shutdown();
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    std::process::exit(0);
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler({
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            native_start,
+            native_workspace,
+            native_send,
+            native_rpc,
+            native_write_frame,
+            native_abort,
+            native_extension_response,
+            native_stop,
+            native_ops::native_store_read,
+            native_ops::native_store_write,
+            native_ops::native_data_dir,
+            native_ops::native_reveal_data_folder,
+            native_ops::native_smoke_mode,
+            native_ops::native_save_attachment,
+            native_ops::native_inspect_workspace,
+            native_ops::native_workspace_files,
+            native_ops::native_preview_file,
+            native_ops::native_git_status,
+            native_ops::native_git_diff,
+            native_ops::native_git_stage,
+            native_ops::native_git_unstage,
+            native_ops::native_git_commit,
+            native_ops::native_git_push,
+            native_ops::native_omp_config,
+            native_ops::native_omp_version,
+            native_ops::native_resolve_workspace_file,
+            native_ops::native_pr_find,
+            native_ops::native_pr_create,
+            native_ops::native_find_executable,
+            native_ops::native_program_version,
+            native_ops::native_gjc_json,
+            native_ops::native_gjc_stats_db_path,
+            native_ops::native_sqlite_json,
+            native_ops::native_session_text,
+            native_ops::native_link_preview,
+            native_ops::native_repo_run,
+            native_ops::native_open_external,
+            native_ops::native_reveal_folder,
+            native_ops::native_create_dir,
+            native_ops::native_model_usage_inputs,
+            native_ops::native_onboarding_signin_start,
+            native_ops::native_onboarding_signin_write,
+            native_ops::native_onboarding_signin_cancel,
+            native_ops::native_open_screen_recording_settings,
+            native_ops::native_install_gjc,
+            native_ops::native_workspace_file_info,
+            native_ops::native_save_pasted_image,
+            native_ops::native_exclude_gjc_state,
+            native_ops::native_worktree_prepare,
+            acp::native_acp_available,
+            acp::native_acp_start,
+            acp::native_acp_write,
+            acp::native_acp_stop,
+            resources::native_resource_snapshot,
+            agent_core::native_turn_snapshot,
+            agent_core::native_discard_attachments,
+            agent_core::native_claude_transcript_read,
+            agent_core::native_omp_session_read,
+            automation::native_automation_list,
+            automation::native_automation_create,
+            automation::native_automation_update,
+            automation::native_automation_delete,
+            automation::native_automation_runs,
+            automation::native_automation_run_now,
+            automation::native_automation_set_enabled,
+            automation::native_automation_resync,
+            lifecycle::native_app_packaged,
+            lifecycle::native_desktop_ready,
+            lifecycle::native_desktop_set_tray,
+            lifecycle::native_desktop_set_badge,
+            lifecycle::native_desktop_prevent_sleep,
+            notify::native_notify_send,
+            notify::native_notify_withdraw,
+            host_exec::native_gjc_run,
+            host_exec::native_gjc_resolve,
+            host_exec::native_locate_tool,
+            host_exec::native_run_probe,
+            host_exec::native_path_info,
+            host_exec::native_gjc_models_file,
+            legacy::native_legacy_info,
+            updates::native_app_update_check,
+            updates::native_app_update_install,
+            updates::native_gjc_update_check,
+            updates::native_gjc_update_install,
+            remote::native_remote_state,
+            remote::native_remote_configure,
+            remote::native_remote_set_enabled,
+            remote::native_remote_set_port,
+            remote::native_remote_issue_pairing_code,
+            remote::native_remote_clear_pairing_code,
+            remote::native_remote_set_device_permission,
+            remote::native_remote_revoke_device,
+            remote::native_remote_forget_device,
+            remote::native_remote_refresh,
+            remote::native_remote_set_device_terminal,
+            remote::native_remote_set_terminal_machine,
+            remote::native_remote_publish_event,
+            remote::native_remote_operation_result,
+            remote::native_remote_session_listing,
+            remote::native_remote_session_file,
+            remote::native_remote_terminals_sync,
+            remote::native_remote_terminal_output,
+            remote::native_remote_terminal_exit,
+            remote::push::native_remote_push_post,
+            remote::native_remote_host_state,
+            remote::native_remote_operation_ack,
+            quick::native_quick_state,
+            quick::native_quick_capture,
+            quick::native_quick_submit,
+            quick::native_quick_dismiss,
+            quick::native_quick_shortcut_apply,
+            quick::native_quick_shortcut_status,
+            quick::native_quick_set_projects,
+            onboarding::native_onboarding_gjc_models,
+            mesh::native_mesh_host_info,
+            mesh::native_mesh_ws_open,
+            mesh::native_mesh_ws_send,
+            mesh::native_mesh_ws_close,
+            mesh::native_mesh_http_get,
+            mesh::native_mesh_list_files,
+            mesh::native_mesh_read_file,
+            mesh::native_mesh_forward_start,
+            mesh::native_mesh_forward_reply,
+            mesh::native_mesh_forward_stop,
+            mesh::native_mesh_exec,
+            terminal::terminal_start,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_pause,
+            terminal::terminal_kill,
+            terminal::terminal_label,
+            terminal::terminal_kill_all,
+            terminal::terminal_list,
+            terminal::terminal_hooks_start,
+            terminal::terminal_hook_reply,
+            terminal::terminal_transcript_read,
+            browser::native_browser_show,
+            browser::native_browser_hide,
+            browser::native_browser_close,
+            browser::native_browser_command,
+            browser::native_browser_snapshot,
+            browser::native_browser_watch_input,
+            browser_cdp::native_browser_cdp_grant,
+            browser_cdp::native_browser_cdp_revoke,
+            browser_cdp::native_browser_cdp_write,
+            browser_cdp::native_browser_cdp_command,
+            native_focus_main
+            ];
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                let label = invoke.message.webview_ref().label();
+                let quick_command = label == "quick-input" && matches!(invoke.message.command(),
+                    "native_quick_state" | "native_quick_capture" | "native_quick_submit" | "native_quick_dismiss" | "native_open_screen_recording_settings"
+                );
+                if quick_command {
+                    return dispatch(invoke);
+                }
+                browser::guard_ipc(invoke, dispatch)
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app_handle, event| {
+        lifecycle::handle_run_event(app_handle, &event);
+        if let RunEvent::Exit = event {
+            quick::cleanup_captures(app_handle);
+            acp::stop_all();
+            app_handle.state::<AppState>().shutdown();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_model_name_or_id() {
+        let frame = json!({
+            "type": "response",
+            "id": "g1",
+            "success": true,
+            "data": {"model": {"id": "provider/model", "name": "Friendly Name"}}
+        });
+        assert_eq!(extract_model(&frame).as_deref(), Some("Friendly Name"));
+        let frame = json!({"data": {"model": {"id": "provider/model"}}});
+        assert_eq!(extract_model(&frame).as_deref(), Some("provider/model"));
+        assert_eq!(extract_model(&json!({"data": {}})), None);
+    }
+
+    #[test]
+    fn request_ids_are_unique() {
+        let state = AppState::default();
+        assert_eq!(state.next_request_id(), "g1");
+        assert_eq!(state.next_request_id(), "g2");
+        let first = state.next_session_id();
+        let second = state.next_session_id();
+        assert!(first.starts_with('n') && first.ends_with('1') && first.len() == 18);
+        assert!(second.ends_with('2'));
+        assert_ne!(first, second);
+        let restarted = AppState::default();
+        assert_ne!(restarted.next_session_id(), first);
+    }
+
+    #[test]
+    fn explicit_cwd_wins() {
+        assert_eq!(resolve_cwd(Some("/tmp".into())).unwrap(), "/tmp");
+        let fallback = resolve_cwd(None).unwrap();
+        assert!(!fallback.is_empty());
+    }
+
+    #[test]
+    fn omp_start_args_use_rpc_ui_and_launch_options() {
+        assert_eq!(
+            omp_start_args("/tmp/work", None, None, None, false),
+            vec![
+                "--mode",
+                "rpc-ui",
+                "--cwd",
+                "/tmp/work",
+                "--approval-mode=always-ask",
+            ]
+        );
+        assert_eq!(
+            omp_start_args(
+                "/tmp/work",
+                Some("/definitely/missing/session.jsonl"),
+                Some("yolo"),
+                Some("provider/model"),
+                false,
+            ),
+            vec![
+                "--mode",
+                "rpc-ui",
+                "--cwd",
+                "/tmp/work",
+                "--approval-mode=yolo",
+                "--model=provider/model",
+            ]
+        );
+        assert_eq!(
+            omp_start_args("/tmp/work", Some("."), Some("invalid"), Some("has space"), false),
+            vec![
+                "--mode",
+                "rpc-ui",
+                "--cwd",
+                "/tmp/work",
+                "--resume",
+                ".",
+                "--approval-mode=always-ask",
+            ]
+        );
+        assert_eq!(
+            omp_start_args("/tmp/work", None, None, None, true),
+            vec![
+                "--mode",
+                "rpc-ui",
+                "--cwd",
+                "/tmp/work",
+                "--no-session",
+                "--approval-mode=always-ask",
+            ]
+        );
+    }
+
+    #[test]
+    fn omp_child_environment_keeps_core_variables_only() {
+        assert!(is_core_env_name("HOME"));
+        assert!(is_core_env_name("LC_ALL"));
+        assert!(is_core_env_name("SSH_AUTH_SOCK"));
+        assert!(!is_core_env_name("LC_all"));
+        assert!(!is_core_env_name("OPENAI_API_KEY"));
+        assert!(!is_core_env_name("NODE_OPTIONS"));
+    }
+
+    #[test]
+    fn stderr_tail_is_bounded() {
+        let (kill_tx, _rx) = watch::channel(false);
+        let session = Session {
+            pid: None,
+            writer: Arc::new(AsyncMutex::new(None)),
+            stderr_tail: StdMutex::new(String::new()),
+            exit: StdMutex::new(None),
+            kill_tx,
+            exit_notify: Notify::new(),
+            handshake: Arc::new(Handshake::default()),
+        };
+        for index in 0..2000 {
+            session.append_stderr(&format!("line-{index}\n"));
+        }
+        let tail = session.tail();
+        assert!(tail.len() <= STDERR_TAIL_LIMIT);
+        assert!(tail.ends_with("line-1999\n"));
+        assert!(!tail.contains("line-0\n"));
+    }
+
+    #[test]
+    fn session_pids_lists_only_live_sessions_with_a_pid() {
+        let session = |pid: Option<u32>, exited: bool| {
+            let (kill_tx, _rx) = watch::channel(false);
+            Arc::new(Session {
+                pid,
+                writer: Arc::new(AsyncMutex::new(None)),
+                stderr_tail: StdMutex::new(String::new()),
+                exit: StdMutex::new(exited.then_some(ExitInfo { code: Some(0) })),
+                kill_tx,
+                exit_notify: Notify::new(),
+                handshake: Arc::new(Handshake::default()),
+            })
+        };
+        let state = AppState::default();
+        if let Ok(mut map) = state.sessions.lock() {
+            map.insert("live".into(), session(Some(42), false));
+            map.insert("done".into(), session(Some(43), true));
+            map.insert("unknown".into(), session(None, false));
+        }
+        assert_eq!(state.session_pids(), vec![("live".to_string(), 42)]);
+    }
+}

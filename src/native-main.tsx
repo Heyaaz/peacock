@@ -1,0 +1,315 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import App from "./App";
+import { AppErrorBoundary } from "./app/app-error-boundary";
+import { BackendProvider } from "./backend/backend-provider";
+import {
+  ensureEnglishDictionary,
+  getLanguage,
+  getLanguageMode,
+  initializeLanguage,
+  setLanguageMode,
+} from "./i18n";
+import { initializeTheme } from "./theme";
+import { invoke } from "@tauri-apps/api/core";
+import { DEFAULT_DESKTOP_INTEGRATION } from "../shared/desktop-integration";
+import type { SessionShortcut } from "../shared/settings-ipc";
+import { nativeSessionShortcut } from "./native/shortcut";
+import type { ParallelGroup } from "../shared/parallel-run";
+import type { WatchState } from "../shared/watch-ipc";
+import { TauriAgentBackend } from "./native/tauri-agent-backend";
+import { TauriGjcBridge } from "./native/tauri-gjc-bridge";
+import { createTauriAutomationsBridge } from "./native/tauri-automations-bridge";
+import { createTauriManagementBridge } from "./native/tauri-management-bridge";
+import { createTauriOmpAccountsBridge } from "./native/tauri-omp-accounts-bridge";
+import { createTauriOnboardingBridge } from "./native/tauri-onboarding-bridge";
+import { createTauriProductivityBridge } from "./native/tauri-productivity-bridge";
+import {
+  applyQuickInputShortcut,
+  createTauriQuickInputBridge,
+  refreshQuickInputProjects,
+  subscribeQuickInputHandoff,
+} from "./native/tauri-quick-input-bridge";
+import { createTauriMeshBridge } from "./native/tauri-mesh-bridge";
+import { createTauriBrowserBridge } from "./native/tauri-browser-bridge";
+import { createTauriRepoBridge } from "./native/tauri-repo-bridge";
+import { createTauriParallelBridge } from "./native/tauri-parallel-bridge";
+import { getVersion } from "@tauri-apps/api/app";
+import {
+  createTauriRemoteBridge,
+  notifyTauriRemoteActivity,
+  publishTauriRemoteEvent,
+} from "./native/tauri-remote-bridge";
+import { createTauriSettingsBridge } from "./native/tauri-settings-bridge";
+import { createTauriTerminalBridge } from "./native/tauri-terminal-bridge";
+import { createLocalHcTransport } from "./native/local-hc-transport";
+import { createTauriUsageBridge } from "./native/tauri-usage-bridge";
+import { createTauriResourcesBridge } from "./native/tauri-resources-bridge";
+import { installMainWindowDrag } from "./native/main-window-drag";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { createTauriWatchBridge } from "./native/tauri-watch-bridge";
+import { createNativeCommandRulesStore } from "./native/command-rules-store";
+import { routeTerminalAgents } from "./native/terminal-agent-router";
+import { SessionWorktreeRemoval } from "./native/native-session-worktree";
+import { NativeAttachmentLedger } from "./native/native-guards";
+import type { AgentSession } from "../shared/agent-contract";
+import { nativeSmokeMode, nativeStoreRead, nativeStoreWrite } from "./native/native-bridge";
+import {
+  appUpdateFetcher,
+  createAnnouncedVersionStore,
+  NativeAppUpdateMonitor,
+} from "./native/native-app-updates";
+import { createDesktopRuntime, type DesktopRuntime } from "./native/native-desktop-runtime";
+import { setHostLanguage } from "./native/native-host-text";
+import { appUpdateNotice, sendNotice, watchNotice } from "./native/native-notifications";
+import "./index.css";
+
+initializeLanguage();
+const commandRules = createNativeCommandRulesStore();
+const repoBridge = createTauriRepoBridge();
+const appVersion = await getVersion();
+const appUpdates = new NativeAppUpdateMonitor({
+  currentVersion: appVersion,
+  fetchStatus: appUpdateFetcher({
+    currentVersion: appVersion,
+    onError: (error) => console.error("App update check failed", error),
+  }),
+  announced: createAnnouncedVersionStore(nativeStoreRead, nativeStoreWrite),
+  notify: (update) => sendNotice(appUpdateNotice(update)),
+  onError: (message, error) => console.error(message, error),
+});
+let viewedSessionId: string | null = null;
+let desktopRuntime: DesktopRuntime | undefined;
+const deliverNotice = (notice: Parameters<DesktopRuntime["deliver"]>[0]): Promise<unknown> =>
+  desktopRuntime ? desktopRuntime.deliver(notice) : sendNotice(notice);
+const attachments = new NativeAttachmentLedger();
+const settingsBridge = createTauriSettingsBridge(commandRules, {
+  attachments,
+  onGjcSettingsApplied: async () => {
+    await bridge.reconnect();
+  },
+  appVersion: async () => appVersion,
+  appUpdates,
+  resolveProjectRoot: async (path) => (await repoBridge.resolveProjects([path]))[0]?.root ?? path,
+  onDesktopIntegration: async (saved) => {
+    desktopRuntime?.applyDesktopIntegration(saved);
+    await applyQuickInputShortcut(saved.quickInputShortcut);
+  },
+  onLanguage: () => desktopRuntime?.refreshStatus(),
+  onViewedSession: (sessionId) => {
+    viewedSessionId = sessionId;
+  },
+  onPreferencesSaved: async (saved, previous) => {
+    if ((saved.agents.gjc?.executable ?? "") === (previous.agents.gjc?.executable ?? "")) return false;
+    try {
+      await invoke("native_automation_resync", {});
+    } catch (error) {
+      console.error("Automation schedules could not be refreshed", error);
+      await deliverNotice({
+        title: "Peacock",
+        body: `자동화 일정을 새 GJC 경로로 갱신하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+    return false;
+  },
+});
+let meshBridgeRef: ReturnType<typeof createTauriMeshBridge> | undefined;
+let gjcSessions: () => Promise<readonly AgentSession[]> = async () => [];
+const worktreeRemoval = new SessionWorktreeRemoval({
+  listSessions: async () => {
+    const [own, terminal] = await Promise.all([gjcSessions(), terminalBridge.listSessions()]);
+    const ids = new Set(own.map((session) => session.id));
+    return [...own, ...terminal.filter((session) => !ids.has(session.id))];
+  },
+});
+const terminalBridge = createTauriTerminalBridge(() => settingsBridge.getPreferences(), {
+  connectRemoteMachine: async (machineId) => {
+    if (!meshBridgeRef) throw new Error("Mesh bridge is not ready");
+    return meshBridgeRef.connectRemoteTerminal(machineId);
+  },
+  commandRules,
+  worktrees: worktreeRemoval,
+});
+const bridge = new TauriGjcBridge({
+  terminal: terminalBridge,
+  preferences: () => settingsBridge.getPreferences(),
+  commandRules,
+  worktreeRemoval,
+  attachments,
+});
+gjcSessions = () => bridge.listSessions();
+const routedBridge = routeTerminalAgents(bridge, terminalBridge.agents);
+try {
+  await bridge.start();
+} catch (error) {
+  const root = document.getElementById("root");
+  if (root) root.textContent = `세션을 불러오지 못했습니다. 저장소를 확인한 뒤 다시 시작해 주세요. ${String(error)}`;
+  throw error;
+}
+
+const loaded = await settingsBridge.getPreferences().catch((error: unknown) => {
+  console.error("Preferences could not be loaded", error);
+  return undefined;
+});
+setHostLanguage(loaded?.language ?? "ko");
+const desktop = createDesktopRuntime({
+  desktopIntegration: loaded?.desktopIntegration ?? DEFAULT_DESKTOP_INTEGRATION,
+  listSessions: () => routedBridge.listSessions(),
+  getPreferences: () => settingsBridge.getPreferences(),
+  viewedSession: () => viewedSessionId,
+  hasFocus: () => document.hasFocus(),
+  onActivityAnnounced: (event) => notifyTauriRemoteActivity(event.sessionId, event.category),
+});
+desktopRuntime = desktop;
+
+const productivityBridge = createTauriProductivityBridge(routedBridge);
+const managementBridge = createTauriManagementBridge();
+const uiEventListeners = {
+  watch: new Set<(value: WatchState) => void>(),
+  parallel: new Set<(value: ParallelGroup[]) => void>(),
+};
+const dispatchUiEvent = <T,>(listeners: Set<(value: T) => void>, value: T): void => {
+  for (const listener of [...listeners]) listener(value);
+};
+window.addEventListener("keydown", (event) => {
+  const shortcut = nativeSessionShortcut(event);
+  if (!shortcut || (shortcut.type !== "new" && shortcut.type !== "select")) return;
+  event.preventDefault();
+  desktop.shortcuts.publish(shortcut);
+});
+const backend = new TauriAgentBackend(routedBridge, productivityBridge, terminalBridge);
+backend.subscribe((event) => {
+  if (event.type === "session.created" || event.type === "session.deleted") {
+    void refreshQuickProjects().catch(console.error);
+  }
+  void publishTauriRemoteEvent(event);
+  desktop.observe(event);
+});
+const watchBridge = createTauriWatchBridge({
+  announce: (message, notice) => void desktop.deliver(watchNotice(notice ?? message)),
+  language: () => getLanguage(),
+});
+watchBridge.onChanged((state) => dispatchUiEvent(uiEventListeners.watch, state));
+const parallelBridge = createTauriParallelBridge({
+  bridge,
+  terminal: terminalBridge,
+  notify: (groups) => dispatchUiEvent(uiEventListeners.parallel, groups),
+});
+const openNativeExternal = async (url: string): Promise<void> => {
+  await invoke("native_open_external", { url });
+};
+const onboardingBridge = createTauriOnboardingBridge({
+  settings: settingsBridge,
+  listAgents: () => terminalBridge.listAgents(),
+  applyModelPreset: async (modelPreset) => {
+    const saved = await settingsBridge.applyModelPreset(modelPreset);
+    if (saved.modelPreset !== modelPreset) throw new Error("모델 설정 저장에 실패했습니다.");
+  },
+  openExternal: openNativeExternal,
+});
+const ompAccountsBridge = createTauriOmpAccountsBridge({ openExternal: openNativeExternal });
+const automationsBridge = createTauriAutomationsBridge();
+const usageBridge = createTauriUsageBridge();
+const remoteBridge = createTauriRemoteBridge({
+  host: routedBridge,
+  workspace: async () => (await bridge.getConnection()).workspace ?? "",
+  version: appVersion,
+  readModelUsage: () => usageBridge.read(),
+  search: () => productivityBridge,
+});
+const quickInputBridge = createTauriQuickInputBridge();
+await subscribeQuickInputHandoff((prefill) => {
+  desktop.shortcuts.publish({ type: "new", prefill });
+});
+async function refreshQuickProjects(): Promise<void> {
+  await refreshQuickInputProjects({
+    listSessions: () => bridge.listSessions(),
+    fallbackWorkspace: async () => (await settingsBridge.getPreferences()).workspace,
+  });
+}
+
+const meshBridge = createTauriMeshBridge({
+  openLocalHc: async () => createLocalHcTransport({ invokeNative: invoke }),
+  createRemoteTerminal: (context) => terminalBridge.openRemoteTerminal(context),
+});
+meshBridgeRef = meshBridge;
+
+Object.defineProperty(window, "agentControlDesktop", {
+  configurable: true,
+  value: {
+    platform: "darwin",
+    nativeRuntime: true,
+    versions: { chrome: "", electron: "" },
+    gjc: routedBridge,
+    settings: settingsBridge,
+    productivity: productivityBridge,
+    management: managementBridge,
+    repo: repoBridge,
+    terminal: terminalBridge,
+    watch: {
+      ...watchBridge,
+      onChanged: (listener: (state: WatchState) => void) => {
+        uiEventListeners.watch.add(listener);
+        return () => uiEventListeners.watch.delete(listener);
+      },
+    },
+    parallel: {
+      ...parallelBridge,
+      onChanged: (listener: (groups: ParallelGroup[]) => void) => {
+        uiEventListeners.parallel.add(listener);
+        return () => uiEventListeners.parallel.delete(listener);
+      },
+    },
+    remote: remoteBridge,
+    mesh: meshBridge,
+    browserPane: createTauriBrowserBridge(),
+    automations: automationsBridge,
+    onboarding: onboardingBridge,
+    ompAccounts: ompAccountsBridge,
+    usage: usageBridge,
+    resources: createTauriResourcesBridge(),
+    quickInput: quickInputBridge,
+    onCycleEffort: (listener: () => void) => {
+      desktop.cycleEffort.add(listener);
+      return () => desktop.cycleEffort.delete(listener);
+    },
+    onAbortRun: (listener: () => void) => {
+      desktop.abortRun.add(listener);
+      return () => desktop.abortRun.delete(listener);
+    },
+    onSessionShortcut: (listener: (value: SessionShortcut) => void) =>
+      desktop.shortcuts.subscribe(listener),
+  },
+});
+if (loaded) {
+  if (getLanguageMode() !== "system") setLanguageMode(loaded.language);
+  void refreshQuickProjects().catch(console.error);
+  void applyQuickInputShortcut(loaded.desktopIntegration.quickInputShortcut).catch(console.error);
+}
+if (getLanguage() === "en") await ensureEnglishDictionary();
+initializeTheme();
+installMainWindowDrag(document, getCurrentWindow());
+await desktop.start().catch((error: unknown) => console.error("Desktop events failed to start", error));
+if (!(await nativeSmokeMode())) {
+  try {
+    if ((await invoke("native_app_packaged", {})) === true)
+      appUpdates.startAutomaticChecks(
+        async () => (await settingsBridge.getPreferences()).desktopIntegration.checkAppUpdates,
+      );
+  } catch (error) {
+    console.error("Automatic update checks could not be scheduled", error);
+  }
+}
+
+const mount = document.getElementById("root");
+if (!mount) throw new Error("Application mount is missing");
+
+createRoot(mount).render(
+  <StrictMode>
+    <AppErrorBoundary>
+      <BackendProvider backend={backend}>
+        <App />
+      </BackendProvider>
+    </AppErrorBoundary>
+  </StrictMode>,
+);

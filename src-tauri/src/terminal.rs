@@ -1,0 +1,2573 @@
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::CString;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::raw::{c_char, c_int, c_short, c_uint, c_ulong, c_ushort, c_void};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+
+const EVENT_NAME: &str = "terminal:event";
+const REPLAY_LIMIT: usize = 512 * 1024;
+const MAX_DIMENSION: u32 = 1000;
+const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ARGV: usize = 256;
+
+const TIOCSWINSZ: c_ulong = 0x80087467;
+const POLLIN: c_short = 0x0001;
+const POLLERR: c_short = 0x0008;
+const POLLHUP: c_short = 0x0010;
+const SIGHUP: c_int = 1;
+const SIGKILL: c_int = 9;
+const SIGTERM: c_int = 15;
+
+#[repr(C)]
+struct Winsize {
+    ws_row: c_ushort,
+    ws_col: c_ushort,
+    ws_xpixel: c_ushort,
+    ws_ypixel: c_ushort,
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+
+extern "C" {
+    fn forkpty(
+        amaster: *mut c_int,
+        name: *mut c_char,
+        termp: *const c_void,
+        winp: *const Winsize,
+    ) -> c_int;
+    fn execve(path: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> c_int;
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: c_uint, timeout: c_int) -> c_int;
+    fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+    fn chdir(path: *const c_char) -> c_int;
+    fn _exit(code: c_int) -> !;
+    fn setsid() -> c_int;
+    fn umask(mask: c_int) -> c_int;
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn clamp_dimension(value: u64) -> u32 {
+    value.clamp(1, MAX_DIMENSION as u64) as u32
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn is_executable(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+}
+
+fn default_shell() -> (String, Vec<String>) {
+    let requested = std::env::var("SHELL")
+        .ok()
+        .filter(|value| value.starts_with('/') && is_executable(Path::new(value)));
+    let candidates = requested
+        .into_iter()
+        .chain(["/bin/zsh".to_string(), "/bin/bash".to_string(), "/bin/sh".to_string()]);
+    for candidate in candidates {
+        if is_executable(Path::new(&candidate)) {
+            return (candidate, vec!["-l".to_string()]);
+        }
+    }
+    ("/bin/sh".to_string(), vec!["-l".to_string()])
+}
+
+fn resolve_program(program: &str) -> Result<String, String> {
+    if program.is_empty() || program.len() > 4096 || program.contains('\0') {
+        return Err("invalid terminal program".into());
+    }
+    if program.contains('/') {
+        if is_executable(Path::new(program)) {
+            return Ok(program.to_string());
+        }
+        return Err(format!("not an executable file: {program}"));
+    }
+    let path_var = crate::login_shell_path()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    for directory in path_var.split(':') {
+        if directory.is_empty() {
+            continue;
+        }
+        let candidate = Path::new(directory).join(program);
+        if is_executable(&candidate) {
+            return Ok(candidate.to_string_lossy().into_owned());
+        }
+    }
+    Err(format!("terminal program not found: {program}"))
+}
+
+fn allowed_env_name(name: &str) -> bool {
+    matches!(
+        name,
+        "HOME"
+            | "USER"
+            | "LOGNAME"
+            | "SHELL"
+            | "LANG"
+            | "TZ"
+            | "TMPDIR"
+            | "SSH_AUTH_SOCK"
+            | "__CF_USER_TEXT_ENCODING"
+    ) || name
+        .strip_prefix("LC_")
+        .is_some_and(|suffix| suffix.chars().all(|ch| ch == '_' || ch.is_ascii_uppercase()))
+}
+
+fn valid_env_entry(key: &str, value: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && !key.contains('=')
+        && !key.contains('\0')
+        && !value.contains('\0')
+        && value.len() <= 32768
+}
+
+const FALLBACK_UTF8_LOCALE: &str = "en_US.UTF-8";
+
+fn default_locale_region(language: &str) -> Option<&'static str> {
+    Some(match language {
+        "ar" => "SA",
+        "cs" => "CZ",
+        "da" => "DK",
+        "de" => "DE",
+        "el" => "GR",
+        "en" => "US",
+        "es" => "ES",
+        "fi" => "FI",
+        "fr" => "FR",
+        "he" => "IL",
+        "hu" => "HU",
+        "it" => "IT",
+        "ja" => "JP",
+        "ko" => "KR",
+        "nb" => "NO",
+        "nl" => "NL",
+        "no" => "NO",
+        "pl" => "PL",
+        "pt" => "BR",
+        "ru" => "RU",
+        "sv" => "SE",
+        "th" => "TH",
+        "tr" => "TR",
+        "uk" => "UA",
+        "vi" => "VN",
+        "zh" => "CN",
+        _ => return None,
+    })
+}
+
+fn locale_separator(rest: &[u8]) -> bool {
+    rest.is_empty() || matches!(rest[0], b'-' | b'_' | b'.' | b'@')
+}
+
+fn locale_script(rest: &[u8]) -> Option<usize> {
+    (rest.len() >= 5
+        && matches!(rest[0], b'-' | b'_')
+        && rest[1..5].iter().all(u8::is_ascii_alphabetic))
+    .then_some(5)
+}
+
+fn locale_region(rest: &[u8]) -> Option<usize> {
+    if rest.len() >= 3 && matches!(rest[0], b'-' | b'_') {
+        if rest.len() >= 4 && rest[1..4].iter().all(u8::is_ascii_digit) {
+            return Some(4);
+        }
+        if rest[1..3].iter().all(u8::is_ascii_alphabetic) {
+            return Some(3);
+        }
+    }
+    None
+}
+
+fn parse_locale_name(value: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let bytes = value.as_bytes();
+    let letters = bytes.iter().take_while(|byte| byte.is_ascii_alphabetic()).count();
+    for language_length in [3usize, 2] {
+        if letters < language_length {
+            continue;
+        }
+        let rest = &bytes[language_length..];
+        let scripts = [locale_script(rest), None];
+        for script in scripts {
+            let after_script = &rest[script.unwrap_or(0)..];
+            let regions = [locale_region(after_script), None];
+            for region in regions {
+                let after_region = &after_script[region.unwrap_or(0)..];
+                if !locale_separator(after_region) {
+                    continue;
+                }
+                let language = value[..language_length].to_ascii_lowercase();
+                let script_text = script.map(|_| value[language_length + 1..language_length + 5].to_ascii_lowercase());
+                let start = language_length + script.unwrap_or(0) + 1;
+                let region_text = region.map(|length| value[start..start + length - 1].to_string());
+                return Some((language, script_text, region_text));
+            }
+        }
+    }
+    None
+}
+
+fn utf8_locale_name(app_locale: Option<&str>) -> String {
+    let Some((language, script, region)) = parse_locale_name(app_locale.unwrap_or("").trim()) else {
+        return FALLBACK_UTF8_LOCALE.to_string();
+    };
+    if let Some(region) = region.filter(|value| value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphabetic())) {
+        return format!("{language}_{}.UTF-8", region.to_ascii_uppercase());
+    }
+    if language == "zh" && script.as_deref() == Some("hant") {
+        return "zh_TW.UTF-8".to_string();
+    }
+    match default_locale_region(&language) {
+        Some(region) => format!("{language}_{region}.UTF-8"),
+        None => FALLBACK_UTF8_LOCALE.to_string(),
+    }
+}
+
+fn has_locale(env: &BTreeMap<String, String>) -> bool {
+    ["LANG", "LC_ALL", "LC_CTYPE"]
+        .iter()
+        .any(|name| env.get(*name).is_some_and(|value| !value.is_empty()))
+}
+
+fn build_environment(
+    extra: Option<&Value>,
+    cwd: &str,
+    color_scheme: Option<&str>,
+    shell: &str,
+    locale: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let host_path = std::env::var("PATH").ok();
+    for (key, value) in std::env::vars_os() {
+        let (Some(key), Some(value)) = (key.to_str(), value.to_str()) else {
+            continue;
+        };
+        if allowed_env_name(key) {
+            env.insert(key.to_string(), value.to_string());
+        }
+    }
+    if let Some(path) = crate::login_shell_path()
+        .or(host_path)
+        .filter(|value| !value.is_empty())
+    {
+        env.insert("PATH".into(), path);
+    }
+    env.entry("SHELL".into()).or_insert_with(|| shell.to_string());
+    env.insert("TERM".into(), "xterm-256color".into());
+    env.insert("COLORTERM".into(), "truecolor".into());
+    env.insert("PWD".into(), cwd.to_string());
+    if let Some(scheme) = color_scheme {
+        env.insert(
+            "COLORFGBG".into(),
+            if scheme == "light" { "0;15" } else { "15;0" }.into(),
+        );
+    }
+    if let Some(extra) = extra {
+        let object = extra
+            .as_object()
+            .ok_or_else(|| "terminal env must be an object".to_string())?;
+        for (key, value) in object {
+            let text = value
+                .as_str()
+                .ok_or_else(|| "terminal env values must be strings".to_string())?;
+            if !valid_env_entry(key, text) {
+                return Err("invalid terminal env entry".into());
+            }
+            env.insert(key.clone(), text.to_string());
+        }
+    }
+    if !has_locale(&env) {
+        env.insert("LANG".into(), utf8_locale_name(locale));
+    }
+    Ok(env.into_iter().collect())
+}
+
+fn resolve_cwd(candidate: Option<&str>) -> String {
+    if let Some(cwd) = candidate.filter(|value| !value.trim().is_empty()) {
+        let path = Path::new(cwd);
+        if path.is_absolute() && path.is_dir() {
+            return cwd.to_string();
+        }
+    }
+    if let Some(home) = home_dir() {
+        return home.to_string_lossy().into_owned();
+    }
+    "/".into()
+}
+
+fn parse_argv(value: Option<&Value>) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let array = value
+        .as_array()
+        .ok_or_else(|| "terminal argv must be an array".to_string())?;
+    if array.is_empty() {
+        return Ok(None);
+    }
+    if array.len() > MAX_ARGV {
+        return Err("terminal argv is too long".into());
+    }
+    let mut argv = Vec::with_capacity(array.len());
+    for entry in array {
+        let text = entry
+            .as_str()
+            .ok_or_else(|| "terminal argv entries must be strings".to_string())?;
+        if text.is_empty() || text.len() > 8192 || text.contains('\0') {
+            return Err("invalid terminal argv entry".into());
+        }
+        argv.push(text.to_string());
+    }
+    Ok(Some(argv))
+}
+
+fn spawn_pty(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &str,
+    cols: u32,
+    rows: u32,
+) -> Result<(File, i32), String> {
+    let program_c = CString::new(program).map_err(|_| "invalid terminal program".to_string())?;
+    let mut argv_c = Vec::with_capacity(args.len() + 1);
+    argv_c.push(program_c.clone());
+    for arg in args {
+        argv_c.push(CString::new(arg.as_str()).map_err(|_| "invalid terminal argument".to_string())?);
+    }
+    let env_c: Vec<CString> = env
+        .iter()
+        .map(|(key, value)| CString::new(format!("{key}={value}")))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid terminal environment".to_string())?;
+    let cwd_c = CString::new(cwd).map_err(|_| "invalid terminal cwd".to_string())?;
+    let mut arg_ptrs: Vec<*const c_char> = argv_c.iter().map(|value| value.as_ptr()).collect();
+    arg_ptrs.push(std::ptr::null());
+    let mut env_ptrs: Vec<*const c_char> = env_c.iter().map(|value| value.as_ptr()).collect();
+    env_ptrs.push(std::ptr::null());
+    let winsize = Winsize {
+        ws_row: rows as c_ushort,
+        ws_col: cols as c_ushort,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let mut master: c_int = -1;
+    let pid = unsafe {
+        forkpty(
+            &mut master,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &winsize,
+        )
+    };
+    if pid < 0 {
+        return Err(format!(
+            "forkpty failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if pid == 0 {
+        unsafe {
+            chdir(cwd_c.as_ptr());
+            execve(program_c.as_ptr(), arg_ptrs.as_ptr(), env_ptrs.as_ptr());
+            _exit(127);
+        }
+    }
+    let file = unsafe { File::from_raw_fd(master as RawFd) };
+    Ok((file, pid))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ModeParse {
+    Ground,
+    Escape,
+    Csi,
+    Private,
+    Bang,
+}
+
+#[derive(Clone, Debug)]
+struct TerminalModes {
+    cursor_visible: bool,
+    application_cursor: bool,
+    bracketed_paste: bool,
+    focus_reporting: bool,
+    alt_screen: Option<u32>,
+    mouse_protocol: Option<u32>,
+    mouse_encoding: Option<u32>,
+    parse: ModeParse,
+    params: String,
+}
+
+impl TerminalModes {
+    fn new() -> Self {
+        Self {
+            cursor_visible: true,
+            application_cursor: false,
+            bracketed_paste: false,
+            focus_reporting: false,
+            alt_screen: None,
+            mouse_protocol: None,
+            mouse_encoding: None,
+            parse: ModeParse::Ground,
+            params: String::new(),
+        }
+    }
+
+    fn feed(&mut self, text: &str) {
+        for byte in text.bytes() {
+            self.step(byte);
+        }
+    }
+
+    fn step(&mut self, byte: u8) {
+        if byte == 0x1b {
+            self.parse = ModeParse::Escape;
+            return;
+        }
+        match self.parse {
+            ModeParse::Ground => {}
+            ModeParse::Escape => {
+                if byte == b'c' {
+                    self.reset();
+                }
+                self.parse = if byte == b'[' { ModeParse::Csi } else { ModeParse::Ground };
+            }
+            ModeParse::Csi => {
+                self.params.clear();
+                self.parse = match byte {
+                    b'?' => ModeParse::Private,
+                    b'!' => ModeParse::Bang,
+                    _ => ModeParse::Ground,
+                };
+            }
+            ModeParse::Bang => {
+                if byte == b'p' {
+                    self.cursor_visible = true;
+                    self.application_cursor = false;
+                }
+                self.parse = ModeParse::Ground;
+            }
+            ModeParse::Private => {
+                if byte.is_ascii_digit() || byte == b';' || byte == b':' {
+                    if self.params.len() < 256 {
+                        self.params.push(byte as char);
+                    }
+                    return;
+                }
+                if byte == b'h' || byte == b'l' {
+                    let params = std::mem::take(&mut self.params);
+                    self.apply(&params, byte == b'h');
+                }
+                self.parse = ModeParse::Ground;
+            }
+        }
+    }
+
+    fn restore(&self) -> String {
+        let mut sequences = String::new();
+        let mut set = |mode: u32, on: bool| {
+            sequences.push_str(&format!("\x1b[?{mode}{}", if on { 'h' } else { 'l' }));
+        };
+        if let Some(mode) = self.alt_screen {
+            set(mode, true);
+        }
+        if !self.cursor_visible {
+            set(25, false);
+        }
+        if self.application_cursor {
+            set(1, true);
+        }
+        if self.bracketed_paste {
+            set(2004, true);
+        }
+        if self.focus_reporting {
+            set(1004, true);
+        }
+        if let Some(mode) = self.mouse_protocol {
+            set(mode, true);
+        }
+        if let Some(mode) = self.mouse_encoding {
+            set(mode, true);
+        }
+        sequences
+    }
+
+    fn reset(&mut self) {
+        self.cursor_visible = true;
+        self.application_cursor = false;
+        self.bracketed_paste = false;
+        self.focus_reporting = false;
+        self.alt_screen = None;
+        self.mouse_protocol = None;
+        self.mouse_encoding = None;
+    }
+
+    fn apply(&mut self, params: &str, on: bool) {
+        for param in params.split(';') {
+            let mode = param.split(':').next().unwrap_or("");
+            if !mode.is_empty() && mode.bytes().all(|byte| byte.is_ascii_digit()) {
+                if let Ok(mode) = mode.parse::<u32>() {
+                    self.set(mode, on);
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, mode: u32, on: bool) {
+        match mode {
+            1 => self.application_cursor = on,
+            25 => self.cursor_visible = on,
+            47 | 1047 | 1049 => self.alt_screen = on.then_some(mode),
+            1000 | 1002 | 1003 => {
+                if on {
+                    self.mouse_protocol = Some(mode);
+                } else if self.mouse_protocol == Some(mode) {
+                    self.mouse_protocol = None;
+                }
+            }
+            1005 | 1006 | 1015 => {
+                if on {
+                    self.mouse_encoding = Some(mode);
+                } else if self.mouse_encoding == Some(mode) {
+                    self.mouse_encoding = None;
+                }
+            }
+            1004 => self.focus_reporting = on,
+            2004 => self.bracketed_paste = on,
+            _ => {}
+        }
+    }
+}
+
+struct ReplayBuffer {
+    text: String,
+    limit: usize,
+    dropped: TerminalModes,
+    trimmed: bool,
+}
+
+impl ReplayBuffer {
+    fn new() -> Self {
+        Self::with_limit(REPLAY_LIMIT)
+    }
+
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit,
+            dropped: TerminalModes::new(),
+            trimmed: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &str) {
+        self.text.push_str(chunk);
+        if self.text.len() <= self.limit {
+            return;
+        }
+        let mut cut = self.text.len() - self.limit;
+        while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        if let Some(offset) = self.text[cut..].find('\n') {
+            if offset < 4096 {
+                cut += offset + 1;
+            }
+        }
+        self.dropped.feed(&self.text[..cut]);
+        let bytes = self.text.as_bytes();
+        while self.dropped.parse != ModeParse::Ground && cut < bytes.len() {
+            self.dropped.step(bytes[cut]);
+            cut += 1;
+        }
+        while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        self.text.drain(..cut);
+        self.trimmed = true;
+    }
+
+    fn read(&self) -> String {
+        if !self.trimmed {
+            return self.text.clone();
+        }
+        let mut restored = self.dropped.restore();
+        restored.push_str(&self.text);
+        restored
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ExitInfo {
+    code: i32,
+    signal: Option<u32>,
+}
+
+struct SessionState {
+    cols: u32,
+    rows: u32,
+    paused: bool,
+    exit: Option<ExitInfo>,
+    replay: ReplayBuffer,
+    seq: u64,
+}
+
+struct HostSession {
+    id: String,
+    cwd: String,
+    argv: Vec<String>,
+    title: String,
+    labels: Mutex<Value>,
+    created_ms: u64,
+    persistent: bool,
+    generation: u64,
+    pid: i32,
+    writer: Mutex<Option<File>>,
+    state: Mutex<SessionState>,
+    pause_cv: Condvar,
+    stop: AtomicBool,
+}
+
+struct HostState {
+    sessions: Mutex<HashMap<String, Arc<HostSession>>>,
+    subscribers: Mutex<HashMap<u64, Arc<Mutex<UnixStream>>>>,
+    next_subscriber: AtomicU64,
+    next_generation: AtomicU64,
+    open_lock: Mutex<()>,
+    active_commands: AtomicU64,
+    pending_terminations: AtomicU64,
+    seen_session: AtomicBool,
+    created_at: Instant,
+}
+
+impl HostState {
+    fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            subscribers: Mutex::new(HashMap::new()),
+            next_subscriber: AtomicU64::new(1),
+            next_generation: AtomicU64::new(1),
+            open_lock: Mutex::new(()),
+            active_commands: AtomicU64::new(0),
+            pending_terminations: AtomicU64::new(0),
+            seen_session: AtomicBool::new(false),
+            created_at: Instant::now(),
+        }
+    }
+
+    fn idle(&self) -> bool {
+        let empty = lock(&self.sessions).is_empty();
+        let grace = self.seen_session.load(Ordering::SeqCst)
+            || self.created_at.elapsed() >= Duration::from_secs(5);
+        empty
+            && grace
+            && self.active_commands.load(Ordering::SeqCst) == 0
+            && self.pending_terminations.load(Ordering::SeqCst) == 0
+    }
+
+    fn broadcast(&self, event: Value) {
+        let Ok(mut line) = serde_json::to_string(&event) else {
+            return;
+        };
+        line.push('\n');
+        let subscribers: Vec<(u64, Arc<Mutex<UnixStream>>)> = {
+            let map = lock(&self.subscribers);
+            map.iter().map(|(id, stream)| (*id, stream.clone())).collect()
+        };
+        let mut dead = Vec::new();
+        for (id, stream) in subscribers {
+            let result = stream
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .write_all(line.as_bytes());
+            if result.is_err() {
+                dead.push(id);
+            }
+        }
+        if !dead.is_empty() {
+            let mut map = lock(&self.subscribers);
+            for id in dead {
+                map.remove(&id);
+            }
+        }
+    }
+
+    fn remove_session(&self, session: &Arc<HostSession>) {
+        let mut map = lock(&self.sessions);
+        if map
+            .get(&session.id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            map.remove(&session.id);
+        }
+    }
+}
+
+fn emit_output(state: &Arc<HostState>, session: &Arc<HostSession>, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    let seq = {
+        let mut session_state = lock(&session.state);
+        session_state.replay.push(&text);
+        session_state.seq += text.len() as u64;
+        session_state.seq
+    };
+    state.broadcast(json!({
+        "kind": "output",
+        "id": session.id,
+        "generation": session.generation,
+        "data": text,
+        "seq": seq,
+    }));
+}
+
+fn flush_utf8<F: FnMut(String)>(pending: &mut Vec<u8>, mut emit: F) {
+    loop {
+        if pending.is_empty() {
+            break;
+        }
+        let parsed = std::str::from_utf8(pending.as_slice())
+            .map(|_| ())
+            .map_err(|error| (error.valid_up_to(), error.error_len()));
+        match parsed {
+            Ok(()) => {
+                let text = String::from_utf8_lossy(pending.as_slice()).into_owned();
+                pending.clear();
+                emit(text);
+                break;
+            }
+            Err((valid, invalid)) => {
+                if valid > 0 {
+                    let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
+                    pending.drain(..valid);
+                    emit(text);
+                    continue;
+                }
+                match invalid {
+                    Some(length) => {
+                        let take = length.max(1).min(pending.len());
+                        pending.drain(..take);
+                        emit("\u{FFFD}".to_string());
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) {
+    thread::spawn(move || {
+        let fd = master.as_raw_fd();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            let exited = {
+                let mut session_state = lock(&session.state);
+                while session_state.paused
+                    && session_state.exit.is_none()
+                    && !session.stop.load(Ordering::SeqCst)
+                {
+                    session_state = session
+                        .pause_cv
+                        .wait(session_state)
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                if session.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                session_state.exit.is_some()
+            };
+            let mut poll_fd = PollFd {
+                fd,
+                events: POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { poll(&mut poll_fd, 1, if exited { 0 } else { 50 }) };
+            if ready < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if ready == 0 {
+                if exited || session.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                continue;
+            }
+            if poll_fd.revents & (POLLIN | POLLHUP | POLLERR) == 0 {
+                continue;
+            }
+            let count = unsafe {
+                read(
+                    fd,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    buffer.len(),
+                )
+            };
+            if count <= 0 {
+                if count < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.kind() == std::io::ErrorKind::Interrupted
+                        || error.kind() == std::io::ErrorKind::WouldBlock
+                    {
+                        continue;
+                    }
+                }
+                break;
+            }
+            pending.extend_from_slice(&buffer[..count as usize]);
+            flush_utf8(&mut pending, |text| {
+                emit_output(&state, &session, text);
+            });
+        }
+        if !pending.is_empty() {
+            let text = String::from_utf8_lossy(&pending).into_owned();
+            emit_output(&state, &session, text);
+        }
+        drop(master);
+    });
+}
+
+fn decode_status(status: c_int) -> (i32, Option<u32>) {
+    let signal = status & 0x7f;
+    if signal == 0 {
+        ((status >> 8) & 0xff, None)
+    } else {
+        (128 + signal, Some(signal as u32))
+    }
+}
+
+fn spawn_waiter(state: Arc<HostState>, session: Arc<HostSession>) {
+    thread::spawn(move || {
+        let mut status: c_int = 0;
+        let result = unsafe { waitpid(session.pid, &mut status, 0) };
+        let (code, signal) = if result > 0 {
+            decode_status(status)
+        } else {
+            (0, None)
+        };
+        let exit = ExitInfo { code, signal };
+        {
+            let mut session_state = lock(&session.state);
+            if session_state.exit.is_none() {
+                session_state.exit = Some(exit);
+            }
+            session.pause_cv.notify_all();
+        }
+        {
+            let mut writer = lock(&session.writer);
+            let _ = writer.take();
+        }
+        state.broadcast(json!({
+            "kind": "exit",
+            "id": session.id,
+            "generation": session.generation,
+            "exitCode": code,
+            "signal": signal,
+        }));
+        if !session.persistent {
+            state.remove_session(&session);
+        }
+    });
+}
+
+fn session_info(session: &HostSession) -> Value {
+    let session_state = lock(&session.state);
+    let mut info = json!({
+        "id": session.id,
+        "cwd": session.cwd,
+        "generation": session.generation,
+        "replay": session_state.replay.read(),
+        "replaySeq": session_state.seq,
+        "cols": session_state.cols,
+        "rows": session_state.rows,
+        "argv": session.argv,
+        "title": session.title,
+        "labels": *lock(&session.labels),
+        "created_ms": session.created_ms,
+    });
+    if let Some(exit) = session_state.exit {
+        info["exitCode"] = json!(exit.code);
+        if let Some(signal) = exit.signal {
+            info["signal"] = json!(signal);
+        }
+    }
+    info
+}
+
+fn session_row(session: &HostSession) -> Value {
+    let session_state = lock(&session.state);
+    let mut row = json!({
+        "id": session.id,
+        "generation": session.generation,
+        "cwd": session.cwd,
+        "cols": session_state.cols,
+        "rows": session_state.rows,
+        "argv": session.argv,
+        "title": session.title,
+        "labels": *lock(&session.labels),
+        "created_ms": session.created_ms,
+        "running": session_state.exit.is_none(),
+        "pid": session.pid,
+    });
+    if let Some(exit) = session_state.exit {
+        row["exitCode"] = json!(exit.code);
+        if let Some(signal) = exit.signal {
+            row["signal"] = json!(signal);
+        }
+    }
+    row
+}
+
+fn resize_session(session: &Arc<HostSession>, cols: u32, rows: u32) {
+    let cols = clamp_dimension(cols as u64);
+    let rows = clamp_dimension(rows as u64);
+    {
+        let mut session_state = lock(&session.state);
+        if session_state.cols == cols && session_state.rows == rows {
+            return;
+        }
+        if session_state.exit.is_some() {
+            return;
+        }
+        session_state.cols = cols;
+        session_state.rows = rows;
+    }
+    let writer = lock(&session.writer);
+    if let Some(file) = writer.as_ref() {
+        let winsize = Winsize {
+            ws_row: rows as c_ushort,
+            ws_col: cols as c_ushort,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        unsafe {
+            ioctl(file.as_raw_fd(), TIOCSWINSZ, &winsize);
+        }
+    }
+}
+
+fn descendant_pids(root: i32) -> Vec<i32> {
+    let Ok(output) = ProcessCommand::new("/bin/ps")
+        .args(["-axo", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(pid), Some(ppid)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if let (Ok(pid), Ok(ppid)) = (pid.parse::<i32>(), ppid.parse::<i32>()) {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(parent) = stack.pop() {
+        if let Some(next) = children.get(&parent) {
+            for pid in next {
+                if *pid != root && !found.contains(pid) {
+                    found.push(*pid);
+                    stack.push(*pid);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn terminate_session(state: &Arc<HostState>, session: &Arc<HostSession>) {
+    session.stop.store(true, Ordering::SeqCst);
+    {
+        let mut session_state = lock(&session.state);
+        session_state.paused = false;
+        session.pause_cv.notify_all();
+    }
+    let exited = lock(&session.state).exit.is_some();
+    if exited {
+        let mut writer = lock(&session.writer);
+        let _ = writer.take();
+        return;
+    }
+    let pids = descendant_pids(session.pid);
+    unsafe {
+        kill(-session.pid, SIGHUP);
+        kill(session.pid, SIGHUP);
+    }
+    for pid in &pids {
+        unsafe {
+            kill(*pid, SIGHUP);
+            kill(*pid, SIGTERM);
+        }
+    }
+    let session = session.clone();
+    let state = state.clone();
+    state.pending_terminations.fetch_add(1, Ordering::SeqCst);
+    thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if lock(&session.state).exit.is_some() {
+                exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !exited && lock(&session.state).exit.is_none() {
+            unsafe {
+                kill(-session.pid, SIGKILL);
+                kill(session.pid, SIGKILL);
+            }
+            for pid in pids {
+                if unsafe { kill(pid, 0) } == 0 {
+                    unsafe {
+                        kill(pid, SIGKILL);
+                    }
+                }
+            }
+        }
+        state.pending_terminations.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let id = request
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| "terminal id is invalid".to_string())?
+        .to_string();
+    let cols = clamp_dimension(request.get("cols").and_then(Value::as_u64).unwrap_or(80));
+    let rows = clamp_dimension(request.get("rows").and_then(Value::as_u64).unwrap_or(24));
+    let restart = request.get("restart").and_then(Value::as_bool).unwrap_or(false);
+    let persistent = request
+        .get("persistent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let color_scheme = match request.get("colorScheme").and_then(Value::as_str) {
+        Some("dark") => Some("dark"),
+        Some("light") => Some("light"),
+        Some(_) => return Err("terminal color scheme is invalid".into()),
+        None => None,
+    };
+    let _open_guard = lock(&state.open_lock);
+    let existing = lock(&state.sessions).get(&id).cloned();
+    if let Some(existing) = existing {
+        if !restart {
+            {
+                let mut session_state = lock(&existing.state);
+                if session_state.paused {
+                    session_state.paused = false;
+                    existing.pause_cv.notify_all();
+                }
+            }
+            resize_session(&existing, cols, rows);
+            return Ok(session_info(&existing));
+        }
+        lock(&state.sessions).remove(&id);
+        terminate_session(state, &existing);
+    }
+    let cwd = resolve_cwd(request.get("cwd").and_then(Value::as_str));
+    let shell = default_shell().0;
+    let parsed_argv = parse_argv(request.get("argv"))?;
+    let recorded_argv = parsed_argv.clone().unwrap_or_default();
+    let title = request
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&id)
+        .to_string();
+    let labels = request
+        .get("labels")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let created_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_millis() as u64)
+        .unwrap_or(0);
+    let (program, args) = match parsed_argv {
+        Some(mut argv) if !argv.is_empty() => {
+            let program = resolve_program(&argv.remove(0))?;
+            (program, argv)
+        }
+        _ => default_shell(),
+    };
+    let locale = request
+        .get("locale")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() <= 64);
+    let env = build_environment(request.get("env"), &cwd, color_scheme, &shell, locale)?;
+    let (master, pid) = spawn_pty(&program, &args, &env, &cwd, cols, rows)?;
+    let reader_file = master
+        .try_clone()
+        .map_err(|error| format!("terminal master clone failed: {error}"))?;
+    let generation = state.next_generation.fetch_add(1, Ordering::SeqCst);
+    let session = Arc::new(HostSession {
+        id: id.clone(),
+        cwd,
+        argv: recorded_argv,
+        title,
+        labels: Mutex::new(labels),
+        created_ms,
+        persistent,
+        generation,
+        pid,
+        writer: Mutex::new(Some(master)),
+        state: Mutex::new(SessionState {
+            cols,
+            rows,
+            paused: false,
+            exit: None,
+            replay: ReplayBuffer::new(),
+            seq: 0,
+        }),
+        pause_cv: Condvar::new(),
+        stop: AtomicBool::new(false),
+    });
+    state.seen_session.store(true, Ordering::SeqCst);
+    lock(&state.sessions).insert(id, session.clone());
+    spawn_reader(state.clone(), session.clone(), reader_file);
+    spawn_waiter(state.clone(), session.clone());
+    Ok(session_info(&session))
+}
+
+fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let Some(id) = request.get("id").and_then(Value::as_str) else {
+        return Ok(Value::Null);
+    };
+    let Some(data) = request.get("data").and_then(Value::as_str) else {
+        return Ok(Value::Null);
+    };
+    if data.is_empty() || data.len() > MAX_INPUT_BYTES {
+        return Ok(Value::Null);
+    }
+    let Some(session) = lock(&state.sessions).get(id).cloned() else {
+        return Ok(Value::Null);
+    };
+    let mut writer = lock(&session.writer);
+    if let Some(file) = writer.as_mut() {
+        let _ = file.write_all(data.as_bytes());
+    }
+    Ok(Value::Null)
+}
+
+fn handle_resize(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let Some(id) = request.get("id").and_then(Value::as_str) else {
+        return Ok(Value::Null);
+    };
+    let cols = request.get("cols").and_then(Value::as_f64).unwrap_or(80.0);
+    let rows = request.get("rows").and_then(Value::as_f64).unwrap_or(24.0);
+    let cols = if cols.is_finite() && cols >= 1.0 { cols as u64 } else { 1 };
+    let rows = if rows.is_finite() && rows >= 1.0 { rows as u64 } else { 1 };
+    if let Some(session) = lock(&state.sessions).get(id).cloned() {
+        resize_session(&session, clamp_dimension(cols), clamp_dimension(rows));
+    }
+    Ok(Value::Null)
+}
+
+fn handle_pause(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let Some(id) = request.get("id").and_then(Value::as_str) else {
+        return Ok(Value::Null);
+    };
+    let Some(paused) = request.get("paused").and_then(Value::as_bool) else {
+        return Ok(Value::Null);
+    };
+    if let Some(session) = lock(&state.sessions).get(id).cloned() {
+        let mut session_state = lock(&session.state);
+        if session_state.paused != paused {
+            session_state.paused = paused;
+            if !paused {
+                session.pause_cv.notify_all();
+            }
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn handle_kill(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let Some(id) = request.get("id").and_then(Value::as_str) else {
+        return Ok(json!({"killed": false}));
+    };
+    let session = lock(&state.sessions).remove(id);
+    let Some(session) = session else {
+        return Ok(json!({"killed": false}));
+    };
+    terminate_session(state, &session);
+    Ok(json!({"killed": true}))
+}
+
+fn handle_label(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let id = request
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "terminal id is required".to_string())?;
+    let labels = request
+        .get("labels")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or_else(|| "terminal labels must be an object".to_string())?;
+    let session = lock(&state.sessions).get(id).cloned();
+    let Some(session) = session else {
+        return Err("terminal session not found".into());
+    };
+    *lock(&session.labels) = labels;
+    Ok(session_row(&session))
+}
+
+fn handle_kill_all(state: &Arc<HostState>) -> Result<Value, String> {
+    let sessions: Vec<Arc<HostSession>> = {
+        let mut map = lock(&state.sessions);
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, session)| session.persistent)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| map.remove(&id))
+            .collect()
+    };
+    let running = sessions
+        .iter()
+        .filter(|session| lock(&session.state).exit.is_none())
+        .count();
+    for session in sessions {
+        terminate_session(state, &session);
+    }
+    Ok(json!(running))
+}
+
+fn handle_list(state: &Arc<HostState>) -> Result<Value, String> {
+    let sessions: Vec<Arc<HostSession>> = lock(&state.sessions).values().cloned().collect();
+    let rows: Vec<Value> = sessions.iter().map(|session| session_row(session)).collect();
+    Ok(Value::Array(rows))
+}
+
+fn handle_connection(stream: UnixStream, state: Arc<HostState>) -> Result<(), String> {
+    let mut writer = stream
+        .try_clone()
+        .map_err(|error| format!("terminal socket clone failed: {error}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|error| format!("terminal request read failed: {error}"))?;
+    let request: Value = serde_json::from_str(line.trim())
+        .map_err(|error| format!("terminal request parse failed: {error}"))?;
+    let command = request.get("cmd").and_then(Value::as_str).unwrap_or("");
+    if command == "subscribe" {
+        let _ = writer.set_write_timeout(Some(Duration::from_millis(500)));
+        let id = state.next_subscriber.fetch_add(1, Ordering::SeqCst);
+        let subscriber = Arc::new(Mutex::new(writer));
+        if let Err(error) = subscriber
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .write_all(b"{\"ok\":true,\"result\":{\"subscribed\":true}}\n")
+        {
+            return Err(format!("terminal subscribe failed: {error}"));
+        }
+        lock(&state.subscribers).insert(id, subscriber);
+        let mut sink = [0u8; 64];
+        loop {
+            match reader.read(&mut sink) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => continue,
+            }
+        }
+        lock(&state.subscribers).remove(&id);
+        let subscribers_empty = lock(&state.subscribers).is_empty();
+        if subscribers_empty {
+            let ephemeral: Vec<Arc<HostSession>> = {
+                let mut map = lock(&state.sessions);
+                let ids: Vec<String> = map
+                    .iter()
+                    .filter(|(_, session)| !session.persistent)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                ids.into_iter()
+                    .filter_map(|id| map.remove(&id))
+                    .collect()
+            };
+            for session in ephemeral {
+                terminate_session(&state, &session);
+            }
+        }
+        return Ok(());
+    }
+    state.active_commands.fetch_add(1, Ordering::SeqCst);
+    let _active = ActiveGuard(&state);
+    let response = match command {
+        "open" => handle_open(&state, &request),
+        "write" => handle_write(&state, &request),
+        "resize" => handle_resize(&state, &request),
+        "pause" => handle_pause(&state, &request),
+        "kill" => handle_kill(&state, &request),
+        "kill_all" => handle_kill_all(&state),
+        "label" => handle_label(&state, &request),
+        "list" => handle_list(&state),
+        _ => Err("unknown terminal command".into()),
+    };
+    let payload = match response {
+        Ok(result) => json!({"ok": true, "result": result}),
+        Err(error) => json!({"ok": false, "error": error}),
+    };
+    let mut text = serde_json::to_string(&payload)
+        .map_err(|error| format!("terminal response encode failed: {error}"))?;
+    text.push('\n');
+    writer
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("terminal response write failed: {error}"))?;
+    Ok(())
+}
+
+struct ActiveGuard<'a>(&'a HostState);
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.active_commands.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn bind_host(socket: &Path) -> Result<Option<UnixListener>, String> {
+    if UnixStream::connect(socket).is_ok() {
+        return Ok(None);
+    }
+    let _ = std::fs::remove_file(socket);
+    match UnixListener::bind(socket) {
+        Ok(listener) => {
+            let _ = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600));
+            Ok(Some(listener))
+        }
+        Err(error) => {
+            if UnixStream::connect(socket).is_ok() {
+                Ok(None)
+            } else {
+                Err(format!("bind {}: {error}", socket.display()))
+            }
+        }
+    }
+}
+
+fn run_host(socket: PathBuf) -> Result<(), String> {
+    if let Some(parent) = socket.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("terminal host data dir: {error}"))?;
+    }
+    unsafe {
+        umask(0o077);
+    }
+    let Some(listener) = bind_host(&socket)? else {
+        return Ok(());
+    };
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("terminal host listener: {error}"))?;
+    let state = Arc::new(HostState::new());
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let state = state.clone();
+                thread::spawn(move || {
+                    let _ = handle_connection(stream, state);
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if state.idle() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    Ok(())
+}
+
+pub fn run_host_if_requested() -> bool {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--terminal-host") {
+        return false;
+    }
+    let Some(socket) = args.next() else {
+        eprintln!("terminal host: missing socket path");
+        std::process::exit(2);
+    };
+    if let Err(error) = run_host(PathBuf::from(socket)) {
+        eprintln!("terminal host: {error}");
+        std::process::exit(1);
+    }
+    true
+}
+
+static HOST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+struct PumpState {
+    alive: Option<Arc<AtomicBool>>,
+}
+
+static PUMP: LazyLock<Mutex<PumpState>> = LazyLock::new(|| Mutex::new(PumpState { alive: None }));
+
+fn resolve_socket_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = crate::native_app_data(app)?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create app data directory: {error}"))?;
+    Ok(dir.join("terminal-host.sock"))
+}
+
+fn subscribe_socket(socket: &Path) -> Result<(BufReader<UnixStream>, UnixStream), String> {
+    let stream = UnixStream::connect(socket)
+        .map_err(|error| format!("terminal host unavailable: {error}"))?;
+    let mut writer = stream
+        .try_clone()
+        .map_err(|error| format!("terminal subscribe clone failed: {error}"))?;
+    writer
+        .write_all(b"{\"cmd\":\"subscribe\"}\n")
+        .map_err(|error| format!("terminal subscribe write failed: {error}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut ack = String::new();
+    reader
+        .read_line(&mut ack)
+        .map_err(|error| format!("terminal subscribe read failed: {error}"))?;
+    let parsed: Value = serde_json::from_str(ack.trim())
+        .map_err(|error| format!("terminal subscribe parse failed: {error}"))?;
+    if parsed.get("ok") != Some(&Value::Bool(true)) {
+        return Err("terminal subscribe rejected".into());
+    }
+    Ok((reader, writer))
+}
+
+fn ensure_pump(app: &AppHandle, socket: &Path, force: bool) -> Result<(), String> {
+    let mut pump = lock(&PUMP);
+    if !force {
+        if let Some(alive) = pump.alive.as_ref() {
+            if alive.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+        }
+    }
+    let (mut reader, writer) = subscribe_socket(socket)?;
+    let alive = Arc::new(AtomicBool::new(true));
+    pump.alive = Some(alive.clone());
+    let app_handle = app.clone();
+    thread::spawn(move || {
+        let _writer = writer;
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let Ok(payload) = serde_json::from_str::<Value>(line.trim()) else {
+                        continue;
+                    };
+                    if payload.get("kind").is_some() {
+                        let _ = app_handle.emit_to("main", EVENT_NAME, payload);
+                    }
+                }
+            }
+        }
+        alive.store(false, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+async fn ensure_host(app: &AppHandle) -> Result<PathBuf, String> {
+    let socket = resolve_socket_path(app)?;
+    let _guard = HOST_LOCK.lock().await;
+    if UnixStream::connect(&socket).is_ok() {
+        ensure_pump(app, &socket, false)?;
+        return Ok(socket);
+    }
+    let exe = std::env::current_exe().map_err(|error| format!("current executable: {error}"))?;
+    let mut command = ProcessCommand::new(exe);
+    command
+        .arg("--terminal-host")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            if setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+        .spawn()
+        .map_err(|error| format!("start terminal host: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if UnixStream::connect(&socket).is_ok() {
+            ensure_pump(app, &socket, true)?;
+            return Ok(socket);
+        }
+        if Instant::now() >= deadline {
+            return Err("terminal host did not start".into());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn send_host_request(socket: PathBuf, payload: Value) -> Result<Value, String> {
+    let line = format!(
+        "{}\n",
+        serde_json::to_string(&payload).map_err(|error| format!("terminal encode: {error}"))?
+    );
+    tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let stream = UnixStream::connect(&socket)
+            .map_err(|error| format!("terminal host unavailable: {error}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let mut writer = stream
+            .try_clone()
+            .map_err(|error| format!("terminal socket clone failed: {error}"))?;
+        writer
+            .write_all(line.as_bytes())
+            .map_err(|error| format!("terminal request write failed: {error}"))?;
+        let mut reader = BufReader::new(stream);
+        let mut response = String::new();
+        reader
+            .read_line(&mut response)
+            .map_err(|error| format!("terminal response read failed: {error}"))?;
+        let value: Value = serde_json::from_str(response.trim())
+            .map_err(|error| format!("terminal response parse failed: {error}"))?;
+        if value.get("ok") == Some(&Value::Bool(true)) {
+            Ok(value.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("terminal host error")
+                .to_string())
+        }
+    })
+    .await
+    .map_err(|error| format!("terminal host task failed: {error}"))?
+}
+
+async fn host_request(app: &AppHandle, payload: Value) -> Result<Value, String> {
+    let mut last_error = String::from("terminal host unavailable");
+    for _ in 0..2 {
+        match ensure_host(app).await {
+            Ok(socket) => match send_host_request(socket, payload.clone()).await {
+                Ok(result) => return Ok(result),
+                Err(error) => last_error = error,
+            },
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+async fn host_request_if_running(app: &AppHandle, payload: Value) -> Result<Option<Value>, String> {
+    let socket = resolve_socket_path(app)?;
+    if UnixStream::connect(&socket).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(send_host_request(socket, payload).await?))
+}
+
+#[tauri::command]
+pub async fn terminal_start(app: AppHandle, request: Value) -> Result<Value, String> {
+    let object = request
+        .as_object()
+        .ok_or_else(|| "terminal start request must be an object".to_string())?;
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| "terminal id is invalid".to_string())?;
+    let mut payload = json!({"cmd": "open", "id": id});
+    for key in [
+        "cwd",
+        "argv",
+        "env",
+        "cols",
+        "rows",
+        "colorScheme",
+        "restart",
+        "persistent",
+        "title",
+        "labels",
+        "locale",
+    ] {
+        if let Some(value) = object.get(key) {
+            payload[key] = value.clone();
+        }
+    }
+    host_request(&app, payload).await
+}
+
+#[tauri::command]
+pub async fn terminal_write(app: AppHandle, id: String, data: String) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    if data.is_empty() || data.len() > MAX_INPUT_BYTES {
+        return Ok(());
+    }
+    let _ = host_request_if_running(&app, json!({"cmd": "write", "id": id, "data": data})).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn terminal_resize(
+    app: AppHandle,
+    id: String,
+    cols: u32,
+    rows: u32,
+) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    let _ = host_request_if_running(
+        &app,
+        json!({"cmd": "resize", "id": id, "cols": clamp_dimension(cols as u64), "rows": clamp_dimension(rows as u64)}),
+    )
+    .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn terminal_pause(app: AppHandle, id: String, paused: bool) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    let _ = host_request_if_running(&app, json!({"cmd": "pause", "id": id, "paused": paused})).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn terminal_label(app: AppHandle, id: String, labels: Value) -> Result<Value, String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    if !labels.is_object() {
+        return Err("terminal labels must be an object".into());
+    }
+    host_request_if_running(&app, json!({"cmd": "label", "id": id, "labels": labels}))
+        .await?
+        .ok_or_else(|| "terminal session not found".to_string())
+}
+
+#[tauri::command]
+pub async fn terminal_kill(app: AppHandle, id: String) -> Result<Value, String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    Ok(host_request_if_running(&app, json!({"cmd": "kill", "id": id}))
+        .await?
+        .unwrap_or_else(|| json!({"killed": false})))
+}
+
+#[tauri::command]
+pub async fn terminal_kill_all(app: AppHandle) -> Result<u32, String> {
+    let Some(result) = host_request_if_running(&app, json!({"cmd": "kill_all"})).await? else {
+        return Ok(0);
+    };
+    Ok(result.as_u64().unwrap_or(0).min(u32::MAX as u64) as u32)
+}
+
+#[tauri::command]
+pub async fn terminal_list(app: AppHandle) -> Result<Value, String> {
+    let Some(rows) = host_request_if_running(&app, json!({"cmd": "list"})).await? else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    if let Ok(socket) = resolve_socket_path(&app) {
+        let _ = ensure_pump(&app, &socket, false);
+    }
+    Ok(rows)
+}
+
+const HOOK_EVENT_NAME: &str = "terminal:hook";
+const APPROVAL_HOOK_EVENT: &str = "PermissionRequest";
+const APPROVAL_HOOK_TIMEOUT_SECONDS: u64 = 600 + 20;
+const CLAUDE_HOOK_EVENTS: [&str; 8] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "Stop",
+    "SessionEnd",
+    "Notification",
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest",
+];
+const HOOK_SOCKET_LIMIT: usize = 100;
+const HOOK_MESSAGE_LIMIT: u64 = 4 * 1024 * 1024;
+const HOOK_HOLD_IDLE: Duration = Duration::from_secs(30);
+
+struct HookServer {
+    socket: PathBuf,
+    relay: PathBuf,
+    claude_settings: PathBuf,
+    omp_extension: PathBuf,
+    token: String,
+    channels: Mutex<HashMap<u64, UnixStream>>,
+    next_channel: AtomicU64,
+}
+
+static HOOKS: LazyLock<Mutex<Option<Arc<HookServer>>>> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Debug, PartialEq)]
+struct HookMessage {
+    event: String,
+    session: Option<String>,
+    payload: Value,
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn hook_session_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn hook_event_name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn same_token(given: &str, expected: &str) -> bool {
+    let given = given.as_bytes();
+    let expected = expected.as_bytes();
+    if given.len() != expected.len() {
+        return false;
+    }
+    given
+        .iter()
+        .zip(expected.iter())
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+        == 0
+}
+
+fn pick_hook_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, String> {
+    let local = directory.join("h.sock");
+    if local.as_os_str().len() <= HOOK_SOCKET_LIMIT {
+        return Ok(local);
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(directory.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+    let fallback = temporary.join(format!("gajae-hooks-{hex}")).join("h.sock");
+    if fallback.as_os_str().len() <= HOOK_SOCKET_LIMIT {
+        return Ok(fallback);
+    }
+    Err("No hook socket path is short enough on this machine".into())
+}
+
+fn relay_script(socket: &Path, token_file: &Path) -> String {
+    [
+        "#!/bin/sh".to_string(),
+        format!("SOCK={}", shell_quote(&socket.to_string_lossy())),
+        format!("TOKEN=$(cat {} 2>/dev/null)", shell_quote(&token_file.to_string_lossy())),
+        "PAYLOAD=$(tr -d '\\n\\r')".to_string(),
+        "[ -n \"$PAYLOAD\" ] || PAYLOAD='{}'".to_string(),
+        "case \"$GAJAE_SESSION_ID\" in *[!A-Za-z0-9_-]*) GAJAE_SESSION_ID= ;; esac".to_string(),
+        "LINE=$(printf '{\"token\":\"%s\",\"event\":\"%s\",\"session\":\"%s\",\"payload\":%s}' \"$TOKEN\" \"$1\" \"$GAJAE_SESSION_ID\" \"$PAYLOAD\")".to_string(),
+        format!("if [ \"$1\" = \"{APPROVAL_HOOK_EVENT}\" ]; then"),
+        format!(
+            "  ANSWER=$( {{ printf '%s\\n' \"$LINE\"; i=0; while [ $i -lt {} ] && sleep 0.2; do echo; i=$((i+1)); done; }} | /usr/bin/nc -U \"$SOCK\" 2>/dev/null )",
+            APPROVAL_HOOK_TIMEOUT_SECONDS * 5
+        ),
+        "  case \"$ANSWER\" in '{\"hookSpecificOutput\":'*) printf '%s\\n' \"$ANSWER\" ;; esac".to_string(),
+        "  exit 0".to_string(),
+        "fi".to_string(),
+        "printf '%s\\n' \"$LINE\" | /usr/bin/nc -U -w 2 \"$SOCK\" >/dev/null 2>&1".to_string(),
+        "exit 0".to_string(),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+fn claude_hook_settings(relay: &Path) -> Value {
+    let relay = shell_quote(&relay.to_string_lossy());
+    let mut hooks = serde_json::Map::new();
+    for event in CLAUDE_HOOK_EVENTS {
+        let mut command = json!({
+            "type": "command",
+            "command": format!("/bin/sh {relay} {event}"),
+        });
+        if event == APPROVAL_HOOK_EVENT {
+            command["timeout"] = json!(APPROVAL_HOOK_TIMEOUT_SECONDS);
+        }
+        hooks.insert(event.to_string(), json!([{ "hooks": [command] }]));
+    }
+    json!({ "hooks": hooks })
+}
+
+// Adapted from Ovis (https://github.com/devswha/ovis) server/approvals/extension.ts and omp.ts,
+// MIT License, Copyright (c) 2026 devswha. See THIRD_PARTY_NOTICES.md.
+const OMP_APPROVAL_EXTENSION: &str = r#"import { spawn } from "node:child_process";
+const RELAY = __RELAY__;
+const REMEMBERED = 64;
+
+function askGajae(request, signal) {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    let child;
+    const stop = () => { try { child?.kill(); } catch {} };
+    const finish = (decision) => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", stop);
+      resolve(decision);
+    };
+    try {
+      child = spawn(RELAY.command, RELAY.args, { stdio: ["pipe", "pipe", "ignore"] });
+    } catch {
+      finish(null);
+      return;
+    }
+    signal.addEventListener("abort", stop, { once: true });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stdin.on("error", () => {});
+    child.on("error", () => finish(null));
+    child.on("close", () => {
+      let behavior;
+      try { behavior = JSON.parse(out)?.hookSpecificOutput?.decision?.behavior; } catch {}
+      finish(behavior === "allow" || behavior === "deny" ? behavior : null);
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+const gajaeDecision = (request, signal) => askGajae(request, signal).then((decision) => decision ?? new Promise(() => {}));
+
+export default function gajaeApprovals(pi) {
+  const calls = new Map();
+  const requested = [];
+  const wrapped = new WeakSet();
+  pi.on("tool_call", (event) => {
+    if (typeof event?.toolCallId !== "string") return undefined;
+    calls.set(event.toolCallId, { toolName: event.toolName, input: event.input });
+    if (calls.size > REMEMBERED) calls.delete(calls.keys().next().value);
+    return undefined;
+  });
+  pi.on("tool_approval_requested", (event) => {
+    if (typeof event?.toolCallId !== "string" || typeof event?.toolName !== "string") return undefined;
+    requested.push({ toolCallId: event.toolCallId, toolName: event.toolName, reason: event.reason });
+    if (requested.length > REMEMBERED) requested.shift();
+    return undefined;
+  });
+  pi.on("tool_result", (event) => { calls.delete(event?.toolCallId); });
+  pi.on("session_start", (_event, ctx) => {
+    const ui = ctx?.ui;
+    if (ctx?.mode !== "tui" || !ctx.hasUI || typeof ui?.approve !== "function" || wrapped.has(ui)) return;
+    wrapped.add(ui);
+    const approve = ui.approve.bind(ui);
+    let asked = Promise.resolve();
+    ui.approve = async (prompt, opts) => {
+      const head = requested[0];
+      const named = head !== undefined && typeof prompt?.full === "string" && prompt.full.includes(head.toolName);
+      if (named) requested.shift();
+      const request = named && !prompt.grants?.length
+        ? {
+            hook_event_name: "PermissionRequest",
+            agent: "omp",
+            tool_use_id: head.toolCallId,
+            tool_name: head.toolName,
+            tool_input: calls.get(head.toolCallId)?.input ?? {},
+            reason: typeof head.reason === "string" ? head.reason : null,
+            prompt: prompt.full,
+          }
+        : null;
+      const before = asked;
+      let answered;
+      const mine = new Promise((resolve) => { answered = resolve; });
+      asked = before.then(() => mine);
+      if (request === null) return approve(prompt, opts).finally(answered);
+      const closing = new AbortController();
+      const signal = opts?.signal ? AbortSignal.any([closing.signal, opts.signal]) : closing.signal;
+      try {
+        return await Promise.race([
+          approve(prompt, { ...opts, signal }),
+          before.then(() => gajaeDecision(request, signal)).then((decision) => (decision === "allow" ? "once" : "deny")),
+        ]);
+      } finally {
+        closing.abort();
+        answered();
+      }
+    };
+  });
+}
+"#;
+
+fn omp_approval_extension(relay: &Path) -> String {
+    let relay = json!({
+        "command": "/bin/sh",
+        "args": [relay.to_string_lossy(), APPROVAL_HOOK_EVENT],
+    });
+    OMP_APPROVAL_EXTENSION.replace("__RELAY__", &relay.to_string())
+}
+
+fn parse_hook_line(line: &str, token: &str) -> Option<HookMessage> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    let object = value.as_object()?;
+    let given = object.get("token").and_then(Value::as_str)?;
+    if !same_token(given, token) {
+        return None;
+    }
+    let event = object
+        .get("event")
+        .and_then(Value::as_str)
+        .filter(|event| hook_event_name(event))?
+        .to_string();
+    let payload = object
+        .get("payload")
+        .filter(|payload| payload.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let session = object
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|session| hook_session_id(session))
+        .map(str::to_string);
+    Some(HookMessage {
+        event,
+        session,
+        payload,
+    })
+}
+
+fn write_private(file: &Path, content: &str, mode: u32) -> Result<(), String> {
+    let temporary = file.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&temporary, content)
+        .map_err(|error| format!("write {}: {error}", temporary.display()))?;
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("chmod {}: {error}", temporary.display()))?;
+    std::fs::rename(&temporary, file).map_err(|error| format!("rename {}: {error}", file.display()))
+}
+
+fn hook_token(path: &Path) -> Result<String, String> {
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = existing.trim();
+    if existing.len() == 64 && existing.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+        return Ok(existing.to_string());
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|error| format!("hook token: {error}"))?;
+    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    write_private(path, &format!("{token}\n"), 0o600)?;
+    Ok(token)
+}
+
+fn hook_paths(server: &HookServer) -> Value {
+    json!({
+        "listening": true,
+        "claudeSettingsPath": server.claude_settings.to_string_lossy(),
+        "ompExtensionPath": server.omp_extension.to_string_lossy(),
+        "relayPath": server.relay.to_string_lossy(),
+        "socketPath": server.socket.to_string_lossy(),
+    })
+}
+
+fn read_hook_line<R: BufRead>(reader: &mut R) -> Option<String> {
+    let mut buffer = Vec::new();
+    let read = reader.take(HOOK_MESSAGE_LIMIT + 1).read_until(b'\n', &mut buffer).ok()?;
+    if read == 0 || buffer.last() != Some(&b'\n') {
+        return None;
+    }
+    String::from_utf8(buffer).ok()
+}
+
+fn hook_event_payload(message: &HookMessage, channel: Option<u64>) -> Value {
+    let mut payload = json!({
+        "kind": "hook",
+        "event": message.event,
+        "payload": message.payload,
+    });
+    if let Some(session) = &message.session {
+        payload["session"] = json!(session);
+    }
+    if let Some(channel) = channel {
+        payload["channel"] = json!(channel);
+    }
+    payload
+}
+
+fn serve_hook_connection<E: Fn(Value)>(emit: E, server: Arc<HookServer>, stream: UnixStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let Ok(reader_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let message = read_hook_line(&mut reader).and_then(|line| parse_hook_line(&line, &server.token));
+    let Some(message) = message else {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    };
+    if message.event != APPROVAL_HOOK_EVENT {
+        let _ = stream.shutdown(Shutdown::Both);
+        emit(hook_event_payload(&message, None));
+        return;
+    }
+    let Ok(held) = stream.try_clone() else {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    };
+    let channel = server.next_channel.fetch_add(1, Ordering::SeqCst);
+    lock(&server.channels).insert(channel, held);
+    emit(hook_event_payload(&message, Some(channel)));
+    let _ = stream.set_read_timeout(Some(HOOK_HOLD_IDLE));
+    let mut sink = [0u8; 256];
+    loop {
+        match reader.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => continue,
+        }
+    }
+    if let Some(held) = lock(&server.channels).remove(&channel) {
+        let _ = held.shutdown(Shutdown::Both);
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+    emit(json!({"kind": "hook-closed", "channel": channel}));
+}
+
+fn reply_hook(server: &HookServer, channel: u64, answer: &str) {
+    let Some(mut stream) = lock(&server.channels).remove(&channel) else {
+        return;
+    };
+    if !answer.is_empty() {
+        let _ = stream.write_all(format!("{answer}\n").as_bytes());
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn start_hook_server(app: &AppHandle) -> Result<Arc<HookServer>, String> {
+    let mut slot = lock(&HOOKS);
+    if let Some(server) = slot.as_ref() {
+        return Ok(server.clone());
+    }
+    let directory = crate::native_app_data(app)?.join("agent-hooks");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("create {}: {error}", directory.display()))?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("chmod {}: {error}", directory.display()))?;
+    let token = hook_token(&directory.join("token"))?;
+    let socket = pick_hook_socket(&directory, &std::env::temp_dir())?;
+    let relay = directory.join("relay.sh");
+    let claude_settings = directory.join("claude-settings.json");
+    let omp_extension = directory.join("omp-approvals.js");
+    write_private(&relay, &relay_script(&socket, &directory.join("token")), 0o700)?;
+    let settings = serde_json::to_string_pretty(&claude_hook_settings(&relay))
+        .map_err(|error| format!("hook settings: {error}"))?;
+    write_private(&claude_settings, &format!("{settings}\n"), 0o600)?;
+    write_private(&omp_extension, &omp_approval_extension(&relay), 0o600)?;
+    if let Some(parent) = socket.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("chmod {}: {error}", socket.display()))?;
+    let server = Arc::new(HookServer {
+        socket,
+        relay,
+        claude_settings,
+        omp_extension,
+        token,
+        channels: Mutex::new(HashMap::new()),
+        next_channel: AtomicU64::new(1),
+    });
+    let accept_server = server.clone();
+    let accept_app = app.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            let app = accept_app.clone();
+            let server = accept_server.clone();
+            thread::spawn(move || {
+                serve_hook_connection(
+                    move |payload| {
+                        let _ = app.emit_to("main", HOOK_EVENT_NAME, payload);
+                    },
+                    server,
+                    stream,
+                )
+            });
+        }
+    });
+    *slot = Some(server.clone());
+    Ok(server)
+}
+
+#[tauri::command]
+pub async fn terminal_hooks_start(app: AppHandle) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || start_hook_server(&app).map(|server| hook_paths(&server)))
+        .await
+        .map_err(|error| format!("hook channel task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn terminal_hook_reply(channel: u64, answer: String) -> Result<(), String> {
+    if answer.len() > 64 * 1024 || answer.contains('\n') {
+        return Err("hook answer is invalid".into());
+    }
+    let Some(server) = lock(&HOOKS).clone() else {
+        return Err("the agent hook channel is not running".into());
+    };
+    tokio::task::spawn_blocking(move || reply_hook(&server, channel, &answer))
+        .await
+        .map_err(|error| format!("hook reply task failed: {error}"))
+}
+
+const TRANSCRIPT_READ_LIMIT: u64 = 8 * 1024 * 1024;
+
+fn claude_project_directory(home: &Path, cwd: &str) -> PathBuf {
+    let real = std::fs::canonicalize(cwd)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| cwd.to_string());
+    let encoded: String = real
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    home.join(".claude").join("projects").join(encoded)
+}
+
+fn transcript_path_allowed(home: &Path, path: &Path) -> bool {
+    if !path.is_absolute()
+        || path.components().any(|component| {
+            matches!(component, std::path::Component::ParentDir | std::path::Component::CurDir)
+        })
+        || path.extension().and_then(|extension| extension.to_str()) != Some("jsonl")
+    {
+        return false;
+    }
+    [home.join(".claude").join("projects"), home.join(".omp").join("agent")]
+        .iter()
+        .any(|root| path.starts_with(root) && path != root.as_path())
+}
+
+fn transcript_target(home: &Path, request: &Value) -> Result<PathBuf, String> {
+    if let Some(path) = request.get("path").and_then(Value::as_str) {
+        if path.len() > 4096 {
+            return Err("transcript path is too long".into());
+        }
+        return Ok(PathBuf::from(path));
+    }
+    let cwd = request
+        .get("claudeCwd")
+        .and_then(Value::as_str)
+        .filter(|value| value.starts_with('/') && value.len() <= 4096)
+        .ok_or_else(|| "transcript location is required".to_string())?;
+    let session = request
+        .get("claudeSession")
+        .and_then(Value::as_str)
+        .filter(|value| hook_session_id(value))
+        .ok_or_else(|| "Claude session id is invalid".to_string())?;
+    Ok(claude_project_directory(home, cwd).join(format!("{session}.jsonl")))
+}
+
+fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
+    let path = transcript_target(home, request)?;
+    if !transcript_path_allowed(home, &path) {
+        return Err("transcript path is outside the agent transcript folders".into());
+    }
+    let shown = path.to_string_lossy().into_owned();
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return Ok(json!({"path": shown, "missing": true})),
+    };
+    let size = metadata.len();
+    let identity = format!("{}:{}", metadata.dev(), metadata.ino());
+    let offset = request.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let limit = request
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(TRANSCRIPT_READ_LIMIT);
+    if limit == 0 || offset >= size {
+        return Ok(json!({"path": shown, "size": size, "identity": identity, "text": "", "consumed": 0, "read": 0}));
+    }
+    let length = limit.min(size - offset);
+    let mut file = File::open(&path).map_err(|error| format!("open transcript: {error}"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("seek transcript: {error}"))?;
+    let mut buffer = Vec::with_capacity(length as usize);
+    file.take(length)
+        .read_to_end(&mut buffer)
+        .map_err(|error| format!("read transcript: {error}"))?;
+    let (text, consumed) = match buffer.iter().rposition(|byte| *byte == b'\n') {
+        Some(end) => (String::from_utf8_lossy(&buffer[..=end]).into_owned(), end + 1),
+        None => (String::new(), 0),
+    };
+    Ok(json!({
+        "path": shown,
+        "size": size,
+        "identity": identity,
+        "text": text,
+        "consumed": consumed,
+        "read": buffer.len(),
+    }))
+}
+
+#[tauri::command]
+pub async fn terminal_transcript_read(request: Value) -> Result<Value, String> {
+    let home = home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
+    tokio::task::spawn_blocking(move || read_transcript(&home, &request))
+        .await
+        .map_err(|error| format!("transcript task failed: {error}"))?
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn label_requests_fail_without_a_session() {
+        let state = Arc::new(HostState::new());
+        let missing = handle_label(&state, &json!({"id": "t1", "labels": {"a": "b"}}));
+        assert_eq!(missing.unwrap_err(), "terminal session not found");
+        let invalid = handle_label(&state, &json!({"id": "t1", "labels": "x"}));
+        assert_eq!(invalid.unwrap_err(), "terminal labels must be an object");
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let unique = format!(
+            "peacock-terminal-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+fn test_server(token: &str) -> Arc<HookServer> {
+        Arc::new(HookServer {
+            socket: PathBuf::from("/tmp/h.sock"),
+            relay: PathBuf::from("/tmp/relay.sh"),
+            claude_settings: PathBuf::from("/tmp/claude-settings.json"),
+            omp_extension: PathBuf::from("/tmp/omp-approvals.js"),
+            token: token.to_string(),
+            channels: Mutex::new(HashMap::new()),
+            next_channel: AtomicU64::new(1),
+        })
+    }
+
+    #[test]
+    fn a_plain_hook_is_emitted_and_its_connection_closed() {
+        let token = "c".repeat(64);
+        let server = test_server(&token);
+        let (mut client, served) = UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let serving = thread::spawn({
+            let server = server.clone();
+            move || serve_hook_connection(move |payload| sender.send(payload).unwrap(), server, served)
+        });
+        client
+            .write_all(format!("{{\"token\":\"{token}\",\"event\":\"Stop\",\"session\":\"terminal-1\",\"payload\":{{}}}}\n").as_bytes())
+            .unwrap();
+        serving.join().unwrap();
+        let event = receiver.recv().unwrap();
+        assert_eq!(event, json!({"kind": "hook", "event": "Stop", "session": "terminal-1", "payload": {}}));
+        let mut rest = String::new();
+        client.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "");
+        assert!(lock(&server.channels).is_empty());
+    }
+
+    #[test]
+    fn an_approval_is_held_until_it_is_answered() {
+        let token = "d".repeat(64);
+        let server = test_server(&token);
+        let (client, served) = UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let serving = thread::spawn({
+            let server = server.clone();
+            move || serve_hook_connection(move |payload| sender.send(payload).unwrap(), server, served)
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(
+                format!("{{\"token\":\"{token}\",\"event\":\"PermissionRequest\",\"payload\":{{\"tool_name\":\"Bash\"}}}}\n\n\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let held = receiver.recv().unwrap();
+        assert_eq!(held["channel"], json!(1));
+        assert_eq!(held["payload"]["tool_name"], json!("Bash"));
+        assert!(lock(&server.channels).contains_key(&1));
+        reply_hook(&server, 1, "{\"hookSpecificOutput\":{}}");
+        let mut answer = String::new();
+        BufReader::new(client.try_clone().unwrap()).read_line(&mut answer).unwrap();
+        assert_eq!(answer, "{\"hookSpecificOutput\":{}}\n");
+        drop(writer);
+        drop(client);
+        serving.join().unwrap();
+        assert_eq!(receiver.recv().unwrap(), json!({"kind": "hook-closed", "channel": 1}));
+        assert!(lock(&server.channels).is_empty());
+    }
+
+    #[test]
+    fn a_hook_with_the_wrong_token_is_dropped() {
+        let server = test_server(&"e".repeat(64));
+        let (mut client, served) = UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel::<Value>();
+        let serving = thread::spawn({
+            let server = server.clone();
+            move || serve_hook_connection(move |payload| sender.send(payload).unwrap(), server, served)
+        });
+        client
+            .write_all(format!("{{\"token\":\"{}\",\"event\":\"Stop\",\"payload\":{{}}}}\n", "f".repeat(64)).as_bytes())
+            .unwrap();
+        serving.join().unwrap();
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn trimmed_replay_restores_the_modes_its_dropped_part_set() {
+        let mut replay = ReplayBuffer::with_limit(64);
+        replay.push("\x1b[?1049h\x1b[?2004h\x1b[?25l\x1b[?1000h\x1b[?1006h");
+        for index in 0..20 {
+            replay.push(&format!("line {index}\r\n"));
+        }
+        let text = replay.read();
+        assert!(text.starts_with("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h"));
+        assert!(text.ends_with("line 19\r\n"));
+        assert!(!text.contains("line 0\r\n"));
+    }
+
+    #[test]
+    fn trimmed_replay_forgets_modes_that_were_turned_off_again() {
+        let mut replay = ReplayBuffer::with_limit(32);
+        replay.push("\x1b[?1049h\x1b[?2004h");
+        replay.push("\x1b[?1049l\x1b[?2004l");
+        for index in 0..10 {
+            replay.push(&format!("row {index}\n"));
+        }
+        let text = replay.read();
+        assert!(!text.contains("\x1b[?1049h"));
+        assert!(!text.contains("\x1b[?2004h"));
+        assert!(text.ends_with("row 9\n"));
+    }
+
+    #[test]
+    fn trimmed_replay_never_starts_inside_a_mode_sequence() {
+        let mut replay = ReplayBuffer::with_limit(8);
+        replay.push("abcdefgh\x1b[?2004hijkl");
+        let text = replay.read();
+        assert!(text.starts_with("\x1b[?2004h"));
+        assert!(text.ends_with("ijkl"));
+        assert!(!text.contains("?2004hijkl\x1b"));
+    }
+
+    #[test]
+    fn untrimmed_replay_is_returned_as_written() {
+        let mut replay = ReplayBuffer::with_limit(1024);
+        replay.push("\x1b[?1049hhello");
+        assert_eq!(replay.read(), "\x1b[?1049hhello");
+    }
+
+    #[test]
+    fn utf8_locale_follows_the_app_locale() {
+        assert_eq!(utf8_locale_name(Some("ko-KR")), "ko_KR.UTF-8");
+        assert_eq!(utf8_locale_name(Some("ko")), "ko_KR.UTF-8");
+        assert_eq!(utf8_locale_name(Some("en-GB")), "en_GB.UTF-8");
+        assert_eq!(utf8_locale_name(Some("ja_JP.UTF-8")), "ja_JP.UTF-8");
+        assert_eq!(utf8_locale_name(Some("zh-Hant")), "zh_TW.UTF-8");
+        assert_eq!(utf8_locale_name(Some("zh-Hant-HK")), "zh_HK.UTF-8");
+        assert_eq!(utf8_locale_name(Some("zh-Hans")), "zh_CN.UTF-8");
+        assert_eq!(utf8_locale_name(Some("es-419")), "es_ES.UTF-8");
+        assert_eq!(utf8_locale_name(Some("xx")), FALLBACK_UTF8_LOCALE);
+        assert_eq!(utf8_locale_name(Some("english")), FALLBACK_UTF8_LOCALE);
+        assert_eq!(utf8_locale_name(Some("")), FALLBACK_UTF8_LOCALE);
+        assert_eq!(utf8_locale_name(None), FALLBACK_UTF8_LOCALE);
+    }
+
+    #[test]
+    fn a_locale_is_only_added_when_none_is_set() {
+        let mut env = BTreeMap::new();
+        assert!(!has_locale(&env));
+        env.insert("LC_MESSAGES".to_string(), "C".to_string());
+        assert!(!has_locale(&env));
+        env.insert("LC_CTYPE".to_string(), "UTF-8".to_string());
+        assert!(has_locale(&env));
+        let mut lang = BTreeMap::new();
+        lang.insert("LANG".to_string(), String::new());
+        assert!(!has_locale(&lang));
+    }
+
+    #[test]
+    fn the_terminal_environment_keeps_an_explicit_locale() {
+        let env = build_environment(Some(&json!({"LANG": "de_DE.UTF-8"})), "/tmp", None, "/bin/zsh", Some("ko"))
+            .unwrap();
+        let lang = env.iter().find(|(key, _)| key == "LANG").map(|(_, value)| value.as_str());
+        assert_eq!(lang, Some("de_DE.UTF-8"));
+    }
+
+    #[test]
+    fn hook_lines_need_the_token_and_a_valid_event() {
+        let token = "a".repeat(64);
+        let line = format!(r#"{{"token":"{token}","event":"Stop","session":"terminal-1","payload":{{"session_id":"x"}}}}"#);
+        assert_eq!(
+            parse_hook_line(&line, &token),
+            Some(HookMessage {
+                event: "Stop".into(),
+                session: Some("terminal-1".into()),
+                payload: json!({"session_id": "x"}),
+            })
+        );
+        assert_eq!(parse_hook_line(&line, &"b".repeat(64)), None);
+        let bad_event = format!(r#"{{"token":"{token}","event":"Stop!","payload":{{}}}}"#);
+        assert_eq!(parse_hook_line(&bad_event, &token), None);
+        let odd = format!(r#"{{"token":"{token}","event":"Stop","session":"a b","payload":[1]}}"#);
+        assert_eq!(
+            parse_hook_line(&odd, &token),
+            Some(HookMessage { event: "Stop".into(), session: None, payload: json!({}) })
+        );
+        assert_eq!(parse_hook_line("not json", &token), None);
+    }
+
+    #[test]
+    fn the_relay_and_settings_name_the_socket_and_every_hook() {
+        let relay = relay_script(Path::new("/tmp/h it's.sock"), Path::new("/data/token"));
+        assert!(relay.starts_with("#!/bin/sh\n"));
+        assert!(relay.contains("SOCK='/tmp/h it'\\''s.sock'"));
+        assert!(relay.contains("TOKEN=$(cat '/data/token' 2>/dev/null)"));
+        assert!(relay.contains("while [ $i -lt 3100 ]"));
+        assert!(relay.contains("/usr/bin/nc -U -w 2 \"$SOCK\""));
+        let settings = claude_hook_settings(Path::new("/data/relay.sh"));
+        let hooks = settings["hooks"].as_object().unwrap();
+        assert_eq!(hooks.len(), CLAUDE_HOOK_EVENTS.len());
+        assert_eq!(hooks["Stop"][0]["hooks"][0]["command"], json!("/bin/sh '/data/relay.sh' Stop"));
+        assert_eq!(hooks["Stop"][0]["hooks"][0].get("timeout"), None);
+        assert_eq!(hooks["PermissionRequest"][0]["hooks"][0]["timeout"], json!(620));
+        let extension = omp_approval_extension(Path::new("/data/relay.sh"));
+        assert!(extension.contains(r#""args":["/data/relay.sh","PermissionRequest"]"#));
+        assert!(!extension.contains("__RELAY__"));
+    }
+
+    #[test]
+    fn a_long_hook_folder_puts_its_socket_in_the_temporary_folder() {
+        let short = pick_hook_socket(Path::new("/data/agent-hooks"), Path::new("/tmp")).unwrap();
+        assert_eq!(short, PathBuf::from("/data/agent-hooks/h.sock"));
+        let long = format!("/{}", "d".repeat(120));
+        let fallback = pick_hook_socket(Path::new(&long), Path::new("/tmp")).unwrap();
+        assert!(fallback.starts_with("/tmp"));
+        assert!(fallback.to_string_lossy().contains("gajae-hooks-"));
+        assert!(fallback.ends_with("h.sock"));
+    }
+
+    #[test]
+    fn transcripts_are_read_by_whole_lines_inside_the_agent_folders() {
+        let home = scratch("home");
+        let folder = home.join(".claude").join("projects").join("-work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("abc.jsonl");
+        std::fs::write(&file, "{\"a\":1}\n{\"b\":2}\n{\"c\"").unwrap();
+        let read = read_transcript(&home, &json!({"path": file, "offset": 0, "limit": 1024})).unwrap();
+        assert_eq!(read["text"], json!("{\"a\":1}\n{\"b\":2}\n"));
+        assert_eq!(read["consumed"], json!(16));
+        assert_eq!(read["read"], json!(20));
+        assert_eq!(read["size"], json!(20));
+        let partial = read_transcript(&home, &json!({"path": file, "offset": 16, "limit": 1024})).unwrap();
+        assert_eq!(partial["consumed"], json!(0));
+        assert_eq!(partial["read"], json!(4));
+        let stat = read_transcript(&home, &json!({"path": file})).unwrap();
+        assert_eq!(stat["size"], json!(20));
+        assert_eq!(stat["text"], json!(""));
+        let missing = read_transcript(&home, &json!({"path": folder.join("gone.jsonl")})).unwrap();
+        assert_eq!(missing["missing"], json!(true));
+        let outside = home.join("notes.jsonl");
+        assert!(read_transcript(&home, &json!({"path": outside})).is_err());
+        let escape = format!("{}/../../../etc/x.jsonl", folder.display());
+        assert!(read_transcript(&home, &json!({"path": escape})).is_err());
+        let other = folder.join("abc.txt");
+        assert!(read_transcript(&home, &json!({"path": other})).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn claude_transcripts_are_located_from_the_real_working_folder() {
+        let home = scratch("claude-home");
+        let work = scratch("claude-work");
+        let real = std::fs::canonicalize(&work).unwrap();
+        let encoded: String = real
+            .to_string_lossy()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        let folder = home.join(".claude").join("projects").join(&encoded);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("s-1.jsonl"), "{}\n").unwrap();
+        let read = read_transcript(
+            &home,
+            &json!({"claudeCwd": work, "claudeSession": "s-1", "limit": 64}),
+        )
+        .unwrap();
+        assert_eq!(read["path"], json!(folder.join("s-1.jsonl")));
+        assert_eq!(read["text"], json!("{}\n"));
+        assert!(read_transcript(&home, &json!({"claudeCwd": work, "claudeSession": "../x"})).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+}

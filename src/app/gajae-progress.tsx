@@ -38,9 +38,11 @@ function WorkingMeta({
 function RetryMeta({
   retry,
   onControl,
+  retryNow,
 }: {
   retry: SessionRetry;
   onControl?: (action: "now" | "abort") => void;
+  retryNow: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [sent, setSent] = useState<string>();
@@ -77,14 +79,16 @@ function RetryMeta({
           >
             {t("재시도 취소")}
           </button>
-          <button
-            type="button"
-            className="gajae-progress-button is-allow"
-            disabled={sent === key}
-            onClick={() => control("now")}
-          >
-            {t("지금 재시도")}
-          </button>
+          {retryNow && (
+            <button
+              type="button"
+              className="gajae-progress-button is-allow"
+              disabled={sent === key}
+              onClick={() => control("now")}
+            >
+              {t("지금 재시도")}
+            </button>
+          )}
         </span>
       )}
     </>
@@ -99,6 +103,7 @@ export interface GajaeProgressRowProps {
   queuedMessage?: boolean;
   retry?: SessionRetry;
   onControlRetry?: (action: "now" | "abort") => void;
+  retryNow?: boolean;
   approval?: TurnApproval;
   onResolve?: (toolId: string, optionId: string) => void;
   onRetry?: () => void;
@@ -112,6 +117,7 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
   queuedMessage = false,
   retry,
   onControlRetry,
+  retryNow = true,
   approval,
   onResolve,
   onRetry,
@@ -152,7 +158,7 @@ export const GajaeProgressRow = memo(function GajaeProgressRow({
           {shownLabel}
         </span>
         {retry && kind === "thinking" ? (
-          <RetryMeta retry={retry} onControl={onControlRetry} />
+          <RetryMeta retry={retry} onControl={onControlRetry} retryNow={retryNow} />
         ) : (
           clock && activityAt !== undefined && (kind === "thinking" || kind === "tool") && (
             <WorkingMeta clock={clock} activityAt={activityAt} queuedMessage={queuedMessage} />

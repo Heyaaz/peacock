@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import type {
   TranscriptPage,
   TranscriptPageRequest,
@@ -6,7 +13,7 @@ import type {
 } from "../../shared/agent-contract";
 import type { TranscriptItem } from "../backend/types";
 import type { AgentBackend } from "../backend/agent-backend";
-import { cacheTranscript, mergeTranscriptItem } from "../transcript-utils";
+import { cacheTranscript, mergeTranscriptItems } from "../transcript-utils";
 import {
   mergeRequestSummaries,
   mergeTranscriptPage,
@@ -25,12 +32,90 @@ import type {
   TranscriptPageScope,
 } from "./shell-model";
 
-export function useTranscriptStore(backend: AgentBackend) {
-  const [transcripts, setTranscripts] = useState<
+export type TranscriptCommitScheduler = (commit: () => void) => () => void;
+
+const FRAME_FALLBACK_MS = 100;
+
+export const scheduleTranscriptFrame: TranscriptCommitScheduler = (commit) => {
+  let pending = true;
+  const frame =
+    typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : undefined;
+  const timer = setTimeout(run, FRAME_FALLBACK_MS);
+  function stop(): void {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    clearTimeout(timer);
+  }
+  function run(): void {
+    if (!pending) return;
+    pending = false;
+    stop();
+    commit();
+  }
+  return () => {
+    pending = false;
+    stop();
+  };
+};
+
+export function transcriptsKeepShape(
+  previous: Readonly<Record<string, readonly TranscriptItem[]>>,
+  next: Readonly<Record<string, readonly TranscriptItem[]>>,
+): boolean {
+  const keys = Object.keys(next);
+  if (keys.length !== Object.keys(previous).length) return false;
+  for (const key of keys) {
+    const before = previous[key];
+    const after = next[key]!;
+    if (before === after) continue;
+    if (!before || before.length !== after.length) return false;
+    for (let index = 0; index < after.length; index += 1) {
+      const earlier = before[index]!;
+      const later = after[index]!;
+      if (earlier !== later && earlier.id !== later.id) return false;
+    }
+  }
+  return true;
+}
+
+export function useTranscriptStore(
+  backend: AgentBackend,
+  scheduleCommit: TranscriptCommitScheduler = scheduleTranscriptFrame,
+) {
+  const [transcripts, setCommittedTranscripts] = useState<
     Record<string, TranscriptItem[]>
   >({});
   const transcriptsRef = useRef(transcripts);
-  transcriptsRef.current = transcripts;
+  const scheduleCommitRef = useRef(scheduleCommit);
+  scheduleCommitRef.current = scheduleCommit;
+  const committedRef = useRef(transcripts);
+  const cancelCommitRef = useRef<(() => void) | null>(null);
+  const commitTranscripts = useCallback((): void => {
+    cancelCommitRef.current?.();
+    cancelCommitRef.current = null;
+    committedRef.current = transcriptsRef.current;
+    setCommittedTranscripts(transcriptsRef.current);
+  }, []);
+  const setTranscripts = useCallback<
+    Dispatch<SetStateAction<Record<string, TranscriptItem[]>>>
+  >((action) => {
+    const previous = transcriptsRef.current;
+    const next = typeof action === "function" ? action(previous) : action;
+    transcriptsRef.current = next;
+    if (next === previous) return;
+    if (!transcriptsKeepShape(previous, next)) {
+      commitTranscripts();
+      return;
+    }
+    if (!cancelCommitRef.current)
+      cancelCommitRef.current = scheduleCommitRef.current(commitTranscripts);
+  }, [commitTranscripts]);
+  useEffect(() => {
+    if (transcriptsRef.current !== committedRef.current) commitTranscripts();
+    return () => {
+      cancelCommitRef.current?.();
+      cancelCommitRef.current = null;
+    };
+  }, [commitTranscripts]);
   const [transcriptPageStates, setTranscriptPageStates] = useState<
     Record<string, SessionTranscriptPageState>
   >({});
@@ -52,7 +137,7 @@ export function useTranscriptStore(backend: AgentBackend) {
   const pendingTranscriptScopesRef = useRef(new Map<string, TranscriptPageScope>());
 
   useEffect(() => {
-    const cachedIds = new Set(Object.keys(transcripts));
+    const cachedIds = new Set(Object.keys(transcriptsRef.current));
     const prune = <T,>(source: Record<string, T>): Record<string, T> =>
       Object.fromEntries(
         Object.entries(source).filter(([sessionId]) => cachedIds.has(sessionId)),
@@ -327,12 +412,12 @@ export function useTranscriptStore(backend: AgentBackend) {
       pageState?.scope.kind === "around" ||
       pageState?.hasMoreAfter ||
       pendingScope?.kind === "around";
-    let next = current;
-    for (const item of incoming) {
-      if (historical && !next.some((existing) => existing.id === item.id)) continue;
-      next = mergeTranscriptItem(next, item);
-    }
-    return next;
+    if (!historical) return mergeTranscriptItems(current, incoming);
+    const known = new Set(current.map((item) => item.id));
+    return mergeTranscriptItems(
+      current,
+      incoming.filter((item) => known.has(item.id)),
+    );
   }
 
   return {

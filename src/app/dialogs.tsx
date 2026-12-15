@@ -113,6 +113,10 @@ export function NewSessionDialog({
   const [workspace, setWorkspace] = useState(
     prefill?.workspace || defaultWorkspace,
   );
+  useEffect(() => {
+    if (!workspace && loadWorkspaceChoices === undefined && defaultWorkspace)
+      setWorkspace(prefill?.workspace || defaultWorkspace);
+  }, [defaultWorkspace, loadWorkspaceChoices, prefill?.workspace, workspace]);
   const [pickedIsolation, setIsolation] = useState<"workspace" | "worktree" | undefined>(
     prefill?.isolation,
   );

@@ -14,8 +14,8 @@ import {
   removeMute,
   unseenStreak,
   WATCH_FINDINGS_LIMIT,
-} from "./watch-diff.js";
-import type { PullSnapshot, WatchRecord } from "./watch-diff.js";
+} from "../shared/watch-diff.js";
+import type { PullSnapshot, WatchRecord } from "../shared/watch-diff.js";
 
 const HOUR = 60 * 60_000;
 const T0 = Date.parse("2026-12-01T00:00:00.000Z");

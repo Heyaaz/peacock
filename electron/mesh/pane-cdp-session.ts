@@ -2,7 +2,6 @@
  * Adapted from Doriterm (https://github.com/sisyphuslabs/doriterm), AGPL-3.0, Sisyphus Labs:
  * apps/desktop/src/main/pane-cdp-session.ts
  */
-import { randomBytes } from "node:crypto";
 import { CdpError, notFound, personHolds, routeOf } from "./pane-cdp-policy.js";
 
 export interface PaneDebugger {
@@ -35,7 +34,11 @@ const UNHELD: PaneCdpControl = {
   peacock: (method) => Promise.reject(notFound(method)),
 };
 
-const opaqueId = (): string => randomBytes(16).toString("hex").toUpperCase();
+const opaqueId = (): string => {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+};
 
 type Emit = (message: Record<string, unknown>) => void;
 

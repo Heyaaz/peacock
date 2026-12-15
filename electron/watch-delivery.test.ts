@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PullWatch, WatchFinding } from "../shared/watch-ipc.js";
 import { setHostLanguage } from "./host-text.js";
-import type { WatchRecord } from "./watch-diff.js";
+import type { WatchRecord } from "../shared/watch-diff.js";
 import {
   collectDigest,
   findingsLine,
