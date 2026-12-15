@@ -25,7 +25,7 @@ const MAX_ARGV: usize = 256;
 const SEND_QUIET: Duration = Duration::from_secs(3);
 const OSC7501_PREFIX: &str = "\x1b]7501;";
 
-const TIOCSWINSZ: c_ulong = 0x80087467;
+const TIOCSWINSZ: c_ulong = libc::TIOCSWINSZ as c_ulong;
 const POLLIN: c_short = 0x0001;
 const POLLERR: c_short = 0x0008;
 const POLLHUP: c_short = 0x0010;
@@ -868,11 +868,10 @@ impl HostState {
         };
         let mut dead = Vec::new();
         for (id, stream) in subscribers {
-            let result = stream
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .write_all(line.as_bytes());
+            let mut stream = stream.lock().unwrap_or_else(|error| error.into_inner());
+            let result = stream.write_all(line.as_bytes());
             if result.is_err() {
+                let _ = stream.shutdown(Shutdown::Both);
                 dead.push(id);
             }
         }
@@ -1051,7 +1050,15 @@ fn decode_status(status: c_int) -> (i32, Option<u32>) {
 fn spawn_waiter(state: Arc<HostState>, session: Arc<HostSession>) {
     thread::spawn(move || {
         let mut status: c_int = 0;
-        let result = unsafe { waitpid(session.pid, &mut status, 0) };
+        let result = loop {
+            let result = unsafe { waitpid(session.pid, &mut status, 0) };
+            if result < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            break result;
+        };
         let (code, signal) = if result > 0 {
             decode_status(status)
         } else {
@@ -1383,32 +1390,27 @@ fn write_session_data(session: &HostSession, data: &[u8]) -> Result<(), String> 
     Ok(())
 }
 
-fn send_when_quiet(session: &Arc<HostSession>, data: &str) -> Result<(), String> {
+fn send_when_quiet_after(
+    session: &Arc<HostSession>,
+    data: &str,
+    quiet: Duration,
+) -> Result<(), String> {
     let _send = lock(&session.send_lock);
-    {
-        let mut input = lock(&session.input);
-        input.holding = true;
-    }
-    let outcome = (|| -> Result<(), String> {
-        loop {
-            if lock(&session.state).exit.is_some() {
-                return Err("terminal session has finished".into());
-            }
-            let mut input = lock(&session.input);
-            let Some(remaining) = quiet_remaining(Instant::now(), input.last_input, SEND_QUIET) else {
-                break;
-            };
-            let (next, _) = session
-                .input_cv
-                .wait_timeout(input, remaining)
-                .unwrap_or_else(|error| error.into_inner());
-            input = next;
-            if quiet_remaining(Instant::now(), input.last_input, SEND_QUIET).is_none() {
-                break;
-            }
+    loop {
+        if lock(&session.state).exit.is_some() {
+            return Err("terminal session has finished".into());
         }
-        write_session_data(session, data.as_bytes())
-    })();
+        let mut input = lock(&session.input);
+        let Some(remaining) = quiet_remaining(Instant::now(), input.last_input, quiet) else {
+            input.holding = true;
+            break;
+        };
+        let _ = session
+            .input_cv
+            .wait_timeout(input, remaining)
+            .unwrap_or_else(|error| error.into_inner());
+    }
+    let outcome = write_session_data(session, data.as_bytes());
     let held = {
         let mut input = lock(&session.input);
         input.holding = false;
@@ -1421,6 +1423,10 @@ fn send_when_quiet(session: &Arc<HostSession>, data: &str) -> Result<(), String>
         }
     }
     outcome
+}
+
+fn send_when_quiet(session: &Arc<HostSession>, data: &str) -> Result<(), String> {
+    send_when_quiet_after(session, data, SEND_QUIET)
 }
 
 fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -1445,6 +1451,7 @@ fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String
             return Ok(Value::Null);
         }
     }
+    session.input_cv.notify_all();
     let _ = write_session_data(&session, data.as_bytes());
     Ok(Value::Null)
 }
@@ -1750,10 +1757,37 @@ struct PumpState {
 
 static PUMP: LazyLock<Mutex<PumpState>> = LazyLock::new(|| Mutex::new(PumpState { alive: None }));
 
+const TERMINAL_SOCKET_LIMIT: usize = 100;
+
+fn pick_terminal_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, String> {
+    let local = directory.join("terminal-host.sock");
+    if local.as_os_str().len() <= TERMINAL_SOCKET_LIMIT {
+        return Ok(local);
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(directory.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+    let fallback = temporary
+        .join(format!("peacock-terminal-{hex}"))
+        .join("terminal-host.sock");
+    if fallback.as_os_str().len() <= TERMINAL_SOCKET_LIMIT {
+        return Ok(fallback);
+    }
+    Err("No terminal socket path is short enough on this machine".into())
+}
+
 fn resolve_socket_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = crate::native_app_data(app)?;
     std::fs::create_dir_all(&dir).map_err(|error| format!("create app data directory: {error}"))?;
-    Ok(dir.join("terminal-host.sock"))
+    let socket = pick_terminal_socket(&dir, &std::env::temp_dir())?;
+    if let Some(parent) = socket.parent() {
+        if parent != dir.as_path() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create terminal socket directory: {error}"))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(socket)
 }
 
 fn subscribe_socket(socket: &Path) -> Result<(BufReader<UnixStream>, UnixStream), String> {
@@ -2502,7 +2536,14 @@ fn claude_project_directory(home: &Path, cwd: &str) -> PathBuf {
     home.join(".claude").join("projects").join(encoded)
 }
 
-fn transcript_path_allowed(home: &Path, path: &Path) -> bool {
+fn agent_transcript_roots(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".claude").join("projects"),
+        home.join(".omp").join("agent"),
+    ]
+}
+
+fn transcript_path_allowed_in(path: &Path, roots: &[PathBuf]) -> bool {
     if !path.is_absolute()
         || path.components().any(|component| {
             matches!(component, std::path::Component::ParentDir | std::path::Component::CurDir)
@@ -2511,9 +2552,13 @@ fn transcript_path_allowed(home: &Path, path: &Path) -> bool {
     {
         return false;
     }
-    [home.join(".claude").join("projects"), home.join(".omp").join("agent")]
+    roots
         .iter()
         .any(|root| path.starts_with(root) && path != root.as_path())
+}
+
+fn transcript_path_allowed(home: &Path, path: &Path) -> bool {
+    transcript_path_allowed_in(path, &agent_transcript_roots(home))
 }
 
 fn transcript_target(home: &Path, request: &Value) -> Result<PathBuf, String> {
@@ -2542,7 +2587,21 @@ fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
         return Err("transcript path is outside the agent transcript folders".into());
     }
     let shown = path.to_string_lossy().into_owned();
-    let metadata = match std::fs::metadata(&path) {
+    let canonical = match std::fs::canonicalize(&path) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({"path": shown, "missing": true}))
+        }
+        Err(error) => return Err(format!("resolve transcript: {error}")),
+    };
+    let roots: Vec<PathBuf> = agent_transcript_roots(home)
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    if !transcript_path_allowed_in(&canonical, &roots) {
+        return Err("transcript path is outside the agent transcript folders".into());
+    }
+    let metadata = match std::fs::metadata(&canonical) {
         Ok(metadata) if metadata.is_file() => metadata,
         _ => return Ok(json!({"path": shown, "missing": true})),
     };
@@ -2558,7 +2617,7 @@ fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
         return Ok(json!({"path": shown, "size": size, "identity": identity, "text": "", "consumed": 0, "read": 0}));
     }
     let length = limit.min(size - offset);
-    let mut file = File::open(&path).map_err(|error| format!("open transcript: {error}"))?;
+    let mut file = File::open(&canonical).map_err(|error| format!("open transcript: {error}"))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|error| format!("seek transcript: {error}"))?;
     let mut buffer = Vec::with_capacity(length as usize);
@@ -2585,6 +2644,642 @@ pub async fn terminal_transcript_read(request: Value) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || read_transcript(&home, &request))
         .await
         .map_err(|error| format!("transcript task failed: {error}"))?
+}
+
+const OMP_LOCATE_READ_LIMIT: u64 = 64 * 1024;
+
+fn system_time_ms(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn metadata_mtime_ms(metadata: &std::fs::Metadata) -> f64 {
+    metadata.modified().map(system_time_ms).unwrap_or(0.0)
+}
+
+fn metadata_birth_ms(metadata: &std::fs::Metadata) -> Option<f64> {
+    let born = system_time_ms(metadata.created().ok()?);
+    (born > 0.0).then_some(born)
+}
+
+fn normalize_absolute(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn omp_canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| normalize_absolute(path))
+}
+
+fn omp_session_folders(cwd: &Path, home: &Path, tmp: &Path) -> Vec<String> {
+    fn unique_paths(values: [PathBuf; 2]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for value in values {
+            if !out.contains(&value) {
+                out.push(value);
+            }
+        }
+        out
+    }
+    fn under(prefix: &str, base: &Path, target: &Path) -> Option<String> {
+        let rel = if base == target {
+            String::new()
+        } else {
+            target.strip_prefix(base).ok()?.to_string_lossy().into_owned()
+        };
+        let encoded: String = rel
+            .chars()
+            .map(|ch| if matches!(ch, '/' | '\\' | ':') { '-' } else { ch })
+            .collect();
+        if encoded.is_empty() {
+            Some(prefix.to_string())
+        } else if prefix.ends_with('-') {
+            Some(format!("{prefix}{encoded}"))
+        } else {
+            Some(format!("{prefix}-{encoded}"))
+        }
+    }
+    let targets = unique_paths([normalize_absolute(cwd), omp_canonical(cwd)]);
+    let homes = unique_paths([normalize_absolute(home), omp_canonical(home)]);
+    let temps = unique_paths([normalize_absolute(tmp), omp_canonical(tmp)]);
+    let mut keys = Vec::new();
+    for target in targets {
+        for base in &homes {
+            if let Some(key) = under("-", base, &target) {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        for base in &temps {
+            if let Some(key) = under("-tmp", base, &target) {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        let text = target.to_string_lossy();
+        let text = text.as_ref();
+        let trimmed = text
+            .strip_prefix('/')
+            .or_else(|| text.strip_prefix('\\'))
+            .unwrap_or(text);
+        let encoded: String = trimmed
+            .chars()
+            .map(|ch| if matches!(ch, '/' | '\\' | ':') { '-' } else { ch })
+            .collect();
+        let key = format!("--{encoded}--");
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+fn read_limited_text(path: &Path, limit: u64) -> std::io::Result<String> {
+    let file = File::open(path)?;
+    let mut reader = file.take(limit);
+    let mut buffer = Vec::new();
+    reader.read_to_end(&mut buffer)?;
+    Ok(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+struct OmpSessionHeader {
+    id: String,
+    cwd: Option<String>,
+}
+
+fn omp_session_header(path: &Path) -> Option<OmpSessionHeader> {
+    let text = read_limited_text(path, OMP_LOCATE_READ_LIMIT).ok()?;
+    for line in text.split('\n').take(8) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        if object.get("type").and_then(Value::as_str) != Some("session") {
+            continue;
+        }
+        let Some(id) = object
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        return Some(OmpSessionHeader {
+            id: id.to_string(),
+            cwd: object
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    None
+}
+
+fn valid_omp_tty(tty: &str) -> bool {
+    let Some(rest) = tty.strip_prefix("tty") else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.len() <= 32
+        && rest
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+}
+
+fn omp_tty_of_process(pid: u32) -> Option<String> {
+    if pid <= 1 {
+        return None;
+    }
+    let output = ProcessCommand::new("/bin/ps")
+        .args(["-o", "tty=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let tty = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    valid_omp_tty(&tty).then_some(tty)
+}
+
+fn omp_inside_jsonl(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    if !candidate.is_absolute() || !candidate.to_string_lossy().ends_with(".jsonl") {
+        return None;
+    }
+    let root = std::fs::canonicalize(root).ok()?;
+    let resolved = std::fs::canonicalize(candidate).ok()?;
+    if resolved == root || !resolved.starts_with(&root) {
+        return None;
+    }
+    if resolved.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
+        return None;
+    }
+    if !std::fs::metadata(&resolved).ok()?.is_file() {
+        return None;
+    }
+    Some(resolved)
+}
+
+fn omp_locate_result(path: &str, canonical: &Path) -> Value {
+    let mut result = json!({"path": path});
+    if let Some(header) = omp_session_header(canonical) {
+        result["id"] = json!(header.id);
+    }
+    result
+}
+
+fn omp_known_session(home: &Path, known: &str) -> Option<Value> {
+    if known.is_empty() || known.len() > 4096 {
+        return None;
+    }
+    let agent = home.join(".omp").join("agent");
+    let canonical = omp_inside_jsonl(&agent.join("sessions"), Path::new(known))?;
+    Some(omp_locate_result(known, &canonical))
+}
+
+fn omp_breadcrumb(home: &Path, workspace: &str, since_ms: f64, tty: &str) -> Option<Value> {
+    if !valid_omp_tty(tty) {
+        return None;
+    }
+    let agent = home.join(".omp").join("agent");
+    let terminal_dir = agent.join("terminal-sessions");
+    let directory = std::fs::canonicalize(&terminal_dir).ok()?;
+    let file = std::fs::canonicalize(terminal_dir.join(tty)).ok()?;
+    if file == directory || !file.starts_with(&directory) {
+        return None;
+    }
+    let metadata = std::fs::metadata(&file).ok()?;
+    if !metadata.is_file() || metadata.len() > OMP_LOCATE_READ_LIMIT {
+        return None;
+    }
+    let mtime = metadata_mtime_ms(&metadata);
+    let started = if mtime > 0.0 {
+        mtime
+    } else {
+        metadata_birth_ms(&metadata).unwrap_or(0.0)
+    };
+    if started < since_ms - 1000.0 {
+        return None;
+    }
+    let text = read_limited_text(&file, OMP_LOCATE_READ_LIMIT).ok()?;
+    let mut lines = text.split('\n');
+    let cwd = lines.next().unwrap_or("").trim();
+    let transcript = lines.next().unwrap_or("").trim();
+    if cwd.is_empty() || transcript.is_empty() || transcript.len() > 4096 {
+        return None;
+    }
+    if omp_canonical(Path::new(cwd)) != omp_canonical(Path::new(workspace)) {
+        return None;
+    }
+    let canonical = omp_inside_jsonl(&agent.join("sessions"), Path::new(transcript))?;
+    Some(omp_locate_result(transcript, &canonical))
+}
+
+fn omp_newest_session(
+    home: &Path,
+    workspace: &str,
+    since_ms: f64,
+    exclude: &[String],
+    tmp: &Path,
+) -> Option<Value> {
+    let agent = home.join(".omp").join("agent");
+    let sessions = agent.join("sessions");
+    let root = std::fs::canonicalize(&sessions).ok()?;
+    let target = omp_canonical(Path::new(workspace));
+    let excluded: std::collections::HashSet<String> = exclude.iter().cloned().collect();
+    let mut candidates: Vec<(f64, PathBuf, PathBuf)> = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for folder in omp_session_folders(Path::new(workspace), home, tmp) {
+        let directory = sessions.join(&folder);
+        let Ok(directory_canon) = std::fs::canonicalize(&directory) else {
+            continue;
+        };
+        if directory_canon == root || !directory_canon.starts_with(&root) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_string_lossy().ends_with(".jsonl") {
+                continue;
+            }
+            let file = directory.join(&name);
+            let Some(canonical) = omp_inside_jsonl(&sessions, &file) else {
+                continue;
+            };
+            if excluded.contains(&file.to_string_lossy().into_owned())
+                || excluded.contains(&canonical.to_string_lossy().into_owned())
+            {
+                continue;
+            }
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            let Ok(metadata) = std::fs::metadata(&canonical) else {
+                continue;
+            };
+            let mtime = metadata_mtime_ms(&metadata);
+            let started = metadata_birth_ms(&metadata).map_or(mtime, |born| born.max(mtime));
+            if started < since_ms - 2000.0 {
+                continue;
+            }
+            candidates.push((mtime, file, canonical));
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .0
+            .partial_cmp(&left.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    for (_, file, canonical) in candidates {
+        let Some(header) = omp_session_header(&canonical) else {
+            continue;
+        };
+        let Some(cwd) = header.cwd else {
+            continue;
+        };
+        if omp_canonical(Path::new(&cwd)) != target {
+            continue;
+        }
+        return Some(json!({
+            "path": file.to_string_lossy(),
+            "id": header.id,
+        }));
+    }
+    None
+}
+
+fn locate_omp_transcript(
+    home: &Path,
+    workspace: &str,
+    since_ms: f64,
+    pid: Option<u32>,
+    known_path: Option<&str>,
+    exclude: &[String],
+) -> Option<Value> {
+    let since = if since_ms.is_finite() { since_ms } else { 0.0 };
+    if let Some(pid) = pid {
+        if let Some(tty) = omp_tty_of_process(pid) {
+            if let Some(found) = omp_breadcrumb(home, workspace, since, &tty) {
+                return Some(found);
+            }
+        }
+    }
+    if let Some(known) = known_path {
+        if let Some(found) = omp_known_session(home, known) {
+            return Some(found);
+        }
+    }
+    omp_newest_session(home, workspace, since, exclude, &std::env::temp_dir())
+}
+
+#[tauri::command]
+pub async fn terminal_omp_locate(
+    workspace: String,
+    since_ms: f64,
+    pid: Option<u32>,
+    known_path: Option<String>,
+    exclude: Vec<String>,
+) -> Result<Option<Value>, String> {
+    if workspace.is_empty() || workspace.len() > 4096 {
+        return Err("workspace path is invalid".into());
+    }
+    tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+        let Some(home) = home_dir() else {
+            return Ok(None);
+        };
+        Ok(locate_omp_transcript(
+            &home,
+            &workspace,
+            since_ms,
+            pid,
+            known_path.as_deref(),
+            &exclude,
+        ))
+    })
+    .await
+    .map_err(|error| format!("omp locate task failed: {error}"))?
+}
+
+fn claude_session_id_valid(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn claude_session_of_pid(home: &Path, pid: u32, workspace: &str) -> Option<Value> {
+    if pid <= 1 {
+        return None;
+    }
+    let file = home.join(".claude").join("sessions").join(format!("{pid}.json"));
+    let metadata = std::fs::symlink_metadata(&file).ok()?;
+    if !metadata.file_type().is_file() || metadata.len() > 64 * 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if value.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)) {
+        return None;
+    }
+    let session_id = value.get("sessionId").and_then(Value::as_str)?;
+    if !claude_session_id_valid(session_id) {
+        return None;
+    }
+    let cwd = value
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty() && cwd.len() <= 4096)
+        .or_else(|| Some(workspace).filter(|workspace| !workspace.is_empty() && workspace.len() <= 4096));
+    let mut found = json!({ "sessionId": session_id });
+    if let Some(cwd) = cwd {
+        let encoded: String = std::fs::canonicalize(cwd)
+            .unwrap_or_else(|_| PathBuf::from(cwd))
+            .to_string_lossy()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        let transcript = home
+            .join(".claude")
+            .join("projects")
+            .join(encoded)
+            .join(format!("{session_id}.jsonl"));
+        found["cwd"] = json!(cwd);
+        found["transcriptPath"] = json!(transcript.to_string_lossy());
+    }
+    Some(found)
+}
+
+#[tauri::command]
+pub async fn terminal_claude_session(pid: u32, workspace: String) -> Result<Option<Value>, String> {
+    if workspace.len() > 4096 {
+        return Err("workspace path is invalid".into());
+    }
+    tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+        let Some(home) = home_dir() else {
+            return Ok(None);
+        };
+        Ok(claude_session_of_pid(&home, pid, &workspace))
+    })
+    .await
+    .map_err(|error| format!("claude session task failed: {error}"))?
+}
+
+#[cfg(test)]
+mod omp_locate_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let unique = format!(
+            "peacock-omp-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn session_file(home: &Path, folder: &str, name: &str, id: &str, cwd: &Path) -> PathBuf {
+        let directory = home.join(".omp").join("agent").join("sessions").join(folder);
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join(name);
+        let header = json!({"type": "session", "id": id, "cwd": cwd.to_string_lossy()});
+        std::fs::write(&file, format!("{header}\n")).unwrap();
+        file
+    }
+
+    #[test]
+    fn omp_session_folders_follow_encoded_folder_rules() {
+        let folders = omp_session_folders(
+            Path::new("/Users/me/proj"),
+            Path::new("/Users/me"),
+            Path::new("/tmp"),
+        );
+        assert!(folders.contains(&"-proj".to_string()));
+        assert!(folders.contains(&"--Users-me-proj--".to_string()));
+        let temp_folders = omp_session_folders(
+            Path::new("/tmp/work"),
+            Path::new("/Users/me"),
+            Path::new("/tmp"),
+        );
+        assert!(temp_folders.contains(&"-tmp-work".to_string()));
+    }
+
+    #[test]
+    fn omp_breadcrumb_returns_a_bounded_canonical_session() {
+        let home = scratch("breadcrumb");
+        let workspace = home.join("work");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let transcript = session_file(&home, "-work", "s1.jsonl", "s1", &workspace);
+        let terminal_dir = home.join(".omp").join("agent").join("terminal-sessions");
+        std::fs::create_dir_all(&terminal_dir).unwrap();
+        let breadcrumb = terminal_dir.join("ttys001");
+        std::fs::write(
+            &breadcrumb,
+            format!("{}\n{}\n", workspace.display(), transcript.display()),
+        )
+        .unwrap();
+        let workspace_text = workspace.to_string_lossy();
+        let found = omp_breadcrumb(&home, &workspace_text, 0.0, "ttys001").unwrap();
+        assert_eq!(found["path"], json!(transcript.to_string_lossy()));
+        assert_eq!(found["id"], json!("s1"));
+        let future = system_time_ms(SystemTime::now()) + 1_000_000.0;
+        assert!(omp_breadcrumb(&home, &workspace_text, future, "ttys001").is_none());
+        let other = home.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            &breadcrumb,
+            format!("{}\n{}\n", other.display(), transcript.display()),
+        )
+        .unwrap();
+        assert!(omp_breadcrumb(&home, &workspace_text, 0.0, "ttys001").is_none());
+        let outside = home.join("outside.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        std::fs::write(
+            &breadcrumb,
+            format!("{}\n{}\n", workspace.display(), outside.display()),
+        )
+        .unwrap();
+        assert!(omp_breadcrumb(&home, &workspace_text, 0.0, "ttys001").is_none());
+        assert!(omp_breadcrumb(&home, &workspace_text, 0.0, "../ttys001").is_none());
+        std::fs::write(&breadcrumb, "x".repeat(70 * 1024)).unwrap();
+        assert!(omp_breadcrumb(&home, &workspace_text, 0.0, "ttys001").is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn omp_newest_session_scans_encoded_folders_and_rejects_escapes() {
+        let home = scratch("newest");
+        let workspace = home.join("work");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let file = session_file(&home, "-work", "s1.jsonl", "s1", &workspace);
+        let workspace_text = workspace.to_string_lossy();
+        let tmp = std::env::temp_dir();
+        let found = omp_newest_session(&home, &workspace_text, 0.0, &[], &tmp).unwrap();
+        assert_eq!(found["path"], json!(file.to_string_lossy()));
+        assert_eq!(found["id"], json!("s1"));
+        assert!(omp_newest_session(
+            &home,
+            &workspace_text,
+            0.0,
+            &[file.to_string_lossy().to_string()],
+            &tmp,
+        )
+        .is_none());
+        let future = system_time_ms(SystemTime::now()) + 1_000_000.0;
+        assert!(omp_newest_session(&home, &workspace_text, future, &[], &tmp).is_none());
+        let outside = home.join("outside.jsonl");
+        let header = json!({"type": "session", "id": "bad", "cwd": workspace_text});
+        std::fs::write(&outside, format!("{header}\n")).unwrap();
+        let escape = file.parent().unwrap().join("escape.jsonl");
+        std::os::unix::fs::symlink(&outside, &escape).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(omp_newest_session(&home, &workspace_text, 0.0, &[], &tmp).is_none());
+        std::fs::remove_file(&escape).unwrap();
+        let foreign = session_file(&home, "-work", "foreign.jsonl", "f1", &home);
+        assert!(omp_newest_session(&home, &workspace_text, 0.0, &[], &tmp).is_none());
+        let _ = std::fs::remove_file(&foreign);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn omp_known_session_skips_workspace_and_since_checks() {
+        let home = scratch("known");
+        let workspace = home.join("work");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let file = session_file(&home, "-work", "known.jsonl", "k1", &workspace);
+        let known = file.to_string_lossy().to_string();
+        let found = omp_known_session(&home, &known).unwrap();
+        assert_eq!(found["path"], json!(known));
+        assert_eq!(found["id"], json!("k1"));
+        let future = system_time_ms(SystemTime::now()) + 1_000_000.0;
+        let prioritized = locate_omp_transcript(
+            &home,
+            "/different/workspace",
+            future,
+            None,
+            Some(&known),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(prioritized["id"], json!("k1"));
+        assert!(omp_known_session(
+            &home,
+            &file.parent().unwrap().join("missing.jsonl").to_string_lossy(),
+        )
+        .is_none());
+        let outside = home.join("outside.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        assert!(omp_known_session(&home, &outside.to_string_lossy()).is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn claude_session_of_pid_recovers_matching_live_session_and_rejects_escapes() {
+        let home = scratch("claude-session");
+        let workspace = home.join("work space");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let sessions = home.join(".claude").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let record = sessions.join("4242.json");
+        std::fs::write(
+            &record,
+            json!({"pid": 4242, "sessionId": "a5a6-ffa2", "cwd": workspace.to_string_lossy()}).to_string(),
+        )
+        .unwrap();
+        let workspace_text = workspace.to_string_lossy();
+        let found = claude_session_of_pid(&home, 4242, &workspace_text).unwrap();
+        assert_eq!(found["sessionId"], json!("a5a6-ffa2"));
+        let transcript = found["transcriptPath"].as_str().unwrap();
+        assert!(transcript.ends_with("/a5a6-ffa2.jsonl"));
+        assert!(transcript.contains("/.claude/projects/"));
+        assert!(claude_session_of_pid(&home, 4343, &workspace_text).is_none());
+        std::fs::write(
+            &sessions.join("5151.json"),
+            json!({"pid": 4242, "sessionId": "wrong-pid"}).to_string(),
+        )
+        .unwrap();
+        assert!(claude_session_of_pid(&home, 5151, &workspace_text).is_none());
+        std::fs::write(
+            &sessions.join("6262.json"),
+            json!({"pid": 6262, "sessionId": "../escape"}).to_string(),
+        )
+        .unwrap();
+        assert!(claude_session_of_pid(&home, 6262, &workspace_text).is_none());
+        let escaped = home.join("outside.json");
+        std::fs::write(&escaped, json!({"pid": 7272, "sessionId": "valid"}).to_string()).unwrap();
+        std::os::unix::fs::symlink(&escaped, &sessions.join("7272.json")).unwrap();
+        assert!(claude_session_of_pid(&home, 7272, &workspace_text).is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
 
 #[cfg(test)]
@@ -2746,6 +3441,49 @@ mod send_tests {
             handle_send(&state, &json!({"id": "t1", "text": "hi"})).unwrap_err(),
             "terminal session has finished"
         );
+    }
+
+    #[test]
+    fn quiet_send_does_not_hold_or_reorder_typing_during_wait() {
+        let state = Arc::new(HostState::new());
+        let unique = format!(
+            "peacock-quiet-test-{}-{}.txt",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let writer = File::create(&path).unwrap();
+        let session = host_session(Some(writer));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        lock(&session.input).last_input = Some(Instant::now());
+        let sender = {
+            let session = session.clone();
+            thread::spawn(move || {
+                send_when_quiet_after(&session, "SEND", Duration::from_millis(120))
+            })
+        };
+        thread::sleep(Duration::from_millis(30));
+        handle_write(&state, &json!({"id": "t1", "data": "x"})).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
+        sender.join().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "xSEND");
+        lock(&state.sessions).remove("t1");
+        drop(state);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn broadcast_shuts_down_a_dead_subscriber() {
+        let state = Arc::new(HostState::new());
+        let (_client, server) = UnixStream::pair().unwrap();
+        let mut probe = server.try_clone().unwrap();
+        server.shutdown(Shutdown::Write).unwrap();
+        probe.set_nonblocking(true).unwrap();
+        lock(&state.subscribers).insert(7, Arc::new(Mutex::new(server)));
+        state.broadcast(json!({"kind": "output", "id": "t1", "data": "x"}));
+        assert!(lock(&state.subscribers).is_empty());
+        let mut buffer = [0u8; 8];
+        assert_eq!(probe.read(&mut buffer).unwrap(), 0);
     }
 }
 
@@ -3007,6 +3745,41 @@ fn test_server(token: &str) -> Arc<HookServer> {
         let other = folder.join("abc.txt");
         assert!(read_transcript(&home, &json!({"path": other})).is_err());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn transcript_symlinks_cannot_leave_the_agent_folders() {
+        let home = scratch("symlink-home");
+        let folder = home.join(".claude").join("projects").join("-work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = home.join("secret.jsonl");
+        std::fs::write(&outside, "{\"secret\":true}\n").unwrap();
+        let escape = folder.join("escape.jsonl");
+        std::os::unix::fs::symlink(&outside, &escape).unwrap();
+        assert!(read_transcript(&home, &json!({"path": escape, "limit": 64})).is_err());
+        let inside = folder.join("inside.jsonl");
+        std::fs::write(&inside, "{\"ok\":true}\n").unwrap();
+        let linked = folder.join("linked.jsonl");
+        std::os::unix::fs::symlink(&inside, &linked).unwrap();
+        let read = read_transcript(&home, &json!({"path": linked, "limit": 64})).unwrap();
+        assert_eq!(read["text"], json!("{\"ok\":true}\n"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_long_terminal_data_folder_puts_its_socket_in_the_temporary_folder() {
+        let short = pick_terminal_socket(Path::new("/data"), Path::new("/tmp")).unwrap();
+        assert_eq!(short, PathBuf::from("/data/terminal-host.sock"));
+        let long = format!("/{}", "d".repeat(120));
+        let fallback = pick_terminal_socket(Path::new(&long), Path::new("/tmp")).unwrap();
+        assert!(fallback.starts_with("/tmp"));
+        assert!(fallback.to_string_lossy().contains("peacock-terminal-"));
+        assert!(fallback.ends_with("terminal-host.sock"));
+        assert!(fallback.as_os_str().len() <= TERMINAL_SOCKET_LIMIT);
+        assert_eq!(
+            fallback,
+            pick_terminal_socket(Path::new(&long), Path::new("/tmp")).unwrap()
+        );
     }
 
     #[test]

@@ -110,7 +110,12 @@ export function attachTerminalFileInput(host: HTMLElement, options: TerminalFile
     take(event);
     if (!options.canPaste()) return;
     const text = pathsPasteText(droppedFilePaths(event.dataTransfer?.files, options.pathForFile));
-    if (!text) return;
+    if (!text) {
+      for (const image of Array.from(event.dataTransfer?.files ?? [])) {
+        if (supportedImageType(image.type)) void pasteImage(image);
+      }
+      return;
+    }
     options.paste(text);
     options.focus?.();
   };

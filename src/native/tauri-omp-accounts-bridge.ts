@@ -192,8 +192,12 @@ export function createTauriOmpAccountsBridge(
     await ensureSession();
     const response = await callRpc<Record<string, unknown>>(ACCOUNTS_SESSION, frame, timeoutMs);
     if (response.success === false) {
-      const error = record(response.error);
-      throw new Error(string(error.message) ?? string(error.code) ?? `OMP RPC ${frame.type} failed`);
+      const error = typeof response.error === "string" ? response.error : record(response.error);
+      const message =
+        typeof error === "string"
+          ? error
+          : string(error.message) ?? string(error.code) ?? `OMP RPC ${frame.type} failed`;
+      throw new Error(message);
     }
     return record(response.data);
   };

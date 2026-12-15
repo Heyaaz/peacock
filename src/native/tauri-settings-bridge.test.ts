@@ -5,6 +5,13 @@ import type { AppUpdateStatus } from "../../shared/app-update";
 import type { ProjectCommandRules } from "../../shared/command-rules";
 import { NativeAppUpdateMonitor } from "./native-app-updates";
 import { NativeAttachmentLedger } from "./native-guards";
+import {
+  END_WORKFLOW_DETAIL,
+  endWorkflowMessage,
+  hostFormat,
+  hostText,
+  setHostLanguage,
+} from "./native-host-text";
 import type { PathFact, PathFacts } from "./native-settings-model";
 
 const mocks = vi.hoisted(() => ({
@@ -456,6 +463,32 @@ describe("attachments", () => {
     expect(onError).toHaveBeenCalledWith("Attachment cleanup failed", expect.objectContaining({ message: "cannot delete" }));
   });
 
+  it("chooses file MIME types from the extension", async () => {
+    const { bridge } = attachmentHarness();
+    const prepared = await bridge.prepareFiles([
+      new File(["a"], "notes.md"),
+      new File(["b"], "config.toml", { type: "" }),
+      new File(["c"], "README"),
+    ]);
+    expect(prepared.map((file) => file.mimeType)).toEqual([
+      "text/markdown",
+      "application/toml",
+      "application/octet-stream",
+    ]);
+  });
+
+  it("validates image extensions and rejects a single image over 10 MiB", async () => {
+    const { bridge } = attachmentHarness();
+    await expect(bridge.prepareImages([new File(["x"], "notes.txt", { type: "text/plain" })])).rejects.toThrow(
+      "notes.txt은(는) 지원하는 이미지 형식이 아닙니다",
+    );
+    await expect(bridge.prepareImages([sized("big.png", 11 * MIB, "image/png")])).rejects.toThrow(
+      "big.png은(는) 10 MiB 제한을 초과합니다",
+    );
+    const [image] = await bridge.prepareImages([new File(["img"], "photo.jpg", { type: "" })]);
+    expect(image?.mimeType).toBe("image/jpeg");
+  });
+
   it("limits images to six per message and 50 MiB in total, and keeps their data in memory", async () => {
     const { bridge, saveAttachment } = attachmentHarness();
     const images = Array.from({ length: 6 }, (_, index) => new File(["img"], `i${index}.png`, { type: "image/png" }));
@@ -504,8 +537,8 @@ describe("workspace picker", () => {
     expect(mocks.open).toHaveBeenCalledWith({
       directory: true,
       multiple: false,
-      defaultPath: "/Users/test/project",
-      title: "작업 폴더 선택",
+      defaultPath: "/Users/test",
+      title: "프로젝트 폴더 선택",
     });
   });
 });
@@ -899,5 +932,27 @@ describe("command rules and shortcut", () => {
     harnessed.invokeNative.mockResolvedValue({ state: "registered", accelerator: "Alt+Space" });
     expect(await harnessed.bridge.quickInputShortcutStatus()).toEqual({ state: "registered", accelerator: "Alt+Space" });
     expect(harnessed.invokeNative).toHaveBeenCalledWith("native_quick_shortcut_status", {});
+  });
+});
+
+describe("host text", () => {
+  it("translates confirmations, placeholders and end-workflow prompts in English", () => {
+    try {
+      setHostLanguage("en");
+      expect(hostText("세션을 삭제할까요?")).toBe("Delete this session?");
+      expect(hostText("프로젝트 폴더 선택")).toBe("Choose project folder");
+      expect(hostText("에이전트가 브라우저에서 도움을 요청했습니다")).toBe(
+        "An agent asked for your help in the browser",
+      );
+      expect(hostFormat("worktree 삭제: {0}", ["/tmp/wt"])).toBe("Remove worktree: /tmp/wt");
+      expect(hostFormat("새 리뷰 {0}건: {1}", [2, "alice"])).toBe("2 new reviews: alice");
+      expect(hostText(END_WORKFLOW_DETAIL)).toBe(
+        "Its progress is cleared, and any response still running stops with it.",
+      );
+      expect(hostText(endWorkflowMessage("ralplan"))).toBe("End the ralplan workflow?");
+    } finally {
+      setHostLanguage("ko");
+    }
+    expect(hostText("세션을 삭제할까요?")).toBe("세션을 삭제할까요?");
   });
 });

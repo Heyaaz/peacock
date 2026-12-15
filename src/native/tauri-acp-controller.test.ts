@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../../shared/agent-contract";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import type { AcpProcess } from "./tauri-acp-client";
-import { AntigravityAcpController } from "./tauri-acp-controller";
+import { AntigravityAcpController, type AntigravityAcpControllerOptions } from "./tauri-acp-controller";
+import { projectTranscriptItemForDelivery } from "../../shared/transcript-body-preview";
 import { NativeAcpSessionStore } from "./tauri-acp-store";
 
 const worktreeMocks = vi.hoisted(() => ({ createNativeWorktree: vi.fn() }));
@@ -73,6 +74,7 @@ class FakeProcess implements AcpProcess {
   holdPrompts = false;
   failLoad = false;
   abandonPermission = false;
+  replayUpdates?: Record<string, unknown>[];
   elicit?: { message: string; schema: Record<string, unknown> };
   readonly responses = new Map<string | number, unknown>();
   private readonly responseWaiters = new Map<string | number, (result: unknown) => void>();
@@ -165,16 +167,22 @@ class FakeProcess implements AcpProcess {
           this.send({ jsonrpc: "2.0", id, error: { code: -32002, message: "trajectory not found" } });
         return;
       }
-      this.send({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: this.replay.user ?? "earlier" } } },
-      });
-      this.send({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
-      });
+      if (this.replayUpdates) {
+        for (const update of this.replayUpdates) {
+          this.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-session-1", update } });
+        }
+      } else {
+        this.send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "acp-session-1", update: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: this.replay.user ?? "earlier" } } },
+        });
+        this.send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
+        });
+      }
       if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: CONFIG } });
       return;
     }
@@ -313,7 +321,10 @@ async function flushTasks(): Promise<void> {
   await promise;
 }
 
-async function fixture(configure?: (process: FakeProcess) => void) {
+async function fixture(
+  configure?: (process: FakeProcess) => void,
+  options: Partial<AntigravityAcpControllerOptions> = {},
+) {
   const directory = "/work/agy";
   const processes: FakeProcess[] = [];
   const events: AgentEvent[] = [];
@@ -336,11 +347,52 @@ async function fixture(configure?: (process: FakeProcess) => void) {
       return process;
     },
     emit: (event) => signal.emit(event),
+    workspaceExists: async () => true,
+    ...options,
   });
   return { controller, directory, processes, events, signal, store, saved };
 }
 
 describe("AntigravityAcpController", () => {
+  it("gives up on a start step that never finishes and shows why in the chat", async () => {
+    const saved = new Map<string, string>();
+    const store = new NativeAcpSessionStore({
+      read: async (name) => saved.get(name) ?? null,
+      write: async (name, content) => {
+        saved.set(name, content);
+      },
+    });
+    await store.load();
+    let hang = false;
+    const controller = new AntigravityAcpController({
+      store,
+      detect: () => (hang ? new Promise(() => undefined) : Promise.resolve({ installed: true, binary: "/bin/agy" })),
+      spawn: async () => new FakeProcess(),
+      emit: () => undefined,
+      log: () => undefined,
+      startStepTimeoutMs: 20,
+      workspaceExists: async () => true,
+    });
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: "/work/agy",
+      agentKind: "antigravity",
+      title: "chat",
+      isolation: "workspace",
+    });
+
+    hang = true;
+    await expect(controller.refreshSessionContext(created.id)).rejects.toThrow("agy 설치 확인");
+    const notices = (await controller.getTranscript(created.id)).filter((item) => item.kind === "notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ tone: "warning" });
+
+    hang = false;
+    await controller.refreshSessionContext(created.id);
+    const row = (await controller.listSessions()).find((session) => session.id === created.id)!;
+    expect(row).toMatchObject({ modelDisplay: "Gemini 4 Neon" });
+  });
+
   it("returns the setup report of a new worktree chat", async () => {
     const { controller } = await fixture();
     const worktree = {
@@ -833,6 +885,164 @@ describe("AntigravityAcpController", () => {
     const reloaded = new NativeAcpSessionStore({ read: async (name) => saved.get(name) ?? null, write: async () => undefined });
     await reloaded.load();
     expect(reloaded.get(created.id)).toMatchObject({ title: "chat", acpSessionId: "acp-session-1" });
+  });
+
+  it("suppresses per-chunk replay events during session/load and invalidates once at the end", async () => {
+    const { controller, directory, processes, events } = await fixture((process) => {
+      process.replayUpdates = [
+        { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: "hi" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "think " } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "more" } },
+        { sessionUpdate: "tool_call", toolCallId: "c1", title: "Read", name: "read", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content: [{ type: "content", content: { type: "text", text: "ok" } }] },
+        { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "hello " } },
+        { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "world" } },
+        { sessionUpdate: "plan", entries: [{ content: "step 1", status: "completed" }] },
+      ];
+    });
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    processes[0]!.exit(0);
+    await flushTasks();
+    events.length = 0;
+
+    await controller.refreshSessionContext(created.id);
+
+    const replayNoise = events.filter((event) =>
+      event.type === "message.delta" ||
+      event.type === "thought.delta" ||
+      event.type === "tool.updated" ||
+      event.type === "plan.updated" ||
+      event.type === "transcript.appended",
+    );
+    expect(replayNoise).toEqual([]);
+    expect(events.filter((event) => event.type === "transcript.invalidated")).toHaveLength(1);
+    const items = await controller.getTranscript(created.id);
+    expect(items.find((item) => item.kind === "thought")?.content).toBe("think more");
+    expect(items.find((item) => item.kind === "tool")).toMatchObject({ status: "completed", output: "ok" });
+    expect(items.find((item) => item.kind === "message" && item.role === "assistant")).toMatchObject({ content: "hello world" });
+    expect(items.find((item) => item.kind === "plan")).toMatchObject({ entries: [{ content: "step 1", status: "completed" }] });
+  });
+
+  it("rejects creating a chat for a workspace that is not an existing folder", async () => {
+    const { controller, directory } = await fixture(undefined, { workspaceExists: async () => false });
+    await expect(
+      controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" }),
+    ).rejects.toThrow("Workspace must be an existing folder");
+  });
+
+  it("relays fs and terminal client requests when providers are configured", async () => {
+    const readTextFile = vi.fn(async () => "one\ntwo\nthree");
+    const writeTextFile = vi.fn(async () => undefined);
+    const output = { output: "done", truncated: false };
+    const waitForExit = vi.fn(async () => ({ exitCode: 0, signal: null }));
+    const kill = vi.fn(async () => undefined);
+    const release = vi.fn(async () => undefined);
+    const create = vi.fn(() => ({ output: () => output, waitForExit, kill, release }));
+    const { controller, directory, processes } = await fixture(undefined, {
+      fs: { readTextFile, writeTextFile },
+      terminal: { create },
+    });
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    expect(process.writes.find((write) => write.method === "initialize")).toMatchObject({
+      params: {
+        clientCapabilities: {
+          fs: { readTextFile: true, writeTextFile: true },
+          terminal: true,
+          elicitation: { form: {} },
+        },
+      },
+    });
+    process.send({ jsonrpc: "2.0", id: 950, method: "fs/read_text_file", params: { path: "/tmp/a.txt", line: 2, limit: 2 } });
+    expect(await process.responseFor(950)).toEqual({ content: "two\nthree" });
+    process.send({ jsonrpc: "2.0", id: 951, method: "fs/write_text_file", params: { path: "/tmp/a.txt", content: "hi" } });
+    expect(await process.responseFor(951)).toEqual({});
+    expect(writeTextFile).toHaveBeenCalledWith("/tmp/a.txt", "hi");
+    process.send({
+      jsonrpc: "2.0",
+      id: 952,
+      method: "terminal/create",
+      params: {
+        command: "echo",
+        args: ["hi"],
+        cwd: "/tmp/work",
+        env: [{ name: "FOO", value: "bar" }],
+        outputByteLimit: 64,
+      },
+    });
+    const createdTerminal = await process.responseFor(952);
+    const terminalId =
+      createdTerminal && typeof createdTerminal === "object" && "terminalId" in createdTerminal && typeof createdTerminal.terminalId === "string"
+        ? createdTerminal.terminalId
+        : "";
+    expect(terminalId).not.toBe("");
+    expect(create).toHaveBeenCalledWith({
+      command: "echo",
+      args: ["hi"],
+      cwd: "/tmp/work",
+      env: { FOO: "bar" },
+      outputByteLimit: 64,
+    });
+    process.send({ jsonrpc: "2.0", id: 953, method: "terminal/output", params: { terminalId } });
+    expect(await process.responseFor(953)).toEqual(output);
+    process.send({ jsonrpc: "2.0", id: 954, method: "terminal/wait_for_exit", params: { terminalId } });
+    expect(await process.responseFor(954)).toEqual({ exitCode: 0, signal: null });
+    process.send({ jsonrpc: "2.0", id: 955, method: "terminal/kill", params: { terminalId } });
+    expect(await process.responseFor(955)).toEqual({});
+    process.send({ jsonrpc: "2.0", id: 956, method: "terminal/release", params: { terminalId } });
+    expect(await process.responseFor(956)).toEqual({});
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads projected transcript body artifacts for an Antigravity chat", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await controller.refreshSessionContext(created.id);
+    const longCommand = "x".repeat(2000);
+    processes[0]!.send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-artifact",
+          name: "bash",
+          status: "completed",
+          rawInput: { command: longCommand },
+          rawOutput: `${longCommand} output`,
+        },
+      },
+    });
+    const items = await controller.getTranscript(created.id);
+    const tool = items.find((item) => item.kind === "tool");
+    if (!tool || tool.kind !== "tool") throw new Error("missing tool row");
+    const projected = projectTranscriptItemForDelivery(tool);
+    if (projected.kind !== "tool" || !projected.inputArtifactId) throw new Error("missing projected artifact");
+    await expect(controller.readArtifact(created.id, projected.inputArtifactId)).resolves.toEqual({
+      artifactId: projected.inputArtifactId,
+      text: longCommand,
+      complete: true,
+      totalBytes: 2000,
+    });
+    await expect(controller.readArtifact(created.id, "bad id")).rejects.toThrow("Invalid artifact id");
+    await expect(controller.readArtifact("missing", "artifact")).rejects.toThrow("Unknown session: missing");
+    await expect(controller.readArtifact(created.id, "missing-artifact")).rejects.toThrow("Artifact not found: missing-artifact");
   });
 
   it("refuses to create chats before its store has loaded", async () => {

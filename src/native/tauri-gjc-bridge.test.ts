@@ -1472,7 +1472,7 @@ describe("TauriGjcBridge parity", () => {
     );
   });
 
-  it("lets go of sent attachments so a later discard keeps them", async () => {
+  it("removes sent attachment files and keeps failed delivery files for discard", async () => {
     const discard = vi.fn(async () => undefined);
     const attachments = new NativeAttachmentLedger(discard);
     attachments.track("img-1", "/data/attachments/1.png");
@@ -1485,6 +1485,7 @@ describe("TauriGjcBridge parity", () => {
       images: [{ id: "i", name: "a.png", mimeType: "image/png", token: "img-1", data: "" }],
       files: [{ id: "f", name: "b.txt", mimeType: "text/plain", size: 3, token: "file-1" }],
     });
+    expect(discard).toHaveBeenNthCalledWith(1, ["/data/attachments/1.png", "/data/attachments/2.txt"]);
     mocks.callNativeRpc.mockRejectedValueOnce(new Error("omp is gone"));
     await expect(
       bridge.queueFollowUp("n1", {
@@ -1494,7 +1495,7 @@ describe("TauriGjcBridge parity", () => {
       }),
     ).rejects.toThrow("omp is gone");
     await attachments.discard(["img-1", "file-1", "file-2"]);
-    expect(discard).toHaveBeenCalledWith(["/data/attachments/3.txt"]);
+    expect(discard).toHaveBeenNthCalledWith(2, ["/data/attachments/3.txt"]);
   });
 });
 

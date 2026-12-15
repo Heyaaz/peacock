@@ -83,13 +83,47 @@ impl Drop for TempDir {
     }
 }
 
+fn cleanup_stale_turn_dirs() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("peacock-turn-") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .map(|age| age > Duration::from_secs(24 * 60 * 60))
+            .unwrap_or(false);
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn turn_temp_dir() -> Result<TempDir, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
-    let path = std::env::temp_dir().join(format!("peacock-turn-{}-{stamp}", std::process::id()));
-    fs::create_dir(&path).map_err(|error| format!("create snapshot folder: {error}"))?;
+    cleanup_stale_turn_dirs();
+    let mut random = [0u8; 16];
+    getrandom::getrandom(&mut random).map_err(|error| format!("create snapshot nonce: {error}"))?;
+    let nonce = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let path = std::env::temp_dir().join(format!("peacock-turn-{}-{nonce}", std::process::id()));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&path).map_err(|error| format!("create snapshot folder: {error}"))?;
     Ok(TempDir(path))
 }
 

@@ -2,9 +2,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::AppHandle;
+use tauri::{AppHandle, WebviewWindow};
 use tokio::process::Command;
 
 const RELEASE_OWNER: &str = "Heyaaz";
@@ -17,6 +17,8 @@ const GJC_UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CAPTURE: usize = 4 * 1024 * 1024;
 
 static UPDATE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static APP_UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
+static GJC_UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
 
 const SWAP_SCRIPT: &str = r#"#!/bin/sh
 set -u
@@ -67,9 +69,13 @@ async fn run_capture(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     if isolated {
-        if let Some(path) = crate::login_shell_path() {
-            command.env("PATH", path);
-        }
+        let path = crate::login_shell_path().unwrap_or_else(|| {
+            crate::runtime_path(
+                &std::env::var("PATH").unwrap_or_default(),
+                std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref(),
+            )
+        });
+        command.env("PATH", path);
     }
     let child = command
         .spawn()
@@ -471,13 +477,27 @@ async fn codesign_info(codesign: &str, app: &Path) -> Result<CodeSignInfo, Strin
             authorities.push(value.trim().to_string());
         }
     }
-    if !trusted_team_id(&team_id) {
-        return Err("업데이트가 신뢰된 개발자 팀으로 서명되지 않았습니다. 릴리스 페이지에서 직접 내려받아 주세요.".into());
-    }
     Ok(CodeSignInfo {
         team_id,
         authorities,
     })
+}
+
+fn signature_policy(current: &CodeSignInfo, staged: &CodeSignInfo) -> Result<(), String> {
+    if !trusted_team_id(&current.team_id) {
+        return Ok(());
+    }
+    if staged.team_id != current.team_id {
+        return Err("업데이트 서명이 현재 앱과 같은 개발자 팀이 아닙니다. 릴리스 페이지에서 직접 내려받아 주세요.".into());
+    }
+    if !staged
+        .authorities
+        .iter()
+        .any(|value| value.starts_with("Developer ID Application:"))
+    {
+        return Err("업데이트가 Developer ID로 서명되지 않았습니다. 릴리스 페이지에서 직접 내려받아 주세요.".into());
+    }
+    Ok(())
 }
 
 async fn plist_value(app: &Path, key: &str) -> Result<String, String> {
@@ -532,19 +552,7 @@ async fn verify_staged_bundle(current: &Path, staged: &Path) -> Result<(), Strin
     }
     let staged_info = codesign_info(&codesign, staged).await?;
     let current_info = codesign_info(&codesign, current).await?;
-    if !trusted_team_id(&staged_info.team_id)
-        || !trusted_team_id(&current_info.team_id)
-        || staged_info.team_id != current_info.team_id
-    {
-        return Err("업데이트 서명이 현재 앱과 같은 개발자 팀이 아닙니다. 릴리스 페이지에서 직접 내려받아 주세요.".into());
-    }
-    if !staged_info
-        .authorities
-        .iter()
-        .any(|value| value.starts_with("Developer ID Application:"))
-    {
-        return Err("업데이트가 Developer ID로 서명되지 않았습니다. 릴리스 페이지에서 직접 내려받아 주세요.".into());
-    }
+    signature_policy(&current_info, &staged_info)?;
     let current_bundle = plist_value(current, "CFBundleIdentifier").await?;
     let staged_bundle = plist_value(staged, "CFBundleIdentifier").await?;
     if current_bundle != staged_bundle {
@@ -819,13 +827,26 @@ async fn install_app_update(app: AppHandle, current_version: String) -> Result<V
 }
 
 #[tauri::command]
-pub async fn native_app_update_check(app: AppHandle) -> Result<Value, String> {
+pub async fn native_app_update_check(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&window)?;
     let current_version = app.package_info().version.to_string();
     Ok(check_latest_release(&current_version).await)
 }
 
 #[tauri::command]
-pub async fn native_app_update_install(app: AppHandle) -> Result<Value, String> {
+pub async fn native_app_update_install(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::require_destructive_approval()?;
+    let _flight = crate::native_ops::SingleFlight::acquire(
+        &APP_UPDATE_INSTALLING,
+        "App update installation is already in progress",
+    )?;
     let current_version = app.package_info().version.to_string();
     install_app_update(app, current_version).await
 }
@@ -965,11 +986,50 @@ async fn install_gjc_update(app: &AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn native_gjc_update_check(app: AppHandle) -> Result<Value, String> {
+pub async fn native_gjc_update_check(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&window)?;
     check_gjc_update(&app).await
 }
 
 #[tauri::command]
-pub async fn native_gjc_update_install(app: AppHandle) -> Result<Value, String> {
+pub async fn native_gjc_update_install(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::require_destructive_approval()?;
+    let _flight = crate::native_ops::SingleFlight::acquire(
+        &GJC_UPDATE_INSTALLING,
+        "GJC update installation is already in progress",
+    )?;
     install_gjc_update(&app).await
+}
+
+#[cfg(test)]
+mod signature_policy_tests {
+    use super::{signature_policy, CodeSignInfo};
+
+    fn info(team: &str, authorities: &[&str]) -> CodeSignInfo {
+        CodeSignInfo {
+            team_id: team.to_string(),
+            authorities: authorities.iter().map(|value| value.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn ad_hoc_app_accepts_an_ad_hoc_release_checked_by_checksum() {
+        assert!(signature_policy(&info("not set", &[]), &info("not set", &[])).is_ok());
+    }
+
+    #[test]
+    fn developer_id_app_requires_the_same_team() {
+        let current = info("ABCDE12345", &["Developer ID Application: Peacock (ABCDE12345)"]);
+        assert!(signature_policy(&current, &info("not set", &[])).is_err());
+        assert!(signature_policy(&current, &info("ZZZZZ99999", &["Developer ID Application: Other (ZZZZZ99999)"])).is_err());
+        assert!(signature_policy(&current, &info("ABCDE12345", &["Apple Development: dev"])).is_err());
+        assert!(signature_policy(&current, &info("ABCDE12345", &["Developer ID Application: Peacock (ABCDE12345)"])).is_ok());
+    }
 }

@@ -36,8 +36,9 @@ describe("spawnTauriAcp", () => {
     child.on("exit", (code, signal) => exits.push([code, signal]));
     h.emit({ kind: "line", id: "someone-else", line: "{}" });
     h.emit({ kind: "line", id, line: '{"jsonrpc":"2.0"}' });
+    h.emit({ kind: "lines", id, lines: ['{"jsonrpc":"2.0","id":1}', '{"jsonrpc":"2.0","id":2}'] });
     h.emit({ kind: "stderr", id, text: "warn" });
-    expect(lines).toEqual(['{"jsonrpc":"2.0"}\n']);
+    expect(lines).toEqual(['{"jsonrpc":"2.0"}\n', '{"jsonrpc":"2.0","id":1}\n{"jsonrpc":"2.0","id":2}\n']);
     expect(errors).toEqual(["warn"]);
     child.stdin?.write('{"id":1}\n');
     await vi.waitFor(() => expect(h.calls.some(([command]) => command === "native_acp_write")).toBe(true));
@@ -59,6 +60,32 @@ describe("spawnTauriAcp", () => {
       "agy missing",
     );
     expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers lines, stderr and exit events that arrive while starting", async () => {
+    const h = harness(async () => {
+      const args = h.calls.find(([command]) => command === "native_acp_start")?.[1];
+      const id =
+        args && typeof args === "object" && "id" in args && typeof args.id === "string" ? args.id : "";
+      h.emit({ kind: "line", id, line: '{"jsonrpc":"2.0"}' });
+      h.emit({ kind: "stderr", id, text: "early error" });
+      h.emit({ kind: "exit", id, code: 3, signal: null });
+      return { id, pid: 7 };
+    });
+    const child = await spawnTauriAcp("agy-early", "/work", {
+      invokeNative: h.invokeNative as never,
+      listenEvents: h.listenEvents,
+    });
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const exits: [number | null, string | null][] = [];
+    child.stdout?.on("data", (chunk) => lines.push(chunk));
+    child.stderr?.on("data", (chunk) => errors.push(chunk));
+    child.on("exit", (code, signal) => exits.push([code, signal]));
+    expect(lines).toEqual(['{"jsonrpc":"2.0"}\n']);
+    expect(errors).toEqual(["early error"]);
+    await vi.waitFor(() => expect(exits).toEqual([[3, null]]));
+    expect(child.stdin?.write("late")).toBe(false);
   });
 
   it("reports whether agy is installed", async () => {

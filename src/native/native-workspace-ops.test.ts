@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { nativeAttachWorkspaceFiles, nativeSavePastedImage } from "./native-workspace-ops";
+import { nativeAttachWorkspaceFiles, nativeReadDroppedImage, nativeSavePastedImage } from "./native-workspace-ops";
 
 describe("nativeAttachWorkspaceFiles", () => {
   it("attaches the real size, type and resolved path of each mentioned file", async () => {
@@ -53,6 +53,28 @@ describe("nativeAttachWorkspaceFiles", () => {
     } finally {
       quiet.mockRestore();
     }
+  });
+});
+
+describe("nativeReadDroppedImage", () => {
+  it("builds an image file from the native dropped-file command", async () => {
+    const invokeNative = vi.fn(async () => ({
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "iVBORw==",
+    })) as never;
+    const file = await nativeReadDroppedImage("/tmp/shot.png", invokeNative);
+    expect(file.name).toBe("shot.png");
+    expect(file.type).toBe("image/png");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
+    expect(invokeNative).toHaveBeenCalledWith("native_read_dropped_image", { path: "/tmp/shot.png" });
+  });
+
+  it("rejects a malformed native response", async () => {
+    const invokeNative = vi.fn(async () => ({ name: "shot.png" })) as never;
+    await expect(nativeReadDroppedImage("/tmp/shot.png", invokeNative)).rejects.toThrow(
+      "Dropped image response is invalid",
+    );
   });
 });
 

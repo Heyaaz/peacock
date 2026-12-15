@@ -522,7 +522,7 @@ function XtermTerminalView({
     lastSchemeRef.current = nextScheme;
     if (schemeChanged && colorSchemeReportingRef.current) writeColorSchemeReport();
     const id = liveIdRef.current;
-    if (id && backendRef.current === "hc" && !passiveRef.current) {
+    if (id && backendRef.current && !passiveRef.current) {
       const report = terminalDisplayColorReport({
         foreground: resolvedTheme.foreground,
         background: resolvedTheme.background,

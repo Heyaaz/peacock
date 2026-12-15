@@ -102,6 +102,8 @@ fn ensure_quick_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R
     .visible_on_all_workspaces(true)
     .center()
     .focused(true)
+    .on_navigation(|url| crate::app_navigation_allowed(url.as_str(), cfg!(debug_assertions)))
+    .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
     .build()
     .map_err(|error| format!("open quick input window: {error}"))?;
     let handle = app.clone();
@@ -119,8 +121,44 @@ fn ensure_quick_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R
     Ok(window)
 }
 
+fn quick_window_position(
+    work_x: i32,
+    work_y: i32,
+    work_width: u32,
+    work_height: u32,
+    window_width: u32,
+) -> (i32, i32) {
+    let x = work_x as f64 + (work_width as f64 - window_width as f64) / 2.0;
+    let y = work_y as f64 + work_height as f64 * 0.22;
+    (x.round() as i32, y.round() as i32)
+}
+
+fn position_quick_window<R: Runtime>(window: &WebviewWindow<R>) {
+    let cursor = window.cursor_position().ok();
+    let monitor = cursor
+        .and_then(|position| window.monitor_from_point(position.x, position.y).ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let width = window
+        .inner_size()
+        .map(|size| size.width)
+        .unwrap_or(640);
+    let area = monitor.work_area();
+    let (x, y) = quick_window_position(
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+        width,
+    );
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
 fn reveal_quick_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(QUICK_WINDOW_LABEL) {
+        position_quick_window(&window);
         let _ = window.show();
         let _ = window.set_focus();
         let _ = app.emit_to(QUICK_WINDOW_LABEL, SHOWN_EVENT, ());
@@ -135,6 +173,7 @@ fn toggle_quick_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             .map_err(|error| format!("hide quick input window: {error}"))?;
         return Ok(());
     }
+    position_quick_window(&window);
     window
         .show()
         .map_err(|error| format!("show quick input window: {error}"))?;
@@ -293,11 +332,21 @@ pub async fn native_quick_set_projects(
 
 #[cfg(target_os = "macos")]
 fn screen_capture_allowed() -> bool {
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
     }
-    unsafe { CGPreflightScreenCaptureAccess() }
+    unsafe {
+        if CGPreflightScreenCaptureAccess() {
+            return true;
+        }
+        if !REQUESTED.swap(true, Ordering::SeqCst) {
+            let _ = CGRequestScreenCaptureAccess();
+        }
+        CGPreflightScreenCaptureAccess()
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -635,10 +684,12 @@ pub async fn native_quick_submit(
         "prompt": prompt,
         "images": images,
     });
-    if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = main.show();
-        let _ = main.set_focus();
-    }
+    let main = app
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| "Main window is not ready".to_string())?;
+    let _ = main.unminimize();
+    let _ = main.show();
+    let _ = main.set_focus();
     app.emit_to(MAIN_WINDOW_LABEL, HANDOFF_EVENT, payload)
         .map_err(|error| format!("hand off quick input: {error}"))?;
     {
@@ -748,6 +799,12 @@ mod tests {
             scale *= DOWNSCALE_FACTOR;
         }
         assert!(scale > 0.05 && scale < 0.1);
+    }
+
+    #[test]
+    fn quick_window_centers_horizontally_and_uses_twenty_two_percent_height() {
+        assert_eq!(quick_window_position(0, 0, 1440, 900, 640), (400, 198));
+        assert_eq!(quick_window_position(-1000, 25, 1000, 500, 640), (-820, 135));
     }
 
     #[test]

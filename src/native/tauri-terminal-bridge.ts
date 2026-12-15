@@ -38,9 +38,11 @@ import {
   nativeGitStage,
   nativeGitStatus,
   nativeGitUnstage,
+  nativePreviewFile,
   nativePrCreate,
   nativePrFind,
   nativeProgramVersion,
+  nativeWorkspaceFiles,
   nativeRepoRun,
   nativeStoreRead,
   nativeStoreWrite,
@@ -216,14 +218,42 @@ const nativeTerminalGit: TerminalAgentGit = {
     return result.stdout;
   },
   findPull: (workspace) => nativeCall(() => nativePrFind(workspace)),
-  createPull: (workspace, title, body) => nativeCall(() => nativePrCreate(workspace, title, body)),
+  createPull: (workspace, title, body, confirmed) =>
+    nativeCall(() => nativePrCreate(workspace, title, body, confirmed)),
 };
+
+function remoteTerminalFinished(item: unknown): boolean {
+  if (!item || typeof item !== "object" || !("finished_ms" in item)) return false;
+  return item.finished_ms !== null && item.finished_ms !== undefined;
+}
+
+function parseOmpLocate(raw: unknown): { path: string; id?: string } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.path !== "string" || !value.path) return undefined;
+  return {
+    path: value.path,
+    ...(typeof value.id === "string" && value.id ? { id: value.id } : {}),
+  };
+}
+
+function parseClaudeSession(raw: unknown): { sessionId: string; transcriptPath?: string } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.sessionId !== "string" || !value.sessionId) return undefined;
+  return {
+    sessionId: value.sessionId,
+    ...(typeof value.transcriptPath === "string" && value.transcriptPath
+      ? { transcriptPath: value.transcriptPath }
+      : {}),
+  };
+}
 
 function defaultListenDragDrop(handler: (event: TerminalDragDrop) => void): Promise<() => void> {
   return getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;
     if (payload.type !== "drop") return;
-    const scale = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const scale = navigator.platform.startsWith("Mac") ? 1 : window.devicePixelRatio || 1;
     handler({ type: "drop", paths: payload.paths, x: payload.position.x / scale, y: payload.position.y / scale });
   });
 }
@@ -715,6 +745,34 @@ export function createTauriTerminalBridge(
         throw parseNativeError(error);
       }
     },
+    createSession: (input) => createSessionRecord(input),
+    renameSession: (sessionId, title) => renameSession(sessionId, title),
+    deleteSession: (sessionId) => deleteSession(sessionId),
+    confirmSessionRemoval: (sessionId) => confirmSessionRemoval(sessionId),
+    previewFile: (workspace, filePath) => nativeCall(() => nativePreviewFile(workspace, filePath)),
+    listWorkspaceFiles: (workspace) => nativeCall(() => nativeWorkspaceFiles(workspace)),
+    locateOmpSession: async (request) => {
+      try {
+        return parseOmpLocate(
+          await invokeNative("terminal_omp_locate", {
+            workspace: request.workspace,
+            sinceMs: request.sinceMs,
+            pid: request.pid ?? null,
+            knownPath: request.knownPath ?? null,
+            exclude: request.exclude,
+          }),
+        );
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    },
+    recoverClaudeSession: async (pid, workspace) => {
+      try {
+        return parseClaudeSession(await invokeNative("terminal_claude_session", { pid, workspace }));
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    },
     git: options.git ?? nativeTerminalGit,
     confirm,
     ...(commandRules ? { commandRules } : {}),
@@ -1052,8 +1110,12 @@ export function createTauriTerminalBridge(
     record: TerminalSessionRecord,
   ): Promise<RemoteTerminalConnection> {
     const known = remoteContexts.get(record.id);
-    if (known && (!record.machineId || known.machineId === record.machineId)) return known;
-    if (!options.connectRemoteMachine || !record.machineId) {
+    if (!options.connectRemoteMachine) {
+      if (known && (!record.machineId || known.machineId === record.machineId)) return known;
+      throw new Error("Remote machine connection is not available");
+    }
+    if (!record.machineId) {
+      if (known) return known;
       throw new Error("Remote machine connection is not available");
     }
     const connection = await options.connectRemoteMachine(record.machineId);
@@ -1078,7 +1140,7 @@ export function createTauriTerminalBridge(
       let address = stored.terminalAddress;
       let listed = await connection.hc.call("terminal.list", {});
       let existing = address
-        ? listed.terminals.find((item) => item.address === address)
+        ? listed.terminals.find((item) => item.address === address && !remoteTerminalFinished(item))
         : undefined;
       if (existing && address && request.restart) {
         await connection.hc.call("terminal.kill", { terminal: address }).catch(() => undefined);
@@ -1430,10 +1492,12 @@ export function createTauriTerminalBridge(
 
   async function createSessionRecord(input: TerminalSessionCreateRequest): Promise<AgentSession> {
     if (!input || typeof input !== "object") throw new Error("Terminal session input is required");
-    const title = sessionTitle(input.title);
     const agentKind = input.agentKind === undefined ? "shell" : input.agentKind;
     if (!isAgentKindId(agentKind) || agentKind === "gjc")
       throw new Error("Terminal agent is invalid");
+    const title = sessionTitle(
+      typeof input.title === "string" && input.title.trim() ? input.title : agentKind,
+    );
     const launch = launchOptions(agentKind, typeof input.launch === "string" ? undefined : input.launch);
     if (input.isolation !== undefined && input.isolation !== "workspace" && input.isolation !== "worktree")
       throw new Error("Session isolation must be workspace or worktree");
@@ -1490,9 +1554,10 @@ export function createTauriTerminalBridge(
     const record = records.find((candidate) => candidate.id === sessionId);
     if (!record) throw new Error("Terminal session not found");
     const kind = record.agentKind ?? "shell";
-    if (record.machineId || kind !== "claude")
+    if (record.machineId || (kind !== "claude" && kind !== "omp"))
       throw new Error(`${agentCatalogEntry(kind).name} 터미널 세션은 대화 기록을 읽을 수 없습니다.`);
-    const location = agents.transcriptLocation(sessionId);
+    if (kind === "omp") return agents.getTranscript(sessionId);
+    const location = await agents.transcriptLocation(sessionId);
     if (!location) return [];
     let located: unknown;
     try {
@@ -1558,11 +1623,7 @@ export function createTauriTerminalBridge(
         const connection = await resolveRemoteConnection(record);
         await connection.hc.call("terminal.kill", { terminal: remoteAddress });
       } catch (error) {
-        const kind =
-          typeof error === "object" && error !== null && "kind" in error
-            ? String((error as { kind: unknown }).kind)
-            : "";
-        if (kind !== "not_found") throw parseNativeError(error);
+        void error;
       }
     } else if (!record?.machineId) {
       try {

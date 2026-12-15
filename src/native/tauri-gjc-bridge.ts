@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 import {
@@ -7,12 +8,11 @@ import {
 import { NativeTurnBaselines } from "./native-turn-diff";
 import { AntigravityAcpController, type ResolvedMessageInput } from "./tauri-acp-controller";
 import { NativeAcpSessionStore, isAntigravityAcpSessionId } from "./tauri-acp-store";
+import { nativeAcpFsProvider, nativeAcpTerminalProvider } from "./acp-native-providers";
 import { acpAvailability, spawnTauriAcp } from "./tauri-acp-process";
 import {
   destructiveSlashAction,
   destructiveSlashMessage,
-  endWorkflowMessage,
-  END_WORKFLOW_DETAIL,
   OPERATION_CANCELLED,
   OMP_REMOVAL_DETAIL,
   ANTIGRAVITY_REMOVAL_DETAIL,
@@ -132,7 +132,6 @@ import {
   type NativePromptImage,
   type NativeRpcFrame,
 } from "./native-bridge";
-import * as nativeBridge from "./native-bridge";
 import type { NativeEvent, NativeSession } from "./native-state";
 import {
   checkedAbsoluteWorkspace,
@@ -317,6 +316,7 @@ interface SessionState {
   suspending?: boolean;
   restartPending?: boolean;
   historyLoaded?: boolean;
+  historyLoading?: Promise<void>;
 }
 
 interface OutputCollector {
@@ -766,6 +766,9 @@ export class TauriGjcBridge {
         spawn: (sessionId, cwd) => spawnTauriAcp(sessionId, cwd),
         emit: (event) => this.emit(event),
         commandRules: this.commandRules,
+        fs: nativeAcpFsProvider,
+        terminal: nativeAcpTerminalProvider,
+        confirm: this.confirm,
       });
   }
 
@@ -1227,7 +1230,9 @@ export class TauriGjcBridge {
 
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
     if (this.isAcp(sessionId)) return (await this.acp.getTranscript(sessionId)).map(projectTranscriptItemForDelivery);
-    return (this.sessions.get(sessionId)?.rows.items() ?? []).map(
+    const state = this.sessions.get(sessionId);
+    if (state) await this.loadColdTranscript(state);
+    return (state?.rows.items() ?? []).map(
       projectTranscriptItemForDelivery,
     );
   }
@@ -1253,6 +1258,7 @@ export class TauriGjcBridge {
       return { ...acpPage, items: acpPage.items.map(projectTranscriptItemForDelivery) };
     }
     const state = this.sessions.get(sessionId);
+    if (state) await this.loadColdTranscript(state);
     const page = selectTranscriptPage(state?.rows.items() ?? [], request);
     return { ...page, items: page.items.map(projectTranscriptItemForDelivery) };
   }
@@ -1261,6 +1267,7 @@ export class TauriGjcBridge {
     if (this.isAcp(sessionId))
       return { kind: "full", items: (await this.acp.getTranscript(sessionId)).map(projectTranscriptItemForDelivery) };
     const state = this.sessions.get(sessionId);
+    if (state) await this.loadColdTranscript(state);
     return {
       kind: "full",
       items: (state?.rows.items() ?? []).map(projectTranscriptItemForDelivery),
@@ -1529,6 +1536,8 @@ export class TauriGjcBridge {
     const data = await this.rpc<Record<string, unknown>>(state, { type: "export_html", outputPath: target }, 120_000);
     const written = string(data.path);
     if (!written) throw new Error("omp did not say where it saved the page");
+    const folder = /^(.*)[\\/][^\\/]+$/u.exec(written)?.[1];
+    if (folder) await invoke("native_reveal_folder", { path: folder }).catch(() => undefined);
     return written;
   }
 
@@ -1710,6 +1719,8 @@ export class TauriGjcBridge {
       terminalSource = source !== undefined;
     }
     if (!source) throw new Error("이어갈 세션을 찾지 못했습니다.");
+    if (request.targetAgentKind === "gjc")
+      throw new Error("네이티브 앱의 GJC 채팅은 omp로 실행됩니다. 이어갈 대상으로 OMP를 골라 주세요.");
     const sourceKind = sessionAgentKind(source);
     if (!handoffTargetKinds(sourceKind).includes(request.targetAgentKind))
       throw new Error(
@@ -1770,8 +1781,6 @@ export class TauriGjcBridge {
         throw error;
       }
     }
-    if (request.targetAgentKind === "gjc")
-      throw new Error("네이티브 앱의 GJC 채팅은 omp로 실행됩니다. 이어갈 대상으로 OMP를 골라 주세요.");
     if (runtime !== "omp-rpc" && runtime !== "antigravity-acp")
       throw new Error(
         `${target.name}(으)로는 네이티브 런타임에서 세션을 만들 수 없습니다.`,
@@ -1817,7 +1826,11 @@ export class TauriGjcBridge {
       ...input.images.flatMap((image) => (image.token ? [image.token] : [])),
       ...input.files.map((attached) => attached.token),
     ];
-    if (tokens.length > 0) this.options.attachments?.forget(tokens);
+    if (tokens.length > 0) {
+      await this.options.attachments?.discard(tokens).catch((error: unknown) => {
+        console.error("attachment cleanup failed", error);
+      });
+    }
     return delivered;
   }
 
@@ -2249,9 +2262,10 @@ export class TauriGjcBridge {
   }
 
   async readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent> {
+    if (!/^[A-Za-z0-9._-]+$/u.test(artifactId)) throw new Error("Invalid artifact id");
+    if (this.isAcp(sessionId)) return this.acp.readArtifact(sessionId, artifactId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new Error(`Unknown session: ${sessionId}`);
-    if (!/^[A-Za-z0-9._-]+$/u.test(artifactId)) throw new Error("Invalid artifact id");
     const items = state.rows.items();
     const synthetic = resolveTranscriptBodyArtifact(sessionId, artifactId, items);
     if (synthetic) return synthetic;
@@ -2261,7 +2275,12 @@ export class TauriGjcBridge {
         (candidate.inputArtifactId === artifactId || candidate.outputArtifactId === artifactId),
     );
     if (!item) throw new Error(`Artifact not found: ${artifactId}`);
-    const text = item.output ?? item.command ?? "";
+    const text =
+      item.outputArtifactId === artifactId
+        ? item.output ?? ""
+        : item.inputArtifactId === artifactId
+          ? item.command ?? ""
+          : item.output ?? item.command ?? "";
     return {
       artifactId,
       text,
@@ -2314,38 +2333,8 @@ export class TauriGjcBridge {
   async endWorkflow(sessionId: string, skill: string): Promise<GoalSnapshot> {
     const mode = endableWorkflow(skill);
     if (!mode) throw new Error("끝낼 수 없는 워크플로입니다.");
-    const state = this.requireSession(sessionId);
-    if (state.session.agentKind !== "gjc")
-      throw new Error("OMP 세션에는 끝낼 GJC 워크플로 상태가 없습니다.");
-    await this.authorize(endWorkflowMessage(mode), END_WORKFLOW_DETAIL);
-    let payload: Record<string, unknown> | undefined;
-    try {
-      const stdout = await nativeBridge.nativeGjcJson(
-        ["state", "clear", "--mode", mode, "--session-id", sessionId, "--json"],
-        state.session.workspace,
-      );
-      payload = record(JSON.parse(stdout));
-    } catch (error) {
-      throw new Error("GJC가 워크플로 상태를 지우지 못했습니다.", { cause: error });
-    }
-    if (!payload || payload.ok !== true || payload.active !== false)
-      throw new Error("GJC가 워크플로 상태를 지우지 못했습니다.");
-    let stopFailure: unknown;
-    if (state.working) {
-      try {
-        await this.cancelRun(sessionId);
-      } catch (error) {
-        stopFailure = error;
-      }
-    }
-    const snapshot = await this.getGoal(sessionId);
-    if (snapshot.progress?.workflows.some((workflow) => workflow.skill === mode))
-      throw new Error("GJC가 워크플로를 끝냈다고 답했지만 아직 진행 중으로 보입니다.");
-    if (stopFailure)
-      throw new Error(
-        "워크플로는 끝냈지만 진행 중이던 응답을 멈췄는지 확인하지 못했습니다. 중지 버튼으로 다시 시도해 주세요.",
-      );
-    return snapshot;
+    this.requireSession(sessionId);
+    throw new Error("OMP 세션에는 끝낼 GJC 워크플로 상태가 없습니다.");
   }
 
   private async goalCommand(state: SessionState, args: string): Promise<MessageDelivery> {
@@ -2849,8 +2838,11 @@ export class TauriGjcBridge {
       timeoutMs > 0 ? timeoutMs : 0,
     );
     if (response.success === false) {
-      const error = record(response.error);
-      const message = string(error.message, error.code) ?? `OMP RPC ${frame.type} failed`;
+      const error = typeof response.error === "string" ? response.error : record(response.error);
+      const message =
+        typeof error === "string"
+          ? error
+          : string(error.message, error.code) ?? `OMP RPC ${frame.type} failed`;
       throw new Error(message);
     }
     const data = response.data;
@@ -3213,6 +3205,31 @@ export class TauriGjcBridge {
     const parser = createOmpTranscriptParser(state.session.id);
     parser.write(await nativeOmpSessionRead(path));
     return parser.items();
+  }
+
+  private async loadColdTranscript(state: SessionState): Promise<void> {
+    if (state.running || state.historyLoaded || state.rows.size > 0 || !state.sessionFile) return;
+    if (state.historyLoading) return state.historyLoading;
+    const loading = (async () => {
+      const items = await this.readSessionFileRows(state, state.sessionFile!).catch(() => undefined);
+      if (!items) return;
+      if (this.sessions.get(state.session.id) !== state || state.running || state.historyLoaded) return;
+      state.historyLoaded = true;
+      state.rows.clear();
+      for (const item of items) state.rows.put(item);
+      state.version += 1;
+      this.emit({
+        type: "transcript.synced",
+        sessionId: state.session.id,
+        items: state.rows.items().map(projectTranscriptItemForDelivery),
+      });
+    })();
+    state.historyLoading = loading;
+    try {
+      await loading;
+    } finally {
+      if (state.historyLoading === loading) state.historyLoading = undefined;
+    }
   }
 
   private onNativeEvent(event: NativeEvent): void {

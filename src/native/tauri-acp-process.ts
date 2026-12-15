@@ -7,6 +7,7 @@ export const ACP_EVENT_NAME = "native:acp";
 
 type AcpNativeEvent =
   | { kind: "line"; id: string; line: string }
+  | { kind: "lines"; id: string; lines: string[] }
   | { kind: "stderr"; id: string; text: string }
   | { kind: "exit"; id: string; code: number | null; signal: number | null };
 
@@ -15,6 +16,11 @@ function parseAcpEvent(raw: unknown): AcpNativeEvent | undefined {
   const value = raw as Record<string, unknown>;
   if (typeof value.id !== "string") return undefined;
   if (value.kind === "line" && typeof value.line === "string") return { kind: "line", id: value.id, line: value.line };
+  if (value.kind === "lines" && Array.isArray(value.lines)) {
+    const lines = value.lines.filter((entry): entry is string => typeof entry === "string");
+    if (lines.length > 0) return { kind: "lines", id: value.id, lines };
+    return undefined;
+  }
   if (value.kind === "stderr" && typeof value.text === "string") return { kind: "stderr", id: value.id, text: value.text };
   if (value.kind === "exit")
     return {
@@ -63,9 +69,13 @@ class TauriAcpProcess implements AcpProcess {
   private readonly exitListeners = new Set<(code: number | null, signal: string | null) => void>();
   private readonly errorListeners = new Set<(error: Error) => void>();
   private exited = false;
+  private started = false;
   private stopping = false;
   private unlisten: UnlistenFn | undefined;
   private writes: Promise<void> = Promise.resolve();
+  private readonly pendingData: string[] = [];
+  private readonly pendingError: string[] = [];
+  private pendingExit: { code: number | null; signal: string | null } | undefined;
   private readonly id: string;
   private readonly invokeNative: typeof invoke;
 
@@ -96,6 +106,10 @@ class TauriAcpProcess implements AcpProcess {
   readonly stdout = {
     on: (_event: "data", listener: (chunk: string) => void): unknown => {
       this.dataListeners.add(listener);
+      if (this.pendingData.length > 0) {
+        const chunks = this.pendingData.splice(0);
+        for (const chunk of chunks) listener(chunk);
+      }
       return undefined;
     },
   };
@@ -103,6 +117,10 @@ class TauriAcpProcess implements AcpProcess {
   readonly stderr = {
     on: (_event: "data", listener: (chunk: string) => void): unknown => {
       this.errorTextListeners.add(listener);
+      if (this.pendingError.length > 0) {
+        const chunks = this.pendingError.splice(0);
+        for (const chunk of chunks) listener(chunk);
+      }
       return undefined;
     },
   };
@@ -110,9 +128,19 @@ class TauriAcpProcess implements AcpProcess {
   on(event: "exit", listener: (code: number | null, signal: string | null) => void): unknown;
   on(event: "error", listener: (error: Error) => void): unknown;
   on(event: "exit" | "error", listener: ((code: number | null, signal: string | null) => void) | ((error: Error) => void)): unknown {
-    if (event === "exit") this.exitListeners.add(listener as (code: number | null, signal: string | null) => void);
-    else this.errorListeners.add(listener as (error: Error) => void);
+    if (event === "exit") {
+      const exitListener = listener as (code: number | null, signal: string | null) => void;
+      this.exitListeners.add(exitListener);
+      if (this.pendingExit) {
+        const exit = this.pendingExit;
+        queueMicrotask(() => exitListener(exit.code, exit.signal));
+      }
+    } else this.errorListeners.add(listener as (error: Error) => void);
     return undefined;
+  }
+
+  markStarted(): void {
+    this.started = true;
   }
 
   kill(): boolean {
@@ -127,16 +155,27 @@ class TauriAcpProcess implements AcpProcess {
   handle(event: AcpNativeEvent): void {
     if (event.id !== this.id || this.exited) return;
     if (event.kind === "line") {
-      for (const listener of this.dataListeners) listener(`${event.line}\n`);
+      const chunk = `${event.line}\n`;
+      if (!this.started || this.dataListeners.size === 0) this.pendingData.push(chunk);
+      else for (const listener of this.dataListeners) listener(chunk);
+      return;
+    }
+    if (event.kind === "lines") {
+      const chunk = `${event.lines.join("\n")}\n`;
+      if (!this.started || this.dataListeners.size === 0) this.pendingData.push(chunk);
+      else for (const listener of this.dataListeners) listener(chunk);
       return;
     }
     if (event.kind === "stderr") {
-      for (const listener of this.errorTextListeners) listener(event.text);
+      if (!this.started || this.errorTextListeners.size === 0) this.pendingError.push(event.text);
+      else for (const listener of this.errorTextListeners) listener(event.text);
       return;
     }
     this.exited = true;
     this.unlisten?.();
     const signal = event.signal === null ? null : (SIGNAL_NAMES[event.signal] ?? `signal ${event.signal}`);
+    this.pendingExit = { code: event.code, signal };
+    if (!this.started) return;
     for (const listener of this.exitListeners) listener(event.code, signal);
   }
 
@@ -170,5 +209,6 @@ export async function spawnTauriAcp(
     unlisten();
     throw parseNativeError(error);
   }
+  child.markStarted();
   return child;
 }

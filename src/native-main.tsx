@@ -12,6 +12,7 @@ import {
 } from "./i18n";
 import { initializeTheme } from "./theme";
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { DEFAULT_DESKTOP_INTEGRATION } from "../shared/desktop-integration";
 import type { SessionShortcut } from "../shared/settings-ipc";
 import { nativeSessionShortcut } from "./native/shortcut";
@@ -62,12 +63,22 @@ import {
 import { createDesktopRuntime, type DesktopRuntime } from "./native/native-desktop-runtime";
 import { setHostLanguage } from "./native/native-host-text";
 import { appUpdateNotice, sendNotice, watchNotice } from "./native/native-notifications";
+import { installExternalLinks } from "./native/external-links";
+import { installNativeClipboard } from "./native/native-clipboard";
 import "./index.css";
 
 initializeLanguage();
 const commandRules = createNativeCommandRulesStore();
 const repoBridge = createTauriRepoBridge();
 const appVersion = await getVersion();
+const nativePlatform = (await invoke<string>("native_platform").catch(() => {
+  if (typeof navigator === "undefined") return "linux";
+  const hint = `${navigator.platform} ${navigator.userAgent}`;
+  if (/Mac/i.test(hint)) return "darwin";
+  if (/Win/i.test(hint)) return "win32";
+  if (/Linux/i.test(hint)) return "linux";
+  return "linux";
+})) as NodeJS.Platform;
 const appUpdates = new NativeAppUpdateMonitor({
   currentVersion: appVersion,
   fetchStatus: appUpdateFetcher({
@@ -88,6 +99,9 @@ const settingsBridge = createTauriSettingsBridge(commandRules, {
   onGjcSettingsApplied: async () => {
     await bridge.reconnect();
   },
+  onGjcUpdated: async () => {
+    await bridge.reconnect();
+  },
   appVersion: async () => appVersion,
   appUpdates,
   resolveProjectRoot: async (path) => (await repoBridge.resolveProjects([path]))[0]?.root ?? path,
@@ -95,22 +109,36 @@ const settingsBridge = createTauriSettingsBridge(commandRules, {
     desktopRuntime?.applyDesktopIntegration(saved);
     await applyQuickInputShortcut(saved.quickInputShortcut);
   },
-  onLanguage: () => desktopRuntime?.refreshStatus(),
+  onLanguage: (language) => {
+    setLanguageMode(language);
+    void emit("native:language", language).catch(() => undefined);
+    desktopRuntime?.refreshStatus();
+  },
   onViewedSession: (sessionId) => {
     viewedSessionId = sessionId;
   },
   onPreferencesSaved: async (saved, previous) => {
-    if ((saved.agents.gjc?.executable ?? "") === (previous.agents.gjc?.executable ?? "")) return false;
-    try {
-      await invoke("native_automation_resync", {});
-    } catch (error) {
-      console.error("Automation schedules could not be refreshed", error);
-      await deliverNotice({
-        title: "Peacock",
-        body: `자동화 일정을 새 GJC 경로로 갱신하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
-      });
+    const gjcExecutableChanged =
+      (saved.agents.gjc?.executable ?? "") !== (previous.agents.gjc?.executable ?? "");
+    if (gjcExecutableChanged) {
+      try {
+        await invoke("native_automation_resync", {});
+      } catch (error) {
+        console.error("Automation schedules could not be refreshed", error);
+        await deliverNotice({
+          title: "Peacock",
+          body: `자동화 일정을 새 GJC 경로로 갱신하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
     }
-    return false;
+    const runtimeChanged =
+      saved.workspace !== previous.workspace ||
+      saved.modelPreset !== previous.modelPreset ||
+      saved.permissionHandling !== previous.permissionHandling ||
+      (saved.agents.omp?.executable ?? "") !== (previous.agents.omp?.executable ?? "");
+    if (!runtimeChanged) return false;
+    await bridge.reconnect();
+    return true;
   },
 });
 let meshBridgeRef: ReturnType<typeof createTauriMeshBridge> | undefined;
@@ -196,10 +224,17 @@ const parallelBridge = createTauriParallelBridge({
   notify: (groups) => dispatchUiEvent(uiEventListeners.parallel, groups),
 });
 const openNativeExternal = async (url: string): Promise<void> => {
-  await invoke("native_open_external", { url });
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") throw new Error("External URL must use https");
+  await invoke("native_open_external", { url: parsed.href });
 };
+installExternalLinks(window, openNativeExternal);
+installNativeClipboard(navigator, invoke);
 const onboardingBridge = createTauriOnboardingBridge({
   settings: settingsBridge,
+  reconnect: async () => {
+    await bridge.reconnect();
+  },
   listAgents: () => terminalBridge.listAgents(),
   applyModelPreset: async (modelPreset) => {
     const saved = await settingsBridge.applyModelPreset(modelPreset);
@@ -216,6 +251,13 @@ const remoteBridge = createTauriRemoteBridge({
   version: appVersion,
   readModelUsage: () => usageBridge.read(),
   search: () => productivityBridge,
+  terminals: {
+    listSessions: () => terminalBridge.listSessions(),
+    connect: async (machineId) => {
+      if (!meshBridgeRef) throw new Error("Mesh bridge is not ready");
+      return meshBridgeRef.connectRemoteTerminal(machineId);
+    },
+  },
 });
 const quickInputBridge = createTauriQuickInputBridge();
 await subscribeQuickInputHandoff((prefill) => {
@@ -223,7 +265,7 @@ await subscribeQuickInputHandoff((prefill) => {
 });
 async function refreshQuickProjects(): Promise<void> {
   await refreshQuickInputProjects({
-    listSessions: () => bridge.listSessions(),
+    listSessions: () => routedBridge.listSessions(),
     fallbackWorkspace: async () => (await settingsBridge.getPreferences()).workspace,
   });
 }
@@ -237,7 +279,7 @@ meshBridgeRef = meshBridge;
 Object.defineProperty(window, "agentControlDesktop", {
   configurable: true,
   value: {
-    platform: "darwin",
+    platform: nativePlatform,
     nativeRuntime: true,
     versions: { chrome: "", electron: "" },
     gjc: routedBridge,

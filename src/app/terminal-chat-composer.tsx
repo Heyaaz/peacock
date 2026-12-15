@@ -1,5 +1,7 @@
 import { ArrowUp, CircleStop, SquareTerminal } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useAppShellFileDrop } from "./use-composer-dom-effects";
+import { pathsPasteText } from "./terminal-paste";
 import type { KeyboardEvent } from "react";
 import type { MessageDelivery, SessionCapabilities } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
@@ -31,6 +33,23 @@ export function TerminalChatComposer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const composingRef = useRef(false);
+  const form = useRef<HTMLFormElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const terminal = window.agentControlDesktop?.terminal;
+  const addImages = useCallback(async (files: FileList | readonly File[]) => {
+    if (!terminal) return;
+    try {
+      const paths = [];
+      for (const file of Array.from(files)) {
+        if (file.type.startsWith("image/")) paths.push(await terminal.savePastedImage(file.type, await file.arrayBuffer()));
+      }
+      const text = pathsPasteText(paths);
+      if (text) setValue((current) => current ? current + " " + text : text);
+    } catch (cause) {
+      setError(humanErrorMessage(cause));
+    }
+  }, [terminal]);
+  useAppShellFileDrop(form, setDragging, addImages, setError, !terminal || !capabilities.send || !!session.machineId || sending);
   const running = session.status === "running";
   const waiting = session.status === "waiting";
   const draft = value.trim();
@@ -71,7 +90,8 @@ export function TerminalChatComposer({
 
   return (
     <form
-      className="composer composer--terminal-agent"
+      ref={form}
+      className={"composer composer--terminal-agent" + (dragging ? " is-dragging" : "")}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();

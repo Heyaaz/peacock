@@ -78,7 +78,7 @@ class NativeRelaySocket {
   binaryType: "blob" | "arraybuffer" = "arraybuffer";
   private readonly id: string;
   private readonly url: string;
-  private readonly listeners = new Map<string, Set<NativeListener>>();
+  private readonly listeners = new Map<string, Map<NativeListener, NativeListener>>();
   private readonly pending: Array<{ type: string; event: NativeEvent }> = [];
   private sendChain: Promise<void> = Promise.resolve();
   private closeRequest: { code: number; reason: string } | undefined;
@@ -92,20 +92,24 @@ class NativeRelaySocket {
 
   addEventListener(type: string, listener: NativeListener, options?: AddEventListenerOptions | boolean): void {
     const once = typeof options === "object" && options?.once === true;
+    let map = this.listeners.get(type);
+    if (!map) {
+      map = new Map();
+      this.listeners.set(type, map);
+    }
+    if (map.has(listener)) return;
     const wrapped: NativeListener = (event) => {
-      if (once) this.removeEventListener(type, wrapped);
+      if (once) this.removeEventListener(type, listener);
       listener(event);
     };
-    let set = this.listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(wrapped);
+    map.set(listener, wrapped);
   }
 
   removeEventListener(type: string, listener: NativeListener): void {
-    this.listeners.get(type)?.delete(listener);
+    const map = this.listeners.get(type);
+    if (!map) return;
+    map.delete(listener);
+    if (map.size === 0) this.listeners.delete(type);
   }
 
   send(data: string | ArrayBufferLike | ArrayBufferView | Blob): void {
@@ -229,7 +233,9 @@ class NativeRelaySocket {
   }
 
   private emit(type: string, event: NativeEvent): void {
-    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+    const map = this.listeners.get(type);
+    if (!map) return;
+    for (const listener of [...map.values()]) {
       try {
         listener(event);
       } catch {
@@ -271,8 +277,10 @@ export async function nativeFetch(
       })
     : await task;
   const status = typeof response.status === "number" ? response.status : 502;
-  return new Response(typeof response.body === "string" ? response.body : "", {
-    status: status >= 200 && status <= 599 ? status : 502,
+  const normalized = status >= 200 && status <= 599 ? status : 502;
+  const nullBody = normalized === 204 || normalized === 205 || normalized === 304;
+  return new Response(nullBody ? null : typeof response.body === "string" ? response.body : "", {
+    status: normalized,
   });
 }
 

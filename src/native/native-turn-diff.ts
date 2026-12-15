@@ -17,7 +17,19 @@ export function changedFilesFromDiff(stdout: string): DiffSnapshot["files"] {
 }
 
 function redact(text: string): string {
-  return text.replace(/(https?:\/\/)[^/\s:@]+(?::[^/\s@]*)?@/gu, "$1").trim().slice(0, 500);
+  return text
+    .replace(/(https?:\/\/)[^/\s:@]+(?::[^/\s@]*)?@/gu, "$1")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{12,}/giu, "$1[REDACTED]")
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,})\b/gu, "[REDACTED]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/gu, "[REDACTED]")
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu, "[REDACTED]")
+    .replace(
+      /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret)["']?\s*[:=]\s*["']?)[^\s,"'}]+/giu,
+      "$1[REDACTED]",
+    )
+    .replace(/\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD))=([^\s]+)/gu, "$1=[REDACTED]")
+    .trim()
+    .slice(0, 500);
 }
 
 function errorText(error: unknown): string {
@@ -199,13 +211,27 @@ export class NativeTurnBaselines {
   }
 
   private async snapshot(workspace: string): Promise<NativeTurnSnapshot> {
-    if (this.active >= SNAPSHOTS_AT_ONCE) await new Promise<void>((resolve) => this.waiting.push(resolve));
-    this.active += 1;
+    await this.acquire();
     try {
       return await this.snapshotTree(workspace);
     } finally {
-      this.active -= 1;
-      this.waiting.shift()?.();
+      this.release();
     }
+  }
+
+  private acquire(): Promise<void> {
+    if (this.active < SNAPSHOTS_AT_ONCE) {
+      this.active += 1;
+      return Promise.resolve();
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.waiting.push(resolve);
+    return promise;
+  }
+
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.active -= 1;
   }
 }

@@ -166,10 +166,11 @@ export class AcpClient {
       this.buffer = "";
       return;
     }
+    let start = 0;
     let at: number;
-    while ((at = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, at).trim();
-      this.buffer = this.buffer.slice(at + 1);
+    while ((at = this.buffer.indexOf("\n", start)) >= 0) {
+      const line = this.buffer.slice(start, at).trim();
+      start = at + 1;
       if (!line) continue;
       let message: unknown;
       try {
@@ -181,6 +182,7 @@ export class AcpClient {
       if (!message || typeof message !== "object" || Array.isArray(message)) continue;
       this.dispatch(message as Record<string, unknown>);
     }
+    if (start > 0) this.buffer = this.buffer.slice(start);
   }
 
   private dispatch(message: Record<string, unknown>): void {

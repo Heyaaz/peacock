@@ -2121,6 +2121,36 @@
   border-radius: 0;
   box-shadow: none;
 }
+.terminal-pane--ghostty .wterm .term-row,
+.terminal-pane--ghostty .wterm .term-size-probe {
+  letter-spacing: var(--term-native-spacing, 0px);
+}
+.terminal-pane--ghostty .wterm .term-wide {
+  text-align: center;
+  letter-spacing: 0;
+}
+.terminal-pane--ghostty .wterm .term-preedit {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  width: max-content;
+  height: var(--term-row-height);
+  color: var(--term-preedit-fg);
+  background: var(--term-preedit-bg);
+  text-decoration: underline;
+  text-decoration-thickness: max(1px, var(--term-device-pixel, 1px));
+  pointer-events: none;
+}
+.terminal-pane--ghostty .wterm[data-preedit] textarea {
+  opacity: 0 !important;
+}
+.terminal-pane--ghostty .wterm[data-preedit] .term-cursor {
+  outline: none !important;
+  box-shadow: none !important;
+  background: var(--term-cell-bg, transparent) !important;
+  color: var(--term-cell-fg, inherit) !important;
+  animation: none !important;
+}
 .terminal-pane[data-terminal-theme] .terminal-pane__host .xterm {
   padding: var(--terminal-padding, 8px);
 }

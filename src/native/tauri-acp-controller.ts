@@ -3,6 +3,7 @@ import type {
   AgentConfigOption,
   AgentEvent,
   AgentSession,
+  ArtifactContent,
   BackendConnection,
   ChatMessage,
   CreateSessionInput,
@@ -34,6 +35,7 @@ import { launchOptions } from "../../shared/agent-launch";
 import { isDefaultSessionTitle } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
 import { selectTranscriptPage } from "../../shared/transcript-page";
+import { resolveTranscriptBodyArtifact } from "../../shared/transcript-body-preview";
 import { clockLabel } from "../../shared/omp-rpc/transcript-records";
 import {
   nativeGitCommit,
@@ -46,6 +48,7 @@ import {
   nativeWorkspaceFiles,
   parseNativeError,
 } from "./native-bridge";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 import { checkedAbsoluteWorkspace, checkedWorktreeBranch, createNativeWorktree } from "./native-worktree";
 import { discardNativeSessionWorktree } from "./native-session-worktree";
 import type { NativeCommandRulesStore } from "./command-rules-store";
@@ -83,6 +86,36 @@ export interface ResolvedMessageInput {
   files: Array<Omit<FileAttachment, "token"> & { nativePath?: string }>;
 }
 
+export interface AcpFsProvider {
+  readTextFile(path: string): Promise<string>;
+  writeTextFile(path: string, content: string): Promise<void>;
+}
+
+export interface AcpTerminalCreateRequest {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  outputByteLimit: number;
+}
+
+export interface AcpTerminalOutput {
+  output: string;
+  truncated: boolean;
+  exitStatus?: { exitCode: number | null; signal: string | null };
+}
+
+export interface AcpTerminalConnection {
+  output(): AcpTerminalOutput | Promise<AcpTerminalOutput>;
+  waitForExit(): Promise<{ exitCode: number | null; signal: string | null }>;
+  kill(): Promise<void> | void;
+  release(): Promise<void> | void;
+}
+
+export interface AcpTerminalProvider {
+  create(request: AcpTerminalCreateRequest): Promise<AcpTerminalConnection> | AcpTerminalConnection;
+}
+
 export interface AntigravityAcpControllerOptions {
   store: NativeAcpSessionStore;
   detect(): Promise<AcpAvailability>;
@@ -90,6 +123,42 @@ export interface AntigravityAcpControllerOptions {
   emit(event: AgentEvent): void;
   log?(message: string, error?: unknown): void;
   commandRules?: NativeCommandRulesStore;
+  startStepTimeoutMs?: number;
+  fs?: AcpFsProvider;
+  terminal?: AcpTerminalProvider;
+  workspaceExists?(workspace: string): Promise<boolean>;
+  confirm?: NativeConfirm;
+}
+
+const START_STEP_TIMEOUT_MS = 20_000;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const DEFAULT_TERMINAL_OUTPUT_LIMIT = 1024 * 1024;
+
+function withinStep<T>(work: Promise<T>, label: string, timeoutMs: number, onLate?: (value: T) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      settled = true;
+      reject(new Error(`${label}이(가) ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않았습니다.`));
+    }, timeoutMs);
+    work.then(
+      (value) => {
+        if (settled) {
+          onLate?.(value);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 function unsupported(what: string, sessionId: string): Error {
@@ -149,6 +218,7 @@ interface AcpChat {
   starting?: Promise<AcpClient>;
   acpSessionId?: string;
   items: TranscriptItem[];
+  itemIndex: Map<string, number>;
   messages: Map<string, ChatMessage>;
   thoughts: Map<string, ThoughtActivity>;
   tools: Map<string, ToolActivity>;
@@ -171,6 +241,7 @@ interface AcpChat {
   streamingMessages: Set<string>;
   streamingThoughts: Set<string>;
   pending: Map<string, PendingApproval>;
+  terminals: Map<string, AcpTerminalConnection>;
   queued: ResolvedMessageInput[];
   elicit: Map<string, PendingAsk>;
   askSeq: number;
@@ -465,6 +536,13 @@ export class AntigravityAcpController {
   async createSession(input: CreateSessionInput): Promise<AgentSession> {
     if ((input.agentKind ?? "antigravity") !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
     const workspace = checkedAbsoluteWorkspace(input.workspace);
+    if (workspace.split("/").some((segment) => segment.toLowerCase().endsWith(".asar")))
+      throw new Error("Workspace must be an existing folder");
+    const exists = await (
+      this.options.workspaceExists ??
+      ((path: string) => nativeWorkspaceFiles(path, 1).then(() => true, () => false))
+    )(workspace);
+    if (!exists) throw new Error("Workspace must be an existing folder");
     if (input.isolation !== undefined && input.isolation !== "workspace" && input.isolation !== "worktree")
       throw new Error("Session isolation must be workspace or worktree");
     if (input.worktreePull !== undefined || input.worktreeBranchExisting !== undefined)
@@ -543,11 +621,42 @@ export class AntigravityAcpController {
     return revision === undefined || revision === 0 ? undefined : String(revision);
   }
 
+  async readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent> {
+    if (!/^[A-Za-z0-9._-]+$/u.test(artifactId)) throw new Error("Invalid artifact id");
+    if (!this.options.store.get(sessionId)) throw new Error(`Unknown session: ${sessionId}`);
+    const items = this.chats.get(sessionId)?.items ?? [];
+    const synthetic = resolveTranscriptBodyArtifact(sessionId, artifactId, items);
+    if (synthetic) return synthetic;
+    const item = items.find(
+      (candidate): candidate is ToolActivity =>
+        candidate.kind === "tool" &&
+        (candidate.inputArtifactId === artifactId || candidate.outputArtifactId === artifactId),
+    );
+    if (!item) throw new Error(`Artifact not found: ${artifactId}`);
+    const body =
+      item.outputArtifactId === artifactId
+        ? item.output ?? ""
+        : item.inputArtifactId === artifactId
+          ? item.command ?? ""
+          : item.output ?? item.command ?? "";
+    return {
+      artifactId,
+      text: body,
+      complete: true,
+      totalBytes: new TextEncoder().encode(body).length,
+    };
+  }
+
   watchTranscripts(): void {}
 
   async refreshSessionContext(sessionId: string): Promise<void> {
     if (!this.options.store.get(sessionId)) return;
-    await this.ensureProcess(sessionId);
+    try {
+      await this.ensureProcess(sessionId);
+    } catch (error) {
+      this.reportStartFailure(sessionId, error);
+      throw error;
+    }
     this.emitConfig(sessionId);
     this.emitCommands(sessionId);
   }
@@ -664,6 +773,108 @@ export class AntigravityAcpController {
         }));
     }
     chat.elicit.clear();
+  }
+
+  private async readTextFile(request: unknown): Promise<{ content: string }> {
+    const value = record(request);
+    const file = text(value.path);
+    if (!file || !file.startsWith("/")) throw new AcpError("File path must be absolute", -32602);
+    if (!this.options.fs) throw new AcpError("File access is unavailable", -32603);
+    const body = await this.options.fs.readTextFile(file);
+    if (new TextEncoder().encode(body).length > MAX_FILE_BYTES) throw new AcpError("File is too large", -32602);
+    const line = typeof value.line === "number" && Number.isFinite(value.line) ? value.line : undefined;
+    const limit = typeof value.limit === "number" && Number.isFinite(value.limit) ? value.limit : undefined;
+    if (line === undefined && limit === undefined) return { content: body };
+    const lines = body.split("\n");
+    const from = Math.max(0, (line ?? 1) - 1);
+    const to = limit === undefined ? lines.length : from + Math.max(0, limit);
+    return { content: lines.slice(from, to).join("\n") };
+  }
+
+  private async writeTextFile(request: unknown): Promise<Record<string, never>> {
+    const value = record(request);
+    const file = text(value.path);
+    const content = text(value.content);
+    if (!file || !file.startsWith("/") || content === undefined)
+      throw new AcpError("File path and content are required", -32602);
+    if (!this.options.fs) throw new AcpError("File access is unavailable", -32603);
+    await this.options.fs.writeTextFile(file, content);
+    return {};
+  }
+
+  private async createTerminal(sessionId: string, request: unknown): Promise<{ terminalId: string }> {
+    const value = record(request);
+    const command = text(value.command);
+    if (!command) throw new AcpError("Terminal command is required", -32602);
+    const args = Array.isArray(value.args) ? value.args.filter((arg): arg is string => typeof arg === "string") : [];
+    const cwd = text(value.cwd);
+    if (cwd !== undefined && !cwd.startsWith("/")) throw new AcpError("Terminal cwd must be absolute", -32602);
+    const env: Record<string, string> = {};
+    if (Array.isArray(value.env)) {
+      for (const entry of value.env) {
+        const variable = record(entry);
+        if (typeof variable.name === "string" && typeof variable.value === "string") env[variable.name] = variable.value;
+      }
+    }
+    const outputByteLimit =
+      typeof value.outputByteLimit === "number" && value.outputByteLimit > 0
+        ? Math.floor(value.outputByteLimit)
+        : DEFAULT_TERMINAL_OUTPUT_LIMIT;
+    if (!this.options.terminal) throw new AcpError("Terminal access is unavailable", -32603);
+    const chat = this.chatFor(sessionId);
+    const connection = await this.options.terminal.create({
+      command,
+      args,
+      cwd: cwd ?? chat.record.workspace,
+      env,
+      outputByteLimit,
+    });
+    const terminalId = crypto.randomUUID();
+    chat.terminals.set(terminalId, connection);
+    return { terminalId };
+  }
+
+  private async terminalOutput(sessionId: string, request: unknown): Promise<AcpTerminalOutput> {
+    const value = record(request);
+    const connection = this.chatFor(sessionId).terminals.get(text(value.terminalId) ?? "");
+    if (!connection) throw new AcpError("Terminal not found", -32002);
+    return connection.output();
+  }
+
+  private waitForTerminalExit(
+    sessionId: string,
+    request: unknown,
+  ): Promise<{ exitCode: number | null; signal: string | null }> {
+    const value = record(request);
+    const connection = this.chatFor(sessionId).terminals.get(text(value.terminalId) ?? "");
+    if (!connection) return Promise.reject(new AcpError("Terminal not found", -32002));
+    return connection.waitForExit();
+  }
+
+  private async killTerminal(sessionId: string, request: unknown): Promise<Record<string, never>> {
+    const value = record(request);
+    const connection = this.chatFor(sessionId).terminals.get(text(value.terminalId) ?? "");
+    if (!connection) throw new AcpError("Terminal not found", -32002);
+    await connection.kill();
+    return {};
+  }
+
+  private async releaseTerminal(sessionId: string, request: unknown): Promise<Record<string, never>> {
+    const value = record(request);
+    const chat = this.chatFor(sessionId);
+    const terminalId = text(value.terminalId) ?? "";
+    const connection = chat.terminals.get(terminalId);
+    if (!connection) return {};
+    chat.terminals.delete(terminalId);
+    await connection.release();
+    return {};
+  }
+
+  private stopTerminals(chat: AcpChat): void {
+    for (const connection of chat.terminals.values()) {
+      void Promise.resolve(connection.kill()).catch((error: unknown) => this.log(`${chat.record.id}: terminal kill failed`, error));
+    }
+    chat.terminals.clear();
   }
 
   async markSessionRead(sessionId: string): Promise<void> {
@@ -801,7 +1012,10 @@ export class AntigravityAcpController {
   }
 
   async pushChanges(sessionId: string): Promise<GitStatusSnapshot> {
-    return nativeGitPush(this.workspaceOf(sessionId)).catch((error: unknown) => {
+    const workspace = this.workspaceOf(sessionId);
+    if (!(await confirmed(this.options.confirm ?? nativeConfirm, "커밋을 push할까요?", workspace)))
+      throw new Error("Operation cancelled");
+    return nativeGitPush(workspace).catch((error: unknown) => {
       throw parseNativeError(error);
     });
   }
@@ -869,9 +1083,12 @@ export class AntigravityAcpController {
 
   private async startProcess(sessionId: string): Promise<AcpClient> {
     const chat = this.chatFor(sessionId);
-    const agent = await this.options.detect();
+    const stepTimeout = this.options.startStepTimeoutMs ?? START_STEP_TIMEOUT_MS;
+    const agent = await withinStep(this.options.detect(), "agy 설치 확인", stepTimeout);
     if (!agent.installed) throw new Error(`Antigravity: ${agent.reason ?? "not installed"}`);
-    const child = await this.options.spawn(sessionId, chat.record.workspace);
+    const child = await withinStep(this.options.spawn(sessionId, chat.record.workspace), "agy 실행", stepTimeout, (late) => {
+      late.kill();
+    });
     const client = new AcpClient(child, {
       log: (message, error) => this.log(`${sessionId}: ${message}`, error),
       onExit: (info) => this.onProcessExit(sessionId, client, info),
@@ -883,15 +1100,23 @@ export class AntigravityAcpController {
     client.onRequest(async (method, params, id) => {
       if (method === "session/request_permission") return this.onPermissionRequest(sessionId, client, params as AcpRequestPermissionRequest);
       if (method === "elicitation/create") return this.onElicitation(sessionId, client, params as AcpRequestElicitation, id);
+      if (method === "fs/read_text_file") return this.readTextFile(params);
+      if (method === "fs/write_text_file") return this.writeTextFile(params);
+      if (method === "terminal/create") return this.createTerminal(sessionId, params);
+      if (method === "terminal/output") return this.terminalOutput(sessionId, params);
+      if (method === "terminal/wait_for_exit") return this.waitForTerminalExit(sessionId, params);
+      if (method === "terminal/kill") return this.killTerminal(sessionId, params);
+      if (method === "terminal/release") return this.releaseTerminal(sessionId, params);
       throw new AcpError(`Unsupported client method: ${method}`, -32601);
     });
     this.setStatus(sessionId, "idle");
     try {
+      const fsAvailable = Boolean(this.options.fs);
       const init = await client.request<AcpInitializeResult>("initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
+          fs: { readTextFile: fsAvailable, writeTextFile: fsAvailable },
+          terminal: Boolean(this.options.terminal),
           elicitation: { form: {} },
         },
         clientInfo: { name: "Peacock" },
@@ -902,6 +1127,7 @@ export class AntigravityAcpController {
       if (chat.record.acpSessionId) {
         const previous = chat.items;
         chat.items = [];
+        chat.itemIndex.clear();
         chat.messages.clear();
         chat.thoughts.clear();
         chat.tools.clear();
@@ -917,10 +1143,14 @@ export class AntigravityAcpController {
           this.applySessionState(chat, loaded);
         } catch (error) {
           chat.items = previous;
+          chat.itemIndex.clear();
           chat.messages.clear();
           chat.thoughts.clear();
           chat.tools.clear();
-          for (const item of previous) this.indexItem(chat, item);
+          for (const [index, item] of previous.entries()) {
+            chat.itemIndex.set(item.id, index);
+            this.indexItem(chat, item);
+          }
           if (!(error instanceof AcpError && error.code === -32002)) {
             this.log(`could not load ${sessionId}`, error);
             throw error;
@@ -974,6 +1204,7 @@ export class AntigravityAcpController {
     chat.pending.clear();
     chat.queued = [];
     this.cancelQuestions(chat);
+    this.stopTerminals(chat);
     for (const id of chat.streamingMessages) {
       const message = chat.messages.get(id);
       if (message) this.setItem(chat, { ...message, streaming: false });
@@ -1021,7 +1252,7 @@ export class AntigravityAcpController {
       case "available_commands_update":
         if (Array.isArray(update.availableCommands)) {
           chat.commands = update.availableCommands.map((command) => availableCommand(command));
-          this.emitCommands(sessionId);
+          if (!chat.replaying) this.emitCommands(sessionId);
         }
         return;
       case "session_info_update": {
@@ -1030,7 +1261,7 @@ export class AntigravityAcpController {
         if (title && record && isDefaultSessionTitle(record.title)) {
           this.options.store.rename(sessionId, title);
           chat.record.title = title;
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) this.emitUpdated(sessionId);
         }
         return;
       }
@@ -1039,22 +1270,28 @@ export class AntigravityAcpController {
           chat.mode = update.currentModeId;
           const mode = chat.configs.find((entry) => entry.category === "mode" || entry.id === "mode");
           if (mode) mode.currentValue = update.currentModeId;
-          this.emitConfig(sessionId);
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) {
+            this.emitConfig(sessionId);
+            this.emitUpdated(sessionId);
+          }
         }
         return;
       case "config_option_update":
         if (Array.isArray(update.configOptions)) {
           chat.configs = update.configOptions;
-          this.emitConfig(sessionId);
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) {
+            this.emitConfig(sessionId);
+            this.emitUpdated(sessionId);
+          }
         }
         return;
       case "usage_update":
         if (typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
           chat.usage = { used: update.used, size: update.size };
-          this.bump(sessionId);
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) {
+            this.bump(sessionId);
+            this.emitUpdated(sessionId);
+          }
         }
         return;
       case "notice":
@@ -1082,7 +1319,7 @@ export class AntigravityAcpController {
     if (existing) {
       const next: ChatMessage = { ...existing, content: existing.content + block.text, streaming: live };
       this.setItem(chat, next);
-      if (role === "assistant")
+      if (role === "assistant" && !chat.replaying)
         this.options.emit({ type: "message.delta", sessionId: chat.record.id, messageId: id, delta: block.text, streaming: live });
       return;
     }
@@ -1115,7 +1352,8 @@ export class AntigravityAcpController {
     if (existing) {
       const next: ThoughtActivity = { ...existing, content: existing.content + block.text, streaming: live };
       this.setItem(chat, next);
-      this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: block.text, streaming: live });
+      if (!chat.replaying)
+        this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: block.text, streaming: live });
       return;
     }
     if (chat.currentThought && chat.currentThought !== id) this.settleThought(chat, chat.currentThought);
@@ -1166,11 +1404,13 @@ export class AntigravityAcpController {
       ...(known?.permissionOptions ? { permissionOptions: known.permissionOptions } : {}),
     };
     chat.tools.set(rowId, row);
-    const index = chat.items.findIndex((item) => item.id === rowId);
-    if (index >= 0) {
+    const index = chat.itemIndex.get(rowId);
+    if (index !== undefined) {
       chat.items[index] = row;
-      this.bump(chat.record.id);
-      this.options.emit({ type: "tool.updated", tool: row });
+      if (!chat.replaying) {
+        this.bump(chat.record.id);
+        this.options.emit({ type: "tool.updated", tool: row });
+      }
     } else {
       if (chat.working) this.landSteers(chat);
       this.appendItem(chat, row);
@@ -1189,7 +1429,7 @@ export class AntigravityAcpController {
     };
     this.setItem(chat, plan);
     chat.plan = plan;
-    this.options.emit({ type: "plan.updated", plan });
+    if (!chat.replaying) this.options.emit({ type: "plan.updated", plan });
   }
 
   private settleMessage(chat: AcpChat, id: string): void {
@@ -1198,7 +1438,7 @@ export class AntigravityAcpController {
     const settled: ChatMessage = { ...message, streaming: false };
     this.setItem(chat, settled);
     chat.streamingMessages.delete(id);
-    this.options.emit({ type: "message.updated", message: settled });
+    if (!chat.replaying) this.options.emit({ type: "message.updated", message: settled });
   }
 
   private settleThought(chat: AcpChat, id: string): void {
@@ -1207,8 +1447,10 @@ export class AntigravityAcpController {
     const settled: ThoughtActivity = { ...thought, streaming: false };
     this.setItem(chat, settled);
     chat.streamingThoughts.delete(id);
-    this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: "", streaming: false });
-    this.bump(chat.record.id);
+    if (!chat.replaying) {
+      this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: "", streaming: false });
+      this.bump(chat.record.id);
+    }
   }
 
 
@@ -1603,6 +1845,7 @@ export class AntigravityAcpController {
       chat = {
         record,
         items: [],
+        itemIndex: new Map(),
         messages: new Map(),
         thoughts: new Map(),
         tools: new Map(),
@@ -1618,6 +1861,7 @@ export class AntigravityAcpController {
         streamingMessages: new Set(),
         streamingThoughts: new Set(),
         pending: new Map(),
+        terminals: new Map(),
         queued: [],
         elicit: new Map(),
         askSeq: 0,
@@ -1640,18 +1884,24 @@ export class AntigravityAcpController {
   }
 
   private appendItem(chat: AcpChat, item: TranscriptItem): void {
+    chat.itemIndex.set(item.id, chat.items.length);
     chat.items.push(item);
     this.indexItem(chat, item);
-    this.bump(chat.record.id);
-    if (!chat.replaying) this.options.emit({ type: "transcript.appended", item });
+    if (!chat.replaying) {
+      this.bump(chat.record.id);
+      this.options.emit({ type: "transcript.appended", item });
+    }
   }
 
   private setItem(chat: AcpChat, item: TranscriptItem): void {
-    const at = chat.items.findIndex((entry) => entry.id === item.id);
-    if (at >= 0) chat.items[at] = item;
-    else chat.items.push(item);
+    const at = chat.itemIndex.get(item.id);
+    if (at !== undefined) chat.items[at] = item;
+    else {
+      chat.itemIndex.set(item.id, chat.items.length);
+      chat.items.push(item);
+    }
     this.indexItem(chat, item);
-    this.bump(chat.record.id);
+    if (!chat.replaying) this.bump(chat.record.id);
   }
 
   private updateTool(chat: AcpChat, toolId: string, change: (tool: ToolActivity) => ToolActivity): void {
@@ -1661,6 +1911,18 @@ export class AntigravityAcpController {
     chat.tools.set(toolId, next);
     this.setItem(chat, next);
     this.options.emit({ type: "tool.updated", tool: next });
+  }
+
+  private reportStartFailure(sessionId: string, error: unknown): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    const reason = error instanceof Error ? error.message : String(error);
+    const content = `Antigravity를 시작하지 못했습니다: ${reason}`;
+    this.log(`${sessionId}: start failed`, error);
+    const last = chat.items.at(-1);
+    if (last?.kind === "notice" && last.content === content) return;
+    this.addNotice(chat, "Antigravity", content, "warning");
+    this.emitUpdated(sessionId);
   }
 
   private addNotice(chat: AcpChat, title: string, content: string, tone: NoticeActivity["tone"]): void {
@@ -1678,6 +1940,7 @@ export class AntigravityAcpController {
 
   private stopProcess(sessionId: string): void {
     const chat = this.chats.get(sessionId);
+    if (chat) this.stopTerminals(chat);
     chat?.client?.close();
     if (chat) chat.client = undefined;
   }

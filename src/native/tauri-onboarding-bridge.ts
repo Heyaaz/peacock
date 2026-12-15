@@ -29,6 +29,7 @@ import {
   nativeStoreWrite,
   parseNativeError,
 } from "./native-bridge";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 
 const ONBOARDING_EVENT = "native:onboarding";
 const STATE_FILE = "onboarding.json";
@@ -57,6 +58,8 @@ export interface NativeOnboardingOptions {
   invokeNative?: typeof invoke;
   listenNative?: (handler: (payload: unknown) => void) => Promise<UnlistenFn>;
   locateGjc?: () => Promise<string | undefined>;
+  reconnect?: () => Promise<void>;
+  confirm?: NativeConfirm;
   smokeMode?: () => Promise<boolean>;
   readStore?: (name: string) => Promise<string | null>;
   writeStore?: (name: string, content: string) => Promise<void>;
@@ -76,6 +79,7 @@ export function createTauriOnboardingBridge(
   const smokeMode = options.smokeMode ?? nativeSmokeMode;
   const readStore = options.readStore ?? nativeStoreRead;
   const writeStore = options.writeStore ?? nativeStoreWrite;
+  const ask = options.confirm ?? nativeConfirm;
   let state: OnboardingState | undefined;
   let stateLoading: Promise<OnboardingState> | undefined;
   const listeners = new Set<(event: OnboardingEvent) => void>();
@@ -280,10 +284,13 @@ export function createTauriOnboardingBridge(
     },
     async installGjc(): Promise<{ version: string }> {
       if (await locateGjc()) throw new Error("GJC is already installed");
+      if (!(await confirmed(ask, "GJC를 설치할까요?", "GJC CLI를 다운로드해 설치합니다.")))
+        throw new Error("Operation cancelled");
       await ensureListener();
       try {
         const raw = await invokeNative<unknown>("native_install_gjc", {});
         const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+        await options.reconnect?.().catch(() => undefined);
         return { version: typeof record.version === "string" ? record.version : "" };
       } catch (error) {
         throw parseNativeError(error);
@@ -357,23 +364,30 @@ export function createTauriOnboardingBridge(
         void invokeNative("native_onboarding_signin_start", {
           executable,
           provider: provider.id,
-        }).catch((error) => {
-          if (activeSignIn === session) activeSignIn = undefined;
-          if (session.timer) {
-            clearTimeout(session.timer);
-            session.timer = undefined;
-          }
-          rejectOutcome(
-            session.cancelled || cancelRequested
-              ? new Error("Sign-in cancelled")
-              : parseNativeError(error),
-          );
-        });
+        })
+          .then(() => {
+            if (session.cancelled || cancelRequested)
+              void invokeNative("native_onboarding_signin_cancel", {}).catch(() => undefined);
+          })
+          .catch((error) => {
+            if (activeSignIn === session) activeSignIn = undefined;
+            if (session.timer) {
+              clearTimeout(session.timer);
+              session.timer = undefined;
+            }
+            rejectOutcome(
+              session.cancelled || cancelRequested
+                ? new Error("Sign-in cancelled")
+                : parseNativeError(error),
+            );
+          });
         await finished;
+        if (cancelRequested) throw new Error("Sign-in cancelled");
         if (switchModel) {
           await options.applyModelPreset(provider.preset);
           switchedModel = true;
         }
+        if (cancelRequested) throw new Error("Sign-in cancelled");
         await saveState({ onboarded: true });
         return { switchedModel };
       } finally {

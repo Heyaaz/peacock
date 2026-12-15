@@ -146,21 +146,37 @@ describe("createTauriManagementBridge", () => {
 
   it("builds usage reports from sqlite rows", async () => {
     const runGjc = vi.fn(async () => JSON.stringify(snapshotOutputs["stats --json"]));
-    const sqliteJson = vi.fn(async () => [
-      {
-        day: "2026-12-10",
-        group_key: "provider-a/model-a",
-        group_name: "model-a",
-        requests: 2,
-        failed_requests: 0,
-        input_tokens: 10,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        output_tokens: 5,
-        total_tokens: 15,
-        cost: 0.1,
-      },
-    ]);
+    const columns = [
+      "timestamp",
+      "stop_reason",
+      "input_tokens",
+      "output_tokens",
+      "cache_read_tokens",
+      "cache_write_tokens",
+      "total_tokens",
+      "cost_total",
+      "provider",
+      "model",
+    ].map((name) => ({ name }));
+    const sqliteJson = vi.fn(async (_db: string, sql: string) =>
+      sql.startsWith("PRAGMA")
+        ? columns
+        : [
+            {
+              day: "2026-12-10",
+              group_key: "provider-a/model-a",
+              group_name: "model-a",
+              requests: 2,
+              failed_requests: 0,
+              input_tokens: 10,
+              cache_read_tokens: 0,
+              cache_write_tokens: 0,
+              output_tokens: 5,
+              total_tokens: 15,
+              cost: 0.1,
+            },
+          ],
+    );
     const bridge = createTauriManagementBridge({
       runGjc,
       statsDbPath: async () => "/Users/test/.gjc/stats.db",
@@ -176,9 +192,60 @@ describe("createTauriManagementBridge", () => {
     if (!report.available) return;
     expect(report.totals.requests).toBe(2);
     expect(report.groups[0]).toMatchObject({ key: "provider-a/model-a", name: "model-a" });
-    const sql = (sqliteJson.mock.calls[0] as unknown as [string, string])[1];
+    const sql = sqliteJson.mock.calls.find((call) => !call[1].startsWith("PRAGMA"))?.[1] ?? "";
     expect(sql).toContain("FROM messages");
     expect(sql).not.toContain("?");
+  });
+
+  it("reports a schema problem when the messages table or a column is missing", async () => {
+    const missingTable = createTauriManagementBridge({
+      runGjc: async () => "{}",
+      statsDbPath: async () => "/Users/test/.gjc/stats.db",
+      sqliteJson: (async () => []) as unknown as <T = unknown>(dbPath: string, sql: string) => Promise<T>,
+      now: () => Date.UTC(2026, 11, 15, 12),
+    });
+    await expect(
+      missingTable.getUsageReport("/work/project", { range: "7d", interval: "day", groupBy: "model" }),
+    ).resolves.toEqual({ available: false, reason: "schema", detail: "messages table not found" });
+    const missingColumn = createTauriManagementBridge({
+      runGjc: async () => "{}",
+      statsDbPath: async () => "/Users/test/.gjc/stats.db",
+      sqliteJson: (async (_db: string, sql: string) =>
+        sql.startsWith("PRAGMA")
+          ? ["timestamp", "stop_reason", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "total_tokens", "cost_total", "provider", "model"].map((name) => ({ name }))
+          : []) as unknown as <T = unknown>(dbPath: string, sql: string) => Promise<T>,
+      now: () => Date.UTC(2026, 11, 15, 12),
+    });
+    await expect(
+      missingColumn.getUsageReport("/work/project", { range: "7d", interval: "day", groupBy: "agent" }),
+    ).resolves.toEqual({ available: false, reason: "schema", detail: "messages is missing agent" });
+  });
+
+  it("deduplicates concurrent usage syncs", async () => {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let statsCalls = 0;
+    const bridge = createTauriManagementBridge({
+      runGjc: async () => {
+        statsCalls += 1;
+        await gate;
+        return JSON.stringify(snapshotOutputs["stats --json"]);
+      },
+      statsDbPath: async () => "/Users/test/.gjc/stats.db",
+      sqliteJson: (async (_db: string, sql: string) =>
+        sql.startsWith("PRAGMA")
+          ? ["timestamp", "stop_reason", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "total_tokens", "cost_total", "provider", "model"].map((name) => ({ name }))
+          : []) as unknown as <T = unknown>(dbPath: string, sql: string) => Promise<T>,
+      now: () => Date.UTC(2026, 11, 15, 12),
+    });
+    const query = { range: "7d", interval: "day", groupBy: "model" } as const;
+    const first = bridge.getUsageReport("/work/project", query);
+    const second = bridge.getUsageReport("/work/project", query);
+    release();
+    await Promise.all([first, second]);
+    expect(statsCalls).toBe(1);
   });
 
   it("degrades to no-database when the GJC stats database is absent", async () => {

@@ -38,6 +38,8 @@ const STDERR_TAIL_LIMIT: usize = 4000;
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
+const READER_DRAIN_GRACE: Duration = Duration::from_millis(300);
+const SHUTDOWN_WAIT_GRACE: Duration = Duration::from_secs(4);
 
 #[derive(Serialize)]
 struct NativeSession {
@@ -143,6 +145,27 @@ impl Session {
     }
 }
 
+async fn wait_for_exit(session: &Session) {
+    loop {
+        let notified = session.exit_notify.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
+        if session.exited_code().is_some() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn drain_reader(mut handle: tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(READER_DRAIN_GRACE, &mut handle)
+        .await
+        .is_err()
+    {
+        handle.abort();
+    }
+}
+
 struct AppState {
     sessions: StdMutex<HashMap<String, Arc<Session>>>,
     next_session: AtomicU64,
@@ -202,11 +225,26 @@ impl AppState {
         self.sessions.lock().ok().and_then(|mut map| map.remove(id))
     }
 
-    fn shutdown(&self) {
-        if let Ok(mut map) = self.sessions.lock() {
-            for (_, session) in map.drain() {
-                let _ = session.kill_tx.send(true);
+    fn shutdown_and_wait(&self, grace: Duration) {
+        let sessions: Vec<Arc<Session>> = match self.sessions.lock() {
+            Ok(mut map) => map.drain().map(|(_, session)| session).collect(),
+            Err(_) => return,
+        };
+        if sessions.is_empty() {
+            return;
+        }
+        for session in &sessions {
+            let _ = session.kill_tx.send(true);
+        }
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if sessions
+                .iter()
+                .all(|session| session.exited_code().is_some())
+            {
+                return;
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -254,11 +292,22 @@ fn home_dir() -> Option<PathBuf> {
 
 const LOGIN_PATH_START: &str = "__PEACOCK_PATH_START__";
 const LOGIN_PATH_END: &str = "__PEACOCK_PATH_END__";
+const LOGIN_PATH_TIMEOUT: Duration = Duration::from_secs(3);
+const FALLBACK_UTF8_LOCALE: &str = "en_US.UTF-8";
 
 static LOGIN_SHELL_PATH: LazyLock<Option<String>> = LazyLock::new(resolve_login_shell_path);
 
 pub(crate) fn login_shell_path() -> Option<String> {
     LOGIN_SHELL_PATH.clone()
+}
+
+fn terminate_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn resolve_login_shell_path() -> Option<String> {
@@ -272,14 +321,27 @@ fn resolve_login_shell_path() -> Option<String> {
     let script = format!(
         "printf '\\n{LOGIN_PATH_START}\\n%s\\n{LOGIN_PATH_END}\\n' \"$PATH\""
     );
-    let mut child = std::process::Command::new(&shell)
+    let mut command = std::process::Command::new(&shell);
+    if let Some(home) = home_dir() {
+        command.current_dir(home);
+    }
+    command
         .args(["-l", "-i", "-c", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .env_clear()
+        .envs(login_shell_probe_environment());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().ok()?;
+    let Some(mut stdout) = child.stdout.take() else {
+        terminate_child(&mut child);
+        return None;
+    };
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         use std::io::Read;
@@ -287,18 +349,17 @@ fn resolve_login_shell_path() -> Option<String> {
         let _ = stdout.by_ref().take(256 * 1024).read_to_end(&mut buffer);
         let _ = sender.send(buffer);
     });
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LOGIN_PATH_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_child(&mut child);
                 break;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(_) => {
-                let _ = child.kill();
+                terminate_child(&mut child);
                 break;
             }
         }
@@ -360,16 +421,64 @@ pub(crate) fn runtime_path(base: &str, home: Option<&Path>) -> String {
     entries.join(":")
 }
 
-pub(crate) fn omp_child_environment() -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+fn login_shell_probe_environment_from(
+    source: impl IntoIterator<Item = (OsString, OsString)>,
+    base_path: &str,
+    home: Option<&Path>,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = source
+        .into_iter()
         .filter(|(key, _)| key.to_str().is_some_and(is_core_env_name))
         .collect();
+    env.push((
+        OsString::from("PATH"),
+        OsString::from(runtime_path(base_path, home)),
+    ));
+    env.push((OsString::from("GAJAE_PATH_PROBE"), OsString::from("1")));
+    env
+}
+
+fn login_shell_probe_environment() -> Vec<(OsString, OsString)> {
+    login_shell_probe_environment_from(
+        std::env::vars_os(),
+        &std::env::var("PATH").unwrap_or_default(),
+        home_dir().as_deref(),
+    )
+}
+
+fn child_environment_from(
+    source: impl IntoIterator<Item = (OsString, OsString)>,
+    base_path: &str,
+    home: Option<&Path>,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = source
+        .into_iter()
+        .filter(|(key, _)| {
+            !key.to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("PATH"))
+        })
+        .collect();
+    let has_locale = env.iter().any(|(key, value)| {
+        matches!(key.to_str(), Some("LANG" | "LC_ALL" | "LC_CTYPE")) && !value.is_empty()
+    });
+    if !has_locale {
+        env.push((
+            OsString::from("LANG"),
+            OsString::from(FALLBACK_UTF8_LOCALE),
+        ));
+    }
+    env.push((
+        OsString::from("PATH"),
+        OsString::from(runtime_path(base_path, home)),
+    ));
+    env
+}
+
+pub(crate) fn omp_child_environment() -> Vec<(OsString, OsString)> {
     let base = login_shell_path()
         .or_else(|| std::env::var("PATH").ok())
         .unwrap_or_default();
-    let path = runtime_path(&base, home_dir().as_deref());
-    env.push((OsString::from("PATH"), OsString::from(path)));
-    env
+    child_environment_from(std::env::vars_os(), &base, home_dir().as_deref())
 }
 
 fn find_in_path_list(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
@@ -600,6 +709,13 @@ async fn native_start(
         }
         args.push(format!("--preset={preset}"));
     }
+    let (id, request_id) = {
+        let state = app.state::<AppState>();
+        let id = session_id
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| state.next_session_id());
+        (id, state.next_request_id())
+    };
     let mut child = Command::new(&program)
         .args(&args)
         .env_clear()
@@ -635,13 +751,6 @@ async fn native_start(
     if let Ok(mut slot) = handshake.ready.lock() {
         *slot = Some(ready_tx);
     }
-    let (id, request_id) = {
-        let state = app.state::<AppState>();
-        let id = session_id
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| state.next_session_id());
-        (id, state.next_request_id())
-    };
     let session = Arc::new(Session {
         pid,
         writer: Arc::new(AsyncMutex::new(Some(stdin))),
@@ -651,11 +760,22 @@ async fn native_start(
         exit_notify: Notify::new(),
         handshake: handshake.clone(),
     });
-    {
+    if let Some(previous) = app.state::<AppState>().remove_session(&id) {
+        let _ = previous.kill_tx.send(true);
+        let _ = tokio::time::timeout(SHUTDOWN_WAIT_GRACE, wait_for_exit(previous.as_ref())).await;
+    }
+    let replaced = {
         let state = app.state::<AppState>();
-        if let Ok(mut map) = state.sessions.lock() {
-            map.insert(id.clone(), session.clone());
+        let previous = if let Ok(mut map) = state.sessions.lock() {
+            map.insert(id.clone(), session.clone())
+        } else {
+            None
         };
+        previous
+    };
+    if let Some(previous) = replaced {
+        let _ = previous.kill_tx.send(true);
+        let _ = tokio::time::timeout(SHUTDOWN_WAIT_GRACE, wait_for_exit(previous.as_ref())).await;
     }
     let stdout_session = session.clone();
     let stdout_app = app.clone();
@@ -725,11 +845,14 @@ async fn native_start(
         let exit_result = match exited {
             Some(result) => Some(result),
             None => {
-                wait_session.writer.lock().await.take();
+                #[cfg(unix)]
                 if let Some(pid) = child.id() {
                     unsafe {
                         libc::kill(pid as libc::pid_t, libc::SIGTERM);
                     }
+                }
+                if let Ok(mut writer) = wait_session.writer.try_lock() {
+                    writer.take();
                 }
                 match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                     Ok(result) => Some(result),
@@ -744,12 +867,8 @@ async fn native_start(
             Some(Ok(status)) => status.code(),
             _ => None,
         };
-        let _ = stdout_handle.await;
-        let _ = stderr_handle.await;
-        if let Ok(mut slot) = wait_session.exit.lock() {
-            *slot = Some(ExitInfo { code });
-        }
-        wait_session.exit_notify.notify_one();
+        drain_reader(stdout_handle).await;
+        drain_reader(stderr_handle).await;
         let _ = wait_app.emit_to("main",
             "native:event",
             NativeEvent::Exited {
@@ -757,6 +876,10 @@ async fn native_start(
                 code,
             },
         );
+        if let Ok(mut slot) = wait_session.exit.lock() {
+            *slot = Some(ExitInfo { code });
+        }
+        wait_session.exit_notify.notify_waiters();
     });
 
     let failed_early = session.exited_code().is_some();
@@ -766,7 +889,7 @@ async fn native_start(
         tokio::select! {
             _ = ready_rx => true,
             _ = tokio::time::sleep(READY_TIMEOUT) => false,
-            _ = session.exit_notify.notified() => false,
+            _ = wait_for_exit(session.as_ref()) => false,
         }
     };
     if !ready_ok {
@@ -803,7 +926,7 @@ async fn native_start(
             let response = tokio::select! {
                 result = state_rx => result.ok(),
                 _ = tokio::time::sleep(STATE_TIMEOUT) => None,
-                _ = session.exit_notify.notified() => None,
+                _ = wait_for_exit(session.as_ref()) => None,
             };
             if let Ok(mut waiters) = handshake.responses.lock() {
                 waiters.remove(&request_id);
@@ -879,7 +1002,7 @@ async fn native_rpc(
                 tokio::time::sleep(Duration::from_millis(timeout)).await
             }
         } => Err(session.error("rpc_timeout", format!("RPC request timed out after {timeout} ms"))),
-        _ = session.exit_notify.notified() => {
+        _ = wait_for_exit(session.as_ref()) => {
             let code = session.exited_code().flatten();
             Err(session.error(
                 "session_exited",
@@ -980,6 +1103,73 @@ fn native_focus_main(app: AppHandle) -> Result<(), String> {
     window.set_focus().map_err(|error| error.to_string())
 }
 
+fn runtime_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(target_os = "windows") {
+        "win32"
+    } else if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "linux"
+    }
+}
+
+#[tauri::command]
+fn native_platform() -> String {
+    runtime_platform().to_string()
+}
+
+fn is_guarded_webview(label: &str) -> bool {
+    label == lifecycle::MAIN_WINDOW || label == "quick-input"
+}
+
+fn app_navigation_allowed(raw_url: &str, dev_server: bool) -> bool {
+    let Ok(url) = tauri::Url::parse(raw_url) else {
+        return false;
+    };
+    if url.scheme() == "tauri" {
+        return url.host_str() == Some("localhost");
+    }
+    if url.host_str() == Some("tauri.localhost") {
+        return matches!(url.scheme(), "http" | "https");
+    }
+    if url.scheme() == "about" && url.path() == "blank" {
+        return true;
+    }
+    if dev_server && url.scheme() == "http" {
+        let host = url.host_str().unwrap_or_default();
+        return (host == "127.0.0.1" || host == "localhost") && url.port() == Some(5173);
+    }
+    false
+}
+
+fn cleanup_background(app: &AppHandle) {
+    quick::cleanup_captures(app);
+    remote::stop(app);
+    let _ = tauri::async_runtime::block_on(native_ops::shutdown_onboarding_signin());
+    acp::stop_all();
+    app.state::<AppState>().shutdown_and_wait(SHUTDOWN_WAIT_GRACE);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline && !acp::process_pids().is_empty() {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    #[cfg(unix)]
+    {
+        let remaining = acp::process_pids();
+        for (_, pid) in &remaining {
+            unsafe {
+                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        if !remaining.is_empty() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 fn main() {
     if terminal::run_host_if_requested() {
         return;
@@ -1011,6 +1201,16 @@ fn main() {
     let app = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
+                .on_navigation(|webview, url| {
+                    if !is_guarded_webview(webview.label()) {
+                        return true;
+                    }
+                    app_navigation_allowed(url.as_str(), cfg!(debug_assertions))
+                })
+                .build(),
+        )
         .plugin(quick::plugin())
         .menu(lifecycle::build_menu)
         .on_menu_event(lifecycle::handle_menu_event)
@@ -1043,6 +1243,24 @@ fn main() {
                         lifecycle::deliver_deep_link(&handle, url.as_str());
                     }
                 });
+                let mut startup_links: Vec<String> = app
+                    .deep_link()
+                    .get_current()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|url| url.to_string())
+                    .collect();
+                let args: Vec<String> = std::env::args().collect();
+                for url in lifecycle::deep_links_in_args(&args) {
+                    if !startup_links.contains(&url) {
+                        startup_links.push(url);
+                    }
+                }
+                for url in startup_links {
+                    lifecycle::deliver_deep_link(app.handle(), &url);
+                }
             }
             if !smoke {
                 let handle = app.handle().clone();
@@ -1070,8 +1288,13 @@ fn main() {
                         _ = terminate.recv() => {}
                         _ = interrupt.recv() => {}
                     }
-                    handle.state::<AppState>().shutdown();
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let cleanup = handle.clone();
+                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || {
+                        cleanup_background(&cleanup);
+                        let _ = done_tx.send(());
+                    });
+                    let _ = done_rx.await;
                     std::process::exit(0);
                 });
             }
@@ -1093,6 +1316,9 @@ fn main() {
             native_ops::native_reveal_data_folder,
             native_ops::native_smoke_mode,
             native_ops::native_save_attachment,
+            native_ops::native_read_dropped_image,
+            native_ops::native_clipboard_write,
+            native_ops::native_clipboard_read,
             native_ops::native_inspect_workspace,
             native_ops::native_workspace_files,
             native_ops::native_preview_file,
@@ -1128,10 +1354,19 @@ fn main() {
             native_ops::native_save_pasted_image,
             native_ops::native_exclude_gjc_state,
             native_ops::native_worktree_prepare,
+            native_ops::native_confirm_destructive,
+            native_platform,
             acp::native_acp_available,
             acp::native_acp_start,
             acp::native_acp_write,
             acp::native_acp_stop,
+            acp::native_acp_fs_read,
+            acp::native_acp_fs_write,
+            acp::native_acp_terminal_create,
+            acp::native_acp_terminal_output,
+            acp::native_acp_terminal_wait,
+            acp::native_acp_terminal_kill,
+            acp::native_acp_terminal_release,
             resources::native_resource_snapshot,
             agent_core::native_turn_snapshot,
             agent_core::native_discard_attachments,
@@ -1179,6 +1414,7 @@ fn main() {
             remote::native_remote_operation_result,
             remote::native_remote_session_listing,
             remote::native_remote_session_file,
+            remote::native_remote_session_root,
             remote::native_remote_terminals_sync,
             remote::native_remote_terminal_output,
             remote::native_remote_terminal_exit,
@@ -1217,6 +1453,8 @@ fn main() {
             terminal::terminal_hooks_start,
             terminal::terminal_hook_reply,
             terminal::terminal_transcript_read,
+            terminal::terminal_omp_locate,
+            terminal::terminal_claude_session,
             browser::native_browser_show,
             browser::native_browser_hide,
             browser::native_browser_close,
@@ -1245,9 +1483,7 @@ fn main() {
     app.run(|app_handle, event| {
         lifecycle::handle_run_event(app_handle, &event);
         if let RunEvent::Exit = event {
-            quick::cleanup_captures(app_handle);
-            acp::stop_all();
-            app_handle.state::<AppState>().shutdown();
+            cleanup_background(app_handle);
         }
     });
 }
@@ -1356,6 +1592,12 @@ mod tests {
         assert_eq!(runtime_path("", None), "/opt/homebrew/bin:/usr/local/bin");
     }
 
+    fn env_value<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a str> {
+        env.iter()
+            .find(|(key, _)| key.to_str() == Some(name))
+            .and_then(|(_, value)| value.to_str())
+    }
+
     #[test]
     fn omp_child_environment_keeps_core_variables_only() {
         assert!(is_core_env_name("HOME"));
@@ -1364,6 +1606,161 @@ mod tests {
         assert!(!is_core_env_name("LC_all"));
         assert!(!is_core_env_name("OPENAI_API_KEY"));
         assert!(!is_core_env_name("NODE_OPTIONS"));
+    }
+
+    #[test]
+    fn omp_child_environment_preserves_runtime_credentials() {
+        let source = vec![
+            (OsString::from("HOME"), OsString::from("/Users/me")),
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+            (OsString::from("LC_ALL"), OsString::from("ko_KR.UTF-8")),
+            (OsString::from("ANTHROPIC_API_KEY"), OsString::from("anthropic-secret")),
+            (OsString::from("OPENAI_API_KEY"), OsString::from("openai-secret")),
+            (OsString::from("GEMINI_API_KEY"), OsString::from("gemini-secret")),
+            (OsString::from("GJC_CODING_AGENT_DIR"), OsString::from("/Users/me/.gjc")),
+            (OsString::from("GH_TOKEN"), OsString::from("gh-secret")),
+            (OsString::from("GITHUB_TOKEN"), OsString::from("github-secret")),
+            (OsString::from("HTTP_PROXY"), OsString::from("http://127.0.0.1:8080")),
+            (OsString::from("HTTPS_PROXY"), OsString::from("http://127.0.0.1:8080")),
+            (OsString::from("SSL_CERT_FILE"), OsString::from("/tmp/ca.pem")),
+        ];
+        let env = child_environment_from(source, "/usr/bin", Some(Path::new("/Users/me")));
+        for (name, value) in [
+            ("HOME", "/Users/me"),
+            ("LC_ALL", "ko_KR.UTF-8"),
+            ("ANTHROPIC_API_KEY", "anthropic-secret"),
+            ("OPENAI_API_KEY", "openai-secret"),
+            ("GEMINI_API_KEY", "gemini-secret"),
+            ("GJC_CODING_AGENT_DIR", "/Users/me/.gjc"),
+            ("GH_TOKEN", "gh-secret"),
+            ("GITHUB_TOKEN", "github-secret"),
+            ("HTTP_PROXY", "http://127.0.0.1:8080"),
+            ("HTTPS_PROXY", "http://127.0.0.1:8080"),
+            ("SSL_CERT_FILE", "/tmp/ca.pem"),
+        ] {
+            assert_eq!(env_value(&env, name), Some(value), "{name}");
+        }
+        assert_eq!(env_value(&env, "LANG"), None);
+        assert_eq!(
+            env_value(&env, "PATH"),
+            Some("/usr/bin:/Users/me/.local/bin:/Users/me/.bun/bin:/Users/me/.nvm/current/bin:/Users/me/.volta/bin:/opt/homebrew/bin:/usr/local/bin")
+        );
+        assert_eq!(
+            env.iter()
+                .filter(|(key, _)| key.to_str().is_some_and(|name| name.eq_ignore_ascii_case("PATH")))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn omp_child_environment_adds_utf8_locale_when_missing() {
+        let source = vec![
+            (OsString::from("LC_ALL"), OsString::from("")),
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+        ];
+        let env = child_environment_from(source, "/usr/bin", None);
+        assert_eq!(env_value(&env, "LANG"), Some(FALLBACK_UTF8_LOCALE));
+        assert_eq!(
+            env_value(&env, "PATH"),
+            Some("/usr/bin:/opt/homebrew/bin:/usr/local/bin")
+        );
+    }
+
+    #[test]
+    fn login_shell_probe_environment_is_minimal_and_marked() {
+        let source = vec![
+            (OsString::from("HOME"), OsString::from("/Users/me")),
+            (OsString::from("LANG"), OsString::from("en_US.UTF-8")),
+            (OsString::from("SSH_AUTH_SOCK"), OsString::from("/tmp/agent.sock")),
+            (OsString::from("OPENAI_API_KEY"), OsString::from("secret")),
+            (OsString::from("NODE_OPTIONS"), OsString::from("--require ./hook.js")),
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+        ];
+        let env =
+            login_shell_probe_environment_from(source, "/usr/bin", Some(Path::new("/Users/me")));
+        assert_eq!(env_value(&env, "GAJAE_PATH_PROBE"), Some("1"));
+        assert_eq!(env_value(&env, "HOME"), Some("/Users/me"));
+        assert_eq!(env_value(&env, "LANG"), Some("en_US.UTF-8"));
+        assert_eq!(env_value(&env, "SSH_AUTH_SOCK"), Some("/tmp/agent.sock"));
+        assert_eq!(env_value(&env, "OPENAI_API_KEY"), None);
+        assert_eq!(env_value(&env, "NODE_OPTIONS"), None);
+    }
+
+    #[tokio::test]
+    async fn exit_notification_wakes_every_waiter() {
+        let (kill_tx, _rx) = watch::channel(false);
+        let session = Arc::new(Session {
+            pid: None,
+            writer: Arc::new(AsyncMutex::new(None)),
+            stderr_tail: StdMutex::new(String::new()),
+            exit: StdMutex::new(None),
+            kill_tx,
+            exit_notify: Notify::new(),
+            handshake: Arc::new(Handshake::default()),
+        });
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let session = session.clone();
+                let started_tx = started_tx.clone();
+                tokio::spawn(async move {
+                    let _ = started_tx.send(());
+                    wait_for_exit(&session).await;
+                })
+            })
+            .collect();
+        drop(started_tx);
+        for _ in 0..3 {
+            assert!(started_rx.recv().await.is_some());
+        }
+        if let Ok(mut slot) = session.exit.lock() {
+            *slot = Some(ExitInfo { code: Some(0) });
+        }
+        session.exit_notify.notify_waiters();
+        for waiter in waiters {
+            tokio::time::timeout(Duration::from_secs(1), waiter)
+                .await
+                .expect("waiter should wake")
+                .expect("waiter task should finish");
+        }
+        tokio::time::timeout(Duration::from_secs(1), wait_for_exit(&session))
+            .await
+            .expect("late waiter should return immediately");
+    }
+
+    #[test]
+    fn navigation_guard_allows_only_app_and_dev_origins() {
+        assert!(app_navigation_allowed("tauri://localhost/native.html", false));
+        assert!(app_navigation_allowed("http://tauri.localhost/native.html", false));
+        assert!(app_navigation_allowed("https://tauri.localhost/native.html", false));
+        assert!(app_navigation_allowed("about:blank", false));
+        assert!(app_navigation_allowed("http://127.0.0.1:5173/native.html", true));
+        assert!(app_navigation_allowed("http://localhost:5173/", true));
+        assert!(!app_navigation_allowed("http://127.0.0.1:5173/native.html", false));
+        assert!(!app_navigation_allowed("https://example.com/", true));
+        assert!(!app_navigation_allowed("http://example.com/", true));
+        assert!(!app_navigation_allowed("javascript:alert(1)", true));
+        assert!(!app_navigation_allowed("file:///etc/passwd", true));
+        assert!(!app_navigation_allowed("tauri://evil.example/", false));
+    }
+
+    #[test]
+    fn navigation_and_platform_guards_match_targets() {
+        assert!(is_guarded_webview(lifecycle::MAIN_WINDOW));
+        assert!(is_guarded_webview("quick-input"));
+        assert!(!is_guarded_webview("browser-pane-peacock-side-browser"));
+        let platform = runtime_platform();
+        assert!(matches!(
+            platform,
+            "darwin" | "win32" | "linux" | "ios" | "android"
+        ));
+        #[cfg(target_os = "macos")]
+        assert_eq!(platform, "darwin");
+        #[cfg(target_os = "windows")]
+        assert_eq!(platform, "win32");
+        #[cfg(target_os = "linux")]
+        assert_eq!(platform, "linux");
     }
 
     #[test]

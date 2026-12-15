@@ -195,6 +195,7 @@ describe("createNativeWorktree", () => {
     });
     const scripted = await createNativeWorktree(request, withScript.invokeNative);
     expect(scripted.setup).toEqual({
+      copyProblems: [{ path: "a", reason: "failed" }],
       setup: { status: "error", output: "Command native_worktree_prepare not found" },
     });
     const copyOnly = fakeInvoke({

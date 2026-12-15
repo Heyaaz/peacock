@@ -184,6 +184,13 @@ describe("attachTerminalFileInput", () => {
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+  it("saves an image dropped without a filesystem path before pasting it", async () => {
+    const { inner, options } = mount();
+    inner.dispatchEvent(dragEvent("drop", { files: [file("no-path.png", "image/png")] }));
+    await settle();
+    expect(options.paste).toHaveBeenCalledWith("/tmp/peacock-paste/paste-1.png");
+  });
+
   it("pastes the escaped paths of dropped files and keeps the drop from the app shell", () => {
     const { inner, options, seenByShell } = mount();
     const drop = dragEvent("drop", { files: [file("a b.png"), file("no-path.blob"), file("c.txt")] });

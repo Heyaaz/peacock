@@ -7,6 +7,7 @@ import {
   type TerminalAgentGit,
 } from "./terminal-agent-controller";
 import type { TranscriptLocation } from "./terminal-agent-transcripts";
+import type { NativeTurnBaselines } from "./native-turn-diff";
 
 const AT = "2026-11-24T06:23:32.153Z";
 const common = { isSidechain: false, userType: "external", entrypoint: "cli", cwd: "/work", sessionId: "ref-1", version: "2.1.400" };
@@ -510,9 +511,137 @@ describe("TerminalAgentController git", () => {
     await expect(f.controller.findPullRequest("terminal-a")).rejects.toThrow("Pull requests require a managed Peacock worktree");
     await expect(f.controller.createPullRequest("terminal-w", { title: "Add x", body: "Body" })).resolves.toEqual({ state: "ok", value: { number: 7 } });
     expect(f.confirm).toHaveBeenLastCalledWith("Pull request를 만들까요?", "o/r\nmain \u2190 feat/x\n\nAdd x");
-    expect(f.git.createPull).toHaveBeenCalledWith("/repo.gajae-worktrees/s1", "Add x", "Body");
+    expect(f.git.createPull).toHaveBeenCalledWith("/repo.gajae-worktrees/s1", "Add x", "Body", {
+      repo: "o/r",
+      base: "main",
+      branch: "feat/x",
+      head: "feat/x",
+      fork: false,
+    });
     vi.mocked(f.git.findPull).mockResolvedValueOnce({ state: "ok", value: { target: { repo: "o/r", base: "main", branch: "feat/x", head: "feat/x", fork: false }, pull: null, pushed: false, draft: { title: "", body: "" } } });
     await expect(f.controller.createPullRequest("terminal-w", { title: "Add x", body: "" })).resolves.toEqual({ state: "not-pushed", branch: "feat/x" });
+  });
+});
+
+describe("TerminalAgentController parity", () => {
+  it("hides shell sessions from remote clients and exposes session management", async () => {
+    const created = {
+      id: "terminal-new",
+      title: "New",
+      subtitle: "Claude",
+      workspace: "/work",
+      runtime: "herdr",
+      status: "idle",
+      updatedAt: "now",
+      updatedAtMs: 3,
+      pinned: false,
+      unread: false,
+      accent: "#56d4dd",
+      ownership: "gajae",
+      attachment: "attached",
+      agentKind: "claude",
+    } as const;
+    const createSession = vi.fn(async () => created);
+    const renameSession = vi.fn(async () => undefined);
+    const deleteSession = vi.fn(async () => undefined);
+    const confirmSessionRemoval = vi.fn(async () => true);
+    const terminal = { id: "terminal-s", title: "zsh", workspace: "/work", createdAt: AT, agentKind: "shell" } as const;
+    const f = fixture([claudeRecord(), terminal], {
+      createSession,
+      renameSession,
+      deleteSession,
+      confirmSessionRemoval,
+    });
+    expect(f.controller.hiddenFromRemote("terminal-s")).toBe(true);
+    expect(f.controller.hiddenFromRemote("terminal-a")).toBe(false);
+    await expect(
+      f.controller.createSession({ workspace: "/work", runtime: "herdr", isolation: "workspace", agentKind: "claude" }),
+    ).resolves.toBe(created);
+    expect(createSession).toHaveBeenCalledWith({
+      title: "",
+      workspace: "/work",
+      isolation: "workspace",
+      agentKind: "claude",
+    });
+    await f.controller.renameSession("terminal-a", "Renamed");
+    await f.controller.deleteSession("terminal-a");
+    await expect(f.controller.confirmSessionRemoval("terminal-a")).resolves.toBe(true);
+    expect(renameSession).toHaveBeenCalledWith("terminal-a", "Renamed");
+    expect(deleteSession).toHaveBeenCalledWith("terminal-a");
+    expect(confirmSessionRemoval).toHaveBeenCalledWith("terminal-a");
+  });
+
+  it("previews and lists workspace files for terminal sessions", async () => {
+    const preview = { path: "a.txt", name: "a.txt", kind: "text" as const, mimeType: "text/plain", content: "hello", size: 5 };
+    const index = { files: ["a.txt"], truncated: false, source: "scan" as const };
+    const previewFile = vi.fn(async () => preview);
+    const listWorkspaceFiles = vi.fn(async () => index);
+    const f = fixture([claudeRecord()], { previewFile, listWorkspaceFiles });
+    await expect(f.controller.previewFile("terminal-a", "a.txt")).resolves.toBe(preview);
+    await expect(f.controller.listWorkspaceFiles("terminal-a")).resolves.toBe(index);
+    expect(previewFile).toHaveBeenCalledWith("/work", "a.txt");
+    expect(listWorkspaceFiles).toHaveBeenCalledWith("/work");
+  });
+
+  it("locates and remembers OMP transcripts", async () => {
+    const record: TerminalSessionRecord = { id: "terminal-o", title: "omp", workspace: "/work", createdAt: AT, agentKind: "omp" };
+    const locate = vi.fn(async () => ({ path: "/home/.omp/agent/sessions/work/ref.jsonl", id: "ref-omp" }));
+    const f = fixture([record], { locateOmpSession: locate });
+    await expect(f.controller.transcriptLocation("terminal-o")).resolves.toEqual({
+      format: "omp",
+      path: "/home/.omp/agent/sessions/work/ref.jsonl",
+    });
+    expect(f.records[0]).toMatchObject({
+      transcriptPath: "/home/.omp/agent/sessions/work/ref.jsonl",
+      agentSessionRef: "ref-omp",
+    });
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a Claude session id from the pid file on startup", async () => {
+    const record = claudeRecord("terminal-a", {
+      agentSessionRef: "stale",
+      transcriptPath: "/claude/work/stale.jsonl",
+    });
+    const recoverClaudeSession = vi.fn(async () => ({
+      sessionId: "a5a6-ffa2",
+      transcriptPath: "/claude/work/a5a6-ffa2.jsonl",
+    }));
+    const f = fixture([record], {
+      recoverClaudeSession,
+      listTerminals: vi.fn(async () => [{ id: "terminal-a", running: true, pid: 4242, state: "running" }]),
+    });
+    await f.controller.start();
+    expect(recoverClaudeSession).toHaveBeenCalledWith(4242, "/work");
+    expect(f.records[0]).toMatchObject({
+      agentSessionRef: "a5a6-ffa2",
+      transcriptPath: "/claude/work/a5a6-ffa2.jsonl",
+    });
+  });
+
+  it("serves turn-scoped diffs from its own turn baselines", async () => {
+    const turnSnapshot = {
+      sessionId: "terminal-a",
+      workspace: "/work",
+      files: [{ id: "a.txt", path: "a.txt", patch: "diff" }],
+      refreshedAt: AT,
+      scope: "turn" as const,
+      turn: { state: "ready" as const, startedAt: AT },
+    };
+    const turnBaselines = {
+      seed: vi.fn(),
+      observe: vi.fn(),
+      state: vi.fn(() => ({ state: "ready" as const, startedAt: AT })),
+      diff: vi.fn(async () => turnSnapshot),
+    } as unknown as NativeTurnBaselines;
+    const f = fixture([claudeRecord()], { turnBaselines });
+    await expect(f.controller.getDiff("terminal-a", { scope: "turn" })).resolves.toBe(turnSnapshot);
+    await expect(f.controller.getDiff("terminal-a")).resolves.toMatchObject({
+      scope: "all",
+      turn: { state: "ready", startedAt: AT },
+    });
+    expect(turnBaselines.diff).toHaveBeenCalledWith("terminal-a");
   });
 });
 

@@ -49,6 +49,7 @@ interface HostedTerminal {
   status: string | null;
   turn: number;
   exited: boolean;
+  replayApplied: boolean;
   statusWaiters: Set<() => void>;
 }
 
@@ -237,6 +238,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         status: null,
         turn: 0,
         exited: false,
+        replayApplied: false,
         statusWaiters: new Set(),
       };
       terminals.set(id, entry);
@@ -261,7 +263,10 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
   };
 
   const syncEntry = (entry: HostedTerminal, info: Record<string, unknown>) => {
-    if (typeof info.replay === "string" && info.replay) applyStatusOutput(entry, info.replay);
+    if (!entry.replayApplied && typeof info.replay === "string") {
+      if (info.replay) applyStatusOutput(entry, info.replay);
+      entry.replayApplied = true;
+    }
     const status = hcStatusOf(info.status);
     if (info.reported === true) {
       entry.reported = true;
@@ -358,6 +363,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         if (event.kind === "output" && typeof event.data === "string" && event.data.length > 0) {
           const entry = terminalState(event.id);
           entry.transcript = (entry.transcript + event.data).slice(-512 * 1024);
+          entry.replayApplied = true;
           applyStatusOutput(entry, event.data);
           const seq =
             typeof event.seq === "number" && Number.isFinite(event.seq) ? event.seq : undefined;
@@ -464,6 +470,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     if (!info) throw new Error("terminal_start returned an invalid response");
     const entry = terminalState(id);
     entry.transcript = typeof info.replay === "string" ? info.replay : "";
+    entry.replayApplied = false;
     syncEntry(entry, info);
     const created = terminalFromRow({
       id,
@@ -615,12 +622,10 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       const { entry } = await terminalContext(id);
       const reported = entry.reported;
       const key = reported ? "esc" : "ctrl+c";
-      const beforeStatus = entry.status;
       await invokeNative("terminal_write", { id, data: reported ? "\x1b" : "\x03" });
       if (entry.exited) return { key, outcome: "exited" };
       if (!reported) return { key, outcome: "unknown" };
-      const stopped = () =>
-        entry.status !== beforeStatus && entry.status !== "working" && entry.status !== "blocked";
+      const stopped = () => entry.status === "idle" || entry.status === "done";
       if (stopped()) return { key, outcome: "stopped" };
       const seconds =
         typeof params.timeout === "number" && Number.isFinite(params.timeout)
@@ -665,6 +670,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       if (!labels) throw new Error("terminal.label requires labels");
       const info = record(await invokeNative("terminal_label", { id, labels }));
       if (!info) throw new Error("terminal_label returned an invalid response");
+      knownLabels.set(id, record(info.labels) ?? labels);
       return terminalFromRow(info);
     }
     if (method === "terminal.kill") {

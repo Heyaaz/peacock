@@ -123,6 +123,8 @@ export function createTauriBrowserBridge(
   let inputChain: Promise<void> = Promise.resolve();
   let personInputListening: Promise<void> | undefined;
   let cdpListening: Promise<void> | undefined;
+  let stateListening: Promise<void> | undefined;
+  let stateStop: UnlistenFn | undefined;
 
   const call = async <T>(
     command: string,
@@ -138,20 +140,24 @@ export function createTauriBrowserBridge(
   const debuggerFor = (id: string): NativeBridgeDebugger => {
     let instance = debuggers.get(id);
     if (!instance) {
-      instance = new NativeBridgeDebugger(id, async (method, params) => {
-        const raw = await call<unknown>("native_browser_cdp_command", {
-          id,
-          method,
-          params: params ?? {},
-        });
-        const response = record(raw);
-        if (!response) throw new CdpError(-32000, "native browser returned an invalid response");
-        if (response.ok === true) return response.value ?? {};
-        const code = typeof response.code === "number" ? response.code : -32000;
-        const message =
-          typeof response.message === "string" ? response.message : "native browser command failed";
-        throw new CdpError(code, message);
-      });
+      instance = new NativeBridgeDebugger(
+        id,
+        async (method, params) => {
+          const raw = await call<unknown>("native_browser_cdp_command", {
+            id,
+            method,
+            params: params ?? {},
+          });
+          const response = record(raw);
+          if (!response) throw new CdpError(-32000, "native browser returned an invalid response");
+          if (response.ok === true) return response.value ?? {};
+          const code = typeof response.code === "number" ? response.code : -32000;
+          const message =
+            typeof response.message === "string" ? response.message : "native browser command failed";
+          throw new CdpError(code, message);
+        },
+        () => paneStates.get(id)?.url ?? "",
+      );
       debuggers.set(id, instance);
     }
     return instance;
@@ -293,6 +299,66 @@ export function createTauriBrowserBridge(
     return pending;
   };
 
+  const handleNativeState = (payload: unknown): void => {
+    const state = parseBrowserPaneState(payload);
+    if (!state) return;
+    knownPanes.add(state.id);
+    let synthesizer = synthesizers.get(state.id);
+    if (!synthesizer) {
+      synthesizer = new PageEventSynthesizer(clock);
+      synthesizers.set(state.id, synthesizer);
+    }
+    const pageEvents = synthesizer.update(state);
+    paneStates.set(state.id, state);
+    const target = debuggers.get(state.id);
+    if (target) {
+      for (const event of pageEvents) {
+        target.emitPage(event);
+        if (event.method === "Page.frameNavigated") {
+          const frame = record(event.params.frame);
+          const frameUrl = typeof frame?.url === "string" ? frame.url : state.url;
+          target.emitExecutionContext(frameUrl);
+        }
+      }
+    }
+    emitCurrentState(state.id);
+  };
+
+  const ensureStateListener = (): void => {
+    if (stateListening) return;
+    let pending: Promise<void>;
+    pending = listenNative(handleNativeState)
+      .then((unlisten) => {
+        if (stateListening === pending) stateStop = unlisten;
+        else unlisten();
+      })
+      .catch(() => {
+        if (stateListening === pending) stateListening = undefined;
+      });
+    stateListening = pending;
+  };
+
+  ensureStateListener();
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", () => {
+      for (const id of [...knownPanes]) {
+        void call<void>("native_browser_close", { id }).catch(() => undefined);
+        void gateway.revoke(id).catch(() => undefined);
+      }
+      stateStop?.();
+      stateStop = undefined;
+      stateListening = undefined;
+      knownPanes.clear();
+      shownPanes.clear();
+      paneStates.clear();
+      helpNotices.clear();
+      debuggers.clear();
+      synthesizers.clear();
+      inputWatching.clear();
+    });
+  }
+
   return {
     async show(id: string, url: string, bounds: BrowserPaneBounds) {
       knownPanes.add(id);
@@ -348,34 +414,9 @@ export function createTauriBrowserBridge(
     },
     onState(listener: (state: BrowserPaneState) => void) {
       stateListeners.add(listener);
-      let active = true;
-      let stop: UnlistenFn | undefined;
-      void listenNative((payload) => {
-        if (!active) return;
-        const state = parseBrowserPaneState(payload);
-        if (!state) return;
-        knownPanes.add(state.id);
-        let synthesizer = synthesizers.get(state.id);
-        if (!synthesizer) {
-          synthesizer = new PageEventSynthesizer(clock);
-          synthesizers.set(state.id, synthesizer);
-        }
-        const pageEvents = synthesizer.update(state);
-        paneStates.set(state.id, state);
-        const target = debuggers.get(state.id);
-        if (target) for (const event of pageEvents) target.emitPage(event);
-        emitCurrentState(state.id);
-      })
-        .then((unlisten) => {
-          if (active) stop = unlisten;
-          else unlisten();
-        })
-        .catch(() => undefined);
+      ensureStateListener();
       return () => {
-        active = false;
         stateListeners.delete(listener);
-        stop?.();
-        stop = undefined;
       };
     },
   };
@@ -385,25 +426,74 @@ class NativeBridgeDebugger implements PaneDebugger {
   readonly #send: (method: string, params?: object) => Promise<unknown>;
   readonly #listeners = new Set<DebuggerListener>();
   readonly #sessionId: string;
+  readonly #getURL: () => string;
   #pageEnabled = false;
+  #runtimeEnabled = false;
+  #contextId = 1;
 
-  constructor(id: string, send: (method: string, params?: object) => Promise<unknown>) {
+  constructor(
+    id: string,
+    send: (method: string, params?: object) => Promise<unknown>,
+    getURL: () => string = () => "",
+  ) {
     this.#send = send;
     this.#sessionId = `${NATIVE_SESSION_PREFIX}${id}`;
+    this.#getURL = getURL;
   }
 
   async sendCommand(method: string, params?: object, _sessionId?: string): Promise<unknown> {
     const result = await this.#send(method, params);
     if (method === "Page.enable") this.#pageEnabled = true;
+    if (method === "Page.disable") this.#pageEnabled = false;
+    if (method === "Runtime.enable") {
+      this.#runtimeEnabled = true;
+      this.#contextId = 1;
+      this.emitExecutionContext(this.#getURL());
+    }
+    if (method === "Runtime.disable") this.#runtimeEnabled = false;
     return result;
   }
 
   resetDomains(): void {
     this.#pageEnabled = false;
+    this.#runtimeEnabled = false;
+    this.#contextId = 1;
   }
 
   emitPage(event: PageEvent): void {
     if (this.#pageEnabled) this.emit(event.method, event.params, this.#sessionId);
+  }
+
+  emitExecutionContext(url: string): void {
+    if (!this.#runtimeEnabled) return;
+    let origin = "";
+    try {
+      const parsed = new URL(url);
+      origin = parsed.origin === "null" ? "" : parsed.origin;
+    } catch {
+      origin = "";
+    }
+    if (this.#contextId > 1) {
+      this.emit(
+        "Runtime.executionContextDestroyed",
+        { executionContextId: this.#contextId - 1 },
+        this.#sessionId,
+      );
+    }
+    this.emit(
+      "Runtime.executionContextCreated",
+      {
+        context: {
+          id: this.#contextId,
+          origin,
+          name: "",
+          uniqueId: `native-context-${this.#contextId}`,
+          auxData: { isDefault: true, type: "default", frameId: "main" },
+        },
+      },
+      this.#sessionId,
+    );
+    this.#contextId += 1;
   }
 
   on(_event: "message", listener: DebuggerListener): void {

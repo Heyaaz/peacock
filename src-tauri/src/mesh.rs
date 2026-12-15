@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +26,19 @@ const MAX_TEXT_BYTES: usize = 512 * 1024;
 const MAX_FILE_ENTRIES: usize = 300;
 const MAX_HTTP_BYTES: usize = 1024 * 1024;
 const MAX_FORWARD_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_EXEC_INPUT_BYTES: usize = MAX_FORWARD_BODY_BYTES;
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
+const FORWARD_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(unix)]
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
 
 #[derive(Serialize)]
 pub struct HostInfo {
@@ -419,6 +432,9 @@ pub async fn native_mesh_http_get(url: String) -> Result<HttpGetResponse, String
         .args([
             "--silent",
             "--show-error",
+            "--location",
+            "--max-redirs",
+            "5",
             "--max-time",
             "10",
             "--max-filesize",
@@ -792,10 +808,14 @@ fn reason_phrase(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        410 => "Gone",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "OK",
     }
 }
@@ -823,6 +843,102 @@ fn header_value_lines(value: &Value) -> Vec<String> {
     }
 }
 
+struct ForwardBody<'a> {
+    stream: &'a mut TcpStream,
+    buffer: Vec<u8>,
+    offset: usize,
+}
+
+impl<'a> ForwardBody<'a> {
+    fn new(stream: &'a mut TcpStream, leftover: Vec<u8>) -> Self {
+        Self {
+            stream,
+            buffer: leftover,
+            offset: 0,
+        }
+    }
+
+    fn available(&self) -> &[u8] {
+        &self.buffer[self.offset..]
+    }
+
+    async fn fill(&mut self) -> Result<bool, ()> {
+        if self.offset == self.buffer.len() {
+            self.buffer.clear();
+            self.offset = 0;
+        } else if self.offset >= 8192 {
+            self.buffer.drain(..self.offset);
+            self.offset = 0;
+        }
+        let mut temp = [0u8; 8192];
+        match tokio::time::timeout(FORWARD_READ_TIMEOUT, self.stream.read(&mut temp)).await {
+            Ok(Ok(0)) => Ok(false),
+            Ok(Ok(count)) => {
+                self.buffer.extend_from_slice(&temp[..count]);
+                Ok(true)
+            }
+            _ => Err(()),
+        }
+    }
+
+    async fn read_line(&mut self, limit: usize) -> Result<Vec<u8>, ()> {
+        loop {
+            if let Some(index) = self
+                .available()
+                .windows(2)
+                .position(|window| window == b"\r\n")
+            {
+                if index > limit {
+                    return Err(());
+                }
+                let line = self.available()[..index].to_vec();
+                self.offset += index + 2;
+                return Ok(line);
+            }
+            if self.available().len() > limit {
+                return Err(());
+            }
+            if !self.fill().await? {
+                return Err(());
+            }
+        }
+    }
+
+    async fn read_into(
+        &mut self,
+        output: &mut Vec<u8>,
+        length: usize,
+        limit: usize,
+    ) -> Result<(), u16> {
+        let mut remaining = length;
+        while remaining > 0 {
+            if self.available().is_empty() && !self.fill().await.map_err(|_| 400u16)? {
+                return Err(400);
+            }
+            let take = remaining.min(self.available().len());
+            if output.len().saturating_add(take) > limit {
+                return Err(413);
+            }
+            output.extend_from_slice(&self.available()[..take]);
+            self.offset += take;
+            remaining -= take;
+        }
+        Ok(())
+    }
+}
+
+async fn send_forward_error(stream: &mut TcpStream, status: u16, message: &str) {
+    let _ = write_http_response(
+        stream,
+        ForwardReply {
+            status,
+            headers: json!({"content-type": "text/plain; charset=utf-8"}),
+            body: message.as_bytes().to_vec(),
+        },
+    )
+    .await;
+}
+
 async fn handle_forward_connection(
     app: AppHandle,
     forward_id: String,
@@ -832,27 +948,23 @@ async fn handle_forward_connection(
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
-        match stream.read(&mut chunk).await {
-            Ok(0) => return,
-            Ok(count) => {
+        match tokio::time::timeout(FORWARD_READ_TIMEOUT, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => return,
+            Ok(Ok(count)) => {
                 buffer.extend_from_slice(&chunk[..count]);
                 if buffer.len() > 64 * 1024 + MAX_FORWARD_BODY_BYTES {
-                    let _ = write_http_response(
-                        &mut stream,
-                        ForwardReply {
-                            status: 413,
-                            headers: json!({"content-type": "text/plain; charset=utf-8"}),
-                            body: b"Request is too large".to_vec(),
-                        },
-                    )
-                    .await;
+                    send_forward_error(&mut stream, 413, "Request is too large").await;
                     return;
                 }
                 if let Some(position) = find_header_end(&buffer) {
                     break position;
                 }
+                if buffer.len() > 64 * 1024 {
+                    send_forward_error(&mut stream, 431, "Request headers are too large").await;
+                    return;
+                }
             }
-            Err(_) => return,
+            Ok(Err(_)) | Err(_) => return,
         }
     };
     let header_text = String::from_utf8_lossy(&buffer[..header_end - 4]);
@@ -862,7 +974,8 @@ async fn handle_forward_connection(
     let method = parts.next().unwrap_or("GET").to_string();
     let path = parts.next().unwrap_or("/").to_string();
     let mut headers = Map::new();
-    let mut content_length = 0usize;
+    let mut content_length: Option<usize> = None;
+    let mut transfer_tokens: Vec<String> = Vec::new();
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -870,48 +983,117 @@ async fn handle_forward_connection(
         let name = name.trim().to_ascii_lowercase();
         let value = value.trim().to_string();
         if name == "content-length" {
-            content_length = value.parse::<usize>().unwrap_or(0);
+            if content_length.is_some() || value.parse::<usize>().is_err() {
+                send_forward_error(&mut stream, 400, "Content-Length is invalid").await;
+                return;
+            }
+            content_length = value.parse::<usize>().ok();
+            if valid_header_name(&name) && valid_header_value(&value) {
+                headers.insert(name, json!(value));
+            }
+            continue;
+        }
+        if name == "transfer-encoding" {
+            transfer_tokens.extend(
+                value
+                    .split(',')
+                    .map(|token| token.trim().to_ascii_lowercase())
+                    .filter(|token| !token.is_empty()),
+            );
+            continue;
         }
         if name == "host" {
             continue;
         }
-        if valid_header_name(&name) && valid_header_value(&value) {
-            headers.insert(name, json!(value));
+        if !valid_header_name(&name) || !valid_header_value(&value) {
+            continue;
         }
-    }
-    if content_length > MAX_FORWARD_BODY_BYTES {
-        let _ = write_http_response(
-            &mut stream,
-            ForwardReply {
-                status: 413,
-                headers: json!({"content-type": "text/plain; charset=utf-8"}),
-                body: b"Request is too large".to_vec(),
-            },
-        )
-        .await;
-        return;
-    }
-    let total = header_end + content_length;
-    if buffer.len() < total {
-        if stream.read_buf(&mut buffer).await.is_err() {
-            return;
-        }
-        while buffer.len() < total {
-            let mut tail = [0u8; 4096];
-            match stream.read(&mut tail).await {
-                Ok(0) => break,
-                Ok(count) => {
-                    buffer.extend_from_slice(&tail[..count]);
-                    if buffer.len() > 64 * 1024 + MAX_FORWARD_BODY_BYTES {
-                        return;
-                    }
-                }
-                Err(_) => return,
+        match headers.get_mut(&name) {
+            Some(Value::Array(items)) => items.push(json!(value)),
+            Some(existing) => {
+                let first = existing.clone();
+                *existing = json!([first, value]);
+            }
+            None => {
+                headers.insert(name, json!(value));
             }
         }
     }
-    let body_end = total.min(buffer.len());
-    let body = &buffer[header_end..body_end];
+    if !transfer_tokens.is_empty() && content_length.is_some() {
+        send_forward_error(&mut stream, 400, "Content-Length cannot accompany Transfer-Encoding")
+            .await;
+        return;
+    }
+    if transfer_tokens.len() > 1 || (transfer_tokens.len() == 1 && transfer_tokens[0] != "chunked") {
+        send_forward_error(&mut stream, 400, "Transfer-Encoding is not supported").await;
+        return;
+    }
+    if content_length.is_some_and(|length| length > MAX_FORWARD_BODY_BYTES) {
+        send_forward_error(&mut stream, 413, "Request is too large").await;
+        return;
+    }
+    let read_body: Result<Vec<u8>, u16> = async {
+        let mut reader = ForwardBody::new(&mut stream, buffer[header_end..].to_vec());
+        if !transfer_tokens.is_empty() {
+            let mut body = Vec::new();
+            loop {
+                let line = reader.read_line(1024).await.map_err(|_| 400u16)?;
+                let text =
+                    std::str::from_utf8(&line).map_err(|_| 400u16)?;
+                let size_text = text.split(';').next().unwrap_or("").trim();
+                if size_text.is_empty() || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(400);
+                }
+                let size = usize::from_str_radix(size_text, 16).map_err(|_| 400u16)?;
+                if size == 0 {
+                    let mut trailers = 0usize;
+                    loop {
+                        let trailer = reader.read_line(8192).await.map_err(|_| 400u16)?;
+                        if trailer.is_empty() {
+                            break;
+                        }
+                        trailers += 1;
+                        if trailers > 100 {
+                            return Err(431);
+                        }
+                    }
+                    break;
+                }
+                if body.len().saturating_add(size) > MAX_FORWARD_BODY_BYTES {
+                    return Err(413);
+                }
+                reader.read_into(&mut body, size, MAX_FORWARD_BODY_BYTES).await?;
+                let ending = reader.read_line(16).await.map_err(|_| 400u16)?;
+                if !ending.is_empty() {
+                    return Err(400);
+                }
+            }
+            Ok(body)
+        } else {
+            let length = content_length.unwrap_or(0);
+            let mut body = Vec::with_capacity(length.min(MAX_FORWARD_BODY_BYTES));
+            reader
+                .read_into(&mut body, length, MAX_FORWARD_BODY_BYTES)
+                .await?;
+            Ok(body)
+        }
+    }
+    .await;
+    let body = match read_body {
+        Ok(body) => body,
+        Err(413) => {
+            send_forward_error(&mut stream, 413, "Request is too large").await;
+            return;
+        }
+        Err(431) => {
+            send_forward_error(&mut stream, 431, "Request headers are too large").await;
+            return;
+        }
+        Err(_) => {
+            send_forward_error(&mut stream, 400, "Request body could not be read").await;
+            return;
+        }
+    };
     let sequence = FORWARD_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
     let request_id = format!("fwd-{forward_id}-{sequence}");
     let (sender, receiver) = oneshot::channel::<ForwardReply>();
@@ -926,7 +1108,7 @@ async fn handle_forward_connection(
             method: method.clone(),
             path: path.clone(),
             headers: Value::Object(headers.clone()),
-            body_b64: STANDARD.encode(body),
+            body_b64: STANDARD.encode(&body),
             port: remote_port,
         },
     );
@@ -1023,8 +1205,8 @@ async fn run_exec(
     if env.as_ref().is_some_and(|values| values.len() > 256) {
         return Err("too many exec environment entries".into());
     }
-    if input.as_ref().is_some_and(|value| value.len() > 1024 * 1024) {
-        return Err("exec input exceeds 1 MiB".into());
+    if input.as_ref().is_some_and(|value| value.len() > MAX_EXEC_INPUT_BYTES) {
+        return Err("exec input exceeds 8 MiB".into());
     }
     let seconds = timeout.unwrap_or(15).clamp(1, 120);
     let started = std::time::Instant::now();
@@ -1052,42 +1234,95 @@ async fn run_exec(
     let mut child = command
         .spawn()
         .map_err(|error| format!("start exec command: {error}"))?;
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = stdin.write_all(text.as_bytes()).await;
-    }
-    let waited = tokio::time::timeout(
-        Duration::from_secs(seconds),
-        child.wait_with_output(),
-    )
-    .await;
+    let stdin_task = if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        Some(tokio::spawn(async move {
+            let _ = stdin.write_all(text.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }))
+    } else {
+        None
+    };
+    let stdout_task = tokio::spawn(read_limited_pipe(child.stdout.take()));
+    let stderr_task = tokio::spawn(read_limited_pipe(child.stderr.take()));
+    let waited = tokio::time::timeout(Duration::from_secs(seconds), child.wait()).await;
     let ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     match waited {
-        Ok(Ok(output)) => {
-            let truncated = output.stdout.len() > MAX_READ_BYTES as usize
-                || output.stderr.len() > MAX_READ_BYTES as usize;
-            let stdout = &output.stdout[..output.stdout.len().min(MAX_READ_BYTES as usize)];
-            let stderr = &output.stderr[..output.stderr.len().min(MAX_READ_BYTES as usize)];
+        Ok(Ok(status)) => {
+            if let Some(task) = stdin_task {
+                let _ = tokio::time::timeout(Duration::from_millis(100), task).await;
+            }
+            let (stdout, stdout_truncated) = stdout_task
+                .await
+                .unwrap_or_else(|_| (Vec::new(), false));
+            let (stderr, stderr_truncated) = stderr_task
+                .await
+                .unwrap_or_else(|_| (Vec::new(), false));
             Ok(json!({
-                "code": output.status.code(),
+                "code": status.code(),
                 "ms": ms,
-                "stdout": STANDARD.encode(stdout),
-                "stderr": STANDARD.encode(stderr),
+                "stdout": STANDARD.encode(&stdout),
+                "stderr": STANDARD.encode(&stderr),
                 "timed_out": false,
-                "truncated": truncated,
-                "signal": output.status.signal(),
+                "truncated": stdout_truncated || stderr_truncated,
+                "signal": exit_signal(&status),
             }))
         }
-        Ok(Err(error)) => Err(format!("wait for exec command: {error}")),
-        Err(_) => Ok(json!({
-            "code": null,
-            "ms": ms,
-            "stdout": "",
-            "stderr": "",
-            "timed_out": true,
-            "truncated": false,
-            "signal": null,
-        })),
+        Ok(Err(error)) => {
+            if let Some(task) = stdin_task {
+                task.abort();
+            }
+            stdout_task.abort();
+            stderr_task.abort();
+            Err(format!("wait for exec command: {error}"))
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if let Some(task) = stdin_task {
+                task.abort();
+            }
+            stdout_task.abort();
+            stderr_task.abort();
+            Ok(json!({
+                "code": null,
+                "ms": ms,
+                "stdout": "",
+                "stderr": "",
+                "timed_out": true,
+                "truncated": false,
+                "signal": null,
+            }))
+        }
     }
+}
+
+async fn read_limited_pipe<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<R>,
+) -> (Vec<u8>, bool) {
+    let Some(mut pipe) = pipe else {
+        return (Vec::new(), false);
+    };
+    let limit = MAX_READ_BYTES as usize;
+    let mut collected = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                if collected.len() < limit {
+                    let take = count.min(limit - collected.len());
+                    collected.extend_from_slice(&chunk[..take]);
+                    if take < count {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    (collected, truncated)
 }
 
 #[cfg(test)]

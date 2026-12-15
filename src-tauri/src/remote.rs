@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
@@ -33,6 +33,7 @@ const REMOTE_PROTOCOL_VERSION: u64 = 1;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const HEADER_LIMIT: usize = 100;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const EVENT_BUFFER_LIMIT: usize = 1000;
 const OPERATION_LOG_LIMIT: usize = 256;
 const OPERATION_LOG_TTL: Duration = Duration::from_secs(10 * 60);
@@ -473,20 +474,16 @@ impl DeviceStore {
         }
         let device_id = matched?;
         let position = self.devices.iter().position(|device| device.id == device_id)?;
-        let mut changed_address = false;
         {
             let device = &mut self.devices[position];
             device.last_seen_at = Some(iso8601(now_ms()));
             if let Some(address) = address {
                 if device.client_address.as_deref() != Some(address) {
                     device.client_address = Some(address.to_string());
-                    changed_address = true;
                 }
             }
         }
-        if changed_address {
-            let _ = self.persist();
-        }
+        let _ = self.persist();
         self.devices.get(position).cloned()
     }
 
@@ -728,10 +725,44 @@ struct CommandResult {
     code: i32,
 }
 
+fn resolve_tailscale_binary() -> Option<PathBuf> {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        directories.extend(std::env::split_paths(&path));
+    }
+    if let Some(path) = crate::login_shell_path() {
+        directories.extend(std::env::split_paths(std::ffi::OsStr::new(&path)));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    directories.extend(crate::runtime_directories(home.as_deref()));
+    directories.push(PathBuf::from("/usr/bin"));
+    directories.push(PathBuf::from("/Applications/Tailscale.app/Contents/MacOS"));
+    for directory in directories {
+        let candidate = directory.join("tailscale");
+        if crate::is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    for candidate in [
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/tailscale",
+    ] {
+        let path = Path::new(candidate);
+        if crate::is_executable_file(path) {
+            return Some(path.to_path_buf());
+        }
+    }
+    None
+}
+
 fn tailscale_binary() -> String {
-    std::env::var("PEACOCK_TAILSCALE_BIN")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+    if let Ok(value) = std::env::var("PEACOCK_TAILSCALE_BIN") {
+        if !value.trim().is_empty() {
+            return value;
+        }
+    }
+    resolve_tailscale_binary()
+        .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| "tailscale".to_string())
 }
 
@@ -775,7 +806,6 @@ struct TailscaleStatusFields {
     backend_state: Option<String>,
     dns_name: Option<String>,
     ipv4: Option<String>,
-    version: Option<String>,
 }
 
 fn parse_tailscale_status(value: Option<&Value>) -> TailscaleStatusFields {
@@ -784,15 +814,10 @@ fn parse_tailscale_status(value: Option<&Value>) -> TailscaleStatusFields {
             backend_state: None,
             dns_name: None,
             ipv4: None,
-            version: None,
         };
     };
     let backend_state = root
         .get("BackendState")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let version = root
-        .get("Version")
         .and_then(Value::as_str)
         .map(str::to_string);
     let self_object = root.get("Self").and_then(Value::as_object);
@@ -826,7 +851,6 @@ fn parse_tailscale_status(value: Option<&Value>) -> TailscaleStatusFields {
         backend_state,
         dns_name,
         ipv4,
-        version,
     }
 }
 
@@ -1085,6 +1109,7 @@ pub struct Shared {
     host_phase: watch::Sender<host::HostPhase>,
     bus: broadcast::Sender<BusMessage>,
     apply_lock: AsyncMutex<()>,
+    tailscale_lock: AsyncMutex<()>,
     config: StdMutex<Config>,
     data_dir: StdMutex<Option<PathBuf>>,
     init_lock: StdMutex<()>,
@@ -1107,6 +1132,7 @@ impl Shared {
             host_phase: watch::channel(host::HostPhase::Starting).0,
             bus,
             apply_lock: AsyncMutex::new(()),
+            tailscale_lock: AsyncMutex::new(()),
             config: StdMutex::new(Config::default()),
             data_dir: StdMutex::new(None),
             init_lock: StdMutex::new(()),
@@ -1687,6 +1713,16 @@ async fn read_tailscale(
             }
         }
     }
+    let started = Instant::now();
+    let _guard = shared.tailscale_lock.lock().await;
+    {
+        let runtime = lock(&shared.runtime);
+        if let Some(cache) = runtime.tailscale_cache.as_ref() {
+            if cache.port == port && (cache.at >= started || (!fresh && cache.at.elapsed() < TAILSCALE_TTL)) {
+                return Ok(cache.summary.clone());
+            }
+        }
+    }
     let summary = fetch_tailscale_summary(port).await;
     let mut runtime = lock(&shared.runtime);
     runtime.tailscale_cache = Some(TailscaleCache {
@@ -1948,6 +1984,14 @@ async fn apply_first_time(app: &AppHandle, shared: &Arc<Shared>) {
     if should_apply {
         apply_now(app, shared).await;
     }
+}
+
+pub fn stop(app: &AppHandle) {
+    let Some(state) = app.try_state::<RemoteState>() else {
+        return;
+    };
+    let shared = Arc::clone(&state.shared);
+    tauri::async_runtime::block_on(stop_server(&shared));
 }
 
 pub fn start_if_enabled(app: &AppHandle) {
@@ -2303,7 +2347,31 @@ fn is_broad_remote_root(root: &Path) -> bool {
     {
         return true;
     }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Ok(home) = fs::canonicalize(home) {
+            if root == home
+                || ["Desktop", "Documents", "Downloads"]
+                    .iter()
+                    .any(|name| root == home.join(name))
+            {
+                return true;
+            }
+        }
+    }
     false
+}
+
+fn file_identity(metadata: &fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        (0, 0)
+    }
 }
 
 fn session_remote_root(workspace: &str) -> Result<PathBuf, String> {
@@ -2316,6 +2384,12 @@ fn session_remote_root(workspace: &str) -> Result<PathBuf, String> {
         return Err("This session works in a folder too broad to browse from a remote device".into());
     }
     Ok(root)
+}
+
+#[tauri::command]
+pub fn native_remote_session_root(workspace: String) -> Result<String, String> {
+    let root = session_remote_root(&workspace)?;
+    Ok(root.to_string_lossy().into_owned())
 }
 
 fn remote_relative_path(value: &str) -> Result<String, String> {
@@ -2372,6 +2446,7 @@ pub async fn native_remote_session_listing(workspace: String, path: String) -> R
     if !info.is_dir() {
         return Err("Not a folder".into());
     }
+    let before_identity = file_identity(&info);
     let reading = fs::read_dir(&target).map_err(|_| "This folder cannot be read".to_string())?;
     let mut entries: Vec<(bool, String, Value)> = Vec::new();
     for entry in reading.flatten() {
@@ -2428,6 +2503,11 @@ pub async fn native_remote_session_listing(workspace: String, path: String) -> R
             .cmp(&right.0)
             .then_with(|| left.1.to_lowercase().cmp(&right.1.to_lowercase()))
     });
+    let again = fs::canonicalize(&requested).map_err(|_| "Folder not found".to_string())?;
+    let current = fs::metadata(&again).map_err(|_| "Folder not found".to_string())?;
+    if again != target || file_identity(&current) != before_identity {
+        return Err("The folder changed while it was being read".into());
+    }
     let truncated = entries.len() > REMOTE_DIRECTORY_ENTRY_LIMIT;
     let items: Vec<Value> = entries
         .into_iter()
@@ -2466,14 +2546,40 @@ pub async fn native_remote_session_file(workspace: String, path: String) -> Resu
     if blocked_remote_path(&resolved_relative) {
         return Err(REMOTE_PATH_NOT_AVAILABLE.into());
     }
-    let info = fs::metadata(&target).map_err(|_| "File not found".to_string())?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(&target)
+        .map_err(|_| "This file cannot be read".to_string())?;
+    let info = file
+        .metadata()
+        .map_err(|_| "This file cannot be read".to_string())?;
     if !info.is_file() {
         return Err("Only regular files can be read from a remote device".into());
     }
     if info.len() > REMOTE_FILE_MAX_BYTES {
         return Err("This file is too large to read on a remote device".into());
     }
-    let bytes = fs::read(&target).map_err(|_| "This file cannot be read".to_string())?;
+    let again = fs::canonicalize(&target)
+        .map_err(|_| "The file changed while it was being read".to_string())?;
+    let current = fs::metadata(&again)
+        .map_err(|_| "The file changed while it was being read".to_string())?;
+    if again != target || file_identity(&current) != file_identity(&info) {
+        return Err("The file changed while it was being read".into());
+    }
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read;
+        let mut limited = file.take(REMOTE_FILE_MAX_BYTES + 1);
+        limited
+            .read_to_end(&mut bytes)
+            .map_err(|_| "This file cannot be read".to_string())?;
+    }
     if bytes.len() as u64 > REMOTE_FILE_MAX_BYTES {
         return Err("This file is too large to read on a remote device".into());
     }
@@ -2622,20 +2728,115 @@ fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, &'static str, String)> {
+type HttpInputError = (u16, &'static str, String);
+
+struct RequestBody<'a> {
+    stream: &'a mut TcpStream,
+    buffer: Vec<u8>,
+    offset: usize,
+}
+
+impl<'a> RequestBody<'a> {
+    fn new(stream: &'a mut TcpStream, leftover: Vec<u8>) -> Self {
+        Self {
+            stream,
+            buffer: leftover,
+            offset: 0,
+        }
+    }
+
+    fn available(&self) -> &[u8] {
+        &self.buffer[self.offset..]
+    }
+
+    async fn fill(&mut self) -> Result<bool, HttpInputError> {
+        if self.offset == self.buffer.len() {
+            self.buffer.clear();
+            self.offset = 0;
+        } else if self.offset >= 8192 {
+            self.buffer.drain(..self.offset);
+            self.offset = 0;
+        }
+        let mut temp = [0u8; 8192];
+        match tokio::time::timeout(REQUEST_READ_TIMEOUT, self.stream.read(&mut temp)).await {
+            Ok(Ok(0)) => Ok(false),
+            Ok(Ok(count)) => {
+                self.buffer.extend_from_slice(&temp[..count]);
+                Ok(true)
+            }
+            Ok(Err(_)) => Err((400, "invalid", "Request body could not be read".into())),
+            Err(_) => Err((408, "timeout", "Request timed out".into())),
+        }
+    }
+
+    async fn read_line(&mut self, limit: usize) -> Result<Vec<u8>, HttpInputError> {
+        loop {
+            if let Some(index) = self
+                .available()
+                .windows(2)
+                .position(|window| window == b"\r\n")
+            {
+                if index > limit {
+                    return Err((400, "invalid", "Request chunk line is too long".into()));
+                }
+                let line = self.available()[..index].to_vec();
+                self.offset += index + 2;
+                return Ok(line);
+            }
+            if self.available().len() > limit {
+                return Err((400, "invalid", "Request chunk line is too long".into()));
+            }
+            if !self.fill().await? {
+                return Err((400, "invalid", "Request body could not be read".into()));
+            }
+        }
+    }
+
+    async fn read_into(
+        &mut self,
+        output: &mut Vec<u8>,
+        length: usize,
+        limit: usize,
+    ) -> Result<(), HttpInputError> {
+        let mut remaining = length;
+        while remaining > 0 {
+            if self.available().is_empty() && !self.fill().await? {
+                return Err((400, "invalid", "Request body could not be read".into()));
+            }
+            let take = remaining.min(self.available().len());
+            if output.len().saturating_add(take) > limit {
+                return Err((413, "invalid", "Request body is too large".into()));
+            }
+            output.extend_from_slice(&self.available()[..take]);
+            self.offset += take;
+            remaining -= take;
+        }
+        Ok(())
+    }
+}
+
+async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpInputError> {
     let mut buffer = Vec::with_capacity(4096);
     let mut temp = [0u8; 4096];
     let header_end = loop {
         if let Some(position) = find_header_end(&buffer) {
+            if position > MAX_HEADER_BYTES {
+                return Err((431, "invalid", "Request headers are too large".into()));
+            }
             break position;
         }
         if buffer.len() > MAX_HEADER_BYTES {
             return Err((431, "invalid", "Request headers are too large".into()));
         }
-        match stream.read(&mut temp).await {
-            Ok(0) => return Err((400, "invalid", "Request headers could not be read".into())),
-            Ok(count) => buffer.extend_from_slice(&temp[..count]),
-            Err(_) => return Err((400, "invalid", "Request headers could not be read".into())),
+        match tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.read(&mut temp)).await {
+            Ok(Ok(0)) => {
+                return Err((400, "invalid", "Request headers could not be read".into()))
+            }
+            Ok(Ok(count)) => buffer.extend_from_slice(&temp[..count]),
+            Ok(Err(_)) => {
+                return Err((400, "invalid", "Request headers could not be read".into()))
+            }
+            Err(_) => return Err((408, "timeout", "Request timed out".into())),
         }
     };
     let head = String::from_utf8(buffer[..header_end].to_vec())
@@ -2682,8 +2883,67 @@ async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, &'sta
             .or_default()
             .push(value.trim().to_string());
     }
-    if headers.contains_key("transfer-encoding") {
-        return Err((400, "invalid", "Transfer-Encoding is not supported".into()));
+    let transfer_tokens = headers.get("transfer-encoding").map(|values| {
+        values
+            .iter()
+            .flat_map(|value| value.split(','))
+            .map(|token| token.trim().to_ascii_lowercase())
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<String>>()
+    });
+    let leftover = buffer[header_end + 4..].to_vec();
+    let mut reader = RequestBody::new(stream, leftover);
+    if let Some(tokens) = transfer_tokens {
+        if headers.contains_key("content-length") {
+            return Err((
+                400,
+                "invalid",
+                "Content-Length cannot accompany Transfer-Encoding".into(),
+            ));
+        }
+        if tokens.len() != 1 || tokens[0] != "chunked" {
+            return Err((400, "invalid", "Transfer-Encoding is not supported".into()));
+        }
+        let mut body = Vec::new();
+        loop {
+            let line = reader.read_line(1024).await?;
+            let text = std::str::from_utf8(&line)
+                .map_err(|_| (400, "invalid", "Request chunk header is invalid".to_string()))?;
+            let size_text = text.split(';').next().unwrap_or("").trim();
+            if size_text.is_empty() || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err((400, "invalid", "Request chunk header is invalid".into()));
+            }
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| (400, "invalid", "Request chunk header is invalid".to_string()))?;
+            if size == 0 {
+                let mut trailers = 0usize;
+                loop {
+                    let trailer = reader.read_line(8192).await?;
+                    if trailer.is_empty() {
+                        break;
+                    }
+                    trailers += 1;
+                    if trailers > HEADER_LIMIT {
+                        return Err((431, "invalid", "Too many headers".into()));
+                    }
+                }
+                break;
+            }
+            if body.len().saturating_add(size) > MAX_BODY_BYTES {
+                return Err((413, "invalid", "Request body is too large".into()));
+            }
+            reader.read_into(&mut body, size, MAX_BODY_BYTES).await?;
+            let ending = reader.read_line(16).await?;
+            if !ending.is_empty() {
+                return Err((400, "invalid", "Request chunk is invalid".into()));
+            }
+        }
+        return Ok(HttpRequest {
+            method,
+            target,
+            headers,
+            body,
+        });
     }
     let declared_length = match headers.get("content-length") {
         Some(values) => {
@@ -2699,22 +2959,10 @@ async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, &'sta
     if declared_length > MAX_BODY_BYTES {
         return Err((413, "invalid", "Request body is too large".into()));
     }
-    let leftover_start = header_end + 4;
-    let leftover = &buffer[leftover_start..];
-    let mut body = Vec::with_capacity(declared_length);
-    body.extend_from_slice(&leftover[..leftover.len().min(declared_length)]);
-    while body.len() < declared_length {
-        let remaining = declared_length - body.len();
-        let take = remaining.min(temp.len());
-        match stream.read(&mut temp[..take]).await {
-            Ok(0) => break,
-            Ok(count) => body.extend_from_slice(&temp[..count]),
-            Err(_) => return Err((400, "invalid", "Request body could not be read".into())),
-        }
-    }
-    if body.len() != declared_length {
-        return Err((400, "invalid", "Request body could not be read".into()));
-    }
+    let mut body = Vec::with_capacity(declared_length.min(MAX_BODY_BYTES));
+    reader
+        .read_into(&mut body, declared_length, MAX_BODY_BYTES)
+        .await?;
     Ok(HttpRequest {
         method,
         target,
@@ -2732,7 +2980,9 @@ fn status_text(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
+        410 => "Gone",
         413 => "Payload Too Large",
         421 => "Misdirected Request",
         429 => "Too Many Requests",
@@ -3251,7 +3501,8 @@ pub(crate) trait HostEmit: Clone + Send + Sync + 'static {
 
 impl HostEmit for AppHandle {
     fn emit_host(&self, event: &str, payload: Value) -> Result<(), String> {
-        self.emit(event, payload).map_err(|error| error.to_string())
+        self.emit_to("main", event, payload)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -3966,6 +4217,39 @@ mod tests {
         assert!(reloaded.authenticate(&token, None).is_some());
         assert!(reloaded.authenticate(&"x".repeat(43), None).is_none());
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn authentication_persists_last_seen_at_without_an_address_change() {
+        let directory = temp_dir("last-seen");
+        let path = directory.join("remote-devices.json");
+        let mut store = DeviceStore::load(&path).unwrap();
+        let (_, token) = store.add("iPhone", "control", Some("100.64.0.1")).unwrap();
+        assert_eq!(store.list()[0].last_seen_at, None);
+        assert!(store.authenticate(&token, Some("100.64.0.1")).is_some());
+        let reloaded = DeviceStore::load(&path).unwrap();
+        assert!(reloaded.list()[0].last_seen_at.is_some());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn read_request_decodes_chunked_bodies() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await.unwrap()
+        });
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(
+                b"POST /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let request = server.await.unwrap();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.body, b"hello world");
     }
 
     #[test]

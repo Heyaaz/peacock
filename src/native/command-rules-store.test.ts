@@ -36,6 +36,35 @@ describe("native command rules", () => {
     expect(await store.rulesForWorkspace("/other")).toEqual([]);
   });
 
+  it("normalizes prefixes when adding and rejecting invalid ones", async () => {
+    const store = createNativeCommandRulesStore(async (path) => path);
+    await store.add("/repo", "  npm   test  ", "allow");
+    const [project] = await store.list();
+    expect(project?.rules[0]?.prefix).toBe("npm test");
+    await expect(store.add("/repo", "npm test && rm -rf /", "reject")).rejects.toThrow(
+      "Command rule prefix is invalid",
+    );
+    const [afterInvalid] = await store.list();
+    expect(afterInvalid?.rules).toHaveLength(1);
+    await store.remove("/repo", "  npm   test  ");
+    expect(await store.list()).toEqual([]);
+  });
+
+  it("serializes concurrent mutations without dropping rules", async () => {
+    const store = createNativeCommandRulesStore(async (path) => path);
+    await Promise.all([
+      store.add("/repo", "npm test", "allow"),
+      store.add("/repo", "git status", "allow"),
+      store.add("/repo", "rm -rf", "reject"),
+    ]);
+    const [project] = await store.list();
+    expect(project?.rules.map((rule) => rule.prefix).sort()).toEqual([
+      "git status",
+      "npm test",
+      "rm -rf",
+    ]);
+  });
+
   it("resolves a project root from git worktree list and caches the answer", async () => {
     let now = 0;
     const run = vi.fn(async (_program: "git" | "gh", _args: readonly string[], cwd: string) =>

@@ -11,7 +11,8 @@ This project is licensed as a whole under the GNU Affero General Public License 
   - `packages/relay-client` (E2EE relay client connector, pair-slot lookup, uplink & mux wire framing)
   - `packages/mesh` (Ed25519 signed mesh membership ledger, R3 view engine, `--compromised` subtree revocation)
   - `packages/ghostty-wasm` (`ghostty-vt.wasm` built from Ghostty v1.4.0, MIT + AGPL-3.0 patches, and `engine-pool.ts`)
-  - `apps/web/src/terminal/` (`kitty-png.ts`, `output-pacer.ts`, `synchronized-update.ts`, `hangul-keys.ts`, `file-links.ts`)
+  - `apps/web/src/terminal/` (`kitty-png.ts`, `output-pacer.ts`, `synchronized-update.ts`, `hangul-keys.ts`, `file-links.ts`, `wide-glyph.ts`, `face-scales.ts`, `font-metrics.ts`, `glyph-warmup.ts`, `preedit.ts`, `input-order.ts`, `use-preedit.ts` as `preedit-overlay.ts`, `use-terminal-font.ts` as `terminal-font.ts`, and the input-method tests `korean-key-order.test.ts`, `composition-cells.test.ts`, `android-hangul-composition.test.ts` with the `apps/web/e2e/korean-keyboard-lines.ts` fixture)
+  - `patches/@wterm%2Fdom@0.6.1.patch` and `patches/@wterm%2Fghostty@0.6.1.patch`, converted to patch-package format as `patches/@wterm+dom+0.6.1.patch` and `patches/@wterm+ghostty+0.6.1.patch` (applied over `@wterm/dom` and `@wterm/ghostty` 0.6.1, Apache-2.0)
   - `apps/desktop/src/main/pane-cdp*.ts` & `browser-views.ts` (scoped agent CDP gateway, allowlist policy, opaque target/session mapping)
 
 ## Peacock (Original Base — MIT)

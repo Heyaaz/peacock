@@ -39,4 +39,23 @@ describe("the terminal inside the zoomed app shell", () => {
     expect(wterm).toMatch(/box-shadow:\s*none;/u);
     expect(wterm).not.toMatch(/padding:\s*12px/u);
   });
+
+  it("keeps wide glyphs centered in their cells on the native cell grid", () => {
+    expect(rule(".terminal-pane--ghostty .wterm .term-size-probe")).toMatch(
+      /letter-spacing:\s*var\(--term-native-spacing, 0px\);/u,
+    );
+    const wide = rule(".terminal-pane--ghostty .wterm .term-wide");
+    expect(wide).toMatch(/text-align:\s*center;/u);
+    expect(wide).toMatch(/letter-spacing:\s*0;/u);
+    expect(css).not.toContain(".term-cjk");
+  });
+
+  it("draws a composition as underlined cells while the field and the cursor paint nothing", () => {
+    const preedit = rule(".terminal-pane--ghostty .wterm .term-preedit");
+    expect(preedit).toMatch(/position:\s*absolute;/u);
+    expect(preedit).toMatch(/text-decoration:\s*underline;/u);
+    expect(preedit).toMatch(/color:\s*var\(--term-preedit-fg\);/u);
+    expect(rule(".terminal-pane--ghostty .wterm[data-preedit] textarea")).toMatch(/opacity:\s*0 !important;/u);
+    expect(rule(".terminal-pane--ghostty .wterm[data-preedit] .term-cursor")).toMatch(/outline:\s*none !important;/u);
+  });
 });

@@ -89,22 +89,39 @@ fn new_id(prefix: &str) -> String {
 }
 
 fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
-    let temporary = path.with_extension(format!("tmp-{}", new_id("")));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("data");
+    for _ in 0..8 {
+        let mut random = [0u8; 8];
+        getrandom::getrandom(&mut random)
+            .map_err(|error| format!("temporary file name: {error}"))?;
+        let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let temporary = parent.join(format!(
+            ".{file_name}.{}.{nonce}.tmp",
+            std::process::id()
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("write temporary file: {error}")),
+        };
+        if let Err(error) = file.write_all(text.as_bytes()).and_then(|_| fs::rename(&temporary, path)) {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("replace file: {error}"));
+        }
+        return Ok(());
     }
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| format!("write temporary file: {error}"))?;
-    if let Err(error) = file.write_all(text.as_bytes()).and_then(|_| fs::rename(&temporary, path)) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("replace file: {error}"));
-    }
-    Ok(())
+    Err("write temporary file: could not allocate a unique temporary file".into())
 }
 
 fn read_defs(dir: &Path) -> Result<Vec<Value>, String> {
@@ -1081,6 +1098,7 @@ async fn prune_launchd(dir: &Path, defs: &[Value]) {
 
 pub async fn resync_all(app: &AppHandle) -> Result<usize, String> {
     let dir = automation_dir(app)?;
+    let _guard = lock_definitions(&dir, DEFINITIONS_LOCK_WAIT_MS).await?;
     let defs = read_defs(&dir)?;
     for item in &defs {
         if let Err(error) = sync_launchd(&dir, item).await {
@@ -1906,6 +1924,7 @@ fn normalize_item(item: &mut Value, creating: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn native_automation_list(app: AppHandle) -> Result<Vec<Value>, String> {
     let dir = automation_dir(&app)?;
+    let _guard = lock_definitions(&dir, DEFINITIONS_LOCK_WAIT_MS).await?;
     let mut defs = read_defs(&dir)?;
     for item in &defs {
         if let Err(error) = sync_launchd(&dir, item).await {

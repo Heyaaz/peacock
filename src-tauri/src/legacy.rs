@@ -12,7 +12,7 @@ use stores::{Outcome, Status};
 use tauri::{AppHandle, WebviewWindow};
 
 pub const MARKER: &str = "legacy-migration.json";
-const LEGACY_DIRECTORY_NAME: &str = "Peacock";
+const LEGACY_DIRECTORY_NAMES: [&str; 2] = ["Peacock", "Agent Control"];
 const LOCK_LINK: &str = "SingletonLock";
 const EARLIER_ITEMS: [&str; 4] = [
     "preferences",
@@ -249,13 +249,42 @@ impl Marker {
     }
 }
 
+fn legacy_directory_in(base: &Path) -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = LEGACY_DIRECTORY_NAMES
+        .iter()
+        .map(|name| base.join(name))
+        .collect();
+    candidates
+        .iter()
+        .find(|candidate| candidate.is_dir())
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
+}
+
 pub fn legacy_directory() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    Some(
-        home.join("Library")
-            .join("Application Support")
-            .join(LEGACY_DIRECTORY_NAME),
-    )
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)?
+        .join("Library")
+        .join("Application Support");
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join("AppData").join("Roaming"))
+        })?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".config"))
+        })?;
+    legacy_directory_in(&base)
 }
 
 fn now_ms() -> u64 {
@@ -281,7 +310,9 @@ fn legacy_app_path(path: &str) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    name == "Peacock" || path.contains("Electron") || path.contains("Gajae")
+    LEGACY_DIRECTORY_NAMES.contains(&name)
+        || path.contains("Electron")
+        || path.contains("Gajae")
 }
 
 #[cfg(unix)]

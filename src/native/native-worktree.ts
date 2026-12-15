@@ -297,8 +297,12 @@ async function prepareNativeWorktree(
     return worktreeSetupReport(isRecord(preparation) ? preparation : {});
   } catch (error) {
     const output = error instanceof Error ? error.message : String(error);
-    if (setupScript) return { setup: { status: "error", output: output.slice(-REPORT_OUTPUT_LIMIT) } };
-    return { copyProblems: copyFiles.map((path) => ({ path, reason: "failed" })) };
+    return {
+      ...(copyFiles.length > 0
+        ? { copyProblems: copyFiles.map((path) => ({ path, reason: "failed" })) }
+        : {}),
+      ...(setupScript ? { setup: { status: "error" as const, output: output.slice(-REPORT_OUTPUT_LIMIT) } } : {}),
+    };
   }
 }
 

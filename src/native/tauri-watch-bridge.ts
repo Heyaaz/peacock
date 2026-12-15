@@ -578,12 +578,17 @@ export function createTauriWatchBridge(options: TauriWatchOptions = {}): WatchDe
         if (!(await ensureLoaded()).enabled) return;
         try {
           await look(id);
-        } catch {
+        } catch (error) {
+          log(`watch ${id} could not be updated: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
     } while (again);
     if (!(await ensureLoaded()).enabled) return;
-    await digestIfDue();
+    try {
+      await digestIfDue();
+    } catch (error) {
+      log(`watch digest could not be written: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const tick = async (): Promise<void> => {

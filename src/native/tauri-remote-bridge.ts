@@ -664,7 +664,24 @@ function hostHidden(host: object, sessionId: string): boolean {
   return typeof method === "function" ? Boolean(method.call(host, sessionId)) : false;
 }
 
-async function allowedRoots(host: object): Promise<RemoteSessionRoot[]> {
+async function resolveRemoteSessionRoot(
+  callNative: OperationContext["callNative"],
+  workspace: string,
+): Promise<string | undefined> {
+  try {
+    const resolved = await callNative<unknown>("native_remote_session_root", { workspace });
+    if (typeof resolved === "string" && resolved.startsWith("/")) return resolved;
+    if (resolved === undefined && workspace.startsWith("/")) return workspace;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function allowedRoots(
+  host: object,
+  callNative: OperationContext["callNative"],
+): Promise<RemoteSessionRoot[]> {
   const sessions = await callHost<AgentSession[]>(host, "listSessions");
   const workspaces = new Set<string>();
   for (const session of sessions) {
@@ -674,7 +691,13 @@ async function allowedRoots(host: object): Promise<RemoteSessionRoot[]> {
       workspaces.add(workspace);
     }
   }
-  return [...workspaces]
+  const resolved = new Set<string>();
+  for (const workspace of workspaces) {
+    const root = await resolveRemoteSessionRoot(callNative, workspace);
+    if (!root || root.includes("\0") || isBroadRoot(root)) continue;
+    resolved.add(root);
+  }
+  return [...resolved]
     .map((root) => ({ root, name: root.split("/").filter(Boolean).pop() ?? root }))
     .sort((left, right) => left.name.localeCompare(right.name) || left.root.localeCompare(right.root));
 }
@@ -754,6 +777,32 @@ function redactModelUsageForRemote(report: ModelUsageReport): ModelUsageReport {
         ? { ...source, rows: source.rows.map((row, index) => ({ ...row, label: `#${index + 1}` })) }
         : source,
     ),
+  };
+}
+
+export const REMOTE_USAGE_TTL_MS = 30_000;
+
+export function cachedRemoteUsage(
+  read: () => Promise<ModelUsageReport>,
+  now: () => number = Date.now,
+  ttlMs: number = REMOTE_USAGE_TTL_MS,
+): () => Promise<ModelUsageReport> {
+  let cached: { at: number; report: ModelUsageReport } | undefined;
+  let running: Promise<ModelUsageReport> | undefined;
+  return () => {
+    if (cached && now() - cached.at < ttlMs) return Promise.resolve(cached.report);
+    if (running) return running;
+    const run: Promise<ModelUsageReport> = Promise.resolve()
+      .then(read)
+      .then((report) => {
+        cached = { at: now(), report };
+        return report;
+      })
+      .finally(() => {
+        if (running === run) running = undefined;
+      });
+    running = run;
+    return run;
   };
 }
 
@@ -908,7 +957,7 @@ async function runOperation(
     case "mark-read":
       return callHost(host, "markSessionRead", sessionId);
     case "session-roots":
-      return allowedRoots(host);
+      return allowedRoots(host, context.callNative);
     case "create-session": {
       const sessions = await callHost<AgentSession[]>(host, "listSessions");
       const visible = sessions.filter((session) => !hostHidden(host, session.id));
@@ -921,7 +970,7 @@ async function runOperation(
       if (working >= REMOTE_ACTIVE_SESSION_LIMIT) {
         fail("Too many sessions are working on the host; wait for one to finish");
       }
-      const input = remoteCreateSessionInput(body, await allowedRoots(host));
+      const input = remoteCreateSessionInput(body, await allowedRoots(host, context.callNative));
       if (!admitCreation(request.access.id)) fail("Too many new sessions; wait a minute");
       const created = await callHost<AgentSession>(host, "createSession", input);
       if (hostHidden(host, created.id)) {
@@ -938,7 +987,7 @@ async function runOperation(
       return callHost(host, "setSessionConfig", sessionId, change.configId, change.value);
     }
     case "workspace-files": {
-      await sessionRootFor(host, sessionId);
+      await sessionRootFor(host, sessionId, context.callNative);
       const index = await callHost<WorkspaceFileIndex>(host, "listWorkspaceFiles", sessionId);
       return remoteWorkspaceIndex(index);
     }
@@ -991,17 +1040,35 @@ function contextConfig(_context: OperationContext, sessionId: string | undefined
   return sessionId === undefined ? undefined : configs.get(sessionId);
 }
 
-async function sessionRootFor(host: object, sessionId: string | undefined): Promise<string> {
+async function sessionRootFor(
+  host: object,
+  sessionId: string | undefined,
+  callNative: OperationContext["callNative"],
+): Promise<string> {
   const sessions = await callHost<AgentSession[]>(host, "listSessions");
   const session = sessions.find((candidate) => candidate.id === sessionId);
   if (!session) fail("Session not found");
   if (session.machineId) fail("Files of another machine are not available on remote devices");
-  const workspace = projectPathOf(session) ?? "";
+  let workspace = projectPathOf(session) ?? "";
+  const lookup = (host as Record<string, unknown>).sessionWorktreePath;
+  if (typeof lookup === "function") {
+    try {
+      const worktree = await callHost<string | undefined>(host, "sessionWorktreePath", sessionId);
+      if (typeof worktree === "string" && worktree.startsWith("/")) workspace = worktree;
+    } catch {
+      workspace = projectPathOf(session) ?? "";
+    }
+  }
   if (!workspace.startsWith("/")) fail("This session has no folder on this Mac");
   if (isBroadRoot(workspace)) {
     fail("This session works in a folder too broad to browse from a remote device");
   }
-  return workspace;
+  const resolved = await resolveRemoteSessionRoot(callNative, workspace);
+  if (!resolved) fail("This session's folder is missing");
+  if (isBroadRoot(resolved)) {
+    fail("This session works in a folder too broad to browse from a remote device");
+  }
+  return resolved;
 }
 
 async function sessionFileOperation(
@@ -1011,7 +1078,7 @@ async function sessionFileOperation(
   rawPath: unknown,
   callNative: OperationContext["callNative"],
 ): Promise<unknown> {
-  const workspace = await sessionRootFor(host, sessionId);
+  const workspace = await sessionRootFor(host, sessionId, callNative);
   const path = remoteSessionRelativePath(rawPath);
   if (operation === "session-files") {
     return callNative("native_remote_session_listing", { workspace, path });
@@ -1114,6 +1181,9 @@ export function createTauriRemoteBridge(
   const host = options.host;
   const invokeNative = options.invokeNative ?? invoke;
   const listenNative = options.listenNative ?? listen;
+  const operationOptions: TauriRemoteBridgeOptions = options.readModelUsage
+    ? { ...options, readModelUsage: cachedRemoteUsage(options.readModelUsage) }
+    : options;
   let disposed = false;
   const inFlight = new Set<string>();
   const generation = `remote-host-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
@@ -1180,6 +1250,17 @@ export function createTauriRemoteBridge(
       } while (terminalSyncDirty && !disposed);
       terminalSyncing = false;
     })();
+  };
+  let initialSyncTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleInitialTerminalSync = (attempt = 0): void => {
+    if (disposed) return;
+    const configured = options.terminals?.listSessions !== undefined;
+    const ready = configured || typeof window === "undefined" || desktop() !== undefined;
+    if (!ready && attempt < 100) {
+      initialSyncTimer = setTimeout(() => scheduleInitialTerminalSync(attempt + 1), 20);
+      return;
+    }
+    syncTerminals();
   };
   const unsubscribeTerminalChanges = subscribeRemoteTerminalsChanged(syncTerminals);
 
@@ -1281,7 +1362,7 @@ export function createTauriRemoteBridge(
   };
   const active = { remember, notifyActivity };
   activeBridges.add(active);
-  syncTerminals();
+  scheduleInitialTerminalSync();
 
   const reply = async (
     requestId: string,
@@ -1354,7 +1435,7 @@ export function createTauriRemoteBridge(
       if (request.operation === "state") syncTerminals();
       const result = INTERNAL_OPERATION_NAMES.has(request.operation)
         ? await runInternal(request)
-        : await runOperation(host, options, request as RemoteOperationRequest & { operation: RemoteOperationName }, context);
+        : await runOperation(host, operationOptions, request as RemoteOperationRequest & { operation: RemoteOperationName }, context);
       await reply(requestId, result === undefined ? null : result, null);
     } catch (error) {
       await reply(requestId, null, errorMessage(error));
@@ -1484,6 +1565,8 @@ export function createTauriRemoteBridge(
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearTimeout(initialSyncTimer);
+      initialSyncTimer = undefined;
       void signalHost(false);
       abandonInFlight();
       activeBridges.delete(active);

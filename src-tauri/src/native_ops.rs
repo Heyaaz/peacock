@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tokio::process::{ChildStdin, Command};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,6 +26,98 @@ const UNTRACKED_LIMIT: usize = 200;
 const WORKSPACE_FILE_LIMIT: usize = 100_000;
 const SCAN_MAX_DEPTH: usize = 12;
 const PREVIEW_TEXT_LIMIT: usize = 2 * 1024 * 1024;
+const CONFIRM_APPROVAL_TTL: Duration = Duration::from_secs(120);
+
+pub(crate) fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() != crate::lifecycle::MAIN_WINDOW {
+        return Err("This command is only available from the main window".into());
+    }
+    Ok(())
+}
+
+static CONFIRM_APPROVAL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static INSTALL_GJC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn require_destructive_approval() -> Result<(), String> {
+    if native_smoke_mode() {
+        return Ok(());
+    }
+    let mut slot = CONFIRM_APPROVAL
+        .lock()
+        .map_err(|_| "confirmation state unavailable".to_string())?;
+    let granted = slot.take();
+    if granted.is_some_and(|at| at.elapsed() <= CONFIRM_APPROVAL_TTL) {
+        return Ok(());
+    }
+    Err("이 작업은 확인이 필요합니다.".into())
+}
+
+#[tauri::command]
+pub async fn native_confirm_destructive(
+    window: WebviewWindow,
+    app: AppHandle,
+    message: String,
+    detail: Option<String>,
+) -> Result<bool, String> {
+    ensure_main(&window)?;
+    let message = message.trim();
+    if message.is_empty() || message.chars().count() > 2_000 {
+        return Err("Confirmation message is invalid".into());
+    }
+    let mut text = message.to_string();
+    if let Some(detail) = detail.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        if detail.chars().count() > 8_000 || detail.contains('\0') {
+            return Err("Confirmation detail is invalid".into());
+        }
+        text.push_str("\n\n");
+        text.push_str(detail);
+    }
+    let confirmed = tokio::task::spawn_blocking(move || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        app.dialog()
+            .message(text)
+            .title("Peacock")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show()
+    })
+    .await
+    .map_err(|error| format!("confirmation dialog failed: {error}"))?;
+    if confirmed {
+        if let Ok(mut slot) = CONFIRM_APPROVAL.lock() {
+            *slot = Some(std::time::Instant::now());
+        }
+    }
+    Ok(confirmed)
+}
+
+#[derive(Debug)]
+pub(crate) struct SingleFlight {
+    flag: &'static std::sync::atomic::AtomicBool,
+}
+
+impl SingleFlight {
+    pub(crate) fn acquire(
+        flag: &'static std::sync::atomic::AtomicBool,
+        busy: &str,
+    ) -> Result<Self, String> {
+        flag.compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .map(|_| Self { flag })
+        .map_err(|_| busy.to_string())
+    }
+}
+
+impl Drop for SingleFlight {
+    fn drop(&mut self) {
+        self.flag
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 fn app_data(app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
@@ -58,7 +150,12 @@ fn safe_store_name(name: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn native_store_read(app: AppHandle, name: String) -> Result<Option<String>, String> {
+pub async fn native_store_read(
+    window: WebviewWindow,
+    app: AppHandle,
+    name: String,
+) -> Result<Option<String>, String> {
+    ensure_main(&window)?;
     safe_store_name(&name)?;
     let path = app_data(&app)?.join(&name);
     match fs::read_to_string(&path) {
@@ -68,15 +165,71 @@ pub async fn native_store_read(app: AppHandle, name: String) -> Result<Option<St
     }
 }
 
+fn stored_setup_scripts(content: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+    let map = value
+        .get("projects")
+        .and_then(Value::as_object)
+        .or_else(|| value.as_object());
+    let Some(map) = map else {
+        return Vec::new();
+    };
+    let mut scripts = Vec::new();
+    for entry in map.values() {
+        if let Some(script) = entry.get("setupScript").and_then(Value::as_str) {
+            if !script.trim().is_empty() {
+                scripts.push(script.to_string());
+            }
+        }
+    }
+    scripts.sort();
+    scripts
+}
+
+fn stored_project_settings(content: &str, root: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(content).ok()?;
+    let map = value
+        .get("projects")
+        .and_then(Value::as_object)
+        .or_else(|| value.as_object())?;
+    if let Some(entry) = map.get(root) {
+        return Some(entry.clone());
+    }
+    let canonical = fs::canonicalize(root).ok();
+    if let Some(canonical) = canonical.as_ref() {
+        if let Some(entry) = map.get(canonical.to_string_lossy().as_ref()) {
+            return Some(entry.clone());
+        }
+        for (key, entry) in map {
+            if fs::canonicalize(key).ok().as_ref() == Some(canonical) {
+                return Some(entry.clone());
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn native_store_write(
+    window: WebviewWindow,
     app: AppHandle,
     name: String,
     content: String,
 ) -> Result<(), String> {
+    ensure_main(&window)?;
     safe_store_name(&name)?;
     let dir = app_data(&app)?;
     let path = dir.join(&name);
+    if name == "project-settings.json" {
+        let previous = fs::read_to_string(&path).unwrap_or_default();
+        let next_scripts = stored_setup_scripts(&content);
+        let changed = next_scripts != stored_setup_scripts(&previous);
+        if changed && !next_scripts.is_empty() {
+            require_destructive_approval()?;
+        }
+    }
     let temporary = dir.join(format!(".{}.{}.{}.tmp", name, std::process::id(), SIGNIN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut options = fs::OpenOptions::new();
     options.create_new(true).write(true);
@@ -95,28 +248,64 @@ pub async fn native_store_write(
 }
 
 #[tauri::command]
-pub async fn native_data_dir(app: AppHandle) -> Result<String, String> {
+pub async fn native_data_dir(window: WebviewWindow, app: AppHandle) -> Result<String, String> {
+    ensure_main(&window)?;
     Ok(app_data(&app)?.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
-pub async fn native_reveal_data_folder(app: AppHandle) -> Result<(), String> {
-    let dir = app_data(&app)?;
+async fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
-            .arg(&dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map_err(|error| format!("open data folder: {error}"))?;
+        return run_reveal_command(
+            "/usr/bin/open",
+            vec![path.as_os_str().to_os_string()],
+        )
+        .await;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = dir;
+        return run_reveal_command("explorer", vec![path.as_os_str().to_os_string()]).await;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let program = find_executable("xdg-open")
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "xdg-open".to_string());
+        return run_reveal_command(&program, vec![path.as_os_str().to_os_string()]).await;
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = path;
+        Err("Revealing folders is not supported on this platform".into())
+    }
+}
+
+async fn run_reveal_command(
+    program: &str,
+    args: Vec<std::ffi::OsString>,
+) -> Result<(), String> {
+    let mut command = Command::new(program);
+    command
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(Duration::from_secs(10), command.status())
+        .await
+        .map_err(|_| format!("open {program} timed out"))?
+        .map_err(|error| format!("open {program}: {error}"))?;
+    if !status.success() {
+        return Err(format!("open {program} failed with exit {}", status.code().unwrap_or(-1)));
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn native_reveal_data_folder(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_main(&window)?;
+    let dir = app_data(&app)?;
+    reveal_in_file_manager(&dir).await
 }
 
 #[tauri::command]
@@ -124,20 +313,112 @@ pub fn native_smoke_mode() -> bool {
     cfg!(debug_assertions) && std::env::var("PEACOCK_NATIVE_SMOKE_URL").is_ok()
 }
 
+async fn pasteboard_command(program: &str, input: Option<&str>) -> Result<String, String> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new(program)
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("클립보드를 열지 못했습니다: {error}"))?;
+    let stdin = child.stdin.take();
+    let output = tokio::time::timeout(Duration::from_secs(5), async move {
+        if let (Some(text), Some(mut stdin)) = (input, stdin) {
+            stdin
+                .write_all(text.as_bytes())
+                .await
+                .map_err(|error| format!("클립보드에 쓰지 못했습니다: {error}"))?;
+            let _ = stdin.shutdown().await;
+        }
+        child
+            .wait_with_output()
+            .await
+            .map_err(|error| format!("클립보드를 읽지 못했습니다: {error}"))
+    })
+    .await
+    .map_err(|_| "클립보드 응답이 없습니다.".to_string())??;
+    if !output.status.success() {
+        return Err("클립보드 명령이 실패했습니다.".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[tauri::command]
+pub async fn native_clipboard_write(window: WebviewWindow, text: String) -> Result<(), String> {
+    ensure_main(&window)?;
+    if text.len() > 16 * 1024 * 1024 {
+        return Err("클립보드에 넣기에는 너무 큽니다.".into());
+    }
+    pasteboard_command("/usr/bin/pbcopy", Some(&text)).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn native_clipboard_read(window: WebviewWindow) -> Result<String, String> {
+    ensure_main(&window)?;
+    pasteboard_command("/usr/bin/pbpaste", None).await
+}
+
+#[tauri::command]
+pub async fn native_read_dropped_image(
+    window: WebviewWindow,
+    path: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_read_dropped_image_impl(path).await
+}
+
+async fn native_read_dropped_image_impl(path: String) -> Result<Value, String> {
+    const MAX_BYTES: u64 = 10 * 1024 * 1024;
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("이미지를 읽지 못했습니다.".into());
+    }
+    let link_info = fs::symlink_metadata(&path)
+        .map_err(|_| "이미지를 읽지 못했습니다.".to_string())?;
+    if link_info.file_type().is_symlink() {
+        return Err("이미지를 읽지 못했습니다.".into());
+    }
+    let info = fs::metadata(&path).map_err(|_| "이미지를 읽지 못했습니다.".to_string())?;
+    if !info.is_file() || info.len() == 0 || info.len() > MAX_BYTES {
+        return Err("이미지를 읽지 못했습니다.".into());
+    }
+    let mime = image_mime(&path)
+        .filter(|mime| matches!(*mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif"))
+        .ok_or_else(|| "지원하지 않는 이미지 형식입니다.".to_string())?;
+    let bytes = fs::read(&path).map_err(|_| "이미지를 읽지 못했습니다.".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("image");
+    Ok(json!({"name": name, "mimeType": mime, "data": STANDARD.encode(bytes)}))
+}
+
+const ATTACHMENT_STORAGE_MAX_BYTES: usize = 25 * 1024 * 1024;
+const ATTACHMENT_IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
+
 #[tauri::command]
 pub async fn native_save_attachment(
+    window: WebviewWindow,
     app: AppHandle,
     name: String,
     extension: Option<String>,
     data: String,
 ) -> Result<String, String> {
+    ensure_main(&window)?;
     let dir = app_data(&app)?.join("attachments");
     fs::create_dir_all(&dir).map_err(|error| format!("create attachments: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
     let base = Path::new(&name)
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("attachment");
-    let safe_base: String = base
+    let mut safe_base: String = base
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
@@ -147,36 +428,83 @@ pub async fn native_save_attachment(
             }
         })
         .collect();
-    let safe_base = if safe_base.trim_matches('.').is_empty() {
-        "attachment".to_string()
-    } else {
-        safe_base
-    };
+    if safe_base.trim_matches('.').is_empty() {
+        safe_base = "attachment".to_string();
+    }
     let ext = extension
         .unwrap_or_default()
+        .trim()
+        .trim_start_matches('.')
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric())
         .take(16)
-        .collect::<String>();
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let bytes = STANDARD
+        .decode(data.as_bytes())
+        .map_err(|error| format!("invalid attachment data: {error}"))?;
+    let name_extension = Path::new(&safe_base)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let effective_extension = if ext.is_empty() {
+        name_extension.as_str()
+    } else {
+        ext.as_str()
+    };
+    let image_extension = matches!(
+        effective_extension,
+        "png" | "jpg" | "jpeg" | "webp" | "gif"
+    );
+    let limit = if image_extension {
+        ATTACHMENT_IMAGE_MAX_BYTES
+    } else {
+        ATTACHMENT_STORAGE_MAX_BYTES
+    };
+    if bytes.is_empty() || bytes.len() > limit {
+        return Err(format!("attachment exceeds the {} MiB limit", limit / (1024 * 1024)));
+    }
+    let mut file_name = if ext.is_empty() {
+        safe_base
+    } else if safe_base.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        safe_base
+    } else {
+        format!("{safe_base}.{ext}")
+    };
+    if file_name.len() > 180 {
+        file_name = file_name.chars().take(180).collect();
+    }
+    let mut random = [0u8; 12];
+    getrandom::getrandom(&mut random).map_err(|error| format!("attachment name failed: {error}"))?;
+    let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
-    let file_name = if ext.is_empty() {
-        format!("{stamp}-{safe_base}")
-    } else {
-        format!("{stamp}-{safe_base}.{ext}")
-    };
-    let path = dir.join(file_name);
-    let bytes = STANDARD
-        .decode(data.as_bytes())
-        .map_err(|error| format!("invalid attachment data: {error}"))?;
-    fs::write(&path, bytes).map_err(|error| format!("write attachment: {error}"))?;
+    let path = dir.join(format!("{stamp}-{nonce}-{file_name}"));
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    let mut file = options
+        .open(&path)
+        .map_err(|error| format!("write attachment: {error}"))?;
+    file.write_all(&bytes)
+        .map_err(|error| format!("write attachment: {error}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
-pub async fn native_inspect_workspace(workspace: String) -> Result<Value, String> {
+pub async fn native_inspect_workspace(
+    window: WebviewWindow,
+    workspace: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
     let path = PathBuf::from(&workspace);
     if !path.is_absolute() || !path.is_dir() {
         return Ok(json!({"broad": false, "git": false}));
@@ -228,6 +556,13 @@ async fn run_command_limited(
     let mut command = Command::new(program);
     command
         .args(args)
+        .env(
+            "PATH",
+            crate::runtime_path(
+                &std::env::var("PATH").unwrap_or_default(),
+                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            ),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -392,6 +727,15 @@ async fn git_workspace_files(root: &str, limit: usize) -> Option<(Vec<String>, b
 
 #[tauri::command]
 pub async fn native_workspace_files(
+    window: WebviewWindow,
+    workspace: String,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_workspace_files_impl(workspace, limit).await
+}
+
+async fn native_workspace_files_impl(
     workspace: String,
     limit: Option<usize>,
 ) -> Result<Value, String> {
@@ -501,7 +845,16 @@ fn image_mime(path: &Path) -> Option<&'static str> {
 }
 
 #[tauri::command]
-pub async fn native_preview_file(workspace: String, file_path: String) -> Result<Value, String> {
+pub async fn native_preview_file(
+    window: WebviewWindow,
+    workspace: String,
+    file_path: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_preview_file_impl(workspace, file_path).await
+}
+
+async fn native_preview_file_impl(workspace: String, file_path: String) -> Result<Value, String> {
     let workspace_path = fs::canonicalize(&workspace)
         .map_err(|error| format!("workspace unavailable: {error}"))?;
     let requested = if Path::new(&file_path).is_absolute() {
@@ -691,7 +1044,11 @@ async fn git_status_value(workspace: &str) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn native_git_status(workspace: String) -> Result<Value, String> {
+pub async fn native_git_status(
+    window: WebviewWindow,
+    workspace: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
     git_status_value(&workspace).await
 }
 
@@ -723,7 +1080,12 @@ fn safe_git_path(path: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn native_git_diff(session_id: String, workspace: String) -> Result<Value, String> {
+pub async fn native_git_diff(
+    window: WebviewWindow,
+    session_id: String,
+    workspace: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
     let inside = run_command(
         "git",
         &["-C", &workspace, "rev-parse", "--is-inside-work-tree"],
@@ -921,7 +1283,16 @@ async fn managed_worktree(workspace: &str, requirement: &str) -> Result<(PathBuf
 }
 
 #[tauri::command]
-pub async fn native_git_stage(workspace: String, paths: Vec<String>) -> Result<Value, String> {
+pub async fn native_git_stage(
+    window: WebviewWindow,
+    workspace: String,
+    paths: Vec<String>,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_git_stage_impl(workspace, paths).await
+}
+
+async fn native_git_stage_impl(workspace: String, paths: Vec<String>) -> Result<Value, String> {
     let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
     let root_text = root.to_string_lossy().into_owned();
     validate_paths(&root_text, &paths).await?;
@@ -935,7 +1306,16 @@ pub async fn native_git_stage(workspace: String, paths: Vec<String>) -> Result<V
 }
 
 #[tauri::command]
-pub async fn native_git_unstage(workspace: String, paths: Vec<String>) -> Result<Value, String> {
+pub async fn native_git_unstage(
+    window: WebviewWindow,
+    workspace: String,
+    paths: Vec<String>,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_git_unstage_impl(workspace, paths).await
+}
+
+async fn native_git_unstage_impl(workspace: String, paths: Vec<String>) -> Result<Value, String> {
     let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
     let root_text = root.to_string_lossy().into_owned();
     validate_paths(&root_text, &paths).await?;
@@ -949,7 +1329,16 @@ pub async fn native_git_unstage(workspace: String, paths: Vec<String>) -> Result
 }
 
 #[tauri::command]
-pub async fn native_git_commit(workspace: String, message: String) -> Result<Value, String> {
+pub async fn native_git_commit(
+    window: WebviewWindow,
+    workspace: String,
+    message: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_git_commit_impl(workspace, message).await
+}
+
+async fn native_git_commit_impl(workspace: String, message: String) -> Result<Value, String> {
     let text = message.trim();
     if text.is_empty() || text.chars().count() > 512 {
         return Err("Commit message is required and bounded".into());
@@ -1049,7 +1438,7 @@ fn find_executable_for(name: &str, home: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
         for directory in std::env::split_paths(&path_var) {
             let candidate = directory.join(&file_name);
-            if candidate.is_file() {
+            if crate::is_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -1057,37 +1446,33 @@ fn find_executable_for(name: &str, home: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(login_path) = crate::login_shell_path() {
         for directory in std::env::split_paths(std::ffi::OsStr::new(&login_path)) {
             let candidate = directory.join(&file_name);
-            if candidate.is_file() {
+            if crate::is_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
     }
     for directory in crate::runtime_directories(home.as_deref()) {
         let candidate = directory.join(&file_name);
-        if candidate.is_file() {
+        if crate::is_executable_file(&candidate) {
             return Some(candidate);
         }
     }
     let candidate = PathBuf::from("/usr/bin").join(&file_name);
-    if candidate.is_file() {
+    if crate::is_executable_file(&candidate) {
         return Some(candidate);
     }
     None
 }
 
-fn resolve_omp_executable() -> Result<PathBuf, String> {
-    if let Some(raw) = std::env::var_os("OMP_PATH") {
-        let candidate = PathBuf::from(raw);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    find_executable("omp").ok_or_else(|| "OMP executable not found".into())
-}
-
 #[tauri::command]
-pub async fn native_omp_config(args: Vec<String>, cwd: Option<String>) -> Result<String, String> {
-    let program = resolve_omp_executable()?;
+pub async fn native_omp_config(
+    window: WebviewWindow,
+    app: AppHandle,
+    args: Vec<String>,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    ensure_main(&window)?;
+    let program = crate::host_exec::resolve_omp_for(&app)?;
     let mut full = vec!["config".to_string()];
     full.extend(args);
     let program_text = program.to_string_lossy().into_owned();
@@ -1111,8 +1496,9 @@ pub async fn native_omp_config(args: Vec<String>, cwd: Option<String>) -> Result
 }
 
 #[tauri::command]
-pub async fn native_omp_version() -> Result<String, String> {
-    let program = resolve_omp_executable()?;
+pub async fn native_omp_version(window: WebviewWindow, app: AppHandle) -> Result<String, String> {
+    ensure_main(&window)?;
+    let program = crate::host_exec::resolve_omp_for(&app)?;
     let program_text = program.to_string_lossy().into_owned();
     let (stdout, stderr, code) =
         run_command(&program_text, &["--version"], None, Duration::from_secs(10)).await?;
@@ -1150,9 +1536,11 @@ fn resolve_workspace_file_path(workspace: &str, relative_path: &str) -> Result<P
 
 #[tauri::command]
 pub async fn native_resolve_workspace_file(
+    window: WebviewWindow,
     workspace: String,
     relative_path: String,
 ) -> Result<String, String> {
+    ensure_main(&window)?;
     resolve_workspace_file_path(&workspace, &relative_path)
         .map(|resolved| resolved.to_string_lossy().into_owned())
 }
@@ -1196,6 +1584,15 @@ fn attachment_mime(path: &Path) -> &'static str {
 
 #[tauri::command]
 pub async fn native_workspace_file_info(
+    window: WebviewWindow,
+    workspace: String,
+    relative_path: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_workspace_file_info_impl(workspace, relative_path).await
+}
+
+async fn native_workspace_file_info_impl(
     workspace: String,
     relative_path: String,
 ) -> Result<Value, String> {
@@ -1229,8 +1626,17 @@ fn pushes_to_upstream(branch: &str, upstream: Option<&str>) -> bool {
     }
 }
 
+static GIT_PUSH_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
-pub async fn native_git_push(workspace: String) -> Result<Value, String> {
+pub async fn native_git_push(window: WebviewWindow, workspace: String) -> Result<Value, String> {
+    ensure_main(&window)?;
+    require_destructive_approval()?;
+    let _flight = SingleFlight::acquire(&GIT_PUSH_RUNNING, "A git push is already in progress")?;
+    native_git_push_impl(workspace).await
+}
+
+async fn native_git_push_impl(workspace: String) -> Result<Value, String> {
     let root = managed_worktree_root(&workspace, MANAGED_WORKTREE_REQUIRED).await?;
     let workspace = root.to_string_lossy().into_owned();
     let branch = current_branch(&workspace).await?;
@@ -1823,13 +2229,36 @@ fn same_pull_request_target(expected: &Value, actual: &Value) -> bool {
 }
 
 #[tauri::command]
-pub async fn native_pr_find(workspace: String) -> Result<Value, String> {
+pub async fn native_pr_find(
+    window: WebviewWindow,
+    workspace: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    native_pr_find_impl(workspace).await
+}
+
+async fn native_pr_find_impl(workspace: String) -> Result<Value, String> {
     let root = managed_worktree_root(&workspace, MANAGED_PULL_REQUEST_REQUIRED).await?;
     Ok(pr_find_inner(&root.to_string_lossy()).await)
 }
 
+static PR_CREATE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
 pub async fn native_pr_create(
+    window: WebviewWindow,
+    workspace: String,
+    title: String,
+    body: String,
+    confirmed: Option<Value>,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    require_destructive_approval()?;
+    let _flight = SingleFlight::acquire(&PR_CREATE_RUNNING, "A pull request creation is already in progress")?;
+    native_pr_create_impl(workspace, title, body, confirmed).await
+}
+
+async fn native_pr_create_impl(
     workspace: String,
     title: String,
     body: String,
@@ -1948,7 +2377,11 @@ fn valid_tool_name(name: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn native_find_executable(name: String) -> Result<Option<String>, String> {
+pub async fn native_find_executable(
+    window: WebviewWindow,
+    name: String,
+) -> Result<Option<String>, String> {
+    ensure_main(&window)?;
     if !valid_tool_name(&name) {
         return Err("invalid executable name".into());
     }
@@ -1964,8 +2397,13 @@ async fn run_isolated_command(
     let mut command = Command::new(program);
     command
         .args(args)
-        .env_clear()
-        .envs(crate::omp_child_environment())
+        .env(
+            "PATH",
+            crate::runtime_path(
+                &std::env::var("PATH").unwrap_or_default(),
+                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            ),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1987,12 +2425,14 @@ async fn run_isolated_command(
 
 #[tauri::command]
 pub async fn native_program_version(
+    window: WebviewWindow,
     program: String,
     args: Vec<String>,
 ) -> Result<String, String> {
+    ensure_main(&window)?;
     let resolved = if program.contains('/') {
         let path = PathBuf::from(&program);
-        if path.is_file() {
+        if crate::is_executable_file(&path) {
             path
         } else {
             return Err(format!("{program} not found"));
@@ -2018,19 +2458,27 @@ pub async fn native_program_version(
     Ok(stdout.trim().to_string())
 }
 
-pub(crate) fn resolve_gjc_executable() -> Result<PathBuf, String> {
-    if let Some(raw) = std::env::var_os("GJC_BIN") {
-        let candidate = PathBuf::from(raw);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    find_executable("gjc").ok_or_else(|| "GJC executable not found".into())
+fn gjc_stats_db_candidates(home: &Path) -> Vec<PathBuf> {
+    let agent_dir = std::env::var_os("GJC_CODING_AGENT_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".gjc").join("agent"));
+    let beside = agent_dir
+        .parent()
+        .map(|parent| parent.join("stats.db"))
+        .unwrap_or_else(|| home.join(".gjc").join("stats.db"));
+    vec![beside, home.join(".gjc").join("stats.db")]
 }
 
 #[tauri::command]
-pub async fn native_gjc_json(args: Vec<String>, cwd: Option<String>) -> Result<String, String> {
-    let program = resolve_gjc_executable()?;
+pub async fn native_gjc_json(
+    window: WebviewWindow,
+    app: AppHandle,
+    args: Vec<String>,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    ensure_main(&window)?;
+    let program = crate::host_exec::resolve_gjc_for(&app)?;
     let program_text = program.to_string_lossy().into_owned();
     let cwd_path = cwd.map(PathBuf::from).filter(|path| path.is_dir());
     let (stdout, stderr, code) = run_isolated_command(
@@ -2051,41 +2499,73 @@ pub async fn native_gjc_json(args: Vec<String>, cwd: Option<String>) -> Result<S
 }
 
 #[tauri::command]
-pub fn native_gjc_stats_db_path() -> Option<String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let agent_dir = std::env::var_os("GJC_CODING_AGENT_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".gjc").join("agent"));
-    let beside = agent_dir
-        .parent()
-        .map(|parent| parent.join("stats.db"))
-        .unwrap_or_else(|| home.join(".gjc").join("stats.db"));
-    if beside.is_file() {
-        return Some(beside.to_string_lossy().into_owned());
+pub fn native_gjc_stats_db_path(
+    window: WebviewWindow,
+) -> Result<Option<String>, String> {
+    ensure_main(&window)?;
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    Ok(gjc_stats_db_candidates(&home)
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned()))
+}
+
+fn validate_usage_sql(sql: &str) -> Result<String, String> {
+    let trimmed = sql.trim().trim_end_matches(';').trim_end();
+    if trimmed.is_empty() || trimmed.len() > 20_000 || trimmed.contains('\0') || trimmed.contains(';') {
+        return Err("invalid sql".into());
     }
-    let legacy = home.join(".gjc").join("stats.db");
-    if legacy.is_file() {
-        return Some(legacy.to_string_lossy().into_owned());
+    if trimmed.contains("/*") || trimmed.contains("--") {
+        return Err("invalid sql".into());
     }
-    None
+    if trimmed.lines().any(|line| line.trim_start().starts_with('.')) {
+        return Err("invalid sql".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_select = lower.starts_with("select ") || lower.starts_with("select\n") || lower.starts_with("select\r");
+    let is_schema = lower == "pragma table_info(messages)";
+    if !is_select && !is_schema {
+        return Err("invalid sql".into());
+    }
+    Ok(trimmed.to_string())
 }
 
 #[tauri::command]
-pub async fn native_sqlite_json(db_path: String, sql: String) -> Result<Value, String> {
-    if sql.is_empty() || sql.len() > 20_000 {
-        return Err("invalid sql".into());
-    }
+pub async fn native_sqlite_json(
+    window: WebviewWindow,
+    db_path: String,
+    sql: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    let sql = validate_usage_sql(&sql)?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "home directory unavailable".to_string())?;
     let path = fs::canonicalize(&db_path).map_err(|error| format!("database unavailable: {error}"))?;
     if !path.is_file() {
         return Err("database is not a file".into());
+    }
+    let allowed = gjc_stats_db_candidates(&home)
+        .into_iter()
+        .filter_map(|candidate| fs::canonicalize(candidate).ok())
+        .any(|candidate| candidate == path);
+    if !allowed {
+        return Err("database is not the GJC stats database".into());
     }
     let path_text = path.to_string_lossy().into_owned();
     let sqlite = find_executable("sqlite3")
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/usr/bin/sqlite3".to_string());
     let args = vec![
+        "-safe".to_string(),
         "-readonly".to_string(),
         "-json".to_string(),
+        "-init".to_string(),
+        "/dev/null".to_string(),
+        "-cmd".to_string(),
+        ".timeout 2000".to_string(),
         path_text,
         sql,
     ];
@@ -2177,7 +2657,11 @@ fn parse_session_file_text(text: &str) -> Value {
 }
 
 #[tauri::command]
-pub async fn native_session_text(path: String) -> Result<Value, String> {
+pub async fn native_session_text(
+    window: WebviewWindow,
+    path: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "home directory unavailable".to_string())?;
@@ -2937,14 +3421,124 @@ fn parse_link_preview_html(url: &str, hostname: &str, html: &str) -> Value {
     value
 }
 
+fn validate_repo_run_args(program: &str, args: &[String]) -> Result<(), String> {
+    if program == "git" {
+        let mut index = 0;
+        while index < args.len() {
+            if args[index] == "-C" {
+                let Some(path) = args.get(index + 1) else {
+                    return Err("Repository command arguments are invalid".into());
+                };
+                if !Path::new(path).is_absolute() {
+                    return Err("Repository command arguments are invalid".into());
+                }
+                index += 2;
+            } else {
+                break;
+            }
+        }
+        let Some(subcommand) = args.get(index).map(String::as_str) else {
+            return Err("Repository command arguments are invalid".into());
+        };
+        const ALLOWED: [&str; 15] = [
+            "worktree",
+            "rev-parse",
+            "remote",
+            "for-each-ref",
+            "branch",
+            "show-ref",
+            "fetch",
+            "status",
+            "rev-list",
+            "diff",
+            "log",
+            "merge-base",
+            "ls-files",
+            "cat-file",
+            "check-ref-format",
+        ];
+        if !ALLOWED.contains(&subcommand) {
+            return Err("Repository command is not allowed".into());
+        }
+        for argument in &args[index + 1..] {
+            let lower = argument.to_ascii_lowercase();
+            if lower == "-c"
+                || lower.starts_with("--config-env")
+                || lower.starts_with("--exec-path")
+                || lower.starts_with("--exec=")
+                || lower.starts_with("--upload-pack")
+                || lower.starts_with("--receive-pack")
+                || lower.starts_with("--ext-diff")
+                || lower.starts_with("--textconv")
+                || lower == "--git-dir"
+                || lower.starts_with("--git-dir=")
+                || lower == "--work-tree"
+                || lower.starts_with("--work-tree=")
+                || lower.contains("ext::")
+            {
+                return Err("Repository command arguments are invalid".into());
+            }
+        }
+        if subcommand == "worktree" {
+            let action = args.get(index + 1).map(String::as_str).unwrap_or("");
+            if !matches!(action, "list" | "add" | "remove" | "prune") {
+                return Err("Repository command is not allowed".into());
+            }
+        }
+        if subcommand == "remote" {
+            let action = args[index + 1..]
+                .iter()
+                .find(|argument| !argument.starts_with('-'))
+                .map(String::as_str)
+                .unwrap_or("");
+            if !matches!(action, "" | "get-url" | "show") {
+                return Err("Repository command is not allowed".into());
+            }
+        }
+        return Ok(());
+    }
+    if program == "gh" {
+        let Some(subcommand) = args.first().map(String::as_str) else {
+            return Err("Repository command arguments are invalid".into());
+        };
+        let action = args.get(1).map(String::as_str).unwrap_or("");
+        let allowed = match subcommand {
+            "pr" => matches!(action, "view" | "list" | "status" | "checks" | "diff"),
+            "issue" => matches!(action, "view" | "list"),
+            "run" => action == "view",
+            "api" => {
+                let lower: Vec<String> = args.iter().map(|value| value.to_ascii_lowercase()).collect();
+                !lower.iter().any(|value| {
+                    value.starts_with("-x")
+                        || value.starts_with("--method")
+                        || value.starts_with("-f")
+                        || value.starts_with("--field")
+                        || value.starts_with("--input")
+                        || value == "-d"
+                        || value.starts_with("--raw-field")
+                        || value.starts_with("--hostname")
+                })
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err("Repository command is not allowed".into());
+        }
+        return Ok(());
+    }
+    Err("Only git and gh can be run".into())
+}
+
 #[tauri::command]
 pub async fn native_repo_run(
+    window: WebviewWindow,
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
     keep_tail: Option<usize>,
 ) -> Result<Value, String> {
+    ensure_main(&window)?;
     if program != "git" && program != "gh" {
         return Err("Only git and gh can be run".into());
     }
@@ -2955,6 +3549,7 @@ pub async fn native_repo_run(
     {
         return Err("Repository command arguments are invalid".into());
     }
+    validate_repo_run_args(&program, &args)?;
     let resolved = find_executable(&program)
         .ok_or_else(|| format!("{program}: command not found (ENOENT)"))?;
     let resolved_text = resolved.to_string_lossy().into_owned();
@@ -3026,7 +3621,11 @@ pub async fn native_repo_run(
 }
 
 #[tauri::command]
-pub async fn native_open_external(url: String) -> Result<(), String> {
+pub async fn native_open_external(
+    window: WebviewWindow,
+    url: String,
+) -> Result<(), String> {
+    ensure_main(&window)?;
     let url = external_http_url(&url)?;
     let (_, stderr, code) = run_command(
         "/usr/bin/open",
@@ -3046,7 +3645,11 @@ pub async fn native_open_external(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn native_create_dir(path: String) -> Result<(), String> {
+pub async fn native_create_dir(
+    window: WebviewWindow,
+    path: String,
+) -> Result<(), String> {
+    ensure_main(&window)?;
     if path.contains('\0') {
         return Err("Directory path is invalid".into());
     }
@@ -3058,27 +3661,18 @@ pub async fn native_create_dir(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn native_reveal_folder(path: String) -> Result<(), String> {
+pub async fn native_reveal_folder(
+    window: WebviewWindow,
+    path: String,
+) -> Result<(), String> {
+    ensure_main(&window)?;
     let resolved = fs::canonicalize(&path).map_err(|error| format!("Folder unavailable: {error}"))?;
     if !resolved.is_dir() {
         return Err("Folder is not a directory".into());
     }
-    let target = resolved.to_string_lossy().into_owned();
-    let (_, stderr, code) = run_command(
-        "/usr/bin/open",
-        &[&target],
-        None,
-        Duration::from_secs(10),
-    )
-    .await?;
-    if code != 0 {
-        return Err(if stderr.trim().is_empty() {
-            "Could not reveal folder".into()
-        } else {
-            stderr.trim().to_string()
-        });
-    }
-    Ok(())
+    reveal_in_file_manager(&resolved)
+        .await
+        .map_err(|error| format!("Could not reveal folder: {error}"))
 }
 
 fn external_http_url(input: &str) -> Result<String, String> {
@@ -3088,8 +3682,7 @@ fn external_http_url(input: &str) -> Result<String, String> {
     }
     let rest = trimmed
         .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| "URL must use http or https".to_string())?;
+        .ok_or_else(|| "URL must use https".to_string())?;
     let host = rest.split('/').next().unwrap_or_default();
     if host.is_empty() || host.contains(char::is_whitespace) {
         return Err("Invalid URL host".into());
@@ -3152,11 +3745,49 @@ fn newest_codex_rollouts(root: &Path, limit: usize) -> Vec<PathBuf> {
     files
 }
 
+static ANTIGRAVITY_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Option<(String, std::time::Instant, Value)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static ANTIGRAVITY_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn run_antigravity_usage(program_text: &str, now_value: u64) -> Value {
+    let args = vec!["-p".to_string(), "/usage".to_string()];
+    let cwd = std::env::temp_dir();
+    let result = run_isolated_command(
+        program_text,
+        &args,
+        Some(&cwd),
+        Duration::from_secs(25),
+    )
+    .await;
+    let value = match result {
+        Ok((stdout, _, code)) => json!({
+            "installed": true,
+            "ok": code == 0,
+            "stdout": if code == 0 { stdout } else { String::new() },
+            "recordedAtMs": now_value,
+        }),
+        Err(_) => json!({
+            "installed": true,
+            "ok": false,
+            "stdout": "",
+            "recordedAtMs": now_value,
+        }),
+    };
+    if let Ok(mut guard) = ANTIGRAVITY_CACHE.lock() {
+        *guard = Some((program_text.to_string(), std::time::Instant::now(), value.clone()));
+    }
+    value
+}
+
 #[tauri::command]
 pub async fn native_model_usage_inputs(
+    window: WebviewWindow,
+    app: AppHandle,
     claude_months: Vec<String>,
     now_ms: Option<u64>,
 ) -> Result<Value, String> {
+    ensure_main(&window)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "home directory unavailable".to_string())?;
@@ -3166,17 +3797,21 @@ pub async fn native_model_usage_inputs(
             .map(|value| value.as_millis() as u64)
             .unwrap_or(0)
     });
-    let codex_root = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let codex_root = codex_home.unwrap_or_else(|| home.join(".codex"));
     let codex_tails: Vec<String> = newest_codex_rollouts(&codex_root, 6)
         .into_iter()
         .filter_map(|file| read_tail_text(&file, 512 * 1024))
         .collect();
-    let claude_config = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
+    let claude_override = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let claude_config = claude_override
+        .clone()
         .unwrap_or_else(|| home.join(".claude"));
-    let settings_file = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
+    let settings_file = if claude_override.is_some() {
         claude_config.join(".claude.json")
     } else {
         home.join(".claude.json")
@@ -3212,53 +3847,52 @@ pub async fn native_model_usage_inputs(
         })
         .collect();
 
-    static ANTIGRAVITY_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<Option<(std::time::Instant, Value)>>,
-    > = std::sync::OnceLock::new();
-    let cached = ANTIGRAVITY_CACHE
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().cloned());
-    let antigravity = match cached {
-        Some((at, value)) if at.elapsed() < Duration::from_secs(600) => value,
-        _ => {
-            let value = match find_executable("agy") {
-                None => json!({"installed": false, "ok": false, "stdout": "", "recordedAtMs": now_value}),
-                Some(program) => {
-                    let program_text = program.to_string_lossy().into_owned();
-                    let args = vec!["-p".to_string(), "/usage".to_string()];
-                    let cwd = std::env::temp_dir();
-                    let result = run_isolated_command(
-                        &program_text,
-                        &args,
-                        Some(&cwd),
-                        Duration::from_secs(25),
-                    )
-                    .await;
-                    match result {
-                        Ok((stdout, _, code)) => json!({
-                            "installed": true,
-                            "ok": code == 0,
-                            "stdout": if code == 0 { stdout } else { String::new() },
-                            "recordedAtMs": now_value,
-                        }),
-                        Err(_) => json!({
-                            "installed": true,
-                            "ok": false,
-                            "stdout": "",
-                            "recordedAtMs": now_value,
-                        }),
+    let executable = crate::host_exec::configured_agent(&app, "antigravity")
+        .filter(|path| crate::is_executable_file(path))
+        .or_else(|| find_executable("agy"));
+    let antigravity = match executable {
+        None => json!({"installed": false, "ok": false, "stdout": "", "recordedAtMs": now_value}),
+        Some(program) => {
+            let program_text = program.to_string_lossy().into_owned();
+            let cached = ANTIGRAVITY_CACHE
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().cloned());
+            if let Some((cached_executable, at, value)) = cached {
+                if cached_executable == program_text && at.elapsed() < Duration::from_secs(600) {
+                    value
+                } else {
+                    let _guard = ANTIGRAVITY_RUN.lock().await;
+                    let cached = ANTIGRAVITY_CACHE
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.as_ref().cloned());
+                    match cached {
+                        Some((cached_executable, at, value))
+                            if cached_executable == program_text
+                                && at.elapsed() < Duration::from_secs(600) =>
+                        {
+                            value
+                        }
+                        _ => run_antigravity_usage(&program_text, now_value).await,
                     }
                 }
-            };
-            if let Ok(mut guard) = ANTIGRAVITY_CACHE
-                .get_or_init(|| std::sync::Mutex::new(None))
-                .lock()
-            {
-                *guard = Some((std::time::Instant::now(), value.clone()));
+            } else {
+                let _guard = ANTIGRAVITY_RUN.lock().await;
+                let cached = ANTIGRAVITY_CACHE
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                match cached {
+                    Some((cached_executable, at, value))
+                        if cached_executable == program_text
+                            && at.elapsed() < Duration::from_secs(600) =>
+                    {
+                        value
+                    }
+                    _ => run_antigravity_usage(&program_text, now_value).await,
+                }
             }
-            value
         }
     };
     Ok(json!({
@@ -3275,6 +3909,7 @@ struct SignInProcess {
     id: u64,
     writer: std::sync::Arc<tokio::sync::Mutex<Option<ChildStdin>>>,
     kill: tokio::sync::watch::Sender<bool>,
+    done: tokio::sync::watch::Receiver<bool>,
 }
 
 static ONBOARDING_SIGNIN: std::sync::LazyLock<
@@ -3284,10 +3919,12 @@ static SIGNIN_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 #[tauri::command]
 pub async fn native_onboarding_signin_start(
+    window: WebviewWindow,
     app: AppHandle,
-    executable: String,
+    executable: Option<String>,
     provider: String,
 ) -> Result<(), String> {
+    ensure_main(&window)?;
     if provider.is_empty()
         || provider.len() > 64
         || !provider
@@ -3296,18 +3933,22 @@ pub async fn native_onboarding_signin_start(
     {
         return Err("Unknown sign-in provider".into());
     }
-    let path = PathBuf::from(&executable);
-    if !path.is_file() {
-        return Err("GJC is not installed".into());
-    }
+    let _ = executable;
+    let path = crate::host_exec::resolve_gjc_for(&app)
+        .map_err(|_| "GJC is not installed".to_string())?;
     let mut slot = ONBOARDING_SIGNIN.lock().await;
     if slot.is_some() {
         return Err("A sign-in is already in progress".into());
     }
     let mut child = Command::new(&path)
         .args(["auth-broker", "login", &provider])
-        .env_clear()
-        .envs(crate::omp_child_environment())
+        .env(
+            "PATH",
+            crate::runtime_path(
+                &std::env::var("PATH").unwrap_or_default(),
+                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            ),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3328,24 +3969,38 @@ pub async fn native_onboarding_signin_start(
         .ok_or_else(|| "GJC sign-in stderr unavailable".to_string())?;
     let id = SIGNIN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (kill_tx, mut kill_rx) = tokio::sync::watch::channel(false);
+    let (done_tx, done_rx) = tokio::sync::watch::channel(false);
     *slot = Some(SignInProcess {
         id,
         writer: std::sync::Arc::new(tokio::sync::Mutex::new(Some(stdin))),
         kill: kill_tx,
+        done: done_rx,
     });
     drop(slot);
     let stdout_app = app.clone();
     let stdout_task = tokio::spawn(async move {
         let mut buffer = [0u8; 4096];
+        let mut carry = Vec::new();
         loop {
             match tokio::io::AsyncReadExt::read(&mut stdout, &mut buffer).await {
-                Ok(0) => break,
+                Ok(0) => {
+                    let text = decode_utf8_chunk(&mut carry, &[], true);
+                    if !text.is_empty() {
+                        let _ = stdout_app.emit_to("main",
+                            "native:onboarding",
+                            json!({"kind": "stdout", "text": text}),
+                        );
+                    }
+                    break;
+                }
                 Ok(read) => {
-                    let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
-                    let _ = stdout_app.emit_to("main",
-                        "native:onboarding",
-                        json!({"kind": "stdout", "text": text}),
-                    );
+                    let text = decode_utf8_chunk(&mut carry, &buffer[..read], false);
+                    if !text.is_empty() {
+                        let _ = stdout_app.emit_to("main",
+                            "native:onboarding",
+                            json!({"kind": "stdout", "text": text}),
+                        );
+                    }
                 }
                 Err(_) => break,
             }
@@ -3355,25 +4010,17 @@ pub async fn native_onboarding_signin_start(
     let diagnostics_task = diagnostics.clone();
     let stderr_task = tokio::spawn(async move {
         let mut buffer = [0u8; 4096];
+        let mut carry = Vec::new();
         loop {
             match tokio::io::AsyncReadExt::read(&mut stderr, &mut buffer).await {
-                Ok(0) => break,
+                Ok(0) => {
+                    let text = decode_utf8_chunk(&mut carry, &[], true);
+                    append_signin_diagnostic(&diagnostics_task, &text);
+                    break;
+                }
                 Ok(read) => {
-                    let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
-                    if let Ok(mut guard) = diagnostics_task.lock() {
-                        guard.push_str(&text);
-                        let length = guard.len();
-                        if length > 4000 {
-                            let cut = guard.len() - 4000;
-                            let adjusted = guard
-                                .char_indices()
-                                .map(|(index, _)| index)
-                                .find(|index| *index >= cut)
-                                .unwrap_or(length);
-                            let remainder = guard[adjusted..].to_string();
-                            *guard = remainder;
-                        }
-                    }
+                    let text = decode_utf8_chunk(&mut carry, &buffer[..read], false);
+                    append_signin_diagnostic(&diagnostics_task, &text);
                 }
                 Err(_) => break,
             }
@@ -3381,9 +4028,11 @@ pub async fn native_onboarding_signin_start(
     });
     let wait_app = app.clone();
     tokio::spawn(async move {
+        let mut cancelled = false;
         let exit_result = loop {
             if *kill_rx.borrow() {
-                let _ = child.start_kill();
+                cancelled = true;
+                break None;
             }
             tokio::select! {
                 result = child.wait() => break Some(result),
@@ -3394,13 +4043,37 @@ pub async fn native_onboarding_signin_start(
                 }
             }
         };
+        let exit_result = match exit_result {
+            Some(result) => Some(result),
+            None => {
+                let pid = child.id().map(|value| value as i32);
+                if cancelled {
+                    #[cfg(unix)]
+                    if let Some(pid) = pid {
+                        unsafe {
+                            libc::kill(pid, libc::SIGTERM);
+                        }
+                    }
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                    loop {
+                        tokio::select! {
+                            result = child.wait() => break Some(result),
+                            _ = tokio::time::sleep_until(deadline) => {
+                                let _ = child.start_kill();
+                                break Some(child.wait().await);
+                            }
+                        }
+                    }
+                } else {
+                    let _ = child.start_kill();
+                    Some(child.wait().await)
+                }
+            }
+        };
         let code = match &exit_result {
             Some(Ok(status)) => status.code(),
             _ => None,
         };
-        if exit_result.is_none() {
-            drop(child);
-        }
         let _ = stdout_task.await;
         let _ = stderr_task.await;
         let stderr_tail = diagnostics
@@ -3412,6 +4085,7 @@ pub async fn native_onboarding_signin_start(
             *slot = None;
         }
         drop(slot);
+        let _ = done_tx.send(true);
         let _ = wait_app.emit_to("main",
             "native:onboarding",
             json!({"kind": "exit", "code": code, "stderr": stderr_tail}),
@@ -3420,9 +4094,79 @@ pub async fn native_onboarding_signin_start(
     Ok(())
 }
 
+fn decode_utf8_chunk(carry: &mut Vec<u8>, chunk: &[u8], final_chunk: bool) -> String {
+    let mut data = std::mem::take(carry);
+    data.extend_from_slice(chunk);
+    let mut output = String::new();
+    loop {
+        match std::str::from_utf8(&data) {
+            Ok(text) => {
+                output.push_str(text);
+                data.clear();
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                if valid > 0 {
+                    if let Ok(text) = std::str::from_utf8(&data[..valid]) {
+                        output.push_str(text);
+                    }
+                }
+                match error.error_len() {
+                    Some(length) => {
+                        output.push('\u{FFFD}');
+                        data.drain(..valid + length);
+                    }
+                    None if final_chunk => {
+                        output.push_str(&String::from_utf8_lossy(&data[valid..]));
+                        data.clear();
+                        break;
+                    }
+                    None => {
+                        data.drain(..valid);
+                        *carry = data;
+                        return output;
+                    }
+                }
+            }
+        }
+    }
+    *carry = data;
+    output
+}
+
+fn append_signin_diagnostic(diagnostics: &std::sync::Arc<std::sync::Mutex<String>>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = diagnostics.lock() {
+        guard.push_str(text);
+        let length = guard.len();
+        if length > 4000 {
+            let cut = length - 4000;
+            let adjusted = guard
+                .char_indices()
+                .map(|(index, _)| index)
+                .find(|index| *index >= cut)
+                .unwrap_or(length);
+            let remainder = guard[adjusted..].to_string();
+            *guard = remainder;
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn native_onboarding_signin_write(text: String) -> Result<(), String> {
-    if text.len() > 8192 {
+pub async fn native_onboarding_signin_write(
+    window: WebviewWindow,
+    text: String,
+) -> Result<(), String> {
+    ensure_main(&window)?;
+    if text.len() > 8192
+        || text.trim().is_empty()
+        || text.contains('\0')
+        || text.contains('\r')
+        || text.contains('\n')
+    {
         return Err("Sign-in answer is invalid".into());
     }
     let slot = ONBOARDING_SIGNIN.lock().await;
@@ -3443,16 +4187,41 @@ pub async fn native_onboarding_signin_write(text: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn native_onboarding_signin_cancel() -> Result<(), String> {
-    let slot = ONBOARDING_SIGNIN.lock().await;
-    if let Some(process) = slot.as_ref() {
-        let _ = process.kill.send(true);
-    }
+pub async fn native_onboarding_signin_cancel(window: WebviewWindow) -> Result<(), String> {
+    ensure_main(&window)?;
+    cancel_onboarding_signin().await;
     Ok(())
 }
 
+async fn cancel_onboarding_signin() {
+    let (kill, mut done) = {
+        let slot = ONBOARDING_SIGNIN.lock().await;
+        match slot.as_ref() {
+            Some(process) => (process.kill.clone(), process.done.clone()),
+            None => return,
+        }
+    };
+    let _ = kill.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(4), async {
+        if *done.borrow() {
+            return;
+        }
+        while done.changed().await.is_ok() {
+            if *done.borrow() {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+pub async fn shutdown_onboarding_signin() {
+    cancel_onboarding_signin().await;
+}
+
 #[tauri::command]
-pub async fn native_open_screen_recording_settings() -> Result<(), String> {
+pub async fn native_open_screen_recording_settings(window: WebviewWindow) -> Result<(), String> {
+    ensure_main(&window)?;
     let program = find_executable("open")
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/usr/bin/open".to_string());
@@ -3487,8 +4256,135 @@ fn stable_release_tag(value: &str) -> bool {
         && bytes[1..].split(|byte| *byte == b'.').all(|part| !part.is_empty())
 }
 
+fn format_curl_failure(context: &str, code: i32, stderr: &str) -> String {
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        format!("{context} with exit {code}")
+    } else {
+        format!("{context} with exit {code}: {detail}")
+    }
+}
+
+async fn download_gjc_streaming(
+    app: &AppHandle,
+    curl: &str,
+    url: &str,
+    temporary: &Path,
+    max_time: Duration,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(temporary)
+        .await
+        .map_err(|error| format!("GJC download temp failed: {error}"))?;
+    let mut child = Command::new(curl)
+        .args(["-fsSL", "--max-time", "180", url])
+        .env(
+            "PATH",
+            crate::runtime_path(
+                &std::env::var("PATH").unwrap_or_default(),
+                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            ),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("GJC download failed: {error}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "GJC download failed: missing output pipe".to_string())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "GJC download failed: missing diagnostic pipe".to_string())?;
+    let stderr_task = tokio::spawn(async move {
+        let mut output = Vec::new();
+        let _ = stderr_pipe
+            .take(64 * 1024)
+            .read_to_end(&mut output)
+            .await;
+        String::from_utf8_lossy(&output).into_owned()
+    });
+    let mut hasher = Sha256::new();
+    let mut received = 0u64;
+    let mut last_emit = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    let download = tokio::time::timeout(max_time, async {
+        loop {
+            let read = stdout
+                .read(&mut buffer)
+                .await
+                .map_err(|error| format!("GJC download failed: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read])
+                .await
+                .map_err(|error| format!("GJC download failed: {error}"))?;
+            hasher.update(&buffer[..read]);
+            received += read as u64;
+            if received - last_emit >= 256 * 1024 {
+                last_emit = received;
+                let _ = app.emit_to(
+                    "main",
+                    "native:onboarding",
+                    json!({"type": "install-progress", "receivedBytes": received}),
+                );
+            }
+        }
+        file.flush()
+            .await
+            .map_err(|error| format!("GJC download failed: {error}"))
+    })
+    .await;
+    let downloaded = match download {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            let _ = stderr_task.await;
+            return Err("GJC download failed: timed out".into());
+        }
+    };
+    if let Err(error) = downloaded {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        let _ = stderr_task.await;
+        return Err(error);
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|error| format!("GJC download failed: {error}"))?;
+    let stderr = stderr_task.await.unwrap_or_default();
+    if !status.success() {
+        return Err(format_curl_failure(
+            "GJC download failed",
+            status.code().unwrap_or(-1),
+            &stderr,
+        ));
+    }
+    let _ = app.emit_to(
+        "main",
+        "native:onboarding",
+        json!({"type": "install-progress", "receivedBytes": received}),
+    );
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 #[tauri::command]
-pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
+pub async fn native_install_gjc(window: WebviewWindow, app: AppHandle) -> Result<Value, String> {
+    ensure_main(&window)?;
+    require_destructive_approval()?;
+    let _flight = SingleFlight::acquire(&INSTALL_GJC_RUNNING, "GJC installation is already in progress")?;
     let asset = match std::env::consts::ARCH {
         "aarch64" => "gjc-darwin-arm64",
         "x86_64" => "gjc-darwin-x64",
@@ -3514,11 +4410,7 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
     )
     .await?;
     if code != 0 {
-        return Err(if stderr.trim().is_empty() {
-            format!("Release lookup download failed: HTTP {code}")
-        } else {
-            stderr.trim().to_string()
-        });
+        return Err(format_curl_failure("Release lookup download failed", code, &stderr));
     }
     let release: Value =
         serde_json::from_str(&release_body).map_err(|error| format!("Release lookup returned invalid JSON: {error}"))?;
@@ -3532,7 +4424,7 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
     let download_origin =
         "https://github.com/Yeachan-Heo/gajae-code/releases/download";
     let checksum_url = format!("{download_origin}/{tag}/gajae-release-binaries.sha256");
-    let (checksums, _, checksum_code) = run_isolated_command(
+    let (checksums, checksum_stderr, checksum_code) = run_isolated_command(
         &curl,
         &["-fsSL".to_string(), "--max-time".to_string(), "30".to_string(), checksum_url],
         None,
@@ -3540,7 +4432,7 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
     )
     .await?;
     if checksum_code != 0 {
-        return Err(format!("Checksum download failed: HTTP {checksum_code}"));
+        return Err(format_curl_failure("Checksum download failed", checksum_code, &checksum_stderr));
     }
     let expected = checksums
         .lines()
@@ -3560,6 +4452,7 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
         .map(PathBuf::from)
         .ok_or_else(|| "home directory unavailable".to_string())?;
     let directory = std::env::var_os("GJC_INSTALL_DIR")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local").join("bin"));
     fs::create_dir_all(&directory)
@@ -3571,78 +4464,29 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
             target.display()
         ));
     }
-    let sequence = SIGNIN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let temporary = directory.join(format!(".gjc-download-{sequence}"));
-    let asset_url = format!("{download_origin}/{tag}/{asset}");
-    let download_result = run_isolated_command(
-        &curl,
-        &[
-            "-fsSL".to_string(),
-            "--max-time".to_string(),
-            "180".to_string(),
-            "-o".to_string(),
-            temporary.to_string_lossy().into_owned(),
-            asset_url,
-        ],
-        None,
-        Duration::from_secs(190),
-    )
-    .await;
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|error| format!("download temp name failed: {error}"))?;
+    let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let temporary = directory.join(format!(".gjc-download-{}-{nonce}", std::process::id()));
     let cleanup = |path: &Path| {
         let _ = fs::remove_file(path);
     };
-    let (_, download_stderr, download_code) = match download_result {
-        Ok(value) => value,
-        Err(error) => {
-            cleanup(&temporary);
-            return Err(format!("GJC download failed: {error}"));
-        }
-    };
-    if download_code != 0 {
-        cleanup(&temporary);
-        return Err(if download_stderr.trim().is_empty() {
-            format!("GJC download failed: HTTP {download_code}")
-        } else {
-            download_stderr.trim().to_string()
-        });
-    }
-    let size = fs::metadata(&temporary)
-        .map_err(|error| {
-            cleanup(&temporary);
-            format!("GJC download unavailable: {error}")
-        })?
-        .len();
-    let _ = app.emit_to("main",
-        "native:onboarding",
-        json!({"type": "install-progress", "receivedBytes": size}),
-    );
-    let shasum = find_executable("shasum")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "/usr/bin/shasum".to_string());
-    let (hash_output, hash_stderr, hash_code) = run_isolated_command(
-        &shasum,
-        &[
-            "-a".to_string(),
-            "256".to_string(),
-            temporary.to_string_lossy().into_owned(),
-        ],
-        None,
-        Duration::from_secs(30),
+    let asset_url = format!("{download_origin}/{tag}/{asset}");
+    let actual = match download_gjc_streaming(
+        &app,
+        &curl,
+        &asset_url,
+        &temporary,
+        Duration::from_secs(180),
     )
     .await
-    .map_err(|error| {
-        cleanup(&temporary);
-        format!("checksum failed: {error}")
-    })?;
-    if hash_code != 0 {
-        cleanup(&temporary);
-        return Err(format!("checksum failed: {}", hash_stderr.trim()));
-    }
-    let actual = hash_output
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    {
+        Ok(hash) => hash,
+        Err(error) => {
+            cleanup(&temporary);
+            return Err(error);
+        }
+    };
     if actual != expected {
         cleanup(&temporary);
         return Err(format!("GJC checksum mismatch for {asset}"));
@@ -3663,10 +4507,11 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
             target.display()
         ));
     }
-    fs::rename(&temporary, &target).map_err(|error| {
+    fs::hard_link(&temporary, &target).map_err(|error| {
         cleanup(&temporary);
         format!("install GJC failed: {error}")
     })?;
+    cleanup(&temporary);
     let target_text = target.to_string_lossy().into_owned();
     let (version_output, version_stderr, version_code) = run_isolated_command(
         &target_text,
@@ -3701,7 +4546,11 @@ pub async fn native_install_gjc(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn native_link_preview(url: String) -> Result<Value, String> {
+pub async fn native_link_preview(
+    window: WebviewWindow,
+    url: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
     let start = parse_link_url(&url)?;
     let (resolved, html) = follow_link(start, resolve_link_host, fetch_link_once).await?;
     Ok(parse_link_preview_html(&resolved.to_url(), resolved.hostname(), &html))
@@ -3720,7 +4569,16 @@ fn pasted_image_extension(mime_type: &str) -> Option<&'static str> {
 }
 
 #[tauri::command]
-pub async fn native_save_pasted_image(mime_type: String, data: String) -> Result<String, String> {
+pub async fn native_save_pasted_image(
+    window: WebviewWindow,
+    mime_type: String,
+    data: String,
+) -> Result<String, String> {
+    ensure_main(&window)?;
+    native_save_pasted_image_impl(mime_type, data).await
+}
+
+async fn native_save_pasted_image_impl(mime_type: String, data: String) -> Result<String, String> {
     let extension =
         pasted_image_extension(&mime_type).ok_or_else(|| "Pasted image type is not supported".to_string())?;
     let bytes = STANDARD
@@ -3807,7 +4665,15 @@ async fn exclude_gjc_state(workspace: &str) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn native_exclude_gjc_state(workspace: String) -> Result<bool, String> {
+pub async fn native_exclude_gjc_state(
+    window: WebviewWindow,
+    workspace: String,
+) -> Result<bool, String> {
+    ensure_main(&window)?;
+    native_exclude_gjc_state_impl(workspace).await
+}
+
+async fn native_exclude_gjc_state_impl(workspace: String) -> Result<bool, String> {
     let path = PathBuf::from(&workspace);
     if !path.is_absolute() || !path.is_dir() {
         return Err("Workspace must be an absolute directory".into());
@@ -4163,6 +5029,42 @@ fn append_tail(tail: &std::sync::Mutex<Vec<u8>>, chunk: &[u8], limit: usize) {
 
 #[tauri::command]
 pub async fn native_worktree_prepare(
+    window: WebviewWindow,
+    app: AppHandle,
+    source_root: String,
+    worktree_path: String,
+    branch: String,
+    copy_files: Vec<String>,
+    setup_script: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    let _ = (copy_files, setup_script);
+    let stored = app_data(&app)
+        .ok()
+        .and_then(|dir| fs::read_to_string(dir.join("project-settings.json")).ok())
+        .and_then(|text| stored_project_settings(&text, &source_root));
+    let trusted_script = stored
+        .as_ref()
+        .and_then(|entry| entry.get("setupScript"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let trusted_copy: Vec<String> = stored
+        .as_ref()
+        .and_then(|entry| entry.get("copyFiles"))
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    native_worktree_prepare_impl(source_root, worktree_path, branch, trusted_copy, trusted_script).await
+}
+
+async fn native_worktree_prepare_impl(
     source_root: String,
     worktree_path: String,
     branch: String,
@@ -4219,6 +5121,22 @@ pub async fn native_worktree_prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reads_a_dropped_png_payload() {
+        let dir = std::env::temp_dir().join(format!("peacock-dropped-image-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        fs::write(&path, [137, 80, 78, 71]).unwrap();
+        let value = native_read_dropped_image_impl(path.to_string_lossy().into_owned()).await.unwrap();
+        assert_eq!(value["name"], "shot.png");
+        assert_eq!(value["mimeType"], "image/png");
+        assert_eq!(value["data"], "iVBORw==");
+        let text = dir.join("note.txt");
+        fs::write(&text, b"hello").unwrap();
+        assert!(native_read_dropped_image_impl(text.to_string_lossy().into_owned()).await.is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_status_header_with_ahead_and_behind() {
@@ -4959,21 +5877,21 @@ mod tests {
         fs::write(repo.join("a.txt"), "a\n").unwrap();
         let repo_text = repo.to_string_lossy().into_owned();
         assert_eq!(
-            native_git_stage(repo_text.clone(), vec!["a.txt".into()]).await.unwrap_err(),
+            native_git_stage_impl(repo_text.clone(), vec!["a.txt".into()]).await.unwrap_err(),
             MANAGED_WORKTREE_REQUIRED
         );
         assert_eq!(
-            native_git_unstage(repo_text.clone(), vec!["a.txt".into()]).await.unwrap_err(),
+            native_git_unstage_impl(repo_text.clone(), vec!["a.txt".into()]).await.unwrap_err(),
             MANAGED_WORKTREE_REQUIRED
         );
         assert_eq!(
-            native_git_commit(repo_text.clone(), "msg".into()).await.unwrap_err(),
+            native_git_commit_impl(repo_text.clone(), "msg".into()).await.unwrap_err(),
             MANAGED_WORKTREE_REQUIRED
         );
-        assert_eq!(native_git_push(repo_text.clone()).await.unwrap_err(), MANAGED_WORKTREE_REQUIRED);
-        assert_eq!(native_pr_find(repo_text.clone()).await.unwrap_err(), MANAGED_PULL_REQUEST_REQUIRED);
+        assert_eq!(native_git_push_impl(repo_text.clone()).await.unwrap_err(), MANAGED_WORKTREE_REQUIRED);
+        assert_eq!(native_pr_find_impl(repo_text.clone()).await.unwrap_err(), MANAGED_PULL_REQUEST_REQUIRED);
         assert_eq!(
-            native_pr_create(repo_text, "title".into(), "body".into(), None).await.unwrap_err(),
+            native_pr_create_impl(repo_text, "title".into(), "body".into(), None).await.unwrap_err(),
             MANAGED_PULL_REQUEST_REQUIRED
         );
         assert!(git_ok(&repo, &["status", "--porcelain"]).contains("?? a.txt"));
@@ -4996,7 +5914,7 @@ mod tests {
         }
         fs::write(managed.join("a.txt"), "a\n").unwrap();
         fs::write(managed.join("b.txt"), "b\n").unwrap();
-        let staged = native_git_stage(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
+        let staged = native_git_stage_impl(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
         let entry = |status: &Value, path: &str| {
             status["files"]
                 .as_array()
@@ -5007,11 +5925,11 @@ mod tests {
         };
         assert_eq!(entry(&staged, "a.txt").unwrap()["index"], "A");
         assert_eq!(entry(&staged, "b.txt").unwrap()["index"], "?");
-        let unstaged = native_git_unstage(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
+        let unstaged = native_git_unstage_impl(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
         assert_eq!(entry(&unstaged, "a.txt").unwrap()["index"], "?");
-        assert!(native_git_stage(managed_text.clone(), vec!["../escape".into()]).await.is_err());
-        native_git_stage(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
-        let committed = native_git_commit(managed_text.clone(), "add a".into()).await.unwrap();
+        assert!(native_git_stage_impl(managed_text.clone(), vec!["../escape".into()]).await.is_err());
+        native_git_stage_impl(managed_text.clone(), vec!["a.txt".into()]).await.unwrap();
+        let committed = native_git_commit_impl(managed_text.clone(), "add a".into()).await.unwrap();
         assert!(entry(&committed, "a.txt").is_none());
         assert!(entry(&committed, "b.txt").is_some());
         assert_eq!(fs::read_to_string(managed.join("hook.log")).unwrap().trim(), "hook-ran");
@@ -5096,12 +6014,12 @@ mod tests {
         let scratch = Scratch::new("list-cache");
         let repo = init_repo(&scratch, "repo");
         let repo_text = repo.to_string_lossy().into_owned();
-        let first = native_workspace_files(repo_text.clone(), Some(1234)).await.unwrap();
+        let first = native_workspace_files_impl(repo_text.clone(), Some(1234)).await.unwrap();
         assert!(first["files"].as_array().unwrap().iter().any(|file| file == "README.md"));
         fs::write(repo.join("later.txt"), "x").unwrap();
-        let second = native_workspace_files(repo_text.clone(), Some(1234)).await.unwrap();
+        let second = native_workspace_files_impl(repo_text.clone(), Some(1234)).await.unwrap();
         assert_eq!(first, second);
-        let other_limit = native_workspace_files(repo_text, Some(1235)).await.unwrap();
+        let other_limit = native_workspace_files_impl(repo_text, Some(1235)).await.unwrap();
         assert!(other_limit["files"].as_array().unwrap().iter().any(|file| file == "later.txt"));
     }
 
@@ -5114,14 +6032,14 @@ mod tests {
         fs::File::create(workspace.join("huge.json")).unwrap().set_len(PREVIEW_TEXT_LIMIT as u64 + 1).unwrap();
         fs::write(workspace.join("data.bin"), [1u8, 2]).unwrap();
         let workspace_text = workspace.to_string_lossy().into_owned();
-        let legacy = native_preview_file(workspace_text.clone(), "legacy.txt".into()).await.unwrap();
+        let legacy = native_preview_file_impl(workspace_text.clone(), "legacy.txt".into()).await.unwrap();
         assert_eq!(legacy["kind"], "text");
         assert_eq!(legacy["content"], "hi\u{FFFD}!");
         assert_eq!(
-            native_preview_file(workspace_text.clone(), "huge.json".into()).await.unwrap_err(),
+            native_preview_file_impl(workspace_text.clone(), "huge.json".into()).await.unwrap_err(),
             "Text preview exceeds 2 MiB"
         );
-        assert_eq!(native_preview_file(workspace_text, "data.bin".into()).await.unwrap()["kind"], "unsupported");
+        assert_eq!(native_preview_file_impl(workspace_text, "data.bin".into()).await.unwrap()["kind"], "unsupported");
     }
 
     #[test]
@@ -5147,26 +6065,26 @@ mod tests {
         let big = workspace.join("big.bin");
         fs::File::create(&big).unwrap().set_len(ATTACHMENT_MAX_BYTES + 1).unwrap();
         let workspace_text = workspace.to_string_lossy().into_owned();
-        let info = native_workspace_file_info(workspace_text.clone(), "src/app.ts".into()).await.unwrap();
+        let info = native_workspace_file_info_impl(workspace_text.clone(), "src/app.ts".into()).await.unwrap();
         assert_eq!(info["size"], 20);
         assert_eq!(info["mimeType"], "text/typescript");
         assert_eq!(info["name"], "app.ts");
         assert!(info["path"].as_str().unwrap().ends_with("src/app.ts"));
-        assert!(native_workspace_file_info(workspace_text.clone(), "../secret.txt".into()).await.is_err());
+        assert!(native_workspace_file_info_impl(workspace_text.clone(), "../secret.txt".into()).await.is_err());
         #[cfg(unix)]
-        assert!(native_workspace_file_info(workspace_text.clone(), "link.txt".into()).await.is_err());
-        assert!(native_workspace_file_info(workspace_text.clone(), "src".into()).await.is_err());
-        assert!(native_workspace_file_info(workspace_text.clone(), "missing.txt".into()).await.is_err());
-        assert!(native_workspace_file_info(workspace_text.clone(), "/etc/passwd".into()).await.is_err());
+        assert!(native_workspace_file_info_impl(workspace_text.clone(), "link.txt".into()).await.is_err());
+        assert!(native_workspace_file_info_impl(workspace_text.clone(), "src".into()).await.is_err());
+        assert!(native_workspace_file_info_impl(workspace_text.clone(), "missing.txt".into()).await.is_err());
+        assert!(native_workspace_file_info_impl(workspace_text.clone(), "/etc/passwd".into()).await.is_err());
         assert_eq!(
-            native_workspace_file_info(workspace_text, "big.bin".into()).await.unwrap_err(),
+            native_workspace_file_info_impl(workspace_text, "big.bin".into()).await.unwrap_err(),
             "big.bin exceeds the 25 MiB limit"
         );
     }
 
     #[tokio::test]
     async fn pasted_images_go_to_a_private_temporary_file() {
-        let saved = native_save_pasted_image("image/png".into(), STANDARD.encode([137u8, 80, 78, 71])).await.unwrap();
+        let saved = native_save_pasted_image_impl("image/png".into(), STANDARD.encode([137u8, 80, 78, 71])).await.unwrap();
         let path = PathBuf::from(&saved);
         assert!(path.starts_with(std::env::temp_dir().join("peacock-paste")));
         assert_eq!(path.extension().and_then(|value| value.to_str()), Some("png"));
@@ -5177,20 +6095,20 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o077, 0);
         }
-        let jpeg = native_save_pasted_image("image/jpeg".into(), STANDARD.encode([1u8])).await.unwrap();
+        let jpeg = native_save_pasted_image_impl("image/jpeg".into(), STANDARD.encode([1u8])).await.unwrap();
         assert!(jpeg.ends_with(".jpg"));
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&jpeg);
         assert_eq!(
-            native_save_pasted_image("image/svg+xml".into(), STANDARD.encode([1u8])).await.unwrap_err(),
+            native_save_pasted_image_impl("image/svg+xml".into(), STANDARD.encode([1u8])).await.unwrap_err(),
             "Pasted image type is not supported"
         );
         assert_eq!(
-            native_save_pasted_image("image/png".into(), "not base64!".into()).await.unwrap_err(),
+            native_save_pasted_image_impl("image/png".into(), "not base64!".into()).await.unwrap_err(),
             "Pasted image data is invalid"
         );
         assert_eq!(
-            native_save_pasted_image("image/png".into(), String::new()).await.unwrap_err(),
+            native_save_pasted_image_impl("image/png".into(), String::new()).await.unwrap_err(),
             "Pasted image is empty"
         );
     }
@@ -5203,14 +6121,14 @@ mod tests {
         let exclude = repo.join(".git/info/exclude");
         let before = fs::read_to_string(&exclude).unwrap_or_default();
         assert!(!gjc_state_ignored(&before));
-        assert!(native_exclude_gjc_state(managed.to_string_lossy().into_owned()).await.unwrap());
-        assert!(native_exclude_gjc_state(repo.to_string_lossy().into_owned()).await.unwrap());
+        assert!(native_exclude_gjc_state_impl(managed.to_string_lossy().into_owned()).await.unwrap());
+        assert!(native_exclude_gjc_state_impl(repo.to_string_lossy().into_owned()).await.unwrap());
         let after = fs::read_to_string(&exclude).unwrap();
         assert_eq!(after.lines().filter(|line| *line == ".gjc/").count(), 1);
         fs::create_dir_all(managed.join(".gjc")).unwrap();
         fs::write(managed.join(".gjc/state.json"), "{}").unwrap();
         assert!(!git_ok(&managed, &["status", "--porcelain", "-uall"]).contains(".gjc"));
-        assert!(native_exclude_gjc_state("relative".into()).await.is_err());
+        assert!(native_exclude_gjc_state_impl("relative".into()).await.is_err());
     }
 
     #[test]
@@ -5390,7 +6308,7 @@ mod tests {
         let repo = init_repo(&scratch, "repo");
         let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
         fs::write(repo.join(".env"), "TOKEN=1\n").unwrap();
-        let report = native_worktree_prepare(
+        let report = native_worktree_prepare_impl(
             repo.to_string_lossy().into_owned(),
             managed.to_string_lossy().into_owned(),
             "peacock/s1".into(),
@@ -5410,7 +6328,7 @@ mod tests {
         assert_eq!(at("wt.txt"), managed.to_string_lossy());
         assert_eq!(at("br.txt"), "peacock/s1");
 
-        let nothing = native_worktree_prepare(
+        let nothing = native_worktree_prepare_impl(
             repo.to_string_lossy().into_owned(),
             managed.to_string_lossy().into_owned(),
             "peacock/s1".into(),
@@ -5429,7 +6347,7 @@ mod tests {
         let other = init_repo(&scratch, "other");
         let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
         let prepare = |source: &Path, target: &Path, script: &str, files: Vec<String>| {
-            native_worktree_prepare(
+            native_worktree_prepare_impl(
                 source.to_string_lossy().into_owned(),
                 target.to_string_lossy().into_owned(),
                 "b".into(),
@@ -5443,7 +6361,7 @@ mod tests {
         assert!(!managed.join("ran").exists());
         assert!(prepare(&repo, &managed, &"x".repeat(SETUP_SCRIPT_LIMIT + 1), vec![]).await.is_err());
         assert!(prepare(&repo, &managed, "true", vec!["a".into(); COPY_FILES_LIMIT + 1]).await.is_err());
-        assert!(native_worktree_prepare(
+        assert!(native_worktree_prepare_impl(
             repo.to_string_lossy().into_owned(),
             managed.to_string_lossy().into_owned(),
             String::new(),
@@ -5454,6 +6372,15 @@ mod tests {
         .is_err());
     }
 
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn make_executable(_path: &Path) {}
+
     #[test]
     fn executables_are_also_found_in_the_bun_and_local_bin_directories() {
         let scratch = Scratch::new("home");
@@ -5461,11 +6388,16 @@ mod tests {
         let home = scratch.path().to_path_buf();
         assert_eq!(find_executable_for(&name, Some(home.clone())), None);
         fs::create_dir_all(home.join(".bun/bin")).unwrap();
-        fs::write(home.join(".bun/bin").join(&name), "#!/bin/sh\n").unwrap();
-        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".bun/bin").join(&name)));
+        let bun = home.join(".bun/bin").join(&name);
+        fs::write(&bun, "#!/bin/sh\n").unwrap();
+        assert_eq!(find_executable_for(&name, Some(home.clone())), None);
+        make_executable(&bun);
+        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(bun));
         fs::create_dir_all(home.join(".local/bin")).unwrap();
-        fs::write(home.join(".local/bin").join(&name), "#!/bin/sh\n").unwrap();
-        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".local/bin").join(&name)));
+        let local = home.join(".local/bin").join(&name);
+        fs::write(&local, "#!/bin/sh\n").unwrap();
+        make_executable(&local);
+        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(local));
         assert_eq!(find_executable_for(&name, None), None);
     }
 
@@ -5475,13 +6407,17 @@ mod tests {
         let name = format!("peacock-w4-nvm-tool-{}", std::process::id());
         let home = scratch.path().to_path_buf();
         fs::create_dir_all(home.join(".volta/bin")).unwrap();
-        fs::write(home.join(".volta/bin").join(&name), "#!/bin/sh\n").unwrap();
-        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(home.join(".volta/bin").join(&name)));
+        let volta = home.join(".volta/bin").join(&name);
+        fs::write(&volta, "#!/bin/sh\n").unwrap();
+        make_executable(&volta);
+        assert_eq!(find_executable_for(&name, Some(home.clone())), Some(volta));
         fs::create_dir_all(home.join(".nvm/current/bin")).unwrap();
-        fs::write(home.join(".nvm/current/bin").join(&name), "#!/bin/sh\n").unwrap();
+        let nvm = home.join(".nvm/current/bin").join(&name);
+        fs::write(&nvm, "#!/bin/sh\n").unwrap();
+        make_executable(&nvm);
         assert_eq!(
             find_executable_for(&name, Some(home.clone())),
-            Some(home.join(".nvm/current/bin").join(&name))
+            Some(nvm)
         );
     }
 
@@ -5492,5 +6428,87 @@ mod tests {
         assert_eq!(&parts[..3], ["/usr/bin", "/bin", "/opt/homebrew/bin"]);
         assert_eq!(parts.iter().filter(|part| **part == "/opt/homebrew/bin").count(), 1);
         assert!(parts.contains(&"/usr/local/bin"));
+    }
+
+    #[test]
+    fn usage_sql_only_allows_readonly_select_and_schema_queries() {
+        assert_eq!(validate_usage_sql(" SELECT 1 ").unwrap(), "SELECT 1");
+        assert!(validate_usage_sql("select 1;").is_ok());
+        assert!(validate_usage_sql("PRAGMA table_info(messages)").is_ok());
+        assert!(validate_usage_sql("SELECT 1; DROP TABLE messages").is_err());
+        assert!(validate_usage_sql("SELECT 1\n.shell echo PWNED").is_err());
+        assert!(validate_usage_sql(".shell echo PWNED").is_err());
+        assert!(validate_usage_sql("PRAGMA writable_schema = ON").is_err());
+        assert!(validate_usage_sql("DELETE FROM messages").is_err());
+        assert!(validate_usage_sql("SELECT 1 -- comment").is_err());
+        assert!(validate_usage_sql("").is_err());
+    }
+
+    #[test]
+    fn repo_run_rejects_dangerous_git_and_gh_arguments() {
+        let strings = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(validate_repo_run_args("git", &strings(&["worktree", "list", "--porcelain"])).is_ok());
+        assert!(validate_repo_run_args("git", &strings(&["-C", "/tmp/repo", "rev-parse", "--show-toplevel"])).is_ok());
+        assert!(validate_repo_run_args("git", &strings(&["config", "core.sshCommand", "id"])).is_err());
+        assert!(validate_repo_run_args("git", &strings(&["-c", "core.sshCommand=id", "fetch"])).is_err());
+        assert!(validate_repo_run_args("git", &strings(&["fetch", "--upload-pack=evil"])).is_err());
+        assert!(validate_repo_run_args("git", &strings(&["worktree", "repair"])).is_err());
+        assert!(validate_repo_run_args("gh", &strings(&["pr", "view", "1", "--json", "title"])).is_ok());
+        assert!(validate_repo_run_args("gh", &strings(&["api", "repos/a/b"])).is_ok());
+        assert!(validate_repo_run_args("gh", &strings(&["api", "-X", "POST", "repos/a/b"])).is_err());
+        assert!(validate_repo_run_args("gh", &strings(&["pr", "create", "--title", "x"])).is_err());
+        assert!(validate_repo_run_args("sh", &strings(&["-c", "id"])).is_err());
+    }
+
+    #[test]
+    fn stored_project_settings_are_looked_up_by_root() {
+        let document = r#"{"projects":{"/repo":{"newSessionWorktree":true,"setupScript":" make ","copyFiles":[".env"]}}}"#;
+        let entry = stored_project_settings(document, "/repo").unwrap();
+        assert_eq!(entry["setupScript"], " make ");
+        assert_eq!(entry["copyFiles"], json!([".env"]));
+        assert!(stored_project_settings(document, "/other").is_none());
+        let flat = r#"{"/repo":{"setupScript":"make","copyFiles":[]}}"#;
+        assert_eq!(stored_project_settings(flat, "/repo").unwrap()["setupScript"], "make");
+        assert_eq!(stored_setup_scripts(document), vec![" make ".to_string()]);
+        assert!(stored_setup_scripts(r#"{"projects":{"/a":{"setupScript":"  "}}}"#).is_empty());
+        assert!(stored_setup_scripts("broken").is_empty());
+    }
+
+    #[test]
+    fn decode_utf8_chunk_preserves_split_multibyte_characters() {
+        let text = "하";
+        let bytes = text.as_bytes();
+        let mut carry = Vec::new();
+        assert_eq!(decode_utf8_chunk(&mut carry, &bytes[..1], false), "");
+        assert_eq!(decode_utf8_chunk(&mut carry, &bytes[1..2], false), "");
+        assert_eq!(decode_utf8_chunk(&mut carry, &bytes[2..], false), "하");
+        assert!(carry.is_empty());
+        assert_eq!(decode_utf8_chunk(&mut carry, &[0xFF, b'A'], false), "\u{FFFD}A");
+        assert_eq!(decode_utf8_chunk(&mut carry, &bytes[..1], true), "\u{FFFD}");
+    }
+
+    #[test]
+    fn single_flight_rejects_concurrent_runs_and_releases_on_drop() {
+        static FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let first = SingleFlight::acquire(&FLAG, "busy").unwrap();
+        assert_eq!(SingleFlight::acquire(&FLAG, "busy").unwrap_err(), "busy");
+        drop(first);
+        assert!(SingleFlight::acquire(&FLAG, "busy").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_image_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("peacock-dropped-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.png");
+        fs::write(&target, [137, 80, 78, 71]).unwrap();
+        let link = dir.join("link.png");
+        symlink(&target, &link).unwrap();
+        assert!(native_read_dropped_image_impl(link.to_string_lossy().into_owned()).await.is_err());
+        assert!(native_read_dropped_image_impl("relative.png".into()).await.is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
