@@ -1,6 +1,6 @@
 import { createDecipheriv, createECDH, hkdfSync, randomBytes, verify, createPublicKey } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { encryptPushPayload as electronEncrypt } from "../../electron/remote/push";
+import { encryptPushPayload as electronEncrypt } from "../../core/remote/push";
 import {
   MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE,
   NativeRemotePush,

@@ -9,9 +9,9 @@ import type {
   BrowserPaneIssuedGrant,
   BrowserPaneState,
 } from "../../shared/mesh-ipc";
-import type { HandoffTiming } from "../../electron/mesh/pane-cdp-handoff.js";
-import { CdpError } from "../../electron/mesh/pane-cdp-policy.js";
-import type { DebuggerListener, PaneDebugger } from "../../electron/mesh/pane-cdp-session.js";
+import type { HandoffTiming } from "../../core/mesh/pane-cdp-handoff.js";
+import { CdpError } from "../../core/mesh/pane-cdp-policy.js";
+import type { DebuggerListener, PaneDebugger } from "../../core/mesh/pane-cdp-session.js";
 import { parseNativeError } from "./native-bridge";
 import { NativePaneCdpGateway, type NativePaneBinding } from "./native-browser-cdp";
 import { PageEventSynthesizer, type PageEvent } from "./native-browser-page-events";

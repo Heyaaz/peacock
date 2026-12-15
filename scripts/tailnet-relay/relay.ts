@@ -21,9 +21,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { type RawData, type WebSocket, WebSocketServer } from "ws";
-import { hostIdOf } from "../../electron/doriterm/crypto/identity.js";
-import { verifyRelayAnswer } from "../../electron/doriterm/crypto/relay-auth.js";
-import { PAIR_OFFER_TTL_MS, PAIR_SLOT_CLOCK_ALLOWANCE_MS } from "../../electron/doriterm/relay-client/pair-lookup.js";
+import { hostIdOf } from "../../core/doriterm/crypto/identity.js";
+import { verifyRelayAnswer } from "../../core/doriterm/crypto/relay-auth.js";
+import { PAIR_OFFER_TTL_MS, PAIR_SLOT_CLOCK_ALLOWANCE_MS } from "../../core/doriterm/relay-client/pair-lookup.js";
 import {
   AUTH_ANSWER_BYTES,
   CHALLENGE_BYTES,
@@ -57,7 +57,7 @@ import {
   sendableCloseCode,
   slotOf,
   toBase64Url,
-} from "../../electron/doriterm/relay-client/wire/index.js";
+} from "../../core/doriterm/relay-client/wire/index.js";
 
 export const RELAY_VERSION = "tailnet-relay/1";
 

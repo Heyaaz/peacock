@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HcConnection } from "../../electron/herdr-core/connection";
+import { HcConnection } from "../../core/herdr-core/connection";
 import { createLocalHcTransport, lastLines } from "./local-hc-transport";
 
 const settle = async (): Promise<void> => {

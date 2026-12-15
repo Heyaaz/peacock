@@ -239,7 +239,7 @@ function productionSources(directory: string): string[] {
 describe("the registry and the handlers stay in step", () => {
   const root = path.join(import.meta.dirname, "..");
   const registry = path.join(root, "shared", "shortcuts.ts");
-  const sources = ["src", "electron", "shared"]
+  const sources = ["src", "core", "shared"]
     .flatMap((directory) => productionSources(path.join(root, directory)))
     .filter((file) => file !== registry)
     .map((file) => ({ file: path.relative(root, file), text: readFileSync(file, "utf8") }));

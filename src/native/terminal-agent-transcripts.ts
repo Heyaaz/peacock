@@ -8,8 +8,8 @@ import type {
 import { selectTranscriptPage, transcriptSyncWindow } from "../../shared/transcript-page";
 import { transcriptDelivery, transcriptItemEqual } from "../../shared/transcript-item-equal";
 import type { TranscriptParser } from "../../shared/omp-rpc/transcript-records";
-import { createClaudeTranscriptParser } from "../../electron/herdr-core/transcript/claude-transcript";
-import { createOmpTranscriptParser } from "../../electron/herdr-core/transcript/omp-transcript";
+import { createClaudeTranscriptParser } from "../../core/herdr-core/transcript/claude-transcript";
+import { createOmpTranscriptParser } from "../../core/herdr-core/transcript/omp-transcript";
 import type { ApprovalOverlay } from "./terminal-agent-approvals";
 
 export type TranscriptFormat = "claude" | "omp";

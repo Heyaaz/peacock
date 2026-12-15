@@ -178,7 +178,7 @@ export function generateHcTypes(schema) {
   return `${header}\n${body.join("\n\n")}\n\n${map}\n`;
 }
 
-const OUTPUT = fileURLToPath(new URL("../electron/herdr-core/hc-api.generated.ts", import.meta.url));
+const OUTPUT = fileURLToPath(new URL("../core/herdr-core/hc-api.generated.ts", import.meta.url));
 
 async function readSchema(args) {
   const at = args.indexOf("--schema");

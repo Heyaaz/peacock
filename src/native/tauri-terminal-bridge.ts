@@ -2,7 +2,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
-import { TerminalModeTracker } from "../../electron/terminal-modes";
+import { TerminalModeTracker } from "../../core/terminal-modes";
 import { matchCommandRule, type CommandRule, type CommandRuleDecision } from "../../shared/command-rules";
 import { AGENT_CATALOG, agentCatalogEntry } from "../../shared/agent-catalog";
 import type {
@@ -65,7 +65,7 @@ import {
 } from "./terminal-agent-controller";
 import type { TerminalCommandRules } from "./terminal-agent-approvals";
 import type { TranscriptChunk, TranscriptLocation } from "./terminal-agent-transcripts";
-import type { Channel, HcConnection } from "../../electron/herdr-core/connection";
+import type { Channel, HcConnection } from "../../core/herdr-core/connection";
 import type { RemoteTerminalCreationContext } from "./tauri-mesh-bridge";
 
 export interface RemoteTerminalConnection {

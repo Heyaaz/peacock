@@ -27,13 +27,13 @@ import {
   type Handoff,
   type HandoffTiming,
   type PageInfo,
-} from "../../electron/mesh/pane-cdp-handoff.js";
-import { CdpError, notFound } from "../../electron/mesh/pane-cdp-policy.js";
+} from "../../core/mesh/pane-cdp-handoff.js";
+import { CdpError, notFound } from "../../core/mesh/pane-cdp-policy.js";
 import {
   PaneCdpSession,
   type PaneCdpControl,
   type PaneDebugger,
-} from "../../electron/mesh/pane-cdp-session.js";
+} from "../../core/mesh/pane-cdp-session.js";
 
 export interface NativeCdpBackend {
   grant(id: string, keyHash: string): Promise<number>;

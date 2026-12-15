@@ -33,8 +33,8 @@ import {
   sessionStatusOf,
   type ActivityCategory,
   type TerminalFacts,
-} from "../../electron/herdr-core/agent-status";
-import { Osc7501Scanner, type Osc7501Report } from "../../electron/mesh/osc-7501";
+} from "../../core/herdr-core/agent-status";
+import { Osc7501Scanner, type Osc7501Report } from "../../core/mesh/osc-7501";
 import { confirmed, type NativeConfirm } from "./native-confirm";
 import { resolvePosixPath } from "./native-session-worktree";
 import {

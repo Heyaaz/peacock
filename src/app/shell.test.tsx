@@ -478,16 +478,6 @@ describe("text entry detection", () => {
 });
 
 describe("Escape keyboard routing", () => {
-  it("leaves Escape to the renderer instead of the native key forwarder", async () => {
-    const main = await source("electron/main.ts");
-    const handler = main.slice(main.indexOf('"before-input-event"'));
-    const body = handler.slice(0, handler.indexOf('"will-navigate"'));
-    expect(body).toBeTruthy();
-    expect(body).not.toContain('input.key === "Escape"');
-    expect(body).not.toMatch(/send\(DESKTOP_IPC\.abortRun\)/u);
-    expect(body).not.toContain("DESKTOP_IPC.cycleEffort");
-  });
-
   it("listens in the bubble phase so a nearer handler gets the key first", async () => {
     const shell = await source("src/app/use-shell-shortcuts.ts");
     expect(shell).toContain('window.addEventListener("keydown", abortWithEscape)');

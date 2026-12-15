@@ -18,7 +18,7 @@ import {
   type SecureSession,
   SessionKind,
   signRelayChallenge,
-} from "../../electron/doriterm/crypto/index.js";
+} from "../../core/doriterm/crypto/index.js";
 import {
   connectRelayClient,
   ed25519Signer,
@@ -27,11 +27,11 @@ import {
   type SessionLink,
   Uplink,
   type UplinkState,
-} from "../../electron/doriterm/relay-client/index.js";
-import { encodeFrame, FRAME_DATA, type HcTransport, makeFrameReader } from "../../electron/herdr-core/connection.js";
-import { PeacockHostUplink } from "../../electron/mesh/host-uplink.js";
-import { MeshStore } from "../../electron/mesh/mesh-store.js";
-import { RemoteMachineManager } from "../../electron/mesh/remote-machine-manager.js";
+} from "../../core/doriterm/relay-client/index.js";
+import { encodeFrame, FRAME_DATA, type HcTransport, makeFrameReader } from "../../core/herdr-core/connection.js";
+import { PeacockHostUplink } from "./host/host-uplink.js";
+import { MeshStore } from "./host/mesh-store.js";
+import { RemoteMachineManager } from "./host/remote-machine-manager.js";
 import { startTailnetRelay } from "./relay.js";
 
 

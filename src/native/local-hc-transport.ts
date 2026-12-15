@@ -10,7 +10,7 @@ import {
   makeFrameReader,
   type Frame,
   type HcTransport,
-} from "../../electron/herdr-core/connection";
+} from "../../core/herdr-core/connection";
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 type Listen = (handler: (payload: unknown) => void) => Promise<() => void>;
