@@ -893,8 +893,15 @@
 .session-state-dot {
   width: 6px;
   height: 6px;
-  background: var(--text-tertiary);
   border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.session-row__meta > :is(.session-state-dot, .unread-dot, .session-remote-dot) {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: none;
 }
 .session-state-dot--running {
   background: var(--success);
@@ -2704,7 +2711,7 @@
 .message-body {
   min-width: 0;
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.62;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -5614,7 +5621,7 @@ button.diff-line-number:hover {
   padding: 15px 16px 8px;
   resize: none;
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.55;
   background: transparent;
   border: 0;

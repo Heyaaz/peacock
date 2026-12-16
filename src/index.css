@@ -1,11 +1,9 @@
 :root,
 :root[data-theme="dark"] {
-  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", system-ui, sans-serif;
   color: var(--text-primary);
   background: var(--bg-app);
   font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
   --bg-app: #09090a;
   --bg-sidebar: #111113;
   --bg-panel: #151517;
