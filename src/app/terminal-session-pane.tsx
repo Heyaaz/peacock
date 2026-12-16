@@ -1,5 +1,5 @@
 import { Columns2, GitBranch, Rows2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
@@ -42,7 +42,7 @@ function writeSplitRatio(ratio: number): void {
   }
 }
 
-export function TerminalSessionPane({
+function TerminalSessionPaneView({
   session,
   visible = true,
   git = null,
@@ -283,3 +283,5 @@ export function TerminalSessionPane({
     </main>
   );
 }
+
+export const TerminalSessionPane = memo(TerminalSessionPaneView);

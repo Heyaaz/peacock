@@ -2624,9 +2624,20 @@ fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
     file.take(length)
         .read_to_end(&mut buffer)
         .map_err(|error| format!("read transcript: {error}"))?;
-    let (text, consumed) = match buffer.iter().rposition(|byte| *byte == b'\n') {
+    let (raw_text, consumed) = match buffer.iter().rposition(|byte| *byte == b'\n') {
         Some(end) => (String::from_utf8_lossy(&buffer[..=end]).into_owned(), end + 1),
         None => (String::new(), 0),
+    };
+    let text = match request.get("format").and_then(Value::as_str) {
+        Some("claude") => crate::agent_core::compact_transcript_jsonl(
+            &raw_text,
+            crate::agent_core::TranscriptFilterFormat::Claude,
+        ),
+        Some("omp") => crate::agent_core::compact_transcript_jsonl(
+            &raw_text,
+            crate::agent_core::TranscriptFilterFormat::Omp,
+        ),
+        _ => raw_text,
     };
     Ok(json!({
         "path": shown,
@@ -3730,6 +3741,17 @@ fn test_server(token: &str) -> Arc<HookServer> {
         assert_eq!(read["consumed"], json!(16));
         assert_eq!(read["read"], json!(20));
         assert_eq!(read["size"], json!(20));
+        let filtered_file = folder.join("filtered.jsonl");
+        let raw_filtered = "{\"type\":\"progress\",\"pct\":1}\n{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+        std::fs::write(&filtered_file, raw_filtered).unwrap();
+        let filtered = read_transcript(
+            &home,
+            &json!({"format": "claude", "path": filtered_file, "offset": 0, "limit": 1024}),
+        )
+        .unwrap();
+        assert_eq!(filtered["consumed"], json!(raw_filtered.len()));
+        assert!(!filtered["text"].as_str().unwrap().contains("\"progress\""));
+        assert!(filtered["text"].as_str().unwrap().contains("\"uuid\":\"u1\""));
         let partial = read_transcript(&home, &json!({"path": file, "offset": 16, "limit": 1024})).unwrap();
         assert_eq!(partial["consumed"], json!(0));
         assert_eq!(partial["read"], json!(4));

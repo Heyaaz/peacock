@@ -37,6 +37,7 @@ export type TranscriptReader = (
 export const INITIAL_READ_BYTES = 16 * 1024 * 1024;
 const READ_CHUNK_BYTES = 4 * 1024 * 1024;
 export const TRANSCRIPT_POLL_MS = 250;
+export const MAX_RETAINED_UNWATCHED_TRANSCRIPTS = 4;
 const APPEND_EVENT_LIMIT = 16;
 
 const PARSERS: Record<TranscriptFormat, (sessionId: string) => TranscriptParser> = {
@@ -145,6 +146,7 @@ export interface TerminalTranscriptsOptions {
   onRows?(sessionId: string, rows: readonly TranscriptItem[]): void;
   pollMs?: number;
   initialBytes?: number;
+  maxRetainedUnwatched?: number;
   log?(message: string, error?: unknown): void;
 }
 
@@ -154,6 +156,7 @@ export class TerminalTranscripts {
   private watchedKey = "";
   private readonly published = new Map<string, TranscriptItem[]>();
   private readonly baselines = new Map<string, TranscriptItem[]>();
+  private readonly retainedOrder = new Set<string>();
   private timer: number | NodeJS.Timeout | undefined;
   private ticking = false;
   private idleTicks = 0;
@@ -183,8 +186,8 @@ export class TerminalTranscripts {
     if (key !== this.watchedKey) {
       this.watchedKey = key;
       this.watched = new Set(ids);
-      for (const sessionId of this.followers.keys())
-        if (!this.watched.has(sessionId) && !this.published.has(sessionId)) this.followers.delete(sessionId);
+      for (const sessionId of ids) this.touchRetained(sessionId);
+      this.pruneUnwatched();
       this.idleTicks = 0;
       this.clearTimer();
     }
@@ -199,7 +202,9 @@ export class TerminalTranscripts {
   }
 
   async items(sessionId: string): Promise<TranscriptItem[]> {
+    this.touchRetained(sessionId);
     await this.synced(sessionId);
+    this.pruneUnwatched();
     return this.composed.get(sessionId)?.items ?? [];
   }
 
@@ -250,6 +255,7 @@ export class TerminalTranscripts {
     this.followers.delete(sessionId);
     this.published.delete(sessionId);
     this.baselines.delete(sessionId);
+    this.retainedOrder.delete(sessionId);
     this.watched.delete(sessionId);
     if (this.watched.size === 0) {
       this.watchedKey = "";
@@ -266,6 +272,37 @@ export class TerminalTranscripts {
     this.followers.clear();
     this.published.clear();
     this.baselines.clear();
+    this.composed.clear();
+    this.overlayVersions.clear();
+    this.retainedOrder.clear();
+  }
+
+  private maxRetainedUnwatched(): number {
+    return Math.max(0, this.options.maxRetainedUnwatched ?? MAX_RETAINED_UNWATCHED_TRANSCRIPTS);
+  }
+
+  private touchRetained(sessionId: string): void {
+    this.retainedOrder.delete(sessionId);
+    this.retainedOrder.add(sessionId);
+  }
+
+  private pruneUnwatched(): void {
+    const limit = this.maxRetainedUnwatched();
+    const unwatched: string[] = [];
+    for (const sessionId of this.retainedOrder) {
+      if (!this.watched.has(sessionId) && !this.syncing.has(sessionId)) unwatched.push(sessionId);
+    }
+    const excess = unwatched.length - limit;
+    if (excess <= 0) return;
+    for (let index = 0; index < excess; index += 1) {
+      const sessionId = unwatched[index]!;
+      this.followers.delete(sessionId);
+      this.composed.delete(sessionId);
+      this.published.delete(sessionId);
+      this.baselines.delete(sessionId);
+      this.overlayVersions.delete(sessionId);
+      this.retainedOrder.delete(sessionId);
+    }
   }
 
   private pollMs(): number {

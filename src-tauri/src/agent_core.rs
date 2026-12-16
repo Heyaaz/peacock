@@ -221,6 +221,231 @@ pub async fn native_discard_attachments(app: AppHandle, paths: Vec<String>) -> R
     discard_attachments(&root, &paths)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptFilterFormat {
+    Claude,
+    Omp,
+}
+
+fn skip_json_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn top_level_json_type(trimmed: &str) -> Option<&str> {
+    if let Some(rest) = trimmed.strip_prefix("{\"type\":\"") {
+        let end = rest.find('"')?;
+        return Some(&rest[..end]);
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.first().copied() != Some(b'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    let mut expect_key = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b' ' | b'\t' | b'\r' | b'\n' => index += 1,
+            b'{' => {
+                depth += 1;
+                if depth == 1 {
+                    expect_key = true;
+                }
+                index += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+                index += 1;
+            }
+            b'[' => {
+                depth += 1;
+                index += 1;
+            }
+            b']' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            b',' => {
+                if depth == 1 {
+                    expect_key = true;
+                }
+                index += 1;
+            }
+            b':' => {
+                if depth == 1 {
+                    expect_key = false;
+                }
+                index += 1;
+            }
+            b'"' => {
+                let end = skip_json_string(bytes, index)?;
+                if depth == 1 && expect_key {
+                    let key = &trimmed[index + 1..end - 1];
+                    expect_key = false;
+                    index = end;
+                    if key == "type" {
+                        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b'\r' | b'\n') {
+                            index += 1;
+                        }
+                        if bytes.get(index).copied() != Some(b':') {
+                            return None;
+                        }
+                        index += 1;
+                        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b'\r' | b'\n') {
+                            index += 1;
+                        }
+                        if bytes.get(index).copied() != Some(b'"') {
+                            return None;
+                        }
+                        let val_end = skip_json_string(bytes, index)?;
+                        return Some(&trimmed[index + 1..val_end - 1]);
+                    }
+                } else {
+                    index = end;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn scrub_image_payloads(value: &mut Value) -> bool {
+    let mut changed = false;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                if scrub_image_payloads(item) {
+                    changed = true;
+                }
+            }
+        }
+        Value::Object(map) => {
+            let is_image = map.get("type").and_then(Value::as_str) == Some("image");
+            if is_image {
+                if let Some(Value::String(data)) = map.get_mut("data") {
+                    if data.len() > 64 {
+                        data.clear();
+                        changed = true;
+                    }
+                }
+                if let Some(Value::Object(source)) = map.get_mut("source") {
+                    if let Some(Value::String(data)) = source.get_mut("data") {
+                        if data.len() > 64 {
+                            data.clear();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                if scrub_image_payloads(child) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn compact_omp_non_row_line(trimmed: &str) -> Option<String> {
+    if !trimmed.contains("\"id\":\"") {
+        return None;
+    }
+    if trimmed.len() <= 512 {
+        return Some(trimmed.to_string());
+    }
+    let parsed: Value = serde_json::from_str(trimmed).ok()?;
+    let object = parsed.as_object()?;
+    let id = object.get("id")?.as_str()?;
+    let parent_id = object.get("parentId").cloned().unwrap_or(Value::Null);
+    let mut stub = serde_json::Map::new();
+    stub.insert("type".into(), Value::String("_link".into()));
+    stub.insert("id".into(), Value::String(id.to_string()));
+    stub.insert("parentId".into(), parent_id);
+    if let Some(leaf) = object.get("activeLeafId") {
+        stub.insert("activeLeafId".into(), leaf.clone());
+    }
+    serde_json::to_string(&Value::Object(stub)).ok()
+}
+
+pub(crate) fn compact_transcript_jsonl(raw: &str, format: TranscriptFilterFormat) -> String {
+    let mut output = String::with_capacity(raw.len().min(64 * 1024));
+    for (line_index, line) in raw.split_inclusive('\n').enumerate() {
+        let has_newline = line.ends_with('\n');
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if line_index == 0 && has_newline {
+                output.push('\n');
+            }
+            continue;
+        }
+        if let Some(kind) = top_level_json_type(trimmed) {
+            match format {
+                TranscriptFilterFormat::Claude => {
+                    if matches!(
+                        kind,
+                        "progress"
+                            | "file-history-snapshot"
+                            | "queue-operation"
+                            | "last-prompt"
+                            | "pr-link"
+                            | "custom-title"
+                            | "agent-name"
+                            | "summary"
+                    ) {
+                        continue;
+                    }
+                    if kind == "attachment" && !trimmed.contains("\"queued_command\"") {
+                        continue;
+                    }
+                }
+                TranscriptFilterFormat::Omp => {
+                    if !matches!(kind, "message" | "compaction" | "custom" | "custom_message" | "session") {
+                        if let Some(stub) = compact_omp_non_row_line(trimmed) {
+                            output.push_str(&stub);
+                            if has_newline {
+                                output.push('\n');
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        if trimmed.len() > 2048
+            && trimmed.contains("\"image\"")
+            && (trimmed.contains("\"data\"") || trimmed.contains("\"base64\""))
+        {
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
+                if scrub_image_payloads(&mut parsed) {
+                    if let Ok(serialized) = serde_json::to_string(&parsed) {
+                        output.push_str(&serialized);
+                        if has_newline {
+                            output.push('\n');
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        output.push_str(line);
+    }
+    output
+}
+
 fn read_jsonl_inside(root: &Path, path: &Path, what: &str, folder: &str) -> Result<String, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("{folder} unavailable: {error}"))?;
     let resolved = fs::canonicalize(path).map_err(|error| format!("{what} unavailable: {error}"))?;
@@ -236,11 +461,13 @@ fn read_jsonl_inside(root: &Path, path: &Path, what: &str, folder: &str) -> Resu
 }
 
 pub(crate) fn read_claude_transcript(projects: &Path, path: &Path) -> Result<String, String> {
-    read_jsonl_inside(projects, path, "Claude transcript", "Claude projects folder")
+    let raw = read_jsonl_inside(projects, path, "Claude transcript", "Claude projects folder")?;
+    Ok(compact_transcript_jsonl(&raw, TranscriptFilterFormat::Claude))
 }
 
 pub(crate) fn read_omp_session(agent_dir: &Path, path: &Path) -> Result<String, String> {
-    read_jsonl_inside(agent_dir, path, "omp session file", "omp agent folder")
+    let raw = read_jsonl_inside(agent_dir, path, "omp session file", "omp agent folder")?;
+    Ok(compact_transcript_jsonl(&raw, TranscriptFilterFormat::Omp))
 }
 
 fn home_directory() -> Result<PathBuf, String> {
@@ -369,5 +596,59 @@ mod tests {
         assert_eq!(turn_snapshot(&plain).await.unwrap()["reason"], "not-git");
         let _ = fs::remove_dir_all(repo);
         let _ = fs::remove_dir_all(plain);
+    }
+
+    #[test]
+    fn compacts_claude_and_omp_transcript_jsonl_and_scrubs_image_blobs() {
+        let blob = "A".repeat(4096);
+        let claude_raw = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"type": "progress", "data": {"pct": 50}}),
+            json!({"type": "file-history-snapshot", "files": []}),
+            json!({"type": "attachment", "attachment": {"type": "other"}}),
+            json!({
+                "type": "user",
+                "uuid": "u1",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "look"},
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": blob}}
+                    ]
+                }
+            }),
+        );
+        let claude_out = compact_transcript_jsonl(&claude_raw, TranscriptFilterFormat::Claude);
+        assert!(!claude_out.contains("\"progress\""));
+        assert!(!claude_out.contains("file-history-snapshot"));
+        assert!(!claude_out.contains(&blob));
+        assert!(claude_out.contains("\"type\":\"image\""));
+        assert!(claude_out.contains("\"text\":\"look\""));
+
+        let huge_pad = "x".repeat(1024);
+        let omp_raw = format!(
+            "{}\n{}\n{}\n",
+            json!({"type": "title", "title": "ignored", "pad": huge_pad}),
+            json!({"type": "model_change", "id": "n2", "parentId": "n1", "activeLeafId": "n2", "pad": huge_pad}),
+            json!({
+                "type": "message",
+                "id": "n3",
+                "parentId": "n2",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "mimeType": "image/png", "data": blob}
+                    ]
+                }
+            }),
+        );
+        let omp_out = compact_transcript_jsonl(&omp_raw, TranscriptFilterFormat::Omp);
+        assert!(!omp_out.contains("\"title\""));
+        assert!(!omp_out.contains(&huge_pad));
+        assert!(!omp_out.contains(&blob));
+        assert!(omp_out.contains("\"id\":\"n2\""));
+        assert!(omp_out.contains("\"parentId\":\"n1\""));
+        assert!(omp_out.contains("\"activeLeafId\":\"n2\""));
+        assert!(omp_out.contains("\"type\":\"image\""));
     }
 }

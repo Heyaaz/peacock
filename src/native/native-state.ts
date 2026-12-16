@@ -21,6 +21,20 @@ function modelName(value: unknown): string | null {
   return textField(model, "name") ?? textField(model, "id");
 }
 
+export function parseNativeEvents(raw: unknown): NativeEvent[] {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
+  const value = raw as Record<string, unknown>;
+  const kind = textField(value, "kind");
+  const sessionId = textField(value, "sessionId");
+  if (!kind || !sessionId) return [];
+  if (kind === "frames") {
+    if (!Array.isArray(value.frames)) return [];
+    return value.frames.map((frame) => ({ kind: "frame", sessionId, frame }));
+  }
+  const single = parseNativeEvent(raw);
+  return single ? [single] : [];
+}
+
 export function parseNativeEvent(raw: unknown): NativeEvent | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;

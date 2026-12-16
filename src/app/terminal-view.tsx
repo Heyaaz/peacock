@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../i18n";
 import {
@@ -71,7 +71,7 @@ type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error
 
 let nextTerminalToken = 1;
 
-export function TerminalView(props: TerminalViewProps) {
+function TerminalViewInner(props: TerminalViewProps) {
   const [renderer] = useTerminalRenderer();
   const [ghosttyFailed, setGhosttyFailed] = useState(false);
 
@@ -79,19 +79,25 @@ export function TerminalView(props: TerminalViewProps) {
     if (renderer === "ghostty-wasm") setGhosttyFailed(false);
   }, [renderer]);
 
+  const handleFallbackToXterm = useCallback(() => {
+    setGhosttyFailed(true);
+  }, []);
+
   if (props.bridge) return <XtermTerminalView {...props} />;
   if (renderer === "ghostty-wasm" && !ghosttyFailed) {
     return (
       <Suspense fallback={null}>
         <GhosttyTerminalViewLazy
           {...props}
-          onFallbackToXterm={() => setGhosttyFailed(true)}
+          onFallbackToXterm={handleFallbackToXterm}
         />
       </Suspense>
     );
   }
   return <XtermTerminalView {...props} />;
 }
+
+export const TerminalView = memo(TerminalViewInner);
 
 function XtermTerminalView({
   cwd,

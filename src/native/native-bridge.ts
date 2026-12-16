@@ -8,7 +8,7 @@ import type {
 } from "../../shared/agent-contract";
 import type { WorkspaceInspection } from "../../shared/settings-ipc";
 import type { AgentLaunchOptions } from "../../shared/agent-launch";
-import { parseNativeEvent, parseNativeSession, type NativeEvent, type NativeSession } from "./native-state";
+import { parseNativeEvents, parseNativeSession, type NativeEvent, type NativeSession } from "./native-state";
 
 export const NATIVE_EVENT_NAME = "native:event";
 
@@ -151,8 +151,7 @@ export async function respondNativeExtension(
 
 export async function listenNativeEvents(handler: (event: NativeEvent) => void): Promise<UnlistenFn> {
   return listen<unknown>(NATIVE_EVENT_NAME, (event) => {
-    const parsed = parseNativeEvent(event.payload);
-    if (parsed) handler(parsed);
+    for (const parsed of parseNativeEvents(event.payload)) handler(parsed);
   });
 }
 

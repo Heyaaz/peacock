@@ -1951,9 +1951,9 @@ export default function App() {
             {...(active && (panelListOffered || launcherShown || sidePanelsShown)
               ? { onTogglePanels: togglePanels }
               : {})}
-            onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
+            onOpenUrl={active && window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
             onOpenFilePath={
-              window.agentControlDesktop?.mesh
+              active && window.agentControlDesktop?.mesh
                 ? (filePath) =>
                     openFilePathInViewer(
                       filePath,

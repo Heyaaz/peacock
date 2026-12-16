@@ -40,6 +40,8 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 const READER_DRAIN_GRACE: Duration = Duration::from_millis(300);
 const SHUTDOWN_WAIT_GRACE: Duration = Duration::from_secs(4);
+const FRAME_BATCH_LIMIT: usize = 64;
+const FRAME_COALESCE_WINDOW: Duration = Duration::from_millis(16);
 
 #[derive(Serialize)]
 struct NativeSession {
@@ -56,6 +58,11 @@ enum NativeEvent {
         session_id: String,
         frame: Value,
     },
+    Frames {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        frames: Vec<Value>,
+    },
     Stderr {
         #[serde(rename = "sessionId")]
         session_id: String,
@@ -66,6 +73,37 @@ enum NativeEvent {
         session_id: String,
         code: Option<i32>,
     },
+}
+
+fn is_coalesceable_frame(frame: &Value) -> bool {
+    matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some("message_update" | "tool_execution_update" | "thinking_update")
+    )
+}
+
+fn frame_batch_event(session_id: &str, mut frames: Vec<Value>) -> Option<NativeEvent> {
+    match frames.len() {
+        0 => None,
+        1 => Some(NativeEvent::Frame {
+            session_id: session_id.to_string(),
+            frame: frames.pop().unwrap(),
+        }),
+        _ => Some(NativeEvent::Frames {
+            session_id: session_id.to_string(),
+            frames,
+        }),
+    }
+}
+
+fn flush_frame_batch(app: &AppHandle, session_id: &str, pending: &mut Vec<Value>) {
+    if pending.is_empty() {
+        return;
+    }
+    let batch = std::mem::take(pending);
+    if let Some(event) = frame_batch_event(session_id, batch) {
+        let _ = app.emit_to("main", "native:event", event);
+    }
 }
 
 struct ExitInfo {
@@ -782,23 +820,46 @@ async fn native_start(
     let stdout_id = id.clone();
     let stdout_handle = tokio::spawn(async move {
         let mut decoder = FrameDecoder::new();
-        let mut buffer = [0u8; 8192];
+        let mut buffer = [0u8; 64 * 1024];
+        let mut pending: Vec<Value> = Vec::new();
+        let mut flush_deadline: Option<tokio::time::Instant> = None;
         loop {
-            match stdout.read(&mut buffer).await {
-                Ok(0) => break,
-                Ok(read) => {
-                    for frame in decoder.feed(&buffer[..read]) {
-                        stdout_session.handshake.dispatch(&frame);
-                        let _ = stdout_app.emit_to("main",
-                            "native:event",
-                            NativeEvent::Frame {
-                                session_id: stdout_id.clone(),
-                                frame,
-                            },
-                        );
+            let read_result = match flush_deadline {
+                Some(deadline) => {
+                    tokio::select! {
+                        biased;
+                        res = stdout.read(&mut buffer) => Some(res),
+                        _ = tokio::time::sleep_until(deadline) => None,
                     }
                 }
-                Err(_) => break,
+                None => Some(stdout.read(&mut buffer).await),
+            };
+            match read_result {
+                None => {
+                    flush_frame_batch(&stdout_app, &stdout_id, &mut pending);
+                    flush_deadline = None;
+                }
+                Some(Ok(0)) | Some(Err(_)) => {
+                    flush_frame_batch(&stdout_app, &stdout_id, &mut pending);
+                    break;
+                }
+                Some(Ok(read)) => {
+                    let mut flush_now = false;
+                    for frame in decoder.feed(&buffer[..read]) {
+                        stdout_session.handshake.dispatch(&frame);
+                        let coalesceable = is_coalesceable_frame(&frame);
+                        pending.push(frame);
+                        if !coalesceable || pending.len() >= FRAME_BATCH_LIMIT {
+                            flush_now = true;
+                        }
+                    }
+                    if flush_now {
+                        flush_frame_batch(&stdout_app, &stdout_id, &mut pending);
+                        flush_deadline = None;
+                    } else if !pending.is_empty() && flush_deadline.is_none() {
+                        flush_deadline = Some(tokio::time::Instant::now() + FRAME_COALESCE_WINDOW);
+                    }
+                }
             }
         }
     });
@@ -1805,5 +1866,38 @@ mod tests {
             map.insert("unknown".into(), session(None, false));
         }
         assert_eq!(state.session_pids(), vec![("live".to_string(), 42)]);
+    }
+
+    #[test]
+    fn frame_batching_coalesces_only_streaming_updates() {
+        assert!(is_coalesceable_frame(&json!({"type": "message_update"})));
+        assert!(is_coalesceable_frame(&json!({"type": "tool_execution_update"})));
+        assert!(is_coalesceable_frame(&json!({"type": "thinking_update"})));
+        assert!(!is_coalesceable_frame(&json!({"type": "extension_ui_request"})));
+        assert!(!is_coalesceable_frame(&json!({"type": "response"})));
+        assert!(!is_coalesceable_frame(&json!({"type": "agent_end"})));
+
+        assert!(frame_batch_event("s1", Vec::new()).is_none());
+        let single = serde_json::to_value(
+            frame_batch_event("s1", vec![json!({"type": "ready"})]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(single, json!({"kind": "frame", "sessionId": "s1", "frame": {"type": "ready"}}));
+        let batch = serde_json::to_value(
+            frame_batch_event(
+                "s1",
+                vec![json!({"type": "message_update", "n": 1}), json!({"type": "message_update", "n": 2})],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            batch,
+            json!({
+                "kind": "frames",
+                "sessionId": "s1",
+                "frames": [{"type": "message_update", "n": 1}, {"type": "message_update", "n": 2}]
+            })
+        );
     }
 }

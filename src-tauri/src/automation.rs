@@ -406,6 +406,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
+#[cfg(not(unix))]
 fn date_binary() -> &'static str {
     if Path::new("/bin/date").is_file() {
         "/bin/date"
@@ -414,6 +415,7 @@ fn date_binary() -> &'static str {
     }
 }
 
+#[cfg(not(unix))]
 fn run_date(args: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new(date_binary())
         .args(args)
@@ -439,6 +441,30 @@ struct LocalNow {
     second: u32,
 }
 
+#[cfg(unix)]
+fn local_now() -> Result<LocalNow, String> {
+    let epoch_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("system clock unavailable: {error}"))?
+        .as_secs() as i64;
+    let time = epoch_secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let converted = unsafe { libc::localtime_r(&time, &mut tm) };
+    if converted.is_null() {
+        return Err("local time conversion failed".into());
+    }
+    Ok(LocalNow {
+        epoch_secs,
+        year: i64::from(tm.tm_year) + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        second: tm.tm_sec as u32,
+    })
+}
+
+#[cfg(not(unix))]
 fn local_now() -> Result<LocalNow, String> {
     let text = run_date(&["+%s|%Y|%m|%d|%H|%M|%S|%w"])?;
     let parts: Vec<&str> = text.split('|').collect();
@@ -466,6 +492,24 @@ fn local_now() -> Result<LocalNow, String> {
     })
 }
 
+#[cfg(unix)]
+fn local_to_epoch(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> Result<i64, String> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = (year - 1900) as libc::c_int;
+    tm.tm_mon = (month as libc::c_int) - 1;
+    tm.tm_mday = day as libc::c_int;
+    tm.tm_hour = hour as libc::c_int;
+    tm.tm_min = minute as libc::c_int;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    let epoch = unsafe { libc::mktime(&mut tm) };
+    if epoch == -1 {
+        return Err("local time conversion returned an invalid epoch".into());
+    }
+    Ok(epoch as i64)
+}
+
+#[cfg(not(unix))]
 fn local_to_epoch(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> Result<i64, String> {
     let civil = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:00");
     let text = if cfg!(target_os = "macos") {

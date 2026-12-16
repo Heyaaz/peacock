@@ -207,6 +207,7 @@ const RECAP_IDLE_MS = 240_000;
 const IDLE_SUSPEND_MS = 10 * 60_000;
 const SETTINGS_RESTART_POLL_MS = 1000;
 const HISTORY_READ_TIMEOUT_MS = 30_000;
+export const MAX_COLD_TRANSCRIPTS = 6;
 const RECAP_PROMPT =
   "The user stepped away from this session. Summarize where things stand for someone coming back: what was being worked on, what finished, and the next step. 3-5 short bullets, no preamble, no tool calls, in the language the user writes in.";
 
@@ -732,6 +733,7 @@ export interface TauriGjcBridgeOptions {
 
 export class TauriGjcBridge {
   private readonly sessions = new Map<string, SessionState>();
+  private readonly coldTranscriptOrder = new Set<string>();
   private readonly options: TauriGjcBridgeOptions;
   private readonly commandRules: NativeCommandRulesStore;
   private readonly listeners = new Set<(event: AgentEvent) => void>();
@@ -876,6 +878,7 @@ export class TauriGjcBridge {
       if (state.running) void stopNativeSession(state.session.id).catch(() => undefined);
       state.running = false;
     }
+    this.coldTranscriptOrder.clear();
     for (const pending of this.sideQuestions.values()) {
       clearTimeout(pending.timer);
       pending.reject(new Error("The app is closing"));
@@ -1216,6 +1219,7 @@ export class TauriGjcBridge {
     if (!state) return {};
     const decision = state.worktree ? await this.worktreeRemoval.decide(sessionId) : undefined;
     this.sessions.delete(sessionId);
+    this.coldTranscriptOrder.delete(sessionId);
     this.clearPendingForSession(state);
     if (state.refreshTimer) clearTimeout(state.refreshTimer);
     if (state.jobsTimer) clearTimeout(state.jobsTimer);
@@ -1236,7 +1240,10 @@ export class TauriGjcBridge {
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
     if (this.isAcp(sessionId)) return (await this.acp.getTranscript(sessionId)).map(projectTranscriptItemForDelivery);
     const state = this.sessions.get(sessionId);
-    if (state) await this.loadColdTranscript(state);
+    if (state) {
+      await this.loadColdTranscript(state);
+      this.touchColdTranscript(state);
+    }
     return (state?.rows.items() ?? []).map(
       projectTranscriptItemForDelivery,
     );
@@ -1263,7 +1270,10 @@ export class TauriGjcBridge {
       return { ...acpPage, items: acpPage.items.map(projectTranscriptItemForDelivery) };
     }
     const state = this.sessions.get(sessionId);
-    if (state) await this.loadColdTranscript(state);
+    if (state) {
+      await this.loadColdTranscript(state);
+      this.touchColdTranscript(state);
+    }
     const page = selectTranscriptPage(state?.rows.items() ?? [], request);
     return { ...page, items: page.items.map(projectTranscriptItemForDelivery) };
   }
@@ -1272,7 +1282,10 @@ export class TauriGjcBridge {
     if (this.isAcp(sessionId))
       return { kind: "full", items: (await this.acp.getTranscript(sessionId)).map(projectTranscriptItemForDelivery) };
     const state = this.sessions.get(sessionId);
-    if (state) await this.loadColdTranscript(state);
+    if (state) {
+      await this.loadColdTranscript(state);
+      this.touchColdTranscript(state);
+    }
     return {
       kind: "full",
       items: (state?.rows.items() ?? []).map(projectTranscriptItemForDelivery),
@@ -3235,6 +3248,42 @@ export class TauriGjcBridge {
     return parser.items();
   }
 
+  private touchColdTranscript(state: SessionState): void {
+    const id = state.session.id;
+    if (state.running || state.starting || !state.sessionFile || !state.historyLoaded) {
+      this.coldTranscriptOrder.delete(id);
+      return;
+    }
+    this.coldTranscriptOrder.delete(id);
+    this.coldTranscriptOrder.add(id);
+    this.pruneColdTranscripts();
+  }
+
+  private pruneColdTranscripts(): void {
+    if (this.coldTranscriptOrder.size <= MAX_COLD_TRANSCRIPTS) return;
+    for (const id of [...this.coldTranscriptOrder]) {
+      if (this.coldTranscriptOrder.size <= MAX_COLD_TRANSCRIPTS) break;
+      const candidate = this.sessions.get(id);
+      if (!candidate) {
+        this.coldTranscriptOrder.delete(id);
+        continue;
+      }
+      if (
+        candidate.running ||
+        candidate.starting ||
+        candidate.historyLoading ||
+        !candidate.sessionFile ||
+        candidate.pendingApprovals.size > 0 ||
+        candidate.pendingQuestions.size > 0
+      ) {
+        continue;
+      }
+      candidate.rows.clear();
+      candidate.historyLoaded = false;
+      this.coldTranscriptOrder.delete(id);
+    }
+  }
+
   private async loadColdTranscript(state: SessionState): Promise<void> {
     if (state.running || state.historyLoaded || state.rows.size > 0 || !state.sessionFile) return;
     if (state.historyLoading) return state.historyLoading;
@@ -3246,16 +3295,7 @@ export class TauriGjcBridge {
       state.rows.clear();
       for (const item of items) state.rows.put(item);
       state.version += 1;
-      this.emit(
-        withTranscriptRevision(
-          {
-            type: "transcript.synced",
-            sessionId: state.session.id,
-            items: state.rows.items().map(projectTranscriptItemForDelivery),
-          },
-          `v${state.version}`,
-        ),
-      );
+      this.touchColdTranscript(state);
     })();
     state.historyLoading = loading;
     try {
