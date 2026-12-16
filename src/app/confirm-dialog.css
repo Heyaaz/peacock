@@ -1,0 +1,121 @@
+:root.confirm-overlay,
+:root.confirm-overlay body {
+  margin: 0;
+  background: transparent;
+}
+
+.confirm-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  padding: 34px;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(5px);
+  animation: confirm-backdrop-in 150ms ease-out;
+}
+
+.confirm-dialog {
+  width: min(420px, calc(100vw - 40px));
+  box-sizing: border-box;
+  padding: 22px;
+  color: var(--text-primary);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  animation: confirm-dialog-in 150ms var(--ease-out);
+}
+
+.confirm-dialog h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog p {
+  max-height: 50vh;
+  margin: 8px 0 0;
+  overflow: auto;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 22px;
+}
+
+.confirm-dialog button {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 11px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.confirm-dialog button:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.confirm-dialog__cancel {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+  border: 1px solid var(--border);
+}
+
+.confirm-dialog__cancel:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+}
+
+.confirm-dialog__confirm {
+  color: #17100b;
+  font-weight: 650;
+  background: #ff8a34;
+  border: 0;
+}
+
+.confirm-dialog__confirm:hover {
+  background: #ffa159;
+}
+
+@keyframes confirm-backdrop-in {
+  from {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+
+@keyframes confirm-dialog-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+@keyframes confirm-dialog-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-dialog {
+    animation-name: confirm-dialog-fade-in;
+  }
+}

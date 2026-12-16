@@ -13,6 +13,7 @@ const SHEETS = [
   "src/app/compact-sidebar.css",
   "src/app/reader-rows.css",
   "src/app/omp-models-dialog.css",
+  "src/app/confirm-dialog.css",
 ];
 
 describe("stylesheets", () => {

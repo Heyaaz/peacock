@@ -11,6 +11,7 @@ mod notify;
 mod protocol;
 mod browser;
 mod browser_cdp;
+mod confirm_dialog;
 mod terminal;
 mod mesh;
 mod onboarding;
@@ -1185,7 +1186,7 @@ fn native_platform() -> String {
 }
 
 fn is_guarded_webview(label: &str) -> bool {
-    label == lifecycle::MAIN_WINDOW || label == "quick-input"
+    label == lifecycle::MAIN_WINDOW || label == "quick-input" || label == confirm_dialog::CONFIRM_WEBVIEW
 }
 
 fn app_navigation_allowed(raw_url: &str, dev_server: bool) -> bool {
@@ -1287,6 +1288,7 @@ fn main() {
         .manage(lifecycle::LifecycleState::default())
         .manage(AppState::default())
         .manage(browser::BrowserState::default())
+        .manage(confirm_dialog::ConfirmDialogState::default())
         .manage(browser_cdp::CdpState::default())
         .manage(quick::QuickState::default())
         .manage(remote::RemoteState::default())
@@ -1417,6 +1419,8 @@ fn main() {
             native_ops::native_exclude_gjc_state,
             native_ops::native_worktree_prepare,
             native_ops::native_confirm_destructive,
+            confirm_dialog::native_confirm_dialog_state,
+            confirm_dialog::native_confirm_dialog_answer,
             native_platform,
             acp::native_acp_available,
             acp::native_acp_start,
@@ -1539,7 +1543,12 @@ fn main() {
                 let quick_command = label == "quick-input" && matches!(invoke.message.command(),
                     "native_quick_state" | "native_quick_capture" | "native_quick_submit" | "native_quick_dismiss" | "native_open_screen_recording_settings"
                 );
-                if quick_command {
+                let confirm_command = confirm_dialog::is_dialog_command(
+                    label,
+                    invoke.message.webview_ref().window_ref().label(),
+                    invoke.message.command(),
+                );
+                if quick_command || confirm_command {
                     return dispatch(invoke);
                 }
                 browser::guard_ipc(invoke, dispatch)
@@ -1816,6 +1825,7 @@ mod tests {
     fn navigation_and_platform_guards_match_targets() {
         assert!(is_guarded_webview(lifecycle::MAIN_WINDOW));
         assert!(is_guarded_webview("quick-input"));
+        assert!(is_guarded_webview(confirm_dialog::CONFIRM_WEBVIEW));
         assert!(!is_guarded_webview("browser-pane-peacock-side-browser"));
         let platform = runtime_platform();
         assert!(matches!(

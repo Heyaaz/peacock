@@ -78,25 +78,17 @@ pub async fn native_confirm_destructive(
     if message.is_empty() || message.chars().count() > 2_000 {
         return Err("Confirmation message is invalid".into());
     }
-    let mut text = message.to_string();
-    if let Some(detail) = detail.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    let detail = detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(detail) = detail.as_deref() {
         if detail.chars().count() > 8_000 || detail.contains('\0') {
             return Err("Confirmation detail is invalid".into());
         }
-        text.push_str("\n\n");
-        text.push_str(detail);
     }
-    let confirmed = tokio::task::spawn_blocking(move || {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-        app.dialog()
-            .message(text)
-            .title("Peacock")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show()
-    })
-    .await
-    .map_err(|error| format!("confirmation dialog failed: {error}"))?;
+    let confirmed = crate::confirm_dialog::ask(&app, message.to_string(), detail).await?;
     if confirmed {
         if let Ok(mut slot) = CONFIRM_APPROVAL.lock() {
             *slot = Some(std::time::Instant::now());

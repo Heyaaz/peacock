@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { confirm as dialogConfirm } from "@tauri-apps/plugin-dialog";
 import { nativeSmokeMode } from "./native-bridge";
 
 export type NativeConfirm = (message: string, detail?: string) => boolean | Promise<boolean>;
@@ -7,11 +6,10 @@ export type NativeConfirm = (message: string, detail?: string) => boolean | Prom
 let smokeMode: Promise<boolean> | undefined;
 
 export async function nativeConfirm(message: string, detail?: string): Promise<boolean> {
-  const text = detail ? `${message}\n\n${detail}` : message;
   smokeMode ??= nativeSmokeMode();
   if (await smokeMode) {
     const target = globalThis as { peacockSmokeConfirmations?: string[] };
-    (target.peacockSmokeConfirmations ??= []).push(text);
+    (target.peacockSmokeConfirmations ??= []).push(detail ? `${message}\n\n${detail}` : message);
     return true;
   }
   try {
@@ -21,10 +19,8 @@ export async function nativeConfirm(message: string, detail?: string): Promise<b
         detail: detail ?? null,
       })) === true
     );
-  } catch (error) {
-    const messageText = error instanceof Error ? error.message : String(error);
-    if (!/not found|unknown command/iu.test(messageText)) return false;
-    return (await dialogConfirm(text, { title: "Peacock", kind: "warning" })) === true;
+  } catch {
+    return false;
   }
 }
 
