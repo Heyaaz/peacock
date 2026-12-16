@@ -28,6 +28,15 @@ const OmpModelsDialogLazy = lazy(() =>
 const RemoteTerminalPaneLazy = lazy(() =>
   import("./remote-terminal-pane").then((mod) => ({ default: mod.RemoteTerminalPane })),
 );
+const OnboardingViewLazy = lazy(() =>
+  import("./onboarding-view").then((mod) => ({ default: mod.OnboardingView })),
+);
+const HandoffDialogLazy = lazy(() =>
+  import("./handoff-dialog").then((mod) => ({ default: mod.HandoffDialog })),
+);
+const PhoneSettingsSheetLazy = lazy(() =>
+  import("./phone-settings-sheet").then((mod) => ({ default: mod.PhoneSettingsSheet })),
+);
 
 function whenMounted(children: ReactNode) {
   return (
@@ -89,4 +98,22 @@ export function DeferredOmpModelsDialog(
   props: ComponentProps<typeof import("./omp-models-dialog").OmpModelsDialog>,
 ) {
   return whenMounted(<OmpModelsDialogLazy {...props} />);
+}
+
+export function DeferredOnboardingView(
+  props: ComponentProps<typeof import("./onboarding-view").OnboardingView>,
+) {
+  return whenMounted(<OnboardingViewLazy {...props} />);
+}
+
+export function DeferredHandoffDialog(
+  props: ComponentProps<typeof import("./handoff-dialog").HandoffDialog>,
+) {
+  return whenMounted(<HandoffDialogLazy {...props} />);
+}
+
+export function DeferredPhoneSettingsSheet(
+  props: ComponentProps<typeof import("./phone-settings-sheet").PhoneSettingsSheet>,
+) {
+  return whenMounted(<PhoneSettingsSheetLazy {...props} />);
 }

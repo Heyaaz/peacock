@@ -157,15 +157,13 @@ at least one completed turn for the history/search journeys; no modal is open;
   picker. Quit and relaunch are separate commands from the dialog action.
   ```bash
   cu "Quit Peacock with Command+Q. Report that the window closed."
-  # Use the same launch path as baseline. With Vite still running in terminal A:
+  # Use the same launch path as baseline:
   GAJAE_USER_DATA_DIR="$MAP_ROOT/user-data" \
   GJC_CODING_AGENT_DIR="$MAP_ROOT/agent" \
   AGENT_CONTROL_WORKSPACE="$MAP_ROOT/workspace" \
   GJC_BIN="$(command -v gjc)" \
-  npm run dev:desktop
-  # Or, if the baseline used the built app:
-  # GAJAE_USER_DATA_DIR="$MAP_ROOT/user-data" GJC_CODING_AGENT_DIR="$MAP_ROOT/agent" \
-  # AGENT_CONTROL_WORKSPACE="$MAP_ROOT/workspace" GJC_BIN="$(command -v gjc)" npm run desktop
+  npm run native:dev
+  # Or launch the app produced by `npm run native:build` with the same environment.
   cu "In the relaunched Peacock window, click the sidebar footer button titled '지난 세션 이어서 진행'. In the dialog, type MAP-SESSION into the search field, save $MAP_ROOT/evidence/SESSION-HISTORY-01.png, and report the matching rows, 12-character IDs, and badges. Click the MAP-SESSION row and save $MAP_ROOT/evidence/SESSION-HISTORY-02.png. Report the sidebar row, header title, transcript, and any read-only notice."
   ```
   Observable: the dialog lists the saved session from disk even when discovery no longer
@@ -244,7 +242,7 @@ at least one completed turn for the history/search journeys; no modal is open;
 ## Gotchas
 
 - The history picker reads `$GJC_CODING_AGENT_DIR/sessions`. If that environment variable
-  is missing from the Electron process, it lists the real profile instead of the
+  is missing from the native host process, it lists the real profile instead of the
   disposable one. Verify the path before trusting any history row.
 - `SESSION-DELETE` is not guaranteed on GJC 0.18.12 or 0.19.0. A session that has
   executed a tool can return an uncertain delete outcome; the app keeps the row and
@@ -277,8 +275,9 @@ at least one completed turn for the history/search journeys; no modal is open;
   does not carry `GAJAE_USER_DATA_DIR`, `GJC_CODING_AGENT_DIR`, or `GJC_BIN`, so the
   relaunched app silently uses the real profile and the history journey becomes invalid.
 - `SESSION-HISTORY` must use the same launch path as the baseline. Do not quit a Vite
-  instance and relaunch with `npm run desktop` unless `npm run build` produced a current
-  `dist-electron`; otherwise the app opens an older or missing bundle.
+  instance and relaunch with the bundle produced by `npm run native:build` unless
+  `npm run build` produced current frontend assets; otherwise the app opens an older
+  or missing bundle.
 - `/new`, `⌘T`, and the composer workspace switcher can create a session immediately,
   without the `새 GJC 세션` dialog. Do not use them to prove the dialog's fields. Only the
   rail `+` and the empty workspace `새 세션` button are guaranteed to open the dialog.

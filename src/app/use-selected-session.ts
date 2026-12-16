@@ -41,10 +41,12 @@ export function useGoal(
     const schedule = (snapshot: GoalSnapshot): void => {
       if (!active) return;
       clearTimer();
-      timer = window.setTimeout(refresh, goalPollDelay(snapshot, selectedSessionStatus));
+      const delay = goalPollDelay(snapshot, selectedSessionStatus);
+      if (delay === undefined || document.hidden) return;
+      timer = window.setTimeout(refresh, delay);
     };
     const refresh = (): void => {
-      if (!active || refreshing) return;
+      if (!active || refreshing || document.hidden) return;
       refreshing = true;
       void backend
         .getGoal(selectedSessionId)
@@ -66,7 +68,10 @@ export function useGoal(
     };
     queueMicrotask(refresh);
     const refreshOnVisible = (): void => {
-      if (document.hidden) return;
+      if (document.hidden) {
+        clearTimer();
+        return;
+      }
       clearTimer();
       refresh();
     };

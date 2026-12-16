@@ -275,7 +275,7 @@ export function SessionRow({
             ? { role: "img" as const, "aria-label": t("터미널 세션") }
             : { "aria-hidden": true as const })}
         >
-          <AgentMark agentKind={session.agentKind} size={13} />
+          <AgentMark agentKind={session.agentKind} size={16} />
         </span>
       )}
       <span className="session-row__copy">

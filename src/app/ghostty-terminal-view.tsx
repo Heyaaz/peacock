@@ -12,7 +12,11 @@ import { t } from "../i18n";
 import { acquireGhosttyCore } from "../doriterm/ghostty-wasm/engine-pool";
 import { KittyPngTranscoder } from "../doriterm/terminal/kitty-png";
 import { OutputPacer } from "../doriterm/terminal/output-pacer";
-import { ctrlChordFromHangulKey } from "../doriterm/terminal/hangul-keys";
+import { wideGlyphScaler } from "../doriterm/terminal/face-scales";
+import { GlyphWarmup } from "../doriterm/terminal/glyph-warmup";
+import { inputOrder } from "../doriterm/terminal/input-order";
+import { attachPreedit } from "../doriterm/terminal/preedit-overlay";
+import { attachTerminalFont, type TerminalFont } from "../doriterm/terminal/terminal-font";
 import {
   cellText,
   cwdFromOsc7,
@@ -26,7 +30,6 @@ import {
   createOutputGate,
 } from "./terminal-flow";
 import { TERMINAL_FONTS, optionMetaSequence, terminalKeyAction } from "./terminal-ghostty";
-import { createCompositionAwareSender } from "./terminal-composition";
 import { attachTerminalFileInput, bracketedPasteData } from "./terminal-paste";
 import {
   adjustTerminalFontSize,
@@ -56,6 +59,11 @@ export interface GhosttyTerminalViewProps {
 }
 
 type TerminalPhase = "starting" | "running" | "exited" | "disconnected" | "error";
+
+interface TerminalInputPath {
+  typed(data: string): void;
+  typedLater(data: Promise<string | null>): void;
+}
 
 let nextGhosttyToken = 100_000;
 
@@ -116,6 +124,8 @@ export function GhosttyTerminalView({
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<WTerm | null>(null);
   const pacerRef = useRef<OutputPacer | null>(null);
+  const fontRef = useRef<TerminalFont | null>(null);
+  const inputRef = useRef<TerminalInputPath | null>(null);
   const liveIdRef = useRef<string | undefined>(undefined);
   const bridgeRef = useRef<TerminalViewBridge | undefined>(undefined);
   const backendRef = useRef<"hc" | "pty" | undefined>(undefined);
@@ -155,13 +165,14 @@ export function GhosttyTerminalView({
   const repaintRef = useRef<() => void>(() => undefined);
   repaintRef.current = () => {
     requestAnimationFrame(() => {
-      if (hiddenRef.current || document.hidden) return;
+      if (!activeRef.current || hiddenRef.current || document.hidden) return;
       termRef.current?.setThemeColors(resolvedThemeRef.current.ghostty);
     });
   };
 
   useEffect(() => {
     activeRef.current = active;
+    pacerRef.current?.setVisible(active && !hiddenRef.current);
     if (!active) return;
     void document.fonts.ready.then(() => {
       if (!activeRef.current) return;
@@ -173,7 +184,7 @@ export function GhosttyTerminalView({
 
   useEffect(() => {
     hiddenRef.current = hidden;
-    pacerRef.current?.setVisible(!hidden);
+    pacerRef.current?.setVisible(activeRef.current && !hidden);
     if (hidden) return;
     if (activeRef.current) termRef.current?.fit();
     repaintRef.current();
@@ -247,27 +258,38 @@ export function GhosttyTerminalView({
       const [{ WTerm }, core] = await Promise.all([
         import("@wterm/dom"),
         acquireGhosttyCore(ghosttyWasmUrl, {
-          scrollbackLines: 5000,
+          scrollbackLines: 2500,
           foregroundColor: initialTheme.foreground,
           backgroundColor: initialTheme.background,
         }),
         fontsLoaded,
       ]);
-      if (disposed) {
+      let coreDisposed = false;
+      const disposeCore = (): void => {
+        if (coreDisposed) return;
+        coreDisposed = true;
         core.dispose();
+      };
+      if (disposed) {
+        disposeCore();
         return;
       }
 
+      let pacer: OutputPacer | undefined;
+      let pendingResizeCols: number | undefined;
+      const order = inputOrder((data) => {
+        if (!disposed && liveId) bridge.write(liveId, data);
+      });
       const term = new WTerm(host, {
         core,
-        renderer: "webgl",
+        renderer: "dom",
         autoResize: true,
-        scrollbackLines: 5000,
+        scrollbackLines: 2500,
         onData: (data) => {
-          if (liveId && !replaying) bridge.write(liveId, data);
+          if (liveId && !replaying) order.send(data);
         },
         onBinary: (data) => {
-          if (liveId) bridge.write(liveId, String.fromCharCode(...data));
+          if (liveId) order.send(String.fromCharCode(...data));
         },
         onWorkingDirectory: (uri) => {
           const parsed = cwdFromOsc7(uri);
@@ -277,13 +299,20 @@ export function GhosttyTerminalView({
           void navigator.clipboard?.writeText(text).catch(() => undefined);
         },
         onResize: (cols, rows) => {
-          pacer.resized(cols);
+          if (pacer) pacer.resized(cols);
+          else pendingResizeCols = cols;
           if (liveId) bridge.resize(liveId, cols, rows);
         },
       });
-      await term.init();
+      try {
+        await term.init();
+      } catch (error) {
+        disposeCore();
+        throw error;
+      }
       if (disposed) {
         term.destroy();
+        disposeCore();
         return;
       }
       term.setThemeColors(resolvedThemeRef.current.ghostty);
@@ -295,35 +324,51 @@ export function GhosttyTerminalView({
       };
       termRef.current = term;
 
+      const typedFirst = (): void => {
+        const preedit = term.takeComposition();
+        if (preedit !== "") order.send(preedit);
+        term.scrollToBottom();
+      };
+      const typed = (data: string): void => {
+        typedFirst();
+        order.send(data);
+      };
+      inputRef.current = {
+        typed,
+        typedLater: (data) => {
+          typedFirst();
+          order.later(data);
+        },
+      };
+      const font = attachTerminalFont(term);
+      fontRef.current = font;
+      const removePreedit = attachPreedit(term, () => acquireGhosttyCore(ghosttyWasmUrl));
+      const warmup = new GlyphWarmup(term.element, () => wideGlyphScaler(term.element));
+
       const kittyPng = new KittyPngTranscoder((bytes) => {
         if (!disposed) term.write(bytes);
       });
-      const pacer = new OutputPacer((bytes) => {
-        if (!disposed) kittyPng.push(bytes);
+      const outputPacer = new OutputPacer((bytes) => {
+        if (disposed) return;
+        kittyPng.push(bytes);
+        warmup.note(bytes);
       });
-      pacer.holdSynchronized((held) => {
+      pacer = outputPacer;
+      if (pendingResizeCols !== undefined) outputPacer.resized(pendingResizeCols);
+      outputPacer.holdSynchronized((held) => {
         if (!disposed) term.setRenderingPaused(held);
       });
-      pacer.setVisible(!hiddenRef.current);
-      pacer.setHidden(document.hidden);
-      pacerRef.current = pacer;
+      outputPacer.setVisible(activeRef.current && !hiddenRef.current);
+      outputPacer.setHidden(document.hidden);
+      pacerRef.current = outputPacer;
 
       const onVisibilityChange = (): void => {
-        pacer.setHidden(document.hidden);
+        outputPacer.setHidden(document.hidden);
         if (!document.hidden) repaintRef.current();
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
-      const onContextLost = (): void => repaintRef.current();
-      host.addEventListener("webglcontextlost", onContextLost, true);
 
       const onKeyDown = (event: KeyboardEvent): void => {
-        const hangulCtrl = ctrlChordFromHangulKey(event);
-        if (hangulCtrl !== null) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (liveId) bridge.write(liveId, hangulCtrl);
-          return;
-        }
         const action = terminalKeyAction(event);
         if (!action) {
           const kittyKeys = (term.bridge?.kittyKeyboardFlags?.() ?? 0) !== 0;
@@ -331,13 +376,13 @@ export function GhosttyTerminalView({
           if (meta === null) return;
           event.preventDefault();
           event.stopPropagation();
-          if (liveId) bridge.write(liveId, meta);
+          typed(meta);
           return;
         }
         event.preventDefault();
         event.stopPropagation();
         if (action.kind === "send") {
-          keySender.send(action.data);
+          typed(action.data);
         } else if (action.kind === "clear") {
           term.write("\u001b[2J\u001b[3J\u001b[H");
         } else if (action.kind === "selectAll") {
@@ -377,31 +422,32 @@ export function GhosttyTerminalView({
         savePastedImage: (mimeType, data) => bridge.savePastedImage(mimeType, data),
         canPaste: () => liveId !== undefined && !remote,
         paste: (text) => {
-          if (liveId) bridge.write(liveId, bracketedPasteData(text, term.bridge?.bracketedPaste() ?? false));
+          typed(bracketedPasteData(text, term.bridge?.bracketedPaste() ?? false));
         },
         focus: () => term.focus(),
       });
 
-      const keySender = createCompositionAwareSender(host, (data) => {
-        if (!disposed && liveId) bridge.write(liveId, data);
-      });
       host.addEventListener("keydown", onKeyDown, true);
       host.addEventListener("click", onClick);
       removeDomListeners = () => {
-        keySender.dispose();
+        inputRef.current = null;
+        fontRef.current = null;
+        font.dispose();
+        removePreedit();
+        warmup.stop();
         removeFileInput();
         document.removeEventListener("visibilitychange", onVisibilityChange);
-        host.removeEventListener("webglcontextlost", onContextLost, true);
         host.removeEventListener("keydown", onKeyDown, true);
         host.removeEventListener("click", onClick);
       };
 
       destroyWterm = () => {
-        pacer.drop();
+        outputPacer.drop();
         kittyPng.reset();
         pacerRef.current = null;
         termRef.current = null;
         term.destroy();
+        disposeCore();
       };
 
       try {
@@ -424,14 +470,15 @@ export function GhosttyTerminalView({
         setNotice(started.notice ?? "");
         if (started.replay) {
           replaying = true;
-          pacer.replay({
+          outputPacer.replay({
             srtt: () => undefined,
             hold: (held) => {
               if (!disposed) term.setRenderingPaused(held);
             },
           });
-          pacer.push(textEncoder.encode(started.replay));
-          pacer.inOrder(() => {
+          outputPacer.push(textEncoder.encode(started.replay));
+          outputPacer.inOrder(() => {
+            outputPacer.finishReplay();
             replaying = false;
           });
         }
@@ -440,11 +487,11 @@ export function GhosttyTerminalView({
           if (!accept(event)) return;
           const bytes = textEncoder.encode(event.data);
           gate.push(bytes.byteLength);
-          pacer.push(bytes, (consumed) => gate.ack(consumed));
+          outputPacer.push(bytes, (consumed) => gate.ack(consumed));
         });
         removeExit = bridge.onExit((event: TerminalExitEvent) => {
           if (!accept(event)) return;
-          pacer.streamClosed();
+          outputPacer.streamClosed();
           if (event.disconnected) {
             setPhase("disconnected");
             setDetail("");
@@ -504,13 +551,16 @@ export function GhosttyTerminalView({
     const term = termRef.current;
     if (!term) return;
     term.setThemeColors(resolvedTheme.ghostty);
-    const frame = requestAnimationFrame(() => term.fit());
+    const frame = requestAnimationFrame(() => {
+      if (fontRef.current) fontRef.current.apply();
+      else term.fit();
+    });
     return () => cancelAnimationFrame(frame);
   }, [appearance.fontSize, appearance.lineHeight, appearance.padding, resolvedTheme]);
 
   useEffect(() => {
     const id = liveIdRef.current;
-    if (!id || backendRef.current !== "hc") return;
+    if (!id || !backendRef.current) return;
     const report = terminalDisplayColorReport({
       foreground: resolvedTheme.foreground,
       background: resolvedTheme.background,
@@ -526,18 +576,16 @@ export function GhosttyTerminalView({
   }, []);
 
   const handlePaste = useCallback(() => {
-    const bridge = window.agentControlDesktop?.terminal;
-    const id = liveIdRef.current;
-    if (!bridge || !id) return;
-    void navigator.clipboard
-      ?.readText()
-      .then((text) => {
-        if (!text) return;
-        const bracketed = termRef.current?.bridge?.bracketedPaste() ?? false;
-        bridge.write(id, bracketedPasteData(text, bracketed));
-        termRef.current?.focus();
-      })
-      .catch(() => undefined);
+    const input = inputRef.current;
+    const clipboard = navigator.clipboard;
+    if (!input || !clipboard || !liveIdRef.current) return;
+    input.typedLater(
+      clipboard.readText().then(
+        (text) => (text ? bracketedPasteData(text, termRef.current?.bridge?.bracketedPaste() ?? false) : null),
+        () => null,
+      ),
+    );
+    termRef.current?.focus();
   }, []);
 
   const handleSelectAll = useCallback(() => {
@@ -565,8 +613,10 @@ export function GhosttyTerminalView({
     "--terminal-bg": resolvedTheme.background,
     "--terminal-fg": resolvedTheme.foreground,
     "--terminal-padding": `${appearance.padding}px`,
-    "--term-font-size": `${appearance.fontSize}px`,
-    "--term-line-height": String(appearance.lineHeight),
+    "--terminal-font-size": `${appearance.fontSize}px`,
+    "--terminal-line-height": String(appearance.lineHeight),
+    "--term-preedit-fg": resolvedTheme.isLight ? resolvedTheme.foreground : resolvedTheme.background,
+    "--term-preedit-bg": resolvedTheme.isLight ? resolvedTheme.background : resolvedTheme.foreground,
   } as CSSProperties;
 
   return (

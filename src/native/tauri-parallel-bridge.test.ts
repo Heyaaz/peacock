@@ -539,6 +539,135 @@ describe("createTauriParallelBridge", () => {
       expect(native.calls.some((call) => call.argv[0] === "branch" && call.argv[1] === "-D")).toBe(false);
     });
 
+    it("restores terminal attempt sessions listed by the terminal host", async () => {
+      const { bridge } = fakeBridge();
+      const { host, emit } = terminalHost([installed("claude", true)]);
+      const { parallel, group } = await startedClaudeGroup(host, bridge);
+      emit("terminal-1", "idle");
+      emit("terminal-2", "idle");
+      const saved = JSON.stringify({ groups: [(await parallel.list())[0]!] });
+      const restored = parallelWith(bridge, {
+        terminal: {
+          ...host,
+          listSessions: async () => [
+            { id: "terminal-1", status: "running" } as AgentSession,
+            { id: "terminal-2", status: "idle" } as AgentSession,
+          ],
+        },
+        readStore: async () => saved,
+        invokeNative: fakeNative({ worktreeList: attemptWorktrees }).invokeNative,
+      });
+      await restored.list();
+      await restored.discard(group.id);
+      await expect(restored.cleanup(group.id)).rejects.toThrow("아직 실행 중입니다");
+    });
+
+    it("settles restored terminal attempts that already finished", async () => {
+      const { bridge } = fakeBridge();
+      const { host, emit } = terminalHost([installed("claude", true)]);
+      const { parallel, group } = await startedClaudeGroup(host, bridge);
+      emit("terminal-1", "idle");
+      emit("terminal-2", "idle");
+      const saved = JSON.stringify({ groups: [(await parallel.list())[0]!] });
+      const restored = parallelWith(bridge, {
+        terminal: {
+          ...host,
+          listSessions: async () => [
+            { id: "terminal-1", status: "idle" } as AgentSession,
+            { id: "terminal-2", status: "failed" } as AgentSession,
+          ],
+        },
+        readStore: async () => saved,
+        invokeNative: fakeNative({ worktreeList: attemptWorktrees }).invokeNative,
+      });
+      const [restoredGroup] = await restored.list();
+      expect(restoredGroup?.id).toBe(group.id);
+      expect(restoredGroup?.state.kind).toBe("comparing");
+    });
+
+    it("leaves draft when sending fails synchronously so cleanup can proceed", async () => {
+      const { bridge } = fakeBridge();
+      const { host, deleted } = terminalHost([installed("claude", true)]);
+      const failing: ParallelTerminalHost = {
+        ...host,
+        sendFirstMessage: () => {
+          throw new Error("sync boom");
+        },
+      };
+      const native = fakeNative({ worktreeList: attemptWorktrees });
+      const parallel = parallelWith(bridge, {
+        terminal: failing,
+        createWorktree: fakeWorktree().createWorktree,
+        invokeNative: native.invokeNative,
+      });
+      const group = await parallel.start({
+        title: "Claude",
+        workspace: "/tmp/workspace",
+        prompt: "refactor",
+        presets: ["default", "opus"],
+        agentKind: "claude",
+      });
+      await parallel.idle?.();
+      native.state.branchesExist = true;
+      const [stored] = await parallel.list();
+      expect(stored?.state.kind).toBe("comparing");
+      expect(stored?.attempts.map((attempt) => attempt.state)).toEqual([
+        expect.objectContaining({ kind: "failed", reason: "sync boom" }),
+        expect.objectContaining({ kind: "failed", reason: "sync boom" }),
+      ]);
+      await parallel.discard(group.id);
+      const cleaned = await parallel.cleanup(group.id);
+      expect(cleaned.attempts.map((attempt) => attempt.state.kind)).toEqual(["removed", "removed"]);
+      expect(deleted).toEqual(["terminal-1", "terminal-2"]);
+      const argvs = native.calls.map((call) => call.argv);
+      expect(argvs.filter((argv) => argv[0] === "branch" && argv[1] === "-D")).toEqual([
+        ["branch", "-D", "peacock/best-of-11111111-1"],
+        ["branch", "-D", "peacock/best-of-11111111-2"],
+      ]);
+    });
+
+    it("removes leftover branches of failed attempts that recorded no worktree", async () => {
+      const { bridge } = fakeBridge();
+      const native = fakeNative({ worktreeList: "" });
+      native.state.branchesExist = true;
+      const saved = JSON.stringify({
+        groups: [
+          {
+            id: GROUP_ID,
+            title: "Failed",
+            prompt: "x",
+            workspace: "/tmp/workspace",
+            createdAt: T0,
+            attempts: [
+              {
+                id: "1",
+                preset: "default",
+                branch: "peacock/best-of-11111111-1",
+                state: { kind: "failed", reason: "boom" },
+              },
+              {
+                id: "2",
+                preset: "fast",
+                branch: "peacock/best-of-11111111-2",
+                state: { kind: "failed", reason: "boom" },
+              },
+            ],
+            state: { kind: "discarded" },
+          },
+        ],
+      });
+      const parallel = parallelWith(bridge, {
+        invokeNative: native.invokeNative,
+        readStore: async () => saved,
+      });
+      await parallel.cleanup(GROUP_ID);
+      const argvs = native.calls.map((call) => call.argv);
+      expect(argvs.filter((argv) => argv[0] === "branch" && argv[1] === "-D")).toEqual([
+        ["branch", "-D", "peacock/best-of-11111111-1"],
+        ["branch", "-D", "peacock/best-of-11111111-2"],
+      ]);
+    });
+
     it("refuses a terminal agent when no terminal host is wired or the agent is missing", async () => {
       const { bridge } = fakeBridge();
       const base = {

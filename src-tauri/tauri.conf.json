@@ -4,7 +4,7 @@
   "version": "0.6.0",
   "identifier": "dev.peacock.native",
   "build": {
-    "beforeDevCommand": "npm run dev -- --port 5173 --strictPort",
+    "beforeDevCommand": "npm run dev -- --host 127.0.0.1 --port 5173 --strictPort",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:5173"
@@ -26,7 +26,8 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src data: 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:* 'self'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src data: 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:5173 ws://127.0.0.1:5173 http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "plugins": {

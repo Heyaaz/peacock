@@ -24,7 +24,7 @@ file records the observed state and its cross-check.
 | Best-of-N | verified | `j6.json`: two attempts, each with its own worktree and branch, session models `kimi-k3` and `deepseek-v4-flash` for presets `opencodego` and `open-weights-deepseek`; adopting attempt 1 removed nothing; cleanup answered Cancel changed nothing and Continue removed only attempt 2's worktree and branch. The confirmation dialog was a stub that recorded the exact text shown. |
 | Quick input capture | verified for downscaling; Space overlay unproven | `j7.json`: a 5120x2880 PNG of 30,330,516 bytes became an 8,016,679 byte attachment at 2509x1411 through the app's own nativeImage path. Showing over another Space or a fullscreen app was not observed. |
 
-Peacock is a macOS Electron desktop client for GJC sessions. The primary surface mapped
+Peacock is a macOS Tauri desktop client for GJC sessions. The primary surface mapped
 here is the desktop app. Secondary surfaces are the paired remote web/PWA client (same
 shell over HTTPS, with `보기 전용` or `조작 가능` permission) and the GJC CLI, which shares
 session files but never the live TUI connection. There is no public HTTP API in scope.
@@ -51,23 +51,19 @@ printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2
 export MAP_ROOT
 ```
 
-- Start the app with the isolated roots. The documented development path is two
-  processes: Vite in one terminal, Electron in another.
+- Start the app with the isolated roots. The documented development path is the
+  single Tauri dev process (`beforeDevCommand` starts Vite):
 
 ```bash
-# terminal A
-npm run dev
-
-# terminal B
 GAJAE_USER_DATA_DIR="$MAP_ROOT/user-data" \
 GJC_CODING_AGENT_DIR="$MAP_ROOT/agent" \
 AGENT_CONTROL_WORKSPACE="$MAP_ROOT/workspace" \
 GJC_BIN="$(command -v gjc)" \
-npm run dev:desktop
+npm run native:dev
 ```
 
-- For a built, non-hot-reload instance, use `npm run build` once and then the same
-  environment with `npm run desktop` instead of the two-process pair.
+- For a built, non-hot-reload instance, use `npm run native:build` once and launch
+  the bundle it produces with the same environment.
 - `GAJAE_USER_DATA_DIR` must be absolute. A relative value is ignored and the app falls
   back to the real `~/Library/Application Support/Agent Control`; stop if that happens.
 - Verify isolation before driving. After launch, `$MAP_ROOT/user-data/productivity.sqlite`
@@ -80,11 +76,10 @@ npm run dev:desktop
   `GJC_CODING_AGENT_DIR` at `~/.gjc/agent` for a mutating journey. If the isolated profile
   cannot answer a prompt, the baseline is unreachable; stop instead of falling back to
   real data.
-- For live-reload development, the two-process command above is the documented path.
-  `dev:desktop` alone does not start Vite; `npm run build` plus `npm run desktop` is the
-  built alternative.
-- `npm run desktop:smoke`, `desktop:offline-smoke`, and the other smoke scripts prove
-  mocked shell behavior only. They are not evidence for a live runtime journey.
+- For live-reload development, `npm run native:dev` is the documented path; it starts
+  the Tauri host and Vite together. For a built bundle, use `npm run native:build`.
+- The Vitest suite (`npm test`) and `scripts/native-smoke.mjs` prove mocked or smoke
+  behavior only. They are not evidence for a live runtime journey.
 
 ### Permission setup for tool-using journeys
 

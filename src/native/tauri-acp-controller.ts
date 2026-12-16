@@ -3,6 +3,7 @@ import type {
   AgentConfigOption,
   AgentEvent,
   AgentSession,
+  ArtifactContent,
   BackendConnection,
   ChatMessage,
   CreateSessionInput,
@@ -29,11 +30,13 @@ import type {
   TodoSnapshotPhase,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
+import { withTranscriptRevision } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchOptions } from "../../shared/agent-launch";
 import { isDefaultSessionTitle } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
 import { selectTranscriptPage } from "../../shared/transcript-page";
+import { resolveTranscriptBodyArtifact } from "../../shared/transcript-body-preview";
 import { clockLabel } from "../../shared/omp-rpc/transcript-records";
 import {
   nativeGitCommit,
@@ -46,6 +49,7 @@ import {
   nativeWorkspaceFiles,
   parseNativeError,
 } from "./native-bridge";
+import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 import { checkedAbsoluteWorkspace, checkedWorktreeBranch, createNativeWorktree } from "./native-worktree";
 import { discardNativeSessionWorktree } from "./native-session-worktree";
 import type { NativeCommandRulesStore } from "./command-rules-store";
@@ -83,6 +87,36 @@ export interface ResolvedMessageInput {
   files: Array<Omit<FileAttachment, "token"> & { nativePath?: string }>;
 }
 
+export interface AcpFsProvider {
+  readTextFile(path: string): Promise<string>;
+  writeTextFile(path: string, content: string): Promise<void>;
+}
+
+export interface AcpTerminalCreateRequest {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  outputByteLimit: number;
+}
+
+export interface AcpTerminalOutput {
+  output: string;
+  truncated: boolean;
+  exitStatus?: { exitCode: number | null; signal: string | null };
+}
+
+export interface AcpTerminalConnection {
+  output(): AcpTerminalOutput | Promise<AcpTerminalOutput>;
+  waitForExit(): Promise<{ exitCode: number | null; signal: string | null }>;
+  kill(): Promise<void> | void;
+  release(): Promise<void> | void;
+}
+
+export interface AcpTerminalProvider {
+  create(request: AcpTerminalCreateRequest): Promise<AcpTerminalConnection> | AcpTerminalConnection;
+}
+
 export interface AntigravityAcpControllerOptions {
   store: NativeAcpSessionStore;
   detect(): Promise<AcpAvailability>;
@@ -90,6 +124,49 @@ export interface AntigravityAcpControllerOptions {
   emit(event: AgentEvent): void;
   log?(message: string, error?: unknown): void;
   commandRules?: NativeCommandRulesStore;
+  startStepTimeoutMs?: number;
+  fs?: AcpFsProvider;
+  terminal?: AcpTerminalProvider;
+  workspaceExists?(workspace: string): Promise<boolean>;
+  confirm?: NativeConfirm;
+}
+
+const START_STEP_TIMEOUT_MS = 20_000;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const DEFAULT_TERMINAL_OUTPUT_LIMIT = 1024 * 1024;
+export const MAX_IDLE_ACP_TRANSCRIPTS = 6;
+const ACP_MAX_TOOL_TEXT = 256 * 1024;
+
+function capAcpToolText(value: string | undefined): string | undefined {
+  if (value === undefined || value.length <= ACP_MAX_TOOL_TEXT) return value;
+  return `${value.slice(0, ACP_MAX_TOOL_TEXT)}…`;
+}
+
+function withinStep<T>(work: Promise<T>, label: string, timeoutMs: number, onLate?: (value: T) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      settled = true;
+      reject(new Error(`${label}이(가) ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않았습니다.`));
+    }, timeoutMs);
+    work.then(
+      (value) => {
+        if (settled) {
+          onLate?.(value);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 function unsupported(what: string, sessionId: string): Error {
@@ -145,10 +222,11 @@ interface PendingAsk {
 
 interface AcpChat {
   record: AntigravityAcpSessionRecord;
-  client?: AcpClient;
-  starting?: Promise<AcpClient>;
+  openedClient?: AcpClient;
+  opening?: Promise<void>;
   acpSessionId?: string;
   items: TranscriptItem[];
+  itemIndex: Map<string, number>;
   messages: Map<string, ChatMessage>;
   thoughts: Map<string, ThoughtActivity>;
   tools: Map<string, ToolActivity>;
@@ -157,6 +235,7 @@ interface AcpChat {
   usage?: { used: number; size: number };
   commands: AgentCommand[];
   revision: number;
+  transcriptRevision: number;
   replaying: boolean;
   working: boolean;
   activePrompts: number;
@@ -436,6 +515,12 @@ export class AntigravityAcpController {
   private readonly unread = new Set<string>();
   private readonly revisions = new Map<string, number>();
   private readonly chats = new Map<string, AcpChat>();
+  private readonly idleTranscriptOrder = new Set<string>();
+  private readonly sessionByAcpId = new Map<string, string>();
+  private readonly terminals = new Map<string, { connection: AcpTerminalConnection; sessionId?: string }>();
+  private client?: AcpClient;
+  private clientStarting?: Promise<AcpClient>;
+  private warming?: Promise<void>;
   private disposed = false;
   private readonly log: (message: string, error?: unknown) => void;
   private readonly options: AntigravityAcpControllerOptions;
@@ -465,6 +550,13 @@ export class AntigravityAcpController {
   async createSession(input: CreateSessionInput): Promise<AgentSession> {
     if ((input.agentKind ?? "antigravity") !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
     const workspace = checkedAbsoluteWorkspace(input.workspace);
+    if (workspace.split("/").some((segment) => segment.toLowerCase().endsWith(".asar")))
+      throw new Error("Workspace must be an existing folder");
+    const exists = await (
+      this.options.workspaceExists ??
+      ((path: string) => nativeWorkspaceFiles(path, 1).then(() => true, () => false))
+    )(workspace);
+    if (!exists) throw new Error("Workspace must be an existing folder");
     if (input.isolation !== undefined && input.isolation !== "workspace" && input.isolation !== "worktree")
       throw new Error("Session isolation must be workspace or worktree");
     if (input.worktreePull !== undefined || input.worktreeBranchExisting !== undefined)
@@ -526,28 +618,61 @@ export class AntigravityAcpController {
   }
 
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
+    this.touchIdleTranscript(sessionId);
     return this.chatItems(sessionId);
   }
 
   async getTranscriptPage(sessionId: string, request?: TranscriptPageRequest): Promise<TranscriptPage> {
     if (!this.options.store.get(sessionId)) return EMPTY_PAGE;
-    return selectTranscriptPage(this.chatItems(sessionId), request);
+    this.touchIdleTranscript(sessionId);
+    return selectTranscriptPage(this.chats.get(sessionId)?.items ?? [], request);
   }
 
   async getTranscriptChanges(sessionId: string): Promise<TranscriptChange> {
+    this.touchIdleTranscript(sessionId);
     return { kind: "full", items: this.chatItems(sessionId) };
   }
 
   async getTranscriptRevision(sessionId: string): Promise<string | undefined> {
-    const revision = this.chats.get(sessionId)?.revision;
-    return revision === undefined || revision === 0 ? undefined : String(revision);
+    return this.transcriptRevisionOf(this.chats.get(sessionId));
+  }
+
+  async readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent> {
+    if (!/^[A-Za-z0-9._-]+$/u.test(artifactId)) throw new Error("Invalid artifact id");
+    if (!this.options.store.get(sessionId)) throw new Error(`Unknown session: ${sessionId}`);
+    const items = this.chats.get(sessionId)?.items ?? [];
+    const synthetic = resolveTranscriptBodyArtifact(sessionId, artifactId, items);
+    if (synthetic) return synthetic;
+    const item = items.find(
+      (candidate): candidate is ToolActivity =>
+        candidate.kind === "tool" &&
+        (candidate.inputArtifactId === artifactId || candidate.outputArtifactId === artifactId),
+    );
+    if (!item) throw new Error(`Artifact not found: ${artifactId}`);
+    const body =
+      item.outputArtifactId === artifactId
+        ? item.output ?? ""
+        : item.inputArtifactId === artifactId
+          ? item.command ?? ""
+          : item.output ?? item.command ?? "";
+    return {
+      artifactId,
+      text: body,
+      complete: true,
+      totalBytes: new TextEncoder().encode(body).length,
+    };
   }
 
   watchTranscripts(): void {}
 
   async refreshSessionContext(sessionId: string): Promise<void> {
     if (!this.options.store.get(sessionId)) return;
-    await this.ensureProcess(sessionId);
+    try {
+      await this.ensureProcess(sessionId);
+    } catch (error) {
+      this.reportStartFailure(sessionId, error);
+      throw error;
+    }
     this.emitConfig(sessionId);
     this.emitCommands(sessionId);
   }
@@ -632,15 +757,16 @@ export class AntigravityAcpController {
     chat.queued = [];
     chat.cancelRequested = true;
     this.stopCurrentTurn(chat);
-    if (!chat.client || chat.client.exited || !chat.acpSessionId) return;
+    if (!chat.openedClient || chat.openedClient.exited || !chat.acpSessionId) return;
     this.setStatus(sessionId, "idle");
   }
 
   private stopCurrentTurn(chat: AcpChat): void {
     chat.interrupted = true;
     this.settleTurnDependents(chat);
-    if (!chat.client || chat.client.exited || !chat.acpSessionId) return;
-    chat.client.notify("session/cancel", { sessionId: chat.acpSessionId });
+    const client = chat.openedClient;
+    if (!client || client.exited || !chat.acpSessionId) return;
+    client.notify("session/cancel", { sessionId: chat.acpSessionId });
   }
 
   private settleTurnDependents(chat: AcpChat): void {
@@ -664,6 +790,120 @@ export class AntigravityAcpController {
         }));
     }
     chat.elicit.clear();
+  }
+
+  private async readTextFile(request: unknown): Promise<{ content: string }> {
+    const value = record(request);
+    const file = text(value.path);
+    if (!file || !file.startsWith("/")) throw new AcpError("File path must be absolute", -32602);
+    if (!this.options.fs) throw new AcpError("File access is unavailable", -32603);
+    const body = await this.options.fs.readTextFile(file);
+    if (new TextEncoder().encode(body).length > MAX_FILE_BYTES) throw new AcpError("File is too large", -32602);
+    const line = typeof value.line === "number" && Number.isFinite(value.line) ? value.line : undefined;
+    const limit = typeof value.limit === "number" && Number.isFinite(value.limit) ? value.limit : undefined;
+    if (line === undefined && limit === undefined) return { content: body };
+    const lines = body.split("\n");
+    const from = Math.max(0, (line ?? 1) - 1);
+    const to = limit === undefined ? lines.length : from + Math.max(0, limit);
+    return { content: lines.slice(from, to).join("\n") };
+  }
+
+  private async writeTextFile(request: unknown): Promise<Record<string, never>> {
+    const value = record(request);
+    const file = text(value.path);
+    const content = text(value.content);
+    if (!file || !file.startsWith("/") || content === undefined)
+      throw new AcpError("File path and content are required", -32602);
+    if (!this.options.fs) throw new AcpError("File access is unavailable", -32603);
+    await this.options.fs.writeTextFile(file, content);
+    return {};
+  }
+
+  private async createTerminal(request: unknown): Promise<{ terminalId: string }> {
+    const value = record(request);
+    const command = text(value.command);
+    if (!command) throw new AcpError("Terminal command is required", -32602);
+    const args = Array.isArray(value.args) ? value.args.filter((arg): arg is string => typeof arg === "string") : [];
+    const cwd = text(value.cwd);
+    if (cwd !== undefined && !cwd.startsWith("/")) throw new AcpError("Terminal cwd must be absolute", -32602);
+    const env: Record<string, string> = {};
+    if (Array.isArray(value.env)) {
+      for (const entry of value.env) {
+        const variable = record(entry);
+        if (typeof variable.name === "string" && typeof variable.value === "string") env[variable.name] = variable.value;
+      }
+    }
+    const outputByteLimit =
+      typeof value.outputByteLimit === "number" && value.outputByteLimit > 0
+        ? Math.floor(value.outputByteLimit)
+        : DEFAULT_TERMINAL_OUTPUT_LIMIT;
+    if (!this.options.terminal) throw new AcpError("Terminal access is unavailable", -32603);
+    const sessionId = this.terminalSession(value);
+    const chat = sessionId ? this.chats.get(sessionId) : undefined;
+    const fallbackChat = this.chats.size === 1 ? [...this.chats.values()][0] : undefined;
+    const resolvedCwd = cwd ?? chat?.record.workspace ?? fallbackChat?.record.workspace;
+    if (!resolvedCwd) throw new AcpError("Terminal working directory is unavailable", -32602);
+    const connection = await this.options.terminal.create({
+      command,
+      args,
+      cwd: resolvedCwd,
+      env,
+      outputByteLimit,
+    });
+    const terminalId = crypto.randomUUID();
+    const owner = sessionId ?? fallbackChat?.record.id;
+    this.terminals.set(terminalId, { connection, ...(owner ? { sessionId: owner } : {}) });
+    return { terminalId };
+  }
+
+  private terminalSession(request: unknown): string | undefined {
+    const acpSessionId = text(record(request).sessionId);
+    return acpSessionId ? this.sessionByAcpId.get(acpSessionId) : undefined;
+  }
+
+  private connectionForTerminal(request: unknown): AcpTerminalConnection | undefined {
+    const terminalId = text(record(request).terminalId) ?? "";
+    return this.terminals.get(terminalId)?.connection;
+  }
+
+  private async terminalOutput(request: unknown): Promise<AcpTerminalOutput> {
+    const connection = this.connectionForTerminal(request);
+    if (!connection) throw new AcpError("Terminal not found", -32002);
+    return connection.output();
+  }
+
+  private waitForTerminalExit(
+    request: unknown,
+  ): Promise<{ exitCode: number | null; signal: string | null }> {
+    const connection = this.connectionForTerminal(request);
+    if (!connection) return Promise.reject(new AcpError("Terminal not found", -32002));
+    return connection.waitForExit();
+  }
+
+  private async killTerminal(request: unknown): Promise<Record<string, never>> {
+    const connection = this.connectionForTerminal(request);
+    if (!connection) throw new AcpError("Terminal not found", -32002);
+    await connection.kill();
+    return {};
+  }
+
+  private async releaseTerminal(request: unknown): Promise<Record<string, never>> {
+    const terminalId = text(record(request).terminalId) ?? "";
+    const connection = this.terminals.get(terminalId)?.connection;
+    if (!connection) return {};
+    this.terminals.delete(terminalId);
+    await connection.release();
+    return {};
+  }
+
+  private stopTerminals(sessionId?: string): void {
+    for (const [terminalId, entry] of [...this.terminals]) {
+      if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
+      this.terminals.delete(terminalId);
+      void Promise.resolve(entry.connection.kill()).catch((error: unknown) =>
+        this.log(`${entry.sessionId ?? "antigravity"}: terminal kill failed`, error),
+      );
+    }
   }
 
   async markSessionRead(sessionId: string): Promise<void> {
@@ -708,10 +948,40 @@ export class AntigravityAcpController {
     return Promise.resolve({ enabled: false, completed: 0, total: 0 });
   }
 
+  async prewarm(): Promise<void> {
+    if (this.disposed) return;
+    if (this.warming) return this.warming;
+    this.warming = (async () => {
+      const records = this.options.store.list();
+      if (records.length === 0) return;
+      const recency = (record: AntigravityAcpSessionRecord): number =>
+        timestampMs(record.updatedAt ?? record.createdAt) ?? 0;
+      const newest = [...records].sort((left, right) => recency(right) - recency(left))[0];
+      if (!newest) return;
+      const client = await this.ensureClient(newest.id);
+      if (client.exited || this.disposed) return;
+      try {
+        await client.request("session/list", {}, 120_000);
+      } catch (error) {
+        this.log("could not warm Antigravity with session/list", error);
+      }
+    })()
+      .catch((error: unknown) => this.log("could not prewarm agy acp", error))
+      .finally(() => {
+        this.warming = undefined;
+      });
+    return this.warming;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.idleTranscriptOrder.clear();
     for (const sessionId of [...this.chats.keys()]) this.stopProcess(sessionId);
+    this.stopTerminals();
+    this.client?.close();
+    this.client = undefined;
+    this.sessionByAcpId.clear();
   }
 
 
@@ -801,7 +1071,10 @@ export class AntigravityAcpController {
   }
 
   async pushChanges(sessionId: string): Promise<GitStatusSnapshot> {
-    return nativeGitPush(this.workspaceOf(sessionId)).catch((error: unknown) => {
+    const workspace = this.workspaceOf(sessionId);
+    if (!(await confirmed(this.options.confirm ?? nativeConfirm, "커밋을 push할까요?", workspace)))
+      throw new Error("Operation cancelled");
+    return nativeGitPush(workspace).catch((error: unknown) => {
       throw parseNativeError(error);
     });
   }
@@ -857,116 +1130,201 @@ export class AntigravityAcpController {
   }
 
 
-  private async ensureProcess(sessionId: string): Promise<AcpClient> {
+  private ensureClient(sessionId: string): Promise<AcpClient> {
+    if (this.client && !this.client.exited) return Promise.resolve(this.client);
+    if (this.clientStarting) return this.clientStarting;
     const chat = this.chatFor(sessionId);
-    if (chat.client && !chat.client.exited) return chat.client;
-    if (chat.starting) return chat.starting;
-    chat.starting = this.startProcess(sessionId).finally(() => {
-      chat.starting = undefined;
+    const starting = this.startProcess(sessionId, chat.record.workspace).finally(() => {
+      if (this.clientStarting === starting) this.clientStarting = undefined;
     });
-    return chat.starting;
+    this.clientStarting = starting;
+    return starting;
   }
 
-  private async startProcess(sessionId: string): Promise<AcpClient> {
+  private async ensureProcess(sessionId: string): Promise<AcpClient> {
     const chat = this.chatFor(sessionId);
-    const agent = await this.options.detect();
+    const client = await this.ensureClient(sessionId);
+    await this.openChat(sessionId, chat, client);
+    return client;
+  }
+
+  private async openChat(sessionId: string, chat: AcpChat, client: AcpClient): Promise<void> {
+    if (chat.openedClient === client) return;
+    if (chat.opening) return chat.opening;
+    chat.openedClient = client;
+    const opening = this.loadChat(sessionId, chat, client)
+      .catch((error: unknown) => {
+        if (chat.openedClient === client) chat.openedClient = undefined;
+        throw error;
+      })
+      .finally(() => {
+        if (chat.opening === opening) chat.opening = undefined;
+      });
+    chat.opening = opening;
+    return opening;
+  }
+
+  private async startProcess(sessionId: string, workspace: string): Promise<AcpClient> {
+    const stepTimeout = this.options.startStepTimeoutMs ?? START_STEP_TIMEOUT_MS;
+    const agent = await withinStep(this.options.detect(), "agy 설치 확인", stepTimeout);
     if (!agent.installed) throw new Error(`Antigravity: ${agent.reason ?? "not installed"}`);
-    const child = await this.options.spawn(sessionId, chat.record.workspace);
+    const child = await withinStep(this.options.spawn(sessionId, workspace), "agy 실행", stepTimeout, (late) => {
+      late.kill();
+    });
     const client = new AcpClient(child, {
       log: (message, error) => this.log(`${sessionId}: ${message}`, error),
-      onExit: (info) => this.onProcessExit(sessionId, client, info),
+      onExit: (info) => this.onProcessExit(client, info),
     });
-    chat.client = client;
     client.onNotification((method, params) => {
-      if (method === "session/update") this.onSessionUpdate(sessionId, client, params as AcpSessionNotification);
+      if (method === "session/update") this.onNotification(client, params as AcpSessionNotification);
     });
     client.onRequest(async (method, params, id) => {
-      if (method === "session/request_permission") return this.onPermissionRequest(sessionId, client, params as AcpRequestPermissionRequest);
-      if (method === "elicitation/create") return this.onElicitation(sessionId, client, params as AcpRequestElicitation, id);
+      if (method === "session/request_permission") return this.onPermissionRequest(client, params as AcpRequestPermissionRequest);
+      if (method === "elicitation/create") return this.onElicitation(client, params as AcpRequestElicitation, id);
+      if (method === "fs/read_text_file") return this.readTextFile(params);
+      if (method === "fs/write_text_file") return this.writeTextFile(params);
+      if (method === "terminal/create") return this.createTerminal(params);
+      if (method === "terminal/output") return this.terminalOutput(params);
+      if (method === "terminal/wait_for_exit") return this.waitForTerminalExit(params);
+      if (method === "terminal/kill") return this.killTerminal(params);
+      if (method === "terminal/release") return this.releaseTerminal(params);
       throw new AcpError(`Unsupported client method: ${method}`, -32601);
     });
-    this.setStatus(sessionId, "idle");
     try {
+      const fsAvailable = Boolean(this.options.fs);
       const init = await client.request<AcpInitializeResult>("initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
+          fs: { readTextFile: fsAvailable, writeTextFile: fsAvailable },
+          terminal: Boolean(this.options.terminal),
           elicitation: { form: {} },
         },
         clientInfo: { name: "Peacock" },
       });
       if (init.protocolVersion !== ACP_PROTOCOL_VERSION)
         throw new Error(`Antigravity speaks ACP ${init.protocolVersion}; Peacock speaks ${ACP_PROTOCOL_VERSION}`);
-      let historyShown = false;
-      if (chat.record.acpSessionId) {
-        const previous = chat.items;
-        chat.items = [];
-        chat.messages.clear();
-        chat.thoughts.clear();
-        chat.tools.clear();
-        chat.plan = undefined;
-        chat.replaying = true;
-        try {
-          const loaded = await client.request<AcpLoadSessionResult>(
-            "session/load",
-            { sessionId: chat.record.acpSessionId, cwd: chat.record.workspace, mcpServers: [] },
-            120_000,
-          );
-          chat.acpSessionId = chat.record.acpSessionId;
-          this.applySessionState(chat, loaded);
-        } catch (error) {
-          chat.items = previous;
-          chat.messages.clear();
-          chat.thoughts.clear();
-          chat.tools.clear();
-          for (const item of previous) this.indexItem(chat, item);
-          if (!(error instanceof AcpError && error.code === -32002)) {
-            this.log(`could not load ${sessionId}`, error);
-            throw error;
-          }
-          chat.acpSessionId = undefined;
-          chat.record.acpSessionId = undefined;
-          this.log(`could not load ${sessionId}; opening a new agent conversation`, error);
-          this.addNotice(chat, "Antigravity", "이전 대화를 불러오지 못해 새 대화로 이어갑니다.", "warning");
-        } finally {
-          chat.replaying = false;
-        }
-        historyShown = true;
-      }
-      if (!chat.acpSessionId) {
-        const created = await client.request<AcpNewSessionResult>(
-          "session/new",
-          { cwd: chat.record.workspace, mcpServers: [] },
-          120_000,
-        );
-        chat.acpSessionId = created.sessionId;
-        chat.record.acpSessionId = created.sessionId;
-        this.options.store.reportSession(sessionId, created.sessionId);
-        this.applySessionState(chat, created);
-        await this.applyLaunch(sessionId, client, chat.record.launch);
-      }
-      if (historyShown) {
-        this.bump(sessionId);
-        this.options.emit({ type: "transcript.invalidated", sessionId });
-      }
-      this.emitConfig(sessionId);
-      this.emitCommands(sessionId);
-      this.bump(sessionId);
-      this.setStatus(sessionId, "idle");
-      this.emitUpdated(sessionId);
+      if (this.disposed) throw new Error("Antigravity controller is disposed");
+      this.client = client;
       return client;
     } catch (error) {
       client.close();
-      if (chat.client === client) chat.client = undefined;
+      if (this.client === client) this.client = undefined;
       throw error;
     }
   }
 
-  private onProcessExit(sessionId: string, client: AcpClient, info: { code: number | null; signal: string | null; stderr: string }): void {
-    const chat = this.chats.get(sessionId);
-    if (!chat || chat.client !== client) return;
-    chat.client = undefined;
+  private async loadChat(sessionId: string, chat: AcpChat, client: AcpClient): Promise<void> {
+    this.setStatus(sessionId, "idle");
+    let historyShown = false;
+    if (chat.record.acpSessionId) {
+      const loadingId = chat.record.acpSessionId;
+      const previousAcpSessionId = chat.acpSessionId;
+      chat.acpSessionId = loadingId;
+      this.sessionByAcpId.set(loadingId, sessionId);
+      const previous = chat.items;
+      chat.items = [];
+      chat.itemIndex.clear();
+      chat.messages.clear();
+      chat.thoughts.clear();
+      chat.tools.clear();
+      chat.plan = undefined;
+      chat.replaying = true;
+      try {
+        const loaded = await client.request<AcpLoadSessionResult>(
+          "session/load",
+          { sessionId: loadingId, cwd: chat.record.workspace, mcpServers: [] },
+          120_000,
+        );
+        if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
+        this.applySessionState(chat, loaded);
+      } catch (error) {
+        if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
+        chat.items = previous;
+        chat.itemIndex.clear();
+        chat.messages.clear();
+        chat.thoughts.clear();
+        chat.tools.clear();
+        for (const [index, item] of previous.entries()) {
+          chat.itemIndex.set(item.id, index);
+          this.indexItem(chat, item);
+        }
+        if (!(error instanceof AcpError && error.code === -32002)) {
+          if (this.sessionByAcpId.get(loadingId) === sessionId) this.sessionByAcpId.delete(loadingId);
+          chat.acpSessionId = previousAcpSessionId;
+          if (previousAcpSessionId) this.sessionByAcpId.set(previousAcpSessionId, sessionId);
+          this.log(`could not load ${sessionId}`, error);
+          throw error;
+        }
+        if (this.sessionByAcpId.get(loadingId) === sessionId) this.sessionByAcpId.delete(loadingId);
+        chat.acpSessionId = undefined;
+        chat.record.acpSessionId = undefined;
+        this.log(`could not load ${sessionId}; opening a new agent conversation`, error);
+        this.addNotice(chat, "Antigravity", "이전 대화를 불러오지 못해 새 대화로 이어갑니다.", "warning");
+      } finally {
+        chat.replaying = false;
+      }
+      historyShown = true;
+    }
+    if (!chat.acpSessionId) {
+      const created = await client.request<AcpNewSessionResult>(
+        "session/new",
+        { cwd: chat.record.workspace, mcpServers: [] },
+        120_000,
+      );
+      if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
+      chat.acpSessionId = created.sessionId;
+      this.sessionByAcpId.set(created.sessionId, sessionId);
+      chat.record.acpSessionId = created.sessionId;
+      this.options.store.reportSession(sessionId, created.sessionId);
+      this.applySessionState(chat, created);
+      await this.applyLaunch(sessionId, client, chat.record.launch);
+    }
+    if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
+    if (historyShown) {
+      this.bump(sessionId);
+      this.bumpTranscript(chat);
+      this.options.emit({ type: "transcript.invalidated", sessionId });
+    }
+    this.emitConfig(sessionId);
+    this.emitCommands(sessionId);
+    this.bump(sessionId);
+    this.setStatus(sessionId, "idle");
+    this.emitUpdated(sessionId);
+    this.touchIdleTranscript(sessionId);
+  }
+
+  private onNotification(client: AcpClient, notification: AcpSessionNotification): void {
+    const acpSessionId = typeof notification?.sessionId === "string" ? notification.sessionId : undefined;
+    const sessionId = acpSessionId ? this.sessionByAcpId.get(acpSessionId) : this.soleOpenedSession(client);
+    if (!sessionId) return;
+    this.onSessionUpdate(sessionId, client, notification);
+  }
+
+  private soleOpenedSession(client: AcpClient): string | undefined {
+    const opened = [...this.chats].filter(([, chat]) => chat.openedClient === client);
+    return opened.length === 1 ? opened[0]?.[0] : undefined;
+  }
+
+  private onProcessExit(client: AcpClient, info: { code: number | null; signal: string | null; stderr: string }): void {
+    if (this.client === client) this.client = undefined;
+    const affected = [...this.chats.entries()].filter(([, chat]) => chat.openedClient === client);
+    this.stopTerminals();
+    for (const [sessionId, chat] of affected) {
+      chat.openedClient = undefined;
+      const wasWorking = chat.working || chat.activePrompts > 0;
+      this.haltChat(chat);
+      if (info.code !== null && info.code !== 0 && wasWorking)
+        this.addNotice(chat, "Antigravity", info.stderr.trim() || `agy acp exited with ${info.code}`, "warning");
+      this.setStatus(sessionId, "idle");
+      this.emitUpdated(sessionId);
+      if (!this.disposed && !client.closing)
+        this.log(`${sessionId}: agy acp exited${info.code === null ? "" : ` (${info.code})`}`);
+    }
+    if (affected.length === 0 && !this.disposed && !client.closing)
+      this.log(`agy acp exited${info.code === null ? "" : ` (${info.code})`}`);
+  }
+
+  private haltChat(chat: AcpChat): void {
     for (const pending of chat.pending.values()) {
       pending.resolve({ outcome: { outcome: "cancelled" } });
       this.updateTool(chat, pending.toolId, (tool) => ({ ...tool, status: "cancelled" }));
@@ -986,17 +1344,11 @@ export class AntigravityAcpController {
     chat.streamingThoughts.clear();
     chat.working = false;
     chat.turnStartedAt = undefined;
-    if (info.code !== null && info.code !== 0)
-      this.addNotice(chat, "Antigravity", info.stderr.trim() || `agy acp exited with ${info.code}`, "warning");
-    this.setStatus(sessionId, "idle");
-    this.emitUpdated(sessionId);
-    if (!this.disposed && !client.closing)
-      this.log(`${sessionId}: agy acp exited${info.code === null ? "" : ` (${info.code})`}`);
   }
 
   private onSessionUpdate(sessionId: string, client: AcpClient, notification: AcpSessionNotification): void {
     const chat = this.chats.get(sessionId);
-    if (!chat || chat.client !== client) return;
+    if (!chat || chat.openedClient !== client) return;
     const update = notification.update;
     if (!update || typeof update.sessionUpdate !== "string") return;
     switch (update.sessionUpdate) {
@@ -1021,7 +1373,7 @@ export class AntigravityAcpController {
       case "available_commands_update":
         if (Array.isArray(update.availableCommands)) {
           chat.commands = update.availableCommands.map((command) => availableCommand(command));
-          this.emitCommands(sessionId);
+          if (!chat.replaying) this.emitCommands(sessionId);
         }
         return;
       case "session_info_update": {
@@ -1030,7 +1382,7 @@ export class AntigravityAcpController {
         if (title && record && isDefaultSessionTitle(record.title)) {
           this.options.store.rename(sessionId, title);
           chat.record.title = title;
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) this.emitUpdated(sessionId);
         }
         return;
       }
@@ -1039,22 +1391,28 @@ export class AntigravityAcpController {
           chat.mode = update.currentModeId;
           const mode = chat.configs.find((entry) => entry.category === "mode" || entry.id === "mode");
           if (mode) mode.currentValue = update.currentModeId;
-          this.emitConfig(sessionId);
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) {
+            this.emitConfig(sessionId);
+            this.emitUpdated(sessionId);
+          }
         }
         return;
       case "config_option_update":
         if (Array.isArray(update.configOptions)) {
           chat.configs = update.configOptions;
-          this.emitConfig(sessionId);
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) {
+            this.emitConfig(sessionId);
+            this.emitUpdated(sessionId);
+          }
         }
         return;
       case "usage_update":
         if (typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
           chat.usage = { used: update.used, size: update.size };
-          this.bump(sessionId);
-          this.emitUpdated(sessionId);
+          if (!chat.replaying) {
+            this.bump(sessionId);
+            this.emitUpdated(sessionId);
+          }
         }
         return;
       case "notice":
@@ -1082,8 +1440,13 @@ export class AntigravityAcpController {
     if (existing) {
       const next: ChatMessage = { ...existing, content: existing.content + block.text, streaming: live };
       this.setItem(chat, next);
-      if (role === "assistant")
-        this.options.emit({ type: "message.delta", sessionId: chat.record.id, messageId: id, delta: block.text, streaming: live });
+      if (role === "assistant" && !chat.replaying)
+        this.options.emit(
+          withTranscriptRevision(
+            { type: "message.delta", sessionId: chat.record.id, messageId: id, delta: block.text, streaming: live },
+            this.transcriptRevisionOf(chat),
+          ),
+        );
       return;
     }
     if (role === "assistant" && chat.currentAssistant && chat.currentAssistant !== id) this.settleMessage(chat, chat.currentAssistant);
@@ -1115,7 +1478,13 @@ export class AntigravityAcpController {
     if (existing) {
       const next: ThoughtActivity = { ...existing, content: existing.content + block.text, streaming: live };
       this.setItem(chat, next);
-      this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: block.text, streaming: live });
+      if (!chat.replaying)
+        this.options.emit(
+          withTranscriptRevision(
+            { type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: block.text, streaming: live },
+            this.transcriptRevisionOf(chat),
+          ),
+        );
       return;
     }
     if (chat.currentThought && chat.currentThought !== id) this.settleThought(chat, chat.currentThought);
@@ -1150,7 +1519,9 @@ export class AntigravityAcpController {
     const name = update.name ?? known?.name ?? update.kind ?? "tool";
     const description = update.title ?? known?.description ?? name;
     const target = update.locations?.[0]?.path ?? content.path ?? known?.targetPath;
-    const output = content.output ?? known?.output ?? (typeof rawOutput === "string" ? rawOutput : undefined);
+    const rawOut = content.output ?? known?.output ?? (typeof rawOutput === "string" ? rawOutput : undefined);
+    const output = capAcpToolText(rawOut);
+    const diff = capAcpToolText(content.diff ?? known?.diff);
     const row: ToolActivity = {
       id: rowId,
       kind: "tool",
@@ -1161,16 +1532,18 @@ export class AntigravityAcpController {
       status,
       createdAt: known?.createdAt ?? clockLabel(Date.now()),
       ...(output ? { output } : {}),
-      ...(content.diff ?? known?.diff ? { diff: content.diff ?? known?.diff } : {}),
+      ...(diff ? { diff } : {}),
       ...(target ? { targetPath: target } : {}),
       ...(known?.permissionOptions ? { permissionOptions: known.permissionOptions } : {}),
     };
     chat.tools.set(rowId, row);
-    const index = chat.items.findIndex((item) => item.id === rowId);
-    if (index >= 0) {
+    const index = chat.itemIndex.get(rowId);
+    if (index !== undefined) {
       chat.items[index] = row;
-      this.bump(chat.record.id);
-      this.options.emit({ type: "tool.updated", tool: row });
+      if (!chat.replaying) {
+        this.bump(chat.record.id);
+        this.options.emit(withTranscriptRevision({ type: "tool.updated", tool: row }, this.bumpTranscript(chat)));
+      }
     } else {
       if (chat.working) this.landSteers(chat);
       this.appendItem(chat, row);
@@ -1189,7 +1562,8 @@ export class AntigravityAcpController {
     };
     this.setItem(chat, plan);
     chat.plan = plan;
-    this.options.emit({ type: "plan.updated", plan });
+    if (!chat.replaying)
+      this.options.emit(withTranscriptRevision({ type: "plan.updated", plan }, this.transcriptRevisionOf(chat)));
   }
 
   private settleMessage(chat: AcpChat, id: string): void {
@@ -1198,7 +1572,10 @@ export class AntigravityAcpController {
     const settled: ChatMessage = { ...message, streaming: false };
     this.setItem(chat, settled);
     chat.streamingMessages.delete(id);
-    this.options.emit({ type: "message.updated", message: settled });
+    if (!chat.replaying)
+      this.options.emit(
+        withTranscriptRevision({ type: "message.updated", message: settled }, this.transcriptRevisionOf(chat)),
+      );
   }
 
   private settleThought(chat: AcpChat, id: string): void {
@@ -1207,8 +1584,14 @@ export class AntigravityAcpController {
     const settled: ThoughtActivity = { ...thought, streaming: false };
     this.setItem(chat, settled);
     chat.streamingThoughts.delete(id);
-    this.options.emit({ type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: "", streaming: false });
-    this.bump(chat.record.id);
+    if (!chat.replaying) {
+      this.options.emit(
+        withTranscriptRevision(
+          { type: "thought.delta", sessionId: chat.record.id, thoughtId: id, delta: "", streaming: false },
+          this.transcriptRevisionOf(chat),
+        ),
+      );
+    }
   }
 
 
@@ -1268,7 +1651,7 @@ export class AntigravityAcpController {
       try {
         const body = await this.promptBlocks(chat, next);
         this.appendUser(chat, next);
-        void this.runPrompt(sessionId, this.chatFor(sessionId).client ?? client, body);
+        void this.runPrompt(sessionId, this.chatFor(sessionId).openedClient ?? client, body);
       } catch (error) {
         chat.working = false;
         this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
@@ -1333,9 +1716,12 @@ export class AntigravityAcpController {
   }
 
 
-  private async onPermissionRequest(sessionId: string, client: AcpClient, params: AcpRequestPermissionRequest): Promise<{ outcome: AcpPermissionOutcome }> {
-    const chat = this.chats.get(sessionId);
-    if (!chat || chat.client !== client || typeof params?.toolCall?.toolCallId !== "string") return { outcome: { outcome: "cancelled" } };
+  private async onPermissionRequest(client: AcpClient, params: AcpRequestPermissionRequest): Promise<{ outcome: AcpPermissionOutcome }> {
+    const acpSessionId = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+    const sessionId = acpSessionId ? this.sessionByAcpId.get(acpSessionId) : this.soleOpenedSession(client);
+    const chat = sessionId ? this.chats.get(sessionId) : undefined;
+    if (!sessionId || !chat || chat.openedClient !== client || typeof params?.toolCall?.toolCallId !== "string")
+      return { outcome: { outcome: "cancelled" } };
     const toolId = `${chat.record.id}:${params.toolCall.toolCallId}`;
     const tool = params.toolCall;
     const command = commandOf(tool.rawInput);
@@ -1393,13 +1779,14 @@ export class AntigravityAcpController {
   }
 
   private onElicitation(
-    sessionId: string,
     client: AcpClient,
     params: AcpRequestElicitation,
     requestId: string | number,
   ): Promise<AcpElicitationResult> {
-    const chat = this.chats.get(sessionId);
-    if (!chat || chat.client !== client)
+    const acpSessionId = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+    const sessionId = acpSessionId ? this.sessionByAcpId.get(acpSessionId) : this.soleOpenedSession(client);
+    const chat = sessionId ? this.chats.get(sessionId) : undefined;
+    if (!sessionId || !chat || chat.openedClient !== client)
       return Promise.reject(new AcpError("This session's agent is not running", -32002));
     const mode = typeof params?.mode === "string" ? params.mode : undefined;
     if (mode !== "form") return Promise.reject(new AcpError(`Unsupported elicitation mode: ${mode ?? "none"}`, -32602));
@@ -1435,7 +1822,9 @@ export class AntigravityAcpController {
         expectedSessionId: chat.record.id,
       };
       this.appendItem(chat, row);
-      this.options.emit({ type: "question.updated", question: row });
+      this.options.emit(
+        withTranscriptRevision({ type: "question.updated", question: row }, this.transcriptRevisionOf(chat)),
+      );
     }
     chat.elicit.set(key, ask);
     this.setStatus(sessionId, "waiting", "permission");
@@ -1447,7 +1836,9 @@ export class AntigravityAcpController {
     if (current?.kind !== "question") return;
     const next = change(current);
     this.setItem(chat, next);
-    this.options.emit({ type: "question.updated", question: next });
+    this.options.emit(
+      withTranscriptRevision({ type: "question.updated", question: next }, this.transcriptRevisionOf(chat)),
+    );
   }
 
   private applySessionState(chat: AcpChat, result: AcpNewSessionResult | AcpLoadSessionResult): void {
@@ -1541,6 +1932,15 @@ export class AntigravityAcpController {
     if (chat) chat.revision += 1;
   }
 
+  private bumpTranscript(chat: AcpChat): string {
+    chat.transcriptRevision += 1;
+    return String(chat.transcriptRevision);
+  }
+
+  private transcriptRevisionOf(chat: AcpChat | undefined): string | undefined {
+    return chat === undefined || chat.transcriptRevision === 0 ? undefined : String(chat.transcriptRevision);
+  }
+
   private row(record: AntigravityAcpSessionRecord): AgentSession {
     const chat = this.chats.get(record.id);
     const folder = baseName(record.workspace) || record.workspace;
@@ -1603,12 +2003,14 @@ export class AntigravityAcpController {
       chat = {
         record,
         items: [],
+        itemIndex: new Map(),
         messages: new Map(),
         thoughts: new Map(),
         tools: new Map(),
         configs: [],
         commands: [],
         revision: 0,
+        transcriptRevision: 0,
         replaying: false,
         working: false,
         activePrompts: 0,
@@ -1640,18 +2042,29 @@ export class AntigravityAcpController {
   }
 
   private appendItem(chat: AcpChat, item: TranscriptItem): void {
+    chat.itemIndex.set(item.id, chat.items.length);
     chat.items.push(item);
     this.indexItem(chat, item);
-    this.bump(chat.record.id);
-    if (!chat.replaying) this.options.emit({ type: "transcript.appended", item });
+    if (!chat.replaying) {
+      this.bump(chat.record.id);
+      this.options.emit(
+        withTranscriptRevision({ type: "transcript.appended", item }, this.bumpTranscript(chat)),
+      );
+    }
   }
 
   private setItem(chat: AcpChat, item: TranscriptItem): void {
-    const at = chat.items.findIndex((entry) => entry.id === item.id);
-    if (at >= 0) chat.items[at] = item;
-    else chat.items.push(item);
+    const at = chat.itemIndex.get(item.id);
+    if (at !== undefined) chat.items[at] = item;
+    else {
+      chat.itemIndex.set(item.id, chat.items.length);
+      chat.items.push(item);
+    }
     this.indexItem(chat, item);
-    this.bump(chat.record.id);
+    if (!chat.replaying) {
+      this.bump(chat.record.id);
+      this.bumpTranscript(chat);
+    }
   }
 
   private updateTool(chat: AcpChat, toolId: string, change: (tool: ToolActivity) => ToolActivity): void {
@@ -1660,7 +2073,21 @@ export class AntigravityAcpController {
     const next = change(current);
     chat.tools.set(toolId, next);
     this.setItem(chat, next);
-    this.options.emit({ type: "tool.updated", tool: next });
+    this.options.emit(
+      withTranscriptRevision({ type: "tool.updated", tool: next }, this.transcriptRevisionOf(chat)),
+    );
+  }
+
+  private reportStartFailure(sessionId: string, error: unknown): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat) return;
+    const reason = error instanceof Error ? error.message : String(error);
+    const content = `Antigravity를 시작하지 못했습니다: ${reason}`;
+    this.log(`${sessionId}: start failed`, error);
+    const last = chat.items.at(-1);
+    if (last?.kind === "notice" && last.content === content) return;
+    this.addNotice(chat, "Antigravity", content, "warning");
+    this.emitUpdated(sessionId);
   }
 
   private addNotice(chat: AcpChat, title: string, content: string, tone: NoticeActivity["tone"]): void {
@@ -1678,16 +2105,86 @@ export class AntigravityAcpController {
 
   private stopProcess(sessionId: string): void {
     const chat = this.chats.get(sessionId);
-    chat?.client?.close();
-    if (chat) chat.client = undefined;
+    if (chat) {
+      const active = chat.openedClient;
+      if (chat.working && chat.acpSessionId && active && !active.exited)
+        active.notify("session/cancel", { sessionId: chat.acpSessionId });
+      this.haltChat(chat);
+      this.stopTerminals(sessionId);
+      if (chat.acpSessionId && this.sessionByAcpId.get(chat.acpSessionId) === sessionId)
+        this.sessionByAcpId.delete(chat.acpSessionId);
+      chat.acpSessionId = undefined;
+      chat.openedClient = undefined;
+      this.setStatus(sessionId, "idle");
+      this.emitUpdated(sessionId);
+    } else {
+      this.stopTerminals(sessionId);
+    }
+    const client = this.client;
+    if (client && !client.exited && ![...this.chats.values()].some((entry) => entry.openedClient === client)) {
+      this.client = undefined;
+      client.close();
+    }
+  }
+
+  private touchIdleTranscript(sessionId: string): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.items.length === 0 || !chat.record.acpSessionId) {
+      this.idleTranscriptOrder.delete(sessionId);
+      return;
+    }
+    this.idleTranscriptOrder.delete(sessionId);
+    this.idleTranscriptOrder.add(sessionId);
+    this.pruneIdleTranscripts();
+  }
+
+  private pruneIdleTranscripts(): void {
+    if (this.idleTranscriptOrder.size <= MAX_IDLE_ACP_TRANSCRIPTS) return;
+    for (const id of [...this.idleTranscriptOrder]) {
+      if (this.idleTranscriptOrder.size <= MAX_IDLE_ACP_TRANSCRIPTS) break;
+      const candidate = this.chats.get(id);
+      if (!candidate) {
+        this.idleTranscriptOrder.delete(id);
+        continue;
+      }
+      if (
+        candidate.working ||
+        candidate.activePrompts > 0 ||
+        candidate.replaying ||
+        candidate.opening ||
+        !candidate.record.acpSessionId ||
+        candidate.pending.size > 0 ||
+        candidate.elicit.size > 0 ||
+        candidate.queued.length > 0
+      ) {
+        continue;
+      }
+      candidate.items = [];
+      candidate.itemIndex.clear();
+      candidate.messages.clear();
+      candidate.thoughts.clear();
+      candidate.tools.clear();
+      candidate.plan = undefined;
+      candidate.openedClient = undefined;
+      if (candidate.acpSessionId) {
+        if (this.sessionByAcpId.get(candidate.acpSessionId) === id) {
+          this.sessionByAcpId.delete(candidate.acpSessionId);
+        }
+        candidate.acpSessionId = undefined;
+      }
+      this.idleTranscriptOrder.delete(id);
+    }
   }
 
   private forget(sessionId: string): void {
-    this.stopProcess(sessionId);
     this.chats.delete(sessionId);
+    this.idleTranscriptOrder.delete(sessionId);
     this.statuses.delete(sessionId);
     this.unread.delete(sessionId);
     this.revisions.delete(sessionId);
+    for (const [acpSessionId, owner] of [...this.sessionByAcpId]) {
+      if (owner === sessionId) this.sessionByAcpId.delete(acpSessionId);
+    }
   }
 }
 

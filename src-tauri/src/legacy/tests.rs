@@ -140,6 +140,27 @@ fn mesh_ledger() -> Value {
     json!({"version": 1, "records": [{"body": "Ym9keQ", "sig": "c2ln"}]})
 }
 
+#[test]
+fn legacy_directory_prefers_peacock_then_agent_control() {
+    let root = std::env::temp_dir().join(format!(
+        "peacock-legacy-dir-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("Agent Control")).unwrap();
+    assert_eq!(
+        legacy_directory_in(&root),
+        Some(root.join("Agent Control"))
+    );
+    fs::create_dir_all(root.join("Peacock")).unwrap();
+    assert_eq!(legacy_directory_in(&root), Some(root.join("Peacock")));
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_eq!(legacy_directory_in(&empty), Some(empty.join("Peacock")));
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn snapshot(directory: &Path) -> Vec<(String, Vec<u8>, u32, SystemTime)> {
     let mut entries = Vec::new();
     let mut stack = vec![directory.to_path_buf()];

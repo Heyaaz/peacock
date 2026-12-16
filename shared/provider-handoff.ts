@@ -63,8 +63,7 @@ export function handoffTargetKinds(
         ? source
         : sessionAgentKind(source);
   return AGENT_CATALOG.filter((entry) => {
-    if (entry.id === "shell" || entry.id === sourceKind) return false;
-    if (entry.id === "gjc") return entry.capabilities.send;
+    if (entry.id === "shell" || entry.id === "gjc" || entry.id === sourceKind) return false;
     if (entry.chatCapabilities !== undefined)
       return entry.chatCapabilities.send === true;
     return entry.capabilities.send && entry.transcript;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseNativeEvent, parseNativeSession } from "./native-state";
+import { parseNativeEvent, parseNativeEvents, parseNativeSession } from "./native-state";
 
 describe("native event parsing", () => {
   it("parses frame, stderr, and exit events", () => {
@@ -18,6 +18,16 @@ describe("native event parsing", () => {
       sessionId: "n1",
       code: null,
     });
+    expect(
+      parseNativeEvents({
+        kind: "frames",
+        sessionId: "n1",
+        frames: [{ type: "message_update", id: 1 }, { type: "message_update", id: 2 }],
+      }),
+    ).toEqual([
+      { kind: "frame", sessionId: "n1", frame: { type: "message_update", id: 1 } },
+      { kind: "frame", sessionId: "n1", frame: { type: "message_update", id: 2 } },
+    ]);
   });
 
   it("drops malformed events", () => {

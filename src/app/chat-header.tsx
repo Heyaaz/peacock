@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { GitBranch } from "lucide-react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
@@ -18,7 +19,7 @@ interface ChatHeaderProps {
   onTogglePanels?: () => void;
 }
 
-export function ChatHeader({
+function ChatHeaderView({
   selectedSession,
   selectedGit,
   surface,
@@ -100,3 +101,5 @@ export function ChatHeader({
   </header>
   );
 }
+
+export const ChatHeader = memo(ChatHeaderView);

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiffSnapshot, GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentBackend } from "../backend/agent-backend";
 import type { AgentSession } from "../backend/types";
-import { useDiff, useGitStatus, useTurnEnds } from "./use-selected-session";
+import { useDiff, useGitStatus, useGoal, useTurnEnds } from "./use-selected-session";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +17,8 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.innerHTML = "";
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 type Status = AgentSession["status"];
@@ -40,6 +42,70 @@ function mount<Props, Result>(hook: (props: Props) => Result, initial: Props) {
   };
   return { seen, render, start: () => render(initial) };
 }
+
+describe("useGoal", () => {
+  const flush = () =>
+    act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+  function setup(result: () => Promise<{ enabled: boolean; completed: number; total: number }>) {
+    const getGoal = vi.fn(result);
+    const backend = { getGoal } as unknown as AgentBackend;
+    const selected = { current: "s1" as string | null };
+    const harness = mount(
+      ({ id, status }: { id: string | undefined; status: Status | undefined }) =>
+        useGoal(backend, selected, id, status),
+      { id: "s1", status: "running" as Status },
+    );
+    return { getGoal, harness };
+  }
+
+  it("stops polling once the session reports no active goal", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { getGoal, harness } = setup(async () => ({ enabled: false, completed: 0, total: 0 }));
+    await harness.start();
+    await flush();
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("pauses an active goal poll while hidden and refreshes when visible", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const { getGoal, harness } = setup(async () => ({ enabled: true, completed: 0, total: 1 }));
+    await harness.start();
+    await flush();
+    expect(getGoal).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await flush();
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(true);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await flush();
+    expect(getGoal).toHaveBeenCalledTimes(2);
+    hidden.mockRestore();
+    vi.useRealTimers();
+  });
+});
 
 describe("useTurnEnds", () => {
   const run = async (steps: [string | undefined, Status | undefined][]) => {

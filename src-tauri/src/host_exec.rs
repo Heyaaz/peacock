@@ -26,21 +26,37 @@ fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-pub fn configured_gjc_from_preferences(text: &str) -> Option<PathBuf> {
+pub fn configured_agent_from_preferences(text: &str, agent: &str) -> Option<PathBuf> {
     let value: Value = serde_json::from_str(text).ok()?;
-    let executable = value.pointer("/agents/gjc/executable")?.as_str()?.trim();
+    let executable = value
+        .pointer(&format!("/agents/{agent}/executable"))?
+        .as_str()?
+        .trim();
     let path = PathBuf::from(executable);
     path.is_absolute().then_some(path)
 }
 
-pub fn configured_gjc_from_dir(directory: &Path) -> Option<PathBuf> {
+#[cfg(test)]
+pub fn configured_gjc_from_preferences(text: &str) -> Option<PathBuf> {
+    configured_agent_from_preferences(text, "gjc")
+}
+
+pub fn configured_agent_from_dir(directory: &Path, agent: &str) -> Option<PathBuf> {
     let text = std::fs::read_to_string(directory.join("preferences.json")).ok()?;
-    configured_gjc_from_preferences(&text)
+    configured_agent_from_preferences(&text, agent)
+}
+
+pub fn configured_gjc_from_dir(directory: &Path) -> Option<PathBuf> {
+    configured_agent_from_dir(directory, "gjc")
+}
+
+pub fn configured_agent(app: &AppHandle, agent: &str) -> Option<PathBuf> {
+    let directory = crate::native_app_data(app).ok()?;
+    configured_agent_from_dir(&directory, agent)
 }
 
 pub fn configured_gjc(app: &AppHandle) -> Option<PathBuf> {
-    let directory = crate::native_app_data(app).ok()?;
-    configured_gjc_from_dir(&directory)
+    configured_agent(app, "gjc")
 }
 
 pub fn gjc_candidates(
@@ -50,11 +66,11 @@ pub fn gjc_candidates(
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(value) = gjc_bin.filter(|value| !value.is_empty()) {
-        candidates.push(PathBuf::from(value));
-    }
     if let Some(path) = configured {
         candidates.push(path.to_path_buf());
+    }
+    if let Some(value) = gjc_bin.filter(|value| !value.is_empty()) {
+        candidates.push(PathBuf::from(value));
     }
     if let Some(directory) = install_directory.filter(|value| !value.is_empty()) {
         candidates.push(PathBuf::from(directory).join("gjc"));
@@ -102,6 +118,29 @@ pub fn resolve_gjc_for(app: &AppHandle) -> Result<PathBuf, String> {
     resolve_gjc(configured_gjc(app).as_deref())
 }
 
+pub fn resolve_omp_for(app: &AppHandle) -> Result<PathBuf, String> {
+    let configured = configured_agent(app, "omp");
+    let omp_path = std::env::var_os("OMP_PATH").filter(|value| !value.is_empty());
+    let candidates = [configured, omp_path.map(PathBuf::from)];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.is_absolute() && crate::is_executable_file(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    crate::native_ops::find_executable("omp").ok_or_else(|| "OMP executable not found".into())
+}
+
+pub fn resolve_agy_for(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(configured) = configured_agent(app, "antigravity") {
+        if crate::is_executable_file(&configured) {
+            return Ok(configured);
+        }
+    }
+    crate::native_ops::find_executable("agy").ok_or_else(|| {
+        "Antigravity CLI(agy)를 찾지 못했습니다. agy를 설치하거나 PATH에 추가한 뒤 다시 시도해 주세요.".to_string()
+    })
+}
+
 pub struct RunOutput {
     pub stdout: String,
     pub stderr: String,
@@ -146,8 +185,10 @@ pub async fn run_program(
     let mut command = Command::new(program);
     command
         .args(args)
-        .env_clear()
-        .envs(crate::omp_child_environment())
+        .env("PATH", crate::runtime_path(
+            &std::env::var("PATH").unwrap_or_default(),
+            std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -222,6 +263,21 @@ pub fn failure_message(output: &RunOutput) -> String {
     }
 }
 
+fn gjc_requires_confirmation(args: &[String]) -> bool {
+    let Some(command) = args.first().map(String::as_str) else {
+        return false;
+    };
+    let action = args.get(1).map(String::as_str).unwrap_or("");
+    match command {
+        "mcp" => !matches!(action, "" | "list" | "discover" | "status" | "get" | "tools"),
+        "plugin" => !matches!(action, "" | "list" | "discover" | "status" | "info"),
+        "config" => matches!(action, "set" | "unset" | "reset" | "edit"),
+        "skills" => matches!(action, "install" | "remove" | "add" | "sync" | "update"),
+        "update" => !args.iter().any(|value| value == "--check"),
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub async fn native_gjc_run(
     window: WebviewWindow,
@@ -233,6 +289,9 @@ pub async fn native_gjc_run(
 ) -> Result<String, String> {
     ensure_main(&window)?;
     validate_arguments(&args)?;
+    if gjc_requires_confirmation(&args) {
+        crate::native_ops::require_destructive_approval()?;
+    }
     let program = resolve_gjc_for(&app)?;
     let directory = match cwd.as_deref().filter(|value| !value.is_empty()) {
         Some(value) => {
@@ -459,8 +518,8 @@ mod tests {
         assert_eq!(
             candidates,
             vec![
-                PathBuf::from("/env/gjc"),
                 PathBuf::from("/custom/gjc"),
+                PathBuf::from("/env/gjc"),
                 PathBuf::from("/install/gjc"),
                 PathBuf::from("/Users/me/.bun/bin/gjc"),
                 PathBuf::from("/Users/me/.local/bin/gjc"),
@@ -566,5 +625,19 @@ mod tests {
         assert!(!valid_tool_name("../gh"));
         assert!(!valid_tool_name(""));
         assert!(!valid_tool_name("a b"));
+    }
+
+    #[test]
+    fn destructive_gjc_mutations_require_confirmation() {
+        let args = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(gjc_requires_confirmation(&args(&["mcp", "add", "server"])));
+        assert!(gjc_requires_confirmation(&args(&["plugin", "install", "pkg"])));
+        assert!(gjc_requires_confirmation(&args(&["config", "set", "a", "b"])));
+        assert!(gjc_requires_confirmation(&args(&["update"])));
+        assert!(!gjc_requires_confirmation(&args(&["mcp", "list"])));
+        assert!(!gjc_requires_confirmation(&args(&["plugin", "list"])));
+        assert!(!gjc_requires_confirmation(&args(&["config", "get", "a"])));
+        assert!(!gjc_requires_confirmation(&args(&["update", "--check"])));
+        assert!(!gjc_requires_confirmation(&args(&["models"])));
     }
 }

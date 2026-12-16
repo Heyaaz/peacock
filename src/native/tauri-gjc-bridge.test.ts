@@ -46,6 +46,8 @@ const mocks = vi.hoisted(() => ({
   createNativeWorktree: vi.fn(),
   excludeGjcState: vi.fn(),
   nativeAttachWorkspaceFiles: vi.fn(),
+  nativeOmpSessionItems: vi.fn(),
+  nativeOmpSessionPage: vi.fn(),
   nativeOmpSessionRead: vi.fn(),
 }));
 
@@ -87,6 +89,8 @@ vi.mock("./native-bridge", () => ({
   nativeRepoRun: mocks.nativeRepoRun,
   nativeDiscardAttachments: mocks.nativeDiscardAttachments,
   nativeClaudeTranscript: mocks.nativeClaudeTranscript,
+  nativeOmpSessionItems: mocks.nativeOmpSessionItems,
+  nativeOmpSessionPage: mocks.nativeOmpSessionPage,
   nativeOmpSessionRead: mocks.nativeOmpSessionRead,
   parseNativeError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
 }));
@@ -937,6 +941,40 @@ describe("TauriGjcBridge", () => {
     expect(commands?.map((command) => command.name)).toEqual(
       expect.arrayContaining(["model", "btw", "!", "goal"]),
     );
+    expect(mocks.callNativeRpc.mock.calls.map((call) => call[1]?.type)).not.toContain(
+      "get_available_models",
+    );
+  });
+
+  it("does not hold a context refresh on a pending model picker", async () => {
+    storeSessions([
+      { id: "n1", workspace: "/work", title: "saved", sessionFile: "/tmp/n1.jsonl" },
+    ]);
+    const picker = Promise.withResolvers<unknown>();
+    mocks.callNativeRpc.mockImplementation(async (_id: string, value: Record<string, unknown>) => {
+      if (value.type === "get_state") {
+        return {
+          success: true,
+          data: {
+            sessionFile: "/tmp/n1.jsonl",
+            sessionId: "omp-1",
+            model: { provider: "fake", id: "model", name: "fake/model" },
+          },
+        };
+      }
+      if (value.type === "get_messages") return { success: true, data: { messages: [] } };
+      if (value.type === "get_available_commands")
+        return { success: true, data: { commands: [] } };
+      if (value.type === "get_model_picker") return picker.promise;
+      return { success: true, data: {} };
+    });
+    const { bridge } = await setup();
+    await bridge.refreshSessionContext("n1");
+    expect(mocks.callNativeRpc.mock.calls.map((call) => call[1]?.type)).toContain(
+      "get_model_picker",
+    );
+    picker.resolve({ success: true, data: { rows: [] } });
+    await settle();
   });
 
   it("passes launch options to native start and names the omp session", async () => {
@@ -1472,7 +1510,7 @@ describe("TauriGjcBridge parity", () => {
     );
   });
 
-  it("lets go of sent attachments so a later discard keeps them", async () => {
+  it("removes sent attachment files and keeps failed delivery files for discard", async () => {
     const discard = vi.fn(async () => undefined);
     const attachments = new NativeAttachmentLedger(discard);
     attachments.track("img-1", "/data/attachments/1.png");
@@ -1485,6 +1523,7 @@ describe("TauriGjcBridge parity", () => {
       images: [{ id: "i", name: "a.png", mimeType: "image/png", token: "img-1", data: "" }],
       files: [{ id: "f", name: "b.txt", mimeType: "text/plain", size: 3, token: "file-1" }],
     });
+    expect(discard).toHaveBeenNthCalledWith(1, ["/data/attachments/1.png", "/data/attachments/2.txt"]);
     mocks.callNativeRpc.mockRejectedValueOnce(new Error("omp is gone"));
     await expect(
       bridge.queueFollowUp("n1", {
@@ -1494,7 +1533,7 @@ describe("TauriGjcBridge parity", () => {
       }),
     ).rejects.toThrow("omp is gone");
     await attachments.discard(["img-1", "file-1", "file-2"]);
-    expect(discard).toHaveBeenCalledWith(["/data/attachments/3.txt"]);
+    expect(discard).toHaveBeenNthCalledWith(2, ["/data/attachments/3.txt"]);
   });
 });
 
@@ -1519,6 +1558,8 @@ describe("TauriGjcBridge Antigravity routing", () => {
       sessionOfTool: vi.fn((toolId: string) => (toolId.startsWith(AGY) ? AGY : undefined)),
       toolDecisionInfo: vi.fn(() => ({ name: "Allow once", requiresConfirmation: true })),
       resolveToolCall: vi.fn(async () => undefined),
+      refreshSessionContext: vi.fn(async () => undefined),
+      prewarm: vi.fn(async () => undefined),
       dispose: vi.fn(),
     };
     const { bridge } = await setup({ acpStore, acp: acp as never });
@@ -1547,6 +1588,14 @@ describe("TauriGjcBridge Antigravity routing", () => {
     expect(acp.deleteSession).toHaveBeenCalledWith(AGY);
   });
 
+  it("refreshes an Antigravity chat context through the ACP runtime", async () => {
+    const { bridge, acp } = await acpSetup();
+    expect(acp.prewarm).toHaveBeenCalledTimes(1);
+    await bridge.refreshSessionContext(AGY);
+    expect(acp.refreshSessionContext).toHaveBeenCalledWith(AGY);
+    expect(mocks.startNativeSession).not.toHaveBeenCalled();
+  });
+
   it("asks before allowing an Antigravity tool call", async () => {
     const { bridge, acp } = await acpSetup();
     mocks.confirm.mockResolvedValueOnce(false);
@@ -1566,5 +1615,88 @@ describe("TauriGjcBridge Antigravity routing", () => {
     expect(acp.createSession).toHaveBeenCalledWith(expect.objectContaining({ runtime: "antigravity-acp", agentKind: "antigravity", workspace: "/work" }));
     expect((acp.sendMessage.mock.calls[0] as unknown[])[1]).toMatchObject({ text: expect.stringContaining("port the parser") });
     await expect(bridge.handoffSession({ sourceSessionId: "n1", targetAgentKind: "gjc" })).rejects.toThrow("OMP를 골라 주세요");
+  });
+
+  it("loads cold session pages without redundant transcript.synced and evicts oldest cold transcripts past the cap", async () => {
+    const records = Array.from({ length: 8 }, (_, index) => ({
+      id: `cold-${index + 1}`,
+      workspace: "/work",
+      title: `cold ${index + 1}`,
+      sessionFile: `/home/u/.omp/agent/sessions/w/cold-${index + 1}.jsonl`,
+    }));
+    storeSessions(records);
+    mocks.nativeOmpSessionRead.mockImplementation(async (path: string) => {
+      const tag = path.slice(path.lastIndexOf("/") + 1, -6);
+      return (
+        [
+          JSON.stringify({ type: "session", id: `h-${tag}`, cwd: "/work" }),
+          JSON.stringify({
+            type: "message",
+            id: `e-${tag}`,
+            parentId: null,
+            timestamp: "2026-12-01T00:00:00.000Z",
+            message: { role: "user", content: [{ type: "text", text: `hello ${tag}` }] },
+          }),
+        ].join("\n") + "\n"
+      );
+    });
+    const { bridge, events } = await setup();
+    for (const record of records) {
+      const page = await bridge.getTranscriptPage(record.id);
+      expect(page.items).toEqual([expect.objectContaining({ kind: "message", content: `hello ${record.id}` })]);
+    }
+    expect(events.some((event) => event.type === "transcript.synced")).toBe(false);
+    expect(mocks.nativeOmpSessionRead).toHaveBeenCalledTimes(8);
+
+    mocks.nativeOmpSessionRead.mockClear();
+    await bridge.getTranscriptPage("cold-8");
+    expect(mocks.nativeOmpSessionRead).not.toHaveBeenCalled();
+
+    const reloaded = await bridge.getTranscriptPage("cold-1");
+    expect(reloaded.items).toEqual([expect.objectContaining({ kind: "message", content: "hello cold-1" })]);
+    expect(mocks.nativeOmpSessionRead).toHaveBeenCalledTimes(1);
+    expect(mocks.nativeOmpSessionRead).toHaveBeenCalledWith("/home/u/.omp/agent/sessions/w/cold-1.jsonl");
+  });
+
+  it("uses native Rust tail pagination for cold sessions without loading the full transcript into JS memory", async () => {
+    storeSessions([
+      {
+        id: "cold-paged",
+        title: "Paged",
+        workspace: "/work",
+        sessionFile: "/home/u/.omp/agent/sessions/w/cold-paged.jsonl",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        updatedAtMs: 1_000,
+      },
+    ]);
+    mocks.nativeOmpSessionPage.mockResolvedValueOnce({
+      items: [
+        {
+          id: "cold-paged:u25",
+          sessionId: "cold-paged",
+          kind: "message",
+          role: "user",
+          content: "latest prompt",
+          createdAt: "10:00",
+        },
+      ],
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      firstId: "cold-paged:u25",
+      lastId: "cold-paged:u25",
+      requests: [{ id: "cold-paged:u25", text: "latest prompt", createdAt: "10:00" }],
+    });
+    const { bridge } = await setup();
+    const page = await bridge.getTranscriptPage("cold-paged");
+    expect(page.hasMoreBefore).toBe(true);
+    expect(page.items).toEqual([expect.objectContaining({ id: "cold-paged:u25", content: "latest prompt" })]);
+    expect(mocks.nativeOmpSessionPage).toHaveBeenCalledWith(
+      "/home/u/.omp/agent/sessions/w/cold-paged.jsonl",
+      "cold-paged",
+      undefined,
+    );
+    expect(mocks.nativeOmpSessionRead).not.toHaveBeenCalled();
+    expect(mocks.nativeOmpSessionItems).not.toHaveBeenCalled();
+    expect(bridge.sessionSource("cold-paged")?.loaded).toEqual([]);
   });
 });

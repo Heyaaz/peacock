@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { dedupeGhosttyWasmPlugin } from './vite.config'
 
 
 export function webContentSecurityPolicy(development: boolean): string {
@@ -48,7 +49,7 @@ const cspPlugin = {
 export default defineConfig({
   base: '/',
   publicDir: 'web',
-  plugins: [react(), cspPlugin],
+  plugins: [dedupeGhosttyWasmPlugin, react(), cspPlugin],
   define: {
     __GAJAE_INCLUDE_MOCK__: 'false',
   },

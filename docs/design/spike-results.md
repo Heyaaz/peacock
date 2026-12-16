@@ -1,5 +1,7 @@
 # P0.5 스파이크 결과 (herdr-core 도입)
 
+> 역사 문서: 이 스파이크는 이전 Electron + herdr-core 구조에서 수행됐다. 현재 앱은 Tauri/Rust 호스트와 `src-tauri/src/terminal.rs`의 자체 영구 터미널 호스트를 사용한다.
+
 상태: 2026-11-24 실측 · 대상 설계안: [agent-runtime-herdr.md](agent-runtime-herdr.md) §7 P0.5 ①~⑥
 스파이크 코드는 버리는 코드라서 저장소에 두지 않았다(세션 scratchpad `spike/`). 이 문서에는 명령, 관찰, 결론만 남긴다.
 

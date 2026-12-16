@@ -1961,8 +1961,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "CLI 에이전트와 셸 화면의 렌더러, 테마, 글꼴 크기를 설정합니다. 바꾸면 바로 적용됩니다.":
     "Configure the renderer, theme, and font size for CLI agent and shell terminals. Changes apply immediately.",
   "렌더러 엔진": "Renderer engine",
-  "libghostty WASM은 WebGL2 가속·동기화 렌더·한글 조합 단축키를 지원합니다. WebGL2가 없으면 xterm.js로 자동 전환됩니다.":
-    "libghostty WASM provides WebGL2 acceleration, synchronized updates, and Hangul Ctrl chords. Falls back to xterm.js if WebGL2 is unavailable.",
+  "libghostty WASM은 동기화 렌더링과 한글 조합 단축키를 지원합니다.":
+    "libghostty WASM supports synchronized rendering and Hangul composition shortcuts.",
   "터미널 렌더러 엔진": "Terminal renderer engine",
   "libghostty WASM (권장)": "libghostty WASM (Recommended)",
   "터미널 테마": "Terminal theme",

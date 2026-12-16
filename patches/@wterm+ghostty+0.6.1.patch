@@ -1,0 +1,177 @@
+diff --git a/node_modules/@wterm/ghostty/dist/ghostty-core.d.ts b/node_modules/@wterm/ghostty/dist/ghostty-core.d.ts
+index 60246e3d36bc4a5bff3a0040c0a3305603bf0bb0..7d27aa8f66814f6a60dedfe6f0877ae1cb3189c5 100644
+--- a/node_modules/@wterm/ghostty/dist/ghostty-core.d.ts
++++ b/node_modules/@wterm/ghostty/dist/ghostty-core.d.ts
+@@ -1,4 +1,5 @@
+ import type { CellData, CursorState, TerminalColorOverrides, TerminalThemeColors, ThemeColorsOptions, ShellIntegrationState, UnhandledSequence, TerminalCore, TerminalGraphicsState, TerminalImageData, TerminalResourceState, TerminalRowMetadata, TerminalPosition, TrackedTerminalPosition } from "@wterm/core";
++import type { GhosttyWasm } from "./wasm-bindings.js";
+ /** Maximum decoded bytes accepted for one direct Kitty image. */
+ export declare const MAX_IMAGE_BYTES: number;
+ export interface GhosttyOptions {
+@@ -63,6 +64,12 @@ export declare class GhosttyCore implements TerminalCore {
+      * The returned core is ready to be passed as the `core` option to `WTerm`.
+      */
+     static load(options?: GhosttyOptions): Promise<GhosttyCore>;
++    /**
++     * Create a `GhosttyCore` on an instance from `loadGhosttyWasm`. Every export
++     * takes the terminal's own pointer, so cores may share one instance (and its
++     * memory); a trap in that instance reaches every core on it.
++     */
++    static fromWasm(wasm: GhosttyWasm, options?: Omit<GhosttyOptions, "wasmPath">): GhosttyCore;
+     init(cols: number, rows: number): void;
+     resize(cols: number, rows: number): void;
+     getColorOverrides(): TerminalColorOverrides;
+@@ -87,7 +94,7 @@ export declare class GhosttyCore implements TerminalCore {
+     synchronizedOutputGeneration(): number;
+     modifyOtherKeys(): 0 | 2;
+     kittyKeyboardFlags(): number;
+-    getGraphicsState(): TerminalGraphicsState | null;
++    getGraphicsState(firstRow?: number, endRow?: number): TerminalGraphicsState | null;
+     getGraphicsImage(imageId: number, version: number): TerminalImageData | null;
+     getResourceState(): TerminalResourceState;
+     dispose(): void;
+diff --git a/node_modules/@wterm/ghostty/dist/ghostty-core.js b/node_modules/@wterm/ghostty/dist/ghostty-core.js
+index 6b7a800dc02aa1c5add07b68257d80a50ee280fb..3567b34226df48c5580f34944ce2a2535b94e746 100644
+--- a/node_modules/@wterm/ghostty/dist/ghostty-core.js
++++ b/node_modules/@wterm/ghostty/dist/ghostty-core.js
+@@ -143,6 +143,14 @@ export class GhosttyCore {
+         const wasm = await loadGhosttyWasm(options.wasmPath);
+         return new GhosttyCore(wasm, options);
+     }
++    /**
++     * Create a `GhosttyCore` on an instance from `loadGhosttyWasm`. Every export
++     * takes the terminal's own pointer, so cores may share one instance (and its
++     * memory); a trap in that instance reaches every core on it.
++     */
++    static fromWasm(wasm, options = {}) {
++        return new GhosttyCore(wasm, options);
++    }
+     // -- Lifecycle --
+     init(cols, rows) {
+         if (this._disposed)
+@@ -398,12 +406,12 @@ export class GhosttyCore {
+             return 0;
+         return this.wasm.exports.kitty_keyboard_flags?.(this.termPtr) ?? 0;
+     }
+-    getGraphicsState() {
++    getGraphicsState(firstRow = 0, endRow = 0) {
+         if (this._disposed || this.termPtr === 0)
+             return null;
+         const generation = this.wasm.exports.graphics_generation?.(this.termPtr);
+         const imageCount = this.wasm.exports.graphics_image_count?.(this.termPtr) ?? 0;
+-        const placementCount = this.wasm.exports.graphics_placement_count?.(this.termPtr) ?? 0;
++        const placementCount = this.wasm.exports.graphics_placement_count?.(this.termPtr, firstRow, endRow) ?? 0;
+         if (generation === undefined || !Number.isSafeInteger(generation))
+             return null;
+         if (!Number.isSafeInteger(imageCount) ||
+@@ -448,7 +456,7 @@ export class GhosttyCore {
+             return null;
+         try {
+             const images = readGraphicsImages(this.wasm, this.termPtr, this._graphicsBufPtr, imageCapacity);
+-            const placements = readGraphicsPlacements(this.wasm, this.termPtr, this._graphicsBufPtr + imageCapacity * GRAPHICS_IMAGE_BYTES, placementCapacity);
++            const placements = readGraphicsPlacements(this.wasm, this.termPtr, this._graphicsBufPtr + imageCapacity * GRAPHICS_IMAGE_BYTES, placementCapacity, firstRow, endRow);
+             const result = {
+                 generation,
+                 images: images.map((image) => ({ ...image })),
+diff --git a/node_modules/@wterm/ghostty/dist/index.d.ts b/node_modules/@wterm/ghostty/dist/index.d.ts
+index fddb2070f5eb1f4347fccd2f1b91c200a7d561a8..01c609338da33ffad804cde313c277f111a58951 100644
+--- a/node_modules/@wterm/ghostty/dist/index.d.ts
++++ b/node_modules/@wterm/ghostty/dist/index.d.ts
+@@ -1,3 +1,5 @@
+ export { GhosttyCore, MAX_IMAGE_BYTES } from "./ghostty-core.js";
+ export type { GhosttyOptions } from "./ghostty-core.js";
++export { loadGhosttyWasm } from "./wasm-bindings.js";
++export type { GhosttyWasm } from "./wasm-bindings.js";
+ //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
+diff --git a/node_modules/@wterm/ghostty/dist/index.js b/node_modules/@wterm/ghostty/dist/index.js
+index 15813d3dac55364a65029cd6b2362490318cb0c7..4d6d47b3d3043fd33ef0675ed2d0a1bc2960b7dc 100644
+--- a/node_modules/@wterm/ghostty/dist/index.js
++++ b/node_modules/@wterm/ghostty/dist/index.js
+@@ -1,2 +1,3 @@
+ export { GhosttyCore, MAX_IMAGE_BYTES } from "./ghostty-core.js";
++export { loadGhosttyWasm } from "./wasm-bindings.js";
+ //# sourceMappingURL=index.js.map
+\ No newline at end of file
+diff --git a/node_modules/@wterm/ghostty/dist/wasm-bindings.d.ts b/node_modules/@wterm/ghostty/dist/wasm-bindings.d.ts
+index 89afca06c98db098d11c368160c65f4ea4829dd4..de6b8c8d28f25163370e1c0e9d0618600e4e2423 100644
+--- a/node_modules/@wterm/ghostty/dist/wasm-bindings.d.ts
++++ b/node_modules/@wterm/ghostty/dist/wasm-bindings.d.ts
+@@ -45,13 +45,13 @@ export interface GhosttyExports {
+     modify_other_keys?(ptr: number): number;
+     graphics_generation?(ptr: number): number;
+     graphics_image_count?(ptr: number): number;
+-    graphics_placement_count?(ptr: number): number;
++    graphics_placement_count?(ptr: number, firstRow?: number, endRow?: number): number;
+     graphics_bytes_used?(ptr: number): number;
+     graphics_capacity?(ptr: number): number;
+     graphics_rejected?(ptr: number): number;
+     graphics_evicted?(ptr: number): number;
+     graphics_images?(ptr: number, buf_ptr: number, max_records: number): number;
+-    graphics_placements?(ptr: number, buf_ptr: number, max_records: number): number;
++    graphics_placements?(ptr: number, buf_ptr: number, max_records: number, firstRow?: number, endRow?: number): number;
+     graphics_image_size?(ptr: number, image_id: number, version: number): number;
+     graphics_image_copy?(ptr: number, image_id: number, version: number, buf_ptr: number, buf_len: number): number;
+     get_cols(ptr: number): number;
+@@ -154,7 +154,7 @@ export interface WasmGraphicsPlacement {
+     z: number;
+ }
+ export declare function readGraphicsImages(wasm: GhosttyWasm, termPtr: number, bufPtr: number, capacity: number): WasmGraphicsImage[];
+-export declare function readGraphicsPlacements(wasm: GhosttyWasm, termPtr: number, bufPtr: number, capacity: number): WasmGraphicsPlacement[];
++export declare function readGraphicsPlacements(wasm: GhosttyWasm, termPtr: number, bufPtr: number, capacity: number, firstRow?: number, endRow?: number): WasmGraphicsPlacement[];
+ /**
+  * Write a UTF-8 string into WASM memory and call the terminal's write
+  * function. Handles allocation/deallocation of the transfer buffer.
+diff --git a/node_modules/@wterm/ghostty/dist/wasm-bindings.js b/node_modules/@wterm/ghostty/dist/wasm-bindings.js
+index 20d056624ab36a1d669bef399e5177bfe38e8be6..2324b994a72cb5acec03d6ff3994b28afcf60e3e 100644
+--- a/node_modules/@wterm/ghostty/dist/wasm-bindings.js
++++ b/node_modules/@wterm/ghostty/dist/wasm-bindings.js
+@@ -219,13 +219,13 @@ export function readGraphicsImages(wasm, termPtr, bufPtr, capacity) {
+     }
+     return result;
+ }
+-export function readGraphicsPlacements(wasm, termPtr, bufPtr, capacity) {
++export function readGraphicsPlacements(wasm, termPtr, bufPtr, capacity, firstRow, endRow) {
+     const read = wasm.exports.graphics_placements;
+     if (!read || !Number.isSafeInteger(capacity) || capacity < 0)
+         return [];
+     let count;
+     try {
+-        count = read(termPtr, bufPtr, capacity);
++        count = read(termPtr, bufPtr, capacity, firstRow, endRow);
+     }
+     catch {
+         return [];
+@@ -248,18 +248,27 @@ export function readGraphicsPlacements(wasm, termPtr, bufPtr, capacity) {
+         const imageId = view.getUint32(offset, true);
+         const placementId = view.getUint32(offset + 4, true);
+         const placementTag = view.getUint32(offset + 56, true);
++        const virtual = placementTag === 2 ? {
++            col: view.getUint32(offset + 28, true),
++            row: view.getUint32(offset + 32, true),
++            columns: view.getUint32(offset + 36, true),
++            rows: view.getUint32(offset + 40, true),
++        } : null;
+         result.push({
+-            placementKey: `${imageId}:${placementId}:${placementTag}`,
++            placementKey: virtual
++                ? `${imageId}:${placementId}:v:${view.getUint32(offset + 12, true)}:${view.getUint32(offset + 16, true)}:${virtual.row}:${virtual.col}:${virtual.columns}:${virtual.rows}:${view.getUint32(offset + 44, true)}`
++                : `${imageId}:${placementId}:${placementTag}`,
++            virtual,
+             imageId,
+             imageVersion: view.getUint32(offset + 8, true),
+             row: view.getUint32(offset + 12, true),
+             col: view.getUint32(offset + 16, true),
+             offsetX: view.getUint32(offset + 20, true),
+             offsetY: view.getUint32(offset + 24, true),
+-            sourceX: view.getUint32(offset + 28, true),
+-            sourceY: view.getUint32(offset + 32, true),
+-            sourceWidth: view.getUint32(offset + 36, true),
+-            sourceHeight: view.getUint32(offset + 40, true),
++            sourceX: virtual ? 0 : view.getUint32(offset + 28, true),
++            sourceY: virtual ? 0 : view.getUint32(offset + 32, true),
++            sourceWidth: virtual ? 0 : view.getUint32(offset + 36, true),
++            sourceHeight: virtual ? 0 : view.getUint32(offset + 40, true),
+             columns: view.getUint32(offset + 44, true),
+             rows: view.getUint32(offset + 48, true),
+             z: view.getInt32(offset + 52, true),

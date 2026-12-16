@@ -14,6 +14,7 @@ let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   act(() => root?.unmount());
   host?.remove();
   root = undefined;
@@ -43,6 +44,7 @@ async function mount(props: Partial<Parameters<typeof TerminalChatComposer>[0]> 
   const onCancel = vi.fn<() => Promise<void>>().mockResolvedValue();
   const onOpenTerminal = vi.fn();
   host = document.createElement("div");
+  host.className = "app-shell";
   document.body.append(host);
   root = createRoot(host);
   await act(async () =>
@@ -66,6 +68,19 @@ async function mount(props: Partial<Parameters<typeof TerminalChatComposer>[0]> 
 }
 
 describe("terminal agent composer", () => {
+  it("adds dropped image paths to the draft without sending", async () => {
+    const savePastedImage = vi.fn(async () => "/tmp/shot.png");
+    vi.stubGlobal("agentControlDesktop", { terminal: { savePastedImage } });
+    const { textarea, type, onSend } = await mount();
+    await type("봐줘");
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    const files = [new File(["png"], "shot.png", { type: "image/png" })];
+    Object.defineProperty(event, "dataTransfer", { value: { files } });
+    await act(async () => { textarea.dispatchEvent(event); });
+    expect(textarea.value).toBe("봐줘 /tmp/shot.png");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("sends the trimmed text on Enter and clears the draft once it is typed into the terminal", async () => {
     const { textarea, type, enter, onSend } = await mount();
     await type("  hello  ");

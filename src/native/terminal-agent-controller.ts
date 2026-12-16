@@ -2,20 +2,28 @@ import type {
   AgentEvent,
   AgentKindId,
   AgentSession,
+  ArtifactContent,
+  CreateSessionInput,
   DiffSnapshot,
+  GeneratedFilePreview,
   GitStatusSnapshot,
   MessageDelivery,
   MessageInput,
   SessionCapabilities,
+  SessionRemovalResult,
   SessionStatus,
+  ToolActivity,
   ToolDecision,
   TranscriptChange,
   TranscriptItem,
   TranscriptPage,
   TranscriptPageRequest,
+  WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchArgs } from "../../shared/agent-launch";
+import { parseDiffScope, type DiffScope } from "../../shared/turn-diff";
+import { resolveTranscriptBodyArtifact } from "../../shared/transcript-body-preview";
 import {
   checkedPullRequestInput,
   type PullRequestInput,
@@ -26,6 +34,7 @@ import type { GithubPullSummary } from "../../shared/repo-ipc";
 import {
   isTerminalSessionId,
   type AgentAvailability,
+  type TerminalSessionCreateInput,
   type TerminalSessionRecord,
 } from "../../shared/terminal-ipc";
 import {
@@ -37,6 +46,7 @@ import {
 import { Osc7501Scanner, type Osc7501Report } from "../../core/mesh/osc-7501";
 import { confirmed, type NativeConfirm } from "./native-confirm";
 import { resolvePosixPath } from "./native-session-worktree";
+import { NativeTurnBaselines } from "./native-turn-diff";
 import {
   TerminalApprovals,
   type HookChannel,
@@ -44,6 +54,7 @@ import {
 } from "./terminal-agent-approvals";
 import {
   TerminalTranscripts,
+  type NativeTranscriptSyncer,
   type TranscriptLocation,
   type TranscriptReader,
 } from "./terminal-agent-transcripts";
@@ -53,6 +64,8 @@ export const OMP_APPROVAL_MIN_VERSION = "19.1.1";
 const READY_TIMEOUT_MS = 10 * 60_000;
 const READY_POLL_MS = 500;
 const INTERRUPT_KEY = "\x1b";
+const INTERRUPT_CTRL_C = "\x03";
+const OMP_LOCATE_MS = 2000;
 const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
 
 export function versionAtLeast(version: string | undefined, minimum: string): boolean {
@@ -154,7 +167,25 @@ export interface TerminalAgentGit {
   push(workspace: string): Promise<GitStatusSnapshot>;
   toplevel(workspace: string): Promise<string>;
   findPull(workspace: string): Promise<unknown>;
-  createPull(workspace: string, title: string, body: string): Promise<unknown>;
+  createPull(workspace: string, title: string, body: string, confirmed?: unknown): Promise<unknown>;
+}
+
+export interface OmpLocateRequest {
+  workspace: string;
+  sinceMs: number;
+  pid?: number;
+  knownPath?: string;
+  exclude: string[];
+}
+
+export interface OmpLocateResult {
+  path: string;
+  id?: string;
+}
+
+export interface ClaudeRecoveredSession {
+  sessionId: string;
+  transcriptPath?: string;
 }
 
 export interface TerminalAgentControllerOptions {
@@ -163,6 +194,7 @@ export interface TerminalAgentControllerOptions {
   reportAgentSession(sessionId: string, patch: { agentSessionRef?: string; transcriptPath?: string }): void;
   detect(kind: AgentKindId): Promise<AgentAvailability>;
   writeTerminal(sessionId: string, data: string): Promise<void>;
+  sendTerminal(sessionId: string, text: string): Promise<void>;
   startTerminal?(record: TerminalSessionRecord): Promise<void>;
   killTerminal(sessionId: string): Promise<void>;
   listTerminals(): Promise<unknown>;
@@ -170,8 +202,19 @@ export interface TerminalAgentControllerOptions {
   replyHook(channel: number, answer: string): Promise<void>;
   listenHooks(handler: (payload: unknown) => void): Promise<() => void>;
   readTranscript: TranscriptReader;
+  syncTranscript?: NativeTranscriptSyncer;
+  forgetTranscript?(sessionId: string): void;
   git: TerminalAgentGit;
   confirm: NativeConfirm;
+  createSession?(input: TerminalSessionCreateInput): Promise<AgentSession>;
+  renameSession?(sessionId: string, title: string): Promise<void>;
+  deleteSession?(sessionId: string): Promise<SessionRemovalResult | void>;
+  confirmSessionRemoval?(sessionId: string): Promise<boolean>;
+  previewFile?(workspace: string, filePath: string): Promise<GeneratedFilePreview>;
+  listWorkspaceFiles?(workspace: string): Promise<WorkspaceFileIndex>;
+  locateOmpSession?(request: OmpLocateRequest): Promise<OmpLocateResult | undefined>;
+  recoverClaudeSession?(pid: number, workspace: string): Promise<ClaudeRecoveredSession | undefined>;
+  turnBaselines?: NativeTurnBaselines;
   commandRules?: TerminalCommandRules;
   readiness?: { timeoutMs?: number; pollMs?: number };
   transcripts?: { pollMs?: number; initialBytes?: number };
@@ -225,6 +268,18 @@ function statusOfReport(report: Osc7501Report): NonNullable<TerminalFacts["statu
   }
 }
 
+function statusObject(value: unknown): NonNullable<TerminalFacts["status"]> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const state = text(raw.state);
+  if (!state) return undefined;
+  return {
+    state,
+    ...(typeof raw.kind === "string" || raw.kind === null ? { kind: raw.kind } : {}),
+    ...(typeof raw.msg === "string" ? { msg: raw.msg } : {}),
+  };
+}
+
 function sendable(facts: TerminalFacts | undefined): boolean {
   return facts?.state === "live" && facts.reported;
 }
@@ -242,6 +297,10 @@ export class TerminalAgentController {
   private readonly reportedByTerminal = new Set<string>();
   private readonly approvalHooked = new Set<string>();
   private readonly channels = new Map<number, NativeHookChannel>();
+  private readonly processes = new Map<string, { pid?: number; createdMs?: number }>();
+  private readonly launchedAt = new Map<string, number>();
+  private readonly ompLocations = new Map<string, { location: TranscriptLocation | undefined; sessionId?: string; at: number }>();
+  private readonly turnBaselines: NativeTurnBaselines;
   private readonly approvals: TerminalApprovals;
   private readonly transcripts: TerminalTranscripts;
   private readonly now: () => number;
@@ -257,6 +316,7 @@ export class TerminalAgentController {
     this.options = options;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? ((message, error) => console.error(`terminal agents: ${message}`, error ?? ""));
+    this.turnBaselines = options.turnBaselines ?? new NativeTurnBaselines();
     this.approvals = new TerminalApprovals({
       ...(options.commandRules ? { commandRules: options.commandRules } : {}),
       workspaceOf: (sessionId) => this.options.get(sessionId)?.workspace,
@@ -267,6 +327,8 @@ export class TerminalAgentController {
     this.transcripts = new TerminalTranscripts({
       locate: async (sessionId) => this.transcriptLocation(sessionId),
       read: options.readTranscript,
+      ...(options.syncTranscript ? { syncNative: options.syncTranscript } : {}),
+      ...(options.forgetTranscript ? { forgetNative: options.forgetTranscript } : {}),
       emit: (event) => this.emit(event),
       overlay: (sessionId) => this.approvals.overlay(sessionId),
       onRows: (sessionId, rows) => this.approvals.noteRows(sessionId, rows),
@@ -285,10 +347,52 @@ export class TerminalAgentController {
 
   start(): Promise<void> {
     this.starting ??= (async () => {
+      this.turnBaselines.seed(this.options.list().map((record) => this.row(record)));
       await this.ensureHooks();
       await this.reconcile();
     })().catch((error: unknown) => this.log("could not start", error));
     return this.starting;
+  }
+
+  async listSessions(): Promise<AgentSession[]> {
+    const rows = this.options.list().map((record) => this.row(record));
+    this.turnBaselines.seed(rows);
+    return rows;
+  }
+
+  hiddenFromRemote(sessionId: string): boolean {
+    const record = this.options.get(sessionId);
+    return record !== undefined && (record.agentKind ?? "shell") === "shell";
+  }
+
+  async createSession(input: CreateSessionInput): Promise<AgentSession> {
+    if (!this.options.createSession) throw new TerminalSessionUnsupportedError("creating sessions", "");
+    return this.options.createSession({
+      title: input.title ?? "",
+      workspace: input.workspace,
+      isolation: input.isolation,
+      ...(input.agentKind ? { agentKind: input.agentKind } : {}),
+      ...(input.launch ? { launch: input.launch } : {}),
+      ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
+    });
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    this.gitRecord(sessionId);
+    if (!this.options.renameSession) throw new TerminalSessionUnsupportedError("renaming", sessionId);
+    await this.options.renameSession(sessionId, title);
+  }
+
+  async deleteSession(sessionId: string): Promise<SessionRemovalResult | void> {
+    this.gitRecord(sessionId);
+    if (!this.options.deleteSession) throw new TerminalSessionUnsupportedError("deleting", sessionId);
+    return this.options.deleteSession(sessionId);
+  }
+
+  async confirmSessionRemoval(sessionId: string): Promise<boolean> {
+    this.gitRecord(sessionId);
+    if (!this.options.confirmSessionRemoval) return false;
+    return this.options.confirmSessionRemoval(sessionId);
   }
 
   hooksListening(): boolean {
@@ -358,6 +462,9 @@ export class TerminalAgentController {
     this.scanners.delete(sessionId);
     this.reportedByTerminal.delete(sessionId);
     this.approvalHooked.delete(sessionId);
+    this.processes.delete(sessionId);
+    this.launchedAt.delete(sessionId);
+    this.ompLocations.delete(sessionId);
     this.approvals.forget(sessionId);
     this.transcripts.forget(sessionId);
   }
@@ -420,9 +527,23 @@ export class TerminalAgentController {
     if (!record) return;
     const generation = numeric(response.generation);
     const known = this.generations.get(sessionId);
-    const spawned = plan !== undefined && (generation === undefined || known === undefined || generation !== known);
+    const attached = response.attached === true;
+    const spawned =
+      plan !== undefined &&
+      !attached &&
+      (response.attached === false || generation === undefined || known === undefined || generation !== known);
     if (generation !== undefined) this.generations.set(sessionId, generation);
+    if (attached && this.hookPaths && Array.isArray(response.argv)) {
+      const argv = response.argv.filter((item): item is string => typeof item === "string");
+      if (
+        argv.includes(this.hookPaths.claudeSettingsPath) ||
+        argv.includes(this.hookPaths.ompExtensionPath)
+      )
+        this.approvalHooked.add(sessionId);
+    }
     if (spawned && plan) {
+      this.launchedAt.set(sessionId, this.now());
+      this.ompLocations.delete(sessionId);
       if (plan.hooked) this.approvalHooked.add(sessionId);
       else this.approvalHooked.delete(sessionId);
       if (plan.agentSessionRef && plan.agentSessionRef !== record.agentSessionRef)
@@ -443,7 +564,28 @@ export class TerminalAgentController {
       );
       return;
     }
-    if (spawned || this.facts.get(sessionId)?.state !== "live")
+    const replay = typeof response.replay === "string" ? response.replay : "";
+    let replayedStatus: NonNullable<TerminalFacts["status"]> | undefined;
+    if (replay) {
+      let scanner = this.scanners.get(sessionId);
+      if (!scanner) {
+        scanner = new Osc7501Scanner();
+        this.scanners.set(sessionId, scanner);
+      }
+      let latest: Osc7501Report | undefined;
+      for (const report of scanner.feed(replay)) latest = report;
+      if (latest) replayedStatus = statusOfReport(latest);
+    }
+    const observedStatus =
+      response.reported === true ? statusObject(response.status) : undefined;
+    const previous = this.facts.get(sessionId);
+    const restoredStatus = observedStatus ?? (previous?.reported ? undefined : replayedStatus);
+    if (restoredStatus) {
+      this.reportedByTerminal.add(sessionId);
+      this.update(sessionId, { state: "live", reported: true, status: restoredStatus }, false);
+      return;
+    }
+    if (spawned || previous?.state !== "live")
       this.update(sessionId, { state: "live", reported: false, status: null }, false);
   }
 
@@ -544,6 +686,45 @@ export class TerminalAgentController {
     return this.hasChat(sessionId) ? this.transcripts.revision(sessionId) : undefined;
   }
 
+  async readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent> {
+    if (!/^[A-Za-z0-9._-]+$/u.test(artifactId)) throw new Error("Invalid artifact id");
+    const record = this.options.get(sessionId);
+    if (!record) throw new TerminalSessionUnsupportedError("reading artifacts", sessionId);
+    const items = this.hasChat(sessionId) ? await this.transcripts.items(sessionId) : [];
+    const synthetic = resolveTranscriptBodyArtifact(sessionId, artifactId, items);
+    if (synthetic) return synthetic;
+    const item = items.find(
+      (candidate): candidate is ToolActivity =>
+        candidate.kind === "tool" &&
+        (candidate.inputArtifactId === artifactId || candidate.outputArtifactId === artifactId),
+    );
+    if (!item) throw new Error(`Artifact not found: ${artifactId}`);
+    const text =
+      item.outputArtifactId === artifactId
+        ? item.output ?? ""
+        : item.inputArtifactId === artifactId
+          ? item.command ?? ""
+          : item.output ?? item.command ?? "";
+    return {
+      artifactId,
+      text,
+      complete: true,
+      totalBytes: new TextEncoder().encode(text).length,
+    };
+  }
+
+  async previewFile(sessionId: string, filePath: string): Promise<GeneratedFilePreview> {
+    const record = this.gitRecord(sessionId);
+    if (!this.options.previewFile) throw new TerminalSessionUnsupportedError("previewing files", sessionId);
+    return this.options.previewFile(record.workspace, filePath);
+  }
+
+  async listWorkspaceFiles(sessionId: string): Promise<WorkspaceFileIndex> {
+    const record = this.gitRecord(sessionId);
+    if (!this.options.listWorkspaceFiles) throw new TerminalSessionUnsupportedError("listing workspace files", sessionId);
+    return this.options.listWorkspaceFiles(record.workspace);
+  }
+
   watchTranscripts(sessionIds: readonly string[]): void {
     this.transcripts.watch(sessionIds.filter((sessionId) => this.hasChat(sessionId)));
   }
@@ -561,8 +742,7 @@ export class TerminalAgentController {
     if (facts?.state !== "live") throw new Error("The agent's terminal is not running: open its terminal first");
     if (facts.status?.state === "blocked")
       return { kind: "not_executed", detail: facts.status.msg || facts.status.kind || "blocked" };
-    await this.options.writeTerminal(sessionId, `\x1b[200~${message.replaceAll("\x1b", "")}\x1b[201~`);
-    await this.options.writeTerminal(sessionId, "\r");
+    await this.options.sendTerminal(sessionId, message.replaceAll("\x1b", ""));
     return "prompt";
   }
 
@@ -599,8 +779,10 @@ export class TerminalAgentController {
   }
 
   async cancelRun(sessionId: string): Promise<void> {
-    if (this.facts.get(sessionId)?.state !== "live") return;
-    await this.options.writeTerminal(sessionId, INTERRUPT_KEY);
+    const facts = this.facts.get(sessionId);
+    if (facts?.state !== "live") return;
+    const key = facts.reported ? INTERRUPT_KEY : INTERRUPT_CTRL_C;
+    await this.options.writeTerminal(sessionId, key);
   }
 
   async markSessionRead(sessionId: string): Promise<void> {
@@ -623,17 +805,22 @@ export class TerminalAgentController {
     await this.approvals.resolve(toolId, decision);
   }
 
-  async getDiff(sessionId: string): Promise<DiffSnapshot> {
+  async getDiff(sessionId: string, options?: { scope?: DiffScope }): Promise<DiffSnapshot> {
     const record = this.options.get(sessionId);
     if (!record) throw new TerminalSessionUnsupportedError("reading changes", sessionId);
+    const scope = parseDiffScope(options?.scope ?? "all");
+    if (scope === "turn") return this.turnBaselines.diff(sessionId);
+    const turn = this.turnBaselines.state(sessionId);
     try {
-      return await this.options.git.diff(sessionId, record.workspace);
+      return { ...(await this.options.git.diff(sessionId, record.workspace)), scope: "all", turn };
     } catch (error) {
       return {
         sessionId,
         workspace: record.workspace,
         files: [],
         refreshedAt: new Date(this.now()).toISOString(),
+        scope: "all",
+        turn,
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -700,7 +887,7 @@ export class TerminalAgentController {
     ].join("\n");
     if (!(await confirmed(this.options.confirm, "Pull request를 만들까요?", detail)))
       throw new Error("Operation cancelled");
-    return (await this.options.git.createPull(worktree, checked.title, checked.body)) as PullRequestQuery<GithubPullSummary>;
+    return (await this.options.git.createPull(worktree, checked.title, checked.body, target)) as PullRequestQuery<GithubPullSummary>;
   }
 
   dispose(): void {
@@ -714,6 +901,7 @@ export class TerminalAgentController {
   }
 
   private emit(event: AgentEvent): void {
+    this.turnBaselines.observe(event);
     for (const listener of [...this.listeners]) listener(event);
   }
 
@@ -788,7 +976,8 @@ export class TerminalAgentController {
       const row = raw as Record<string, unknown>;
       const id = typeof row.id === "string" ? row.id : undefined;
       if (!id || !isTerminalSessionId(id)) continue;
-      if (!this.options.get(id)) {
+      const record = this.options.get(id);
+      if (!record) {
         orphans += 1;
         await this.options.killTerminal(id).catch((error: unknown) => this.log(`could not end orphan ${id}`, error));
         continue;
@@ -801,7 +990,35 @@ export class TerminalAgentController {
         this.approvalHooked.add(id);
       const generation = numeric(row.generation);
       if (generation !== undefined && !this.generations.has(id)) this.generations.set(id, generation);
-      if (this.facts.has(id)) continue;
+      const pid = numeric(row.pid);
+      const createdMs = numeric(row.created_ms) ?? numeric(row.createdMs);
+      if (pid !== undefined || createdMs !== undefined)
+        this.processes.set(id, {
+          ...(pid !== undefined ? { pid } : {}),
+          ...(createdMs !== undefined ? { createdMs } : {}),
+        });
+      if (
+        row.running === true &&
+        record.agentKind === "claude" &&
+        pid !== undefined &&
+        pid > 1 &&
+        this.options.recoverClaudeSession
+      ) {
+        try {
+          const found = await this.options.recoverClaudeSession(pid, record.workspace);
+          const patch: { agentSessionRef?: string; transcriptPath?: string } = {};
+          if (found && found.sessionId !== record.agentSessionRef) patch.agentSessionRef = found.sessionId;
+          if (found?.transcriptPath && found.transcriptPath !== record.transcriptPath)
+            patch.transcriptPath = found.transcriptPath;
+          if (Object.keys(patch).length > 0) this.options.reportAgentSession(id, patch);
+        } catch (error) {
+          this.log(`could not recover the Claude session of ${id}`, error);
+        }
+      }
+      const existing = this.facts.get(id);
+      if (existing && (existing.state !== "live" || existing.reported)) continue;
+      const reportedStatus =
+        row.reported === true ? statusObject(row.status) : undefined;
       if (row.running === false)
         this.update(
           id,
@@ -815,7 +1032,13 @@ export class TerminalAgentController {
           },
           false,
         );
-      else this.update(id, { state: "live", reported: false, status: null }, false);
+      else if (reportedStatus) {
+        this.reportedByTerminal.add(id);
+        this.update(id, { state: "live", reported: true, status: reportedStatus }, false);
+      } else if (row.running === true && record.agentKind === "claude" && this.approvalHooked.has(id)) {
+        this.facts.set(id, { state: "live", reported: false, status: null });
+        this.applyStatus(id, "idle");
+      } else this.update(id, { state: "live", reported: false, status: null }, false);
     }
     if (orphans > 0) console.info(`terminal agents: ended ${orphans} orphan terminal(s)`);
   }
@@ -890,7 +1113,7 @@ export class TerminalAgentController {
     this.emitUpdated(sessionId);
   }
 
-  transcriptLocation(sessionId: string): TranscriptLocation | undefined {
+  async transcriptLocation(sessionId: string): Promise<TranscriptLocation | undefined> {
     const record = this.options.get(sessionId);
     if (record?.agentKind === "claude") {
       const ref = record.agentSessionRef;
@@ -901,8 +1124,54 @@ export class TerminalAgentController {
       if (reported) return { format: "claude", path: reported };
       return ref ? { format: "claude", claudeCwd: record.workspace, claudeSession: ref } : undefined;
     }
-    if (record?.agentKind === "omp" && record.transcriptPath) return { format: "omp", path: record.transcriptPath };
+    if (record?.agentKind === "omp") return this.locateOmp(record);
     return undefined;
+  }
+
+  private async locateOmp(record: TerminalSessionRecord): Promise<TranscriptLocation | undefined> {
+    const known = this.ompLocations.get(record.id);
+    if (known && this.now() - known.at < OMP_LOCATE_MS) {
+      if (known.location && !record.agentSessionRef && known.sessionId)
+        this.options.reportAgentSession(record.id, { agentSessionRef: known.sessionId });
+      return known.location;
+    }
+    let found: OmpLocateResult | undefined;
+    if (this.options.locateOmpSession) {
+      const running = this.processes.get(record.id);
+      const live = this.facts.get(record.id)?.state === "live";
+      const sinceMs =
+        running?.createdMs ?? this.launchedAt.get(record.id) ?? timestampMs(record.createdAt) ?? this.now();
+      const exclude = this.options
+        .list()
+        .flatMap((other) =>
+          other.id !== record.id && other.transcriptPath ? [other.transcriptPath] : [],
+        );
+      try {
+        found = await this.options.locateOmpSession({
+          workspace: record.workspace,
+          sinceMs,
+          ...(live && running?.pid !== undefined ? { pid: running.pid } : {}),
+          ...(record.transcriptPath ? { knownPath: record.transcriptPath } : {}),
+          exclude,
+        });
+      } catch (error) {
+        this.log(`could not locate the omp transcript of ${record.id}`, error);
+      }
+    }
+    if (!found && record.transcriptPath) found = { path: record.transcriptPath };
+    if (found && (found.path !== record.transcriptPath || (found.id && !record.agentSessionRef))) {
+      this.options.reportAgentSession(record.id, {
+        transcriptPath: found.path,
+        ...(found.id ? { agentSessionRef: found.id } : {}),
+      });
+    }
+    const location: TranscriptLocation | undefined = found ? { format: "omp", path: found.path } : undefined;
+    this.ompLocations.set(record.id, {
+      location,
+      ...(found?.id ? { sessionId: found.id } : {}),
+      at: this.now(),
+    });
+    return location;
   }
 
   private gitRecord(sessionId: string): TerminalSessionRecord {

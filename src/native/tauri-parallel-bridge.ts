@@ -106,6 +106,7 @@ async function worktreePaths(
 export interface ParallelTerminalHost {
   readonly agents?: { onEvent(listener: (event: AgentEvent) => void): () => void };
   listAgents(): Promise<AgentAvailability[]>;
+  listSessions?(): Promise<AgentSession[]>;
   createSession(input: TerminalSessionCreateInput & { worktree?: ManagedWorktree }): Promise<AgentSession>;
   sendFirstMessage(sessionId: string, input: MessageInput): Promise<MessageDelivery>;
   deleteSession(sessionId: string): Promise<unknown>;
@@ -266,7 +267,11 @@ export function createTauriParallelBridge(
           } catch {
           }
         }
-        const sessions = await options.bridge.listSessions().catch(() => [] as AgentSession[]);
+        const [miniSessions, terminalSessions] = await Promise.all([
+          options.bridge.listSessions().catch(() => [] as AgentSession[]),
+          options.terminal?.listSessions?.().catch(() => [] as AgentSession[]) ?? Promise.resolve([] as AgentSession[]),
+        ]);
+        const sessions = [...miniSessions, ...terminalSessions];
         for (const session of sessions) {
           if (!isAttemptSession(session.id)) continue;
           const workingNow =
@@ -330,12 +335,14 @@ export function createTauriParallelBridge(
     deliver: () => Promise<MessageDelivery>,
   ): void => {
     track(
-      deliver().then(
-        (delivery) => {
-          if (typeof delivery === "object") broken(groupId, attemptId, delivery.detail);
-        },
-        (error: unknown) => broken(groupId, attemptId, messageOf(error)),
-      ),
+      Promise.resolve()
+        .then(deliver)
+        .then(
+          (delivery) => {
+            if (typeof delivery === "object") broken(groupId, attemptId, delivery.detail);
+          },
+          (error: unknown) => broken(groupId, attemptId, messageOf(error)),
+        ),
     );
   };
 
@@ -407,39 +414,42 @@ export function createTauriParallelBridge(
   ): Promise<void> => {
     const host = options.terminal;
     const terminalAgent = group.agentKind !== undefined && group.agentKind !== "omp";
-    for (const attempt of group.attempts) {
-      let session: AgentSession;
-      try {
-        if (terminalAgent) {
-          if (!host) throw new Error(TERMINAL_UNAVAILABLE);
-          session = await terminalAttemptSession(host, group, root, attempt, launch);
-        } else {
-          session = await chatAttemptSession(group, attempt, launch);
-        }
-      } catch (error) {
-        broken(group.id, attempt.id, messageOf(error));
-        continue;
-      }
-      try {
-        apply(group.id, {
-          type: "attempt.created",
-          attemptId: attempt.id,
-          sessionId: session.id,
-          worktreePath: session.worktree?.path ?? session.workspace,
-        });
-      } catch (error) {
-        broken(group.id, attempt.id, messageOf(error));
-        continue;
-      }
-      const input: MessageInput = { text: group.prompt, images: [], files: [] };
-      if (terminalAgent && host) send(group.id, attempt.id, () => host.sendFirstMessage(session.id, input));
-      else send(group.id, attempt.id, () => options.bridge.sendMessage(session.id, input));
-    }
     try {
-      apply(group.id, { type: "interrupted", reason: INTERRUPTED_REASON });
-    } catch {
+      for (const attempt of group.attempts) {
+        let session: AgentSession;
+        try {
+          if (terminalAgent) {
+            if (!host) throw new Error(TERMINAL_UNAVAILABLE);
+            session = await terminalAttemptSession(host, group, root, attempt, launch);
+          } else {
+            session = await chatAttemptSession(group, attempt, launch);
+          }
+        } catch (error) {
+          broken(group.id, attempt.id, messageOf(error));
+          continue;
+        }
+        try {
+          apply(group.id, {
+            type: "attempt.created",
+            attemptId: attempt.id,
+            sessionId: session.id,
+            worktreePath: session.worktree?.path ?? session.workspace,
+          });
+        } catch (error) {
+          broken(group.id, attempt.id, messageOf(error));
+          continue;
+        }
+        const input: MessageInput = { text: group.prompt, images: [], files: [] };
+        if (terminalAgent && host) send(group.id, attempt.id, () => host.sendFirstMessage(session.id, input));
+        else send(group.id, attempt.id, () => options.bridge.sendMessage(session.id, input));
+      }
+    } finally {
+      try {
+        apply(group.id, { type: "interrupted", reason: INTERRUPTED_REASON });
+      } catch {
+      }
+      settle();
     }
-    settle();
   };
 
   const activeGroup = (groupId: string): ParallelGroup => requireGroup(groupId);
@@ -468,14 +478,7 @@ export function createTauriParallelBridge(
       const sessionId = attemptSessionId(attempt);
       if (sessionId && busy.has(sessionId))
         throw new Error(`시도 #${attempt.id}이(가) 아직 실행 중입니다. 멈춘 뒤에 정리하세요.`);
-      const recordedPath =
-        attempt.state.kind === "started" || attempt.state.kind === "failed"
-          ? attempt.state.worktreePath
-          : undefined;
-      const listedPath = paths.get(attempt.branch);
-      if (recordedPath && listedPath && listedPath !== recordedPath)
-        throw new Error(`시도 #${attempt.id}의 worktree 위치가 기록과 다릅니다.`);
-      const worktreePath = recordedPath ? listedPath : undefined;
+      const worktreePath = paths.get(attempt.branch);
       let missing = false;
       let uncommittedFiles = 0;
       if (worktreePath) {
@@ -486,16 +489,13 @@ export function createTauriParallelBridge(
           missing = true;
         }
       }
-      const listed = recordedPath
-        ? await git(
-            ["show-ref", "--verify", "--quiet", `refs/heads/${attempt.branch}`],
-            resolvedRoot,
-            invokeNative,
-          )
-            .then(() => true)
-            .catch(() => false)
-        : false;
-      const branchExists = listed;
+      const branchExists = await git(
+        ["show-ref", "--verify", "--quiet", `refs/heads/${attempt.branch}`],
+        resolvedRoot,
+        invokeNative,
+      )
+        .then(() => true)
+        .catch(() => false);
       items.push({
         attemptId: attempt.id,
         branch: attempt.branch,
@@ -694,15 +694,6 @@ export function createTauriParallelBridge(
           const attempt = current.attempts.find((entry) => entry.id === item.attemptId);
           if (!attempt || attempt.branch !== item.branch)
             throw new Error(`시도 #${item.attemptId}의 기록이 바뀌었습니다.`);
-          const attemptPath =
-            attempt.state.kind === "started" || attempt.state.kind === "failed"
-              ? attempt.state.worktreePath
-              : undefined;
-          if (
-            (item.worktreePath && attemptPath !== item.worktreePath) ||
-            (item.branchExists && !attemptPath)
-          )
-            throw new Error(`시도 #${item.attemptId}의 worktree 기록이 바뀌었습니다.`);
           if (current.state.kind === "adopted" && current.state.attemptId === attempt.id)
             throw new Error("채택한 시도의 브랜치는 정리 대상이 될 수 없습니다.");
           if (item.sessionId && busy.has(item.sessionId))

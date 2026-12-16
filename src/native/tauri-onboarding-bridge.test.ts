@@ -23,15 +23,20 @@ function setup({
   models = NO_MODELS,
   executable = "/usr/local/bin/gjc",
   handlers,
+  reconnect,
+  confirm,
 }: {
   preferences?: AgentControlPreferences;
   agents?: AgentAvailability[];
   models?: string;
   executable?: string | null;
+  reconnect?: () => Promise<void>;
+  confirm?: () => Promise<boolean>;
   handlers?: {
     invokeNative?: (command: string, args: Record<string, unknown>) => Promise<unknown>;
     readStore?: (name: string) => Promise<string | null>;
     writeStore?: (name: string, content: string) => Promise<void>;
+    applyModelPreset?: (preset: string) => Promise<void>;
   };
 } = {}) {
   const store = new Map<string, string>();
@@ -42,6 +47,7 @@ function setup({
     return choice;
   });
   const applyModelPreset = vi.fn(async (preset: string) => {
+    if (handlers?.applyModelPreset) await handlers.applyModelPreset(preset);
     current = { ...current, modelPreset: preset };
   });
   let nativeHandler: ((payload: unknown) => void) | undefined;
@@ -61,6 +67,8 @@ function setup({
       setNewSession,
     },
     applyModelPreset,
+    ...(reconnect ? { reconnect } : {}),
+    confirm: confirm ?? (async () => true),
     listAgents: async () => agents,
     openExternal: async () => undefined,
     readStore:
@@ -200,10 +208,12 @@ describe("createTauriOnboardingBridge", () => {
     );
   });
 
-  it("relays install progress and refuses to reinstall an installed GJC", async () => {
+  it("relays install progress, reconnects, and refuses to reinstall an installed GJC", async () => {
     const events: OnboardingEvent[] = [];
+    const reconnect = vi.fn(async () => undefined);
     const ctx = setup({
       executable: null,
+      reconnect,
       handlers: {
         invokeNative: async (command) => {
           if (command === "native_install_gjc") {
@@ -217,8 +227,80 @@ describe("createTauriOnboardingBridge", () => {
     ctx.bridge.onEvent((event) => events.push(event));
     expect(await ctx.bridge.installGjc()).toEqual({ version: "1.2.3" });
     expect(events).toEqual([{ type: "install-progress", receivedBytes: 123 }]);
+    expect(reconnect).toHaveBeenCalledTimes(1);
     ctx.setExecutable("/usr/local/bin/gjc");
     await expect(ctx.bridge.installGjc()).rejects.toThrow("already installed");
+  });
+
+  it("does not start installing GJC when the confirmation is declined", async () => {
+    const ctx = setup({
+      executable: null,
+      confirm: async () => false,
+      handlers: {
+        invokeNative: async (command) => (command === "native_install_gjc" ? { version: "1.2.3" } : null),
+      },
+    });
+    await expect(ctx.bridge.installGjc()).rejects.toThrow("Operation cancelled");
+    expect(ctx.invokeNative).not.toHaveBeenCalledWith("native_install_gjc", {});
+  });
+
+  it("re-cancels a sign-in start that was cancelled while starting", async () => {
+    const start = Promise.withResolvers<unknown>();
+    const ctx = setup({
+      preferences: {
+        newSession: { agentKind: "gjc", surface: "chat" },
+        agents: {},
+      } as unknown as AgentControlPreferences,
+      handlers: {
+        invokeNative: async (command) => {
+          if (command === "native_onboarding_gjc_models") return NO_MODELS;
+          if (command === "native_onboarding_signin_start") return start.promise;
+          return null;
+        },
+      },
+    });
+    const signing = ctx.bridge.signIn("anthropic");
+    await vi.waitFor(() => expect(ctx.invokeNative).toHaveBeenCalledWith("native_onboarding_signin_start", expect.anything()));
+    await ctx.bridge.cancelSignIn();
+    start.resolve(null);
+    await vi.waitFor(() =>
+      expect(
+        ctx.invokeNative.mock.calls.filter(([command]) => command === "native_onboarding_signin_cancel"),
+      ).toHaveLength(2),
+    );
+    ctx.emitNative({ kind: "exit", code: null, stderr: "" });
+    await expect(signing).rejects.toThrow("Sign-in cancelled");
+  });
+
+  it("does not mark onboarding done when cancelled while switching the model preset", async () => {
+    const presetStarted = Promise.withResolvers<void>();
+    const releasePreset = Promise.withResolvers<void>();
+    const ctx = setup({
+      preferences: {
+        newSession: { agentKind: "gjc", surface: "chat" },
+        agents: {},
+      } as unknown as AgentControlPreferences,
+      handlers: {
+        invokeNative: async (command) => {
+          if (command === "native_onboarding_gjc_models") return NO_MODELS;
+          if (command === "native_onboarding_signin_start") {
+            queueMicrotask(() => ctx.emitNative({ kind: "exit", code: 0, stderr: "" }));
+            return null;
+          }
+          return null;
+        },
+        applyModelPreset: async () => {
+          presetStarted.resolve();
+          await releasePreset.promise;
+        },
+      },
+    });
+    const signing = ctx.bridge.signIn("anthropic");
+    await presetStarted.promise;
+    await ctx.bridge.cancelSignIn();
+    releasePreset.resolve();
+    await expect(signing).rejects.toThrow("Sign-in cancelled");
+    expect(ctx.store.has("onboarding.json")).toBe(false);
   });
 
   it("does not overwrite onboarding state when reading it fails", async () => {

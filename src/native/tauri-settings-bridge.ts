@@ -101,6 +101,58 @@ const ENVIRONMENT_FILE = "environment-state.json";
 const GJC_SETTINGS_TIMEOUT_MS = 30_000;
 const PROJECT_PATH_LIMIT = 4096;
 const SETUP_SCRIPT_DETAIL_LIMIT = 1500;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const FILE_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".json": "application/json",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".toml": "application/toml",
+  ".xml": "application/xml",
+  ".csv": "text/csv",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".css": "text/css",
+  ".scss": "text/x-scss",
+  ".js": "text/javascript",
+  ".jsx": "text/javascript",
+  ".mjs": "text/javascript",
+  ".cjs": "text/javascript",
+  ".ts": "text/typescript",
+  ".tsx": "text/typescript",
+  ".py": "text/x-python",
+  ".rb": "text/x-ruby",
+  ".go": "text/x-go",
+  ".rs": "text/x-rust",
+  ".java": "text/x-java-source",
+  ".kt": "text/x-kotlin",
+  ".kts": "text/x-kotlin",
+  ".swift": "text/x-swift",
+  ".c": "text/x-c",
+  ".h": "text/x-c",
+  ".cc": "text/x-c++",
+  ".cpp": "text/x-c++",
+  ".hpp": "text/x-c++",
+  ".sh": "text/x-shellscript",
+  ".bash": "text/x-shellscript",
+  ".zsh": "text/x-shellscript",
+  ".fish": "text/x-shellscript",
+  ".sql": "application/sql",
+  ".graphql": "application/graphql",
+  ".ini": "text/plain",
+  ".conf": "text/plain",
+  ".config": "text/plain",
+  ".properties": "text/plain",
+};
 
 const fallbackStore = new Map<string, string>();
 
@@ -438,11 +490,15 @@ export function createTauriSettingsBridge(
       return ensurePreferences();
     },
     async chooseWorkspace(currentPath: string): Promise<string | null> {
+      const trimmed = typeof currentPath === "string" && currentPath.startsWith("/")
+        ? currentPath.replace(/\/+$/u, "")
+        : "";
+      const defaultPath = trimmed ? trimmed.slice(0, trimmed.lastIndexOf("/")) || "/" : undefined;
       const selected = await open({
         directory: true,
         multiple: false,
-        defaultPath: currentPath || undefined,
-        title: "작업 폴더 선택",
+        defaultPath,
+        title: hostText("프로젝트 폴더 선택"),
       });
       return typeof selected === "string" ? selected : null;
     },
@@ -466,13 +522,21 @@ export function createTauriSettingsBridge(
     isNativeFile: (file: File) => Boolean(file && typeof file.arrayBuffer === "function"),
     async prepareImages(files: File[]): Promise<ImageAttachment[]> {
       checkAttachmentImages(files);
+      const checked = files.map((file) => {
+        const dot = file.name.lastIndexOf(".");
+        const extension = dot > 0 ? file.name.slice(dot).toLowerCase() : "";
+        const mimeType = IMAGE_MIME_TYPES[extension];
+        if (!mimeType) throw new Error(`${file.name}은(는) 지원하는 이미지 형식이 아닙니다`);
+        if (file.size > MAX_IMAGE_BYTES) throw new Error(`${file.name}은(는) 10 MiB 제한을 초과합니다`);
+        return { file, mimeType };
+      });
       return Promise.all(
-        files.map(async (file) => {
+        checked.map(async ({ file, mimeType }) => {
           const data = await readFileData(file);
           return {
             id: `native-image-${crypto.randomUUID()}`,
             name: file.name,
-            mimeType: file.type || "image/png",
+            mimeType,
             token: `native-image-${crypto.randomUUID()}`,
             data,
           };
@@ -494,7 +558,9 @@ export function createTauriSettingsBridge(
           prepared.push({
             id: `native-file-${crypto.randomUUID()}`,
             name: file.name,
-            mimeType: file.type || "application/octet-stream",
+            mimeType:
+              (dot > 0 ? FILE_MIME_TYPES[file.name.slice(dot).toLowerCase()] : undefined) ??
+              (file.type || "application/octet-stream"),
             size: file.size,
             token,
             nativePath,

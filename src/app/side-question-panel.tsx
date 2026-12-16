@@ -5,15 +5,12 @@ import type { SideExchange } from "./side-questions";
 import { formatDuration } from "./format";
 import { PanelListButton } from "./panel-launcher";
 import { MarkdownBody } from "./transcript-markdown";
+import { useClockTick } from "./use-clock-tick";
 
 const LONG_WAIT_MS = 30_000;
 
 function SidePending({ askedAt }: { askedAt: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useClockTick(true, 1000);
   const waited = Math.max(0, now - askedAt);
   return (
     <div className="side-exchange-pending" role="status">

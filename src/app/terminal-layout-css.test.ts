@@ -11,18 +11,12 @@ function rule(selector: string, from = 0): string {
   return match[1]!;
 }
 
-describe("the terminal inside the zoomed app shell", () => {
-  it("sets the shell's zoom in one variable, 1.1 and 1 on a phone", () => {
-    const shell = rule(".app-shell");
-    expect(shell).toMatch(/--shell-zoom:\s*1\.1;/u);
-    expect(shell).toMatch(/zoom:\s*var\(--shell-zoom\);/u);
+describe("native-scale shell and terminal", () => {
+  it("keeps desktop and phone layouts on the same pixel grid as the terminal", () => {
     const phone = css.indexOf("@media (max-width: 560px)");
-    expect(rule("  .app-shell", phone).replace(/^\s+/gmu, "")).toMatch(/--shell-zoom:\s*1;/u);
-  });
-
-  it("divides the zoom back out on the host, so pointer positions and cell sizes agree", () => {
-    const host = rule(".terminal-pane__host");
-    expect(host).toMatch(/zoom:\s*calc\(1 \/ var\(--shell-zoom, 1\)\);/u);
+    for (const block of [rule(".app-shell"), rule("  .app-shell", phone), rule(".terminal-pane__host")]) {
+      expect(block).not.toMatch(/\bzoom\s*:/u);
+    }
   });
 
   it("keeps padding off the host and on the xterm element, which is what the fit addon subtracts", () => {
@@ -31,12 +25,36 @@ describe("the terminal inside the zoomed app shell", () => {
   });
 
   it("gives the libghostty renderer the terminal's font and takes wterm's card look away", () => {
+    const pane = rule(".terminal-pane--ghostty");
+    expect(pane).toMatch(new RegExp(`--terminal-font-size:\\s*${TERMINAL_OPTIONS.fontSize}px;`, "u"));
+    expect(pane).toMatch(/--terminal-line-height:\s*1\.15;/u);
     const wterm = rule(".terminal-pane--ghostty .wterm");
     expect(wterm).toContain(`--term-font-family: ${TERMINAL_OPTIONS.fontFamily};`);
-    expect(wterm).toMatch(new RegExp(`--term-font-size:\\s*${TERMINAL_OPTIONS.fontSize}px;`, "u"));
-    expect(wterm).toMatch(/--term-line-height:\s*1;/u);
+    expect(wterm).toContain("--term-font-size: var(--terminal-font-size);");
+    expect(wterm).toContain("font-weight: 400;");
+    expect(wterm).toContain("--term-line-height: var(--terminal-line-height);");
+    expect(wterm).toContain("--term-row-height: calc(var(--terminal-font-size) * var(--terminal-line-height));");
     expect(wterm).toMatch(/border-radius:\s*0;/u);
     expect(wterm).toMatch(/box-shadow:\s*none;/u);
     expect(wterm).not.toMatch(/padding:\s*12px/u);
+  });
+
+  it("keeps wide glyphs centered in their cells on the native cell grid", () => {
+    expect(rule(".terminal-pane--ghostty .wterm .term-size-probe")).toMatch(
+      /letter-spacing:\s*var\(--term-native-spacing, 0px\);/u,
+    );
+    const wide = rule(".terminal-pane--ghostty .wterm .term-wide");
+    expect(wide).toMatch(/text-align:\s*center;/u);
+    expect(wide).toMatch(/letter-spacing:\s*0;/u);
+    expect(css).not.toContain(".term-cjk");
+  });
+
+  it("draws a composition as underlined cells while the field and the cursor paint nothing", () => {
+    const preedit = rule(".terminal-pane--ghostty .wterm .term-preedit");
+    expect(preedit).toMatch(/position:\s*absolute;/u);
+    expect(preedit).toMatch(/text-decoration:\s*underline;/u);
+    expect(preedit).toMatch(/color:\s*var\(--term-preedit-fg\);/u);
+    expect(rule(".terminal-pane--ghostty .wterm[data-preedit] textarea")).toMatch(/opacity:\s*0 !important;/u);
+    expect(rule(".terminal-pane--ghostty .wterm[data-preedit] .term-cursor")).toMatch(/outline:\s*none !important;/u);
   });
 });

@@ -4,6 +4,7 @@ import type { BackgroundJobSnapshot, SessionLiveStatus, SubagentMessage, Subagen
 import { t } from "../i18n";
 import { isCompactingLabel } from "./format";
 import { PanelListButton } from "./panel-launcher";
+import { useClockTick } from "./use-clock-tick";
 
 const DONE = new Set(["completed", "done", "complete"]);
 const ACTIVE = new Set(["in_progress", "in-progress", "active", "running"]);
@@ -29,14 +30,9 @@ export function TurnStatusLine({
   running: boolean;
   hideContext?: boolean;
 }) {
-  const [now, setNow] = useState(() => Date.now());
   const [todoOpen, setTodoOpen] = useState(false);
   const started = running ? status.turnStartedAtMs : undefined;
-  useEffect(() => {
-    if (started === undefined) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [started]);
+  const now = useClockTick(started !== undefined, 1000);
   useEffect(() => {
     if (!todoOpen) return;
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
@@ -175,12 +171,7 @@ export function SubagentStrip({
     })),
   ];
   const ticking = rows.some((row) => row.startedAtMs !== undefined);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
+  const now = useClockTick(ticking, 1000);
   if (subagents.length === 0 && otherJobs.length === 0) return null;
   const summary = [
     otherJobs.length > 0 ? t`백그라운드 작업 ${otherJobs.length}개` : undefined,

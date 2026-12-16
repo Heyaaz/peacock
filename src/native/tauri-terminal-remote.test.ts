@@ -48,6 +48,12 @@ function remoteFixture() {
     if (command === "terminal_list") return [];
     throw new Error(`local command should not run: ${command}`);
   });
+  const connect = vi.fn(async () => ({
+    hc: hc as unknown as HcConnection,
+    coreId: "core1",
+    machineId: "machine1",
+    machineName: "Pupu",
+  }));
   const bridge = createTauriTerminalBridge(async () => preferences(), {
     invokeNative,
     listenEvents: async () => () => undefined,
@@ -58,14 +64,9 @@ function remoteFixture() {
     },
     findExecutable: async () => null,
     programVersion: async () => null,
-    connectRemoteMachine: async () => ({
-      hc: hc as unknown as HcConnection,
-      coreId: "core1",
-      machineId: "machine1",
-      machineName: "Pupu",
-    }),
+    connectRemoteMachine: connect,
   });
-  return { bridge, hc, channel, calls, invokeNative, getHandlers: () => handlers };
+  return { bridge, hc, channel, calls, invokeNative, connect, listed, getHandlers: () => handlers };
 }
 
 describe("native remote terminal bridge", () => {
@@ -127,5 +128,45 @@ describe("native remote terminal bridge", () => {
     await bridge.deleteSession(created.sessionId);
     expect(hc.call).toHaveBeenCalledWith("terminal.kill", { terminal: "remote-1" });
     expect(await bridge.listSessions()).toEqual([]);
+  });
+
+  it("reconnects the remote machine instead of reusing a cached connection", async () => {
+    const { bridge, hc, connect } = remoteFixture();
+    const created = await bridge.openRemoteTerminal({
+      input: { machineId: "machine1" } as never,
+      machine: { id: "machine1", name: "Pupu" } as never,
+      hc: hc as unknown as HcConnection,
+      coreId: "core1",
+      title: "Pupu · shell",
+      workspace: "~",
+    });
+    await bridge.start({ session: created.sessionId, token: 1, cols: 80, rows: 24, colorScheme: "dark" });
+    await bridge.start({
+      session: created.sessionId,
+      token: 2,
+      cols: 80,
+      rows: 24,
+      colorScheme: "dark",
+      restart: true,
+    });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenNthCalledWith(1, "machine1");
+    expect(connect).toHaveBeenNthCalledWith(2, "machine1");
+  });
+
+  it("starts a new run instead of reattaching a finished remote terminal", async () => {
+    const { bridge, hc, calls, listed } = remoteFixture();
+    listed.push({ address: "remote-1", cols: 80, rows: 24, state: "exited", cwd: "/home/pupu", finished_ms: 123 });
+    const created = await bridge.openRemoteTerminal({
+      input: { machineId: "machine1", terminalAddress: "remote-1" } as never,
+      machine: { id: "machine1", name: "Pupu" } as never,
+      hc: hc as unknown as HcConnection,
+      coreId: "core1",
+      title: "Pupu · shell",
+      workspace: "~",
+      terminalAddress: "remote-1",
+    });
+    await bridge.start({ session: created.sessionId, token: 1, cols: 80, rows: 24, colorScheme: "dark" });
+    expect(calls.some(([method]) => method === "terminal.run")).toBe(true);
   });
 });

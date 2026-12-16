@@ -11,6 +11,7 @@ import {
   type Frame,
   type HcTransport,
 } from "../../core/herdr-core/connection";
+import { Osc7501Scanner, type Osc7501Report } from "../../core/mesh/osc-7501";
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 type Listen = (handler: (payload: unknown) => void) => Promise<() => void>;
@@ -43,6 +44,13 @@ interface EventSubscription {
 interface HostedTerminal {
   attachments: Map<number, Attachment>;
   transcript: string;
+  scanner: Osc7501Scanner;
+  reported: boolean;
+  status: string | null;
+  turn: number;
+  exited: boolean;
+  replayApplied: boolean;
+  statusWaiters: Set<() => void>;
 }
 
 interface ByteQueue {
@@ -124,6 +132,7 @@ function terminalFromRow(row: Record<string, unknown>) {
   const exitCode = typeof row.exitCode === "number" ? row.exitCode : null;
   const signal = typeof row.signal === "number" ? row.signal : null;
   const created = typeof row.created_ms === "number" ? row.created_ms : Date.now();
+  const status = record(row.status);
   return {
     address: id,
     argv: stringArray(row.argv) ?? [],
@@ -138,7 +147,40 @@ function terminalFromRow(row: Record<string, unknown>) {
     exit_code: running ? null : exitCode,
     finished_ms: running ? null : created,
     signal: running ? null : signal,
+    reported: row.reported === true,
+    status: status ?? null,
+    turn: typeof row.turn === "number" && Number.isFinite(row.turn) ? row.turn : 0,
   };
+}
+
+function hcStatusOfReport(report: Osc7501Report): string {
+  switch (report.state) {
+    case "needs_you":
+      return "blocked";
+    case "working":
+      return "working";
+    case "done":
+      return "done";
+    default:
+      return "idle";
+  }
+}
+
+function hcStatusOf(value: unknown): string | null {
+  const raw = record(value);
+  return typeof raw?.state === "string" && raw.state ? raw.state : null;
+}
+
+function keyData(key: string): string {
+  const lower = key.toLowerCase();
+  const named = KEY_CODES[lower];
+  if (named !== undefined) return named;
+  if (lower.startsWith("ctrl+") && lower.length === 6) {
+    const code = lower.charCodeAt(5);
+    if (code >= 97 && code <= 122) return String.fromCharCode(code - 96);
+  }
+  if (lower.startsWith("alt+") && key.length > 4) return `\x1b${key.slice(4)}`;
+  return key;
 }
 
 const KEY_CODES: Readonly<Record<string, string>> = {
@@ -188,10 +230,78 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
   const terminalState = (id: string): HostedTerminal => {
     let entry = terminals.get(id);
     if (!entry) {
-      entry = { attachments: new Map(), transcript: "" };
+      entry = {
+        attachments: new Map(),
+        transcript: "",
+        scanner: new Osc7501Scanner(),
+        reported: false,
+        status: null,
+        turn: 0,
+        exited: false,
+        replayApplied: false,
+        statusWaiters: new Set(),
+      };
       terminals.set(id, entry);
     }
     return entry;
+  };
+
+  const notifyStatus = (entry: HostedTerminal) => {
+    for (const waiter of [...entry.statusWaiters]) waiter();
+  };
+
+  const applyStatusOutput = (entry: HostedTerminal, data: string) => {
+    let changed = false;
+    for (const report of entry.scanner.feed(data)) {
+      const next = hcStatusOfReport(report);
+      if (next === "working" && entry.status !== "working") entry.turn += 1;
+      entry.reported = true;
+      entry.status = next;
+      changed = true;
+    }
+    if (changed) notifyStatus(entry);
+  };
+
+  const syncEntry = (entry: HostedTerminal, info: Record<string, unknown>) => {
+    if (!entry.replayApplied && typeof info.replay === "string") {
+      if (info.replay) applyStatusOutput(entry, info.replay);
+      entry.replayApplied = true;
+    }
+    const status = hcStatusOf(info.status);
+    if (info.reported === true) {
+      entry.reported = true;
+      if (status) entry.status = status;
+    }
+    if (typeof info.turn === "number" && Number.isFinite(info.turn))
+      entry.turn = Math.max(entry.turn, info.turn);
+  };
+
+  const waitFor = (
+    entry: HostedTerminal,
+    condition: () => boolean,
+    timeoutMs: number,
+  ): Promise<boolean> => {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    if (condition()) {
+      resolve(true);
+      return promise;
+    }
+    let settled = false;
+    const check = () => {
+      if (settled || !condition()) return;
+      settled = true;
+      clearTimeout(timer);
+      entry.statusWaiters.delete(check);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      entry.statusWaiters.delete(check);
+      resolve(false);
+    }, Math.max(0, timeoutMs));
+    entry.statusWaiters.add(check);
+    return promise;
   };
 
   const sendFrame = (channel: number, kind: number, payload: Uint8Array | string) => {
@@ -253,11 +363,15 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         if (event.kind === "output" && typeof event.data === "string" && event.data.length > 0) {
           const entry = terminalState(event.id);
           entry.transcript = (entry.transcript + event.data).slice(-512 * 1024);
+          entry.replayApplied = true;
+          applyStatusOutput(entry, event.data);
           const seq =
             typeof event.seq === "number" && Number.isFinite(event.seq) ? event.seq : undefined;
           broadcastData(event.id, event.data, seq);
         } else if (event.kind === "exit") {
           const entry = terminalState(event.id);
+          entry.exited = true;
+          notifyStatus(entry);
           const reason = JSON.stringify({
             reason: "exited",
             exit_code: typeof event.exitCode === "number" ? event.exitCode : 0,
@@ -315,6 +429,19 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     return terminalFromRow(row);
   };
 
+  const terminalContext = async (id: string) => {
+    await ensureListening();
+    const row = (await listRows()).find((entry) => entry.id === id);
+    if (!row) throw Object.assign(new Error(`terminal ${id} not found`), { kind: "not_found" });
+    const entry = terminalState(id);
+    syncEntry(entry, row);
+    if (row.running !== true) {
+      entry.exited = true;
+      throw Object.assign(new Error(`terminal ${id} has finished`), { kind: "finished" });
+    }
+    return { row, entry };
+  };
+
   const runTerminal = async (params: Record<string, unknown>) => {
     const id = `remote-${newId()}`.slice(0, 120);
     await ensureListening();
@@ -341,7 +468,10 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     });
     const info = record(raw);
     if (!info) throw new Error("terminal_start returned an invalid response");
-    terminalState(id).transcript = typeof info.replay === "string" ? info.replay : "";
+    const entry = terminalState(id);
+    entry.transcript = typeof info.replay === "string" ? info.replay : "";
+    entry.replayApplied = false;
+    syncEntry(entry, info);
     const created = terminalFromRow({
       id,
       cwd: info.cwd,
@@ -353,6 +483,9 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       created_ms: Date.now(),
       running: typeof info.exitCode !== "number",
       exitCode: info.exitCode,
+      reported: entry.reported,
+      status: entry.status ? { state: entry.status } : null,
+      turn: entry.turn,
     });
     finishedTerminals.delete(id);
     knownLabels.set(id, labels);
@@ -444,26 +577,67 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
     if (method === "terminal.send") {
       const id = typeof params.terminal === "string" ? params.terminal : "";
       const text = typeof params.text === "string" ? params.text : "";
-      await getTerminal(id);
-      await invokeNative("terminal_write", { id, data: text.endsWith("\n") ? text : `${text}\r` });
-      return { turn: 1, status: "idle", wait: null };
+      const { entry } = await terminalContext(id);
+      const wanted = typeof params.if === "string" && params.if ? params.if : null;
+      if (wanted && entry.status !== wanted) {
+        throw Object.assign(
+          new Error(`terminal ${id} is ${entry.status ?? "unknown"}, not ${wanted}`),
+          { kind: "status_mismatch" },
+        );
+      }
+      if (entry.status === "blocked" && params.force !== true) {
+        throw Object.assign(new Error(`terminal ${id} is waiting for approval`), { kind: "blocked" });
+      }
+      await invokeNative("terminal_send", { id, text });
+      let started: boolean | null = null;
+      if (entry.reported) {
+        started =
+          entry.status === "working"
+            ? true
+            : !entry.exited &&
+              (await waitFor(
+                entry,
+                () => entry.exited || entry.status === "working",
+                2_000,
+              ));
+        if (entry.exited) started = false;
+      }
+      return {
+        ...(started === null ? {} : { started }),
+        status: entry.status,
+        turn: entry.turn,
+        wait: null,
+      };
     }
     if (method === "terminal.keys") {
       const id = typeof params.terminal === "string" ? params.terminal : "";
       const keys = stringArray(params.keys) ?? [];
-      await getTerminal(id);
-      const data = keys.map((key) => KEY_CODES[key.toLowerCase()] ?? key).join("");
-      if (data) await invokeNative("terminal_write", { id, data });
-      return { turn: 1, status: "idle" };
+      const { entry } = await terminalContext(id);
+      const data = keys.map(keyData).join("");
+      if (data) await invokeNative("terminal_keys", { id, data });
+      return { status: entry.status, turn: entry.turn };
     }
     if (method === "terminal.interrupt") {
       const id = typeof params.terminal === "string" ? params.terminal : "";
-      await getTerminal(id);
-      await invokeNative("terminal_write", { id, data: "\x03" });
-      return { key: "ctrl-c", outcome: "sent" };
+      const { entry } = await terminalContext(id);
+      const reported = entry.reported;
+      const key = reported ? "esc" : "ctrl+c";
+      await invokeNative("terminal_write", { id, data: reported ? "\x1b" : "\x03" });
+      if (entry.exited) return { key, outcome: "exited" };
+      if (!reported) return { key, outcome: "unknown" };
+      const stopped = () => entry.status === "idle" || entry.status === "done";
+      if (stopped()) return { key, outcome: "stopped" };
+      const seconds =
+        typeof params.timeout === "number" && Number.isFinite(params.timeout)
+          ? Math.min(60, Math.max(0.05, params.timeout))
+          : 10;
+      await waitFor(entry, () => entry.exited || stopped(), seconds * 1_000);
+      if (entry.exited) return { key, outcome: "exited" };
+      return { key, outcome: stopped() ? "stopped" : "still_working" };
     }
     if (method === "terminal.read") {
       const id = typeof params.terminal === "string" ? params.terminal : "";
+      await ensureListening();
       const row = (await listRows()).find((entry) => entry.id === id);
       if (!row) throw Object.assign(new Error(`terminal ${id} not found`), { kind: "not_found" });
       const info = record(
@@ -476,6 +650,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
           },
         }),
       );
+      if (info) syncEntry(terminalState(id), info);
       const replay = typeof info?.replay === "string" ? info.replay : terminalState(id).transcript;
       const lines =
         typeof params.lines === "number" && params.lines > 0 ? Math.floor(params.lines) : 1000;
@@ -495,6 +670,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       if (!labels) throw new Error("terminal.label requires labels");
       const info = record(await invokeNative("terminal_label", { id, labels }));
       if (!info) throw new Error("terminal_label returned an invalid response");
+      knownLabels.set(id, record(info.labels) ?? labels);
       return terminalFromRow(info);
     }
     if (method === "terminal.kill") {
@@ -574,7 +750,16 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       });
       const info = record(raw);
       if (!info) throw new Error("terminal_start returned an invalid response");
-      const terminal = terminalFromRow({ ...row, cols: info.cols, rows: info.rows, cwd: info.cwd });
+      syncEntry(entry, info);
+      const terminal = terminalFromRow({
+        ...row,
+        cols: info.cols,
+        rows: info.rows,
+        cwd: info.cwd,
+        reported: entry.reported,
+        status: entry.status ? { state: entry.status } : null,
+        turn: entry.turn,
+      });
       respond(id, {
         automatic_input: false,
         channel,

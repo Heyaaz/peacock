@@ -13,7 +13,7 @@ export { transcriptDelivery, transcriptItemEqual, transcriptItemsEqual };
 
 
 export const MAX_CACHED_TRANSCRIPTS = 3;
-export const TRANSCRIPT_CACHE_BUDGET_BYTES = 48 * 1024 * 1024;
+export const TRANSCRIPT_CACHE_BUDGET_BYTES = 16 * 1024 * 1024;
 
 export type TurnActivityKind =
   | "thinking"
@@ -1047,67 +1047,76 @@ export function cacheTranscript(
   budgetBytes = TRANSCRIPT_CACHE_BUDGET_BYTES,
 ): Record<string, TranscriptItem[]> {
   const previous = transcripts[sessionId];
-  if (previous) {
-    const earlierMessages = new Map(
-      previous
-        .filter(
-          (item): item is Extract<TranscriptItem, { kind: "message" }> =>
-            item.kind === "message" && item.role === "user",
-        )
-        .map((item) => [item.id, item]),
-    );
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (item.kind !== "message" || item.role !== "user" || item.images?.length)
-        continue;
-      const earlier = earlierMessages.get(item.id);
-      const carried = earlier ? withLocalImages(item, earlier) : item;
-      if (carried === item) continue;
-      items = items.slice();
-      items[index] = carried;
-    }
-    const optimistic = previous.filter(
-      (item): item is Extract<TranscriptItem, { kind: "message" }> =>
-        item.kind === "message" && isLocalEcho(item.id),
-    );
-    const consumed = new Set<number>();
-    for (const local of optimistic) {
-      if (items.some((item) => item.id === local.id)) continue;
-      const localIndex = previous.indexOf(local);
-      let occurrence = 0;
-      for (let index = 0; index < localIndex; index += 1) {
-        const earlier = previous[index];
-        if (
-          earlier?.kind === "message" &&
-          earlier.role === "user" &&
-          sameUserRequest(earlier, local)
-        )
-          occurrence += 1;
-      }
-      const confirmsLocal = (id: string): boolean =>
-        !isLocalEcho(id) ||
-        (isRendererEcho(local.id) && !isRendererEcho(id));
-      const candidates = items.flatMap((item, index) =>
-        item.kind === "message" &&
-        item.role === "user" &&
-        confirmsLocal(item.id) &&
-        sameUserRequest(item, local)
-          ? [index]
-          : [],
+  const previousMeta = previous && previous !== items ? metaFor(previous) : undefined;
+  if (previous && previous !== items && previousMeta) {
+    if (previousMeta.hasUserImages) {
+      const earlierMessages = new Map(
+        previous
+          .filter(
+            (item): item is Extract<TranscriptItem, { kind: "message" }> =>
+              item.kind === "message" && item.role === "user",
+          )
+          .map((item) => [item.id, item]),
       );
-      let match = candidates[occurrence] ?? candidates.at(-1) ?? -1;
-      if (match >= 0 && consumed.has(match))
-        match = [...candidates].reverse().find((index) => !consumed.has(index)) ?? -1;
-      if (match < 0) {
-        items = [...items, local];
-        continue;
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        if (item.kind !== "message" || item.role !== "user" || item.images?.length)
+          continue;
+        const earlier = earlierMessages.get(item.id);
+        const carried = earlier ? withLocalImages(item, earlier) : item;
+        if (carried === item) continue;
+        items = items.slice();
+        items[index] = carried;
       }
-      consumed.add(match);
-      items = items.slice();
-      items[match] = withLocalImages(items[match], local);
+    }
+    if (previousMeta.hasLocalEchoes) {
+      const optimistic = previous.filter(
+        (item): item is Extract<TranscriptItem, { kind: "message" }> =>
+          item.kind === "message" && isLocalEcho(item.id),
+      );
+      const consumed = new Set<number>();
+      for (const local of optimistic) {
+        if (items.some((item) => item.id === local.id)) continue;
+        const localIndex = previous.indexOf(local);
+        let occurrence = 0;
+        for (let index = 0; index < localIndex; index += 1) {
+          const earlier = previous[index];
+          if (
+            earlier?.kind === "message" &&
+            earlier.role === "user" &&
+            sameUserRequest(earlier, local)
+          )
+            occurrence += 1;
+        }
+        const confirmsLocal = (id: string): boolean =>
+          !isLocalEcho(id) ||
+          (isRendererEcho(local.id) && !isRendererEcho(id));
+        const candidates = items.flatMap((item, index) =>
+          item.kind === "message" &&
+          item.role === "user" &&
+          confirmsLocal(item.id) &&
+          sameUserRequest(item, local)
+            ? [index]
+            : [],
+        );
+        let match = candidates[occurrence] ?? candidates.at(-1) ?? -1;
+        if (match >= 0 && consumed.has(match))
+          match = [...candidates].reverse().find((index) => !consumed.has(index)) ?? -1;
+        if (match < 0) {
+          items = [...items, local];
+          continue;
+        }
+        consumed.add(match);
+        items = items.slice();
+        items[match] = withLocalImages(items[match], local);
+      }
     }
   }
-  if (previous && previous !== items) {
+  if (
+    previous &&
+    previous !== items &&
+    transcriptPrefixDerivedFrom.get(items) !== previous
+  ) {
     const shared = Math.min(previous.length, items.length);
     let prefixSame = true;
     let reused: TranscriptItem[] | undefined;
@@ -1136,6 +1145,19 @@ export function cacheTranscript(
       reused.push(...items.slice(shared));
       items = reused;
     }
+  }
+  if (previous && previous !== items) {
+    const itemsMeta = metaFor(items);
+    setMeta(
+      items,
+      previousMeta
+        ? {
+            hasEchoCandidates: previousMeta.hasEchoCandidates || itemsMeta.hasEchoCandidates,
+            hasLocalEchoes: previousMeta.hasLocalEchoes || itemsMeta.hasLocalEchoes,
+            hasUserImages: previousMeta.hasUserImages || itemsMeta.hasUserImages,
+          }
+        : itemsMeta,
+    );
   }
   const keys = Object.keys(transcripts);
   if (
@@ -1206,6 +1228,100 @@ function cachedRequestText(item: ChatItem): string {
 
 function isUserMessage(item: TranscriptItem): item is ChatItem {
   return item.kind === "message" && item.role === "user";
+}
+
+interface TranscriptArrayMeta {
+  hasEchoCandidates: boolean;
+  hasLocalEchoes: boolean;
+  hasUserImages: boolean;
+}
+
+const transcriptArrayMeta = new WeakMap<readonly TranscriptItem[], TranscriptArrayMeta>();
+const transcriptShapeDerivedFrom = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
+const transcriptPrefixDerivedFrom = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
+
+function itemHasLocalEcho(item: TranscriptItem): boolean {
+  return item.kind === "message" && isLocalEcho(item.id);
+}
+
+function itemHasUserImages(item: TranscriptItem): boolean {
+  return item.kind === "message" && item.role === "user" && Boolean(item.images?.length);
+}
+
+function itemIsEchoCandidate(item: TranscriptItem): boolean {
+  if (item.kind === "message")
+    return (
+      isLocalEcho(item.id) ||
+      isLiveEcho(item.id) ||
+      item.id.startsWith(LIVE_MESSAGE_PREFIX)
+    );
+  return item.kind === "notice" && hasLocalPrefix(item.id, LOCAL_NOTICE_PREFIXES);
+}
+
+function metaFor(items: readonly TranscriptItem[]): TranscriptArrayMeta {
+  const cached = transcriptArrayMeta.get(items);
+  if (cached) return cached;
+  const meta: TranscriptArrayMeta = {
+    hasEchoCandidates: false,
+    hasLocalEchoes: false,
+    hasUserImages: false,
+  };
+  for (const item of items) {
+    if (!meta.hasEchoCandidates && itemIsEchoCandidate(item)) meta.hasEchoCandidates = true;
+    if (!meta.hasLocalEchoes && itemHasLocalEcho(item)) meta.hasLocalEchoes = true;
+    if (!meta.hasUserImages && itemHasUserImages(item)) meta.hasUserImages = true;
+    if (meta.hasEchoCandidates && meta.hasLocalEchoes && meta.hasUserImages) break;
+  }
+  transcriptArrayMeta.set(items, meta);
+  return meta;
+}
+
+function metaAfterAdd(base: TranscriptArrayMeta, added: readonly TranscriptItem[]): TranscriptArrayMeta {
+  const next: TranscriptArrayMeta = { ...base };
+  for (const item of added) {
+    if (!next.hasEchoCandidates && itemIsEchoCandidate(item)) next.hasEchoCandidates = true;
+    if (!next.hasLocalEchoes && itemHasLocalEcho(item)) next.hasLocalEchoes = true;
+    if (!next.hasUserImages && itemHasUserImages(item)) next.hasUserImages = true;
+  }
+  return next;
+}
+
+function setMeta<T extends TranscriptItem[]>(items: T, meta: TranscriptArrayMeta): T {
+  transcriptArrayMeta.set(items, meta);
+  return items;
+}
+
+function derivedWithShape<T extends TranscriptItem[]>(
+  items: T,
+  base: readonly TranscriptItem[],
+  meta: TranscriptArrayMeta,
+): T {
+  transcriptArrayMeta.set(items, meta);
+  transcriptShapeDerivedFrom.set(items, base);
+  return items;
+}
+
+function derivedWithPrefix<T extends TranscriptItem[]>(
+  items: T,
+  base: readonly TranscriptItem[],
+  meta: TranscriptArrayMeta,
+): T {
+  transcriptArrayMeta.set(items, meta);
+  transcriptPrefixDerivedFrom.set(items, base);
+  return items;
+}
+
+export function transcriptArrayPreservesShape(
+  after: readonly TranscriptItem[],
+  before: readonly TranscriptItem[],
+): boolean {
+  let current = after;
+  while (true) {
+    const parent = transcriptShapeDerivedFrom.get(current);
+    if (parent === before) return true;
+    if (parent === undefined) return false;
+    current = parent;
+  }
 }
 
 function sortedInsert(list: number[], value: number): void {
@@ -1433,37 +1549,65 @@ export function mergeTranscriptItems(
   }
   const merge = new TranscriptBatchMerge(items, ids);
   for (const item of incoming) merge.apply(item);
-  return merge.result();
+  const result = merge.result();
+  if (result !== items) setMeta(result, metaAfterAdd(metaFor(items), incoming));
+  return result;
 }
 
 export function mergeTranscriptItem(
   items: readonly TranscriptItem[],
   item: TranscriptItem,
 ): TranscriptItem[] {
-  const index = items.findIndex((existing) => existing.id === item.id);
+  const meta = metaFor(items);
+  let index = items.length - 1;
+  while (index >= 0 && items[index]!.id !== item.id) index -= 1;
   if (index >= 0) {
-    if (supersedesRunningTool(items[index], item)) return items.slice();
-    return items.map((existing, at) => (at === index ? item : existing));
+    if (supersedesRunningTool(items[index]!, item)) {
+      const copy = items.slice();
+      transcriptArrayMeta.set(copy, meta);
+      transcriptShapeDerivedFrom.set(copy, items);
+      return copy;
+    }
+    const next = items.map((existing, at) => (at === index ? item : existing));
+    return derivedWithShape(next, items, metaAfterAdd(meta, [item]));
   }
-  if (item.kind === "message" && item.role === "user" &&
-    !item.id.startsWith("gjc-message-") && !item.id.startsWith("local-prompt-renderer-")) {
-    const pending = items.findIndex((existing) => existing.kind === "message" &&
-      existing.role === "user" && existing.id.startsWith("local-prompt-renderer-") &&
-      sameUserRequest(existing, item));
-    if (pending >= 0)
-      return items.map((existing, at) => at === pending ? withLocalImages(item, existing) : existing);
+  if (meta.hasEchoCandidates) {
+    if (item.kind === "message" && item.role === "user" &&
+      !item.id.startsWith("gjc-message-") && !item.id.startsWith("local-prompt-renderer-")) {
+      const pending = items.findIndex((existing) => existing.kind === "message" &&
+        existing.role === "user" && existing.id.startsWith("local-prompt-renderer-") &&
+        sameUserRequest(existing, item));
+      if (pending >= 0) {
+        const next = items.map((existing, at) =>
+          at === pending ? withLocalImages(item, existing) : existing,
+        );
+        return setMeta(next, metaAfterAdd(meta, [item]));
+      }
+    }
+    if (isRendererEcho(item.id) && item.kind === "message" && item.role === "user" &&
+      items.some((existing) => existing.kind === "message" && existing.role === "user" &&
+        isLiveEcho(existing.id) && sameUserRequest(existing, item))) {
+      const copy = items.slice();
+      transcriptArrayMeta.set(copy, meta);
+      transcriptShapeDerivedFrom.set(copy, items);
+      return copy;
+    }
+    if (isDuplicateLiveUserEcho(items, item)) {
+      const copy = items.slice();
+      transcriptArrayMeta.set(copy, meta);
+      transcriptShapeDerivedFrom.set(copy, items);
+      return copy;
+    }
+    const superseded = supersededLocalIndex(items, item);
+    if (superseded >= 0) {
+      const next = items.map((existing, at) =>
+        at === superseded ? withLocalImages(item, existing) : existing,
+      );
+      return setMeta(next, metaAfterAdd(meta, [item]));
+    }
   }
-  if (isRendererEcho(item.id) && item.kind === "message" && item.role === "user" &&
-    items.some((existing) => existing.kind === "message" && existing.role === "user" &&
-      isLiveEcho(existing.id) && sameUserRequest(existing, item)))
-    return items.slice();
-  if (isDuplicateLiveUserEcho(items, item)) return items.slice();
-  const superseded = supersededLocalIndex(items, item);
-  if (superseded >= 0)
-    return items.map((existing, at) =>
-      at === superseded ? withLocalImages(item, existing) : existing,
-    );
-  return [...items, item];
+  const next = [...items, item];
+  return derivedWithPrefix(next, items, metaAfterAdd(meta, [item]));
 }
 
 function supersedesRunningTool(
@@ -1554,18 +1698,21 @@ export function updateTranscriptItem(
   const items = transcripts[sessionId];
   if (!items) return transcripts;
 
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (items[index].id !== itemId) continue;
-
-    const updatedItem = update(items[index]);
-    if (updatedItem === items[index]) return transcripts;
-
-    const updatedItems = items.slice();
-    updatedItems[index] = updatedItem;
-    return { ...transcripts, [sessionId]: updatedItems };
+  let index = items.length - 1;
+  if (index < 0 || items[index]!.id !== itemId) {
+    index -= 1;
+    while (index >= 0 && items[index]!.id !== itemId) index -= 1;
   }
+  if (index < 0) return transcripts;
 
-  return transcripts;
+  const current = items[index]!;
+  const updatedItem = update(current);
+  if (updatedItem === current) return transcripts;
+
+  const updatedItems = items.slice();
+  updatedItems[index] = updatedItem;
+  derivedWithShape(updatedItems, items, metaAfterAdd(metaFor(items), [updatedItem]));
+  return { ...transcripts, [sessionId]: updatedItems };
 }
 
 export function discoveryRevisionIsFresh(

@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../../shared/agent-contract";
 import { clockLabel } from "../../shared/omp-rpc/transcript-records";
-import { nativeClaudeTranscript } from "./native-bridge";
+import { nativeClaudeTranscript, nativeClaudeTranscriptItems } from "./native-bridge";
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -49,5 +49,9 @@ export function parseClaudeTranscript(text: string, sessionId: string): ChatMess
 }
 
 export async function readClaudeTerminalTranscript(path: string, sessionId: string): Promise<ChatMessage[]> {
+  if (typeof nativeClaudeTranscriptItems === "function") {
+    const items = await nativeClaudeTranscriptItems(path, sessionId);
+    if (Array.isArray(items)) return items.filter((item): item is ChatMessage => item.kind === "message");
+  }
   return parseClaudeTranscript(await nativeClaudeTranscript(path), sessionId);
 }

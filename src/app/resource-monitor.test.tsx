@@ -116,6 +116,7 @@ afterEach(() => {
   root = undefined;
   host = undefined;
   vi.useRealTimers();
+  vi.restoreAllMocks();
   setLanguageMode("ko");
 });
 
@@ -195,6 +196,35 @@ describe("ResourceMonitor", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(node.querySelector(".resource-monitor__panel")).not.toBeNull();
+  });
+
+  it("pauses reads while hidden and reads again when visible", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const bridge = fakeBridge();
+    const node = await mount(bridge, true);
+    await settle();
+    expect(bridge.snapshot).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await settle();
+    expect(bridge.snapshot).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(true);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => vi.advanceTimersByTime(30_000));
+    await settle();
+    expect(bridge.snapshot).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await settle();
+    expect(bridge.snapshot).toHaveBeenCalledTimes(2);
+    hidden.mockRestore();
+    expect(node).toBeDefined();
   });
 
   it("refreshes while open and stops reading once closed", async () => {

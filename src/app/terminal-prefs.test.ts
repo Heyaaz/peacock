@@ -76,8 +76,13 @@ describe("terminal appearance preferences (B-2)", () => {
   });
 
   it("resolves auto from the app's frost and midnight palettes, not just light/dark", () => {
-    expect(resolveTerminalTheme("auto", "light", "frost").id).toBe("frost");
-    expect(resolveTerminalTheme("auto", "light", "frost").isLight).toBe(true);
+    const frost = resolveTerminalTheme("auto", "light", "frost");
+    expect(frost.id).toBe("frost");
+    expect(frost.isLight).toBe(true);
+    expect(frost.xterm.white).not.toBe("#d7e9ee");
+    expect(frost.xterm.brightWhite).not.toBe("#ffffff");
+    expect(frost.ghostty.palette[7]).not.toBe(0xd7e9ee);
+    expect(frost.ghostty.palette[15]).not.toBe(0xffffff);
     expect(resolveTerminalTheme("auto", "dark", "midnight").id).toBe("midnight");
     expect(resolveTerminalTheme("auto", "dark", "midnight").isLight).toBe(false);
     expect(resolveTerminalTheme("auto", "light").id).toBe("peacock-light");
@@ -88,8 +93,8 @@ describe("terminal appearance preferences (B-2)", () => {
     expect(readTerminalAppearance()).toEqual(DEFAULT_TERMINAL_APPEARANCE);
 
     const bigger = adjustTerminalFontSize(2);
-    expect(bigger.fontSize).toBe(16);
-    expect(readTerminalAppearance().fontSize).toBe(16);
+    expect(bigger.fontSize).toBe(15);
+    expect(readTerminalAppearance().fontSize).toBe(15);
 
     writeTerminalAppearance({ fontSize: 99, lineHeight: 3, padding: 100 });
     expect(readTerminalAppearance()).toEqual({

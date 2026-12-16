@@ -30,6 +30,16 @@ const COMMAND_TIMEOUT_MS = 30_000;
 const SYNC_MAX_AGE_MS = 60_000;
 const FAILED_STOP_REASONS = ["error", "aborted"] as const;
 const FAILED_SYNC_RETRY_MS = 15_000;
+const BASE_COLUMNS = [
+  "timestamp",
+  "stop_reason",
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "total_tokens",
+  "cost_total",
+] as const;
 
 interface Grouping {
   key: string;
@@ -147,6 +157,8 @@ export function createTauriManagementBridge(
   const now = options.now ?? Date.now;
   let lastSyncAt: number | undefined;
   let lastFailure: { at: number; message: string } | undefined;
+  let syncInFlight: Promise<{ stale: boolean; error?: string }> | undefined;
+  const usageInFlight = new Map<string, Promise<UsageReport>>();
 
   async function runJson(
     args: string[],
@@ -283,21 +295,28 @@ export function createTauriManagementBridge(
   }
 
   async function syncUsage(workspace: string): Promise<{ stale: boolean; error?: string }> {
+    if (syncInFlight) return syncInFlight;
     const current = now();
     if (lastSyncAt !== undefined && current - lastSyncAt < SYNC_MAX_AGE_MS)
       return { stale: false };
     if (lastFailure && current - lastFailure.at < FAILED_SYNC_RETRY_MS)
       return { stale: true, error: lastFailure.message };
-    try {
-      await runStatsJson(workspace);
-      lastSyncAt = now();
-      lastFailure = undefined;
-      return { stale: false };
-    } catch (error) {
-      const message = failure(error);
-      lastFailure = { at: now(), message };
-      return { stale: true, error: message };
-    }
+    const run = (async (): Promise<{ stale: boolean; error?: string }> => {
+      try {
+        await runStatsJson(workspace);
+        lastSyncAt = now();
+        lastFailure = undefined;
+        return { stale: false };
+      } catch (error) {
+        const message = failure(error);
+        lastFailure = { at: now(), message };
+        return { stale: true, error: message };
+      }
+    })().finally(() => {
+      if (syncInFlight === run) syncInFlight = undefined;
+    });
+    syncInFlight = run;
+    return run;
   }
 
   async function getUsageReport(
@@ -306,6 +325,10 @@ export function createTauriManagementBridge(
   ): Promise<UsageReport> {
     const validated = validateWorkspace(workspace);
     const parsed = parseUsageReportQuery(query);
+    const key = `${validated}\0${JSON.stringify(parsed)}`;
+    const pending = usageInFlight.get(key);
+    if (pending) return pending;
+    const run = (async (): Promise<UsageReport> => {
     const outcome = await syncUsage(validated);
     const databasePath = await statsDbPath().catch(() => null);
     if (!databasePath) {
@@ -315,6 +338,17 @@ export function createTauriManagementBridge(
     const grouping = GROUPINGS[parsed.groupBy];
     const { fromMs, toMs } = usageRangeBounds(usageRangeDays(parsed.range, new Date(now())));
     try {
+      const rawColumns = await sqliteJson<unknown>(databasePath, "PRAGMA table_info(messages)");
+      const present = new Set(
+        (Array.isArray(rawColumns) ? rawColumns : [])
+          .map((column) => stringValue(record(column)?.name))
+          .filter((name) => name.length > 0),
+      );
+      if (present.size === 0)
+        return { available: false, reason: "schema", detail: "messages table not found" };
+      const missing = [...BASE_COLUMNS, ...grouping.columns].filter((column) => !present.has(column));
+      if (missing.length > 0)
+        return { available: false, reason: "schema", detail: `messages is missing ${missing.join(", ")}` };
       const sql = usageSql(grouping).replace("?", String(fromMs)).replace("?", String(toMs));
       const rawRows = await sqliteJson<unknown>(databasePath, sql);
       const rows = (Array.isArray(rawRows) ? rawRows : []).map((row): UsageDayRow => {
@@ -344,6 +378,11 @@ export function createTauriManagementBridge(
       const base: UsageReport = { available: false, reason: "read-failed", detail: failure(error) };
       return outcome.error && !base.detail ? { ...base, detail: outcome.error } : base;
     }
+    })().finally(() => {
+      if (usageInFlight.get(key) === run) usageInFlight.delete(key);
+    });
+    usageInFlight.set(key, run);
+    return run;
   }
 
   return {

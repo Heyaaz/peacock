@@ -148,6 +148,58 @@ describe("createTauriWatchBridge", () => {
     expect(logs[0]).toContain("could not be parsed");
   });
 
+  it("logs a watch that cannot be updated during a tick", async () => {
+    const store = new Map<string, string>();
+    let current = T0;
+    const created = createTauriWatchBridge({
+      readStore: async (name) => store.get(name) ?? null,
+      writeStore: async (name, content) => {
+        store.set(name, content);
+      },
+      runGh: async () => pull(),
+      now: () => current,
+      newId: () => "00000000-0000-4000-8000-000000000001",
+      startTimer: false,
+    });
+    await created.read();
+    const watch = await created.create({ repo: "acme/widgets", number: 12, title: "Add widget" });
+    current = T0 + 30 * 60_000;
+    const logs: string[] = [];
+    const failing = createTauriWatchBridge({
+      readStore: async (name) => store.get(name) ?? null,
+      writeStore: async () => {
+        throw new Error("disk full");
+      },
+      runGh: async () => pull(),
+      now: () => current,
+      startTimer: false,
+      log: (message) => logs.push(message),
+    });
+    await (failing as unknown as { tick: () => Promise<void> }).tick();
+    expect(logs).toContain(`watch ${watch.id} could not be updated: disk full`);
+  });
+
+  it("logs a watch digest that cannot be written during a tick", async () => {
+    const store = new Map<string, string>([
+      ["watch-state.json", JSON.stringify({ lastDigestAt: new Date(T0).toISOString(), records: [] })],
+    ]);
+    const logs: string[] = [];
+    const bridge = createTauriWatchBridge({
+      readStore: async (name) => store.get(name) ?? null,
+      writeStore: async () => {
+        throw new Error("disk full");
+      },
+      runGh: async () => {
+        throw new Error("must not poll");
+      },
+      now: () => T0 + 30 * 24 * HOUR,
+      startTimer: false,
+      log: (message) => logs.push(message),
+    });
+    await (bridge as unknown as { tick: () => Promise<void> }).tick();
+    expect(logs).toContain("watch digest could not be written: disk full");
+  });
+
   it("does not continue when the unreadable state cannot be kept as a backup", async () => {
     const writes: string[] = [];
     const bridge = createTauriWatchBridge({

@@ -226,7 +226,7 @@ describe("XtermTerminalView color scheme reporting", () => {
     ]);
   });
 
-  it("never sends unsolicited OSC 10/11/12 facts to a local PTY backend", async () => {
+  it("reports live theme colors and scheme changes to a local PTY backend", async () => {
     const fake = createFakeBridge({ backend: "pty" });
     await mountTerminal(fake);
 
@@ -235,7 +235,12 @@ describe("XtermTerminalView color scheme reporting", () => {
       writeTerminalAppearance({ themePreset: "peacock-light" });
       await Promise.resolve();
     });
-    expect(fake.written.map((entry) => entry.data)).toEqual(["\x1b[?997;2n"]);
+    const written = fake.written.map((entry) => entry.data);
+    expect(written).toHaveLength(2);
+    expect(written[0]).toBe("\x1b[?997;2n");
+    expect(written[1]).toMatch(
+      /^\x1b\]10;rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}\x1b\\\x1b\]11;rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}\x1b\\\x1b\]12;rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}\x1b\\$/u,
+    );
   });
 
   it("suppresses stale queries during replay while preserving ?2031h subscription", async () => {
@@ -251,7 +256,10 @@ describe("XtermTerminalView color scheme reporting", () => {
       document.documentElement.dataset.theme = "light";
       await Promise.resolve();
     });
-    expect(fake.written.map((entry) => entry.data)).toEqual(["\x1b[?997;2n"]);
+    const written = fake.written.map((entry) => entry.data);
+    expect(written).toHaveLength(2);
+    expect(written[0]).toBe("\x1b[?997;2n");
+    expect(written[1]).toMatch(/^\x1b\]10;rgb:/u);
   });
 
   it("does not emit mode 2031 or display facts from a passive mobile viewer (fixed grid)", async () => {

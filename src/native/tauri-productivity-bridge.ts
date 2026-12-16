@@ -1,4 +1,11 @@
-import type { AgentSession, TranscriptItem } from "../../shared/agent-contract";
+import {
+  eventSessionId,
+  runsInTerminal,
+  type AgentEvent,
+  type AgentSession,
+  type TranscriptItem,
+} from "../../shared/agent-contract";
+import { agentCatalogEntry } from "../../shared/agent-catalog";
 import type {
   GlobalSearchResult,
   LinkPreview,
@@ -25,6 +32,7 @@ export interface ProductivitySource {
   getTranscript(sessionId: string): Promise<TranscriptItem[]>;
   getTranscriptRevision?(sessionId: string): Promise<string | undefined>;
   sessionSource?(sessionId: string): { loaded: TranscriptItem[]; sessionFile?: string } | undefined;
+  onEvent?(listener: (event: AgentEvent) => void): () => void;
 }
 
 export interface TauriProductivityOptions {
@@ -57,6 +65,37 @@ interface SearchIndex {
 const DEFAULT_CACHE_MS = 2_000;
 const LINK_URL_LIMIT = 2048;
 const LINK_CACHE_LIMIT = 128;
+
+const SEARCH_CONTENT_EVENTS: Partial<Record<AgentEvent["type"], true>> = {
+  "session.created": true,
+  "session.updated": true,
+  "session.deleted": true,
+  "transcript.appended": true,
+  "transcript.removed": true,
+  "transcript.synced": true,
+  "transcript.invalidated": true,
+  "message.delta": true,
+  "message.updated": true,
+  "thought.delta": true,
+  "plan.updated": true,
+  "tool.updated": true,
+};
+
+export function searchable(session: AgentSession): boolean {
+  if (!runsInTerminal(session)) return true;
+  const kind = session.agentKind ?? "shell";
+  return kind !== "shell" && agentCatalogEntry(kind).transcript;
+}
+
+export function applySearchInvalidation(
+  event: AgentEvent,
+  invalidate: (sessionId?: string) => void,
+): void {
+  if (!SEARCH_CONTENT_EVENTS[event.type]) return;
+  const sessionId = eventSessionId(event);
+  if (sessionId) invalidate(sessionId);
+  else invalidate();
+}
 
 function displayText(item: TranscriptItem): string {
   const value = item as unknown as Record<string, unknown>;
@@ -125,11 +164,23 @@ export function createTauriProductivityBridge(
   const preview = options.previewLink ?? nativeLinkPreview;
   const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
   let index: SearchIndex | undefined;
+  let stale = true;
+  let generation = 0;
+  let rebuilding: Promise<void> | undefined;
   const sessionIndexes = new Map<
     string,
     { digest: SessionDigest; items: IndexedItem[]; signature: string }
   >();
   const linkCache = new Map<string, LinkPreview>();
+
+  function invalidateSearch(sessionId?: string): void {
+    stale = true;
+    generation += 1;
+    if (sessionId) sessionIndexes.delete(sessionId);
+    else sessionIndexes.clear();
+  }
+
+  source.onEvent?.((event) => applySearchInvalidation(event, invalidateSearch));
 
   function rememberLink(key: string, result: LinkPreview): void {
     linkCache.delete(key);
@@ -173,13 +224,14 @@ export function createTauriProductivityBridge(
       digest = sessionDigest(session, transcript);
     }
     const items: IndexedItem[] = [];
-    transcript.forEach((item, position) => {
+    for (let position = transcript.length - 1; position >= 0; position -= 1) {
+      const item = transcript[position]!;
       const value = item as unknown as Record<string, unknown>;
       const text =
         item.kind === "message" && typeof value.content === "string"
           ? value.content
           : displayText(item);
-      if (!text.trim()) return;
+      if (!text.trim()) continue;
       const kind = typeof value.kind === "string" ? value.kind : "message";
       const itemId = typeof item.id === "string" && item.id ? item.id : `index-${position}`;
       items.push({
@@ -191,36 +243,60 @@ export function createTauriProductivityBridge(
         displayText: text,
         searchText: `${session.title} ${session.workspace} ${kind} ${text}`.toLocaleLowerCase(),
       });
-    });
+    }
     return { digest, items, signature };
   }
 
-  async function buildIndex(): Promise<SearchIndex> {
-    const sessions = await source.listSessions();
+  async function buildIndex(buildGeneration: number): Promise<SearchIndex> {
+    const sessions = (await source.listSessions())
+      .filter(searchable)
+      .sort((left, right) => (right.updatedAtMs ?? 0) - (left.updatedAtMs ?? 0));
     const items: IndexedItem[] = [];
     const indexed: IndexedSession[] = [];
     const seen = new Set<string>();
+    const pending = new Map<string, { digest: SessionDigest; items: IndexedItem[]; signature: string }>();
     for (const session of sessions) {
       const entry = await indexSession(session);
-      sessionIndexes.set(session.id, entry);
+      pending.set(session.id, entry);
       seen.add(session.id);
       indexed.push({ session, digest: entry.digest });
       items.push(...entry.items);
     }
-    for (const id of [...sessionIndexes.keys()]) if (!seen.has(id)) sessionIndexes.delete(id);
+    if (generation === buildGeneration) {
+      for (const [id, entry] of pending) sessionIndexes.set(id, entry);
+      for (const id of [...sessionIndexes.keys()]) if (!seen.has(id)) sessionIndexes.delete(id);
+    }
     return { builtAt: Date.now(), items, sessions: indexed };
   }
 
   async function ensureIndex(): Promise<SearchIndex> {
-    if (index && Date.now() - index.builtAt < cacheMs) return index;
-    index = await buildIndex();
-    return index;
+    if (index && !stale && Date.now() - index.builtAt < cacheMs) return index;
+    if (!rebuilding) {
+      const buildGeneration = generation;
+      const task = (async () => {
+        try {
+          const built = await buildIndex(buildGeneration);
+          if (generation === buildGeneration) {
+            index = built;
+            stale = false;
+          }
+        } catch (error) {
+          stale = true;
+          throw error;
+        }
+      })().finally(() => {
+        if (rebuilding === task) rebuilding = undefined;
+      });
+      rebuilding = task;
+    }
+    await rebuilding;
+    if (index && !stale) return index;
+    return ensureIndex();
   }
 
   function rebuildSearch(): Promise<void> {
-    index = undefined;
-    sessionIndexes.clear();
-    return Promise.resolve();
+    invalidateSearch();
+    return ensureIndex().then(() => undefined);
   }
 
   return {

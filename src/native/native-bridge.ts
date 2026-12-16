@@ -4,11 +4,14 @@ import type {
   DiffSnapshot,
   GeneratedFilePreview,
   GitStatusSnapshot,
+  TranscriptItem,
+  TranscriptPage,
+  TranscriptPageRequest,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import type { WorkspaceInspection } from "../../shared/settings-ipc";
 import type { AgentLaunchOptions } from "../../shared/agent-launch";
-import { parseNativeEvent, parseNativeSession, type NativeEvent, type NativeSession } from "./native-state";
+import { parseNativeEvents, parseNativeSession, type NativeEvent, type NativeSession } from "./native-state";
 
 export const NATIVE_EVENT_NAME = "native:event";
 
@@ -151,8 +154,7 @@ export async function respondNativeExtension(
 
 export async function listenNativeEvents(handler: (event: NativeEvent) => void): Promise<UnlistenFn> {
   return listen<unknown>(NATIVE_EVENT_NAME, (event) => {
-    const parsed = parseNativeEvent(event.payload);
-    if (parsed) handler(parsed);
+    for (const parsed of parseNativeEvents(event.payload)) handler(parsed);
   });
 }
 
@@ -226,11 +228,58 @@ export async function nativeClaudeTranscript(path: string): Promise<string> {
   }
 }
 
+export async function nativeClaudeTranscriptItems(
+  path: string,
+  sessionId: string,
+): Promise<TranscriptItem[]> {
+  try {
+    const raw = await invoke<unknown>("native_claude_transcript_items", { path, sessionId });
+    if (!Array.isArray(raw)) throw new Error("Claude transcript parse returned invalid items");
+    return raw as TranscriptItem[];
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
 export async function nativeOmpSessionRead(path: string): Promise<string> {
   try {
     const raw = await invoke<unknown>("native_omp_session_read", { path });
     if (typeof raw !== "string") throw new Error("omp session file read returned no text");
     return raw;
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export async function nativeOmpSessionItems(
+  path: string,
+  sessionId: string,
+): Promise<TranscriptItem[]> {
+  try {
+    const raw = await invoke<unknown>("native_omp_session_items", { path, sessionId });
+    if (!Array.isArray(raw)) throw new Error("omp session parse returned invalid items");
+    return raw as TranscriptItem[];
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export async function nativeOmpSessionPage(
+  path: string,
+  sessionId: string,
+  request?: TranscriptPageRequest,
+): Promise<TranscriptPage> {
+  try {
+    const raw = await invoke<unknown>("native_omp_session_page", {
+      path,
+      sessionId,
+      beforeId: request?.beforeId ?? null,
+      aroundId: request?.aroundId ?? null,
+    });
+    if (!raw || typeof raw !== "object" || !Array.isArray((raw as { items?: unknown }).items)) {
+      throw new Error("omp session page parse returned invalid page");
+    }
+    return raw as TranscriptPage;
   } catch (error) {
     throw parseNativeError(error);
   }

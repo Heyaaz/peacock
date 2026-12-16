@@ -152,6 +152,7 @@ export interface TranscriptProps {
 const REMEMBERED_SESSIONS = 24;
 const measuredRows = new Map<string, VirtualItem[]>();
 const NO_MEASUREMENTS: VirtualItem[] = [];
+const NO_DELIVERY_ATTEMPTS: readonly MessageDeliveryAttempt[] = [];
 const readingPositions = new Map<string, TranscriptViewportAnchor>();
 
 function rememberFor<T>(memory: Map<string, T>, sessionId: string, value: T): void {
@@ -217,7 +218,10 @@ export function Transcript({
   assistantKind,
 }: TranscriptProps) {
   const items = useMemo(
-    () => allItems.filter((item) => !isEmptyTodoSnapshot(item)),
+    () =>
+      allItems.some(isEmptyTodoSnapshot)
+        ? allItems.filter((item) => !isEmptyTodoSnapshot(item))
+        : allItems,
     [allItems],
   );
   const effectiveThoughtsExpanded = toolViewMode === "detailed" || thoughtsExpanded;
@@ -265,23 +269,32 @@ export function Transcript({
   const answeredSendRef = useRef(sentRequestToken);
 
   const attentionAttempts = useMemo(
-    () => deliveryAttempts.filter(deliveryAttemptNeedsAttention),
+    () =>
+      deliveryAttempts.length === 0
+        ? NO_DELIVERY_ATTEMPTS
+        : deliveryAttempts.filter(deliveryAttemptNeedsAttention),
     [deliveryAttempts],
   );
   const pendingWithoutEcho = useMemo(
     () =>
-      deliveryAttempts.filter(
-        (attempt) =>
-          !deliveryAttemptNeedsAttention(attempt) &&
-          !messageDeliveryRequestText(attempt.input),
-      ),
+      deliveryAttempts.length === 0
+        ? NO_DELIVERY_ATTEMPTS
+        : deliveryAttempts.filter(
+            (attempt) =>
+              !deliveryAttemptNeedsAttention(attempt) &&
+              !messageDeliveryRequestText(attempt.input),
+          ),
     [deliveryAttempts],
   );
   const renderedAttempts = useMemo(
-    () => [...attentionAttempts, ...pendingWithoutEcho],
+    () =>
+      attentionAttempts.length === 0 && pendingWithoutEcho.length === 0
+        ? NO_DELIVERY_ATTEMPTS
+        : [...attentionAttempts, ...pendingWithoutEcho],
     [attentionAttempts, pendingWithoutEcho],
   );
   const visibleItems = useMemo(() => {
+    if (attentionAttempts.length === 0) return items;
     return items.filter((item) => {
       if (item.kind !== "message" || item.role !== "user" || !item.id.startsWith("local-prompt-"))
         return true;
@@ -339,6 +352,7 @@ export function Transcript({
     if (resolved.stored) turnClockRef.current.set(sessionId, resolved.stored);
     else turnClockRef.current.delete(sessionId);
     const blocks = appendProgressBlock(grouped, withoutStatusLineWork(resolved.progress));
+    if (renderedAttempts.length === 0) return blocks;
     return [
       ...blocks,
       ...renderedAttempts.map((attempt) => ({
@@ -382,6 +396,11 @@ export function Transcript({
     if (!anchor || !foldCoversBlock(newest, anchor.key, visibleItems)) return;
     setFoldOpen(newest.id, true);
   }, [folds, setFoldOpen, visibleItems]);
+  const rowKeysRef = useRef<RowKeys | null>(null);
+  const rowKeys = nextRowKeys(rowKeysRef.current, rows);
+  rowKeysRef.current = rowKeys;
+  const rowIdentity = rowKeys.version;
+
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
     if (!scroller || (followingRef.current && !selectionHoldRef.current.held)) {
@@ -389,11 +408,7 @@ export function Transcript({
       return;
     }
     readAnchorRef.current = currentViewportAnchor(scroller, 0);
-  });
-
-  const rowKeysRef = useRef<RowKeys | null>(null);
-  const rowKeys = nextRowKeys(rowKeysRef.current, rows);
-  rowKeysRef.current = rowKeys;
+  }, [following, rowIdentity, sessionId]);
 
   const measuringInCommitRef = useRef(false);
   const [, forceRender] = useReducer((tick: number) => tick + 1, 0);
@@ -417,7 +432,6 @@ export function Transcript({
     overscan: 12,
   });
 
-  const rowIdentity = rowKeys.version;
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
     if (!scroller || !followingRef.current || scrolledAwayRef.current) return;
@@ -476,11 +490,14 @@ export function Transcript({
     if (saved && saved.width !== width) return;
     const top = layoutTopWithin(content, scroller);
     if (top === null) return;
+    const anchor = currentViewportAnchor(scroller, top);
     stableViewportRef.current = {
       width,
       follow: followingRef.current,
-      anchor: currentViewportAnchor(scroller, top),
+      anchor,
     };
+    if (!followingRef.current || selectionHoldRef.current.held)
+      readAnchorRef.current = anchor;
   }
 
   useEffect(() => {
@@ -545,11 +562,15 @@ export function Transcript({
       return;
     }
     if (rows.length === 0) return;
-    pendingReadingRef.current = null;
-    if (revealId !== undefined) return;
+    if (revealId !== undefined) {
+      pendingReadingRef.current = null;
+      return;
+    }
     const scroller = transcriptRef.current;
     const content = scroller?.querySelector<HTMLElement>(".transcript-window");
     const index = rows.findIndex((row) => row.id === pending.anchor.key);
+    if (index < 0 && (loadingPage || items.length === 0)) return;
+    pendingReadingRef.current = null;
     const windowTop = content && scroller ? layoutTopWithin(content, scroller) : null;
     const total = virtualizer.getTotalSize();
     const start = index < 0 ? undefined : virtualizer.measurementsCache[index]?.start;
@@ -567,7 +588,7 @@ export function Transcript({
       anchor: pending.anchor,
     };
     startResizeRestore();
-  }, [rows, sessionId, virtualizer]);
+  }, [items.length, loadingPage, rows, sessionId, virtualizer]);
 
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
@@ -810,7 +831,7 @@ export function Transcript({
             releaseResizeRestore();
             return;
           }
-          target = transcriptAnchorScrollTop(0, offset[0], anchor.offset);
+          target = transcriptAnchorScrollTop(windowTop, offset[0], anchor.offset);
           waiting = true;
         }
       }
@@ -1096,8 +1117,10 @@ export function Transcript({
       });
       selectionHoldRef.current = step.hold;
       if (step.hold.held) scrolledAwayRef.current = true;
-      if (step.hold.held && !was.held && transcriptRef.current)
+      if (step.hold.held && !was.held && transcriptRef.current) {
         lastScrollTopRef.current = transcriptRef.current.scrollTop;
+        readAnchorRef.current = currentViewportAnchor(transcriptRef.current, 0);
+      }
       if (step.hold.held) resumePendingRef.current = false;
       if (step.resume) {
         if (pointerDownRef.current) resumePendingRef.current = true;
@@ -1145,6 +1168,7 @@ export function Transcript({
     if (transcriptSelectionActive(selection, transcriptRef.current)) selection?.removeAllRanges();
     earlierRequestSessionRef.current = null;
     pendingPrependRef.current = null;
+    pendingReadingRef.current = null;
     cancelResizeRestore();
     followingRef.current = true;
     setFollowing(true);
@@ -1352,11 +1376,14 @@ export function Transcript({
             lastScrollTopRef.current = scrolled.scrollTop;
           }
           updateScrollFollowing();
-          if (!pendingReadingRef.current && scrolled) {
-            readingPositionRef.current =
-              followingRef.current && !scrolledAwayRef.current
-                ? null
-                : currentViewportAnchor(scrolled, 0);
+          if (!pendingReadingRef.current && restoreFrameRef.current === 0 && scrolled) {
+            const away = !followingRef.current || scrolledAwayRef.current;
+            const anchor = away
+              ? stableViewportRef.current?.anchor ?? currentViewportAnchor(scrolled, 0)
+              : null;
+            readingPositionRef.current = anchor;
+            if (away || selectionHoldRef.current.held) readAnchorRef.current = anchor;
+            else readAnchorRef.current = null;
           }
           scheduleTurnRead();
           const scroller = transcriptRef.current;

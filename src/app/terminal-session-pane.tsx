@@ -1,5 +1,5 @@
 import { Columns2, GitBranch, Rows2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { GitStatusSnapshot } from "../../shared/agent-contract";
 import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
@@ -42,8 +42,9 @@ function writeSplitRatio(ratio: number): void {
   }
 }
 
-export function TerminalSessionPane({
+function TerminalSessionPaneView({
   session,
+  visible = true,
   git = null,
   changedFiles = false,
   diffOpen = false,
@@ -68,6 +69,7 @@ export function TerminalSessionPane({
   onOpenFilePath?: (filePath: string) => void;
   extraPanel?: ReactNode;
   splitEnabled?: boolean;
+  visible?: boolean;
 }) {
   const [split, setSplitState] = useState<SplitDirection>(() => sessionSplits.get(session.id) ?? "none");
   const [splitRatio, setSplitRatio] = useState<number>(() => readSplitRatio());
@@ -199,7 +201,7 @@ export function TerminalSessionPane({
               key={session.id}
               session={session.id}
               cwd={session.workspace}
-              active
+              active={visible}
               hidden={false}
               onOpenUrl={onOpenUrl}
               onOpenFilePath={onOpenFilePath}
@@ -263,7 +265,7 @@ export function TerminalSessionPane({
               <TerminalView
                 key={`${session.id}:split`}
                 cwd={session.workspace}
-                active
+                active={visible}
                 hidden={false}
                 onOpenUrl={onOpenUrl}
                 onOpenFilePath={onOpenFilePath}
@@ -281,3 +283,5 @@ export function TerminalSessionPane({
     </main>
   );
 }
+
+export const TerminalSessionPane = memo(TerminalSessionPaneView);

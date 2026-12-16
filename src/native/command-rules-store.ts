@@ -129,6 +129,16 @@ export function createNativeCommandRulesStore(
 ): NativeCommandRulesStore {
   let projects: ProjectCommandRules[] | undefined;
   let loading: Promise<ProjectCommandRules[]> | undefined;
+  let mutation: Promise<unknown> = Promise.resolve();
+
+  const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = mutation.then(work, work);
+    mutation = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
 
   const ensureLoaded = async (): Promise<ProjectCommandRules[]> => {
     if (projects) return projects;
@@ -175,28 +185,35 @@ export function createNativeCommandRulesStore(
       return (current.find((entry) => entry.root === root)?.rules ?? []).map((rule) => ({ ...rule }));
     },
     async add(workspace, prefix, decision) {
-      const [current, root] = await Promise.all([ensureLoaded(), resolveRoot(workspace)]);
-      const project = current.find((entry) => entry.root === root);
-      const rules = project?.rules.filter((rule) => rule.prefix !== prefix) ?? [];
-      const next: ProjectCommandRules[] = [
-        ...current.filter((entry) => entry.root !== root),
-        {
-          root,
-          rules: [...rules, { tool: "bash", prefix, decision, createdAt: new Date().toISOString() }],
-        },
-      ];
-      return commit(next);
+      const normalized = normalizeRulePrefix(prefix);
+      if (!normalized) throw new Error("Command rule prefix is invalid");
+      return enqueue(async () => {
+        const [current, root] = await Promise.all([ensureLoaded(), resolveRoot(workspace)]);
+        const project = current.find((entry) => entry.root === root);
+        const rules = project?.rules.filter((rule) => rule.prefix !== normalized) ?? [];
+        const next: ProjectCommandRules[] = [
+          ...current.filter((entry) => entry.root !== root),
+          {
+            root,
+            rules: [...rules, { tool: "bash", prefix: normalized, decision, createdAt: new Date().toISOString() }],
+          },
+        ];
+        return commit(next);
+      });
     },
     async remove(root, prefix) {
-      const current = await ensureLoaded();
-      const next = current
-        .map((project) =>
-          project.root === root
-            ? { ...project, rules: project.rules.filter((rule) => rule.prefix !== prefix) }
-            : project,
-        )
-        .filter((project) => project.rules.length > 0);
-      return commit(next);
+      const normalized = normalizeRulePrefix(prefix) ?? prefix;
+      return enqueue(async () => {
+        const current = await ensureLoaded();
+        const next = current
+          .map((project) =>
+            project.root === root
+              ? { ...project, rules: project.rules.filter((rule) => rule.prefix !== normalized) }
+              : project,
+          )
+          .filter((project) => project.rules.length > 0);
+        return commit(next);
+      });
     },
   };
 }

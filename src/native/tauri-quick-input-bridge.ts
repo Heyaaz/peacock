@@ -265,11 +265,20 @@ export function createTauriQuickInputBridge(
       let active = true;
       let stop: UnlistenFn | undefined;
       void listenNative(() => {
-        if (active) listener();
-      }).then((unlisten) => {
-        if (active) stop = unlisten;
-        else unlisten();
-      });
+        if (!active) return;
+        try {
+          listener();
+        } catch (error) {
+          console.error("Quick Input shown listener failed", error);
+        }
+      })
+        .then((unlisten) => {
+          if (active) stop = unlisten;
+          else unlisten();
+        })
+        .catch((error: unknown) => {
+          console.error("Quick Input shown listener could not be registered", error);
+        });
       return () => {
         active = false;
         stop?.();

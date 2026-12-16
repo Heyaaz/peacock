@@ -89,22 +89,39 @@ fn new_id(prefix: &str) -> String {
 }
 
 fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
-    let temporary = path.with_extension(format!("tmp-{}", new_id("")));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("data");
+    for _ in 0..8 {
+        let mut random = [0u8; 8];
+        getrandom::getrandom(&mut random)
+            .map_err(|error| format!("temporary file name: {error}"))?;
+        let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let temporary = parent.join(format!(
+            ".{file_name}.{}.{nonce}.tmp",
+            std::process::id()
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("write temporary file: {error}")),
+        };
+        if let Err(error) = file.write_all(text.as_bytes()).and_then(|_| fs::rename(&temporary, path)) {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("replace file: {error}"));
+        }
+        return Ok(());
     }
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| format!("write temporary file: {error}"))?;
-    if let Err(error) = file.write_all(text.as_bytes()).and_then(|_| fs::rename(&temporary, path)) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("replace file: {error}"));
-    }
-    Ok(())
+    Err("write temporary file: could not allocate a unique temporary file".into())
 }
 
 fn read_defs(dir: &Path) -> Result<Vec<Value>, String> {
@@ -389,6 +406,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
+#[cfg(not(unix))]
 fn date_binary() -> &'static str {
     if Path::new("/bin/date").is_file() {
         "/bin/date"
@@ -397,6 +415,7 @@ fn date_binary() -> &'static str {
     }
 }
 
+#[cfg(not(unix))]
 fn run_date(args: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new(date_binary())
         .args(args)
@@ -422,6 +441,30 @@ struct LocalNow {
     second: u32,
 }
 
+#[cfg(unix)]
+fn local_now() -> Result<LocalNow, String> {
+    let epoch_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("system clock unavailable: {error}"))?
+        .as_secs() as i64;
+    let time = epoch_secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let converted = unsafe { libc::localtime_r(&time, &mut tm) };
+    if converted.is_null() {
+        return Err("local time conversion failed".into());
+    }
+    Ok(LocalNow {
+        epoch_secs,
+        year: i64::from(tm.tm_year) + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        second: tm.tm_sec as u32,
+    })
+}
+
+#[cfg(not(unix))]
 fn local_now() -> Result<LocalNow, String> {
     let text = run_date(&["+%s|%Y|%m|%d|%H|%M|%S|%w"])?;
     let parts: Vec<&str> = text.split('|').collect();
@@ -449,6 +492,24 @@ fn local_now() -> Result<LocalNow, String> {
     })
 }
 
+#[cfg(unix)]
+fn local_to_epoch(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> Result<i64, String> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = (year - 1900) as libc::c_int;
+    tm.tm_mon = (month as libc::c_int) - 1;
+    tm.tm_mday = day as libc::c_int;
+    tm.tm_hour = hour as libc::c_int;
+    tm.tm_min = minute as libc::c_int;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    let epoch = unsafe { libc::mktime(&mut tm) };
+    if epoch == -1 {
+        return Err("local time conversion returned an invalid epoch".into());
+    }
+    Ok(epoch as i64)
+}
+
+#[cfg(not(unix))]
 fn local_to_epoch(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> Result<i64, String> {
     let civil = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:00");
     let text = if cfg!(target_os = "macos") {
@@ -1081,6 +1142,7 @@ async fn prune_launchd(dir: &Path, defs: &[Value]) {
 
 pub async fn resync_all(app: &AppHandle) -> Result<usize, String> {
     let dir = automation_dir(app)?;
+    let _guard = lock_definitions(&dir, DEFINITIONS_LOCK_WAIT_MS).await?;
     let defs = read_defs(&dir)?;
     for item in &defs {
         if let Err(error) = sync_launchd(&dir, item).await {
@@ -1906,6 +1968,7 @@ fn normalize_item(item: &mut Value, creating: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn native_automation_list(app: AppHandle) -> Result<Vec<Value>, String> {
     let dir = automation_dir(&app)?;
+    let _guard = lock_definitions(&dir, DEFINITIONS_LOCK_WAIT_MS).await?;
     let mut defs = read_defs(&dir)?;
     for item in &defs {
         if let Err(error) = sync_launchd(&dir, item).await {

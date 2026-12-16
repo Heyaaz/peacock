@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Wifi } from "lucide-react";
 import {
+  readPairingCodeFromHash,
   remoteClientStatusLabel,
   type RemoteAccessBridge,
   type RemoteClientStatus,
 } from "../../shared/remote-protocol";
-import { readPairingCodeFromHash } from "../remote/client";
 import { PeacockMark, PeacockWordmark } from "./peacock-mark";
 import { t } from "../i18n";
 

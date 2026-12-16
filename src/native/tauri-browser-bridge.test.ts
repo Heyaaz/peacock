@@ -18,6 +18,8 @@ function fixture(setup: BridgeSetup = {}) {
   let stateHandler: ((payload: unknown) => void) | undefined;
   let cdpHandler: ((payload: unknown) => void) | undefined;
   let personInputHandler: ((payload: unknown) => void) | undefined;
+  let nativeListenCount = 0;
+  let nativeUnlistenCount = 0;
   let focused = setup.focused ?? false;
   let focusChecks = 0;
   const notices: DesktopNotice[] = [];
@@ -64,8 +66,12 @@ function fixture(setup: BridgeSetup = {}) {
     return undefined;
   });
   const listenNative = async (handler: (payload: unknown) => void): Promise<UnlistenFn> => {
+    nativeListenCount += 1;
     stateHandler = handler;
-    return () => undefined;
+    return () => {
+      nativeUnlistenCount += 1;
+      if (stateHandler === handler) stateHandler = undefined;
+    };
   };
   const listenCdpEvents = async (handler: (payload: unknown) => void): Promise<UnlistenFn> => {
     cdpHandler = handler;
@@ -144,6 +150,8 @@ function fixture(setup: BridgeSetup = {}) {
     emitPersonInput: (payload: unknown) => personInputHandler?.(payload),
     emitState: (payload: unknown) => stateHandler?.(payload),
     emitCdp: (payload: unknown) => cdpHandler?.(payload),
+    nativeListenCount: () => nativeListenCount,
+    nativeUnlistenCount: () => nativeUnlistenCount,
   };
 }
 
@@ -577,6 +585,69 @@ describe("tauri browser bridge help notification cleanup", () => {
     const message = await f.until(() => f.logs.find((line) => line.includes("withdraw failed")));
     expect(message).toContain("center unavailable");
     expect(states.at(-1)?.agentControl).toMatchObject({ control: "agent" });
+    await f.bridge.revoke("pane-1");
+  });
+});
+
+describe("tauri browser bridge shared state listener", () => {
+  it("shares one native listener and keeps processing page events without subscribers", async () => {
+    const f = fixture();
+    expect(f.nativeListenCount()).toBe(1);
+    f.emitState(paneState);
+    await f.bridge.issueGrant("pane-1", "Coding agent");
+    const sessionId = await attachClient(f, 5, 1);
+    await sendCdp(f, 5, { id: 30, method: "Page.enable", sessionId, params: {} });
+    const first: Array<Record<string, unknown>> = [];
+    const second: Array<Record<string, unknown>> = [];
+    const offFirst = f.bridge.onState((state) =>
+      first.push(state as unknown as Record<string, unknown>),
+    );
+    const offSecond = f.bridge.onState((state) =>
+      second.push(state as unknown as Record<string, unknown>),
+    );
+    expect(f.nativeListenCount()).toBe(1);
+    await Promise.resolve();
+    f.emitState(paneState);
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    offFirst();
+    expect(f.nativeUnlistenCount()).toBe(0);
+    f.emitState({ ...paneState, title: "Still shared" });
+    expect(second).toHaveLength(2);
+    offSecond();
+    expect(f.nativeUnlistenCount()).toBe(0);
+    f.emitState({ ...paneState, url: "https://example.org/spa", loading: true });
+    const frame = f.writes
+      .map((write) => write.message)
+      .find(
+        (message) =>
+          message.method === "Page.frameNavigated" &&
+          (message.params as { frame?: { url?: string } } | undefined)?.frame?.url ===
+            "https://example.org/spa",
+      );
+    expect(frame).toBeDefined();
+    expect(f.nativeListenCount()).toBe(1);
+    await f.bridge.revoke("pane-1");
+  });
+
+  it("emits a default execution context after Runtime.enable", async () => {
+    const f = fixture();
+    const { sessionId } = await startSession(f);
+    await sendCdp(f, 5, { id: 50, method: "Runtime.enable", sessionId, params: {} });
+    const created = f.writes
+      .map((write) => write.message)
+      .find((message) => message.method === "Runtime.executionContextCreated");
+    expect(created).toMatchObject({
+      sessionId,
+      params: {
+        context: {
+          id: 1,
+          origin: "https://example.com",
+          name: "",
+          auxData: { isDefault: true, type: "default", frameId: "main" },
+        },
+      },
+    });
     await f.bridge.revoke("pane-1");
   });
 });

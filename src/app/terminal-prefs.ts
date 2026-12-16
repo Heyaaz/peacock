@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalThemeColors } from "@wterm/core";
 import type { ResolvedTheme } from "../theme";
+import { TERMINAL_OPTIONS } from "./terminal-ghostty";
 
 export type TerminalThemePresetId =
   | "auto"
@@ -31,7 +32,7 @@ export const TERMINAL_PADDING_MAX = 16;
 
 export const DEFAULT_TERMINAL_APPEARANCE: Readonly<TerminalAppearancePrefs> = {
   themePreset: "auto",
-  fontSize: 14,
+  fontSize: TERMINAL_OPTIONS.fontSize,
   lineHeight: 1.15,
   padding: 8,
 };
@@ -158,8 +159,8 @@ export const TERMINAL_THEME_PRESETS: Record<Exclude<TerminalThemePresetId, "auto
     selectionBackground: "#d7e9ee",
     selectionForeground: "#263e49",
     palette: [
-      "#263e49", "#c23b3b", "#197453", "#86540c", "#2f6fbe", "#7c3aed", "#096f79", "#d7e9ee",
-      "#526b76", "#dc2626", "#15803d", "#a16207", "#1d4ed8", "#9333ea", "#0e7490", "#ffffff",
+      "#263e49", "#c23b3b", "#197453", "#86540c", "#2f6fbe", "#7c3aed", "#096f79", "#5d7480",
+      "#526b76", "#dc2626", "#15803d", "#a16207", "#1d4ed8", "#9333ea", "#0e7490", "#13262e",
     ],
   }),
   midnight: buildPreset({

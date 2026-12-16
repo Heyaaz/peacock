@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AgentCommand, AgentConfigOption, AgentEvent, AgentSession, BackendConnection, TranscriptItem } from "../backend/types";
+import { eventSessionId } from "../../shared/agent-contract";
 import type { MessageDeliveryTracker } from "../message-delivery";
 import { discoveryRevisionIsFresh, cacheTranscript, updateTranscriptItem } from "../transcript-utils";
 import { mergeTranscriptTail } from "../transcript-pages";
@@ -56,6 +57,11 @@ export function createBackendEventHandler(
     onTurnCompleted,
   } = context;
   return (event: AgentEvent) => {
+    if ("revision" in event && typeof event.revision === "string") {
+      const sessionId = eventSessionId(event);
+      if (sessionId && tracksTranscriptSession(sessionId))
+        transcriptRevisionsRef.current.set(sessionId, event.revision);
+    }
     if (event.type === "connection.updated") {
       setConnection(event.connection);
     } else if (event.type === "session.created") {

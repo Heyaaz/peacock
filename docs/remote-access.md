@@ -94,14 +94,10 @@ Another computer's terminals (opt-in, off by default):
 - The host log records each live view's opening and closing (device, session,
   computer, time, characters in and out), never what was typed or shown.
 
-The host confirmation is drawn in the app's style but owned by the main
-process (`electron/confirm-overlay.ts`): a separate window over Peacock with
-JavaScript off, whose two buttons submit to a URL that never loads; the main
-process reads the answer from the navigation it cancels. The renderer can ask
-for it but cannot answer it. Sidebar delete and hide ask first through
-`confirmSessionRemoval`, so the row leaves only after the user agrees, and the
-delete itself then reuses that answer once (`IpcSecurity.preauthorize`) instead
-of asking twice.
+The host confirmation uses the native Tauri dialog (`src/native/native-confirm.ts`),
+backed by the dialog plugin, so the renderer can ask for it but cannot answer it
+directly. Sidebar delete and hide ask first through `confirmSessionRemoval`, so
+the row leaves only after the user agrees.
 
 Security shape:
 
@@ -212,7 +208,7 @@ flowchart LR
   relay["Your relay<br/>(on your tailnet)"]
   subgraph other["Another Mac (e.g. an Air)"]
     peer["Peacock<br/>(accepting connections)"]
-    hc["herdr-core (hc)<br/>its shells"]
+    hc["native terminal host<br/>its shells"]
   end
   pushsvc["Apple / Google<br/>push service"]
 
@@ -296,18 +292,18 @@ many sessions) is bounded only by the relay and the machines themselves.
 
 | What | Limit | When it is reached | Why | Where |
 | --- | --- | --- | --- | --- |
-| Other computers in 기기 연결 | none | — | Each one is a relay connection only while in use | `electron/mesh/mesh-store.ts` |
-| Computers a phone may open shells on | 64 | Extra entries are dropped when the setting is read | Keeps a hand-edited settings file bounded | `MAX_TERMINAL_MACHINES`, `electron/remote/settings.ts` |
-| Paired phones and browsers | 24 | A new pairing is refused: remove one first | Each is a standing credential; the list should stay reviewable | `MAX_DEVICES`, `electron/remote/devices.ts` |
-| Phone pairing code | 5 minutes, one use | The code stops working; make a new one | A code shown on screen should not outlive the moment | `PAIRING_TTL_MS`, `electron/remote/devices.ts` |
-| Wrong pairing codes | 8 per address, 40 in all, per 5 minutes | Further tries are refused until the window passes | Makes guessing a code impractical | `electron/remote/devices.ts` |
+| Other computers in 기기 연결 | none | — | Each one is a relay connection only while in use | `src/native/tauri-mesh-store.ts` |
+| Computers a phone may open shells on | 64 | Extra entries are dropped when the setting is read | Keeps a hand-edited settings file bounded | `MAX_TERMINAL_MACHINES`, `src-tauri/src/remote.rs` |
+| Paired phones and browsers | 24 | A new pairing is refused: remove one first | Each is a standing credential; the list should stay reviewable | `MAX_DEVICES`, `src-tauri/src/remote.rs` |
+| Phone pairing code | 5 minutes, one use | The code stops working; make a new one | A code shown on screen should not outlive the moment | `PAIRING_TTL_MS`, `src-tauri/src/remote.rs` |
+| Wrong pairing codes | 8 per address, 40 in all, per 5 minutes | Further tries are refused until the window passes | Makes guessing a code impractical | `src-tauri/src/remote.rs` |
 | Computer-to-computer code | 10 minutes | Make a new one | Same as above | 기기 추가 → 다른 컴퓨터 |
-| Push subscriptions | 4 per device | A fifth replaces the oldest | A reinstalled app gets a new endpoint; old ones lapse | `MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE`, `electron/remote/push.ts` |
-| Undelivered notification kept | 6 hours | The push service drops it | A turn that ended hours ago is still worth hearing about, a day later is not | `electron/remote/push.ts` |
-| Live terminal views | 2 per device, 8 on the host | `429`; close one first | Each is a live attach over the relay | `electron/remote/server.ts` |
-| A phone that stops reading a live view | 30 seconds | The view is closed | The terminal's output waits for a stalled phone and is never dropped | `electron/remote/server.ts` |
-| Terminal input | 64 KB a request; 64K characters and 40 requests a second, per device and terminal | refused (`413` or `429`), nothing is typed | A paste can not flood the other computer | `electron/remote/server.ts` |
-| New sessions from a phone | 5 a minute per device; none while 16 sessions are working | The request fails with a reason | A stuck button or script can not start dozens of agents | `electron/remote/session-control.ts` |
+| Push subscriptions | 4 per device | A fifth replaces the oldest | A reinstalled app gets a new endpoint; old ones lapse | `MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE`, `src/native/native-remote-push.ts` |
+| Undelivered notification kept | 6 hours | The push service drops it | A turn that ended hours ago is still worth hearing about, a day later is not | `src-tauri/src/remote/push.rs` |
+| Live terminal views | 2 per device, 8 on the host | `429`; close one first | Each is a live attach over the relay | `src-tauri/src/remote/terminals.rs` |
+| A phone that stops reading a live view | 30 seconds | The view is closed | The terminal's output waits for a stalled phone and is never dropped | `src-tauri/src/remote/terminals.rs` |
+| Terminal input | 64 KB a request; 64K characters and 40 requests a second, per device and terminal | refused (`413` or `429`), nothing is typed | A paste can not flood the other computer | `src-tauri/src/remote/terminals.rs` |
+| New sessions from a phone | 5 a minute per device; none while 16 sessions are working | The request fails with a reason | A stuck button or script can not start dozens of agents | `src-tauri/src/remote.rs` |
 | A file read from a phone | 8 MB | Refused | Matches the desktop file panel | `REMOTE_FILE_MAX_BYTES`, `shared/remote-mobile.ts` |
 | A search from a phone | 200 characters; 40 rows (20 sessions) | The query is refused / the list is cut | Keeps one search cheap for the host | `shared/remote-mobile.ts` |
 

@@ -795,7 +795,7 @@ export const Composer = memo(function Composer({
 
   useClosePopovers(composerRef, setWorkspaceOpen, setConfigMenu);
 
-  useAppShellFileDrop(composerRef, setDragActive, addDroppedAttachments);
+  useAppShellFileDrop(composerRef, setDragActive, addDroppedAttachments, setAttachmentError, readOnly);
 
 
   const releasePendingQueue = useCallback(async (): Promise<void> => {

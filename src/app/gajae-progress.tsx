@@ -7,12 +7,13 @@ import {
   type TurnApproval,
   type TurnClock,
 } from "../transcript-utils";
-import { memo, useContext, useEffect, useState } from "react";
+import { memo, useContext, useState } from "react";
 import { t, useLanguage } from "../i18n";
 import { LoginHintContext } from "./login-hint";
 import { formatDuration, isCompactingLabel } from "./format";
 import type { SessionRetry } from "../backend/types";
 import { ApprovalDecisionContext } from "./use-approval-choice";
+import { useClockTick } from "./use-clock-tick";
 
 function WorkingMeta({
   clock,
@@ -23,11 +24,7 @@ function WorkingMeta({
   activityAt: number;
   queuedMessage: boolean;
 }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const now = useClockTick(true, 1000);
   const idle = now - activityAt;
   const parts = [formatDuration(elapsedTurnMs(clock, now))];
   if (idle >= QUIET_AFTER_MS) parts.push(t`마지막 활동 ${formatDuration(idle)} 전`);
@@ -44,12 +41,8 @@ function RetryMeta({
   onControl?: (action: "now" | "abort") => void;
   retryNow: boolean;
 }) {
-  const [now, setNow] = useState(() => Date.now());
+  const now = useClockTick(true, 1000);
   const [sent, setSent] = useState<string>();
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
   const key = `${retry.attempt}:${retry.retryAt}`;
   const remaining = retry.retryAt - now;
   const parts = [

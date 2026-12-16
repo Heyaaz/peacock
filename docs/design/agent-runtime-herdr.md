@@ -1,5 +1,7 @@
 # 설계안: 범용 에이전트 런타임 (herdr-core 도입)
 
+> 역사 문서: 이 설계는 이전 Electron + herdr-core 구조를 기준으로 작성됐다. 현재 앱은 Tauri/Rust 호스트(`src-tauri/`)와 영구 터미널 호스트(`src-tauri/src/terminal.rs`)를 사용하며, 아래의 Electron/node-pty/herdr-core 구조와 경로는 현재 구현 설명이 아니다.
+
 상태: v3 (2026-11-24, fable-advisor 검토 + P0.5 스파이크 반영, 실측: [spike-results.md](spike-results.md)) · 대상: gajae-bot (dev 기준) · 이름 변경은 범위 밖
 
 ## 1. 목표 / 비목표

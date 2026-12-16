@@ -482,22 +482,7 @@ async fn eval_async_json(webview: &Webview, script: String) -> CdpResult<Value> 
     }
 }
 
-async fn eval_async_ok(webview: &Webview, script: String) -> CdpResult<Value> {
-    let parsed = eval_async_json(webview, script).await?;
-    if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
-        return Ok(parsed.get("value").cloned().unwrap_or(Value::Null));
-    }
-    Err(failure(
-        -32000,
-        parsed
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("browser page script failed"),
-    ))
-}
-
-const RUNTIME_EVAL: &str = r#"(async function () {
-  var store = function (value) {
+const RUNTIME_HELPERS: &str = r#"  var store = function (value) {
     if (value === null) return undefined;
     if (typeof value !== "object" && typeof value !== "function") return undefined;
     var objects = window.__peacockCdpObjects || (window.__peacockCdpObjects = new Map());
@@ -507,46 +492,64 @@ const RUNTIME_EVAL: &str = r#"(async function () {
     objects.set(key, value);
     return "peacock-obj:" + key;
   };
-  try {
-    var value = await (0, eval)(__EXPR__);
+  var remote = function (value, byValue) {
+    if (value === null) return { type: "object", subtype: "null", value: null };
     var type = typeof value;
-    if (type === "undefined") return JSON.stringify({ ok: true, value: { type: "undefined" } });
-    if (type === "number" && !Number.isFinite(value)) return JSON.stringify({ ok: true, value: { type: "number", unserializableValue: String(value) } });
-    if (type === "bigint") return JSON.stringify({ ok: true, value: { type: "bigint", unserializableValue: String(value) } });
-    if (type === "function" || type === "symbol") {
-      var objectId = store(value);
-      return JSON.stringify({ ok: true, value: { type: type, description: String(value), ...(objectId ? { objectId: objectId } : {}) } });
+    if (type === "undefined") return { type: "undefined" };
+    if (type === "number" && !Number.isFinite(value)) return { type: "number", unserializableValue: String(value) };
+    if (type === "bigint") return { type: "bigint", unserializableValue: String(value) };
+    if (type === "string") return { type: "string", value: value };
+    if (type === "boolean") return { type: "boolean", value: value };
+    if (type === "number") return { type: "number", value: value };
+    if (type === "symbol") return { type: "symbol", description: String(value) };
+    if (type === "function") {
+      var functionId = store(value);
+      return { type: "function", className: "Function", description: String(value), ...(functionId ? { objectId: functionId } : {}) };
     }
-    if (__BY_VALUE__ === true) {
+    if (byValue) {
       var json = null;
-      try { json = value === undefined ? null : JSON.parse(JSON.stringify(value)); } catch (error) { json = String(value); }
-      return JSON.stringify({ ok: true, value: { type: type, value: json } });
+      try { json = JSON.parse(JSON.stringify(value)); } catch (error) { json = String(value); }
+      return { type: type, value: json };
     }
+    var subtype = value instanceof Promise ? "promise" : (value instanceof Error ? "error" : undefined);
+    var description = subtype === "promise" ? "Promise" : String(value);
+    var className = subtype === "promise" ? "Promise" : (subtype === "error" ? (value.name || "Error") : undefined);
     var objectId = store(value);
-    if (objectId) return JSON.stringify({ ok: true, value: { type: type, description: String(value), objectId: objectId } });
-    return JSON.stringify({ ok: true, value: { type: type, value: value } });
+    return { type: type, ...(subtype ? { subtype: subtype } : {}), ...(className ? { className: className } : {}), description: description, ...(objectId ? { objectId: objectId } : {}) };
+  };
+  var errorDetails = function (error) {
+    var name = error && error.name ? String(error.name) : "Error";
+    var message = error && error.message !== undefined ? String(error.message) : String(error);
+    var description = error && error.stack ? String(error.stack) : name + ": " + message;
+    var exception = { type: typeof error, ...(error && typeof error === "object" ? { subtype: "error", className: name } : {}), ...(typeof error === "string" ? { value: error } : {}), description: description };
+    if (error !== null && (typeof error === "object" || typeof error === "function")) {
+      var oid = store(error);
+      if (oid) exception.objectId = oid;
+    }
+    return { exceptionId: 1, text: "Uncaught", lineNumber: 0, columnNumber: 0, exception: exception, stackTrace: { callFrames: [] } };
+  };
+"#;
+
+const RUNTIME_EVAL: &str = r#"(async function () {
+__HELPERS__
+  try {
+    var value = __AWAIT__(__EXPR__);
+    return JSON.stringify({ ok: true, value: remote(value, __BY_VALUE__) });
   } catch (error) {
-    return JSON.stringify({ ok: false, error: String(error && error.stack || error) });
+    var details = errorDetails(error);
+    return JSON.stringify({ ok: false, error: details.exception.description, exceptionDetails: details });
   }
 })()"#;
 
 const RUNTIME_CALL: &str = r#"(async function () {
-  var store = function (value) {
-    if (value === null) return undefined;
-    if (typeof value !== "object" && typeof value !== "function") return undefined;
-    var objects = window.__peacockCdpObjects || (window.__peacockCdpObjects = new Map());
-    var seq = (window.__peacockCdpObjectSeq || 0) + 1;
-    window.__peacockCdpObjectSeq = seq;
-    var key = String(seq);
-    objects.set(key, value);
-    return "peacock-obj:" + key;
-  };
+__HELPERS__
   var resolve = function (id) {
     if (typeof id !== "string") throw new Error("invalid object id");
     if (id.indexOf("peacock-node:") === 0) {
       var nodes = window.__peacockCdpNodes || (window.__peacockCdpNodes = new Map());
-      nodes.set(1, document);
-      var node = nodes.get(Number(id.slice("peacock-node:".length)));
+      var nodeId = Number(id.slice("peacock-node:".length));
+      if (nodeId === 1) nodes.set(1, document);
+      var node = nodes.get(nodeId);
       if (!node) throw new Error("node not found");
       return node;
     }
@@ -562,23 +565,23 @@ const RUNTIME_CALL: &str = r#"(async function () {
     var rawArgs = __ARGS__;
     var args = rawArgs.map(function (arg) {
       if (arg && typeof arg === "object" && typeof arg.objectId === "string") return resolve(arg.objectId);
+      if (arg && typeof arg === "object" && "unserializableValue" in arg) {
+        var raw = String(arg.unserializableValue);
+        if (raw === "NaN") return NaN;
+        if (raw === "Infinity") return Infinity;
+        if (raw === "-Infinity") return -Infinity;
+        if (raw === "-0") return -0;
+        return BigInt(raw);
+      }
       return arg && typeof arg === "object" && "value" in arg ? arg.value : arg;
     });
-    var fn = (0, eval)("(" + __FN__ + ")");
+    var fn = (__FN__);
     var self = __OBJECT__ ? resolve(__OBJECT__) : undefined;
-    var value = await fn.apply(self, args);
-    var type = typeof value;
-    if (type === "undefined") return JSON.stringify({ ok: true, value: { type: "undefined" } });
-    if (__BY_VALUE__ === true) {
-      var json = null;
-      try { json = value === undefined ? null : JSON.parse(JSON.stringify(value)); } catch (error) { json = String(value); }
-      return JSON.stringify({ ok: true, value: { type: type, value: json } });
-    }
-    var objectId = store(value);
-    if (objectId) return JSON.stringify({ ok: true, value: { type: type, description: String(value), objectId: objectId } });
-    return JSON.stringify({ ok: true, value: { type: type, value: value } });
+    var value = __AWAIT__fn.apply(self, args);
+    return JSON.stringify({ ok: true, value: remote(value, __BY_VALUE__) });
   } catch (error) {
-    return JSON.stringify({ ok: false, error: String(error && error.stack || error) });
+    var details = errorDetails(error);
+    return JSON.stringify({ ok: false, error: details.exception.description, exceptionDetails: details });
   }
 })()"#;
 
@@ -591,15 +594,68 @@ const PAGE_SCRIPT: &str = r#"(function () {
 })()"#;
 
 fn page_script(body: &str) -> String {
-    PAGE_SCRIPT.replace("__BODY__", body)
+    fill(PAGE_SCRIPT, &[("__BODY__", body)])
 }
 
 fn fill(template: &str, replacements: &[(&str, &str)]) -> String {
-    let mut output = template.to_string();
-    for (key, value) in replacements {
-        output = output.replace(key, value);
+    let mut output = String::with_capacity(template.len() + 64);
+    let mut rest = template;
+    'outer: while !rest.is_empty() {
+        for (key, value) in replacements {
+            if !key.is_empty() && rest.starts_with(key) {
+                output.push_str(value);
+                rest = &rest[key.len()..];
+                continue 'outer;
+            }
+        }
+        let character = rest.chars().next().unwrap();
+        output.push(character);
+        rest = &rest[character.len_utf8()..];
     }
     output
+}
+
+fn runtime_script(
+    template: &str,
+    await_promise: bool,
+    by_value: bool,
+    extra: &[(&str, &str)],
+) -> String {
+    let mut replacements: Vec<(&str, &str)> = vec![
+        ("__HELPERS__", RUNTIME_HELPERS),
+        ("__AWAIT__", if await_promise { "await " } else { "" }),
+        ("__BY_VALUE__", if by_value { "true" } else { "false" }),
+    ];
+    replacements.extend_from_slice(extra);
+    fill(template, &replacements)
+}
+
+fn runtime_result(parsed: Value) -> CdpResult<Value> {
+    if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({
+            "result": parsed.get("value").cloned().unwrap_or(Value::Null)
+        }));
+    }
+    if let Some(details) = parsed.get("exceptionDetails").cloned() {
+        let exception = details.get("exception").cloned().unwrap_or_else(|| {
+            json!({
+                "type": "object",
+                "subtype": "error",
+                "description": parsed.get("error").cloned().unwrap_or(Value::Null)
+            })
+        });
+        return Ok(json!({
+            "result": exception,
+            "exceptionDetails": details
+        }));
+    }
+    Err(failure(
+        -32000,
+        parsed
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("browser page script failed"),
+    ))
 }
 
 const DOM_PREFIX: &str = r#"var nodes = window.__peacockCdpNodes || (window.__peacockCdpNodes = new Map());
@@ -614,7 +670,8 @@ const DOM_PREFIX: &str = r#"var nodes = window.__peacockCdpNodes || (window.__pe
       return seq;
     }
     function lookup(id) {
-      var node = nodes.get(Number(id));
+      var key = Number(id) === 0 ? 1 : Number(id);
+      var node = nodes.get(key);
       if (!node) throw new Error("node not found");
       return node;
     }
@@ -629,10 +686,14 @@ const DOM_PREFIX: &str = r#"var nodes = window.__peacockCdpNodes || (window.__pe
         nodeValue: node.nodeValue || "",
         childNodeCount: node.childNodes ? node.childNodes.length : 0
       };
+      if (node.nodeType === 9) {
+        out.documentURL = location.href;
+        out.baseURL = location.href;
+        out.xmlVersion = "";
+      }
       if (el) {
         out.attributes = Array.from(el.attributes).flatMap(function (attr) { return [attr.name, attr.value]; });
         out.frameId = "main";
-        out.contentDocument = {};
       }
       return out;
     }
@@ -655,6 +716,31 @@ fn string_param(params: &Value, key: &str) -> Option<String> {
         .get(key)
         .and_then(Value::as_str)
         .map(ToString::to_string)
+}
+
+fn bool_param(params: &Value, key: &str) -> bool {
+    params
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn dom_node_id(params: &Value) -> CdpResult<u64> {
+    if let Some(node_id) = params.get("nodeId").and_then(Value::as_u64) {
+        return Ok(node_id);
+    }
+    if let Some(node_id) = params.get("backendNodeId").and_then(Value::as_u64) {
+        return Ok(node_id);
+    }
+    if let Some(object_id) = string_param(params, "objectId") {
+        if let Some(rest) = object_id.strip_prefix("peacock-node:") {
+            return rest
+                .parse::<u64>()
+                .map_err(|_| failure(-32602, "Invalid node id"));
+        }
+        return Err(failure(-32602, "Invalid node id"));
+    }
+    Ok(1)
 }
 
 async fn execute_command(
@@ -685,26 +771,24 @@ async fn execute_command(
             }
             Ok(json!({ "sessionId": format!("native-session-{id}") }))
         }
-        "Target.detachFromTarget" => Ok(json!({})),
+        "Target.detachFromTarget" | "Target.setAutoAttach" => Ok(json!({})),
         "Runtime.evaluate" => {
             let expression = string_param(&values, "expression")
                 .ok_or_else(|| failure(-32602, "Runtime.evaluate requires an expression"))?;
-            let encoded = serde_json::to_string(&expression)
-                .map_err(|_| failure(-32000, "invalid evaluate expression"))?;
-            let by_value = values
-                .get("returnByValue")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let script = RUNTIME_EVAL
-                .replace("__EXPR__", &encoded)
-                .replace("__BY_VALUE__", if by_value { "true" } else { "false" });
-            eval_async_ok(webview, script).await.map(|remote| json!({ "result": remote }))
+            let by_value = bool_param(&values, "returnByValue");
+            let await_promise = bool_param(&values, "awaitPromise");
+            let script = runtime_script(
+                RUNTIME_EVAL,
+                await_promise,
+                by_value,
+                &[("__EXPR__", &expression)],
+            );
+            let parsed = eval_async_json(webview, script).await?;
+            runtime_result(parsed)
         }
         "Runtime.callFunctionOn" => {
             let declaration = string_param(&values, "functionDeclaration")
                 .ok_or_else(|| failure(-32602, "Runtime.callFunctionOn requires a functionDeclaration"))?;
-            let encoded = serde_json::to_string(&declaration)
-                .map_err(|_| failure(-32000, "invalid function declaration"))?;
             let args = values.get("arguments").cloned().unwrap_or_else(|| json!([]));
             if !args.is_array() {
                 return Err(failure(-32602, "Runtime.callFunctionOn arguments must be an array"));
@@ -712,22 +796,101 @@ async fn execute_command(
             let object = string_param(&values, "objectId")
                 .map(|value| serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string()))
                 .unwrap_or_else(|| "null".to_string());
-            let by_value = values
-                .get("returnByValue")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let script = RUNTIME_CALL
-                .replace("__FN__", &encoded)
-                .replace("__ARGS__", &args.to_string())
-                .replace("__OBJECT__", &object)
-                .replace("__BY_VALUE__", if by_value { "true" } else { "false" });
-            eval_async_ok(webview, script).await.map(|remote| json!({ "result": remote }))
+            let by_value = bool_param(&values, "returnByValue");
+            let await_promise = bool_param(&values, "awaitPromise");
+            let args_json = args.to_string();
+            let script = runtime_script(
+                RUNTIME_CALL,
+                await_promise,
+                by_value,
+                &[
+                    ("__FN__", &declaration),
+                    ("__ARGS__", &args_json),
+                    ("__OBJECT__", &object),
+                ],
+            );
+            let parsed = eval_async_json(webview, script).await?;
+            runtime_result(parsed)
         }
         "Runtime.enable" | "Runtime.disable" | "Runtime.discardConsoleEntries"
         | "Runtime.runIfWaitingForDebugger" | "Page.enable" | "Page.disable"
         | "Page.setWebLifecycleState" | "Network.enable" | "Network.disable"
         | "Inspector.enable" | "DOM.enable" | "DOM.disable"
-        | "Emulation.setFocusEmulationEnabled" | "Page.stopScreencast" => Ok(json!({})),
+        | "Emulation.setFocusEmulationEnabled" | "Page.stopScreencast"
+        | "Page.startScreencast" | "Page.screencastFrameAck"
+        | "Page.handleJavaScriptDialog" | "Emulation.setDeviceMetricsOverride"
+        | "Emulation.setEmulatedMedia" | "Target.activateTarget"
+        | "Target.setDiscoverTargets" => Ok(json!({})),
+        "Runtime.addBinding" => {
+            let name = string_param(&values, "name")
+                .ok_or_else(|| failure(-32602, "Runtime.addBinding requires a name"))?;
+            let name_json = serde_json::to_string(&name).unwrap_or_default();
+            let script = page_script(&fill(
+                r#"var name = __NAME__;
+    if (typeof name === "string" && name.length > 0) {
+      try {
+        if (typeof window[name] !== "function") {
+          Object.defineProperty(window, name, {
+            configurable: true,
+            writable: true,
+            value: function () {
+              var calls = window.__peacockCdpBindingCalls || (window.__peacockCdpBindingCalls = []);
+              calls.push({ name: name, payload: arguments[0], seq: (window.__peacockCdpBindingSeq || 0) + 1 });
+              window.__peacockCdpBindingSeq = (window.__peacockCdpBindingSeq || 0) + 1;
+            }
+          });
+        }
+      } catch (error) {}
+    }
+    return JSON.stringify({ ok: true, value: {} });"#,
+                &[("__NAME__", &name_json)],
+            ));
+            eval_ok(webview, script).await
+        }
+        "Runtime.removeBinding" => {
+            let name = string_param(&values, "name")
+                .ok_or_else(|| failure(-32602, "Runtime.removeBinding requires a name"))?;
+            let name_json = serde_json::to_string(&name).unwrap_or_default();
+            let script = page_script(&fill(
+                r#"var name = __NAME__;
+    try { if (typeof name === "string") delete window[name]; } catch (error) {}
+    return JSON.stringify({ ok: true, value: {} });"#,
+                &[("__NAME__", &name_json)],
+            ));
+            eval_ok(webview, script).await
+        }
+        "Network.getResponseBody" => {
+            let request_id = string_param(&values, "requestId")
+                .ok_or_else(|| failure(-32602, "Network.getResponseBody requires a requestId"))?;
+            let key_json = serde_json::to_string(&request_id).unwrap_or_default();
+            let script = page_script(&fill(
+                r#"var responses = window.__peacockCdpResponses || {};
+    var entry = responses[__ID__];
+    if (!entry) throw new Error("No resource with given identifier found");
+    return JSON.stringify({ ok: true, value: { body: String(entry.body || ""), base64Encoded: !!entry.base64Encoded } });"#,
+                &[("__ID__", &key_json)],
+            ));
+            eval_ok(webview, script).await
+        }
+        "Page.addScriptToEvaluateOnNewDocument" => {
+            let source = string_param(&values, "source")
+                .ok_or_else(|| failure(-32602, "Page.addScriptToEvaluateOnNewDocument requires a source"))?;
+            let identifier = browser::add_document_script(app, id, &source)
+                .ok_or_else(|| failure(-32000, "no browser pane with that id"))?;
+            Ok(json!({ "identifier": identifier }))
+        }
+        "Page.removeScriptToEvaluateOnNewDocument" => {
+            let identifier = string_param(&values, "identifier").unwrap_or_default();
+            let _ = browser::remove_document_script(app, id, &identifier);
+            Ok(json!({}))
+        }
+        "Page.createIsolatedWorld" => {
+            let frame_id = string_param(&values, "frameId").unwrap_or_default();
+            if !frame_id.is_empty() && frame_id != "main" {
+                return Err(failure(-32602, "No frame with given id"));
+            }
+            Ok(json!({ "executionContextId": 1 }))
+        }
         "Runtime.releaseObject" => {
             let object_id = string_param(&values, "objectId").unwrap_or_default();
             let key_json = serde_json::to_string(&object_id).unwrap_or_default();
@@ -752,17 +915,14 @@ async fn execute_command(
             if !browser::navigation_allowed(app, &target) {
                 return Err(failure(-32000, "navigation to this address is blocked"));
             }
-            let address = target.as_str().to_string();
-            webview
-                .navigate(target)
-                .map_err(|error| failure(-32000, format!("navigate browser pane: {error}")))?;
-            browser::mark_navigating(app, id, &address);
-            Ok(json!({ "frameId": "main" }))
+            browser::navigate_pane(app, id, webview, target)
+                .map_err(|error| failure(-32000, error))?;
+            Ok(json!({ "frameId": "main", "loaderId": "native-pane" }))
         }
         "Page.reload" => {
-            webview
-                .eval("window.location.reload()")
-                .map_err(|error| failure(-32000, format!("reload browser pane: {error}")))?;
+            let ignore_cache = bool_param(&values, "ignoreCache");
+            browser::reload_pane(app, id, ignore_cache)
+                .map_err(|error| failure(-32000, error))?;
             Ok(json!({}))
         }
         "Page.getFrameTree" => Ok(json!({
@@ -778,15 +938,33 @@ async fn execute_command(
                 }
             }
         })),
-        "Page.getNavigationHistory" => Ok(json!({
-            "currentIndex": 0,
-            "entries": [{ "id": 0, "url": url, "title": title, "transitionType": "typed" }]
-        })),
+        "Page.getNavigationHistory" => {
+            let (current, entries) = browser::pane_history(app, id)
+                .ok_or_else(|| failure(-32000, "no browser pane with that id"))?;
+            let entries: Vec<Value> = if entries.is_empty() {
+                vec![json!({ "id": 0, "url": url, "title": title, "transitionType": "typed" })]
+            } else {
+                entries
+                    .into_iter()
+                    .map(|(entry_id, entry_url, entry_title)| {
+                        json!({
+                            "id": entry_id,
+                            "url": entry_url,
+                            "title": entry_title,
+                            "transitionType": "typed"
+                        })
+                    })
+                    .collect()
+            };
+            Ok(json!({ "currentIndex": current, "entries": entries }))
+        }
         "Page.navigateToHistoryEntry" => {
-            let entry = values.get("entryId").and_then(Value::as_u64).unwrap_or(99);
-            if entry != 0 {
-                return Err(unsupported(method));
-            }
+            let entry = values
+                .get("entryId")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| failure(-32602, "Page.navigateToHistoryEntry requires an entryId"))?;
+            browser::navigate_history_entry(app, id, webview, entry)
+                .map_err(|error| failure(-32000, error))?;
             Ok(json!({}))
         }
         "Page.getLayoutMetrics" => {
@@ -823,13 +1001,25 @@ async fn execute_command(
             Ok(json!({ "data": data }))
         }
         "DOM.getDocument" => {
-            let script = dom_script(
-                r#"return JSON.stringify({ ok: true, value: { root: describe(document) } });"#,
-            );
+            let depth = values.get("depth").and_then(Value::as_i64).unwrap_or(1);
+            let depth_text = depth.to_string();
+            let script = dom_script(&fill(
+                r#"var depth = __DEPTH__;
+    function tree(node, remaining) {
+      var out = describe(node);
+      if (remaining === -1 || remaining > 0) {
+        var kids = Array.from(node.childNodes || []);
+        if (kids.length > 0) out.children = kids.map(function (child) { return tree(child, remaining === -1 ? -1 : remaining - 1); });
+      }
+      return out;
+    }
+    return JSON.stringify({ ok: true, value: { root: tree(document, depth) } });"#,
+                &[("__DEPTH__", &depth_text)],
+            ));
             eval_ok(webview, script).await
         }
         "DOM.querySelectorAll" => {
-            let node_id = values.get("nodeId").and_then(Value::as_u64).unwrap_or(1);
+            let node_id = dom_node_id(&values)?.max(1);
             let selector = string_param(&values, "selector")
                 .ok_or_else(|| failure(-32602, "DOM.querySelectorAll requires a selector"))?;
             let node_text = node_id.to_string();
@@ -844,7 +1034,7 @@ async fn execute_command(
             eval_ok(webview, script).await
         }
         "DOM.describeNode" => {
-            let node_id = values.get("nodeId").and_then(Value::as_u64).unwrap_or(1);
+            let node_id = dom_node_id(&values)?;
             let node_text = node_id.to_string();
             let script = dom_script(&fill(
                 r#"return JSON.stringify({ ok: true, value: { node: describe(lookup(__NODE__)) } });"#,
@@ -853,19 +1043,37 @@ async fn execute_command(
             eval_ok(webview, script).await
         }
         "DOM.resolveNode" => {
-            let node_id = values.get("nodeId").and_then(Value::as_u64).unwrap_or(1);
+            let node_id = dom_node_id(&values)?;
+            let node_text = node_id.to_string();
+            let script = dom_script(&fill(
+                r#"var node = lookup(__NODE__);
+    return JSON.stringify({ ok: true, value: { nodeType: node.nodeType, nodeName: node.nodeName } });"#,
+                &[("__NODE__", &node_text)],
+            ));
+            let node = eval_ok(webview, script).await?;
+            let node_name = node
+                .get("nodeName")
+                .and_then(Value::as_str)
+                .unwrap_or("Node")
+                .to_string();
+            let node_type = node.get("nodeType").and_then(Value::as_u64).unwrap_or(1);
+            let class_name = match node_type {
+                9 => "Document",
+                3 => "Text",
+                _ => "Element",
+            };
             Ok(json!({
                 "object": {
                     "type": "object",
                     "subtype": "node",
-                    "className": "Node",
-                    "description": "Node",
+                    "className": class_name,
+                    "description": node_name,
                     "objectId": format!("peacock-node:{node_id}"),
                 }
             }))
         }
         "DOM.getBoxModel" | "DOM.getContentQuads" => {
-            let node_id = values.get("nodeId").and_then(Value::as_u64).unwrap_or(1);
+            let node_id = dom_node_id(&values)?;
             let node_text = node_id.to_string();
             let result = if method == "DOM.getContentQuads" {
                 "{ quads: [quad] }"
@@ -884,7 +1092,7 @@ async fn execute_command(
             eval_ok(webview, script).await
         }
         "DOM.scrollIntoViewIfNeeded" => {
-            let node_id = values.get("nodeId").and_then(Value::as_u64).unwrap_or(1);
+            let node_id = dom_node_id(&values)?;
             let node_text = node_id.to_string();
             let script = dom_script(&fill(
                 r#"var node = lookup(__NODE__);
@@ -1051,5 +1259,34 @@ mod tests {
         assert!(same_hash(&hash_secret("secret"), &hash_secret("secret")));
         assert!(!same_hash(&hash_secret("secret"), &hash_secret("other")));
         assert!(!same_hash("short", "longer"));
+    }
+
+    #[test]
+    fn runtime_templates_avoid_eval_and_do_not_rescan_inserted_text() {
+        let script = runtime_script(
+            RUNTIME_EVAL,
+            false,
+            true,
+            &[("__EXPR__", "__BY_VALUE__ + 1")],
+        );
+        assert!(!script.contains("eval"));
+        assert!(script.contains("var value = (__BY_VALUE__ + 1);"));
+        assert!(script.contains("remote(value, true)"));
+        let awaited = runtime_script(RUNTIME_EVAL, true, false, &[("__EXPR__", "x")]);
+        assert!(awaited.contains("var value = await (x);"));
+        assert!(awaited.contains("remote(value, false)"));
+        let call = runtime_script(
+            RUNTIME_CALL,
+            true,
+            true,
+            &[
+                ("__FN__", "function (a) { return a; }"),
+                ("__ARGS__", "[{\"value\":\"__OBJECT__\"}]"),
+                ("__OBJECT__", "null"),
+            ],
+        );
+        assert!(!call.contains("eval"));
+        assert!(call.contains("var fn = (function (a) { return a; });"));
+        assert!(call.contains("[{\"value\":\"__OBJECT__\"}]"));
     }
 }

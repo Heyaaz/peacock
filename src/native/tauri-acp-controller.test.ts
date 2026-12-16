@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../../shared/agent-contract";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import type { AcpProcess } from "./tauri-acp-client";
-import { AntigravityAcpController } from "./tauri-acp-controller";
+import { AntigravityAcpController, type AntigravityAcpControllerOptions } from "./tauri-acp-controller";
+import { projectTranscriptItemForDelivery } from "../../shared/transcript-body-preview";
 import { NativeAcpSessionStore } from "./tauri-acp-store";
 
 const worktreeMocks = vi.hoisted(() => ({ createNativeWorktree: vi.fn() }));
@@ -73,6 +74,10 @@ class FakeProcess implements AcpProcess {
   holdPrompts = false;
   failLoad = false;
   abandonPermission = false;
+  lastSessionId = "acp-session-1";
+  private nextSession = 1;
+  private promptSessionId = "acp-session-1";
+  replayUpdates?: Record<string, unknown>[];
   elicit?: { message: string; schema: Record<string, unknown> };
   readonly responses = new Map<string | number, unknown>();
   private readonly responseWaiters = new Map<string | number, (result: unknown) => void>();
@@ -123,7 +128,7 @@ class FakeProcess implements AcpProcess {
       jsonrpc: "2.0",
       method: "session/update",
       params: {
-        sessionId: "acp-session-1",
+        sessionId: this.lastSessionId,
         update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } },
       },
     });
@@ -155,8 +160,14 @@ class FakeProcess implements AcpProcess {
         });
       return;
     }
+    if (method === "session/list") {
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessions: [] } });
+      return;
+    }
     if (method === "session/new") {
-      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId: "acp-session-1", configOptions: CONFIG } });
+      const sessionId = `acp-session-${this.nextSession++}`;
+      this.lastSessionId = sessionId;
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: CONFIG } });
       return;
     }
     if (method === "session/load") {
@@ -165,16 +176,24 @@ class FakeProcess implements AcpProcess {
           this.send({ jsonrpc: "2.0", id, error: { code: -32002, message: "trajectory not found" } });
         return;
       }
-      this.send({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: this.replay.user ?? "earlier" } } },
-      });
-      this.send({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
-      });
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "acp-session-1";
+      this.lastSessionId = sessionId;
+      if (this.replayUpdates) {
+        for (const update of this.replayUpdates) {
+          this.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+        }
+      } else {
+        this.send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId, update: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: this.replay.user ?? "earlier" } } },
+        });
+        this.send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
+        });
+      }
       if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: CONFIG } });
       return;
     }
@@ -192,6 +211,8 @@ class FakeProcess implements AcpProcess {
       return;
     }
     if (method === "session/prompt") {
+      if (typeof params.sessionId === "string") this.promptSessionId = params.sessionId;
+      this.lastSessionId = this.promptSessionId;
       this.promptText = Array.isArray(params.prompt) ? JSON.stringify(params.prompt) : undefined;
       if (this.promptText) this.prompts.push(this.promptText);
       if (this.elicit && id !== undefined) {
@@ -200,7 +221,7 @@ class FakeProcess implements AcpProcess {
           id: 900,
           method: "elicitation/create",
           params: {
-            sessionId: "acp-session-1",
+            sessionId: this.promptSessionId,
             mode: "form",
             message: this.elicit.message,
             requestedSchema: this.elicit.schema,
@@ -214,18 +235,18 @@ class FakeProcess implements AcpProcess {
       this.send({
         jsonrpc: "2.0",
         method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "thinking" } } },
+        params: { sessionId: this.promptSessionId, update: { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "thinking" } } },
       });
       this.send({
         jsonrpc: "2.0",
         method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "Hello" } } },
+        params: { sessionId: this.promptSessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "Hello" } } },
       });
       this.send({
         jsonrpc: "2.0",
         method: "session/update",
         params: {
-          sessionId: "acp-session-1",
+          sessionId: this.promptSessionId,
           update: {
             sessionUpdate: "tool_call",
             toolCallId: "call-1",
@@ -242,7 +263,7 @@ class FakeProcess implements AcpProcess {
         id: 100,
         method: "session/request_permission",
         params: {
-          sessionId: "acp-session-1",
+          sessionId: this.promptSessionId,
           toolCall: { toolCallId: "call-1", title: "Run tests", name: "bash", kind: "execute", rawInput: { command: "npm test" } },
           options: [
             { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
@@ -265,7 +286,7 @@ class FakeProcess implements AcpProcess {
               jsonrpc: "2.0",
               method: "session/update",
               params: {
-                sessionId: "acp-session-1",
+                sessionId: this.promptSessionId,
                 update: {
                   sessionUpdate: "tool_call_update",
                   toolCallId: "call-1",
@@ -277,7 +298,7 @@ class FakeProcess implements AcpProcess {
             this.send({
               jsonrpc: "2.0",
               method: "session/update",
-              params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: " world" } } },
+              params: { sessionId: this.promptSessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: " world" } } },
             });
             this.send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
           }
@@ -313,7 +334,10 @@ async function flushTasks(): Promise<void> {
   await promise;
 }
 
-async function fixture(configure?: (process: FakeProcess) => void) {
+async function fixture(
+  configure?: (process: FakeProcess) => void,
+  options: Partial<AntigravityAcpControllerOptions> = {},
+) {
   const directory = "/work/agy";
   const processes: FakeProcess[] = [];
   const events: AgentEvent[] = [];
@@ -336,11 +360,52 @@ async function fixture(configure?: (process: FakeProcess) => void) {
       return process;
     },
     emit: (event) => signal.emit(event),
+    workspaceExists: async () => true,
+    ...options,
   });
   return { controller, directory, processes, events, signal, store, saved };
 }
 
 describe("AntigravityAcpController", () => {
+  it("gives up on a start step that never finishes and shows why in the chat", async () => {
+    const saved = new Map<string, string>();
+    const store = new NativeAcpSessionStore({
+      read: async (name) => saved.get(name) ?? null,
+      write: async (name, content) => {
+        saved.set(name, content);
+      },
+    });
+    await store.load();
+    let hang = false;
+    const controller = new AntigravityAcpController({
+      store,
+      detect: () => (hang ? new Promise(() => undefined) : Promise.resolve({ installed: true, binary: "/bin/agy" })),
+      spawn: async () => new FakeProcess(),
+      emit: () => undefined,
+      log: () => undefined,
+      startStepTimeoutMs: 20,
+      workspaceExists: async () => true,
+    });
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: "/work/agy",
+      agentKind: "antigravity",
+      title: "chat",
+      isolation: "workspace",
+    });
+
+    hang = true;
+    await expect(controller.refreshSessionContext(created.id)).rejects.toThrow("agy 설치 확인");
+    const notices = (await controller.getTranscript(created.id)).filter((item) => item.kind === "notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ tone: "warning" });
+
+    hang = false;
+    await controller.refreshSessionContext(created.id);
+    const row = (await controller.listSessions()).find((session) => session.id === created.id)!;
+    expect(row).toMatchObject({ modelDisplay: "Gemini 4 Neon" });
+  });
+
   it("returns the setup report of a new worktree chat", async () => {
     const { controller } = await fixture();
     const worktree = {
@@ -478,6 +543,29 @@ describe("AntigravityAcpController", () => {
     const items = await controller.getTranscript(created.id);
     expect(items.some((item) => item.kind === "message" && item.content === "earlier")).toBe(true);
     expect(items.some((item) => item.kind === "message" && item.content === "answer")).toBe(true);
+  });
+
+  it("loads a saved session history from a cold controller on refreshSessionContext", async () => {
+    const first = await fixture();
+    const created = await first.controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: first.directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await first.controller.refreshSessionContext(created.id);
+    first.controller.dispose();
+
+    const second = await fixture(undefined, { store: first.store });
+    await second.controller.refreshSessionContext(created.id);
+    expect(second.processes).toHaveLength(1);
+    expect(second.processes[0]!.writes.some((message) => message.method === "session/load")).toBe(true);
+    expect(second.events.some((event) => event.type === "transcript.invalidated")).toBe(true);
+    const items = await second.controller.getTranscript(created.id);
+    expect(items.some((item) => item.kind === "message" && item.content === "earlier")).toBe(true);
+    expect(items.some((item) => item.kind === "message" && item.content === "answer")).toBe(true);
+    second.controller.dispose();
   });
 
   it("steers a running turn with a second prompt, ahead of anything already queued", async () => {
@@ -817,6 +905,103 @@ describe("AntigravityAcpController", () => {
     expect(processes[1]!.prompts[0]).toContain("carry on");
   });
 
+  it("reuses one agy acp process across Antigravity chats", async () => {
+    const { controller, directory, processes } = await fixture();
+    const first = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "first",
+    });
+    const second = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "second",
+    });
+    await controller.refreshSessionContext(first.id);
+    await controller.refreshSessionContext(second.id);
+    expect(processes).toHaveLength(1);
+    const process = processes[0]!;
+    expect(process.writes.filter((message) => message.method === "session/new")).toHaveLength(2);
+    process.holdPrompts = true;
+    await controller.sendMessage(first.id, { text: "first turn", images: [], files: [] });
+    await controller.sendMessage(second.id, { text: "second turn", images: [], files: [] });
+    expect(process.prompts).toHaveLength(2);
+    expect(process.prompts[0]).toContain("first turn");
+    expect(process.prompts[1]).toContain("second turn");
+    process.send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-session-2",
+        update: { sessionUpdate: "agent_message_chunk", messageId: "only-second", content: { type: "text", text: "second reply" } },
+      },
+    });
+    const firstItems = await controller.getTranscript(first.id);
+    const secondItems = await controller.getTranscript(second.id);
+    expect(secondItems.some((item) => item.kind === "message" && item.content === "second reply")).toBe(true);
+    expect(firstItems.some((item) => item.kind === "message" && item.content === "second reply")).toBe(false);
+    process.finishPrompt();
+    process.finishPrompt();
+    await flushTasks();
+    controller.dispose();
+  });
+
+  it("prewarms agy acp before an Antigravity chat opens", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await controller.prewarm();
+    expect(processes).toHaveLength(1);
+    const process = processes[0]!;
+    expect(process.writes.filter((message) => message.method === "initialize")).toHaveLength(1);
+    expect(process.writes.some((message) => message.method === "session/list")).toBe(true);
+    expect(process.writes.some((message) => message.method === "session/new")).toBe(false);
+    await controller.refreshSessionContext(created.id);
+    expect(processes).toHaveLength(1);
+    expect(process.writes.filter((message) => message.method === "initialize")).toHaveLength(1);
+    expect(process.writes.some((message) => message.method === "session/new")).toBe(true);
+    controller.dispose();
+  });
+
+  it("keeps the shared agy acp process open for another chat", async () => {
+    const { controller, directory, processes } = await fixture();
+    const first = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "first",
+    });
+    const second = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "second",
+    });
+    await controller.refreshSessionContext(first.id);
+    await controller.refreshSessionContext(second.id);
+    expect(processes).toHaveLength(1);
+    const process = processes[0]!;
+    await controller.deleteSession(first.id);
+    process.holdPrompts = true;
+    await controller.sendMessage(second.id, { text: "still here", images: [], files: [] });
+    expect(processes).toHaveLength(1);
+    expect(process.prompts.at(-1)).toContain("still here");
+    process.finishPrompt();
+    await flushTasks();
+    controller.dispose();
+  });
+
   it("asks agy to use its own file and terminal tools and keeps the chat across a restart", async () => {
     const { controller, directory, processes, store, saved } = await fixture();
     const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });
@@ -833,6 +1018,164 @@ describe("AntigravityAcpController", () => {
     const reloaded = new NativeAcpSessionStore({ read: async (name) => saved.get(name) ?? null, write: async () => undefined });
     await reloaded.load();
     expect(reloaded.get(created.id)).toMatchObject({ title: "chat", acpSessionId: "acp-session-1" });
+  });
+
+  it("suppresses per-chunk replay events during session/load and invalidates once at the end", async () => {
+    const { controller, directory, processes, events } = await fixture((process) => {
+      process.replayUpdates = [
+        { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: "hi" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "think " } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "more" } },
+        { sessionUpdate: "tool_call", toolCallId: "c1", title: "Read", name: "read", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content: [{ type: "content", content: { type: "text", text: "ok" } }] },
+        { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "hello " } },
+        { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "world" } },
+        { sessionUpdate: "plan", entries: [{ content: "step 1", status: "completed" }] },
+      ];
+    });
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    processes[0]!.exit(0);
+    await flushTasks();
+    events.length = 0;
+
+    await controller.refreshSessionContext(created.id);
+
+    const replayNoise = events.filter((event) =>
+      event.type === "message.delta" ||
+      event.type === "thought.delta" ||
+      event.type === "tool.updated" ||
+      event.type === "plan.updated" ||
+      event.type === "transcript.appended",
+    );
+    expect(replayNoise).toEqual([]);
+    expect(events.filter((event) => event.type === "transcript.invalidated")).toHaveLength(1);
+    const items = await controller.getTranscript(created.id);
+    expect(items.find((item) => item.kind === "thought")?.content).toBe("think more");
+    expect(items.find((item) => item.kind === "tool")).toMatchObject({ status: "completed", output: "ok" });
+    expect(items.find((item) => item.kind === "message" && item.role === "assistant")).toMatchObject({ content: "hello world" });
+    expect(items.find((item) => item.kind === "plan")).toMatchObject({ entries: [{ content: "step 1", status: "completed" }] });
+  });
+
+  it("rejects creating a chat for a workspace that is not an existing folder", async () => {
+    const { controller, directory } = await fixture(undefined, { workspaceExists: async () => false });
+    await expect(
+      controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" }),
+    ).rejects.toThrow("Workspace must be an existing folder");
+  });
+
+  it("relays fs and terminal client requests when providers are configured", async () => {
+    const readTextFile = vi.fn(async () => "one\ntwo\nthree");
+    const writeTextFile = vi.fn(async () => undefined);
+    const output = { output: "done", truncated: false };
+    const waitForExit = vi.fn(async () => ({ exitCode: 0, signal: null }));
+    const kill = vi.fn(async () => undefined);
+    const release = vi.fn(async () => undefined);
+    const create = vi.fn(() => ({ output: () => output, waitForExit, kill, release }));
+    const { controller, directory, processes } = await fixture(undefined, {
+      fs: { readTextFile, writeTextFile },
+      terminal: { create },
+    });
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    expect(process.writes.find((write) => write.method === "initialize")).toMatchObject({
+      params: {
+        clientCapabilities: {
+          fs: { readTextFile: true, writeTextFile: true },
+          terminal: true,
+          elicitation: { form: {} },
+        },
+      },
+    });
+    process.send({ jsonrpc: "2.0", id: 950, method: "fs/read_text_file", params: { path: "/tmp/a.txt", line: 2, limit: 2 } });
+    expect(await process.responseFor(950)).toEqual({ content: "two\nthree" });
+    process.send({ jsonrpc: "2.0", id: 951, method: "fs/write_text_file", params: { path: "/tmp/a.txt", content: "hi" } });
+    expect(await process.responseFor(951)).toEqual({});
+    expect(writeTextFile).toHaveBeenCalledWith("/tmp/a.txt", "hi");
+    process.send({
+      jsonrpc: "2.0",
+      id: 952,
+      method: "terminal/create",
+      params: {
+        command: "echo",
+        args: ["hi"],
+        cwd: "/tmp/work",
+        env: [{ name: "FOO", value: "bar" }],
+        outputByteLimit: 64,
+      },
+    });
+    const createdTerminal = await process.responseFor(952);
+    const terminalId =
+      createdTerminal && typeof createdTerminal === "object" && "terminalId" in createdTerminal && typeof createdTerminal.terminalId === "string"
+        ? createdTerminal.terminalId
+        : "";
+    expect(terminalId).not.toBe("");
+    expect(create).toHaveBeenCalledWith({
+      command: "echo",
+      args: ["hi"],
+      cwd: "/tmp/work",
+      env: { FOO: "bar" },
+      outputByteLimit: 64,
+    });
+    process.send({ jsonrpc: "2.0", id: 953, method: "terminal/output", params: { terminalId } });
+    expect(await process.responseFor(953)).toEqual(output);
+    process.send({ jsonrpc: "2.0", id: 954, method: "terminal/wait_for_exit", params: { terminalId } });
+    expect(await process.responseFor(954)).toEqual({ exitCode: 0, signal: null });
+    process.send({ jsonrpc: "2.0", id: 955, method: "terminal/kill", params: { terminalId } });
+    expect(await process.responseFor(955)).toEqual({});
+    process.send({ jsonrpc: "2.0", id: 956, method: "terminal/release", params: { terminalId } });
+    expect(await process.responseFor(956)).toEqual({});
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads projected transcript body artifacts for an Antigravity chat", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await controller.refreshSessionContext(created.id);
+    const longCommand = "x".repeat(2000);
+    processes[0]!.send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-artifact",
+          name: "bash",
+          status: "completed",
+          rawInput: { command: longCommand },
+          rawOutput: `${longCommand} output`,
+        },
+      },
+    });
+    const items = await controller.getTranscript(created.id);
+    const tool = items.find((item) => item.kind === "tool");
+    if (!tool || tool.kind !== "tool") throw new Error("missing tool row");
+    const projected = projectTranscriptItemForDelivery(tool);
+    if (projected.kind !== "tool" || !projected.inputArtifactId) throw new Error("missing projected artifact");
+    await expect(controller.readArtifact(created.id, projected.inputArtifactId)).resolves.toEqual({
+      artifactId: projected.inputArtifactId,
+      text: longCommand,
+      complete: true,
+      totalBytes: 2000,
+    });
+    await expect(controller.readArtifact(created.id, "bad id")).rejects.toThrow("Invalid artifact id");
+    await expect(controller.readArtifact("missing", "artifact")).rejects.toThrow("Unknown session: missing");
+    await expect(controller.readArtifact(created.id, "missing-artifact")).rejects.toThrow("Artifact not found: missing-artifact");
   });
 
   it("refuses to create chats before its store has loaded", async () => {

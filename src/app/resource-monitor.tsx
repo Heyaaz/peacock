@@ -333,8 +333,25 @@ export function ResourceMonitor({
   useEffect(() => {
     if (!open || !bridge) return;
     let active = true;
+    let reading = false;
+    let readWhenVisible = false;
     let timer: number | undefined;
+    const clearTimer = (): void => {
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = (): void => {
+      clearTimer();
+      if (!active || document.hidden) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void read();
+      }, pollMs);
+    };
     const read = async (): Promise<void> => {
+      if (!active || reading || document.hidden) return;
+      reading = true;
       try {
         const next = await bridge.snapshot();
         if (!active) return;
@@ -343,13 +360,36 @@ export function ResourceMonitor({
       } catch (failure) {
         if (active) setError(errorText(failure));
       } finally {
-        if (active) timer = window.setTimeout(() => void read(), pollMs);
+        reading = false;
+        if (active) {
+          if (document.hidden) clearTimer();
+          else if (readWhenVisible) {
+            readWhenVisible = false;
+            void read();
+          } else schedule();
+        }
       }
     };
+    const onVisibility = (): void => {
+      if (!active) return;
+      if (document.hidden) {
+        readWhenVisible = false;
+        clearTimer();
+        return;
+      }
+      clearTimer();
+      if (reading) {
+        readWhenVisible = true;
+        return;
+      }
+      void read();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void read();
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearTimer();
     };
   }, [bridge, open, pollMs, reads]);
 

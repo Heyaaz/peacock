@@ -48,6 +48,25 @@
   color-scheme: dark;
 }
 
+@media (max-resolution: 1.5dppx) {
+  svg.lucide:is(
+      [width="9"],
+      [width="10"],
+      [width="11"],
+      [width="12"],
+      [width="13"],
+      [width="14"],
+      [width="15"],
+      [width="16"],
+      [width="17"],
+      [width="18"]
+    )
+    * {
+    vector-effect: non-scaling-stroke;
+    stroke-width: 1.5px;
+  }
+}
+
 :root[data-theme="light"] {
   --bg-app: #f6f6f8;
   --bg-sidebar: #ededf0;

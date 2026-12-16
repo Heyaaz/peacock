@@ -20,6 +20,11 @@ interface FakeSession {
   created_ms: number;
   writes: string[];
   resizes: Array<[number, number]>;
+  sends: string[];
+  keyInputs: string[];
+  reported?: boolean;
+  status?: Record<string, unknown> | null;
+  turn?: number;
 }
 
 function fixture() {
@@ -50,6 +55,9 @@ function fixture() {
         labels: session.labels ?? {},
         created_ms: session.created_ms,
         running: session.running,
+        reported: session.reported === true,
+        status: session.status ?? null,
+        turn: session.turn ?? 0,
         ...(session.running ? {} : { exitCode: 0 }),
       }));
     }
@@ -73,6 +81,8 @@ function fixture() {
           created_ms: 1000,
           writes: [],
           resizes: [],
+          sends: [],
+          keyInputs: [],
         };
         sessions.set(id, session);
       }
@@ -88,6 +98,9 @@ function fixture() {
         generation: 1,
         replay: session.replay,
         replaySeq: session.seq,
+        reported: session.reported === true,
+        status: session.status ?? null,
+        turn: session.turn ?? 0,
       };
     }
     if (command === "terminal_write") {
@@ -98,7 +111,29 @@ function fixture() {
       session.replay += data;
       session.seq += data.length;
       listener?.({ kind: "output", id: session.id, data, seq: session.seq });
+      if (data === "\x1b" && session.running) {
+        session.reported = true;
+        const current = typeof session.status?.state === "string" ? session.status.state : "working";
+        const next = current === "working" || current === "blocked" ? "idle" : current;
+        session.status = { state: next };
+        const report = `\x1b]7501;${next}\x07`;
+        session.replay += report;
+        session.seq += report.length;
+        listener?.({ kind: "output", id: session.id, data: report, seq: session.seq });
+      }
       return null;
+    }
+    if (command === "terminal_send") {
+      const session = sessions.get(String(args?.id));
+      if (!session) throw new Error("not found");
+      session.sends.push(String(args?.text));
+      return { sent: true };
+    }
+    if (command === "terminal_keys") {
+      const session = sessions.get(String(args?.id));
+      if (!session) throw new Error("not found");
+      session.keyInputs.push(String(args?.data));
+      return { sent: true };
     }
     if (command === "terminal_resize") {
       const session = sessions.get(String(args?.id));
@@ -323,6 +358,130 @@ describe("local hc transport", () => {
     );
     await opened.channel.close();
     expect(closed).toHaveLength(1);
+  });
+
+  it("sends input through the quiet host send and honors status checks", async () => {
+    const { connection, sessions } = fixture();
+    const started = await connection.call("terminal.run", {});
+    const session = sessions.get(started.address)!;
+    const sent = await connection.call("terminal.send", { terminal: started.address, text: "hello" });
+    expect(session.sends).toEqual(["hello"]);
+    expect(sent).toMatchObject({ status: null, turn: 0, wait: null });
+    session.reported = true;
+    session.status = { state: "blocked" };
+    await expect(
+      connection.call("terminal.send", { terminal: started.address, text: "again" }),
+    ).rejects.toThrow("waiting for approval");
+    session.status = { state: "working" };
+    const working = await connection.call("terminal.send", { terminal: started.address, text: "next" });
+    expect(working).toMatchObject({ started: true, status: "working" });
+    expect(session.sends).toEqual(["hello", "next"]);
+  });
+
+  it("encodes named keys through terminal_keys", async () => {
+    const { connection, sessions } = fixture();
+    const started = await connection.call("terminal.run", {});
+    const session = sessions.get(started.address)!;
+    session.reported = true;
+    session.status = { state: "idle" };
+    const result = await connection.call("terminal.keys", {
+      terminal: started.address,
+      keys: ["ctrl+c", "escape", "enter"],
+    });
+    expect(session.keyInputs).toEqual(["\x03\x1b\r"]);
+    expect(result).toEqual({ status: "idle", turn: 0 });
+  });
+
+  it("interrupts with ctrl-c when unreported and Escape when status is reported", async () => {
+    const { connection, sessions } = fixture();
+    const started = await connection.call("terminal.run", {});
+    const session = sessions.get(started.address)!;
+    const unreported = await connection.call("terminal.interrupt", {
+      terminal: started.address,
+      timeout: 0.05,
+    });
+    expect(unreported).toEqual({ key: "ctrl+c", outcome: "unknown" });
+    expect(session.writes.at(-1)).toBe("\x03");
+    session.reported = true;
+    session.status = { state: "working" };
+    session.turn = 1;
+    const reported = await connection.call("terminal.interrupt", {
+      terminal: started.address,
+      timeout: 0.05,
+    });
+    expect(reported).toEqual({ key: "esc", outcome: "stopped" });
+    expect(session.writes.at(-1)).toBe("\x1b");
+  });
+
+  it("reports an immediate stop when interrupting an idle or done terminal", async () => {
+    const { connection, sessions } = fixture();
+    const started = await connection.call("terminal.run", {});
+    const session = sessions.get(started.address)!;
+    session.reported = true;
+    for (const state of ["idle", "done"]) {
+      session.status = { state };
+      const result = await connection.call("terminal.interrupt", {
+        terminal: started.address,
+        timeout: 0.05,
+      });
+      expect(result).toEqual({ key: "esc", outcome: "stopped" });
+    }
+  });
+
+  it("does not add turns again when reading or attaching replays history", async () => {
+    const { connection, sessions } = fixture();
+    const started = await connection.call("terminal.run", {});
+    const session = sessions.get(started.address)!;
+    session.replay = "\x1b]7501;idle\x07\x1b]7501;working\x07";
+    session.reported = true;
+    session.status = { state: "working" };
+    session.turn = 1;
+    await connection.call("terminal.read", { terminal: started.address });
+    await connection.call("terminal.read", { terminal: started.address });
+    const opened = await connection.open(
+      "terminal.attach",
+      { terminal: started.address, cols: 80, rows: 24 },
+      { credit: "manual", onData: () => undefined, onClose: () => undefined },
+    );
+    await settle();
+    const keys = await connection.call("terminal.keys", { terminal: started.address, keys: [] });
+    expect(keys).toEqual({ status: "working", turn: 1 });
+    await opened.channel.close();
+  });
+
+  it("updates label filters after terminal labels change", async () => {
+    const { connection, emit } = fixture();
+    const started = await connection.call("terminal.run", { labels: { team: "a" } });
+    const lines: Array<{ params: { type: string; terminal: string } }> = [];
+    let pending = "";
+    const opened = await connection.open(
+      "events.subscribe",
+      { labels: { team: "ops" } },
+      {
+        credit: "manual",
+        onData: (data) => {
+          pending += new TextDecoder().decode(data);
+          let end = pending.indexOf("\n");
+          while (end !== -1) {
+            lines.push(JSON.parse(pending.slice(0, end)));
+            pending = pending.slice(end + 1);
+            end = pending.indexOf("\n");
+          }
+        },
+        onClose: () => undefined,
+      },
+    );
+    expect(opened.result.terminals).toEqual([]);
+    await connection.call("terminal.label", {
+      terminal: started.address,
+      labels: { team: "ops" },
+    });
+    emit({ kind: "exit", id: started.address, exitCode: 0, signal: null });
+    await settle();
+    expect(lines.map((line) => [line.params.type, line.params.terminal])).toEqual([
+      ["finished", started.address],
+    ]);
+    await opened.channel.close();
   });
 
   it("keeps whole lines when trimming history", () => {

@@ -1,4 +1,7 @@
 import { useEffect, useLayoutEffect } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { MAX_MESSAGE_IMAGES, unreadableReason } from "../composer-attach";
+import { nativeReadDroppedImage } from "../native/native-workspace-ops";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
 export function useTextareaAutosize(
@@ -84,11 +87,52 @@ export function useAppShellFileDrop(
   composerRef: RefObject<HTMLFormElement | null>,
   setDragActive: Dispatch<SetStateAction<boolean>>,
   addDroppedAttachments: (dropped: FileList | readonly File[]) => Promise<void>,
+  reportError: (message: string) => void,
+  readOnly: boolean,
 ): void {
   useEffect(() => {
     const candidate = composerRef.current?.closest(".app-shell");
     if (!(candidate instanceof HTMLElement)) return;
     const dropTarget = candidate;
+    if (readOnly) return;
+    let stopNative: (() => void) | undefined;
+    if (window.agentControlDesktop?.nativeRuntime) {
+      let active = true;
+      const listener = getCurrentWebview().onDragDropEvent(async ({ payload }) => {
+        if (!active) return;
+        if (payload.type === "leave") {
+          setDragActive(false);
+          return;
+        }
+        const target = document.elementFromPoint(payload.position.x, payload.position.y);
+        const inside = dropTarget.contains(target) && !target?.closest(".terminal-pane__host");
+        setDragActive(inside && payload.type !== "drop");
+        if (!inside || payload.type !== "drop") return;
+        const files: File[] = [];
+        const errors: string[] = [];
+        for (const path of payload.paths) {
+          if (files.length === MAX_MESSAGE_IMAGES) break;
+          const name = path.split(/[\\/]/u).at(-1) ?? path;
+          if (!/\.(png|jpe?g|gif|webp)$/iu.test(name)) continue;
+          try {
+            const file = await nativeReadDroppedImage(path);
+            if (!active) return;
+            files.push(file);
+          } catch {
+            errors.push(name + ": " + unreadableReason("image"));
+          }
+        }
+        if (!active) return;
+        if (files.length) await addDroppedAttachments(files);
+        if (active && errors.length) reportError(errors.join("\n"));
+      });
+      void listener.catch(() => { if (active) reportError(unreadableReason("image")); });
+      stopNative = () => {
+        active = false;
+        setDragActive(false);
+        void listener.then((stop) => stop(), () => undefined);
+      };
+    }
     let dragDepth = 0;
     function hasFiles(event: DragEvent): boolean {
       return event.dataTransfer?.types.includes("Files") ?? false;
@@ -126,11 +170,12 @@ export function useAppShellFileDrop(
     dropTarget.addEventListener("dragleave", handleDragLeave);
     dropTarget.addEventListener("drop", handleDrop);
     return () => {
+      stopNative?.();
       dropTarget.classList.remove("is-dragging-files");
       dropTarget.removeEventListener("dragenter", handleDragEnter);
       dropTarget.removeEventListener("dragover", handleDragOver);
       dropTarget.removeEventListener("dragleave", handleDragLeave);
       dropTarget.removeEventListener("drop", handleDrop);
     };
-  }, [composerRef, setDragActive, addDroppedAttachments]);
+  }, [composerRef, setDragActive, addDroppedAttachments, reportError, readOnly]);
 }

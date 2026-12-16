@@ -206,7 +206,39 @@ fn system_sound_path(name: &str) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
+fn focus_assertions_active(json: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return false;
+    };
+    value
+        .pointer("/data/0/storeAssertionRecords")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|records| !records.is_empty())
+        || value
+            .get("storeAssertionRecords")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|records| !records.is_empty())
+}
+
+fn focus_enabled() -> bool {
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let path = std::path::PathBuf::from(home)
+        .join("Library")
+        .join("DoNotDisturb")
+        .join("DB")
+        .join("Assertions.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    focus_assertions_active(&text)
+}
+
 fn play_system_sound(name: &str) {
+    if focus_enabled() {
+        return;
+    }
     let Some(path) = system_sound_path(name) else {
         eprintln!("notification sound {name} is not installed");
         return;
@@ -661,5 +693,19 @@ mod tests {
         let (silent_script, silent_args) = osascript_plan(&request(), &SoundPlan::Silent);
         assert!(!silent_script.contains("sound name"));
         assert_eq!(silent_args.len(), 2);
+    }
+
+    #[test]
+    fn detects_active_focus_assertions() {
+        assert!(focus_assertions_active(
+            r#"{"data":[{"storeAssertionRecords":[{"assertionUUID":"a"}]}]}"#
+        ));
+        assert!(!focus_assertions_active(
+            r#"{"data":[{"storeAssertionRecords":[]}]}"#
+        ));
+        assert!(!focus_assertions_active(
+            r#"{"data":[{"storeInvalidationRecords":[{"x":1}]}]}"#
+        ));
+        assert!(!focus_assertions_active("not json"));
     }
 }

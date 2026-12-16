@@ -33,6 +33,40 @@ describe("createTauriQuickInputBridge", () => {
       ],
     });
   });
+
+  it("handles a failing shown listener and a failed registration", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      let handler: (() => void) | undefined;
+      const bridge = createTauriQuickInputBridge({
+        listenNative: async (next) => {
+          handler = next as () => void;
+          return () => undefined;
+        },
+      });
+      const unsubscribe = bridge.onShown(() => {
+        throw new Error("listener failed");
+      });
+      await Promise.resolve();
+      expect(() => handler?.()).not.toThrow();
+      expect(error).toHaveBeenCalled();
+      unsubscribe();
+      const failing = createTauriQuickInputBridge({
+        listenNative: async () => {
+          throw new Error("listen failed");
+        },
+      });
+      expect(() => failing.onShown(() => undefined)).not.toThrow();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(error).toHaveBeenCalledWith(
+        "Quick Input shown listener could not be registered",
+        expect.objectContaining({ message: "listen failed" }),
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 describe("refreshQuickInputProjects", () => {

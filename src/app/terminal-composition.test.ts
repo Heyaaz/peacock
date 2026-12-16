@@ -24,6 +24,23 @@ afterEach(() => {
 });
 
 describe("createCompositionAwareSender", () => {
+  it("does not swallow Hangul keydown before the IME commits", () => {
+    const { textarea, sender } = setup();
+    const received: string[] = [];
+    textarea.addEventListener("keydown", (event) => received.push(event.key));
+    textarea.addEventListener("compositionend", (event) => received.push(event.data));
+    const press = (key: string) => textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    expect(press("ㄴ")).toBe(true);
+    textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(press("ㅔ")).toBe(true);
+    const commit = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(commit, "data", { value: "네" });
+    textarea.dispatchEvent(commit);
+    press("a");
+    expect(received).toEqual(["ㄴ", "ㅔ", "네", "a"]);
+    sender.dispose();
+  });
+
   it("sends a shortcut typed during a composition after the composed text", async () => {
     const { textarea, sent, sender } = setup();
     textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));

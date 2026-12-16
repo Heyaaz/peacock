@@ -7,10 +7,13 @@ import { createECDH, randomBytes } from "node:crypto";
 import { NativeRemotePush, type PushRequest } from "./native-remote-push";
 import { emitRemoteTerminalsChanged } from "./native-remote-terminals";
 import {
+  cachedRemoteUsage,
   createTauriRemoteBridge,
   notifyTauriRemoteActivity,
   publishTauriRemoteEvent,
+  REMOTE_USAGE_TTL_MS,
 } from "./tauri-remote-bridge";
+import type { ModelUsageReport } from "../../shared/model-usage";
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -23,6 +26,44 @@ afterEach(() => {
 const settle = async (): Promise<void> => {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
 };
+
+describe("cachedRemoteUsage", () => {
+  it("serves one report for the TTL and refreshes afterwards", async () => {
+    let clock = 1000;
+    const report = { readAt: new Date(clock).toISOString(), sources: [] } as ModelUsageReport;
+    const read = vi.fn(async () => report);
+    const cached = cachedRemoteUsage(read, () => clock);
+    expect(await cached()).toBe(report);
+    clock += REMOTE_USAGE_TTL_MS - 1;
+    expect(await cached()).toBe(report);
+    expect(read).toHaveBeenCalledTimes(1);
+    clock += 1;
+    await cached();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("merges concurrent reads and refreshes after a failure", async () => {
+    const { promise, resolve: release } = Promise.withResolvers<void>();
+    const report = { readAt: "2026-01-01T00:00:00.000Z", sources: [] } as ModelUsageReport;
+    let calls = 0;
+    const read = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("unavailable");
+      await promise;
+      return report;
+    });
+    const cached = cachedRemoteUsage(read, () => 0);
+    await expect(cached()).rejects.toThrow("unavailable");
+    const first = cached();
+    const second = cached();
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    release();
+    expect(await first).toBe(report);
+    expect(await second).toBe(report);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
 
 function remoteState(overrides: Record<string, unknown> = {}) {
   return {
