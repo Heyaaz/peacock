@@ -31,3 +31,8 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSString"] }
 objc2-app-kit = { version = "0.3", features = ["NSBitmapImageRep", "NSImage", "NSGraphics"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "WKContentWorld", "WKFrameInfo", "block2"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1435,6 +1435,7 @@ fn main() {
             agent_core::native_claude_transcript_read,
             agent_core::native_omp_session_read,
             transcript_engine::native_omp_session_items,
+            transcript_engine::native_omp_session_page,
             transcript_engine::native_claude_transcript_items,
             transcript_engine::native_terminal_transcript_sync,
             transcript_engine::native_terminal_transcript_forget,

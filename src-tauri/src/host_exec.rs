@@ -36,6 +36,7 @@ pub fn configured_agent_from_preferences(text: &str, agent: &str) -> Option<Path
     path.is_absolute().then_some(path)
 }
 
+#[cfg(test)]
 pub fn configured_gjc_from_preferences(text: &str) -> Option<PathBuf> {
     configured_agent_from_preferences(text, "gjc")
 }

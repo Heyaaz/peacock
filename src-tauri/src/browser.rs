@@ -862,6 +862,7 @@ impl LoadWatch {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn failed(&mut self, webview_loading: bool) -> bool {
         self.poll(webview_loading, "", "", 0.0) == LoadPoll::Failed
     }

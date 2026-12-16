@@ -8,7 +8,7 @@ function source(file: string): string {
 
 function staticImports(text: string): string[] {
   return [
-    ...text.matchAll(/^import\s[\s\S]*?from\s+["']([^"']+)["']/gm),
+    ...text.matchAll(/^import\s+(?!type\b)[\s\S]*?from\s+["']([^"']+)["']/gm),
   ].map((match) => match[1] ?? "");
 }
 
@@ -58,5 +58,10 @@ describe("initial renderer graph", () => {
     expect(shell).not.toContain("./handoff-dialog");
     expect(shell).not.toContain("./phone-settings-sheet");
     expect(staticImports(source("app/remote.tsx"))).not.toContain("../remote/client");
+
+    const gjcBridge = staticImports(source("native/tauri-gjc-bridge.ts"));
+    expect(gjcBridge).not.toContain("./tauri-acp-controller");
+    expect(gjcBridge).not.toContain("./acp-native-providers");
+    expect(gjcBridge).not.toContain("./tauri-acp-process");
   });
 });

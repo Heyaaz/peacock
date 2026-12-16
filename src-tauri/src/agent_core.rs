@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 use tokio::process::Command;
 
@@ -495,6 +495,7 @@ pub async fn native_omp_session_read(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     fn scratch(name: &str) -> PathBuf {
         let stamp = SystemTime::now()

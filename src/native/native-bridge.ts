@@ -5,6 +5,8 @@ import type {
   GeneratedFilePreview,
   GitStatusSnapshot,
   TranscriptItem,
+  TranscriptPage,
+  TranscriptPageRequest,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import type { WorkspaceInspection } from "../../shared/settings-ipc";
@@ -257,6 +259,27 @@ export async function nativeOmpSessionItems(
     const raw = await invoke<unknown>("native_omp_session_items", { path, sessionId });
     if (!Array.isArray(raw)) throw new Error("omp session parse returned invalid items");
     return raw as TranscriptItem[];
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export async function nativeOmpSessionPage(
+  path: string,
+  sessionId: string,
+  request?: TranscriptPageRequest,
+): Promise<TranscriptPage> {
+  try {
+    const raw = await invoke<unknown>("native_omp_session_page", {
+      path,
+      sessionId,
+      beforeId: request?.beforeId ?? null,
+      aroundId: request?.aroundId ?? null,
+    });
+    if (!raw || typeof raw !== "object" || !Array.isArray((raw as { items?: unknown }).items)) {
+      throw new Error("omp session page parse returned invalid page");
+    }
+    return raw as TranscriptPage;
   } catch (error) {
     throw parseNativeError(error);
   }

@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => ({
   excludeGjcState: vi.fn(),
   nativeAttachWorkspaceFiles: vi.fn(),
   nativeOmpSessionItems: vi.fn(),
+  nativeOmpSessionPage: vi.fn(),
   nativeOmpSessionRead: vi.fn(),
 }));
 
@@ -89,6 +90,7 @@ vi.mock("./native-bridge", () => ({
   nativeDiscardAttachments: mocks.nativeDiscardAttachments,
   nativeClaudeTranscript: mocks.nativeClaudeTranscript,
   nativeOmpSessionItems: mocks.nativeOmpSessionItems,
+  nativeOmpSessionPage: mocks.nativeOmpSessionPage,
   nativeOmpSessionRead: mocks.nativeOmpSessionRead,
   parseNativeError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
 }));
@@ -1654,5 +1656,47 @@ describe("TauriGjcBridge Antigravity routing", () => {
     expect(reloaded.items).toEqual([expect.objectContaining({ kind: "message", content: "hello cold-1" })]);
     expect(mocks.nativeOmpSessionRead).toHaveBeenCalledTimes(1);
     expect(mocks.nativeOmpSessionRead).toHaveBeenCalledWith("/home/u/.omp/agent/sessions/w/cold-1.jsonl");
+  });
+
+  it("uses native Rust tail pagination for cold sessions without loading the full transcript into JS memory", async () => {
+    storeSessions([
+      {
+        id: "cold-paged",
+        title: "Paged",
+        workspace: "/work",
+        sessionFile: "/home/u/.omp/agent/sessions/w/cold-paged.jsonl",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        updatedAtMs: 1_000,
+      },
+    ]);
+    mocks.nativeOmpSessionPage.mockResolvedValueOnce({
+      items: [
+        {
+          id: "cold-paged:u25",
+          sessionId: "cold-paged",
+          kind: "message",
+          role: "user",
+          content: "latest prompt",
+          createdAt: "10:00",
+        },
+      ],
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      firstId: "cold-paged:u25",
+      lastId: "cold-paged:u25",
+      requests: [{ id: "cold-paged:u25", text: "latest prompt", createdAt: "10:00" }],
+    });
+    const { bridge } = await setup();
+    const page = await bridge.getTranscriptPage("cold-paged");
+    expect(page.hasMoreBefore).toBe(true);
+    expect(page.items).toEqual([expect.objectContaining({ id: "cold-paged:u25", content: "latest prompt" })]);
+    expect(mocks.nativeOmpSessionPage).toHaveBeenCalledWith(
+      "/home/u/.omp/agent/sessions/w/cold-paged.jsonl",
+      "cold-paged",
+      undefined,
+    );
+    expect(mocks.nativeOmpSessionRead).not.toHaveBeenCalled();
+    expect(mocks.nativeOmpSessionItems).not.toHaveBeenCalled();
+    expect(bridge.sessionSource("cold-paged")?.loaded).toEqual([]);
   });
 });

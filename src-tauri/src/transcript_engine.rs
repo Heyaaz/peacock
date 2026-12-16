@@ -11,6 +11,10 @@ const NOTICE_MAX_CHARS: usize = 4_000;
 const TRANSCRIPT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_INITIAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_STORED_FOLLOWERS: usize = 32;
+const MAX_CACHED_OMP_SESSIONS: usize = 6;
+const PAGE_REQUEST_LIMIT: usize = 20;
+const SOFT_ITEM_LIMIT: usize = 1_000;
+const REQUEST_PREVIEW_LIMIT: usize = 240;
 
 const TODO_REMINDER_TAG: &str = "[Peacock todo 알림]";
 const TODO_REMINDER_BODY: &str = "todo 목록이 한동안 갱신되지 않았습니다. 끝낸 항목은 완료로, 지금 하는 항목은 진행 중으로 표시해 todo를 다시 보내 주세요. 다음 도구 호출과 같은 스텝에서 해도 됩니다.";
@@ -678,6 +682,7 @@ impl ClaudeTranscriptParser {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn write(&mut self, text: &str) {
         for line in text.split('\n') {
             self.feed_line(line);
@@ -1285,12 +1290,14 @@ impl OmpTranscriptParser {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn write(&mut self, text: &str) {
         for line in text.split('\n') {
             self.feed_line(line);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_leaf(&mut self, leaf: Option<Option<String>>) {
         self.leaf_override = leaf.map(|value| LeafOverride {
             leaf: value,
@@ -2004,6 +2011,322 @@ fn home_directory() -> Result<PathBuf, String> {
         .ok_or_else(|| "home directory unavailable".to_string())
 }
 
+fn strip_local_tag_blocks(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    const TAGS: [(&str, &str); 3] = [
+        ("<local-attachments>", "</local-attachments>"),
+        ("<local-files>", "</local-files>"),
+        ("<local-images>", "</local-images>"),
+    ];
+    while !rest.is_empty() {
+        let mut earliest: Option<(usize, &str, &str)> = None;
+        for &(open, close) in &TAGS {
+            if let Some(pos) = rest.find(open) {
+                if earliest.map_or(true, |(best, _, _)| pos < best) {
+                    earliest = Some((pos, open, close));
+                }
+            }
+        }
+        let Some((pos, open, close)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let after_open = &rest[pos + open.len()..];
+        if let Some(end_pos) = after_open.find(close) {
+            rest = &after_open[end_pos + close.len()..];
+        } else {
+            out.push_str(open);
+            rest = after_open;
+        }
+    }
+    out
+}
+
+fn truncate_request_preview(text: &str) -> String {
+    let mut chars = text.char_indices();
+    let mut end_of_prefix = 0usize;
+    let mut count = 0usize;
+    while let Some((byte_idx, _)) = chars.next() {
+        if count == REQUEST_PREVIEW_LIMIT - 1 {
+            end_of_prefix = byte_idx;
+        }
+        if count == REQUEST_PREVIEW_LIMIT {
+            return format!("{}…", &text[..end_of_prefix]);
+        }
+        count += 1;
+    }
+    text.to_string()
+}
+
+fn is_user_request(item: &Value) -> bool {
+    item.get("kind").and_then(Value::as_str) == Some("message")
+        && item.get("role").and_then(Value::as_str) == Some("user")
+}
+
+fn request_summary(item: &Value) -> Value {
+    let raw = item.get("content").and_then(Value::as_str).unwrap_or("");
+    let cleaned = strip_local_tag_blocks(raw)
+        .replace("Use the read tool on these local paths when their contents are needed.", "")
+        .replace("Use the read tool on these local files when their contents are needed.", "")
+        .replace(
+            "The user attached these images. You MUST inspect every image with the read tool before responding.",
+            "",
+        );
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let preview = truncate_request_preview(&collapsed);
+    json!({
+        "id": item.get("id").and_then(Value::as_str).unwrap_or(""),
+        "text": preview,
+        "createdAt": item.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+    })
+}
+
+fn request_blocks(items: &[Value]) -> Vec<(usize, usize)> {
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if !is_user_request(item) {
+            continue;
+        }
+        if let Some(prev) = blocks.last_mut() {
+            prev.1 = index;
+        }
+        blocks.push((index, items.len()));
+    }
+    blocks
+}
+
+fn range_for_blocks(
+    blocks: &[(usize, usize)],
+    first_block: usize,
+    end_block: usize,
+    item_count: usize,
+) -> (usize, usize) {
+    if first_block == end_block {
+        if first_block == 0 {
+            return (0, blocks[0].0);
+        }
+        let boundary = if first_block < blocks.len() {
+            blocks[first_block].0
+        } else {
+            item_count
+        };
+        return (boundary, boundary);
+    }
+    let start = if first_block == 0 { 0 } else { blocks[first_block].0 };
+    let end = blocks[end_block - 1].1;
+    (start, end)
+}
+
+fn trim_to_soft_limit(
+    item_count: usize,
+    blocks: &[(usize, usize)],
+    first_block: usize,
+    end_block: usize,
+    protected_block: Option<usize>,
+) -> (usize, usize) {
+    let mut first = first_block;
+    let mut end = end_block;
+    let mut range = range_for_blocks(blocks, first, end, item_count);
+    while range.1.saturating_sub(range.0) > SOFT_ITEM_LIMIT && end.saturating_sub(first) > 1 {
+        if protected_block == Some(first) {
+            end -= 1;
+        } else {
+            first += 1;
+        }
+        range = range_for_blocks(blocks, first, end, item_count);
+    }
+    range
+}
+
+fn page_from_range(items: &[Value], start: usize, end: usize) -> Value {
+    let page_items: Vec<Value> = items[start..end].to_vec();
+    let requests: Vec<Value> = items
+        .iter()
+        .filter(|item| is_user_request(item))
+        .map(request_summary)
+        .collect();
+    let mut map = Map::new();
+    if let (Some(first), Some(last)) = (
+        page_items.first().and_then(|v| v.get("id")).and_then(Value::as_str),
+        page_items.last().and_then(|v| v.get("id")).and_then(Value::as_str),
+    ) {
+        map.insert("firstId".into(), json!(first));
+        map.insert("lastId".into(), json!(last));
+    }
+    map.insert("items".into(), Value::Array(page_items));
+    map.insert("hasMoreBefore".into(), json!(start > 0));
+    map.insert("hasMoreAfter".into(), json!(end < items.len()));
+    map.insert("requests".into(), Value::Array(requests));
+    Value::Object(map)
+}
+
+pub(crate) fn select_transcript_page(
+    items: &[Value],
+    before_id: Option<&str>,
+    around_id: Option<&str>,
+) -> Result<Value, String> {
+    if before_id.is_some() && around_id.is_some() {
+        return Err("Transcript page request cannot use both beforeId and aroundId".into());
+    }
+    let blocks = request_blocks(items);
+    let cursor_id = before_id.or(around_id);
+    let cursor_index = if let Some(cid) = cursor_id {
+        match items
+            .iter()
+            .position(|item| item.get("id").and_then(Value::as_str) == Some(cid))
+        {
+            Some(idx) => Some(idx),
+            None => return Err(format!("Transcript page anchor not found: {cid}")),
+        }
+    } else {
+        None
+    };
+    if items.is_empty() {
+        return Ok(page_from_range(items, 0, 0));
+    }
+    if blocks.is_empty() {
+        if let Some(idx) = before_id.and(cursor_index) {
+            return Ok(page_from_range(items, 0, idx));
+        }
+        return Ok(page_from_range(items, 0, items.len()));
+    }
+    if let Some(idx) = before_id.and(cursor_index) {
+        let anchor_block = blocks
+            .iter()
+            .position(|&(start, end)| idx >= start && idx < end);
+        let Some(anchor) = anchor_block else {
+            return Ok(page_from_range(items, 0, idx));
+        };
+        let end_block = anchor;
+        let first_block = end_block.saturating_sub(PAGE_REQUEST_LIMIT);
+        let (start, end) = trim_to_soft_limit(items.len(), &blocks, first_block, end_block, None);
+        return Ok(page_from_range(items, start, end));
+    }
+    if let Some(idx) = around_id.and(cursor_index) {
+        let target_block = blocks
+            .iter()
+            .position(|&(start, end)| idx >= start && idx < end);
+        let Some(target) = target_block else {
+            let end_block = blocks.len().min(PAGE_REQUEST_LIMIT);
+            let (start, end) = trim_to_soft_limit(items.len(), &blocks, 0, end_block, Some(0));
+            return Ok(page_from_range(items, start, end));
+        };
+        let preceding = PAGE_REQUEST_LIMIT / 2;
+        let first_initial = target.saturating_sub(preceding);
+        let end_block = (first_initial + PAGE_REQUEST_LIMIT).min(blocks.len());
+        let first_block = end_block.saturating_sub(PAGE_REQUEST_LIMIT);
+        let (start, end) =
+            trim_to_soft_limit(items.len(), &blocks, first_block, end_block, Some(target));
+        return Ok(page_from_range(items, start, end));
+    }
+    let end_block = blocks.len();
+    let first_block = end_block.saturating_sub(PAGE_REQUEST_LIMIT);
+    let (start, end) = trim_to_soft_limit(items.len(), &blocks, first_block, end_block, None);
+    Ok(page_from_range(items, start, end))
+}
+
+struct CachedOmpSession {
+    len: u64,
+    modified_nanos: u128,
+    items: Vec<Value>,
+    touched: u64,
+}
+
+#[derive(Default)]
+struct OmpSessionCache {
+    entries: HashMap<(PathBuf, String), CachedOmpSession>,
+    clock: u64,
+}
+
+impl OmpSessionCache {
+    fn touch(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn prune(&mut self) {
+        while self.entries.len() > MAX_CACHED_OMP_SESSIONS {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.touched)
+                .map(|(key, _)| key.clone());
+            if let Some(key) = oldest {
+                self.entries.remove(&key);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+static OMP_SESSION_CACHE: LazyLock<Mutex<OmpSessionCache>> =
+    LazyLock::new(|| Mutex::new(OmpSessionCache::default()));
+
+fn modified_nanos(meta: &fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
+}
+
+pub(crate) fn parse_omp_session_page(
+    agent_dir: &Path,
+    path: &Path,
+    session_id: &str,
+    before_id: Option<&str>,
+    around_id: Option<&str>,
+) -> Result<Value, String> {
+    let resolved = resolve_jsonl_inside(agent_dir, path, "omp session file", "omp agent folder")?;
+    let info = fs::metadata(&resolved).map_err(|error| format!("read omp session metadata: {error}"))?;
+    let len = info.len();
+    let mod_nanos = modified_nanos(&info);
+    let cache_key = (resolved.clone(), session_id.to_string());
+    if let Ok(mut cache) = OMP_SESSION_CACHE.lock() {
+        let touched = cache.touch();
+        if let Some(entry) = cache.entries.get_mut(&cache_key) {
+            if entry.len == len && entry.modified_nanos == mod_nanos {
+                entry.touched = touched;
+                return select_transcript_page(&entry.items, before_id, around_id);
+            }
+        }
+    }
+    let file = File::open(&resolved).map_err(|error| format!("read omp session file: {error}"))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut parser = OmpTranscriptParser::new(session_id.to_string());
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        let read = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|error| format!("read omp session file: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&buf);
+        parser.feed_line(&line);
+    }
+    let items = parser.items();
+    let page = select_transcript_page(&items, before_id, around_id)?;
+    if let Ok(mut cache) = OMP_SESSION_CACHE.lock() {
+        let touched = cache.touch();
+        cache.entries.insert(
+            cache_key,
+            CachedOmpSession {
+                len,
+                modified_nanos: mod_nanos,
+                items,
+                touched,
+            },
+        );
+        cache.prune();
+    }
+    Ok(page)
+}
+
 #[tauri::command]
 pub async fn native_omp_session_items(path: String, session_id: String) -> Result<Value, String> {
     let home = home_directory()?;
@@ -2013,6 +2336,27 @@ pub async fn native_omp_session_items(path: String, session_id: String) -> Resul
     .await
     .map_err(|error| format!("omp session parse failed: {error}"))??;
     Ok(Value::Array(items))
+}
+
+#[tauri::command]
+pub async fn native_omp_session_page(
+    path: String,
+    session_id: String,
+    before_id: Option<String>,
+    around_id: Option<String>,
+) -> Result<Value, String> {
+    let home = home_directory()?;
+    tokio::task::spawn_blocking(move || {
+        parse_omp_session_page(
+            &home.join(".omp").join("agent"),
+            Path::new(&path),
+            &session_id,
+            before_id.as_deref(),
+            around_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("omp session page parse failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2268,5 +2612,66 @@ mod tests {
 
         forget_terminal_transcript("te-1");
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn omp_session_page_paginates_tail_and_before_with_request_summaries() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("peacock-page-{}-{stamp}", std::process::id()));
+        let folder = root.join("sessions").join("-w");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("big.jsonl");
+        let mut content = String::new();
+        let mut parent: Option<String> = None;
+        for turn in 1..=25 {
+            let uid = format!("u{turn}");
+            let aid = format!("a{turn}");
+            let prompt = if turn == 25 {
+                "<local-files>\n/tmp/a.txt\n</local-files>\nUse the read tool on these local files when their contents are needed.\n  final   question  "
+                    .to_string()
+            } else {
+                format!("question {turn}")
+            };
+            content.push_str(&omp_entry(
+                &uid,
+                parent.as_deref(),
+                json!({"role": "user", "content": prompt}),
+            ));
+            content.push_str(&omp_entry(
+                &aid,
+                Some(&uid),
+                json!({"role": "assistant", "content": [{"type": "text", "text": format!("answer {turn}")}]}),
+            ));
+            parent = Some(aid);
+        }
+        fs::write(&file, content).unwrap();
+
+        let latest = parse_omp_session_page(&root, &file, "s1", None, None).unwrap();
+        assert_eq!(latest["hasMoreBefore"], json!(true));
+        assert_eq!(latest["hasMoreAfter"], json!(false));
+        assert_eq!(latest["items"].as_array().unwrap().len(), 40);
+        assert_eq!(latest["firstId"], json!("s1:u6"));
+        assert_eq!(latest["lastId"], json!("s1:a25:0"));
+        let requests = latest["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 25);
+        assert_eq!(requests[24]["text"], json!("final question"));
+
+        let older = parse_omp_session_page(&root, &file, "s1", Some("s1:u6"), None).unwrap();
+        assert_eq!(older["hasMoreBefore"], json!(false));
+        assert_eq!(older["hasMoreAfter"], json!(true));
+        assert_eq!(older["items"].as_array().unwrap().len(), 10);
+        assert_eq!(older["firstId"], json!("s1:u1"));
+        assert_eq!(older["lastId"], json!("s1:a5:0"));
+
+        let around = parse_omp_session_page(&root, &file, "s1", None, Some("s1:u10")).unwrap();
+        assert_eq!(around["hasMoreBefore"], json!(false));
+        assert_eq!(around["hasMoreAfter"], json!(true));
+        assert_eq!(around["firstId"], json!("s1:u1"));
+        assert_eq!(around["lastId"], json!("s1:a20:0"));
+
+        let _ = fs::remove_dir_all(root);
     }
 }
