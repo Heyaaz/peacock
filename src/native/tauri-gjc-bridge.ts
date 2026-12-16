@@ -118,6 +118,7 @@ import {
   nativeOmpConfig,
   nativePreviewFile,
   nativePrCreate,
+  nativeOmpSessionItems,
   nativeOmpSessionRead,
   nativePrFind,
   nativeStoreRead,
@@ -3243,6 +3244,10 @@ export class TauriGjcBridge {
   }
 
   private async readSessionFileRows(state: SessionState, path: string): Promise<TranscriptItem[]> {
+    if (typeof nativeOmpSessionItems === "function") {
+      const parsed = await nativeOmpSessionItems(path, state.session.id);
+      if (Array.isArray(parsed)) return parsed;
+    }
     const parser = createOmpTranscriptParser(state.session.id);
     parser.write(await nativeOmpSessionRead(path));
     return parser.items();

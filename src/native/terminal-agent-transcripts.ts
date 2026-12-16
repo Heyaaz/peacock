@@ -138,9 +138,23 @@ export class TranscriptFollower {
   }
 }
 
+export interface NativeTranscriptSync {
+  changed: boolean;
+  missing?: boolean;
+  revision?: string;
+  items?: TranscriptItem[];
+}
+
+export type NativeTranscriptSyncer = (
+  sessionId: string,
+  location: TranscriptLocation,
+) => Promise<NativeTranscriptSync | undefined>;
+
 export interface TerminalTranscriptsOptions {
   locate(sessionId: string): Promise<TranscriptLocation | undefined>;
   read: TranscriptReader;
+  syncNative?: NativeTranscriptSyncer;
+  forgetNative?(sessionId: string): void;
   emit(event: AgentEvent): void;
   overlay?(sessionId: string): ApprovalOverlay[];
   onRows?(sessionId: string, rows: readonly TranscriptItem[]): void;
@@ -152,6 +166,7 @@ export interface TerminalTranscriptsOptions {
 
 export class TerminalTranscripts {
   private readonly followers = new Map<string, TranscriptFollower>();
+  private readonly nativeState = new Map<string, { revision?: string; items: TranscriptItem[] }>();
   private watched = new Set<string>();
   private watchedKey = "";
   private readonly published = new Map<string, TranscriptItem[]>();
@@ -161,7 +176,7 @@ export class TerminalTranscripts {
   private ticking = false;
   private idleTicks = 0;
   private visibilityListening = false;
-  private readonly syncing = new Map<string, Promise<{ follower: TranscriptFollower; changed: boolean }>>();
+  private readonly syncing = new Map<string, Promise<{ changed: boolean }>>();
   private readonly composed = new Map<string, { version: number; items: TranscriptItem[] }>();
   private readonly overlayVersions = new Map<string, number>();
   private readonly options: TerminalTranscriptsOptions;
@@ -244,7 +259,9 @@ export class TerminalTranscripts {
   }
 
   private revisionValue(sessionId: string): string | undefined {
-    const file = this.followers.get(sessionId)?.revision();
+    const file = this.nativeState.has(sessionId)
+      ? this.nativeState.get(sessionId)?.revision
+      : this.followers.get(sessionId)?.revision();
     const cards = this.overlayVersions.get(sessionId);
     return file === undefined && cards === undefined ? undefined : `${file ?? "none"}#${cards ?? 0}`;
   }
@@ -253,10 +270,12 @@ export class TerminalTranscripts {
     this.composed.delete(sessionId);
     this.overlayVersions.delete(sessionId);
     this.followers.delete(sessionId);
+    this.nativeState.delete(sessionId);
     this.published.delete(sessionId);
     this.baselines.delete(sessionId);
     this.retainedOrder.delete(sessionId);
     this.watched.delete(sessionId);
+    this.options.forgetNative?.(sessionId);
     if (this.watched.size === 0) {
       this.watchedKey = "";
       this.clearTimer();
@@ -267,9 +286,11 @@ export class TerminalTranscripts {
   dispose(): void {
     this.clearTimer();
     this.unlistenVisibility();
+    for (const sessionId of this.nativeState.keys()) this.options.forgetNative?.(sessionId);
     this.watched.clear();
     this.watchedKey = "";
     this.followers.clear();
+    this.nativeState.clear();
     this.published.clear();
     this.baselines.clear();
     this.composed.clear();
@@ -297,6 +318,7 @@ export class TerminalTranscripts {
     for (let index = 0; index < excess; index += 1) {
       const sessionId = unwatched[index]!;
       this.followers.delete(sessionId);
+      if (this.nativeState.delete(sessionId)) this.options.forgetNative?.(sessionId);
       this.composed.delete(sessionId);
       this.published.delete(sessionId);
       this.baselines.delete(sessionId);
@@ -343,26 +365,61 @@ export class TerminalTranscripts {
     this.visibilityListening = false;
   }
 
-  private synced(sessionId: string): Promise<{ follower: TranscriptFollower; changed: boolean }> {
+  private synced(sessionId: string): Promise<{ changed: boolean }> {
     const running = this.syncing.get(sessionId);
     if (running) return running;
     const read = (async () => {
-      let follower = this.followers.get(sessionId);
-      if (!follower) {
-        follower = new TranscriptFollower(sessionId, this.options.read, this.options.initialBytes);
-        this.followers.set(sessionId, follower);
+      const location = await this.options.locate(sessionId);
+      let readChanged = false;
+      let rawItems: TranscriptItem[] | undefined;
+      if (this.options.syncNative) {
+        if (!location) {
+          const previous = this.nativeState.get(sessionId);
+          if (previous) {
+            this.nativeState.delete(sessionId);
+            this.options.forgetNative?.(sessionId);
+            readChanged = previous.items.length > 0 || previous.revision !== undefined;
+          }
+          rawItems = [];
+        } else {
+          const synced = await this.options.syncNative(sessionId, location);
+          if (synced !== undefined) {
+            const previous = this.nativeState.get(sessionId);
+            if (synced.missing) {
+              readChanged = Boolean(previous && (previous.items.length > 0 || previous.revision !== undefined));
+              this.nativeState.set(sessionId, { revision: undefined, items: [] });
+              rawItems = [];
+            } else if (synced.changed && Array.isArray(synced.items)) {
+              readChanged = true;
+              this.nativeState.set(sessionId, { revision: synced.revision, items: synced.items });
+              rawItems = synced.items;
+            } else {
+              const items = previous?.items ?? [];
+              this.nativeState.set(sessionId, { revision: synced.revision ?? previous?.revision, items });
+              rawItems = items;
+            }
+          }
+        }
       }
-      const read = await follower.sync(await this.options.locate(sessionId));
-      if (read) this.options.onRows?.(sessionId, follower.items());
+      if (rawItems === undefined) {
+        let follower = this.followers.get(sessionId);
+        if (!follower) {
+          follower = new TranscriptFollower(sessionId, this.options.read, this.options.initialBytes);
+          this.followers.set(sessionId, follower);
+        }
+        readChanged = await follower.sync(location);
+        rawItems = follower.items();
+      }
+      if (readChanged) this.options.onRows?.(sessionId, rawItems);
       const version = this.overlayVersions.get(sessionId) ?? 0;
       const held = this.composed.get(sessionId);
-      const changed = read || held?.version !== version;
+      const changed = readChanged || held?.version !== version;
       if (changed) {
-        const items = composeRows(follower.items(), this.options.overlay?.(sessionId) ?? []);
+        const items = composeRows(rawItems, this.options.overlay?.(sessionId) ?? []);
         this.composed.set(sessionId, { version, items });
         this.publish(sessionId, items);
       }
-      return { follower, changed };
+      return { changed };
     })().finally(() => this.syncing.delete(sessionId));
     this.syncing.set(sessionId, read);
     return read;

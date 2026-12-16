@@ -13,6 +13,8 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 
 pub(crate) const ACP_EVENT: &str = "native:acp";
 const ACP_STOP_GRACE: Duration = Duration::from_secs(2);
+const ACP_BATCH_LIMIT: usize = 64;
+const ACP_COALESCE_WINDOW: Duration = Duration::from_millis(16);
 const ACP_MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
 const ACP_MAX_WRITE_BYTES: usize = 80 * 1024 * 1024;
 const ACP_FS_MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -133,6 +135,20 @@ pub(crate) enum AcpEvent {
     Exit { id: String, code: Option<i32>, signal: Option<i32> },
 }
 
+fn is_coalesceable_acp_line(line: &str) -> bool {
+    line.contains("\"method\":\"session/update\"") && !line.contains("\"id\":")
+}
+
+fn flush_acp_lines(app: &AppHandle, id: &str, pending: &mut Vec<String>) {
+    if pending.is_empty() {
+        return;
+    }
+    let batch = std::mem::take(pending);
+    if let Some(event) = lines_event(id, batch) {
+        emit(app, event);
+    }
+}
+
 fn lines_event(id: &str, mut lines: Vec<String>) -> Option<AcpEvent> {
     match lines.len() {
         0 => None,
@@ -250,12 +266,42 @@ pub async fn native_acp_start(
     let stdout_task = tokio::spawn(async move {
         let mut splitter = LineSplitter::new();
         let mut buffer = [0u8; 64 * 1024];
+        let mut pending: Vec<String> = Vec::new();
+        let mut flush_deadline: Option<tokio::time::Instant> = None;
         loop {
-            match stdout.read(&mut buffer).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    if let Some(event) = lines_event(&out_id, splitter.feed(&buffer[..read])) {
-                        emit(&out_app, event);
+            let read_result = match flush_deadline {
+                Some(deadline) => {
+                    tokio::select! {
+                        biased;
+                        res = stdout.read(&mut buffer) => Some(res),
+                        _ = tokio::time::sleep_until(deadline) => None,
+                    }
+                }
+                None => Some(stdout.read(&mut buffer).await),
+            };
+            match read_result {
+                None => {
+                    flush_acp_lines(&out_app, &out_id, &mut pending);
+                    flush_deadline = None;
+                }
+                Some(Ok(0)) | Some(Err(_)) => {
+                    flush_acp_lines(&out_app, &out_id, &mut pending);
+                    break;
+                }
+                Some(Ok(read)) => {
+                    let mut flush_now = false;
+                    for line in splitter.feed(&buffer[..read]) {
+                        let coalesceable = is_coalesceable_acp_line(&line);
+                        pending.push(line);
+                        if !coalesceable || pending.len() >= ACP_BATCH_LIMIT {
+                            flush_now = true;
+                        }
+                    }
+                    if flush_now {
+                        flush_acp_lines(&out_app, &out_id, &mut pending);
+                        flush_deadline = None;
+                    } else if !pending.is_empty() && flush_deadline.is_none() {
+                        flush_deadline = Some(tokio::time::Instant::now() + ACP_COALESCE_WINDOW);
                     }
                 }
             }
@@ -647,5 +693,12 @@ mod tests {
         assert!(!valid_process_id(""));
         assert!(!valid_process_id("../x"));
         assert!(!valid_process_id(&"a".repeat(161)));
+    }
+
+    #[test]
+    fn coalesces_only_session_update_notifications() {
+        assert!(is_coalesceable_acp_line("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}"));
+        assert!(!is_coalesceable_acp_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"));
+        assert!(!is_coalesceable_acp_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/request_permission\",\"params\":{}}"));
     }
 }

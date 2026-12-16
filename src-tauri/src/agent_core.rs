@@ -239,7 +239,7 @@ fn skip_json_string(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn top_level_json_type(trimmed: &str) -> Option<&str> {
+pub(crate) fn top_level_json_type(trimmed: &str) -> Option<&str> {
     if let Some(rest) = trimmed.strip_prefix("{\"type\":\"") {
         let end = rest.find('"')?;
         return Some(&rest[..end]);

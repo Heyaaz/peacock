@@ -17,6 +17,7 @@ mod onboarding;
 mod quick;
 mod remote;
 mod resources;
+mod transcript_engine;
 mod updates;
 
 use protocol::{build_abort, build_extension_ui_response, build_prompt, error_json, FrameDecoder};
@@ -1433,6 +1434,10 @@ fn main() {
             agent_core::native_discard_attachments,
             agent_core::native_claude_transcript_read,
             agent_core::native_omp_session_read,
+            transcript_engine::native_omp_session_items,
+            transcript_engine::native_claude_transcript_items,
+            transcript_engine::native_terminal_transcript_sync,
+            transcript_engine::native_terminal_transcript_forget,
             automation::native_automation_list,
             automation::native_automation_create,
             automation::native_automation_update,

@@ -745,6 +745,27 @@ export function createTauriTerminalBridge(
         throw parseNativeError(error);
       }
     },
+    syncTranscript: async (sessionId: string, location: TranscriptLocation) => {
+      try {
+        const raw = await invokeNative("native_terminal_transcript_sync", {
+          request: { sessionId, ...location },
+        });
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+        const record = raw as Record<string, unknown>;
+        if (typeof record.changed !== "boolean") return undefined;
+        return {
+          changed: record.changed,
+          ...(record.missing === true ? { missing: true } : {}),
+          ...(typeof record.revision === "string" ? { revision: record.revision } : {}),
+          ...(Array.isArray(record.items) ? { items: record.items as TranscriptItem[] } : {}),
+        };
+      } catch {
+        return undefined;
+      }
+    },
+    forgetTranscript: (sessionId: string) => {
+      void invokeNative("native_terminal_transcript_forget", { sessionId }).catch(() => undefined);
+    },
     createSession: (input) => createSessionRecord(input),
     renameSession: (sessionId, title) => renameSession(sessionId, title),
     deleteSession: (sessionId) => deleteSession(sessionId),

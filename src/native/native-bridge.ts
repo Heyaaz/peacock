@@ -4,6 +4,7 @@ import type {
   DiffSnapshot,
   GeneratedFilePreview,
   GitStatusSnapshot,
+  TranscriptItem,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import type { WorkspaceInspection } from "../../shared/settings-ipc";
@@ -225,11 +226,37 @@ export async function nativeClaudeTranscript(path: string): Promise<string> {
   }
 }
 
+export async function nativeClaudeTranscriptItems(
+  path: string,
+  sessionId: string,
+): Promise<TranscriptItem[]> {
+  try {
+    const raw = await invoke<unknown>("native_claude_transcript_items", { path, sessionId });
+    if (!Array.isArray(raw)) throw new Error("Claude transcript parse returned invalid items");
+    return raw as TranscriptItem[];
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
 export async function nativeOmpSessionRead(path: string): Promise<string> {
   try {
     const raw = await invoke<unknown>("native_omp_session_read", { path });
     if (typeof raw !== "string") throw new Error("omp session file read returned no text");
     return raw;
+  } catch (error) {
+    throw parseNativeError(error);
+  }
+}
+
+export async function nativeOmpSessionItems(
+  path: string,
+  sessionId: string,
+): Promise<TranscriptItem[]> {
+  try {
+    const raw = await invoke<unknown>("native_omp_session_items", { path, sessionId });
+    if (!Array.isArray(raw)) throw new Error("omp session parse returned invalid items");
+    return raw as TranscriptItem[];
   } catch (error) {
     throw parseNativeError(error);
   }

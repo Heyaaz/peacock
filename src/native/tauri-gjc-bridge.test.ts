@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   createNativeWorktree: vi.fn(),
   excludeGjcState: vi.fn(),
   nativeAttachWorkspaceFiles: vi.fn(),
+  nativeOmpSessionItems: vi.fn(),
   nativeOmpSessionRead: vi.fn(),
 }));
 
@@ -87,6 +88,7 @@ vi.mock("./native-bridge", () => ({
   nativeRepoRun: mocks.nativeRepoRun,
   nativeDiscardAttachments: mocks.nativeDiscardAttachments,
   nativeClaudeTranscript: mocks.nativeClaudeTranscript,
+  nativeOmpSessionItems: mocks.nativeOmpSessionItems,
   nativeOmpSessionRead: mocks.nativeOmpSessionRead,
   parseNativeError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
 }));

@@ -134,6 +134,13 @@ export interface AntigravityAcpControllerOptions {
 const START_STEP_TIMEOUT_MS = 20_000;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const DEFAULT_TERMINAL_OUTPUT_LIMIT = 1024 * 1024;
+export const MAX_IDLE_ACP_TRANSCRIPTS = 6;
+const ACP_MAX_TOOL_TEXT = 256 * 1024;
+
+function capAcpToolText(value: string | undefined): string | undefined {
+  if (value === undefined || value.length <= ACP_MAX_TOOL_TEXT) return value;
+  return `${value.slice(0, ACP_MAX_TOOL_TEXT)}…`;
+}
 
 function withinStep<T>(work: Promise<T>, label: string, timeoutMs: number, onLate?: (value: T) => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -508,6 +515,7 @@ export class AntigravityAcpController {
   private readonly unread = new Set<string>();
   private readonly revisions = new Map<string, number>();
   private readonly chats = new Map<string, AcpChat>();
+  private readonly idleTranscriptOrder = new Set<string>();
   private readonly sessionByAcpId = new Map<string, string>();
   private readonly terminals = new Map<string, { connection: AcpTerminalConnection; sessionId?: string }>();
   private client?: AcpClient;
@@ -610,15 +618,18 @@ export class AntigravityAcpController {
   }
 
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
+    this.touchIdleTranscript(sessionId);
     return this.chatItems(sessionId);
   }
 
   async getTranscriptPage(sessionId: string, request?: TranscriptPageRequest): Promise<TranscriptPage> {
     if (!this.options.store.get(sessionId)) return EMPTY_PAGE;
+    this.touchIdleTranscript(sessionId);
     return selectTranscriptPage(this.chats.get(sessionId)?.items ?? [], request);
   }
 
   async getTranscriptChanges(sessionId: string): Promise<TranscriptChange> {
+    this.touchIdleTranscript(sessionId);
     return { kind: "full", items: this.chatItems(sessionId) };
   }
 
@@ -965,6 +976,7 @@ export class AntigravityAcpController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.idleTranscriptOrder.clear();
     for (const sessionId of [...this.chats.keys()]) this.stopProcess(sessionId);
     this.stopTerminals();
     this.client?.close();
@@ -1278,6 +1290,7 @@ export class AntigravityAcpController {
     this.bump(sessionId);
     this.setStatus(sessionId, "idle");
     this.emitUpdated(sessionId);
+    this.touchIdleTranscript(sessionId);
   }
 
   private onNotification(client: AcpClient, notification: AcpSessionNotification): void {
@@ -1506,7 +1519,9 @@ export class AntigravityAcpController {
     const name = update.name ?? known?.name ?? update.kind ?? "tool";
     const description = update.title ?? known?.description ?? name;
     const target = update.locations?.[0]?.path ?? content.path ?? known?.targetPath;
-    const output = content.output ?? known?.output ?? (typeof rawOutput === "string" ? rawOutput : undefined);
+    const rawOut = content.output ?? known?.output ?? (typeof rawOutput === "string" ? rawOutput : undefined);
+    const output = capAcpToolText(rawOut);
+    const diff = capAcpToolText(content.diff ?? known?.diff);
     const row: ToolActivity = {
       id: rowId,
       kind: "tool",
@@ -1517,7 +1532,7 @@ export class AntigravityAcpController {
       status,
       createdAt: known?.createdAt ?? clockLabel(Date.now()),
       ...(output ? { output } : {}),
-      ...(content.diff ?? known?.diff ? { diff: content.diff ?? known?.diff } : {}),
+      ...(diff ? { diff } : {}),
       ...(target ? { targetPath: target } : {}),
       ...(known?.permissionOptions ? { permissionOptions: known.permissionOptions } : {}),
     };
@@ -2112,8 +2127,58 @@ export class AntigravityAcpController {
     }
   }
 
+  private touchIdleTranscript(sessionId: string): void {
+    const chat = this.chats.get(sessionId);
+    if (!chat || chat.items.length === 0 || !chat.record.acpSessionId) {
+      this.idleTranscriptOrder.delete(sessionId);
+      return;
+    }
+    this.idleTranscriptOrder.delete(sessionId);
+    this.idleTranscriptOrder.add(sessionId);
+    this.pruneIdleTranscripts();
+  }
+
+  private pruneIdleTranscripts(): void {
+    if (this.idleTranscriptOrder.size <= MAX_IDLE_ACP_TRANSCRIPTS) return;
+    for (const id of [...this.idleTranscriptOrder]) {
+      if (this.idleTranscriptOrder.size <= MAX_IDLE_ACP_TRANSCRIPTS) break;
+      const candidate = this.chats.get(id);
+      if (!candidate) {
+        this.idleTranscriptOrder.delete(id);
+        continue;
+      }
+      if (
+        candidate.working ||
+        candidate.activePrompts > 0 ||
+        candidate.replaying ||
+        candidate.opening ||
+        !candidate.record.acpSessionId ||
+        candidate.pending.size > 0 ||
+        candidate.elicit.size > 0 ||
+        candidate.queued.length > 0
+      ) {
+        continue;
+      }
+      candidate.items = [];
+      candidate.itemIndex.clear();
+      candidate.messages.clear();
+      candidate.thoughts.clear();
+      candidate.tools.clear();
+      candidate.plan = undefined;
+      candidate.openedClient = undefined;
+      if (candidate.acpSessionId) {
+        if (this.sessionByAcpId.get(candidate.acpSessionId) === id) {
+          this.sessionByAcpId.delete(candidate.acpSessionId);
+        }
+        candidate.acpSessionId = undefined;
+      }
+      this.idleTranscriptOrder.delete(id);
+    }
+  }
+
   private forget(sessionId: string): void {
     this.chats.delete(sessionId);
+    this.idleTranscriptOrder.delete(sessionId);
     this.statuses.delete(sessionId);
     this.unread.delete(sessionId);
     this.revisions.delete(sessionId);

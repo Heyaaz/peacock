@@ -2581,7 +2581,10 @@ fn transcript_target(home: &Path, request: &Value) -> Result<PathBuf, String> {
     Ok(claude_project_directory(home, cwd).join(format!("{session}.jsonl")))
 }
 
-fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
+pub(crate) fn resolve_allowed_transcript_file(
+    home: &Path,
+    request: &Value,
+) -> Result<Option<(PathBuf, String, u64, String)>, String> {
     let path = transcript_target(home, request)?;
     if !transcript_path_allowed(home, &path) {
         return Err("transcript path is outside the agent transcript folders".into());
@@ -2589,9 +2592,7 @@ fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
     let shown = path.to_string_lossy().into_owned();
     let canonical = match std::fs::canonicalize(&path) {
         Ok(canonical) => canonical,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(json!({"path": shown, "missing": true}))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("resolve transcript: {error}")),
     };
     let roots: Vec<PathBuf> = agent_transcript_roots(home)
@@ -2603,10 +2604,22 @@ fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
     }
     let metadata = match std::fs::metadata(&canonical) {
         Ok(metadata) if metadata.is_file() => metadata,
-        _ => return Ok(json!({"path": shown, "missing": true})),
+        _ => return Ok(None),
     };
     let size = metadata.len();
     let identity = format!("{}:{}", metadata.dev(), metadata.ino());
+    Ok(Some((canonical, shown, size, identity)))
+}
+
+fn read_transcript(home: &Path, request: &Value) -> Result<Value, String> {
+    let path = transcript_target(home, request)?;
+    if !transcript_path_allowed(home, &path) {
+        return Err("transcript path is outside the agent transcript folders".into());
+    }
+    let shown = path.to_string_lossy().into_owned();
+    let Some((canonical, _, size, identity)) = resolve_allowed_transcript_file(home, request)? else {
+        return Ok(json!({"path": shown, "missing": true}));
+    };
     let offset = request.get("offset").and_then(Value::as_u64).unwrap_or(0);
     let limit = request
         .get("limit")

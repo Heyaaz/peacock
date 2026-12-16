@@ -54,6 +54,7 @@ import {
 } from "./terminal-agent-approvals";
 import {
   TerminalTranscripts,
+  type NativeTranscriptSyncer,
   type TranscriptLocation,
   type TranscriptReader,
 } from "./terminal-agent-transcripts";
@@ -201,6 +202,8 @@ export interface TerminalAgentControllerOptions {
   replyHook(channel: number, answer: string): Promise<void>;
   listenHooks(handler: (payload: unknown) => void): Promise<() => void>;
   readTranscript: TranscriptReader;
+  syncTranscript?: NativeTranscriptSyncer;
+  forgetTranscript?(sessionId: string): void;
   git: TerminalAgentGit;
   confirm: NativeConfirm;
   createSession?(input: TerminalSessionCreateInput): Promise<AgentSession>;
@@ -324,6 +327,8 @@ export class TerminalAgentController {
     this.transcripts = new TerminalTranscripts({
       locate: async (sessionId) => this.transcriptLocation(sessionId),
       read: options.readTranscript,
+      ...(options.syncTranscript ? { syncNative: options.syncTranscript } : {}),
+      ...(options.forgetTranscript ? { forgetNative: options.forgetTranscript } : {}),
       emit: (event) => this.emit(event),
       overlay: (sessionId) => this.approvals.overlay(sessionId),
       onRows: (sessionId, rows) => this.approvals.noteRows(sessionId, rows),

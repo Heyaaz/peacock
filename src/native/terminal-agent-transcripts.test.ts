@@ -92,4 +92,43 @@ describe("TerminalTranscripts LRU retention", () => {
 
     transcripts.dispose();
   });
+
+  it("delegates parsing to syncNative when provided and notifies forgetNative on eviction", async () => {
+    const read = vi.fn();
+    const forgot: string[] = [];
+    const syncNative = vi.fn(async (sessionId: string) => ({
+      changed: true,
+      revision: `rev:${sessionId}:1`,
+      items: [
+        {
+          id: `${sessionId}:u1`,
+          kind: "message" as const,
+          sessionId,
+          role: "user" as const,
+          content: `rust-${sessionId}`,
+          createdAt: "10:00",
+          streaming: false,
+        },
+      ],
+    }));
+    const transcripts = new TerminalTranscripts({
+      locate: async (sessionId) => ({ format: "omp", path: `/home/u/.omp/agent/sessions/w/${sessionId}.jsonl` }),
+      read,
+      syncNative,
+      forgetNative: (sessionId) => forgot.push(sessionId),
+      emit: () => undefined,
+      maxRetainedUnwatched: 1,
+    });
+
+    const p1 = await transcripts.page("s1");
+    expect(p1.items).toEqual([expect.objectContaining({ content: "rust-s1" })]);
+    expect(read).not.toHaveBeenCalled();
+
+    await transcripts.page("s2");
+    expect(forgot).toEqual(["s1"]);
+    expect(syncNative).toHaveBeenCalledTimes(2);
+
+    transcripts.dispose();
+    expect(forgot).toEqual(["s1", "s2"]);
+  });
 });
