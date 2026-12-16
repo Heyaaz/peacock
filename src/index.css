@@ -4,6 +4,8 @@
   color: var(--text-primary);
   background: var(--bg-app);
   font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
   --bg-app: #09090a;
   --bg-sidebar: #111113;
   --bg-panel: #151517;
