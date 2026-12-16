@@ -175,6 +175,36 @@ describe("native terminal agent sessions", () => {
     expect(f.events.at(-1)).toMatchObject({ type: "session.activity", sessionId: "terminal-bg", category: "failed" });
   });
 
+  it("recovers stored agent status and defaults hooked sessions after restart", async () => {
+    const stored: TerminalSessionRecord = {
+      id: "terminal-running",
+      title: "Running",
+      workspace: "/work",
+      createdAt: AT,
+      agentKind: "claude",
+      agentSessionRef: "ref-1",
+      agentStatus: "running",
+    };
+    const older: TerminalSessionRecord = {
+      id: "terminal-older",
+      title: "Older",
+      workspace: "/work",
+      createdAt: AT,
+      agentKind: "claude",
+      agentSessionRef: "ref-2",
+    };
+    const f = fixture([stored, older]);
+    f.hostRows.push(
+      { id: "terminal-running", running: true, generation: 4, argv: ["/bin/claude", "--settings", "/hooks/claude-settings.json"] },
+      { id: "terminal-older", running: true, generation: 5, argv: ["/bin/claude", "--settings", "/hooks/claude-settings.json"] },
+    );
+    await f.bridge.listSessions();
+    await f.bridge.agents.start();
+    const rows = await f.bridge.listSessions();
+    expect(rows.find((row) => row.id === "terminal-running")?.status).toBe("running");
+    expect(rows.find((row) => row.id === "terminal-older")?.status).toBe("idle");
+  });
+
   it("does not report the terminals it ended in the background as failed", async () => {
     const record: TerminalSessionRecord = { id: "terminal-bg", title: "BG", workspace: "/work", createdAt: AT, agentKind: "claude", agentSessionRef: "ref-1" };
     const f = fixture([record]);

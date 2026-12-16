@@ -13,6 +13,7 @@ import type {
   MessageDelivery,
   MessageInput,
   SessionRemovalResult,
+  SessionStatus,
   TranscriptItem,
 } from "../../shared/agent-contract";
 import { isAgentKindId, parseManagedWorktree } from "../../shared/agent-contract";
@@ -335,6 +336,13 @@ function parseRecord(raw: unknown): TerminalSessionRecord[] {
     Array.isArray(value.remoteArgv) && value.remoteArgv.every((item) => typeof item === "string")
       ? (value.remoteArgv as string[])
       : undefined;
+  const agentStatus =
+    value.agentStatus === "idle" ||
+    value.agentStatus === "running" ||
+    value.agentStatus === "waiting" ||
+    value.agentStatus === "failed"
+      ? value.agentStatus
+      : undefined;
   return [
     {
       id: value.id,
@@ -354,6 +362,7 @@ function parseRecord(raw: unknown): TerminalSessionRecord[] {
       value.transcriptPath.length <= 4096
         ? { transcriptPath: value.transcriptPath }
         : {}),
+      ...(agentStatus ? { agentStatus } : {}),
       ...(worktree ? { worktree } : {}),
       ...(machineId ? { machineId } : {}),
       ...(machineName ? { machineName } : {}),
@@ -691,6 +700,17 @@ export function createTauriTerminalBridge(
     }).catch((error: unknown) => console.error("terminal sessions: could not save the agent session", error));
   }
 
+  function reportStatus(sessionId: string, status: SessionStatus): void {
+    if (status === "unknown" || status === "starting") return;
+    const record = records.find((candidate) => candidate.id === sessionId);
+    if (!record || record.agentStatus === status) return;
+    record.agentStatus = status;
+    void enqueue(async () => {
+      await ensureLoaded();
+      await persist([...records]);
+    }).catch((error: unknown) => console.error("terminal sessions: could not save the agent status", error));
+  }
+
   async function detectAgent(kind: AgentKindId): Promise<AgentAvailability> {
     const agents = await listAgentsCached();
     return (
@@ -707,6 +727,7 @@ export function createTauriTerminalBridge(
     get: (sessionId) => records.find((record) => record.id === sessionId),
     list: () => records,
     reportAgentSession,
+    reportStatus,
     detect: detectAgent,
     writeTerminal: async (sessionId, data) => {
       try {

@@ -192,6 +192,7 @@ export interface TerminalAgentControllerOptions {
   get(sessionId: string): TerminalSessionRecord | undefined;
   list(): readonly TerminalSessionRecord[];
   reportAgentSession(sessionId: string, patch: { agentSessionRef?: string; transcriptPath?: string }): void;
+  reportStatus?(sessionId: string, status: SessionStatus): void;
   detect(kind: AgentKindId): Promise<AgentAvailability>;
   writeTerminal(sessionId: string, data: string): Promise<void>;
   sendTerminal(sessionId: string, text: string): Promise<void>;
@@ -278,6 +279,13 @@ function statusObject(value: unknown): NonNullable<TerminalFacts["status"]> | un
     ...(typeof raw.kind === "string" || raw.kind === null ? { kind: raw.kind } : {}),
     ...(typeof raw.msg === "string" ? { msg: raw.msg } : {}),
   };
+}
+
+function recoveredStatus(status: SessionStatus | undefined): NonNullable<TerminalFacts["status"]> | undefined {
+  if (status === "running") return { state: "working" };
+  if (status === "failed") return { state: "error" };
+  if (status === "idle" || status === "waiting") return { state: "idle" };
+  return undefined;
 }
 
 function sendable(facts: TerminalFacts | undefined): boolean {
@@ -1035,6 +1043,8 @@ export class TerminalAgentController {
       else if (reportedStatus) {
         this.reportedByTerminal.add(id);
         this.update(id, { state: "live", reported: true, status: reportedStatus }, false);
+      } else if (recoveredStatus(record.agentStatus)) {
+        this.update(id, { state: "live", reported: true, status: recoveredStatus(record.agentStatus)! }, false);
       } else if (row.running === true && record.agentKind === "claude" && this.approvalHooked.has(id)) {
         this.facts.set(id, { state: "live", reported: false, status: null });
         this.applyStatus(id, "idle");
@@ -1203,8 +1213,10 @@ export class TerminalAgentController {
   ): void {
     const record = this.options.get(sessionId);
     if (!record) return;
-    const changed = this.statuses.get(sessionId) !== status || offerChanged;
+    const previousStatus = this.statuses.get(sessionId);
+    const changed = previousStatus !== status || offerChanged;
     this.statuses.set(sessionId, status);
+    if (previousStatus !== status) this.options.reportStatus?.(sessionId, status);
     if (changed) this.revisions.set(sessionId, (this.revisions.get(sessionId) ?? 0) + 1);
     if (activity) this.unread.add(sessionId);
     if (changed || activity) this.emitUpdated(sessionId);

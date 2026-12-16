@@ -302,6 +302,23 @@ describe("TerminalAgentController reconcile", () => {
       capabilities: { send: true, approvals: true },
     });
   });
+
+  it("restores a recorded status when the app reconnects to a running agent", async () => {
+    const listTerminals = vi.fn(async () => [
+      { id: "terminal-a", running: true, generation: 9, argv: ["/bin/claude", "--settings", "/hooks/claude-settings.json"] },
+      { id: "terminal-b", running: true, generation: 8, argv: ["/bin/claude", "--settings", "/hooks/claude-settings.json"] },
+    ]);
+    const reportStatus = vi.fn();
+    const f = fixture(
+      [claudeRecord("terminal-a", { agentStatus: "running" }), claudeRecord("terminal-b")],
+      { listTerminals, reportStatus },
+    );
+    await f.controller.start();
+    expect(f.rowOf("terminal-a").status).toBe("running");
+    expect(f.rowOf("terminal-b").status).toBe("idle");
+    expect(reportStatus).toHaveBeenCalledWith("terminal-a", "running");
+    expect(reportStatus).toHaveBeenCalledWith("terminal-b", "idle");
+  });
 });
 
 describe("TerminalAgentController messages", () => {

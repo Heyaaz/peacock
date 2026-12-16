@@ -1,5 +1,5 @@
 
-import type { AgentKindId, AgentSession, ManagedWorktree, SessionRemovalResult } from "./agent-contract.js";
+import type { AgentKindId, AgentSession, ManagedWorktree, SessionRemovalResult, SessionStatus } from "./agent-contract.js";
 import type { AgentLaunchOptions } from "./agent-launch.js";
 
 export const TERMINAL_IPC = {
@@ -47,6 +47,7 @@ export interface TerminalSessionRecord {
   launch?: AgentLaunchOptions;
   agentSessionRef?: string;
   transcriptPath?: string;
+  agentStatus?: SessionStatus;
   worktree?: ManagedWorktree;
   /** When set, this terminal session lives on a paired Doriterm remote machine rather than local herdr-core. */
   machineId?: string;
