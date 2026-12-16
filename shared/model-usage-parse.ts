@@ -157,3 +157,73 @@ export function parseAntigravityUsage(text: string): ModelUsageRow[] {
   }
   return rows;
 }
+
+function isoFromMillis(value: unknown): string | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+function usedPercentOf(amount: Record<string, unknown> | undefined): number | undefined {
+  if (!amount) return undefined;
+  const number = (key: string) =>
+    typeof amount[key] === "number" && Number.isFinite(amount[key]) ? (amount[key] as number) : undefined;
+  const fraction = number("usedFraction");
+  if (fraction !== undefined) return fraction * 100;
+  const used = number("used");
+  const limit = number("limit");
+  if (used !== undefined && limit !== undefined && limit > 0) return (used / limit) * 100;
+  if (amount["unit"] === "percent" && used !== undefined) return used;
+  const left = number("remainingFraction");
+  return left !== undefined ? Math.max(0, 1 - left) * 100 : undefined;
+}
+
+export interface OmpUsageProvider {
+  rows: ModelUsageRow[];
+  recordedAt?: string;
+}
+
+export function parseOmpUsage(text: string): Map<string, OmpUsageProvider> {
+  const providers = new Map<string, OmpUsageProvider>();
+  const start = text.indexOf("{");
+  if (start < 0) return providers;
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = record(JSON.parse(text.slice(start)));
+  } catch {
+    return providers;
+  }
+  const reports = Array.isArray(parsed?.["reports"]) ? parsed["reports"] : [];
+  for (const raw of reports) {
+    const report = record(raw);
+    const provider = typeof report?.["provider"] === "string" ? report["provider"] : "";
+    if (!report || !provider) continue;
+    const windows: ModelUsageWindow[] = [];
+    for (const rawLimit of Array.isArray(report["limits"]) ? report["limits"] : []) {
+      const limit = record(rawLimit);
+      const scope = record(limit?.["scope"]);
+      const window = record(limit?.["window"]);
+      const durationMs = typeof window?.["durationMs"] === "number" ? window["durationMs"] : 0;
+      const extra = Boolean(scope?.["tier"] || scope?.["modelId"]);
+      const kind = extra ? "scoped" : kindOfMinutes(durationMs / 60_000);
+      const label = typeof limit?.["label"] === "string" ? limit["label"] : undefined;
+      const built = windowOf(
+        kind,
+        usedPercentOf(record(limit?.["amount"])),
+        isoFromMillis(window?.["resetsAt"]),
+        kind === "scoped" ? label : undefined,
+      );
+      if (built) windows.push(built);
+    }
+    if (windows.length === 0) continue;
+    const metadata = record(report["metadata"]);
+    const text = (key: string) => (typeof metadata?.[key] === "string" ? (metadata[key] as string) : "");
+    const label = text("email") || text("accountId") || text("planType") || provider;
+    const entry = providers.get(provider) ?? { rows: [] };
+    entry.rows.push({ label, windows });
+    const recordedAt = isoFromMillis(report["fetchedAt"]);
+    if (recordedAt && (!entry.recordedAt || recordedAt > entry.recordedAt)) entry.recordedAt = recordedAt;
+    providers.set(provider, entry);
+  }
+  return providers;
+}

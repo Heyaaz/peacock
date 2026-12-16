@@ -459,6 +459,55 @@ pub(super) async fn run_antigravity_usage(program_text: &str, now_value: u64) ->
     value
 }
 
+pub(super) const OMP_USAGE_TTL: Duration = Duration::from_secs(150);
+pub(super) static OMP_USAGE_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Option<(String, std::time::Instant, Value)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+pub(super) static OMP_USAGE_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn cached_omp_usage(program_text: &str) -> Option<Value> {
+    let guard = OMP_USAGE_CACHE.lock().ok()?;
+    let (cached_program, at, value) = guard.as_ref()?;
+    (cached_program == program_text && at.elapsed() < OMP_USAGE_TTL).then(|| value.clone())
+}
+
+pub(super) async fn omp_usage(program_text: &str, now_value: u64) -> Value {
+    if let Some(value) = cached_omp_usage(program_text) {
+        return value;
+    }
+    let _guard = OMP_USAGE_RUN.lock().await;
+    if let Some(value) = cached_omp_usage(program_text) {
+        return value;
+    }
+    let args = vec!["usage".to_string(), "--json".to_string()];
+    let cwd = std::env::temp_dir();
+    let result = run_isolated_command(
+        program_text,
+        &args,
+        Some(&cwd),
+        Duration::from_secs(20),
+    )
+    .await;
+    let value = match result {
+        Ok((stdout, _, 0)) => json!({
+            "installed": true,
+            "ok": true,
+            "stdout": stdout,
+            "recordedAtMs": now_value,
+        }),
+        _ => json!({
+            "installed": true,
+            "ok": false,
+            "stdout": "",
+            "recordedAtMs": now_value,
+        }),
+    };
+    if let Ok(mut guard) = OMP_USAGE_CACHE.lock() {
+        *guard = Some((program_text.to_string(), std::time::Instant::now(), value.clone()));
+    }
+    value
+}
+
 #[tauri::command]
 pub async fn native_model_usage_inputs(
     window: WebviewWindow,
@@ -529,17 +578,43 @@ pub async fn native_model_usage_inputs(
     let executable = crate::host_exec::configured_agent(&app, "antigravity")
         .filter(|path| crate::is_executable_file(path))
         .or_else(|| find_executable("agy"));
-    let antigravity = match executable {
-        None => json!({"installed": false, "ok": false, "stdout": "", "recordedAtMs": now_value}),
-        Some(program) => {
-            let program_text = program.to_string_lossy().into_owned();
-            let cached = ANTIGRAVITY_CACHE
-                .lock()
-                .ok()
-                .and_then(|guard| guard.as_ref().cloned());
-            if let Some((cached_executable, at, value)) = cached {
-                if cached_executable == program_text && at.elapsed() < Duration::from_secs(600) {
-                    value
+    let omp_program = crate::host_exec::resolve_omp_for(&app)
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned());
+    let omp_task = async move {
+        match omp_program {
+            Some(program_text) => omp_usage(&program_text, now_value).await,
+            None => json!({"installed": false, "ok": false, "stdout": "", "recordedAtMs": now_value}),
+        }
+    };
+    let antigravity_task = async move {
+        match executable {
+            None => json!({"installed": false, "ok": false, "stdout": "", "recordedAtMs": now_value}),
+            Some(program) => {
+                let program_text = program.to_string_lossy().into_owned();
+                let cached = ANTIGRAVITY_CACHE
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().cloned());
+                if let Some((cached_executable, at, value)) = cached {
+                    if cached_executable == program_text && at.elapsed() < Duration::from_secs(600) {
+                        value
+                    } else {
+                        let _guard = ANTIGRAVITY_RUN.lock().await;
+                        let cached = ANTIGRAVITY_CACHE
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.as_ref().cloned());
+                        match cached {
+                            Some((cached_executable, at, value))
+                                if cached_executable == program_text
+                                    && at.elapsed() < Duration::from_secs(600) =>
+                            {
+                                value
+                            }
+                            _ => run_antigravity_usage(&program_text, now_value).await,
+                        }
+                    }
                 } else {
                     let _guard = ANTIGRAVITY_RUN.lock().await;
                     let cached = ANTIGRAVITY_CACHE
@@ -556,24 +631,10 @@ pub async fn native_model_usage_inputs(
                         _ => run_antigravity_usage(&program_text, now_value).await,
                     }
                 }
-            } else {
-                let _guard = ANTIGRAVITY_RUN.lock().await;
-                let cached = ANTIGRAVITY_CACHE
-                    .lock()
-                    .ok()
-                    .and_then(|guard| guard.as_ref().cloned());
-                match cached {
-                    Some((cached_executable, at, value))
-                        if cached_executable == program_text
-                            && at.elapsed() < Duration::from_secs(600) =>
-                    {
-                        value
-                    }
-                    _ => run_antigravity_usage(&program_text, now_value).await,
-                }
             }
         }
     };
+    let (antigravity, omp) = tokio::join!(antigravity_task, omp_task);
     Ok(json!({
         "nowMs": now_value,
         "codexTails": codex_tails,
@@ -581,6 +642,7 @@ pub async fn native_model_usage_inputs(
         "claudeSignedInAs": claude_signed_in_as,
         "claudeConfigDir": claude_config.to_string_lossy(),
         "antigravity": antigravity,
+        "omp": omp,
     }))
 }
 

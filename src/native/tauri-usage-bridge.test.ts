@@ -57,6 +57,82 @@ describe("buildNativeModelUsageReport", () => {
   });
 });
 
+describe("buildNativeModelUsageReport with live omp usage", () => {
+  const nowMs = Date.UTC(2026, 11, 16, 7);
+  const rollout = JSON.stringify({
+    timestamp: "2026-12-14T10:00:00Z",
+    payload: { rate_limits: { limit_name: "Old", primary: { window_minutes: 300, used_percent: 10 } } },
+  });
+  const ompStdout = JSON.stringify({
+    generatedAt: nowMs,
+    reports: [
+      {
+        provider: "openai-codex",
+        fetchedAt: nowMs - 1000,
+        limits: [
+          {
+            id: "openai-codex:primary",
+            label: "5 hours",
+            scope: { provider: "openai-codex", windowId: "5h", shared: true },
+            window: { id: "5h", label: "5 hours", durationMs: 18_000_000, resetsAt: nowMs + 3_600_000 },
+            amount: { used: 100, limit: 100, usedFraction: 1, unit: "percent" },
+          },
+          {
+            id: "openai-codex:secondary",
+            label: "7 days",
+            scope: { provider: "openai-codex", windowId: "7d", shared: true },
+            window: { id: "7d", label: "7 days", durationMs: 604_800_000 },
+            amount: { used: 32, limit: 100, unit: "percent" },
+          },
+          {
+            id: "openai-codex:spark:primary",
+            label: "5 hours (Spark)",
+            scope: { provider: "openai-codex", tier: "spark", windowId: "5h", shared: true },
+            window: { id: "5h", label: "5 hours", durationMs: 18_000_000 },
+            amount: { usedFraction: 0.5, unit: "percent" },
+          },
+        ],
+        metadata: { email: "codex@example.com", planType: "plus" },
+      },
+    ],
+  });
+  const base = {
+    nowMs,
+    codexTails: [rollout],
+    claudeMonths: [],
+    claudeSignedInAs: "me@example.com",
+    antigravity: { installed: false, ok: false, stdout: "", recordedAtMs: 0 },
+  };
+
+  it("prefers live omp limits over the local Codex record", () => {
+    const report = buildNativeModelUsageReport({
+      ...base,
+      omp: { installed: true, ok: true, stdout: `warning\n${ompStdout}`, recordedAtMs: nowMs },
+    });
+    const codex = report.sources.find((source) => source.id === "codex")!;
+    expect(codex).toMatchObject({ rowKind: "account", recordedAt: new Date(nowMs - 1000).toISOString() });
+    expect(codex.rows).toEqual([
+      {
+        label: "codex@example.com",
+        windows: [
+          { kind: "five_hour", remainingPercent: 0, resetsAt: new Date(nowMs + 3_600_000).toISOString() },
+          { kind: "weekly", remainingPercent: 68 },
+          { kind: "scoped", label: "5 hours (Spark)", remainingPercent: 50 },
+        ],
+      },
+    ]);
+  });
+
+  it("falls back to local records when omp cannot report", () => {
+    const report = buildNativeModelUsageReport({
+      ...base,
+      omp: { installed: true, ok: false, stdout: "", recordedAtMs: nowMs },
+    });
+    const codex = report.sources.find((source) => source.id === "codex")!;
+    expect(codex.rows[0]).toMatchObject({ label: "Old" });
+  });
+});
+
 describe("createTauriUsageBridge", () => {
   it("shares one native read between concurrent callers and reads again afterwards", async () => {
     let release: (() => void) | undefined;

@@ -8,6 +8,7 @@ import {
   parseAntigravityUsage,
   parseClaudeUsage,
   parseCodexRollout,
+  parseOmpUsage,
 } from "../../shared/model-usage-parse";
 import { parseNativeError } from "./native-bridge";
 
@@ -16,7 +17,15 @@ interface NativeUsageInputs {
   codexTails: string[];
   claudeMonths: { month: string; tail: string | null }[];
   claudeSignedInAs: string | null;
-  antigravity: { installed: boolean; ok: boolean; stdout: string; recordedAtMs: number };
+  antigravity: NativeCliUsage;
+  omp?: NativeCliUsage;
+}
+
+interface NativeCliUsage {
+  installed: boolean;
+  ok: boolean;
+  stdout: string;
+  recordedAtMs: number;
 }
 
 function failed(
@@ -36,9 +45,29 @@ function monthsFor(nowMs: number): string[] {
   return [current, previous];
 }
 
+function cliUsage(raw: unknown, nowMs: number): NativeCliUsage {
+  const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    installed: value.installed === true,
+    ok: value.ok === true,
+    stdout: typeof value.stdout === "string" ? value.stdout : "",
+    recordedAtMs: typeof value.recordedAtMs === "number" ? value.recordedAtMs : nowMs,
+  };
+}
+
 export function buildNativeModelUsageReport(inputs: NativeUsageInputs): ModelUsageReport {
-  let codex: ModelUsageSource | undefined;
-  for (const tail of inputs.codexTails) {
+  const live = parseOmpUsage(inputs.omp?.ok ? inputs.omp.stdout : "");
+  const liveCodex = live.get("openai-codex");
+  let codex: ModelUsageSource | undefined = liveCodex
+    ? {
+        id: "codex",
+        label: "Codex",
+        rowKind: "account",
+        rows: liveCodex.rows,
+        ...(liveCodex.recordedAt ? { recordedAt: liveCodex.recordedAt } : {}),
+      }
+    : undefined;
+  for (const tail of codex ? [] : inputs.codexTails) {
     const parsed = parseCodexRollout(tail.split("\n"));
     if (!parsed) continue;
     codex = {
@@ -118,25 +147,14 @@ export function createTauriUsageBridge(
               ];
             })
           : [];
-        const antigravityRaw =
-          value.antigravity && typeof value.antigravity === "object"
-            ? (value.antigravity as Record<string, unknown>)
-            : {};
         return buildNativeModelUsageReport({
           nowMs: typeof value.nowMs === "number" ? value.nowMs : nowMs,
           codexTails,
           claudeMonths,
           claudeSignedInAs:
             typeof value.claudeSignedInAs === "string" ? value.claudeSignedInAs : null,
-          antigravity: {
-            installed: antigravityRaw.installed === true,
-            ok: antigravityRaw.ok === true,
-            stdout: typeof antigravityRaw.stdout === "string" ? antigravityRaw.stdout : "",
-            recordedAtMs:
-              typeof antigravityRaw.recordedAtMs === "number"
-                ? antigravityRaw.recordedAtMs
-                : nowMs,
-          },
+          antigravity: cliUsage(value.antigravity, nowMs),
+          omp: cliUsage(value.omp, nowMs),
         });
       } catch (error) {
         throw parseNativeError(error);
