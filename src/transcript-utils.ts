@@ -1047,7 +1047,7 @@ export function cacheTranscript(
   budgetBytes = TRANSCRIPT_CACHE_BUDGET_BYTES,
 ): Record<string, TranscriptItem[]> {
   const previous = transcripts[sessionId];
-  if (previous) {
+  if (previous && previous !== items) {
     const earlierMessages = new Map(
       previous
         .filter(

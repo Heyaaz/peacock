@@ -545,11 +545,15 @@ export function Transcript({
       return;
     }
     if (rows.length === 0) return;
-    pendingReadingRef.current = null;
-    if (revealId !== undefined) return;
+    if (revealId !== undefined) {
+      pendingReadingRef.current = null;
+      return;
+    }
     const scroller = transcriptRef.current;
     const content = scroller?.querySelector<HTMLElement>(".transcript-window");
     const index = rows.findIndex((row) => row.id === pending.anchor.key);
+    if (index < 0 && (loadingPage || items.length === 0)) return;
+    pendingReadingRef.current = null;
     const windowTop = content && scroller ? layoutTopWithin(content, scroller) : null;
     const total = virtualizer.getTotalSize();
     const start = index < 0 ? undefined : virtualizer.measurementsCache[index]?.start;
@@ -567,7 +571,7 @@ export function Transcript({
       anchor: pending.anchor,
     };
     startResizeRestore();
-  }, [rows, sessionId, virtualizer]);
+  }, [items.length, loadingPage, rows, sessionId, virtualizer]);
 
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
@@ -810,7 +814,7 @@ export function Transcript({
             releaseResizeRestore();
             return;
           }
-          target = transcriptAnchorScrollTop(0, offset[0], anchor.offset);
+          target = transcriptAnchorScrollTop(windowTop, offset[0], anchor.offset);
           waiting = true;
         }
       }
@@ -1145,6 +1149,7 @@ export function Transcript({
     if (transcriptSelectionActive(selection, transcriptRef.current)) selection?.removeAllRanges();
     earlierRequestSessionRef.current = null;
     pendingPrependRef.current = null;
+    pendingReadingRef.current = null;
     cancelResizeRestore();
     followingRef.current = true;
     setFollowing(true);
@@ -1352,7 +1357,7 @@ export function Transcript({
             lastScrollTopRef.current = scrolled.scrollTop;
           }
           updateScrollFollowing();
-          if (!pendingReadingRef.current && scrolled) {
+          if (!pendingReadingRef.current && restoreFrameRef.current === 0 && scrolled) {
             readingPositionRef.current =
               followingRef.current && !scrolledAwayRef.current
                 ? null
