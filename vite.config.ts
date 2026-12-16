@@ -1,5 +1,11 @@
+import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+
+const DORITERM_GHOSTTY_WASM = path.resolve(
+  import.meta.dirname,
+  'src/doriterm/ghostty-wasm/wasm/ghostty-vt.wasm',
+)
 
 export function contentSecurityPolicy(development: boolean, native = false): string {
   if (native) {
@@ -36,9 +42,30 @@ const cspPlugin = {
   },
 }
 
+export const dedupeGhosttyWasmPlugin = {
+  name: 'peacock-dedupe-ghostty-wasm',
+  enforce: 'pre' as const,
+  transform(code: string, id: string) {
+    const normalized = id.replace(/\\/gu, '/')
+    if (
+      !normalized.includes('/@wterm/ghostty/dist/wasm-bindings.js') ||
+      !code.includes('../wasm/ghostty-vt.wasm')
+    ) {
+      return null
+    }
+    const relativeWasm = path
+      .relative(path.dirname(id), DORITERM_GHOSTTY_WASM)
+      .replace(/\\/gu, '/')
+    return {
+      code: code.replace('../wasm/ghostty-vt.wasm', relativeWasm),
+      map: null,
+    }
+  },
+}
+
 export default defineConfig({
   base: './',
-  plugins: [react(), cspPlugin],
+  plugins: [dedupeGhosttyWasmPlugin, react(), cspPlugin],
   define: {
     __GAJAE_INCLUDE_MOCK__: 'true',
   },

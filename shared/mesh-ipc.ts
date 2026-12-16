@@ -249,6 +249,7 @@ export interface BrowserPaneState {
 
 export interface MeshDesktopBridge {
   getState(): Promise<MeshState>;
+  listMachines?(): Promise<RemoteMachineSummary[]>;
   pairByLink(input: { link: string; name?: string; relayUrl?: string; replace?: boolean }): Promise<MeshState>;
   lookupCode(input: { code: string; relayUrl?: string }): Promise<PairCodeLookupResult>;
   pairByCode(input: { code: string; fingerprint: string; name?: string; relayUrl?: string; replace?: boolean }): Promise<MeshState>;

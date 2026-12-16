@@ -90,15 +90,7 @@ export class RemoteRequestError extends Error {
   }
 }
 
-export function readPairingCodeFromHash(hash: string): string | null {
-  const value = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (!value) return null;
-  const params = new URLSearchParams(value);
-  const code = params.get("pair");
-  if (!code) return null;
-  const normalized = code.replace(/[\s-]/gu, "").toUpperCase();
-  return /^[2-9A-HJKMNP-Z]{8}$/u.test(normalized) ? normalized : null;
-}
+export { readPairingCodeFromHash } from "../../shared/remote-protocol";
 
 export interface ReconnectOptions {
   minDelayMs?: number;

@@ -165,13 +165,14 @@ export function GhosttyTerminalView({
   const repaintRef = useRef<() => void>(() => undefined);
   repaintRef.current = () => {
     requestAnimationFrame(() => {
-      if (hiddenRef.current || document.hidden) return;
+      if (!activeRef.current || hiddenRef.current || document.hidden) return;
       termRef.current?.setThemeColors(resolvedThemeRef.current.ghostty);
     });
   };
 
   useEffect(() => {
     activeRef.current = active;
+    pacerRef.current?.setVisible(active && !hiddenRef.current);
     if (!active) return;
     void document.fonts.ready.then(() => {
       if (!activeRef.current) return;
@@ -183,7 +184,7 @@ export function GhosttyTerminalView({
 
   useEffect(() => {
     hiddenRef.current = hidden;
-    pacerRef.current?.setVisible(!hidden);
+    pacerRef.current?.setVisible(activeRef.current && !hidden);
     if (hidden) return;
     if (activeRef.current) termRef.current?.fit();
     repaintRef.current();
@@ -257,7 +258,7 @@ export function GhosttyTerminalView({
       const [{ WTerm }, core] = await Promise.all([
         import("@wterm/dom"),
         acquireGhosttyCore(ghosttyWasmUrl, {
-          scrollbackLines: 5000,
+          scrollbackLines: 2500,
           foregroundColor: initialTheme.foreground,
           backgroundColor: initialTheme.background,
         }),
@@ -283,7 +284,7 @@ export function GhosttyTerminalView({
         core,
         renderer: "dom",
         autoResize: true,
-        scrollbackLines: 5000,
+        scrollbackLines: 2500,
         onData: (data) => {
           if (liveId && !replaying) order.send(data);
         },
@@ -357,7 +358,7 @@ export function GhosttyTerminalView({
       outputPacer.holdSynchronized((held) => {
         if (!disposed) term.setRenderingPaused(held);
       });
-      outputPacer.setVisible(!hiddenRef.current);
+      outputPacer.setVisible(activeRef.current && !hiddenRef.current);
       outputPacer.setHidden(document.hidden);
       pacerRef.current = outputPacer;
 

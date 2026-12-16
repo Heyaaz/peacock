@@ -13,7 +13,7 @@ export { transcriptDelivery, transcriptItemEqual, transcriptItemsEqual };
 
 
 export const MAX_CACHED_TRANSCRIPTS = 3;
-export const TRANSCRIPT_CACHE_BUDGET_BYTES = 48 * 1024 * 1024;
+export const TRANSCRIPT_CACHE_BUDGET_BYTES = 16 * 1024 * 1024;
 
 export type TurnActivityKind =
   | "thinking"

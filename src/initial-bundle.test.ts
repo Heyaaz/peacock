@@ -39,4 +39,24 @@ describe("initial renderer graph", () => {
     expect(settings).toContain('tab === "devices"');
     expect(settings).toContain('import("./device-connections-tab")');
   });
+
+  it("keeps optional desktop bridges and deferred modals off initial static imports", () => {
+    const nativeMain = staticImports(source("native-main.tsx"));
+    expect(nativeMain).not.toContain("./native/tauri-mesh-bridge");
+    expect(nativeMain).not.toContain("./native/local-hc-transport");
+    expect(nativeMain).not.toContain("./native/tauri-remote-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-browser-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-watch-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-parallel-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-management-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-omp-accounts-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-automations-bridge");
+    expect(nativeMain).not.toContain("./native/tauri-resources-bridge");
+
+    const shell = staticImports(source("app/shell.tsx"));
+    expect(shell).not.toContain("./onboarding-view");
+    expect(shell).not.toContain("./handoff-dialog");
+    expect(shell).not.toContain("./phone-settings-sheet");
+    expect(staticImports(source("app/remote.tsx"))).not.toContain("../remote/client");
+  });
 });

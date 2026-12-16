@@ -66,8 +66,11 @@ import { useRemotePushNavigation } from "../remote/push-navigation";
 import {
   DeferredBrowserPane,
   DeferredFileViewerPane,
+  DeferredHandoffDialog,
   DeferredInboxView,
+  DeferredOnboardingView,
   DeferredParallelView,
+  DeferredPhoneSettingsSheet,
   DeferredProjectList,
   DeferredRemoteTerminalPane,
   DeferredRepoView,
@@ -86,13 +89,10 @@ import { useGjcUpdate, useRemoteStatus } from "./use-host-status";
 import { ChatHeader } from "./chat-header";
 import { MachineConnectionBanner } from "./machine-connection-banner";
 import { useMachineConnection } from "./use-machine-connection";
-import { HandoffDialog } from "./handoff-dialog";
 import { LoginHintContext } from "./login-hint";
-import { OnboardingView } from "./onboarding-view";
 import type { OnboardingStep } from "../../shared/onboarding";
 import { useComposerCallbacks } from "./use-composer-callbacks";
 import { usePreferenceToggles } from "./use-preference-toggles";
-import { PhoneSettingsSheet } from "./phone-settings-sheet";
 import { readPhoneToolViewMode } from "./phone-settings";
 import { useComposerModel } from "./use-composer-model";
 import { defaultSessionInput } from "./default-new-session";
@@ -165,7 +165,8 @@ import type {
   ShellSendMessage,
 } from "./shell-model";
 
-const MAX_MOUNTED_TERMINALS = 4;
+const MAX_MOUNTED_TERMINALS = 3;
+const MAX_PREWARMED_TERMINALS = 1;
 
 export {
   composerTurnLive,
@@ -583,9 +584,11 @@ export default function App() {
   const [meshMachines, setMeshMachines] = useState<RemoteMachineSummary[]>([]);
   const refreshMeshMachines = useCallback((): void => {
     if (!meshBridge) return;
-    void meshBridge
-      .getState()
-      .then((state) => setMeshMachines(state.machines))
+    const read = meshBridge.listMachines
+      ? meshBridge.listMachines()
+      : meshBridge.getState().then((state) => state.machines);
+    void read
+      .then((machines) => setMeshMachines(machines))
       .catch(() => undefined);
   }, [meshBridge]);
   useEffect(() => {
@@ -771,7 +774,7 @@ export default function App() {
           !session.machineId &&
           (session.agentKind ?? "shell") !== "shell",
       )
-      .slice(0, MAX_MOUNTED_TERMINALS)
+      .slice(0, MAX_PREWARMED_TERMINALS)
       .map((session) => session.id);
     if (ids.length === 0) return;
     prewarmedTerminalsRef.current = true;
@@ -2712,7 +2715,7 @@ export default function App() {
         />
       )}
       {handoffSource && (
-        <HandoffDialog
+        <DeferredHandoffDialog
           source={handoffSource}
           transcript={transcripts[handoffSource.id] ?? EMPTY_TRANSCRIPT}
           loadTranscript={loadHandoffTranscript}
@@ -2754,14 +2757,14 @@ export default function App() {
         />
       )}
       {phoneSettingsOpen && (
-        <PhoneSettingsSheet
+        <DeferredPhoneSettingsSheet
           toolViewMode={preferences.toolViewMode}
           onToolViewModeChange={changeToolViewMode}
           onClose={closePhoneSettings}
         />
       )}
       {(onboardingStep || loginOpen) && onboardingBridge && (
-        <OnboardingView
+        <DeferredOnboardingView
           bridge={onboardingBridge}
           step={onboardingStep ?? "sign-in"}
           reentry={!onboardingStep}
