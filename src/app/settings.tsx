@@ -24,7 +24,7 @@ import {
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { connectionStateLabel } from "./format";
 import { gjcVersionWarning } from "../../shared/gjc-version";
-import { isThemeMode, readStoredTheme, readWorkspaceLayout, setThemeMode, setWorkspaceLayout } from "../theme";
+import { isThemeMode, readStoredTheme, setThemeMode } from "../theme";
 import { getLanguage, setLanguageMode, t, useLanguageMode } from "../i18n";
 import { LazyViewBoundary } from "./lazy-boundary";
 import { AutomationPanel, ManagementPanel } from "./panels";
@@ -218,7 +218,6 @@ export function SettingsDialog({
   };
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [themeMode, setThemeModeState] = useState(readStoredTheme);
-  const [layout, setLayout] = useState(readWorkspaceLayout);
   const [toolViewMode, setToolViewMode] = useState<ToolViewMode>(DEFAULT_TOOL_VIEW_MODE);
   const [terminalRenderer, setTerminalRenderer] = useTerminalRenderer();
   const [terminalAppearance, updateTerminalAppearance] = useTerminalAppearance();
@@ -822,25 +821,6 @@ export function SettingsDialog({
                     ]}
                     onChange={(value) => {
                       if (isToolViewMode(value)) applyToolViewMode(value);
-                    }}
-                  />
-                </div>
-                <div className="settings-toggle-row">
-                  <span>
-                    <strong>{t("작업 공간 레이아웃")}</strong>
-                    <small>{t("간결하게 보기에서는 세션을 한 줄로 표시합니다.")}</small>
-                  </span>
-                  <Dropdown
-                    ariaLabel={t("작업 공간 레이아웃")}
-                    value={layout}
-                    options={[
-                      { value: "standard", label: t("표준") },
-                      { value: "compact", label: t("간결하게") },
-                    ]}
-                    onChange={(value) => {
-                      if (value !== "standard" && value !== "compact") return;
-                      setWorkspaceLayout(value);
-                      setLayout(value);
                     }}
                   />
                 </div>

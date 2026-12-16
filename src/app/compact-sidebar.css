@@ -139,13 +139,6 @@
   :root[data-layout="compact"] .session-row__terminal {
     display: none;
   }
-  :root[data-layout="compact"] .session-state-dot--waiting,
-  :root[data-layout="compact"] .session-state-dot--starting {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 24%, transparent);
-  }
-  :root[data-layout="compact"] .session-state-dot--failed {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 24%, transparent);
-  }
   :root[data-layout="compact"] .session-family-toggle {
     min-width: 24px;
     min-height: 24px;

@@ -1362,8 +1362,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "저장하면 GJC를 다시 연결합니다.": "Saving reconnects GJC.",
   "바꾼 내용이 없습니다.": "No changes.",
   "‘시스템’은 macOS 화면 모드를 따릅니다.": "System follows macOS.",
-  "작업 공간 레이아웃": "Workspace layout",
-  "간결하게 보기에서는 세션을 한 줄로 표시합니다.": "Compact shows each session on one line.",
   표준: "Standard",
   간결하게: "Compact",
   "세션 {0}개": "{0} sessions",

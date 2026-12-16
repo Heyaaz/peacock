@@ -1,9 +1,7 @@
 export type ThemeMode = "dark" | "light" | "system" | "frost" | "midnight";
-export type WorkspaceLayout = "standard" | "compact";
 export type ResolvedTheme = "dark" | "light";
 
 const STORAGE_KEY = "gajae:theme";
-const LAYOUT_KEY = "peacock:workspace-layout";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
 export function isThemeMode(value: unknown): value is ThemeMode {
@@ -92,24 +90,7 @@ export function setThemeMode(mode: ThemeMode): ResolvedTheme {
   return applyThemeMode(mode);
 }
 
-export function readWorkspaceLayout(): WorkspaceLayout {
-  try {
-    return typeof window !== "undefined" && window.localStorage.getItem(LAYOUT_KEY) === "compact"
-      ? "compact" : "standard";
-  } catch {
-    return "standard";
-  }
-}
-
-export function setWorkspaceLayout(layout: WorkspaceLayout): void {
-  document.documentElement.dataset.layout = layout;
-  try {
-    window.localStorage.setItem(LAYOUT_KEY, layout);
-  } catch {
-  }
-}
-
 export function initializeTheme(): void {
   applyThemeMode(readStoredTheme());
-  if (typeof document !== "undefined") document.documentElement.dataset.layout = readWorkspaceLayout();
+  if (typeof document !== "undefined") document.documentElement.dataset.layout = "compact";
 }

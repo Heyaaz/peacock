@@ -2,6 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { initializeTheme } from "../theme";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -720,7 +721,7 @@ describe("settings appearance and terminal renderer", () => {
     onInstallUpdate: () => undefined,
   } as const;
 
-  it("restores compact layout and palette independently across settings visits", async () => {
+  it("keeps compact layout fixed across settings visits", async () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -732,17 +733,17 @@ describe("settings appearance and terminal renderer", () => {
       await act(async () => entry?.click());
     };
     try {
+      window.localStorage.setItem("peacock:workspace-layout", "standard");
+      initializeTheme();
       await act(async () => root.render(createElement(SettingsDialog, props)));
       await choose("테마", "Frost");
-      await choose("작업 공간 레이아웃", "간결하게");
       expect(document.documentElement.dataset).toMatchObject({ palette: "frost", theme: "light", layout: "compact" });
       await act(async () => root.render(null));
       await act(async () => root.render(createElement(SettingsDialog, props)));
-      expect(host.querySelector('button[aria-label="작업 공간 레이아웃"]')?.textContent).toContain("간결하게");
+      expect(host.querySelector('button[aria-label="작업 공간 레이아웃"]')).toBeNull();
       expect(host.querySelector('button[aria-label="테마"]')?.textContent).toContain("Frost");
       await choose("테마", "Midnight");
-      await choose("작업 공간 레이아웃", "표준");
-      expect(document.documentElement.dataset).toMatchObject({ palette: "midnight", theme: "dark", layout: "standard" });
+      expect(document.documentElement.dataset).toMatchObject({ palette: "midnight", theme: "dark", layout: "compact" });
     } finally {
       act(() => root.unmount());
       host.remove();
