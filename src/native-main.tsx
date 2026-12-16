@@ -20,7 +20,6 @@ import type { ParallelGroup } from "../shared/parallel-run";
 import type { WatchState } from "../shared/watch-ipc";
 import type { AutomationDesktopBridge } from "../shared/automation-ipc";
 import type { ManagementDesktopBridge } from "../shared/agent-contract";
-import type { OmpAccountsDesktopBridge } from "../shared/omp-accounts";
 import type { ResourcesDesktopBridge } from "../shared/resource-usage";
 import { TauriAgentBackend } from "./native/tauri-agent-backend";
 import { TauriGjcBridge } from "./native/tauri-gjc-bridge";
@@ -41,6 +40,7 @@ import {
   createLazyAsyncBridge,
   createLazyBrowserBridge,
   createLazyMeshBridge,
+  createLazyOmpAccountsBridge,
   createLazyParallelBridge,
   createLazyRemoteBridge,
   createLazyWatchBridge,
@@ -254,7 +254,7 @@ const onboardingBridge = createTauriOnboardingBridge({
   },
   openExternal: openNativeExternal,
 });
-const ompAccountsBridge = createLazyAsyncBridge<OmpAccountsDesktopBridge>(async () =>
+const ompAccountsBridge = createLazyOmpAccountsBridge(async () =>
   (await import("./native/tauri-omp-accounts-bridge")).createTauriOmpAccountsBridge({
     openExternal: openNativeExternal,
   }),

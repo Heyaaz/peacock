@@ -10352,7 +10352,7 @@ button.diff-line-number:hover {
 }
 .turn-status-todo-menu {
   position: absolute;
-  right: 0;
+  left: 0;
   bottom: calc(100% + 6px);
   z-index: 16;
   display: grid;
@@ -10366,6 +10366,10 @@ button.diff-line-number:hover {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
+}
+.turn-status-activity ~ .turn-status-todo > .turn-status-todo-menu {
+  left: auto;
+  right: 0;
 }
 .turn-status-todo-menu > header {
   display: flex;

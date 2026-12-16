@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserPaneDesktopBridge, BrowserPaneState, MeshState } from "../../shared/mesh-ipc";
+import type { OmpAccountsDesktopBridge, OmpLoginEvent } from "../../shared/omp-accounts";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
 import type { ParallelGroup } from "../../shared/parallel-run";
 import type { WatchDesktopBridge, WatchState } from "../../shared/watch-ipc";
@@ -9,6 +10,7 @@ import {
   createLazyAsyncBridge,
   createLazyBrowserBridge,
   createLazyMeshBridge,
+  createLazyOmpAccountsBridge,
   createLazyParallelBridge,
   createLazyRemoteBridge,
   createLazyWatchBridge,
@@ -152,5 +154,35 @@ describe("lazy-desktop-bridges", () => {
     expect(await parallelBridge.list()).toEqual([]);
     expect(parallelLoad).not.toHaveBeenCalled();
     stopParallel();
+  });
+
+  it("returns a synchronous unsubscribe function from lazy ompAccounts.onLoginEvent and delivers events once loaded", async () => {
+    let emitEvent: ((event: OmpLoginEvent) => void) | undefined;
+    const listProviders = vi.fn(async () => []);
+    const load = vi.fn(async () => ({
+      listProviders,
+      onLoginEvent(listener: (event: OmpLoginEvent) => void) {
+        emitEvent = listener;
+        return () => {
+          emitEvent = undefined;
+        };
+      },
+    }) as unknown as OmpAccountsDesktopBridge);
+
+    const bridge = createLazyOmpAccountsBridge(load);
+    const seen: OmpLoginEvent[] = [];
+    const unsubscribe = bridge.onLoginEvent((event) => seen.push(event));
+
+    expect(typeof unsubscribe).toBe("function");
+    expect(load).not.toHaveBeenCalled();
+
+    await bridge.listProviders();
+    expect(load).toHaveBeenCalledTimes(1);
+    emitEvent?.({ kind: "confirm", requestId: "r1", title: "Confirm" });
+    expect(seen).toHaveLength(1);
+
+    unsubscribe();
+    emitEvent?.({ kind: "confirm", requestId: "r2", title: "After" });
+    expect(seen).toHaveLength(1);
   });
 });

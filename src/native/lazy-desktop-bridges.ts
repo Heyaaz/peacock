@@ -5,6 +5,7 @@ import type {
   BrowserPaneState,
   RemoteMachineSummary,
 } from "../../shared/mesh-ipc";
+import type { OmpAccountsDesktopBridge, OmpLoginEvent } from "../../shared/omp-accounts";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
 import type { ParallelGroup } from "../../shared/parallel-run";
 import type { RemoteDesktopBridge } from "../../shared/remote-protocol";
@@ -43,10 +44,17 @@ function createLazyHolder<T>(load: () => Promise<T>): LazyHolder<T> {
   };
 }
 
+type SyncBridgeKeys<T extends object> = {
+  [K in keyof T]-?: NonNullable<T[K]> extends (...args: never[]) => Promise<unknown> ? never : K;
+}[keyof T];
+
+type LazyBridgeOverrides<T extends object> = Pick<T, SyncBridgeKeys<T>> & Partial<T>;
+
 export function createLazyAsyncBridge<T extends object>(
   load: () => Promise<T>,
-  overrides: Partial<Record<PropertyKey, unknown>> = {},
+  ...rest: SyncBridgeKeys<T> extends never ? [overrides?: Partial<T>] : [overrides: LazyBridgeOverrides<T>]
 ): T {
+  const overrides = (rest[0] ?? {}) as Partial<Record<PropertyKey, unknown>>;
   const holder = createLazyHolder(load);
   const methodCache = new Map<PropertyKey, (...args: unknown[]) => Promise<unknown>>();
   return new Proxy({} as T, {
@@ -301,4 +309,29 @@ export function createLazyParallelBridge(
       };
     },
   });
+}
+
+export function createLazyOmpAccountsBridge(
+  load: () => Promise<OmpAccountsDesktopBridge>,
+): OmpAccountsDesktopBridge {
+  const listeners = new Set<(event: OmpLoginEvent) => void>();
+  const holder = createLazyHolder(async () => {
+    const real = await load();
+    real.onLoginEvent((event) => {
+      for (const listener of [...listeners]) listener(event);
+    });
+    return real;
+  });
+
+  return createLazyAsyncBridge<OmpAccountsDesktopBridge>(
+    () => holder.ensure(),
+    {
+      onLoginEvent(listener: (event: OmpLoginEvent) => void): () => void {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+  );
 }
