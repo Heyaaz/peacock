@@ -848,8 +848,8 @@
   white-space: nowrap;
 }
 .session-row__topline time {
-  color: var(--text-tertiary);
-  font-size: 10px;
+  color: var(--text-secondary);
+  font-size: 11px;
 }
 .session-context-usage {
   flex: 0 0 auto;
@@ -881,8 +881,8 @@
   align-items: center;
   gap: 4px;
   overflow: hidden;
-  color: var(--text-tertiary);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -916,9 +916,9 @@
   gap: 5px;
 }
 .session-row__meta kbd {
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font:
-    10px ui-monospace,
+    11px ui-monospace,
     SFMono-Regular,
     Menlo,
     monospace;

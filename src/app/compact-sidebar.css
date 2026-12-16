@@ -36,19 +36,19 @@
     height: 24px;
   }
   :root[data-layout="compact"] .session-project-toggle > span {
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
   }
   :root[data-layout="compact"] .session-project-count {
     flex: 0 0 auto;
     margin-left: auto;
     padding-left: 6px;
-    color: var(--text-tertiary);
-    font-size: 10px;
+    color: var(--text-secondary);
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
   :root[data-layout="compact"] .session-project-working {
-    font-size: 9.5px;
+    font-size: 11px;
   }
   :root[data-layout="compact"] .session-grouping {
     margin-bottom: 4px;
@@ -61,7 +61,7 @@
 
   :root[data-layout="compact"] .session-row {
     min-height: 36px;
-    grid-template-columns: 14px minmax(0, 1fr) auto;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
     gap: 7px;
     padding: 0 7px;
     border-radius: 7px;
@@ -90,9 +90,9 @@
     gap: 5px;
   }
   :root[data-layout="compact"] .session-row__topline strong {
-    font-size: 12.5px;
-    font-weight: 550;
-    line-height: 1.2;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 16px;
   }
   :root[data-layout="compact"] .session-row__topline time {
     display: none;
@@ -108,7 +108,8 @@
   :root[data-layout="compact"] .session-row__subtitle {
     flex: 0 1 auto;
     max-width: 42%;
-    font-size: 10.5px;
+    font-size: 11px;
+    line-height: 14px;
   }
   :root[data-layout="compact"] .session-row__subtitle:empty {
     display: none;
@@ -123,7 +124,7 @@
     height: 15px;
     max-width: 78px;
     padding: 0 4px;
-    font-size: 9px;
+    font-size: 10px;
   }
 
   :root[data-layout="compact"] .session-row__meta {
@@ -132,7 +133,8 @@
     gap: 5px;
   }
   :root[data-layout="compact"] .session-row__meta kbd {
-    font-size: 9.5px;
+    font-size: 11px;
+    line-height: 14px;
   }
   :root[data-layout="compact"] .session-row__terminal {
     display: none;
@@ -154,7 +156,7 @@
   :root[data-layout="compact"] .session-more {
     min-height: 24px;
     padding: 4px 6px;
-    font-size: 10.5px;
+    font-size: 11px;
   }
   :root[data-layout="compact"] .sidebar-empty {
     gap: 6px;
@@ -168,7 +170,7 @@
   :root[data-layout="compact"] .sidebar-footer > button {
     height: 27px;
     gap: 8px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   :root[data-layout="compact"] .sidebar-footer > .search-field {
     height: 30px;
