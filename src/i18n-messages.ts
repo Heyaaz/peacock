@@ -1497,7 +1497,6 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "agy를 실행하지 못했습니다": "agy could not be run",
   "기록 없음": "No record",
   "libghostty WASM 초기화에 실패했습니다": "Failed to initialize libghostty WASM",
-  "libghostty WASM 터미널 여는 중…": "Opening libghostty WASM terminal…",
   "터미널 연결이 끊어졌습니다": "Terminal connection lost",
   "터미널 종료": "Terminal exited",
   "이 Mac": "This Mac",

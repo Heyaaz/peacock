@@ -599,15 +599,13 @@ export function GhosttyTerminalView({
   }, []);
 
   const status =
-    phase === "starting"
-      ? t("libghostty WASM 터미널 여는 중…")
-      : phase === "disconnected"
-        ? t("터미널 연결이 끊어졌습니다")
-        : phase === "exited"
-          ? t("터미널 종료")
-          : phase === "error"
-            ? detail || t("터미널을 열지 못했습니다")
-            : "";
+    phase === "disconnected"
+      ? t("터미널 연결이 끊어졌습니다")
+      : phase === "exited"
+        ? t("터미널 종료")
+        : phase === "error"
+          ? detail || t("터미널을 열지 못했습니다")
+          : "";
 
   const paneStyle = {
     "--terminal-bg": resolvedTheme.background,
