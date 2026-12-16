@@ -2855,6 +2855,7 @@ export class TauriGjcBridge {
   private async startProcess(state: SessionState): Promise<void> {
     if (state.suspending) await this.waitForExit(state);
     if (!state.sessionFile) await this.refreshStoredSessionFile(state);
+    state.rows.beginProcess();
     const native = await this.launchOmp(
       state.session.workspace,
       state.sessionFile ?? null,

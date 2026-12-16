@@ -1366,6 +1366,41 @@ describe("TauriGjcBridge parity", () => {
     }
   });
 
+  it("keeps the first message after omp restarts and reuses its message ids", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) =>
+        value.type === "get_state" ? { success: true, data: { sessionFile: "/s/n1.jsonl" } } : { success: true, data: {} },
+      );
+      const { bridge } = await setup({ idleSuspendMs: 1000 });
+      await createSession(bridge);
+      const turn = (prompt: string, reply: string) => {
+        frame("n1", { type: "agent_start" });
+        frame("n1", { type: "message_start", messageId: "msg-1", message: { role: "user", content: [{ type: "text", text: prompt }] } });
+        frame("n1", { type: "message_start", messageId: "msg-2", message: { role: "assistant", content: [] } });
+        frame("n1", { type: "message_end", messageId: "msg-2", message: { role: "assistant", content: [{ type: "text", text: reply }] } });
+        frame("n1", { type: "agent_end" });
+        frame("n1", { type: "prompt_result", status: "completed", agentInvoked: true });
+      };
+      await bridge.sendMessage("n1", input("first"));
+      turn("first", "one");
+      nativeEvent({ kind: "exited", sessionId: "n1", code: null });
+      await bridge.sendMessage("n1", input("second"));
+      turn("second", "two");
+      const messages = (await bridge.getTranscript("n1")).flatMap((item) =>
+        item.kind === "message" ? [[item.role, item.content]] : [],
+      );
+      expect(messages).toEqual([
+        ["user", "first"],
+        ["assistant", "one"],
+        ["user", "second"],
+        ["assistant", "two"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands a Claude terminal session over by reading its transcript through the terminal bridge", async () => {
     const claude = {
       id: "terminal-1",

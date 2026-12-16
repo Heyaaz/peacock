@@ -40,6 +40,7 @@ export class OmpLiveRows {
   private readonly helper: TranscriptRows;
   private readonly tools = new Map<string, LiveToolCall>();
   private readonly thinkingStarted = new Map<string, number>();
+  private generation = 0;
   readonly sessionId: string;
   private readonly now: () => number;
 
@@ -132,6 +133,10 @@ export class OmpLiveRows {
     this.reindex();
     for (const [callId, call] of this.tools) if (!this.index.has(call.rowId) || call.endedAt !== undefined) this.tools.delete(callId);
     this.thinkingStarted.clear();
+  }
+
+  beginProcess(): void {
+    this.generation += 1;
   }
 
   clear(): void {
@@ -396,7 +401,8 @@ export class OmpLiveRows {
 
 
   private liveId(messageId: string, index?: number | string): string {
-    return index === undefined ? this.helper.id("live", messageId) : this.helper.id("live", messageId, index);
+    const scoped = this.generation > 0 ? `p${this.generation}-${messageId}` : messageId;
+    return index === undefined ? this.helper.id("live", scoped) : this.helper.id("live", scoped, index);
   }
 
   private set(item: TranscriptItem): void {
