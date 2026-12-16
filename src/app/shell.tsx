@@ -165,6 +165,8 @@ import type {
   ShellSendMessage,
 } from "./shell-model";
 
+const MAX_MOUNTED_TERMINALS = 4;
+
 export {
   composerTurnLive,
   escapeCancelsRun,
@@ -739,6 +741,49 @@ export default function App() {
         : "chat"
       : null;
   const viewSurface = agentSurface ?? (rpcChat ? "chat" : surface);
+  const currentTerminalId =
+    terminalSession?.id ??
+    (agentChat && (agentSurface === "terminal" || agentTerminalShown === agentChat.id)
+      ? agentChat.id
+      : undefined);
+  const [terminalWindowIds, setTerminalWindowIds] = useState<string[]>([]);
+  const terminalWindow = currentTerminalId
+    ? [...terminalWindowIds.filter((id) => id !== currentTerminalId), currentTerminalId].slice(
+        -MAX_MOUNTED_TERMINALS,
+      )
+    : terminalWindowIds;
+  useEffect(() => {
+    if (!currentTerminalId) return;
+    setTerminalWindowIds((current) => {
+      if (current.at(-1) === currentTerminalId) return current;
+      return [...current.filter((id) => id !== currentTerminalId), currentTerminalId].slice(
+        -MAX_MOUNTED_TERMINALS,
+      );
+    });
+  }, [currentTerminalId]);
+  const prewarmedTerminalsRef = useRef(false);
+  useEffect(() => {
+    if (prewarmedTerminalsRef.current) return;
+    const ids = sessions
+      .filter(
+        (session) =>
+          runsInTerminal(session) &&
+          !session.machineId &&
+          (session.agentKind ?? "shell") !== "shell",
+      )
+      .slice(0, MAX_MOUNTED_TERMINALS)
+      .map((session) => session.id);
+    if (ids.length === 0) return;
+    prewarmedTerminalsRef.current = true;
+    setTerminalWindowIds((current) => {
+      const merged = [...current];
+      for (const id of ids) if (!merged.includes(id)) merged.push(id);
+      return merged.slice(-MAX_MOUNTED_TERMINALS);
+    });
+  }, [sessions]);
+  const mountedTerminals = terminalWindow
+    .map((id) => sessions.find((session) => session.id === id))
+    .filter((session): session is AgentSession => session !== undefined);
   const setViewSurface = useCallback(
     (next: SessionSurface): void => {
       if (!agentChat) {
@@ -788,10 +833,6 @@ export default function App() {
       void read.then(release, release);
     }
     void read
-      .then((page) => {
-        if (active && page)
-          void backend.refreshSessionContext?.(selectedId).catch(() => undefined);
-      })
       .catch((error) => {
         if (!active) return;
         updateTranscriptPageState(selectedId, (current) => ({
@@ -804,6 +845,22 @@ export default function App() {
       active = false;
     };
   }, [backend, chatId, cachedSelectedTranscript]);
+
+  useEffect(() => {
+    const selectedId = chatId;
+    if (!selectedId) return;
+    let active = true;
+    const read = initialPageReadsRef.current.get(selectedId);
+    void Promise.resolve(read)
+      .catch(() => undefined)
+      .then(() => {
+        if (!active) return;
+        void backend.refreshSessionContext?.(selectedId).catch(() => undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [backend, chatId]);
 
   const { goal, setGoal, goalRescheduleRef, goalBusySessionId, setGoalBusySessionId } = useGoal(
     backend,
@@ -1850,6 +1907,117 @@ export default function App() {
     );
   }
 
+  const terminalSessionPanes = mountedTerminals.map((session) => {
+    const agentTerminal = runsInTerminal(session) && session.surfaces?.includes("chat") === true;
+    const active =
+      !gjcOffline &&
+      centerView === "conversation" &&
+      (agentTerminal
+        ? agentChat?.id === session.id && agentSurface === "terminal"
+        : terminalSession?.id === session.id);
+    return (
+      <div
+        key={session.id}
+        className="terminal-session-slot"
+        data-active={active ? "true" : "false"}
+        aria-hidden={!active}
+        inert={!active ? true : undefined}
+      >
+        {agentTerminal ? (
+          <TerminalView
+            key={session.id}
+            session={session.id}
+            cwd={session.workspace}
+            active={active}
+            hidden={false}
+            toasts={active ? renderToasts("pane") : undefined}
+          />
+        ) : backend.remoteTerminals && (session.agentKind ?? "shell") === "shell" ? (
+          <DeferredRemoteTerminalPane
+            session={session}
+            bridge={backend.remoteTerminals}
+            toasts={active ? renderToasts("pane") : undefined}
+          />
+        ) : (
+          <TerminalSessionPane
+            session={session}
+            visible={active}
+            toasts={active ? renderToasts("pane") : undefined}
+            git={active ? selectedGit : null}
+            changedFiles={active && Boolean(selectedCapabilities?.git)}
+            diffOpen={active && diffOpen}
+            splitEnabled={Boolean(backend.terminalSessions && window.agentControlDesktop?.terminal)}
+            panelsOpen={active && (launcherShown || sidePanelsShown)}
+            {...(active && (panelListOffered || launcherShown || sidePanelsShown)
+              ? { onTogglePanels: togglePanels }
+              : {})}
+            onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
+            onOpenFilePath={
+              window.agentControlDesktop?.mesh
+                ? (filePath) =>
+                    openFilePathInViewer(
+                      filePath,
+                      session.workspace,
+                      session.machineId,
+                      session.machineName,
+                    )
+                : undefined
+            }
+            extraPanel={
+              !active
+                ? undefined
+                : browserOpen ? (
+                    <ResizableSidePanel kind="browser">
+                      <DeferredBrowserPane
+                        initialUrl={browserUrl}
+                        machineId={session.machineId}
+                        onClose={() => setBrowserOpen(false)}
+                        {...(panelListOffered ? { onBack: showPanelList } : {})}
+                        onMountedChange={setBrowserMounted}
+                        dismissedResult={dismissedHelpResult}
+                        onDismissResult={dismissHelpResult}
+                      />
+                    </ResizableSidePanel>
+                  ) : filesPane.open ? (
+                    <DeferredFileViewerPane
+                      machineId={filesPane.machineId}
+                      machineLabel={filesPane.machineLabel}
+                      {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                      initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, session)}
+                      initialFilePath={filesPane.filePath}
+                      connectionLost={machineConnection.isLost(filesPane.machineId)}
+                      onClose={() => setFilesPane({ open: false })}
+                      {...(panelListOffered ? { onBack: showPanelList } : {})}
+                    />
+                  ) : launcherShown ? (
+                    <ResizableSidePanel kind="launcher">
+                      <PanelLauncher {...launcherActions} onClose={closeLauncher} />
+                    </ResizableSidePanel>
+                  ) : undefined
+            }
+            panel={
+              active ? (
+                <DiffPanel
+                  session={session}
+                  backend={backend}
+                  diff={diff}
+                  loading={diffLoading}
+                  onRefresh={() => void refreshDiff()}
+                  onClose={() => setDiffOpen(false)}
+                  refreshKey={followedReads + turnEnds}
+                  scope={diffScope}
+                  onScopeChange={setDiffScope}
+                  onSubmitReview={remoteViewOnly || !selectedCapabilities?.send ? undefined : submitReview}
+                  {...(panelListOffered ? { onBack: showPanelList } : {})}
+                />
+              ) : undefined
+            }
+          />
+        )}
+      </div>
+    );
+  });
+
   return (
     <LoginHintContext.Provider value={loginHint}>
     <div
@@ -1931,6 +2099,8 @@ export default function App() {
         />
       )}
 
+      <div className="workspace-surface">
+      {terminalSessionPanes}
       {gjcOffline ? (
         <main className="workspace workspace--empty workspace--offline">
           <span className="workspace-empty__mark">
@@ -2005,82 +2175,7 @@ export default function App() {
           onError={setAppError}
           onSubmitReview={remoteViewOnly ? undefined : submitReview}
         />
-      ) : terminalSession && backend.remoteTerminals && (terminalSession.agentKind ?? "shell") === "shell" ? (
-        <DeferredRemoteTerminalPane
-          key={terminalSession.id}
-          session={terminalSession}
-          bridge={backend.remoteTerminals}
-          toasts={renderToasts("pane")}
-        />
-      ) : terminalSession ? (
-        <TerminalSessionPane
-          toasts={renderToasts("pane")}
-          session={terminalSession}
-          git={selectedGit}
-          changedFiles={Boolean(selectedCapabilities?.git)}
-          diffOpen={diffOpen}
-          splitEnabled={Boolean(backend.terminalSessions && window.agentControlDesktop?.terminal)}
-          panelsOpen={launcherShown || sidePanelsShown}
-          {...(panelListOffered || launcherShown || sidePanelsShown ? { onTogglePanels: togglePanels } : {})}
-          onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
-          onOpenFilePath={
-            window.agentControlDesktop?.mesh
-              ? (filePath) =>
-                  openFilePathInViewer(
-                    filePath,
-                    terminalSession.workspace,
-                    terminalSession.machineId,
-                    terminalSession.machineName,
-                  )
-              : undefined
-          }
-          extraPanel={
-            browserOpen ? (
-              <ResizableSidePanel kind="browser">
-                <DeferredBrowserPane
-                  initialUrl={browserUrl}
-                  machineId={terminalSession.machineId}
-                  onClose={() => setBrowserOpen(false)}
-                  {...(panelListOffered ? { onBack: showPanelList } : {})}
-                  onMountedChange={setBrowserMounted}
-                  dismissedResult={dismissedHelpResult}
-                  onDismissResult={dismissHelpResult}
-                />
-              </ResizableSidePanel>
-            ) : filesPane.open ? (
-              <DeferredFileViewerPane
-                machineId={filesPane.machineId}
-                machineLabel={filesPane.machineLabel}
-                {...(sessionFileSource ? { source: sessionFileSource } : {})}
-                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, terminalSession)}
-                initialFilePath={filesPane.filePath}
-                connectionLost={machineConnection.isLost(filesPane.machineId)}
-                onClose={() => setFilesPane({ open: false })}
-                {...(panelListOffered ? { onBack: showPanelList } : {})}
-              />
-            ) : launcherShown ? (
-              <ResizableSidePanel kind="launcher">
-                <PanelLauncher {...launcherActions} onClose={closeLauncher} />
-              </ResizableSidePanel>
-            ) : undefined
-          }
-          panel={
-            <DiffPanel
-              session={terminalSession}
-              backend={backend}
-              diff={diff}
-              loading={diffLoading}
-              onRefresh={() => void refreshDiff()}
-              onClose={() => setDiffOpen(false)}
-              refreshKey={followedReads + turnEnds}
-              scope={diffScope}
-              onScopeChange={setDiffScope}
-              onSubmitReview={remoteViewOnly || !selectedCapabilities?.send ? undefined : submitReview}
-              {...(panelListOffered ? { onBack: showPanelList } : {})}
-            />
-          }
-        />
-      ) : selectedSession ? (
+      ) : terminalSession ? null : selectedSession ? (
         <LiveSubagentToolsContext.Provider value={liveSubagentTools}>
         <main className="workspace" data-surface={viewSurface}>
           <ChatHeader
@@ -2391,33 +2486,20 @@ export default function App() {
                 <ComposerLimitNote agentKind={agentEntry?.id ?? sessionAgentKind(selectedSession)} bridge={backend.usage} />
               </div>
             </section>
-            {agentChat ? (
-              (agentSurface === "terminal" || agentTerminalShown === agentChat.id) && (
-                <TerminalView
-                  key={agentChat.id}
-                  session={agentChat.id}
-                  cwd={agentChat.workspace}
-                  active={agentSurface === "terminal"}
-                  hidden={agentSurface !== "terminal"}
-                  toasts={renderToasts("pane")}
-                />
-              )
-            ) : (
-              terminalMounted && !rpcChat && (
-                <TerminalView
-                  key={selectedSession.workspace || selectedSession.id}
-                  cwd={selectedSession.workspace}
-                  active={surface === "terminal"}
-                  hidden={surface !== "terminal"}
-                  toasts={renderToasts("pane")}
-                  onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
-                  onOpenFilePath={
-                    window.agentControlDesktop?.mesh
-                      ? (filePath) => openFilePathInViewer(filePath, selectedSession.workspace)
-                      : undefined
-                  }
-                />
-              )
+            {!agentChat && terminalMounted && !rpcChat && (
+              <TerminalView
+                key={selectedSession.workspace || selectedSession.id}
+                cwd={selectedSession.workspace}
+                active={surface === "terminal"}
+                hidden={surface !== "terminal"}
+                toasts={renderToasts("pane")}
+                onOpenUrl={window.agentControlDesktop?.browserPane ? openBrowserUrl : undefined}
+                onOpenFilePath={
+                  window.agentControlDesktop?.mesh
+                    ? (filePath) => openFilePathInViewer(filePath, selectedSession.workspace)
+                    : undefined
+                }
+              />
             )}
             {sidePanelShown && (
               <SideQuestionPanel
@@ -2562,6 +2644,7 @@ export default function App() {
           )}
         </main>
       )}
+      </div>
 
       {browserBridge && browserHandoff && handoffBanner(browserHandoff, browserMounted) && (
         <BrowserHandoffBanner

@@ -532,6 +532,29 @@ describe("AntigravityAcpController", () => {
     expect(items.some((item) => item.kind === "message" && item.content === "answer")).toBe(true);
   });
 
+  it("loads a saved session history from a cold controller on refreshSessionContext", async () => {
+    const first = await fixture();
+    const created = await first.controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: first.directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await first.controller.refreshSessionContext(created.id);
+    first.controller.dispose();
+
+    const second = await fixture(undefined, { store: first.store });
+    await second.controller.refreshSessionContext(created.id);
+    expect(second.processes).toHaveLength(1);
+    expect(second.processes[0]!.writes.some((message) => message.method === "session/load")).toBe(true);
+    expect(second.events.some((event) => event.type === "transcript.invalidated")).toBe(true);
+    const items = await second.controller.getTranscript(created.id);
+    expect(items.some((item) => item.kind === "message" && item.content === "earlier")).toBe(true);
+    expect(items.some((item) => item.kind === "message" && item.content === "answer")).toBe(true);
+    second.controller.dispose();
+  });
+
   it("steers a running turn with a second prompt, ahead of anything already queued", async () => {
     const { controller, directory, processes, signal } = await fixture();
     const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });

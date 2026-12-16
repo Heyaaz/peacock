@@ -1520,6 +1520,7 @@ describe("TauriGjcBridge Antigravity routing", () => {
       sessionOfTool: vi.fn((toolId: string) => (toolId.startsWith(AGY) ? AGY : undefined)),
       toolDecisionInfo: vi.fn(() => ({ name: "Allow once", requiresConfirmation: true })),
       resolveToolCall: vi.fn(async () => undefined),
+      refreshSessionContext: vi.fn(async () => undefined),
       dispose: vi.fn(),
     };
     const { bridge } = await setup({ acpStore, acp: acp as never });
@@ -1546,6 +1547,13 @@ describe("TauriGjcBridge Antigravity routing", () => {
     );
     await bridge.deleteSession(AGY);
     expect(acp.deleteSession).toHaveBeenCalledWith(AGY);
+  });
+
+  it("refreshes an Antigravity chat context through the ACP runtime", async () => {
+    const { bridge, acp } = await acpSetup();
+    await bridge.refreshSessionContext(AGY);
+    expect(acp.refreshSessionContext).toHaveBeenCalledWith(AGY);
+    expect(mocks.startNativeSession).not.toHaveBeenCalled();
   });
 
   it("asks before allowing an Antigravity tool call", async () => {

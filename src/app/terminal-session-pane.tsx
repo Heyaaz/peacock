@@ -44,6 +44,7 @@ function writeSplitRatio(ratio: number): void {
 
 export function TerminalSessionPane({
   session,
+  visible = true,
   git = null,
   changedFiles = false,
   diffOpen = false,
@@ -68,6 +69,7 @@ export function TerminalSessionPane({
   onOpenFilePath?: (filePath: string) => void;
   extraPanel?: ReactNode;
   splitEnabled?: boolean;
+  visible?: boolean;
 }) {
   const [split, setSplitState] = useState<SplitDirection>(() => sessionSplits.get(session.id) ?? "none");
   const [splitRatio, setSplitRatio] = useState<number>(() => readSplitRatio());
@@ -199,7 +201,7 @@ export function TerminalSessionPane({
               key={session.id}
               session={session.id}
               cwd={session.workspace}
-              active
+              active={visible}
               hidden={false}
               onOpenUrl={onOpenUrl}
               onOpenFilePath={onOpenFilePath}
@@ -263,7 +265,7 @@ export function TerminalSessionPane({
               <TerminalView
                 key={`${session.id}:split`}
                 cwd={session.workspace}
-                active
+                active={visible}
                 hidden={false}
                 onOpenUrl={onOpenUrl}
                 onOpenFilePath={onOpenFilePath}
