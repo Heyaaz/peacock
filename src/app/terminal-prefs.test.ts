@@ -93,8 +93,8 @@ describe("terminal appearance preferences (B-2)", () => {
     expect(readTerminalAppearance()).toEqual(DEFAULT_TERMINAL_APPEARANCE);
 
     const bigger = adjustTerminalFontSize(2);
-    expect(bigger.fontSize).toBe(16);
-    expect(readTerminalAppearance().fontSize).toBe(16);
+    expect(bigger.fontSize).toBe(15);
+    expect(readTerminalAppearance().fontSize).toBe(15);
 
     writeTerminalAppearance({ fontSize: 99, lineHeight: 3, padding: 100 });
     expect(readTerminalAppearance()).toEqual({

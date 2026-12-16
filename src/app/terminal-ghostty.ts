@@ -3,7 +3,7 @@ export const TERMINAL_OPTIONS = {
   cursorBlink: true,
   cursorStyle: "block",
   fontFamily: '"Gajae Terminal Mono", Menlo, "Gajae Terminal Symbols", monospace',
-  fontSize: 14,
+  fontSize: 13,
   lineHeight: 1,
   drawBoldTextInBrightColors: false,
   scrollback: 10_000,
@@ -12,9 +12,9 @@ export const TERMINAL_OPTIONS = {
 } as const;
 
 export const TERMINAL_FONTS: ReadonlyArray<readonly [font: string, sample?: string]> = [
-  ['14px "Gajae Terminal Mono"'],
-  ['bold 14px "Gajae Terminal Mono"'],
-  ['14px "Gajae Terminal Symbols"', "󰆍"],
+  [`${TERMINAL_OPTIONS.fontSize}px "Gajae Terminal Mono"`],
+  [`bold ${TERMINAL_OPTIONS.fontSize}px "Gajae Terminal Mono"`],
+  [`${TERMINAL_OPTIONS.fontSize}px "Gajae Terminal Symbols"`, "󰆍"],
 ];
 
 const META_PUNCTUATION: ReadonlyMap<string, string> = new Map([

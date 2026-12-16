@@ -438,6 +438,10 @@ export class OutputPacer {
     this.#resize.resized(cols, this.#clock());
   }
 
+  finishReplay(): void {
+    if (!this.#held.active) this.#replay.end();
+  }
+
   streamClosed(): void {
     if (this.#held.paint) this.#held.end();
     this.#replay.end();

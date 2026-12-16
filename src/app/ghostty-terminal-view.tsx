@@ -281,7 +281,7 @@ export function GhosttyTerminalView({
       });
       const term = new WTerm(host, {
         core,
-        renderer: "webgl",
+        renderer: "dom",
         autoResize: true,
         scrollbackLines: 5000,
         onData: (data) => {
@@ -366,8 +366,6 @@ export function GhosttyTerminalView({
         if (!document.hidden) repaintRef.current();
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
-      const onContextLost = (): void => repaintRef.current();
-      host.addEventListener("webglcontextlost", onContextLost, true);
 
       const onKeyDown = (event: KeyboardEvent): void => {
         const action = terminalKeyAction(event);
@@ -438,7 +436,6 @@ export function GhosttyTerminalView({
         warmup.stop();
         removeFileInput();
         document.removeEventListener("visibilitychange", onVisibilityChange);
-        host.removeEventListener("webglcontextlost", onContextLost, true);
         host.removeEventListener("keydown", onKeyDown, true);
         host.removeEventListener("click", onClick);
       };
@@ -480,6 +477,7 @@ export function GhosttyTerminalView({
           });
           outputPacer.push(textEncoder.encode(started.replay));
           outputPacer.inOrder(() => {
+            outputPacer.finishReplay();
             replaying = false;
           });
         }
@@ -614,8 +612,8 @@ export function GhosttyTerminalView({
     "--terminal-bg": resolvedTheme.background,
     "--terminal-fg": resolvedTheme.foreground,
     "--terminal-padding": `${appearance.padding}px`,
-    "--term-font-size": `${appearance.fontSize}px`,
-    "--term-line-height": String(appearance.lineHeight),
+    "--terminal-font-size": `${appearance.fontSize}px`,
+    "--terminal-line-height": String(appearance.lineHeight),
     "--term-preedit-fg": resolvedTheme.isLight ? resolvedTheme.foreground : resolvedTheme.background,
     "--term-preedit-bg": resolvedTheme.isLight ? resolvedTheme.background : resolvedTheme.foreground,
   } as CSSProperties;

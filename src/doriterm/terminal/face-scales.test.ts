@@ -51,11 +51,23 @@ describe("faceScalesFor", () => {
 
   test("a changed native device-pixel cell grid remeasures fallback faces at the same font size", () => {
     forgetMeasuredFaces();
-    const before = faceScalesFor(16, DEFAULT, DEFAULT, measureFor, 8);
-    const after = faceScalesFor(16, DEFAULT, DEFAULT, measureFor, 8.5);
+    const wide = (text: string, _family: string, scale: number): { width: number; actualBoundingBoxLeft: number; actualBoundingBoxRight: number; actualBoundingBoxAscent: number; actualBoundingBoxDescent: number } => {
+      if ((text.codePointAt(0) ?? 0) < 0x80)
+        return { width: 10.4 * scale, ...ASCII_INK };
+      const width = 23 * scale;
+      return {
+        width,
+        actualBoundingBoxLeft: 0,
+        actualBoundingBoxRight: width,
+        actualBoundingBoxAscent: 14,
+        actualBoundingBoxDescent: 2,
+      };
+    };
+    const before = faceScalesFor(16, DEFAULT, DEFAULT, () => wide, 8);
+    const after = faceScalesFor(16, DEFAULT, DEFAULT, () => wide, 8.5);
     expect(before).not.toBe(after);
-    expect(15 * (before?.scaleOf("\u{D55C}") ?? 0)).toBeCloseTo(16, 2);
-    expect(15 * (after?.scaleOf("\u{D55C}") ?? 0)).toBeCloseTo(17, 2);
+    expect(23 * (before?.scaleOf("\u{D55C}") ?? 0)).toBeCloseTo(16, 2);
+    expect(23 * (after?.scaleOf("\u{D55C}") ?? 0)).toBeCloseTo(17, 2);
   });
 
   test("forgetting the measurements, as a finished font load does, measures again", () => {
@@ -71,7 +83,7 @@ describe("a 14 px terminal whose Hangul falls back to the system face, as Ghostt
   const SIZE = 14;
   const CELL = 0.6 * SIZE;
   const measureWith =
-    (inkEm: number): Measure =>
+    (inkEm: number, wideEm = 0.865): Measure =>
     (text, _family, scale) => {
       if ((text.codePointAt(0) ?? 0) < 0x80)
         return {
@@ -81,7 +93,7 @@ describe("a 14 px terminal whose Hangul falls back to the system face, as Ghostt
           actualBoundingBoxAscent: (inkEm - 0.24) * SIZE,
           actualBoundingBoxDescent: 0.24 * SIZE,
         };
-      const width = 0.865 * SIZE * scale;
+      const width = wideEm * SIZE * scale;
       return {
         width,
         actualBoundingBoxLeft: 0,
@@ -91,16 +103,15 @@ describe("a 14 px terminal whose Hangul falls back to the system face, as Ghostt
       };
     };
 
-  test("Hangul grows from the face's own advance to the ideograph width, the ASCII ink height", () => {
+  test("Hangul keeps its own face size instead of growing taller than the ASCII glyphs", () => {
     const measure = measureWith(1.16);
     const scale = new FaceScales(measure, STACK, STACK).scaleOf("\u{D55C}");
-    expect(scale).toBeGreaterThan(1);
-    expect(measure("\u{D55C}", STACK, scale).width).toBeCloseTo(1.16 * SIZE, 2);
-    expect(measure("\u{D55C}", STACK, scale).width).toBeLessThanOrEqual(2 * CELL);
+    expect(scale).toBe(1);
+    expect(measure("\u{D55C}", STACK, scale).width).toBeCloseTo(0.865 * SIZE, 2);
   });
 
-  test("an ink taller than two cells is capped at the two cells, on the native device-pixel grid", () => {
-    const measure = measureWith(1.3);
+  test("a wide glyph wider than two cells is capped at the two cells, on the native device-pixel grid", () => {
+    const measure = measureWith(1.3, 1.5);
     const scale = new FaceScales(measure, STACK, STACK, 8.5).scaleOf("\u{AC00}");
     expect(measure("\u{AC00}", STACK, scale).width).toBeCloseTo(17, 2);
   });
@@ -111,15 +122,15 @@ describe("FaceScales", () => {
     const unmeasured = new FaceScales(fakeCanvas().measure, DEFAULT, DEFAULT, 0);
     const measured = new FaceScales(fakeCanvas().measure, DEFAULT, DEFAULT);
     expect(unmeasured.scaleOf("\u{D55C}")).toBe(measured.scaleOf("\u{D55C}"));
-    expect(unmeasured.scaleOf("\u{6F22}")).toBeGreaterThan(1);
+    expect(unmeasured.scaleOf("\u{6F22}")).toBe(1);
   });
 
-  test("a fallback face is sized to the primary's ideograph width, the same for every glyph of a block", () => {
+  test("a wide glyph keeps its own size, the same for every glyph of a block", () => {
     const scales = new FaceScales(fakeCanvas().measure, DEFAULT, DEFAULT);
     const hangul = scales.scaleOf("\u{D55C}");
-    expect(15 * hangul).toBeCloseTo(18.2, 2);
+    expect(15 * hangul).toBeCloseTo(15, 2);
     expect(scales.scaleOf("\u{AE00}")).toBe(hangul);
-    expect(15 * scales.scaleOf("\u{6F22}")).toBeCloseTo(18.2, 2);
+    expect(15 * scales.scaleOf("\u{6F22}")).toBeCloseTo(15, 2);
   });
 
   test("canvas measuring does not grow with the number of distinct glyphs drawn", () => {
@@ -133,18 +144,18 @@ describe("FaceScales", () => {
     expect(canvas.calls()).toBe(afterMany);
   });
 
-  test("a user-chosen font that draws Hangul itself keeps its size, while ideographs it lacks are still sized", () => {
+  test("a user-chosen font that draws Hangul itself keeps its size, and ideographs it lacks also keep their own size", () => {
     const scales = new FaceScales(fakeCanvas().measure, `"Own CJK", ${DEFAULT}`, DEFAULT);
     expect(scales.scaleOf("\u{D55C}")).toBe(1);
-    expect(scales.scaleOf("\u{6F22}")).not.toBe(1);
+    expect(scales.scaleOf("\u{6F22}")).toBe(1);
   });
 
-  test("a configured second family is still a fallback, and its Hangul is sized to the primary advance (#410)", () => {
+  test("a configured second family keeps its Hangul at its own size (#410)", () => {
     const canvas = fakeCanvas();
     const measure: Measure = (text, family, scale) =>
       canvas.measure(text, family.includes('"Own CJK"') ? '"Own CJK"' : family, scale);
     const scales = new FaceScales(measure, `"ASCII Primary", "Own CJK", ${DEFAULT}`, DEFAULT);
-    expect(16 * scales.scaleOf("\u{D55C}")).toBeCloseTo(18.2, 2);
+    expect(16 * scales.scaleOf("\u{D55C}")).toBeCloseTo(16, 2);
   });
 
   test("a narrow CJK bracket takes its face's scale, as Ghostty sizes the whole face", () => {
@@ -175,10 +186,10 @@ describe("FaceScales", () => {
     }
     expect(measure("\u{6C34}", DEFAULT, scales.scaleOf("\u{6C34}")).width).toBeLessThanOrEqual(2 * CELL);
     const hangul = scales.scaleOf("\u{D55C}");
-    expect(measure("\u{D55C}", DEFAULT, hangul).width).toBe(20);
+    expect(measure("\u{D55C}", DEFAULT, hangul).width).toBe(16);
   });
 
-  test("a sample no face has, drawn as a one-cell box, does not hold the block to its own size", () => {
+  test("a sample no face has, drawn as a one-cell box, does not shrink the block", () => {
     const SIZE = 17.33;
     const CELL = 10.43;
     const second = new Set("\u{8FD9}\u{6D4B}");
@@ -195,7 +206,7 @@ describe("FaceScales", () => {
       };
     };
     const scale = new FaceScales(measure, DEFAULT, DEFAULT).scaleOf("\u{6D4B}");
-    expect(scale).toBeGreaterThan(1);
+    expect(scale).toBe(1);
     expect(measure("\u{6D4B}", DEFAULT, scale).width).toBeLessThanOrEqual(2 * CELL);
   });
 

@@ -75,10 +75,10 @@ describe("terminal keys", () => {
 });
 
 describe("terminal font and Option keys", () => {
-  it("measures and draws in 14px, which the unzoomed terminal host shows as large as 13px was in the zoomed shell", () => {
-    expect(TERMINAL_OPTIONS.fontSize).toBe(14);
-    for (const [font] of TERMINAL_FONTS) expect(font).toMatch(/\b14px\b/u);
-    expect(TERMINAL_FONTS.some(([font]) => font.includes("13px"))).toBe(false);
+  it("preloads the native 13px terminal size without shell magnification", () => {
+    expect(TERMINAL_OPTIONS.fontSize).toBe(13);
+    for (const [font] of TERMINAL_FONTS) expect(font).toMatch(/\b13px\b/u);
+    expect(TERMINAL_FONTS.some(([font]) => font.includes("14px"))).toBe(false);
   });
 
   it("reads Option as Meta in xterm", () => {

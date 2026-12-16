@@ -37,8 +37,6 @@
   overflow: hidden;
   color: var(--text-primary);
   background: var(--bg-app);
-  --shell-zoom: 1.1;
-  zoom: var(--shell-zoom);
   --sidebar-width: 292px;
   --sidebar-column: clamp(180px, var(--sidebar-width), min(480px, 40%));
   --sidebar-collapsed-inset: 104px;
@@ -2137,17 +2135,22 @@
   overflow: hidden;
   padding: 0;
   background: var(--terminal-bg, #282c34);
-  zoom: calc(1 / var(--shell-zoom, 1));
 }
 .terminal-pane__host .xterm {
   height: 100%;
   padding: 2px;
   background: var(--terminal-bg, #282c34);
 }
+.terminal-pane--ghostty {
+  --terminal-font-size: 13px;
+  --terminal-line-height: 1.15;
+}
 .terminal-pane--ghostty .wterm {
   --term-font-family: "Gajae Terminal Mono", Menlo, "Gajae Terminal Symbols", monospace;
-  --term-font-size: 14px;
-  --term-line-height: 1;
+  --term-font-size: var(--terminal-font-size);
+  --term-line-height: var(--terminal-line-height);
+  --term-row-height: calc(var(--terminal-font-size) * var(--terminal-line-height));
+  font-weight: 400;
   padding: 2px;
   border-radius: 0;
   box-shadow: none;
@@ -8495,7 +8498,6 @@ button.diff-line-number:hover {
 @media (max-width: 560px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
-    --shell-zoom: 1;
     padding-top: env(safe-area-inset-top, 0px);
     padding-right: env(safe-area-inset-right, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);

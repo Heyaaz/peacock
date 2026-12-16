@@ -47,6 +47,7 @@ import { WatchSettingsSection } from "./watch-section";
 import { AGENT_CATALOG } from "../../shared/agent-catalog";
 import { useTerminalRenderer, type TerminalRendererKind } from "./terminal-renderer-pref";
 import {
+  DEFAULT_TERMINAL_APPEARANCE,
   TERMINAL_THEME_OPTIONS,
   useTerminalAppearance,
   type TerminalThemePresetId,
@@ -885,7 +886,7 @@ export function SettingsDialog({
                 <div className="settings-toggle-row">
                   <span>
                     <strong>{t("렌더러 엔진")}</strong>
-                    <small>{t("libghostty WASM은 WebGL2 가속·동기화 렌더·한글 조합 단축키를 지원합니다. WebGL2가 없으면 xterm.js로 자동 전환됩니다.")}</small>
+                    <small>{t("libghostty WASM은 동기화 렌더링과 한글 조합 단축키를 지원합니다.")}</small>
                   </span>
                   <Dropdown
                     ariaLabel={t("터미널 렌더러 엔진")}
@@ -924,7 +925,7 @@ export function SettingsDialog({
                     value={String(terminalAppearance.fontSize)}
                     options={[11, 12, 13, 14, 15, 16, 18, 20, 22].map((size) => ({
                       value: String(size),
-                      label: size === 14 ? `${size}px (${t("기본")})` : `${size}px`,
+                      label: size === DEFAULT_TERMINAL_APPEARANCE.fontSize ? `${size}px (${t("기본")})` : `${size}px`,
                     }))}
                     onChange={(value) => updateTerminalAppearance({ fontSize: Number(value) })}
                   />

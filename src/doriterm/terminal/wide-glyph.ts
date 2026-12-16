@@ -18,7 +18,7 @@ export function wideGlyphScale(advanceAt: (scale: number) => number, primary: Pr
   if (!Number.isFinite(advance) || advance <= 0) return 1;
   if (!Number.isFinite(cells) || !(cells > 0)) return 1;
   const target = primary.inkHeight > 0 ? Math.min(primary.inkHeight, cells) : cells;
-  if (!(advance > primary.cell) || (advance <= target && target - advance < 0.5)) return 1;
+  if (!(advance > primary.cell) || !(advance > target)) return 1;
   const scale = rounded(target / advance);
   if (scale < MIN_SCALE) return 1;
   if (advanceAt(scale) <= target) return scale;

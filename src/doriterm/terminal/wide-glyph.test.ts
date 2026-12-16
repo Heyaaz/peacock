@@ -4,15 +4,14 @@ import { primaryMetrics, wideGlyphScale } from "./wide-glyph";
 const jetbrains = { cell: 10.406_25, inkHeight: 20.8125 };
 const capped = { cell: 10.406_25, inkHeight: 20.1 };
 const linear = (advance: number) => (scale: number) => advance * scale;
-const whole = (scale: number) => Math.ceil(16 * scale + 0.4);
+const whole = (scale: number) => Math.ceil(23 * scale + 0.4);
 
 describe("wideGlyphScale", () => {
-  test("a fallback face narrower than the ideograph width grows to it, as Ghostty sizes it", () => {
-    expect(15 * wideGlyphScale(linear(15), jetbrains)).toBeCloseTo(20.8125, 2);
+  test("a fallback face narrower than the ideograph width keeps its own size instead of growing", () => {
+    expect(15 * wideGlyphScale(linear(15), jetbrains)).toBeCloseTo(15, 2);
   });
 
-  test("the ideograph width is the smaller of the ASCII ink height and the two cells, as Ghostty takes it (#410)", () => {
-    expect(15 * wideGlyphScale(linear(15), capped)).toBeCloseTo(20.1, 2);
+  test("a wide glyph wider than the ideograph width shrinks to the smaller of ASCII ink height and two cells", () => {
     expect(23 * wideGlyphScale(linear(23), capped)).toBeCloseTo(20.1, 2);
   });
 

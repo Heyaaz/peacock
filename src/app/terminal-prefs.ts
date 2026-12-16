@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalThemeColors } from "@wterm/core";
 import type { ResolvedTheme } from "../theme";
+import { TERMINAL_OPTIONS } from "./terminal-ghostty";
 
 export type TerminalThemePresetId =
   | "auto"
@@ -31,7 +32,7 @@ export const TERMINAL_PADDING_MAX = 16;
 
 export const DEFAULT_TERMINAL_APPEARANCE: Readonly<TerminalAppearancePrefs> = {
   themePreset: "auto",
-  fontSize: 14,
+  fontSize: TERMINAL_OPTIONS.fontSize,
   lineHeight: 1.15,
   padding: 8,
 };

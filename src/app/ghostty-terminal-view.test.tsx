@@ -158,7 +158,7 @@ it("initializes when WTerm resizes during init", async () => {
   expect(fallback).not.toHaveBeenCalled();
   expect(startCalled).toBe(true);
   expect(resizedCols).toContain(120);
-  expect(FakeWTerm.last?.options.renderer).toBe("webgl");
+  expect(FakeWTerm.last?.options.renderer).toBe("dom");
   act(() => root!.unmount());
   root = undefined;
   expect(disposedCores).toEqual([1]);
