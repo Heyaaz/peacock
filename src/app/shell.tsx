@@ -854,7 +854,7 @@ export default function App() {
     void Promise.resolve(read)
       .catch(() => undefined)
       .then(() => {
-        if (!active) return;
+        if (!active || selectedSessionRef.current?.runtime === "omp-rpc") return;
         void backend.refreshSessionContext?.(selectedId).catch(() => undefined);
       });
     return () => {

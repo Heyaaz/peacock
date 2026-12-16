@@ -195,6 +195,31 @@ describe("selecting an empty Antigravity session", () => {
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith(probe.session!.id));
   });
 
+  it("leaves an OMP chat stopped when it is selected without sending anything", async () => {
+    const refresh = vi.fn(async (_sessionId: string): Promise<void> => undefined);
+    probe.refreshSessionContext = refresh;
+    probe.session = {
+      ...probe.session!,
+      id: "omp-chat",
+      title: "OMP",
+      runtime: "omp-rpc",
+      agentKind: "omp",
+    };
+    probe.sessions = [probe.session];
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(createElement(StrictMode, null, createElement(App)));
+    });
+    await vi.waitFor(() => expect(probe.transcript?.sessionId).toBe("omp-chat"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("asks again after switching away and back to a session whose empty transcript is cached", async () => {
     const refresh = vi.fn(async (_sessionId: string): Promise<void> => undefined);
     probe.refreshSessionContext = refresh;

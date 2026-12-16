@@ -937,6 +937,40 @@ describe("TauriGjcBridge", () => {
     expect(commands?.map((command) => command.name)).toEqual(
       expect.arrayContaining(["model", "btw", "!", "goal"]),
     );
+    expect(mocks.callNativeRpc.mock.calls.map((call) => call[1]?.type)).not.toContain(
+      "get_available_models",
+    );
+  });
+
+  it("does not hold a context refresh on a pending model picker", async () => {
+    storeSessions([
+      { id: "n1", workspace: "/work", title: "saved", sessionFile: "/tmp/n1.jsonl" },
+    ]);
+    const picker = Promise.withResolvers<unknown>();
+    mocks.callNativeRpc.mockImplementation(async (_id: string, value: Record<string, unknown>) => {
+      if (value.type === "get_state") {
+        return {
+          success: true,
+          data: {
+            sessionFile: "/tmp/n1.jsonl",
+            sessionId: "omp-1",
+            model: { provider: "fake", id: "model", name: "fake/model" },
+          },
+        };
+      }
+      if (value.type === "get_messages") return { success: true, data: { messages: [] } };
+      if (value.type === "get_available_commands")
+        return { success: true, data: { commands: [] } };
+      if (value.type === "get_model_picker") return picker.promise;
+      return { success: true, data: {} };
+    });
+    const { bridge } = await setup();
+    await bridge.refreshSessionContext("n1");
+    expect(mocks.callNativeRpc.mock.calls.map((call) => call[1]?.type)).toContain(
+      "get_model_picker",
+    );
+    picker.resolve({ success: true, data: { rows: [] } });
+    await settle();
   });
 
   it("passes launch options to native start and names the omp session", async () => {
@@ -1521,6 +1555,7 @@ describe("TauriGjcBridge Antigravity routing", () => {
       toolDecisionInfo: vi.fn(() => ({ name: "Allow once", requiresConfirmation: true })),
       resolveToolCall: vi.fn(async () => undefined),
       refreshSessionContext: vi.fn(async () => undefined),
+      prewarm: vi.fn(async () => undefined),
       dispose: vi.fn(),
     };
     const { bridge } = await setup({ acpStore, acp: acp as never });
@@ -1551,6 +1586,7 @@ describe("TauriGjcBridge Antigravity routing", () => {
 
   it("refreshes an Antigravity chat context through the ACP runtime", async () => {
     const { bridge, acp } = await acpSetup();
+    expect(acp.prewarm).toHaveBeenCalledTimes(1);
     await bridge.refreshSessionContext(AGY);
     expect(acp.refreshSessionContext).toHaveBeenCalledWith(AGY);
     expect(mocks.startNativeSession).not.toHaveBeenCalled();

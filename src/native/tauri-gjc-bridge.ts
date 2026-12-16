@@ -77,6 +77,7 @@ import {
   isAgentKindId,
   parseManagedWorktree,
   parseSessionWorkLink,
+  withTranscriptRevision,
 } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import {
@@ -283,6 +284,7 @@ interface SessionState {
   commands: AgentCommand[];
   commandsLoaded: boolean;
   models: AgentConfigOptionValue[];
+  modelsLoading?: Promise<void>;
   modelCatalog?: OmpModelCatalog;
   state: Record<string, unknown>;
   sessionFile?: string;
@@ -852,6 +854,8 @@ export class TauriGjcBridge {
       await this.loadStoredSessions();
       await this.acpStore.load().catch((error: unknown) => console.error("Failed to load Antigravity chats", error));
       this.loaded = true;
+      if (this.acpStore.list().length > 0)
+        void this.acp.prewarm?.().catch((error: unknown) => console.error("Failed to prewarm Antigravity", error));
       this.turnBaselines.seed([...this.sessions.values()].map((state) => state.session));
     }
     if (!this.unlisten) {
@@ -894,7 +898,8 @@ export class TauriGjcBridge {
   private emitRows(state: SessionState, events: readonly AgentEvent[]): void {
     if (events.length === 0) return;
     state.version += 1;
-    for (const event of events) this.emit(projectAgentEvent(event));
+    const revision = `v${state.version}`;
+    for (const event of events) this.emit(withTranscriptRevision(projectAgentEvent(event), revision));
   }
 
   private workspace(): Promise<string> {
@@ -1287,19 +1292,20 @@ export class TauriGjcBridge {
     const state = this.sessions.get(sessionId);
     if (!state) return;
     await this.ensureProcess(state);
-    if (!state.commandsLoaded) {
-      const data = await this.rpc<Record<string, unknown>>(state, { type: "get_available_commands" }, 1200).catch(() => undefined);
+    if (!state.models.length) void this.loadModels(state).catch(() => undefined);
+    if (state.commandsLoaded) {
+      this.emit({ type: "session.commands", sessionId, commands: state.commands });
+    } else {
+      const data = await this.rpc<Record<string, unknown>>(
+        state,
+        { type: "get_available_commands" },
+        1200,
+      ).catch(() => undefined);
       if (data && Array.isArray(data.commands)) this.applyCommands(state, data.commands);
       else if (!state.commandsLoaded) {
         state.commandsLoaded = true;
         this.applyCommands(state, []);
       }
-    } else {
-      this.emit({ type: "session.commands", sessionId, commands: state.commands });
-    }
-    if (!state.models.length) {
-      const data = await this.rpc<Record<string, unknown>>(state, { type: "get_model_picker", limit: MODEL_PICKER_ROWS }, 1200).catch(() => undefined);
-      if (data) await this.loadModels(state, { picker: record(data) }).catch(() => undefined);
     }
     this.emitConfigs(state);
   }
@@ -2629,7 +2635,7 @@ export class TauriGjcBridge {
     if (!rowId || !state.rows.items().some((item) => item.id === rowId)) return;
     state.rows.retain((item) => item.id !== rowId);
     state.version += 1;
-    this.emit({ type: "transcript.removed", sessionId: state.session.id, itemId: rowId });
+    this.emit(withTranscriptRevision({ type: "transcript.removed", sessionId: state.session.id, itemId: rowId }, `v${state.version}`));
   }
 
   private scheduleRecap(state: SessionState): void {
@@ -2791,7 +2797,7 @@ export class TauriGjcBridge {
     await this.configureProcess(state);
     await this.refreshState(state).catch(() => undefined);
     if (state.sessionFile && !state.historyLoaded) await this.loadHistoryMessages(state);
-    await this.loadModels(state).catch(() => undefined);
+    void this.loadModels(state).catch(() => undefined);
     this.scheduleSuspend(state);
   }
 
@@ -3001,20 +3007,32 @@ export class TauriGjcBridge {
     state: SessionState,
     read?: { picker: Record<string, unknown>; available?: Record<string, unknown> | undefined },
   ): Promise<void> {
-    if (!read) await this.ensureProcess(state);
-    const [picker, available] = read
-      ? [read.picker, read.available]
-      : await Promise.all([
-          this.rpc<Record<string, unknown>>(state, { type: "get_model_picker", limit: MODEL_PICKER_ROWS }, 1200).catch(() => undefined),
-          this.rpc<Record<string, unknown>>(state, { type: "get_available_models" }, 60_000).catch(() => undefined),
-        ]);
-    if (!picker) return;
-    const catalog: OmpModelCatalog = {
-      picker: record(picker),
-      ...(available === undefined ? {} : { available: record(available) }),
-    };
-    state.modelCatalog = catalog;
-    this.modelCatalogToConfig(state, catalog);
+    if (read) {
+      const catalog: OmpModelCatalog = {
+        picker: record(read.picker),
+        ...(read.available === undefined ? {} : { available: record(read.available) }),
+      };
+      state.modelCatalog = catalog;
+      this.modelCatalogToConfig(state, catalog);
+      return;
+    }
+    if (state.modelsLoading) return state.modelsLoading;
+    const loading = (async () => {
+      await this.ensureProcess(state);
+      const picker = await this.rpc<Record<string, unknown>>(
+        state,
+        { type: "get_model_picker", limit: MODEL_PICKER_ROWS },
+        1200,
+      ).catch(() => undefined);
+      if (!picker) return;
+      const catalog: OmpModelCatalog = { picker: record(picker) };
+      state.modelCatalog = catalog;
+      this.modelCatalogToConfig(state, catalog);
+    })().finally(() => {
+      if (state.modelsLoading === loading) state.modelsLoading = undefined;
+    });
+    state.modelsLoading = loading;
+    return loading;
   }
 
   private modelCatalogToConfig(state: SessionState, catalog: OmpModelCatalog): void {
@@ -3150,11 +3168,16 @@ export class TauriGjcBridge {
         state.rows.clear();
         for (const item of fromFile) state.rows.put(item);
         state.version += 1;
-        this.emit({
-          type: "transcript.synced",
-          sessionId: state.session.id,
-          items: state.rows.items().map(projectTranscriptItemForDelivery),
-        });
+        this.emit(
+          withTranscriptRevision(
+            {
+              type: "transcript.synced",
+              sessionId: state.session.id,
+              items: state.rows.items().map(projectTranscriptItemForDelivery),
+            },
+            `v${state.version}`,
+          ),
+        );
         return;
       }
       this.addNotice(
@@ -3194,11 +3217,16 @@ export class TauriGjcBridge {
       }
     });
     state.version += 1;
-    this.emit({
-      type: "transcript.synced",
-      sessionId: state.session.id,
-      items: state.rows.items().map(projectTranscriptItemForDelivery),
-    });
+    this.emit(
+      withTranscriptRevision(
+        {
+          type: "transcript.synced",
+          sessionId: state.session.id,
+          items: state.rows.items().map(projectTranscriptItemForDelivery),
+        },
+        `v${state.version}`,
+      ),
+    );
   }
 
   private async readSessionFileRows(state: SessionState, path: string): Promise<TranscriptItem[]> {
@@ -3218,11 +3246,16 @@ export class TauriGjcBridge {
       state.rows.clear();
       for (const item of items) state.rows.put(item);
       state.version += 1;
-      this.emit({
-        type: "transcript.synced",
-        sessionId: state.session.id,
-        items: state.rows.items().map(projectTranscriptItemForDelivery),
-      });
+      this.emit(
+        withTranscriptRevision(
+          {
+            type: "transcript.synced",
+            sessionId: state.session.id,
+            items: state.rows.items().map(projectTranscriptItemForDelivery),
+          },
+          `v${state.version}`,
+        ),
+      );
     })();
     state.historyLoading = loading;
     try {

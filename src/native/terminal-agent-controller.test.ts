@@ -117,6 +117,7 @@ async function launched(f: ReturnType<typeof fixture>, id = "terminal-a", genera
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("TerminalAgentController status", () => {
@@ -451,8 +452,47 @@ describe("TerminalAgentController transcripts", () => {
     f.controller.watchTranscripts(["terminal-a"]);
     f.files.set("/claude/work/ref-1.jsonl", prompt("u1", "List the files") + answer("a1", "u1", "Two files."));
     await vi.advanceTimersByTimeAsync(60);
-    expect(f.events).toContainEqual({ type: "transcript.appended", item: expect.objectContaining({ id: "terminal-a:a1:0", content: "Two files." }) });
+    expect(f.events).toContainEqual({
+      type: "transcript.appended",
+      item: expect.objectContaining({ id: "terminal-a:a1:0", content: "Two files." }),
+      revision: expect.any(String),
+    });
     expect(await f.controller.getTranscriptRevision("terminal-a")).toMatch(/ref-1\.jsonl/u);
+    f.controller.dispose();
+  });
+
+  it("pauses transcript polling while the window is hidden and resumes when visible", async () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, Set<() => void>>();
+    const fakeDocument = {
+      hidden: true,
+      addEventListener(type: string, listener: () => void) {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener(type: string, listener: () => void) {
+        listeners.get(type)?.delete(listener);
+      },
+    };
+    vi.stubGlobal("document", fakeDocument);
+    const f = fixture([claudeRecord("terminal-a", { transcriptPath: "/claude/work/ref-1.jsonl" })], {
+      transcripts: { pollMs: 50 },
+    });
+    f.files.set("/claude/work/ref-1.jsonl", prompt("u1", "List the files"));
+    await f.controller.getTranscriptPage("terminal-a");
+    f.controller.watchTranscripts(["terminal-a"]);
+    f.files.set("/claude/work/ref-1.jsonl", prompt("u1", "List the files") + answer("a1", "u1", "Two files."));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.events).toEqual([]);
+    fakeDocument.hidden = false;
+    for (const listener of listeners.get("visibilitychange") ?? []) listener();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(f.events).toContainEqual({
+      type: "transcript.appended",
+      item: expect.objectContaining({ id: "terminal-a:a1:0", content: "Two files." }),
+      revision: expect.any(String),
+    });
     f.controller.dispose();
   });
 

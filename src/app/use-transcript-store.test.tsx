@@ -60,13 +60,21 @@ function manualScheduler() {
   };
 }
 
-function Host({ schedule, onCommit }: { schedule: TranscriptCommitScheduler; onCommit: (store: Store) => void }) {
-  const store = useTranscriptStore({} as AgentBackend, schedule);
+function Host({
+  schedule,
+  onCommit,
+  backend = {} as AgentBackend,
+}: {
+  schedule: TranscriptCommitScheduler;
+  onCommit: (store: Store) => void;
+  backend?: AgentBackend;
+}) {
+  const store = useTranscriptStore(backend, schedule);
   useEffect(() => onCommit(store));
   return null;
 }
 
-function mount(schedule: TranscriptCommitScheduler) {
+function mount(schedule: TranscriptCommitScheduler, backend?: AgentBackend) {
   const seen = { store: undefined as Store | undefined, renders: 0 };
   const onCommit = (store: Store): void => {
     seen.store = store;
@@ -75,7 +83,7 @@ function mount(schedule: TranscriptCommitScheduler) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  act(() => root!.render(createElement(Host, { schedule, onCommit })));
+  act(() => root!.render(createElement(Host, { schedule, onCommit, backend })));
   return seen;
 }
 
@@ -168,6 +176,38 @@ describe("useTranscriptStore commits", () => {
     act(() => root!.unmount());
     root = undefined;
     expect(frames.cancelled()).toBe(1);
+  });
+
+  it("primes the transcript revision from the initial page so an unchanged poll skips changes", async () => {
+    const frames = manualScheduler();
+    const getTranscriptRevision = vi.fn(async () => "r1");
+    const getTranscriptChanges = vi.fn(async () => ({ kind: "patch" as const, items: [] }));
+    const backend = {
+      getTranscriptPage: vi.fn(async () => ({
+        items: [message("m1", "a")],
+        requests: [],
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+      })),
+      getTranscriptRevision,
+      getTranscriptChanges,
+    } as unknown as AgentBackend;
+    const seen = mount(frames.schedule, backend);
+    await act(async () => {
+      await seen.store!.readTranscriptPage(
+        "s1",
+        undefined,
+        "replace",
+        { kind: "latest" },
+      );
+      await Promise.resolve();
+    });
+    expect(seen.store!.transcriptRevisionsRef.current.get("s1")).toBe("r1");
+    await act(async () => {
+      await seen.store!.refreshTranscriptPage("s1");
+    });
+    expect(getTranscriptRevision).toHaveBeenCalledTimes(2);
+    expect(getTranscriptChanges).not.toHaveBeenCalled();
   });
 
   it("merges a live batch in one pass and skips rows a historical page does not show", () => {

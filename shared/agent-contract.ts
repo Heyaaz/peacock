@@ -942,30 +942,32 @@ export type AgentEvent =
   | { type: "session.created"; session: AgentSession }
   | { type: "session.updated"; session: AgentSession }
   | { type: "session.deleted"; sessionId: string }
-  | { type: "transcript.appended"; item: TranscriptItem }
-  | { type: "transcript.removed"; sessionId: string; itemId: string }
+  | { type: "transcript.appended"; item: TranscriptItem; revision?: string }
+  | { type: "transcript.removed"; sessionId: string; itemId: string; revision?: string }
   | { type: "transcript.invalidated"; sessionId: string }
-  | { type: "transcript.synced"; sessionId: string; items: TranscriptItem[] }
+  | { type: "transcript.synced"; sessionId: string; items: TranscriptItem[]; revision?: string }
   | {
       type: "message.delta";
       sessionId: string;
       messageId: string;
       delta: string;
       streaming: boolean;
+      revision?: string;
     }
-  | { type: "message.updated"; message: ChatMessage }
+  | { type: "message.updated"; message: ChatMessage; revision?: string }
   | {
       type: "thought.delta";
       sessionId: string;
       thoughtId: string;
       delta: string;
       streaming: boolean;
+      revision?: string;
     }
-  | { type: "plan.updated"; plan: PlanActivity }
+  | { type: "plan.updated"; plan: PlanActivity; revision?: string }
   | { type: "session.commands"; sessionId: string; commands: AgentCommand[] }
   | { type: "session.config"; sessionId: string; options: AgentConfigOption[] }
-  | { type: "tool.updated"; tool: ToolActivity }
-  | { type: "question.updated"; question: QuestionActivity }
+  | { type: "tool.updated"; tool: ToolActivity; revision?: string }
+  | { type: "question.updated"; question: QuestionActivity; revision?: string }
   | {
       type: "session.activity";
       sessionId: string;
@@ -978,6 +980,27 @@ export type AgentEvent =
       sessionId: string;
       runtimeState: EffectiveRuntimeState;
     };
+
+export function withTranscriptRevision(
+  event: AgentEvent,
+  revision: string | undefined,
+): AgentEvent {
+  if (revision === undefined) return event;
+  switch (event.type) {
+    case "transcript.appended":
+    case "transcript.removed":
+    case "transcript.synced":
+    case "message.delta":
+    case "message.updated":
+    case "thought.delta":
+    case "plan.updated":
+    case "tool.updated":
+    case "question.updated":
+      return { ...event, revision };
+    default:
+      return event;
+  }
+}
 
 export function eventSessionId(event: AgentEvent): string | undefined {
   switch (event.type) {

@@ -56,9 +56,9 @@ mode (`default`, `accept-edits`, `auto`, `plan`) for new sessions. An ACP chat
 falls back to the closest effort the selected model offers (for example `max` to
 `xhigh` on Gemini 4 Neon); the terminal CLI receives the setting as-is.
 
-The chat starts one `agy acp` process per conversation. It streams replies and
-thoughts, shows tool calls and approval cards, and lists the model, thinking and
-mode pickers the agent reports. Its transcript is read from ACP: the app replays
+Peacock keeps one `agy acp` process for the Antigravity chats and loads each
+conversation over it. It streams replies and thoughts, shows tool calls and
+approval cards, and lists the model, thinking and mode pickers the agent reports. Its transcript is read from ACP: the app replays
 the agent's history with `session/load` after a restart, and search and a paired
 device can read the rows while the chat is open. The terminal screen is the CLI's
 own TUI and has no chat rows.
@@ -387,8 +387,8 @@ Other agents: Delete on a terminal session (Claude Code, omp, Codex, Antigravity
 asks first, ends its terminal and removes the session from Peacock; the agent's own
 transcript file stays where the agent keeps it. Delete on an omp chat removes it
 from the list and stops its omp process; omp's session file stays in omp's
-history, where a terminal can resume it. Delete on an Antigravity chat stops its
-`agy acp` process and removes the row; the conversation stays in Antigravity's
+history, where a terminal can resume it. Delete on an Antigravity chat stops
+that conversation and removes the row; the conversation stays in Antigravity's
 history. Delete on any session started in a worktree Peacock
 made also asks whether to remove that worktree and its branch (see
 [Sessions in their own worktree](#sessions-in-their-own-worktree)).

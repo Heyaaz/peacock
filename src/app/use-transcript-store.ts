@@ -13,7 +13,7 @@ import type {
 } from "../../shared/agent-contract";
 import type { TranscriptItem } from "../backend/types";
 import type { AgentBackend } from "../backend/agent-backend";
-import { cacheTranscript, mergeTranscriptItems } from "../transcript-utils";
+import { cacheTranscript, mergeTranscriptItems, transcriptArrayPreservesShape } from "../transcript-utils";
 import {
   mergeRequestSummaries,
   mergeTranscriptPage,
@@ -68,6 +68,7 @@ export function transcriptsKeepShape(
     const after = next[key]!;
     if (before === after) continue;
     if (!before || before.length !== after.length) return false;
+    if (transcriptArrayPreservesShape(after, before)) continue;
     for (let index = 0; index < after.length; index += 1) {
       const earlier = before[index]!;
       const later = after[index]!;
@@ -340,6 +341,23 @@ export function useTranscriptStore(
     mergePageRequestSummaries(sessionId, page.requests, readVersion);
     transcriptPageInFlightRef.current.delete(sessionId);
     pendingTranscriptScopesRef.current.delete(sessionId);
+    if (
+      backend.getTranscriptRevision &&
+      scope.kind === "latest" &&
+      mode !== "prepend" &&
+      mode !== "around"
+    ) {
+      void backend
+        .getTranscriptRevision(sessionId)
+        .then((revision) => {
+          if (revision === undefined) return;
+          if (transcriptPageGenerationsRef.current.get(sessionId) !== generation) return;
+          if ((transcriptEventVersionsRef.current.get(sessionId) ?? 0) !== readVersion) return;
+          if (!transcriptsRef.current[sessionId]) return;
+          transcriptRevisionsRef.current.set(sessionId, revision);
+        })
+        .catch(() => undefined);
+    }
     const finishedVersion = transcriptEventVersionsRef.current.get(sessionId) ?? 0;
     if (finishedVersion !== readVersion) {
       window.setTimeout(() => {

@@ -74,6 +74,9 @@ class FakeProcess implements AcpProcess {
   holdPrompts = false;
   failLoad = false;
   abandonPermission = false;
+  lastSessionId = "acp-session-1";
+  private nextSession = 1;
+  private promptSessionId = "acp-session-1";
   replayUpdates?: Record<string, unknown>[];
   elicit?: { message: string; schema: Record<string, unknown> };
   readonly responses = new Map<string | number, unknown>();
@@ -125,7 +128,7 @@ class FakeProcess implements AcpProcess {
       jsonrpc: "2.0",
       method: "session/update",
       params: {
-        sessionId: "acp-session-1",
+        sessionId: this.lastSessionId,
         update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } },
       },
     });
@@ -157,8 +160,14 @@ class FakeProcess implements AcpProcess {
         });
       return;
     }
+    if (method === "session/list") {
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessions: [] } });
+      return;
+    }
     if (method === "session/new") {
-      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId: "acp-session-1", configOptions: CONFIG } });
+      const sessionId = `acp-session-${this.nextSession++}`;
+      this.lastSessionId = sessionId;
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: CONFIG } });
       return;
     }
     if (method === "session/load") {
@@ -167,20 +176,22 @@ class FakeProcess implements AcpProcess {
           this.send({ jsonrpc: "2.0", id, error: { code: -32002, message: "trajectory not found" } });
         return;
       }
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "acp-session-1";
+      this.lastSessionId = sessionId;
       if (this.replayUpdates) {
         for (const update of this.replayUpdates) {
-          this.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-session-1", update } });
+          this.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
         }
       } else {
         this.send({
           jsonrpc: "2.0",
           method: "session/update",
-          params: { sessionId: "acp-session-1", update: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: this.replay.user ?? "earlier" } } },
+          params: { sessionId, update: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: this.replay.user ?? "earlier" } } },
         });
         this.send({
           jsonrpc: "2.0",
           method: "session/update",
-          params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
+          params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
         });
       }
       if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: CONFIG } });
@@ -200,6 +211,8 @@ class FakeProcess implements AcpProcess {
       return;
     }
     if (method === "session/prompt") {
+      if (typeof params.sessionId === "string") this.promptSessionId = params.sessionId;
+      this.lastSessionId = this.promptSessionId;
       this.promptText = Array.isArray(params.prompt) ? JSON.stringify(params.prompt) : undefined;
       if (this.promptText) this.prompts.push(this.promptText);
       if (this.elicit && id !== undefined) {
@@ -208,7 +221,7 @@ class FakeProcess implements AcpProcess {
           id: 900,
           method: "elicitation/create",
           params: {
-            sessionId: "acp-session-1",
+            sessionId: this.promptSessionId,
             mode: "form",
             message: this.elicit.message,
             requestedSchema: this.elicit.schema,
@@ -222,18 +235,18 @@ class FakeProcess implements AcpProcess {
       this.send({
         jsonrpc: "2.0",
         method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "thinking" } } },
+        params: { sessionId: this.promptSessionId, update: { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "thinking" } } },
       });
       this.send({
         jsonrpc: "2.0",
         method: "session/update",
-        params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "Hello" } } },
+        params: { sessionId: this.promptSessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "Hello" } } },
       });
       this.send({
         jsonrpc: "2.0",
         method: "session/update",
         params: {
-          sessionId: "acp-session-1",
+          sessionId: this.promptSessionId,
           update: {
             sessionUpdate: "tool_call",
             toolCallId: "call-1",
@@ -250,7 +263,7 @@ class FakeProcess implements AcpProcess {
         id: 100,
         method: "session/request_permission",
         params: {
-          sessionId: "acp-session-1",
+          sessionId: this.promptSessionId,
           toolCall: { toolCallId: "call-1", title: "Run tests", name: "bash", kind: "execute", rawInput: { command: "npm test" } },
           options: [
             { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
@@ -273,7 +286,7 @@ class FakeProcess implements AcpProcess {
               jsonrpc: "2.0",
               method: "session/update",
               params: {
-                sessionId: "acp-session-1",
+                sessionId: this.promptSessionId,
                 update: {
                   sessionUpdate: "tool_call_update",
                   toolCallId: "call-1",
@@ -285,7 +298,7 @@ class FakeProcess implements AcpProcess {
             this.send({
               jsonrpc: "2.0",
               method: "session/update",
-              params: { sessionId: "acp-session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: " world" } } },
+              params: { sessionId: this.promptSessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: " world" } } },
             });
             this.send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
           }
@@ -890,6 +903,103 @@ describe("AntigravityAcpController", () => {
 
     await controller.sendMessage(created.id, { text: "carry on", images: [], files: [] });
     expect(processes[1]!.prompts[0]).toContain("carry on");
+  });
+
+  it("reuses one agy acp process across Antigravity chats", async () => {
+    const { controller, directory, processes } = await fixture();
+    const first = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "first",
+    });
+    const second = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "second",
+    });
+    await controller.refreshSessionContext(first.id);
+    await controller.refreshSessionContext(second.id);
+    expect(processes).toHaveLength(1);
+    const process = processes[0]!;
+    expect(process.writes.filter((message) => message.method === "session/new")).toHaveLength(2);
+    process.holdPrompts = true;
+    await controller.sendMessage(first.id, { text: "first turn", images: [], files: [] });
+    await controller.sendMessage(second.id, { text: "second turn", images: [], files: [] });
+    expect(process.prompts).toHaveLength(2);
+    expect(process.prompts[0]).toContain("first turn");
+    expect(process.prompts[1]).toContain("second turn");
+    process.send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-session-2",
+        update: { sessionUpdate: "agent_message_chunk", messageId: "only-second", content: { type: "text", text: "second reply" } },
+      },
+    });
+    const firstItems = await controller.getTranscript(first.id);
+    const secondItems = await controller.getTranscript(second.id);
+    expect(secondItems.some((item) => item.kind === "message" && item.content === "second reply")).toBe(true);
+    expect(firstItems.some((item) => item.kind === "message" && item.content === "second reply")).toBe(false);
+    process.finishPrompt();
+    process.finishPrompt();
+    await flushTasks();
+    controller.dispose();
+  });
+
+  it("prewarms agy acp before an Antigravity chat opens", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "chat",
+    });
+    await controller.prewarm();
+    expect(processes).toHaveLength(1);
+    const process = processes[0]!;
+    expect(process.writes.filter((message) => message.method === "initialize")).toHaveLength(1);
+    expect(process.writes.some((message) => message.method === "session/list")).toBe(true);
+    expect(process.writes.some((message) => message.method === "session/new")).toBe(false);
+    await controller.refreshSessionContext(created.id);
+    expect(processes).toHaveLength(1);
+    expect(process.writes.filter((message) => message.method === "initialize")).toHaveLength(1);
+    expect(process.writes.some((message) => message.method === "session/new")).toBe(true);
+    controller.dispose();
+  });
+
+  it("keeps the shared agy acp process open for another chat", async () => {
+    const { controller, directory, processes } = await fixture();
+    const first = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "first",
+    });
+    const second = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      isolation: "workspace",
+      agentKind: "antigravity",
+      title: "second",
+    });
+    await controller.refreshSessionContext(first.id);
+    await controller.refreshSessionContext(second.id);
+    expect(processes).toHaveLength(1);
+    const process = processes[0]!;
+    await controller.deleteSession(first.id);
+    process.holdPrompts = true;
+    await controller.sendMessage(second.id, { text: "still here", images: [], files: [] });
+    expect(processes).toHaveLength(1);
+    expect(process.prompts.at(-1)).toContain("still here");
+    process.finishPrompt();
+    await flushTasks();
+    controller.dispose();
   });
 
   it("asks agy to use its own file and terminal tools and keeps the chat across a restart", async () => {
