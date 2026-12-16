@@ -250,16 +250,24 @@ fn release_asset(release: &Value) -> Option<Value> {
         "https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/"
     );
     let assets = release.get("assets")?.as_array()?;
-    let archive = assets.iter().find(|entry| {
+    let is_mac_zip = |entry: &&Value| -> bool {
         let Some(name) = asset_name(entry) else {
             return false;
         };
         let lower = name.to_ascii_lowercase();
         is_safe_asset_name(name)
             && lower.ends_with(".zip")
-            && lower.contains("native")
             && (lower.contains("darwin") || lower.contains("macos") || lower.contains("mac"))
-    })?;
+    };
+    let archive = assets
+        .iter()
+        .find(|entry| {
+            is_mac_zip(entry)
+                && !asset_name(entry)
+                    .map(|name| name.to_ascii_lowercase().contains("native"))
+                    .unwrap_or(false)
+        })
+        .or_else(|| assets.iter().find(is_mac_zip))?;
     let archive_name = asset_name(archive)?;
     let archive_url = asset_url(archive, &prefix)?;
     let checksum_name = format!("{archive_name}.sha256");
@@ -1013,24 +1021,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn release_asset_selects_native_macos_archive_and_checksum() {
+    fn release_asset_selects_macos_archive_and_checksum() {
         let prefix =
-            format!("https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/v0.6.0/");
-        let archive = "Peacock-Native-0.6.0-darwin-arm64.zip";
+            format!("https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/v0.6.2/");
+        let archive = "Peacock-0.6.2-darwin-arm64.zip";
         let checksum = format!("{archive}.sha256");
-        let old_archive = "Peacock-0.5.5-darwin-arm64.zip";
+        let legacy_archive = "Peacock-Native-0.6.2-darwin-arm64.zip";
         let archive_url = format!("{prefix}{archive}");
         let checksum_url = format!("{prefix}{checksum}");
-        let old_archive_url = format!("{prefix}{old_archive}");
+        let legacy_url = format!("{prefix}{legacy_archive}");
         let release = json!({
             "assets": [
-                { "name": old_archive, "browser_download_url": old_archive_url },
+                { "name": legacy_archive, "browser_download_url": legacy_url },
                 { "name": archive, "browser_download_url": archive_url.clone() },
                 { "name": checksum, "browser_download_url": checksum_url.clone() }
             ]
         });
 
-        let selected = release_asset(&release).expect("native release asset");
+        let selected = release_asset(&release).expect("release asset");
 
         assert_eq!(selected["archiveName"].as_str(), Some(archive));
         assert_eq!(selected["archiveUrl"].as_str(), Some(archive_url.as_str()));

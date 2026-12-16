@@ -1,7 +1,7 @@
 {
   "name": "agent-control",
   "private": true,
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Peacock: a native macOS desktop app for coding-agent sessions (Claude Code, omp, Codex, Antigravity, GJC).",
   "license": "AGPL-3.0-only",
   "repository": {

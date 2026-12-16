@@ -35,9 +35,9 @@ url="$releases/download/v$version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-app="Peacock Native"
+app="Peacock"
 process="peacock-native"
-name="Peacock-Native-$version-darwin-arm64.zip"
+name="Peacock-$version-darwin-arm64.zip"
 printf 'Downloading %s %s...\n' "$app" "$version"
 curl -fL --progress-bar -o "$work/$name" "$url/$name" || fail "download failed: $url/$name"
 curl -fsSL -o "$work/$name.sha256" "$url/$name.sha256" || fail "checksum download failed."
@@ -49,6 +49,7 @@ ditto -x -k "$work/$name" "$work/app"
 if pgrep -x "$process" >/dev/null 2>&1; then
   printf 'Quitting the running %s...\n' "$app"
   osascript -e "quit app \"$app\"" >/dev/null 2>&1 || true
+  osascript -e 'quit app "Peacock Native"' >/dev/null 2>&1 || true
   i=0
   while pgrep -x "$process" >/dev/null 2>&1; do
     i=$((i + 1))
@@ -61,6 +62,6 @@ rm -rf "$target/$app.app"
 mv "$work/app/$app.app" "$target/$app.app"
 
 printf 'Installed %s %s in %s.\n' "$app" "$version" "$target"
-[ ! -d "$target/Peacock.app" ] ||
-  printf 'The old Electron Peacock.app is still in %s. Quit it before opening %s; the first launch copies its data, and you can remove it when you no longer need it.\n' "$target" "$app"
+[ ! -d "$target/Peacock Native.app" ] ||
+  printf 'The previous Peacock Native.app is still in %s and can be removed.\n' "$target"
 [ "${GAJAE_NO_OPEN:-}" = "1" ] || open "$target/$app.app"

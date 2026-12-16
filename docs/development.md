@@ -21,8 +21,8 @@ npm run package:mac
 ```
 
 Packaging runs `tauri build --bundles app --no-sign`, signs the
-`Peacock Native.app` bundle, and copies it to
-`release/Peacock-Native-darwin-arm64/Peacock Native.app`. The local package is
+`Peacock.app` bundle, and copies it to
+`release/Peacock-darwin-arm64/Peacock.app`. The local package is
 ad-hoc signed and is not a public distribution artifact.
 
 For a public release, first store notarization credentials in the login
@@ -45,8 +45,8 @@ Never put these credentials in the repository or the packaged application. A
 successful public release produces the portable pair:
 
 ```text
-release/Peacock-Native-0.6.0-darwin-arm64/Peacock-Native-0.6.0-darwin-arm64.zip
-release/Peacock-Native-0.6.0-darwin-arm64/Peacock-Native-0.6.0-darwin-arm64.zip.sha256
+release/Peacock-0.6.2-darwin-arm64/Peacock-0.6.2-darwin-arm64.zip
+release/Peacock-0.6.2-darwin-arm64/Peacock-0.6.2-darwin-arm64.zip.sha256
 ```
 
 Published version artifacts are immutable. Bump `package.json`,
@@ -63,14 +63,14 @@ points only at the installers.
 
 ```bash
 GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
-gh release create v0.6.0 release/Peacock-Native-0.6.0-darwin-arm64/Peacock-Native-0.6.0-darwin-arm64.zip*
+gh release create v0.6.2 release/Peacock-0.6.2-darwin-arm64/Peacock-0.6.2-darwin-arm64.zip*
 (cd packages/npm && npm publish)
 ```
 
 The release tag is `v` plus the `package.json` version. The installers resolve
-`releases/latest` and fetch `Peacock-Native-<version>-darwin-arm64.zip` with its
-`.sha256`, so both assets must be attached. The app updater selects the release
-asset whose name contains `native`. The npm package only wraps `install.sh`, so
+`releases/latest` and fetch `Peacock-<version>-darwin-arm64.zip` with its
+`.sha256`, so both assets must be attached. The app updater selects the macOS
+release `.zip` asset. The npm package only wraps `install.sh`, so
 publish a new version of it only when the script changes. The repository has to
 be public for either installer to reach the release.
 
