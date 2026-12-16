@@ -83,8 +83,11 @@ describe("Settings on a phone", () => {
       return found!;
     });
     await act(async () => button.click());
-    const sheet = document.querySelector(".phone-settings-sheet");
-    expect(sheet).not.toBeNull();
+    const sheet = await vi.waitFor(() => {
+      const found = document.querySelector(".phone-settings-sheet");
+      expect(found).not.toBeNull();
+      return found!;
+    });
     expect(document.querySelector(".host-settings-probe")).toBeNull();
     const detailed = [...sheet!.querySelectorAll<HTMLButtonElement>('[aria-label="대화 표시 방식"] button')].find(
       (option) => option.textContent === "상세",
