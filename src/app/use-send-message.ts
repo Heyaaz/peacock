@@ -237,9 +237,7 @@ export function useSendMessage(context: SendMessageContext) {
             generation,
             Date.now(),
           );
-        else if (options.retryId)
-          tracker.finishRetry(deliveryAttemptId, Date.now(), generation);
-        else tracker.acceptSubmission(deliveryAttemptId, Date.now(), generation);
+        else tracker.acceptSubmission(deliveryAttemptId, Date.now(), generation, result);
         setMessageDeliveryRevision((revision) => revision + 1);
       }
       return result;

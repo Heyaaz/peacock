@@ -175,6 +175,46 @@ describe("message delivery tracker", () => {
     expect(tracker.beginRetry(id)?.input).toEqual(input("still working"));
   });
 
+  it("keeps an accepted steer pending past the active unconfirmed timeout until the turn ends or its row arrives", () => {
+    const tracker = new MessageDeliveryTracker();
+    const id = tracker.submit("session-1", input("/steer change course"), [], 0, attachedRunning);
+    tracker.acceptSubmission(id, 1, tracker.submissionGeneration(id)!, "steer");
+    tracker.observeTranscript("session-1", [], { kind: "latest", complete: true, requestedAt: 2 }, 3);
+
+    tracker.advance(MESSAGE_DELIVERY_UNCONFIRMED_AFTER_MS);
+    expect(tracker.snapshot("session-1")).toMatchObject([{ id, state: "pending" }]);
+    expect(tracker.nextDeadline()).toBeUndefined();
+
+    tracker.observeSession("session-1", attachedIdle, 40_000);
+    tracker.observeTranscript("session-1", [], { kind: "latest", complete: true, requestedAt: 40_001 }, 40_002);
+    tracker.advance(40_000 + MESSAGE_DELIVERY_IDLE_GRACE_MS - 1);
+    expect(tracker.snapshot("session-1")).toMatchObject([{ id, state: "pending" }]);
+    tracker.advance(40_000 + MESSAGE_DELIVERY_IDLE_GRACE_MS);
+    expect(tracker.snapshot("session-1")).toMatchObject([{ id, state: "failed" }]);
+
+    const delivered = new MessageDeliveryTracker();
+    const other = delivered.submit("session-1", input("/steer change course"), [], 0, attachedRunning);
+    delivered.acceptSubmission(other, 1, delivered.submissionGeneration(other)!, "steer");
+    delivered.advance(MESSAGE_DELIVERY_UNCONFIRMED_AFTER_MS);
+    delivered.observeUserEvent("session-1", user("durable-steer", "change course"), MESSAGE_DELIVERY_UNCONFIRMED_AFTER_MS);
+    expect(delivered.snapshot("session-1")).toEqual([]);
+  });
+
+  it("tracks the retry's own steer response instead of the failed attempt's outcome", () => {
+    const tracker = new MessageDeliveryTracker();
+    const id = tracker.submit("session-1", input("/steer change course"), [], 0, attachedRunning);
+    tracker.acceptSubmission(id, 1, tracker.submissionGeneration(id)!, "steer");
+    tracker.markNotExecuted(id, "request rejected", tracker.submissionGeneration(id)!, 2);
+    expect(tracker.beginRetry(id)?.input).toEqual(input("/steer change course"));
+    const generation = tracker.submissionGeneration(id)!;
+    tracker.submitRetry(id, "session-1", [], 3, attachedRunning);
+
+    tracker.acceptSubmission(id, 4, generation, "steer");
+    tracker.observeTranscript("session-1", [], { kind: "latest", complete: true, requestedAt: 5 }, 5);
+    tracker.advance(4 + MESSAGE_DELIVERY_UNCONFIRMED_AFTER_MS);
+    expect(tracker.snapshot("session-1")).toMatchObject([{ id, state: "pending", retrying: false }]);
+  });
+
   it("requires a latest read requested after submission before showing an active outcome as unknown", () => {
     const tracker = new MessageDeliveryTracker();
     const id = tracker.submit("session-1", input("fresh read required"), [], 10_000, attachedRunning);

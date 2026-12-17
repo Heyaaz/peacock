@@ -1,4 +1,5 @@
 import type {
+  MessageDelivery,
   MessageInput,
   SessionStatus,
   TranscriptItem,
@@ -33,6 +34,7 @@ export interface MessageDeliveryAttempt {
 }
 
 interface StoredAttempt extends MessageDeliveryAttempt {
+  acceptedAs?: Extract<MessageDelivery, string>;
   submittedAt: number;
   baselineMatches: number;
   baselineIds: Set<string>;
@@ -312,7 +314,7 @@ export class MessageDeliveryTracker {
         coverage.requestedAt >= attempt.submittedAt &&
         coverage.readAt >= attempt.submittedAt;
 
-      if (attempt.state === "pending" && latestCoversSubmission &&
+      if (attempt.state === "pending" && attempt.acceptedAs !== "steer" && latestCoversSubmission &&
         now - attempt.submittedAt >= MESSAGE_DELIVERY_UNCONFIRMED_AFTER_MS) {
         attempt.state = "unconfirmed";
         attempt.submitting = false;
@@ -344,6 +346,7 @@ export class MessageDeliveryTracker {
     attempt.state = "pending";
     attempt.failure = undefined;
     attempt.retrying = true;
+    attempt.acceptedAs = undefined;
     attempt.submitting = true;
     attempt.submissionGeneration += 1;
     attempt.idleSince = undefined;
@@ -377,18 +380,12 @@ export class MessageDeliveryTracker {
     return this.attempts.find((candidate) => candidate.id === id)?.submissionGeneration;
   }
 
-  finishRetry(id: string, now: number, generation: number): void {
+  acceptSubmission(id: string, now: number, generation: number, delivery: Extract<MessageDelivery, string> = "prompt"): void {
     const attempt = this.attempts.find((candidate) => candidate.id === id);
     if (!attempt || attempt.submissionGeneration !== generation) return;
+    attempt.acceptedAs = delivery;
+    if (delivery === "steer" && attempt.state === "unconfirmed") attempt.state = "pending";
     attempt.retrying = false;
-    attempt.submitting = false;
-    attempt.idleSince = canStartIdleGrace(this.sessions.get(attempt.sessionId)) ? now : undefined;
-    this.advance(now);
-  }
-
-  acceptSubmission(id: string, now: number, generation: number): void {
-    const attempt = this.attempts.find((candidate) => candidate.id === id);
-    if (!attempt || attempt.submissionGeneration !== generation) return;
     attempt.submitting = false;
     attempt.idleSince = canStartIdleGrace(this.sessions.get(attempt.sessionId)) ? now : undefined;
     this.advance(now);
@@ -478,7 +475,7 @@ export class MessageDeliveryTracker {
       const session = this.sessions.get(attempt.sessionId);
       if (!canReadLatest(session)) continue;
       const coverage = this.latestCoverage.get(attempt.sessionId);
-      if (attempt.state === "pending" && attempt.baselineKnown && coverage?.complete &&
+      if (attempt.state === "pending" && attempt.acceptedAs !== "steer" && attempt.baselineKnown && coverage?.complete &&
         coverage.requestedAt >= attempt.submittedAt && coverage.readAt >= attempt.submittedAt) {
         const due = attempt.submittedAt + MESSAGE_DELIVERY_UNCONFIRMED_AFTER_MS;
         if (deadline === undefined || due < deadline) deadline = due;
