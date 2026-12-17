@@ -996,6 +996,52 @@ describe("TauriGjcBridge", () => {
     expect(model?.options?.map((choice) => choice.value)).toEqual(["fake/a", "fake/b"]);
   });
 
+  it("keeps what omp sends before a new session is registered", async () => {
+    const { bridge, events } = await setup();
+    frame("n1", { type: "available_commands_update", commands: [{ name: "stale", description: "" }] });
+    mocks.startNativeSession.mockImplementationOnce(async () => {
+      frame("n1", { type: "available_commands_update", commands: [{ name: "skill:review", description: "Review" }] });
+      return { id: "n1", cwd: "/work", model: "fake/model" };
+    });
+    await createSession(bridge);
+    const names = events
+      .filter(
+        (event): event is Extract<AgentEvent, { type: "session.commands" }> =>
+          event.type === "session.commands" && event.sessionId === "n1",
+      )
+      .at(-1)
+      ?.commands.map((command) => command.name);
+    expect(names).toContain("skill:review");
+    expect(names).not.toContain("stale");
+  });
+
+  it("asks for the command list again after a failed read", async () => {
+    let fail = true;
+    mocks.callNativeRpc.mockImplementation(async (_id: string, value: Record<string, unknown>) => {
+      if (value.type === "get_available_commands") {
+        if (fail) throw new Error("RPC request timed out");
+        return { success: true, data: { commands: [{ name: "skill:review", description: "Review" }] } };
+      }
+      return { success: true, data: {} };
+    });
+    const { bridge, events } = await setup();
+    await createSession(bridge);
+    await bridge.refreshSessionContext("n1");
+    fail = false;
+    await bridge.refreshSessionContext("n1");
+    const reads = mocks.callNativeRpc.mock.calls.filter(([, value]) => value?.type === "get_available_commands");
+    expect(reads).toHaveLength(2);
+    expect(reads[0]![2]).toBe(10_000);
+    const names = events
+      .filter(
+        (event): event is Extract<AgentEvent, { type: "session.commands" }> =>
+          event.type === "session.commands" && event.sessionId === "n1",
+      )
+      .at(-1)
+      ?.commands.map((command) => command.name);
+    expect(names).toContain("skill:review");
+  });
+
   it("does not hold a context refresh on a pending model picker", async () => {
     storeSessions([
       { id: "n1", workspace: "/work", title: "saved", sessionFile: "/tmp/n1.jsonl" },
@@ -1285,6 +1331,12 @@ describe("TauriGjcBridge parity", () => {
     const { bridge } = await setup();
     const forked = await bridge.forkSession({ sourceSessionId: "w1" });
     expect(forked).toMatchObject({ id: "n1", parentId: "w1", worktree: WORKTREE, workLink: WORK_LINK });
+    await settle();
+    expect(mocks.callNativeRpc).toHaveBeenCalledWith(
+      "n1",
+      expect.objectContaining({ type: "get_model_picker" }),
+      10_000,
+    );
     const stored = JSON.parse(mocks.nativeStoreWrite.mock.calls.at(-1)![1] as string) as { id: string }[];
     expect(stored.find((entry) => entry.id === "n1")).toMatchObject({ worktree: WORKTREE, workLink: WORK_LINK });
   });

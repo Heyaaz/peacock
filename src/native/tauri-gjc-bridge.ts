@@ -206,6 +206,9 @@ const SUBAGENT_CHECK_MS = 15_000;
 const RECAP_IDLE_MS = 240_000;
 const IDLE_SUSPEND_MS = 10 * 60_000;
 const MODEL_PICKER_TIMEOUT_MS = 10_000;
+const COMMANDS_TIMEOUT_MS = 10_000;
+const EARLY_FRAME_TTL_MS = 30_000;
+const EARLY_FRAME_LIMIT = 200;
 const SETTINGS_RESTART_POLL_MS = 1000;
 const HISTORY_READ_TIMEOUT_MS = 30_000;
 export const MAX_COLD_TRANSCRIPTS = 6;
@@ -748,6 +751,8 @@ export class TauriGjcBridge {
   private persistChain: Promise<void> = Promise.resolve();
   private modelSettingsWrites: Promise<void> = Promise.resolve();
   private readonly exitWaiters = new Map<string, (() => void)[]>();
+  private readonly earlyFrames = new Map<string, { at: number; frames: unknown[] }>();
+  private launching = 0;
   private readonly confirm: NativeConfirm;
   private readonly worktreeRemoval: SessionWorktreeRemoval;
   private readonly turnBaselines: NativeTurnBaselines;
@@ -879,7 +884,30 @@ export class TauriGjcBridge {
       preset = configured;
     const args: Parameters<typeof startNativeSession> = [cwd, resumeFile, sessionId, launch, preset, executable];
     while (args.length > 4 && args[args.length - 1] === undefined) args.pop();
-    return startNativeSession(...args);
+    this.launching += 1;
+    try {
+      return await startNativeSession(...args);
+    } finally {
+      this.launching -= 1;
+    }
+  }
+
+  private registerSession(state: SessionState): void {
+    const id = state.session.id;
+    this.sessions.set(id, state);
+    const held = this.earlyFrames.get(id);
+    this.earlyFrames.delete(id);
+    for (const frame of held?.frames ?? []) this.onFrame(id, frame);
+  }
+
+  private holdEarlyFrame(sessionId: string, frame: unknown): void {
+    if (this.launching === 0) return;
+    const now = Date.now();
+    for (const [id, held] of this.earlyFrames) if (now - held.at > EARLY_FRAME_TTL_MS) this.earlyFrames.delete(id);
+    const held = this.earlyFrames.get(sessionId) ?? { at: now, frames: [] };
+    if (held.frames.length >= EARLY_FRAME_LIMIT) return;
+    held.frames.push(frame);
+    this.earlyFrames.set(sessionId, held);
   }
 
   async start(): Promise<void> {
@@ -1202,7 +1230,7 @@ export class TauriGjcBridge {
       ...(workLink ? { workLink } : {}),
       ...(modelPreset ? { modelPreset } : {}),
     };
-    this.sessions.set(native.id, state);
+    this.registerSession(state);
     try {
       await this.persistSessions();
     } catch (error) {
@@ -1369,12 +1397,12 @@ export class TauriGjcBridge {
       const data = await this.rpc<Record<string, unknown>>(
         state,
         { type: "get_available_commands" },
-        1200,
+        COMMANDS_TIMEOUT_MS,
       ).catch(() => undefined);
       if (data && Array.isArray(data.commands)) this.applyCommands(state, data.commands);
       else if (!state.commandsLoaded) {
-        state.commandsLoaded = true;
         this.applyCommands(state, []);
+        state.commandsLoaded = false;
       }
     }
     this.emitConfigs(state);
@@ -1720,7 +1748,7 @@ export class TauriGjcBridge {
       ...(source.workLink ? { workLink: source.workLink } : {}),
       ...(source.modelPreset ? { modelPreset: source.modelPreset } : {}),
     };
-    this.sessions.set(native.id, state);
+    this.registerSession(state);
     try {
       await this.configureProcess(state);
       const data = await this.rpc<Record<string, unknown>>(state, {
@@ -1737,6 +1765,7 @@ export class TauriGjcBridge {
       await stopNativeSession(native.id).catch(() => undefined);
       throw error;
     }
+    void this.loadModels(state).catch(() => undefined);
     this.scheduleSuspend(state);
     this.emit({ type: "session.created", session: state.session });
     this.emit({ type: "session.commands", sessionId: state.session.id, commands: state.commands });
@@ -3480,7 +3509,10 @@ export class TauriGjcBridge {
 
   private onFrame(sessionId: string, raw: unknown): void {
     const state = this.sessions.get(sessionId);
-    if (!state) return;
+    if (!state) {
+      this.holdEarlyFrame(sessionId, raw);
+      return;
+    }
     const frame = record(raw);
     const type = string(frame.type);
     if (!type) return;
