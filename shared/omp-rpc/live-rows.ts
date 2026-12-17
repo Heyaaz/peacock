@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   ChatMessage,
   NoticeActivity,
+  SystemNoticeActivity,
   ThoughtActivity,
   ToolActivity,
   TranscriptItem,
@@ -152,8 +153,53 @@ export class OmpLiveRows {
     const messageId = string(frame.messageId);
     if (!messageId) return [];
     if (message.role === "user") return this.userMessage(messageId, message);
+    if (message.role === "custom") return this.skillPrompt(messageId, message);
     if (message.role === "toolResult") return this.toolResult(message);
     return [];
+  }
+
+  private skillPrompt(messageId: string, message: Row): AgentEvent[] {
+    if (message.customType !== "skill-prompt" || message.display === false) return [];
+    const cardId = this.liveId(messageId, "skill");
+    if (this.index.has(cardId)) return [];
+    const details = record(message.details);
+    const name = string(details.name)?.trim() || undefined;
+    const blocks = Array.isArray(message.content) ? message.content.map(record) : [{ type: "text", text: message.content }];
+    const content = blocks
+      .map((block) => (block.type === "text" && typeof block.text === "string" ? block.text : ""))
+      .join("\n")
+      .trim();
+    const createdAt = clockLabel(message.timestamp);
+    const events: AgentEvent[] = [];
+    if (name && message.attribution !== "agent") {
+      const typed = string(details.prompt)?.trim();
+      const args = string(details.args)?.trim() ?? "";
+      const request: ChatMessage = {
+        id: this.liveId(messageId),
+        kind: "message",
+        sessionId: this.sessionId,
+        role: "user",
+        content: typed?.startsWith("/skill:") ? typed : args ? `/skill:${name} ${args}` : `/skill:${name}`,
+        createdAt,
+        streaming: false,
+      };
+      this.set(request);
+      events.push({ type: "transcript.appended", item: request });
+    }
+    if (!content) return events;
+    const card: SystemNoticeActivity = {
+      id: cardId,
+      kind: "system",
+      sessionId: this.sessionId,
+      title: "스킬",
+      content,
+      createdAt,
+      sourceType: "skill-prompt",
+      ...(name ? { skillName: name } : {}),
+    };
+    this.set(card);
+    events.push({ type: "transcript.appended", item: card });
+    return events;
   }
 
   private userMessage(messageId: string, message: Row): AgentEvent[] {
@@ -242,6 +288,7 @@ export class OmpLiveRows {
     const messageId = string(frame.messageId);
     if (!messageId) return [];
     if (message.role === "user") return this.userMessage(messageId, message);
+    if (message.role === "custom") return this.skillPrompt(messageId, message);
     if (message.role === "toolResult") return this.toolResult(message);
     if (message.role !== "assistant") return [];
     const events: AgentEvent[] = [];

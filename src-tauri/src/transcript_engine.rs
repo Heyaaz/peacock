@@ -1218,6 +1218,31 @@ fn pi_notice(entry: &Map<String, Value>) -> Option<(String, String)> {
     ))
 }
 
+fn skill_name(entry: &Map<String, Value>) -> Option<&str> {
+    as_object(entry.get("details"))?
+        .get("name")?
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+fn skill_request(entry: &Map<String, Value>, name: &str) -> Option<String> {
+    if entry.get("attribution").and_then(Value::as_str) == Some("agent") {
+        return None;
+    }
+    let details = as_object(entry.get("details"))?;
+    let typed = details.get("prompt").and_then(Value::as_str).map(str::trim);
+    if let Some(prompt) = typed.filter(|prompt| prompt.starts_with("/skill:")) {
+        return Some(prompt.to_string());
+    }
+    let args = details.get("args").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    Some(if args.is_empty() {
+        format!("/skill:{name}")
+    } else {
+        format!("/skill:{name} {args}")
+    })
+}
+
 fn row_usage(entry: &Map<String, Value>, message: &Map<String, Value>) -> Option<Value> {
     let usage = as_object(message.get("usage")).or_else(|| as_object(entry.get("usage")))?;
     let count = |key: &str| -> f64 {
@@ -1487,7 +1512,19 @@ impl OmpTranscriptParser {
         let ts = entry.get("timestamp");
 
         if let Some((text, source)) = pi_notice(entry) {
-            let row = system_row(
+            let skill = if source == "skill-prompt" { skill_name(entry) } else { None };
+            if let Some(request) = skill.and_then(|name| skill_request(entry, name)) {
+                self.cancel_pending();
+                let row = message_row(
+                    &self.rows.session_id,
+                    self.rows.id2(entry_id, "request"),
+                    "user",
+                    request,
+                    ts,
+                );
+                self.put_row(row);
+            }
+            let mut row = system_row(
                 &self.rows.session_id,
                 self.rows.id(entry_id),
                 "omp",
@@ -1495,6 +1532,9 @@ impl OmpTranscriptParser {
                 &source,
                 ts,
             );
+            if let (Some(name), Some(obj)) = (skill, row.as_object_mut()) {
+                obj.insert("skillName".into(), Value::String(name.to_string()));
+            }
             self.put_row(row);
             return;
         }
@@ -2578,6 +2618,36 @@ mod tests {
         let old_items = branched.items();
         let old_ids: Vec<&str> = old_items.iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(old_ids, vec!["b:u1", "b:a1:0"]);
+    }
+
+    #[test]
+    fn omp_skill_prompt_reads_as_user_request_and_named_skill_card() {
+        let mut parser = OmpTranscriptParser::new("s".into());
+        parser.write(&format!(
+            "{}{}{}{}",
+            omp_entry("u0", None, json!({"role": "user", "content": "first"})),
+            line(json!({
+                "type": "custom_message", "customType": "skill-prompt", "display": true,
+                "content": "[IMPORTANT: User invoked the \"lanes\" skill]\n# Lanes",
+                "details": {"name": "lanes", "args": "fix it", "prompt": "/skill:lanes fix it"},
+                "attribution": "user", "id": "k1", "parentId": "u0", "timestamp": AT
+            })),
+            line(json!({
+                "type": "custom_message", "customType": "skill-prompt", "display": true,
+                "content": "# Auto",
+                "details": {"name": "auto"},
+                "attribution": "agent", "id": "k2", "parentId": "k1", "timestamp": AT
+            })),
+            omp_entry("a1", Some("k2"), json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})),
+        ));
+        let items = parser.items();
+        let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["s:u0", "s:k1:request", "s:k1", "s:k2", "s:a1:0"]);
+        assert_eq!(items[1]["role"], json!("user"));
+        assert_eq!(items[1]["content"], json!("/skill:lanes fix it"));
+        assert_eq!(items[2]["sourceType"], json!("skill-prompt"));
+        assert_eq!(items[2]["skillName"], json!("lanes"));
+        assert_eq!(items[3]["skillName"], json!("auto"));
     }
 
     #[test]
