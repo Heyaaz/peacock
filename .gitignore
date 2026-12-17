@@ -48,3 +48,4 @@ docs/*
 *.sw?
 
 packages/npm/install.sh
+.peacock/
