@@ -60,6 +60,10 @@ export function useComposerModel(
       .then(() => setRefusedFor((current) => (current === selectedId ? null : current)))
       .catch(() => setRefusedFor(selectedId));
   }, [backend, selectedId]);
+  const onModelMenuOpen = useCallback(() => {
+    if (!selectedId) return;
+    void backend.refreshSessionContext?.(selectedId).catch(() => undefined);
+  }, [backend, selectedId]);
   const composerModelPreset =
     selectedSession?.model ?? connection.modelPreset ?? DEFAULT_MODEL_PRESET;
   const composerConfigOptions = useMemo(() => {
@@ -96,6 +100,7 @@ export function useComposerModel(
     selectedCommands,
     commandsLoad,
     onCommandPaletteOpen,
+    onModelMenuOpen,
     composerConfigOptions,
   };
 }

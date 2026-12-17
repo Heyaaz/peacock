@@ -961,6 +961,41 @@ describe("TauriGjcBridge", () => {
     );
   });
 
+  it("loads the model list as soon as a new session starts", async () => {
+    mocks.callNativeRpc.mockImplementation(async (_id: string, value: Record<string, unknown>) => {
+      if (value.type === "get_state")
+        return { success: true, data: { model: { provider: "fake", id: "a", name: "Fake A" } } };
+      if (value.type === "get_model_picker")
+        return {
+          success: true,
+          data: {
+            rows: [
+              { provider: "fake", id: "a", name: "Fake A" },
+              { provider: "fake", id: "b", name: "Fake B" },
+            ],
+            recent: 1,
+          },
+        };
+      return { success: true, data: {} };
+    });
+    const { bridge, events } = await setup();
+    await createSession(bridge);
+    await settle();
+    expect(mocks.callNativeRpc).toHaveBeenCalledWith(
+      "n1",
+      expect.objectContaining({ type: "get_model_picker" }),
+      10_000,
+    );
+    const model = events
+      .filter(
+        (event): event is Extract<AgentEvent, { type: "session.config" }> =>
+          event.type === "session.config" && event.sessionId === "n1",
+      )
+      .at(-1)
+      ?.options.find((option) => option.id === "model");
+    expect(model?.options?.map((choice) => choice.value)).toEqual(["fake/a", "fake/b"]);
+  });
+
   it("does not hold a context refresh on a pending model picker", async () => {
     storeSessions([
       { id: "n1", workspace: "/work", title: "saved", sessionFile: "/tmp/n1.jsonl" },

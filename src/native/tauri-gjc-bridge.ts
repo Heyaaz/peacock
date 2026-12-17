@@ -205,6 +205,7 @@ const CONTEXT_READ_TIMEOUT_MS = 8_000;
 const SUBAGENT_CHECK_MS = 15_000;
 const RECAP_IDLE_MS = 240_000;
 const IDLE_SUSPEND_MS = 10 * 60_000;
+const MODEL_PICKER_TIMEOUT_MS = 10_000;
 const SETTINGS_RESTART_POLL_MS = 1000;
 const HISTORY_READ_TIMEOUT_MS = 30_000;
 export const MAX_COLD_TRANSCRIPTS = 6;
@@ -1212,6 +1213,7 @@ export class TauriGjcBridge {
     }
     await this.configureProcess(state);
     await this.refreshState(state).catch(() => undefined);
+    void this.loadModels(state).catch(() => undefined);
     this.scheduleSuspend(state);
     this.emit({ type: "session.created", session: state.session });
     this.emit({ type: "session.commands", sessionId: native.id, commands: state.commands });
@@ -3100,7 +3102,7 @@ export class TauriGjcBridge {
       const picker = await this.rpc<Record<string, unknown>>(
         state,
         { type: "get_model_picker", limit: MODEL_PICKER_ROWS },
-        1200,
+        MODEL_PICKER_TIMEOUT_MS,
       ).catch(() => undefined);
       if (!picker) return;
       const catalog: OmpModelCatalog = { picker: record(picker) };

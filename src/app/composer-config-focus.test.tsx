@@ -201,3 +201,36 @@ describe("composer after a model or reasoning pick", () => {
     }
   });
 });
+
+describe("composer model menu", () => {
+  beforeEach(() => inDesktopApp());
+  afterEach(() => {
+    delete (window as { agentControlDesktop?: unknown }).agentControlDesktop;
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for the model list when the menu opens with only the current model", async () => {
+    const onModelMenuOpen = vi.fn();
+    const test = await mount({
+      configOptions: [{ ...MODEL, options: [MODEL.options![0]!] }, THINKING],
+      onModelMenuOpen,
+    });
+    try {
+      await act(async () => test.node.querySelector<HTMLButtonElement>(".composer-model > button")!.click());
+      expect(onModelMenuOpen).toHaveBeenCalledTimes(1);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("does not ask again when the model list is already loaded", async () => {
+    const onModelMenuOpen = vi.fn();
+    const test = await mount({ onModelMenuOpen });
+    try {
+      await act(async () => test.node.querySelector<HTMLButtonElement>(".composer-model > button")!.click());
+      expect(onModelMenuOpen).not.toHaveBeenCalled();
+    } finally {
+      await test.close();
+    }
+  });
+});

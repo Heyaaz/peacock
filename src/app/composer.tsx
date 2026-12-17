@@ -183,6 +183,7 @@ export interface ComposerProps {
   onConfigChange?: (configId: string, value: string) => void;
   onCycleThinking?: () => void;
   onCommandPaletteOpen?: () => void;
+  onModelMenuOpen?: () => void;
   readOnly?: boolean;
   onSuggestNextInput?: (sessionId: string) => Promise<string | null>;
   turnCompletion?: { sessionId: string };
@@ -216,6 +217,7 @@ export const Composer = memo(function Composer({
   onConfigChange,
   onCycleThinking,
   onCommandPaletteOpen,
+  onModelMenuOpen,
   readOnly = false,
   onSuggestNextInput,
   turnCompletion,
@@ -394,6 +396,11 @@ export const Composer = memo(function Composer({
   const currentEffort = String(
     thinking ?? thinkingOption?.currentValue ?? "off",
   );
+  const modelMenuOpen = modelOption !== undefined && configMenu === modelOption.id;
+  const modelListMissing = (modelOption?.options?.length ?? 0) <= 1;
+  useEffect(() => {
+    if (modelMenuOpen && modelListMissing) onModelMenuOpen?.();
+  }, [modelMenuOpen, modelListMissing, onModelMenuOpen]);
   const draftUrl = httpUrls(value, 1)[0];
   const effortValueRef = useRef(currentEffort);
   effortValueRef.current = currentEffort;

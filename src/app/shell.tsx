@@ -1079,6 +1079,7 @@ export default function App() {
     selectedCommands,
     commandsLoad,
     onCommandPaletteOpen,
+    onModelMenuOpen,
     composerConfigOptions,
   } = useComposerModel(
     backend,
@@ -2479,6 +2480,7 @@ export default function App() {
                   onOpenModels={ompChat && !remoteViewOnly && backend.getModelSettings ? openModelsDialog : undefined}
                   onCycleThinking={can.cycleThinking ? onComposerCycleThinking : undefined}
                   onCommandPaletteOpen={onCommandPaletteOpen}
+                  onModelMenuOpen={ompChat && !remoteViewOnly ? onModelMenuOpen : undefined}
                   readOnly={remoteViewOnly}
                   onSuggestNextInput={selectedCapabilities?.suggestion ? suggestNextInput : undefined}
                   turnCompletion={turnCompletion}
