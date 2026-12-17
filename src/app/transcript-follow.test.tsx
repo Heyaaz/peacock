@@ -365,6 +365,119 @@ describe("gesture window follow latch", () => {
         vi.restoreAllMocks();
       }
     });
+
+    it("stays at the bottom when switching back and forth between sessions with browser scroll events", async () => {
+      const tops = new WeakMap<Element, number>();
+      const heights = new WeakMap<Element, number>();
+      const scroller = (element: Element): boolean => element.classList.contains("transcript");
+      const scrollerOf = (element: Element): Element | null => element.closest(".transcript");
+      const topOf = (element: Element | null): number => (element ? tops.get(element) ?? 0 : 0);
+      let growOnFrame = false;
+      vi.spyOn(owner("offsetHeight"), "offsetHeight", "get").mockImplementation(function (this: Element) {
+        if (scroller(this)) return 400;
+        if (!this.classList.contains("transcript-slot")) return 0;
+        return heights.get(this) ?? (growOnFrame ? 700 : 120);
+      });
+      vi.spyOn(owner("offsetWidth"), "offsetWidth", "get").mockImplementation(function (this: Element) {
+        return scroller(this) ? 600 : 0;
+      });
+      vi.spyOn(owner("clientHeight"), "clientHeight", "get").mockImplementation(function (this: Element) {
+        return scroller(this) ? 400 : 0;
+      });
+      vi.spyOn(owner("scrollHeight"), "scrollHeight", "get").mockImplementation(function (this: Element) {
+        if (!scroller(this)) return 0;
+        return Number.parseFloat(this.querySelector<HTMLElement>(".transcript-window")?.style.height ?? "") || 0;
+      });
+      vi.spyOn(owner("scrollTop"), "scrollTop", "get").mockImplementation(function (this: Element) {
+        return tops.get(this) ?? 0;
+      });
+      vi.spyOn(owner("scrollTop"), "scrollTop", "set").mockImplementation(function (this: Element, value: number) {
+        if (!scroller(this)) return;
+        const max = Math.max(0, this.scrollHeight - 400);
+        const next = Math.min(max, Math.max(0, Number(value)));
+        const previous = tops.get(this) ?? 0;
+        tops.set(this, next);
+        if (next !== previous) {
+          setTimeout(() => {
+            this.dispatchEvent(new Event("scroll", { bubbles: true }));
+          }, 20);
+        }
+      });
+      vi.spyOn(owner("scrollTo"), "scrollTo").mockImplementation(function (this: Element, options?: ScrollToOptions | number) {
+        if (typeof options === "object" && options.top !== undefined) this.scrollTop = options.top;
+      });
+      vi.spyOn(owner("getBoundingClientRect"), "getBoundingClientRect").mockImplementation(function (this: Element) {
+        let top = 0;
+        let height = 0;
+        if (scroller(this)) height = 400;
+        else if (this.classList.contains("transcript-window")) top = -topOf(scrollerOf(this));
+        else if (this.classList.contains("transcript-slot")) {
+          const start = Number.parseFloat((this as HTMLElement).style.transform.match(/-?[\d.]+/u)?.[0] ?? "0");
+          top = start - topOf(scrollerOf(this));
+          height = (this as HTMLElement).offsetHeight;
+        }
+        return { top, bottom: top + height, left: 0, right: 600, width: 600, height, x: 0, y: top, toJSON: () => ({}) };
+      });
+      try {
+        const longA = conversation("switch-a", 15);
+        const longB = conversation("switch-b", 12);
+        growOnFrame = true;
+        const a1 = await show("switch-1", longA);
+        expect(a1.dataset.away).toBeUndefined();
+        expect(a1.scrollHeight - a1.scrollTop - a1.clientHeight).toBeLessThanOrEqual(48);
+
+        growOnFrame = false;
+        if (root) {
+          await act(async () => {
+            root!.render(createElement(Transcript, { sessionId: "switch-2", items: longB, onResolveTool: () => undefined }) as ReactNode);
+          });
+        }
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        });
+        growOnFrame = true;
+        const b1 = await show("switch-2", longB);
+        expect(b1.dataset.away).toBeUndefined();
+        expect(b1.scrollHeight - b1.scrollTop - b1.clientHeight).toBeLessThanOrEqual(48);
+
+        const a2 = await show("switch-1", longA);
+        expect(a2.dataset.away).toBeUndefined();
+        expect(a2.scrollHeight - a2.scrollTop - a2.clientHeight).toBeLessThanOrEqual(48);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("lands at the bottom when switching to a cold session whose items load asynchronously", async () => {
+      stubLayout();
+      const origSet = Object.getOwnPropertyDescriptor(owner("scrollTop"), "scrollTop")!.set!;
+      vi.spyOn(owner("scrollTop"), "scrollTop", "set").mockImplementation(function (this: Element, value: number) {
+        const before = (this as HTMLElement).scrollTop;
+        origSet.call(this, value);
+        const after = (this as HTMLElement).scrollTop;
+        if (after !== before && this.classList.contains("transcript")) {
+          setTimeout(() => {
+            this.dispatchEvent(new Event("scroll", { bubbles: true }));
+          }, 20);
+        }
+      });
+      try {
+        const longA = conversation("cold-a", 10);
+        const longB = conversation("cold-b", 15);
+        await show("cold-1", longA);
+        await act(async () => {
+          root!.render(createElement(Transcript, { sessionId: "cold-2", items: [], loadingPage: true, onResolveTool: () => undefined }) as ReactNode);
+        });
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        });
+        const b = await show("cold-2", longB);
+        expect(b.dataset.away).toBeUndefined();
+        expect(b.scrollHeight - b.scrollTop - b.clientHeight).toBeLessThanOrEqual(48);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 
   it("loads the earlier page with the visible row and offset as its prepend anchor", async () => {

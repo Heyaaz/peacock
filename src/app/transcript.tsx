@@ -235,6 +235,7 @@ export function Transcript({
   const pendingReadingRef = useRef<{ sessionId: string; anchor: TranscriptViewportAnchor } | null>(
     mountedReading ? { sessionId, anchor: mountedReading } : null,
   );
+  const pendingLatestRef = useRef<string | null>(mountedReading === null ? sessionId : null);
   const gestureAtRef = useRef(0);
   const gestureLandingRef = useRef<{ scrollTop: number; remaining: number } | null>(null);
   const gestureReleaseTimerRef = useRef(0);
@@ -434,15 +435,26 @@ export function Transcript({
 
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
-    if (!scroller || !followingRef.current || scrolledAwayRef.current) return;
-    const previous = selfScrollingRef.current;
+    if (
+      !scroller ||
+      sessionRef.current !== sessionId ||
+      !followingRef.current ||
+      scrolledAwayRef.current ||
+      handingBackRef.current ||
+      restoreFrameRef.current !== 0 ||
+      pendingLatestRef.current === sessionId
+    )
+      return;
     selfScrollingRef.current = true;
     scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
     const frame = requestAnimationFrame(() => {
-      selfScrollingRef.current = previous;
+      selfScrollingRef.current = false;
     });
-    return () => cancelAnimationFrame(frame);
-  }, [rowIdentity]);
+    return () => {
+      cancelAnimationFrame(frame);
+      selfScrollingRef.current = false;
+    };
+  }, [rowIdentity, sessionId]);
 
   const virtualItems = virtualizer.getVirtualItems();
   const measureInCommit = useCallback(
@@ -530,6 +542,7 @@ export function Transcript({
     scrolledAwayRef.current = reading !== null;
     readingPositionRef.current = reading;
     pendingReadingRef.current = reading ? { sessionId, anchor: reading } : null;
+    pendingLatestRef.current = reading === null ? sessionId : null;
     selectionHoldRef.current = NO_SELECTION_HOLD;
     resumePendingRef.current = false;
     gestureAtRef.current = 0;
@@ -537,22 +550,29 @@ export function Transcript({
     window.clearTimeout(gestureReleaseTimerRef.current);
     gestureReleaseTimerRef.current = 0;
     touchYRef.current = undefined;
-    selfScrollingRef.current = true;
+    selfScrollingRef.current = false;
     setFollowing(reading === null);
     virtualizer.measurementsCache = [];
     virtualizer.measure();
-    if (rows.length > 0 && reading === null)
-      virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
-    const frame = requestAnimationFrame(() => {
-      const element = transcriptRef.current;
-      if (element && followingRef.current)
-        element.scrollTop = element.scrollHeight - element.clientHeight;
-      selfScrollingRef.current = false;
-    });
-    return () => cancelAnimationFrame(frame);
   }, [rows.length, sessionId, virtualizer]);
 
   useEffect(() => () => rememberLeftSession(sessionRef.current), [virtualizer]);
+
+  useLayoutEffect(() => {
+    const pendingSession = pendingLatestRef.current;
+    if (!pendingSession) return;
+    if (pendingSession !== sessionId) {
+      pendingLatestRef.current = null;
+      return;
+    }
+    if (rows.length === 0) return;
+    if (revealId !== undefined) {
+      pendingLatestRef.current = null;
+      return;
+    }
+    pendingLatestRef.current = null;
+    settleToBottom();
+  }, [revealId, rows.length, sessionId, virtualizer]);
 
   useLayoutEffect(() => {
     const pending = pendingReadingRef.current;
@@ -573,7 +593,11 @@ export function Transcript({
     pendingReadingRef.current = null;
     const windowTop = content && scroller ? layoutTopWithin(content, scroller) : null;
     const total = virtualizer.getTotalSize();
-    const start = index < 0 ? undefined : virtualizer.measurementsCache[index]?.start;
+    const start =
+      index < 0
+        ? undefined
+        : virtualizer.measurementsCache[index]?.start ??
+          virtualizer.getOffsetForIndex(index, "start")?.[0];
     if (!scroller || !content || windowTop === null || start === undefined) {
       scrollToLatest();
       return;
@@ -588,7 +612,7 @@ export function Transcript({
       anchor: pending.anchor,
     };
     startResizeRestore();
-  }, [items.length, loadingPage, rows, sessionId, virtualizer]);
+  }, [items.length, loadingPage, revealId, rows, sessionId, virtualizer]);
 
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
@@ -661,7 +685,7 @@ export function Transcript({
       scroller?.removeEventListener("scroll", noteForeignScroll);
       selfScrollingRef.current = false;
     };
-  }, [rows.length, items]);
+  }, [rows.length, items, sessionId]);
 
   function currentViewportAnchor(
     scroller: HTMLElement,
@@ -886,6 +910,8 @@ export function Transcript({
     restoreFrameRef.current = requestAnimationFrame(step);
   }
 
+  const scrollerMounted =
+    items.length > 0 || compacting || rows.some((row) => row.kind === "progress");
   useEffect(() => {
     const transcript = transcriptRef.current;
     if (!transcript) return;
@@ -910,7 +936,7 @@ export function Transcript({
       cancelResizeRestore();
       observer.disconnect();
     };
-  }, [rows.length, virtualizer]);
+  }, [scrollerMounted, virtualizer]);
 
   useEffect(
     () => () => {
@@ -1160,27 +1186,17 @@ export function Transcript({
     return () => cancelAnimationFrame(frame);
   }, [rows, totalSize]);
 
-  function scrollToLatest(): void {
-    abandonReveal();
-    resumePendingRef.current = false;
-    selectionHoldRef.current = NO_SELECTION_HOLD;
-    const selection = document.getSelection();
-    if (transcriptSelectionActive(selection, transcriptRef.current)) selection?.removeAllRanges();
-    earlierRequestSessionRef.current = null;
-    pendingPrependRef.current = null;
-    pendingReadingRef.current = null;
+  function settleToBottom(): void {
     cancelResizeRestore();
-    followingRef.current = true;
-    setFollowing(true);
-    scrolledAwayRef.current = false;
-    gestureAtRef.current = 0;
-    gestureLandingRef.current = null;
-    window.clearTimeout(gestureReleaseTimerRef.current);
-    gestureReleaseTimerRef.current = 0;
     cancelHandBack();
     if (rows.length === 0) return;
-    virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
+    const session = sessionRef.current;
     handingBackRef.current = true;
+    virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
+    const initialScroller = transcriptRef.current;
+    if (initialScroller) {
+      initialScroller.scrollTop = initialScroller.scrollHeight - initialScroller.clientHeight;
+    }
     let attempts = 0;
     let stableFrames = 0;
     let previous: { total: number; height: number; scrollHeight: number } | null = null;
@@ -1190,6 +1206,7 @@ export function Transcript({
       attempts += 1;
       if (
         !scroller ||
+        sessionRef.current !== session ||
         !followingRef.current ||
         scrolledAwayRef.current ||
         attempts > LATEST_SETTLE_MAX_FRAMES
@@ -1210,10 +1227,22 @@ export function Transcript({
         geometry.height === previous.height &&
         geometry.scrollHeight === previous.scrollHeight;
       previous = geometry;
+      const sizes = new Map(
+        virtualizer.getVirtualItems().map((item) => [item.index, item.size]),
+      );
+      let measuring = false;
+      for (const slot of scroller.querySelectorAll<HTMLElement>(".transcript-slot")) {
+        const recorded = sizes.get(Number(slot.dataset.index));
+        if (recorded === undefined) continue;
+        if (Math.abs(recorded - slot.offsetHeight) > 1) {
+          measuring = true;
+          break;
+        }
+      }
       const landed =
         Math.abs(scroller.scrollTop - wanted) <= 0.5 &&
         scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_EPSILON_PX;
-      stableFrames = landed && unchangedGeometry ? stableFrames + 1 : 0;
+      stableFrames = landed && unchangedGeometry && !measuring ? stableFrames + 1 : 0;
       if (stableFrames >= RESTORE_STABLE_FRAMES) {
         finish();
         return;
@@ -1222,9 +1251,32 @@ export function Transcript({
     };
     const finish = (): void => {
       handingBackRef.current = false;
+      if (sessionRef.current !== session) return;
       updateScrollFollowing();
+      if (followingRef.current && !scrolledAwayRef.current) readingPositionRef.current = null;
     };
     latestFrameRef.current = requestAnimationFrame(settle);
+  }
+
+  function scrollToLatest(): void {
+    abandonReveal();
+    resumePendingRef.current = false;
+    selectionHoldRef.current = NO_SELECTION_HOLD;
+    const selection = document.getSelection();
+    if (transcriptSelectionActive(selection, transcriptRef.current)) selection?.removeAllRanges();
+    earlierRequestSessionRef.current = null;
+    pendingPrependRef.current = null;
+    pendingReadingRef.current = null;
+    pendingLatestRef.current = null;
+    followingRef.current = true;
+    setFollowing(true);
+    scrolledAwayRef.current = false;
+    readingPositionRef.current = null;
+    gestureAtRef.current = 0;
+    gestureLandingRef.current = null;
+    window.clearTimeout(gestureReleaseTimerRef.current);
+    gestureReleaseTimerRef.current = 0;
+    settleToBottom();
   }
 
   if (
@@ -1376,7 +1428,14 @@ export function Transcript({
             lastScrollTopRef.current = scrolled.scrollTop;
           }
           updateScrollFollowing();
-          if (!pendingReadingRef.current && restoreFrameRef.current === 0 && scrolled) {
+          if (
+            !pendingReadingRef.current &&
+            !pendingLatestRef.current &&
+            !selfScrollingRef.current &&
+            !handingBackRef.current &&
+            restoreFrameRef.current === 0 &&
+            scrolled
+          ) {
             const away = !followingRef.current || scrolledAwayRef.current;
             const anchor = away
               ? stableViewportRef.current?.anchor ?? currentViewportAnchor(scrolled, 0)
