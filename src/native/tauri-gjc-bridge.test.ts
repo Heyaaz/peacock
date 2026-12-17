@@ -248,6 +248,21 @@ describe("TauriGjcBridge", () => {
     expect(sessions[0]).toMatchObject({ status: "idle" });
   });
 
+  it("treats a prompt whose acceptance timed out as sent and leaves the outcome to the transcript", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) => {
+      if (value.type === "prompt") throw new Error("RPC request timed out after 15000 ms");
+      return { success: true, data: {} };
+    });
+    await expect(bridge.sendMessage("n1", input("slow to accept"))).resolves.toBe("prompt");
+    mocks.callNativeRpc.mockImplementation(async (_sessionId: string, value: { type: string }) => {
+      if (value.type === "prompt") throw new Error("model is not available");
+      return { success: true, data: {} };
+    });
+    await expect(bridge.sendMessage("n1", input("refused"))).rejects.toThrow("model is not available");
+  });
+
   it("reports live turn activity and clears it when the turn ends", async () => {
     const { bridge } = await setup();
     await createSession(bridge);

@@ -2027,11 +2027,15 @@ export class TauriGjcBridge {
     try {
       data = await this.rpc<Record<string, unknown>>(state, promptFrame);
     } catch (error) {
+      const refusal = error instanceof Error ? error.message : String(error);
+      if (/RPC request timed out/u.test(refusal)) {
+        this.updateSession(state, {}, true);
+        return "prompt";
+      }
       if (!wasWorking) {
         state.working = false;
         this.syncStatus(state);
       }
-      const refusal = error instanceof Error ? error.message : String(error);
       if (!wasWorking && /already processing/iu.test(refusal)) {
         await this.rpc(state, {
           type: steer ? "steer" : "follow_up",
