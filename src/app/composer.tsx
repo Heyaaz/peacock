@@ -50,7 +50,7 @@ import {
   FolderOpen,
   Paperclip,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
 import { flushSync } from "react-dom";
 import { httpUrls, humanErrorMessage } from "./format";
@@ -67,7 +67,6 @@ import {
   mergePreparedAttachments,
   mergeRecoveredDraft,
   acknowledgeComposerDraftRecoveries,
-  parkComposerSession,
   prefillComposerDraft,
   publishComposerDraftRecovery,
   heldComposerRequest,
@@ -244,7 +243,9 @@ export const Composer = memo(function Composer({
   const [mentionFiles, setMentionFiles] = useState<MentionFiles | null>(null);
   const [mentionSelection, setMentionSelection] = useState({ query: "", index: 0 });
   const [dismissedMentionStart, setDismissedMentionStart] = useState<number | null>(null);
-  const [pendingQueue, setPendingQueue] = useState(
+  const pendingQueue = useSyncExternalStore(
+    useCallback((notify: () => void) => subscribeComposerQueue(sessionId, notify), [sessionId]),
+    () => composerQueue(sessionId),
     () => composerQueue(sessionId),
   );
   const [historyCursor, setHistoryCursor] = useState(-1);
@@ -273,15 +274,13 @@ export const Composer = memo(function Composer({
   const compositionSubmitScheduledRef = useRef(false);
   const enterArmedAtRef = useRef(0);
   const lastSubmissionRef = useRef({ text: "", at: 0 });
-  const pendingQueueRef = useRef<PendingRequest[]>([]);
-  pendingQueueRef.current = pendingQueue;
   useImperativeHandle(
     ref,
     () => ({
       focusForSteer() {
         const input = textareaRef.current;
         if (!input || input.disabled) return false;
-        const held = pendingQueueRef.current.some((entry) => !entry.delivered);
+        const held = composerQueue(renderedSessionRef.current).some((entry) => !entry.delivered);
         if (liveTurnSubmissionMode(input.value, runningSubmission, held) !== "steer")
           flushSync(() => setValue(withSteerPrefix(input.value)));
         input.focus();
@@ -403,8 +402,6 @@ export const Composer = memo(function Composer({
     const pending = composerQueue(owner).filter((entry) => entry.sending);
     saveComposerQueue(owner, pending);
     if (draftSessionRef.current !== owner) return;
-    pendingQueueRef.current = pending;
-    setPendingQueue(pending);
     saveComposerSnapshot(composerSnapshots, owner, {
       value: valueRef.current,
       images: imagesRef.current,
@@ -605,12 +602,6 @@ export const Composer = memo(function Composer({
       draft.files = mergePreparedAttachments(draft.files, prepared.files, 5);
       pendingPreparedRef.current.delete(previous);
     }
-    const nextQueue = parkComposerSession(
-      previous,
-      pendingQueueRef.current,
-      sessionId,
-    );
-
     const restored = restoreDraft(draftsRef.current, sessionId);
     valueRef.current = restored.value;
     imagesRef.current = restored.images;
@@ -618,7 +609,6 @@ export const Composer = memo(function Composer({
     setValue(restored.value);
     setImages(restored.images);
     setFiles(restored.files);
-    setPendingQueue(nextQueue);
     setAttachmentError("");
     setRejected([]);
     setPasteNotice("");
@@ -639,7 +629,7 @@ export const Composer = memo(function Composer({
       value: valueRef.current,
       images: imagesRef.current,
       files: filesRef.current,
-      pendingQueue: pendingQueueRef.current,
+      pendingQueue: composerQueue(sessionId),
     });
   }, [sessionId]);
 
@@ -681,7 +671,7 @@ export const Composer = memo(function Composer({
       filesRef.current = merged.files;
       saveComposerSnapshot(composerSnapshots, sessionId, {
         ...merged,
-        pendingQueue: pendingQueueRef.current,
+        pendingQueue: composerQueue(sessionId),
       });
       acknowledgeComposerDraftRecoveries(sessionId, throughRevision);
       setValue(merged.value);
@@ -721,26 +711,6 @@ export const Composer = memo(function Composer({
         reportRejected(missing.map((entry) => rejection(entry.name, entry.reason)));
     },
   });
-
-  useEffect(() => {
-    saveComposerSnapshot(composerSnapshots, sessionId, {
-      value: valueRef.current,
-      images: imagesRef.current,
-      files: filesRef.current,
-      pendingQueue,
-    });
-    saveComposerQueue(sessionId, pendingQueue);
-  }, [pendingQueue, sessionId]);
-
-  useEffect(
-    () =>
-      subscribeComposerQueue(sessionId, () => {
-        const pending = composerQueue(sessionId);
-        pendingQueueRef.current = pending;
-        setPendingQueue(pending);
-      }),
-    [sessionId],
-  );
 
   useEffect(() => {
     function isTerminalSurface(eventTarget?: EventTarget | null): boolean {
@@ -801,16 +771,8 @@ export const Composer = memo(function Composer({
   const releasePendingQueue = useCallback(async (): Promise<void> => {
     if (readOnly || releasingQueues.has(sessionId) || draftSessionRef.current !== sessionId) return;
     const owner = sessionId;
-    const read = (): PendingRequest[] =>
-      draftSessionRef.current === owner
-        ? pendingQueueRef.current
-        : composerQueue(owner);
-    const write = (pending: PendingRequest[]): void => {
-      saveComposerQueue(owner, pending);
-      if (draftSessionRef.current !== owner) return;
-      pendingQueueRef.current = pending;
-      if (mountedRef.current) setPendingQueue(pending);
-    };
+    const read = (): PendingRequest[] => composerQueue(owner);
+    const write = (pending: PendingRequest[]): void => saveComposerQueue(owner, pending);
     if (read().some((entry) => entry.blocked)) return;
     releasingQueues.add(owner);
     try {
@@ -843,10 +805,9 @@ export const Composer = memo(function Composer({
 
   function pullQueuedEntry(target: QueuePullTarget): void {
     if (releasingQueues.has(sessionId)) return;
-    const pulled = pullQueuedRequest(pendingQueueRef.current, target);
+    const pulled = pullQueuedRequest(composerQueue(sessionId), target);
     if (!pulled) return;
-    pendingQueueRef.current = pulled.pending;
-    setPendingQueue(pulled.pending);
+    saveComposerQueue(sessionId, pulled.pending);
     const restored = restorePulledDraft(
       {
         value: valueRef.current,
@@ -872,16 +833,12 @@ export const Composer = memo(function Composer({
 
   function discardQueuedEntry(id: string): void {
     if (releasingQueues.has(sessionId)) return;
-    const remaining = withoutReleasedRequest(pendingQueueRef.current, id);
-    pendingQueueRef.current = remaining;
-    setPendingQueue(remaining);
+    saveComposerQueue(sessionId, withoutReleasedRequest(composerQueue(sessionId), id));
   }
 
   function moveQueuedEntry(id: string, offset: -1 | 1): void {
     if (releasingQueues.has(sessionId)) return;
-    const moved = moveRequest(pendingQueueRef.current, id, offset);
-    pendingQueueRef.current = moved;
-    setPendingQueue(moved);
+    saveComposerQueue(sessionId, moveRequest(composerQueue(sessionId), id, offset));
   }
 
   const deliveringSteersRef = useRef(false);
@@ -899,28 +856,20 @@ export const Composer = memo(function Composer({
 
   async function sendQueuedEntryNow(id: string): Promise<void> {
     if (readOnly || releasingQueues.has(sessionId)) return;
-    const entry = pendingQueueRef.current.find((request) => request.id === id);
+    const entry = composerQueue(sessionId).find((request) => request.id === id);
     if (!entry || entry.blocked || entry.sending || entry.delivered) return;
     const owner = sessionId;
+    const steer = running;
     releasingQueues.add(owner);
     saveComposerQueue(owner, composerQueue(owner).map((request) =>
       request.id === id ? { ...request, sending: true } : request,
     ));
     try {
-      const steer = running;
-      await onSend({ text: steer ? `/steer ${entry.text}` : entry.text, images: entry.images, files: entry.files });
-      saveComposerQueue(owner, steer
+      const delivery = await onSend({ text: steer ? `/steer ${entry.text}` : entry.text, images: entry.images, files: entry.files });
+      saveComposerQueue(owner, steer && delivery !== "prompt"
         ? composerQueue(owner).map((request) =>
             request.id === id
-              ? {
-                  id: request.id,
-                  text: entry.text,
-                  mode: "steer" as const,
-                  label: "Steer",
-                  images: entry.images,
-                  files: entry.files,
-                  delivered: true as const,
-                }
+              ? { id, text: entry.text, mode: "steer" as const, label: "Steer", images: entry.images, files: entry.files, delivered: true as const }
               : request,
           )
         : withoutReleasedRequest(composerQueue(owner), id));
@@ -938,11 +887,9 @@ export const Composer = memo(function Composer({
 
   useEffect(() => {
     if (running) return;
-    if (!pendingQueueRef.current.some((entry) => entry.delivered)) return;
-    const remaining = pendingQueueRef.current.filter((entry) => !entry.delivered);
-    pendingQueueRef.current = remaining;
-    saveComposerQueue(sessionId, remaining);
-    setPendingQueue(remaining);
+    const pending = composerQueue(sessionId);
+    if (!pending.some((entry) => entry.delivered)) return;
+    saveComposerQueue(sessionId, pending.filter((entry) => !entry.delivered));
   }, [running, sessionId]);
 
   const wasRunningRef = useRef({ sessionId, running });
@@ -951,13 +898,10 @@ export const Composer = memo(function Composer({
     const turnEnded = previous.sessionId === sessionId && previous.running && !running;
     wasRunningRef.current = { sessionId, running };
     if (!turnEnded) return;
-    if (pendingQueueRef.current.some((entry) => entry.delivered)) {
-      const remaining = pendingQueueRef.current.filter((entry) => !entry.delivered);
-      pendingQueueRef.current = remaining;
-      saveComposerQueue(sessionId, remaining);
-      setPendingQueue(remaining);
-    }
-    if (pendingQueueRef.current.length === 0) return;
+    const pending = composerQueue(sessionId);
+    if (pending.some((entry) => entry.delivered))
+      saveComposerQueue(sessionId, pending.filter((entry) => !entry.delivered));
+    if (composerQueue(sessionId).length === 0) return;
     void releasePendingQueue();
   }, [releasePendingQueue, running, sessionId]);
 
@@ -1054,18 +998,15 @@ export const Composer = memo(function Composer({
     });
     const holdForTurn = liveTurn && !immediateSdkCommand && !sideQuestion && !steer;
     if (holdForTurn) {
-      setPendingQueue((current) =>
-        appendPendingRequest(
-          current,
-          heldComposerRequest(content, files, images),
-        ),
+      saveComposerQueue(
+        sessionId,
+        appendPendingRequest(composerQueue(sessionId), heldComposerRequest(content, files, images)),
       );
     } else {
       const owner = sessionId;
       const input = { text: content, images, files };
       const receipt = steer ? deliveredSteerRequest(content, files, images) : undefined;
-      if (receipt)
-        setPendingQueue((current) => appendPendingRequest(current, receipt));
+      if (receipt) saveComposerQueue(owner, appendPendingRequest(composerQueue(owner), receipt));
       void onSend(steer ? { ...input, text: steer } : input).catch(() => {
         if (receipt) discardDeliveredSteer(owner, receipt.id);
         if (submission && lastSubmissionRef.current === submission)
@@ -1326,7 +1267,7 @@ export const Composer = memo(function Composer({
       return;
     }
     const pull = consumeQueuePullKey(event, {
-      pending: pendingQueueRef.current,
+      pending: composerQueue(sessionId),
       releasing: releasingQueues.has(sessionId),
     });
     if (pull) {

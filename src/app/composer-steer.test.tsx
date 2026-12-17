@@ -427,6 +427,29 @@ describe("queued message Send now", () => {
     } finally { await test.close(); }
   });
 
+  it("leaves no waiting chip when the agent confirms the steer before the send call returns", async () => {
+    let accept!: () => void;
+    const send = vi.fn(() => new Promise<undefined>((resolve) => { accept = () => resolve(undefined); }));
+    const test = await mount({ onSend: send });
+    try {
+      await act(async () => (test.node.querySelector(".composer-queue-send") as HTMLButtonElement).click());
+      await act(async () => acknowledgeDeliveredSteer(test.sessionId, "/steer change direction"));
+      expect(composerQueue(test.sessionId).map((entry) => entry.id)).toEqual(["second"]);
+      await act(async () => accept());
+      expect(composerQueue(test.sessionId).map((entry) => entry.id)).toEqual(["second"]);
+      expect(test.node.querySelector(".composer-queue-item--delivered")).toBeNull();
+    } finally { await test.close(); }
+  });
+
+  it("drops the entry instead of waiting on it when the steer started a new turn", async () => {
+    const test = await mount({ onSend: vi.fn(async () => "prompt" as const) });
+    try {
+      await act(async () => (test.node.querySelector(".composer-queue-send") as HTMLButtonElement).click());
+      expect(composerQueue(test.sessionId).map((entry) => entry.id)).toEqual(["second"]);
+      expect(test.node.querySelector(".composer-queue-item--delivered")).toBeNull();
+    } finally { await test.close(); }
+  });
+
   it("retains a failed send for review rather than automatically retrying it", async () => {
     const test = await mount({ onSend: async () => { throw new Error("unknown delivery"); } });
     try {
@@ -613,6 +636,21 @@ describe("a /steer prefix left on the draft after the turn ended", () => {
       await pressEnter(test.input);
       expect(test.send).toHaveBeenCalledExactlyOnceWith({ text: "/steering committee notes", images: [], files: [] });
     } finally { await test.close(); clock.mockRestore(); }
+  });
+});
+
+describe("acknowledgeDeliveredSteer", () => {
+  it("clears a delivered or in-flight entry but keeps a held one with the same text", () => {
+    const sessionId = crypto.randomUUID();
+    saveComposerQueue(sessionId, [
+      { id: "flying", text: "check it", mode: "followUp", label: "Queued", images: [], files: [], sending: true },
+      { id: "held", text: "check it", mode: "followUp", label: "Queued", images: [], files: [] },
+    ]);
+    acknowledgeDeliveredSteer(sessionId, "check it");
+    expect(composerQueue(sessionId).map((entry) => entry.id)).toEqual(["held"]);
+    acknowledgeDeliveredSteer(sessionId, "check it");
+    expect(composerQueue(sessionId).map((entry) => entry.id)).toEqual(["held"]);
+    saveComposerQueue(sessionId, []);
   });
 });
 

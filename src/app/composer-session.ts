@@ -134,11 +134,13 @@ export function subscribeComposerQueue(
   };
 }
 
+const EMPTY_QUEUE: PendingRequest[] = [];
+
 export function composerQueue(sessionId: string): PendingRequest[] {
   const snapshot = composerSnapshots.get(sessionId);
   if (snapshot) return snapshot.pendingQueue;
   const restored = restoreComposerQueue(sessionId);
-  if (!restored || restored.length === 0) return [];
+  if (!restored || restored.length === 0) return EMPTY_QUEUE;
   composerSnapshots.set(sessionId, { value: "", images: [], files: [], pendingQueue: restored });
   return restored;
 }
@@ -250,7 +252,7 @@ export function acknowledgeDeliveredSteer(
   if (!wanted) return;
   const pending = composerQueue(sessionId);
   const index = pending.findIndex(
-    (entry) => entry.delivered && normalizeComposerText(entry.text) === wanted,
+    (entry) => (entry.delivered || entry.sending) && normalizeComposerText(entry.text) === wanted,
   );
   if (index < 0) return;
   saveComposerQueue(sessionId, [
