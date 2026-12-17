@@ -3,15 +3,19 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../../shared/agent-contract";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import type { AcpProcess } from "./tauri-acp-client";
-import { AntigravityAcpController, type AntigravityAcpControllerOptions } from "./tauri-acp-controller";
+import { AntigravityAcpController, GJC_ACP_PROFILE, type AntigravityAcpControllerOptions } from "./tauri-acp-controller";
 import { projectTranscriptItemForDelivery } from "../../shared/transcript-body-preview";
-import { NativeAcpSessionStore } from "./tauri-acp-store";
+import { GJC_ACP_STORE_CONFIG, NativeAcpSessionStore } from "./tauri-acp-store";
 
-const worktreeMocks = vi.hoisted(() => ({ createNativeWorktree: vi.fn() }));
+const worktreeMocks = vi.hoisted(() => ({
+  createNativeWorktree: vi.fn(),
+  excludeGjcState: vi.fn(async () => true),
+}));
 
 vi.mock("./native-worktree", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./native-worktree")>()),
   createNativeWorktree: worktreeMocks.createNativeWorktree,
+  excludeGjcState: worktreeMocks.excludeGjcState,
 }));
 
 const CONFIG = [
@@ -168,6 +172,16 @@ class FakeProcess implements AcpProcess {
       const sessionId = `acp-session-${this.nextSession++}`;
       this.lastSessionId = sessionId;
       if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: CONFIG } });
+      return;
+    }
+    if (method === "session/fork") {
+      const sessionId = `acp-session-${this.nextSession++}`;
+      this.lastSessionId = sessionId;
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: CONFIG } });
+      return;
+    }
+    if (method === "session/delete") {
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: {} });
       return;
     }
     if (method === "session/load") {
@@ -1182,5 +1196,95 @@ describe("AntigravityAcpController", () => {
     const store = new NativeAcpSessionStore({ read: async () => { throw new Error("disk"); }, write: async () => undefined });
     await expect(store.load()).rejects.toThrow("disk");
     expect(() => store.create({ title: "x", workspace: "/work" })).toThrow("refusing to overwrite");
+  });
+
+  it("runs GJC chats with runtime gjc, modelPreset, excludeGjcState, fork, and remote delete", async () => {
+    worktreeMocks.excludeGjcState.mockClear();
+    const saved = new Map<string, string>();
+    const store = new NativeAcpSessionStore(
+      {
+        read: async (name) => saved.get(name) ?? null,
+        write: async (name, content) => {
+          saved.set(name, content);
+        },
+      },
+      undefined,
+      GJC_ACP_STORE_CONFIG,
+    );
+    await store.load();
+    const events: AgentEvent[] = [];
+    const processes: FakeProcess[] = [];
+    const controller = new AntigravityAcpController({
+      store,
+      profile: GJC_ACP_PROFILE,
+      detect: async () => ({ installed: true, binary: "/usr/local/bin/gjc" }),
+      spawn: async () => {
+        const proc = new FakeProcess();
+        processes.push(proc);
+        return proc;
+      },
+      emit: (event) => events.push(event),
+      workspaceExists: async () => true,
+    });
+    const created = await controller.createSession({
+      runtime: "gjc",
+      agentKind: "gjc",
+      workspace: "/tmp/gjc-project",
+      isolation: "workspace",
+      title: "GJC 세션",
+      modelPreset: "gemini-4-carbon",
+    });
+    expect(created).toMatchObject({
+      runtime: "gjc",
+      agentKind: "gjc",
+      accent: "#ff8a34",
+      title: "GJC 세션",
+      workspace: "/tmp/gjc-project",
+      capabilities: expect.objectContaining({
+        send: true,
+        fork: true,
+        modelConfig: true,
+        thinking: true,
+        goal: false,
+        sideQuestion: false,
+        suggestion: false,
+      }),
+    });
+    expect(created.id.startsWith("gjc-")).toBe(true);
+    expect(worktreeMocks.excludeGjcState).toHaveBeenCalledWith("/tmp/gjc-project");
+    expect(controller.sessionOfTool(`${created.id}:call-1`)).toBe(created.id);
+
+    await controller.refreshSessionContext(created.id);
+    const proc = processes[0]!;
+    expect(proc.writes).toContainEqual(
+      expect.objectContaining({
+        method: "session/set_config_option",
+        params: { sessionId: "acp-session-1", configId: "model", value: "gemini-4-carbon" },
+      }),
+    );
+
+    const forked = await controller.forkSession({ sourceSessionId: created.id, title: "분기 세션" });
+    expect(forked).toMatchObject({
+      runtime: "gjc",
+      agentKind: "gjc",
+      parentId: created.id,
+      title: "분기 세션",
+    });
+    expect(proc.writes).toContainEqual(
+      expect.objectContaining({
+        method: "session/fork",
+        params: { sessionId: "acp-session-1", cwd: "/tmp/gjc-project" },
+      }),
+    );
+
+    await controller.deleteSession(created.id);
+    expect(proc.writes).toContainEqual(
+      expect.objectContaining({
+        method: "session/delete",
+        params: { sessionId: "acp-session-1" },
+      }),
+    );
+    expect(saved.has("gjc-acp-sessions.json")).toBe(true);
+    controller.dispose();
   });
 });

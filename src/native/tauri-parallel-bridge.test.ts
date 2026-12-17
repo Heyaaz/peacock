@@ -130,12 +130,15 @@ describe("createTauriParallelBridge", () => {
     ]);
     expect(created).toEqual([
       expect.objectContaining({
-        runtime: "omp-rpc",
+        runtime: "gjc",
+        agentKind: "gjc",
         isolation: "worktree",
         worktreeBranch: "peacock/best-of-11111111-1",
         workspace: "/tmp/workspace",
       }),
       expect.objectContaining({
+        runtime: "gjc",
+        agentKind: "gjc",
         isolation: "worktree",
         worktreeBranch: "peacock/best-of-11111111-2",
         modelPreset: "codex-pro",

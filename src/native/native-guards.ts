@@ -10,6 +10,9 @@ export const OMP_REMOVAL_DETAIL =
 export const ANTIGRAVITY_REMOVAL_DETAIL =
   "목록에서 지우고 이 세션의 Antigravity를 종료합니다. 대화는 Antigravity 기록에 남아 CLI에서 이어 갈 수 있습니다.";
 
+export const GJC_REMOVAL_DETAIL =
+  "목록에서 지우고 이 세션의 GJC를 종료합니다. 대화는 GJC 기록에 남아 터미널에서 이어 갈 수 있습니다.";
+
 export const END_WORKFLOW_DETAIL = "진행 상태가 지워지고, 진행 중인 응답이 있으면 함께 중지됩니다.";
 
 export function endWorkflowMessage(skill: string): string {

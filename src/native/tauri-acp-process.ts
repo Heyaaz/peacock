@@ -34,6 +34,8 @@ function parseAcpEvent(raw: unknown): AcpNativeEvent | undefined {
 
 const SIGNAL_NAMES: Readonly<Record<number, string>> = { 1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM" };
 
+export type AcpAgentId = "antigravity" | "gjc";
+
 export interface AcpAvailability {
   installed: boolean;
   binary?: string;
@@ -41,6 +43,7 @@ export interface AcpAvailability {
 }
 
 export interface TauriAcpDeps {
+  agent?: AcpAgentId;
   invokeNative?: typeof invoke;
   listenEvents?: (handler: (payload: unknown) => void) => Promise<UnlistenFn>;
 }
@@ -48,9 +51,15 @@ export interface TauriAcpDeps {
 const defaultListen = (handler: (payload: unknown) => void): Promise<UnlistenFn> =>
   listen<unknown>(ACP_EVENT_NAME, (event) => handler(event.payload));
 
-export async function acpAvailability(invokeNative: typeof invoke = invoke): Promise<AcpAvailability> {
+export async function acpAvailability(
+  invokeNative: typeof invoke = invoke,
+  agent?: AcpAgentId,
+): Promise<AcpAvailability> {
   try {
-    const raw = await invokeNative<unknown>("native_acp_available");
+    const raw =
+      agent && agent !== "antigravity"
+        ? await invokeNative<unknown>("native_acp_available", { agent })
+        : await invokeNative<unknown>("native_acp_available");
     const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     return {
       installed: value.installed === true,
@@ -202,7 +211,11 @@ export async function spawnTauriAcp(
   });
   child.attach(unlisten);
   try {
-    const started = await invokeNative<unknown>("native_acp_start", { id, cwd });
+    const payload =
+      deps.agent && deps.agent !== "antigravity"
+        ? { id, cwd, agent: deps.agent }
+        : { id, cwd };
+    const started = await invokeNative<unknown>("native_acp_start", payload);
     const pid = started && typeof started === "object" ? (started as Record<string, unknown>).pid : undefined;
     child.pid = typeof pid === "number" ? pid : undefined;
   } catch (error) {

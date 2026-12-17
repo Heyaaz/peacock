@@ -198,8 +198,48 @@ impl LineSplitter {
     }
 }
 
-fn agy_program(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    crate::host_exec::resolve_agy_for(app)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcpAgent {
+    Antigravity,
+    Gjc,
+}
+
+impl AcpAgent {
+    fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(str::trim).filter(|value| !value.is_empty()) {
+            None | Some("antigravity") => Ok(Self::Antigravity),
+            Some("gjc") => Ok(Self::Gjc),
+            Some(other) => Err(format!("Unsupported ACP agent: {other}")),
+        }
+    }
+
+    fn resolve_program(self, app: &AppHandle) -> Result<std::path::PathBuf, String> {
+        match self {
+            Self::Antigravity => crate::host_exec::resolve_agy_for(app),
+            Self::Gjc => crate::host_exec::resolve_gjc_for(app),
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Antigravity => &["acp"],
+            Self::Gjc => &["--mode", "acp"],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Antigravity => "Antigravity",
+            Self::Gjc => "GJC",
+        }
+    }
+
+    fn binary_label(self) -> &'static str {
+        match self {
+            Self::Antigravity => "agy",
+            Self::Gjc => "gjc",
+        }
+    }
 }
 
 fn emit(app: &AppHandle, event: AcpEvent) {
@@ -210,9 +250,11 @@ fn emit(app: &AppHandle, event: AcpEvent) {
 pub async fn native_acp_available(
     window: WebviewWindow,
     app: AppHandle,
+    agent: Option<String>,
 ) -> Result<Value, String> {
     crate::native_ops::ensure_main(&window)?;
-    Ok(match agy_program(&app) {
+    let kind = AcpAgent::parse(agent.as_deref())?;
+    Ok(match kind.resolve_program(&app) {
         Ok(path) => json!({"installed": true, "binary": path.to_string_lossy()}),
         Err(reason) => json!({"installed": false, "reason": reason}),
     })
@@ -224,21 +266,24 @@ pub async fn native_acp_start(
     app: AppHandle,
     id: String,
     cwd: String,
+    agent: Option<String>,
 ) -> Result<Value, String> {
     crate::native_ops::ensure_main(&window)?;
+    let kind = AcpAgent::parse(agent.as_deref())?;
+    let label = kind.label();
     if !valid_process_id(&id) {
-        return Err("Antigravity process id is invalid".into());
+        return Err(format!("{label} process id is invalid"));
     }
     let directory = Path::new(&cwd);
     if !directory.is_absolute() || !directory.is_dir() {
-        return Err("Antigravity workspace must be an existing absolute folder".into());
+        return Err(format!("{label} workspace must be an existing absolute folder"));
     }
     if PROCESSES.lock().map(|map| map.contains_key(&id)).unwrap_or(true) {
-        return Err("Antigravity process id is already running".into());
+        return Err(format!("{label} process id is already running"));
     }
-    let program = agy_program(&app)?;
+    let program = kind.resolve_program(&app)?;
     let mut child = Command::new(&program)
-        .arg("acp")
+        .args(kind.args())
         .current_dir(directory)
         .env(
             "PATH",
@@ -255,8 +300,9 @@ pub async fn native_acp_start(
         .map_err(|error| format!("failed to start {}: {error}", program.display()))?;
     let pid = child.id();
     let stdin = Arc::new(AsyncMutex::new(child.stdin.take()));
-    let mut stdout = child.stdout.take().ok_or_else(|| "agy stdout unavailable".to_string())?;
-    let mut stderr = child.stderr.take().ok_or_else(|| "agy stderr unavailable".to_string())?;
+    let bin = kind.binary_label();
+    let mut stdout = child.stdout.take().ok_or_else(|| format!("{bin} stdout unavailable"))?;
+    let mut stderr = child.stderr.take().ok_or_else(|| format!("{bin} stderr unavailable"))?;
     let (stop, mut stop_rx) = watch::channel(false);
     if let Ok(mut map) = PROCESSES.lock() {
         map.insert(id.clone(), AcpProcess { stdin: stdin.clone(), stop, pid });
@@ -700,5 +746,16 @@ mod tests {
         assert!(is_coalesceable_acp_line("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}"));
         assert!(!is_coalesceable_acp_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"));
         assert!(!is_coalesceable_acp_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/request_permission\",\"params\":{}}"));
+    }
+
+    #[test]
+    fn parses_acp_agent_variants_and_args() {
+        assert_eq!(AcpAgent::parse(None), Ok(AcpAgent::Antigravity));
+        assert_eq!(AcpAgent::parse(Some("")), Ok(AcpAgent::Antigravity));
+        assert_eq!(AcpAgent::parse(Some("antigravity")), Ok(AcpAgent::Antigravity));
+        assert_eq!(AcpAgent::parse(Some("gjc")), Ok(AcpAgent::Gjc));
+        assert!(AcpAgent::parse(Some("omp")).is_err());
+        assert_eq!(AcpAgent::Antigravity.args(), &["acp"]);
+        assert_eq!(AcpAgent::Gjc.args(), &["--mode", "acp"]);
     }
 }

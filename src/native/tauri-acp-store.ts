@@ -1,17 +1,51 @@
-import { parseManagedWorktree, type ManagedWorktree } from "../../shared/agent-contract";
+import {
+  parseManagedWorktree,
+  parseSessionWorkLink,
+  type ManagedWorktree,
+  type SessionWorkLink,
+} from "../../shared/agent-contract";
 import { launchOptions, type AgentLaunchOptions } from "../../shared/agent-launch";
+import { safeModelPreset } from "../../shared/parallel-run";
 import { nativeStoreRead, nativeStoreWrite } from "./native-bridge";
 import { resolvePosixPath } from "./native-session-worktree";
 
 export const ANTIGRAVITY_ACP_SESSION_PREFIX = "agy-";
-const SESSION_ID = /^agy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+export const GJC_ACP_SESSION_PREFIX = "gjc-";
+const AGY_SESSION_ID = /^agy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const GJC_SESSION_ID = /^gjc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const ACP_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const TITLE_LIMIT = 200;
 const PATH_LIMIT = 4096;
 export const ANTIGRAVITY_ACP_STORE = "antigravity-acp-sessions.json";
+export const GJC_ACP_STORE = "gjc-acp-sessions.json";
+
+export interface NativeAcpStoreConfig {
+  storeFile: string;
+  prefix: string;
+  agentKind: "antigravity" | "gjc";
+  label: string;
+}
+
+export const ANTIGRAVITY_ACP_STORE_CONFIG: NativeAcpStoreConfig = {
+  storeFile: ANTIGRAVITY_ACP_STORE,
+  prefix: ANTIGRAVITY_ACP_SESSION_PREFIX,
+  agentKind: "antigravity",
+  label: "Antigravity",
+};
+
+export const GJC_ACP_STORE_CONFIG: NativeAcpStoreConfig = {
+  storeFile: GJC_ACP_STORE,
+  prefix: GJC_ACP_SESSION_PREFIX,
+  agentKind: "gjc",
+  label: "GJC",
+};
 
 export function isAntigravityAcpSessionId(value: string): boolean {
-  return SESSION_ID.test(value);
+  return AGY_SESSION_ID.test(value);
+}
+
+export function isGjcAcpSessionId(value: string): boolean {
+  return GJC_SESSION_ID.test(value);
 }
 
 export interface AntigravityAcpSessionRecord {
@@ -21,8 +55,11 @@ export interface AntigravityAcpSessionRecord {
   createdAt: string;
   updatedAt?: string;
   acpSessionId?: string;
+  parentId?: string;
   launch?: AgentLaunchOptions;
   worktree?: ManagedWorktree;
+  workLink?: SessionWorkLink;
+  modelPreset?: string;
 }
 
 export interface NativeAcpStoreIo {
@@ -37,17 +74,28 @@ export class NativeAcpSessionStore {
   private chain: Promise<void> = Promise.resolve();
   private readonly io: NativeAcpStoreIo;
   private readonly now: () => Date;
+  private readonly config: NativeAcpStoreConfig;
+  private readonly idPattern: RegExp;
 
-  constructor(io: NativeAcpStoreIo = { read: nativeStoreRead, write: nativeStoreWrite }, now: () => Date = () => new Date()) {
+  constructor(
+    io: NativeAcpStoreIo = { read: nativeStoreRead, write: nativeStoreWrite },
+    now: () => Date = () => new Date(),
+    config: NativeAcpStoreConfig = ANTIGRAVITY_ACP_STORE_CONFIG,
+  ) {
     this.io = io;
     this.now = now;
+    this.config = config;
+    this.idPattern = new RegExp(
+      `^${config.prefix.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+      "u",
+    );
   }
 
   async load(): Promise<void> {
     if (this.loaded) return;
     let raw: string | null;
     try {
-      raw = await this.io.read(ANTIGRAVITY_ACP_STORE);
+      raw = await this.io.read(this.config.storeFile);
     } catch (error) {
       this.readFailed = true;
       throw error;
@@ -55,7 +103,9 @@ export class NativeAcpSessionStore {
     this.readFailed = false;
     try {
       const value = raw ? (JSON.parse(raw) as { sessions?: unknown }) : undefined;
-      this.sessions = Array.isArray(value?.sessions) ? value.sessions.flatMap(parseRecord) : [];
+      this.sessions = Array.isArray(value?.sessions)
+        ? value.sessions.flatMap((entry) => parseRecord(entry, this.idPattern, this.config.agentKind))
+        : [];
     } catch {
       this.sessions = [];
     }
@@ -78,18 +128,39 @@ export class NativeAcpSessionStore {
   create(input: {
     title: string;
     workspace: string;
+    acpSessionId?: string;
+    parentId?: string;
     launch?: AgentLaunchOptions;
     worktree?: ManagedWorktree;
+    workLink?: SessionWorkLink;
+    modelPreset?: string;
   }): AntigravityAcpSessionRecord {
-    if (!this.loaded || this.readFailed) throw new Error("Antigravity chats have not been loaded; refusing to overwrite them");
-    const launch = launchOptions("antigravity", input.launch);
+    if (!this.loaded || this.readFailed)
+      throw new Error(`${this.config.label} chats have not been loaded; refusing to overwrite them`);
+    const launch = launchOptions(this.config.agentKind, input.launch);
+    const acpSessionId =
+      typeof input.acpSessionId === "string" && ACP_SESSION_ID.test(input.acpSessionId)
+        ? input.acpSessionId
+        : undefined;
+    const parentId =
+      typeof input.parentId === "string" && this.idPattern.test(input.parentId)
+        ? input.parentId
+        : undefined;
+    const modelPreset =
+      typeof input.modelPreset === "string" && safeModelPreset(input.modelPreset)
+        ? input.modelPreset.trim()
+        : undefined;
     const session: AntigravityAcpSessionRecord = {
-      id: `${ANTIGRAVITY_ACP_SESSION_PREFIX}${crypto.randomUUID()}`,
+      id: `${this.config.prefix}${crypto.randomUUID()}`,
       title: sessionTitle(input.title),
       workspace: resolvePosixPath(input.workspace),
       createdAt: this.now().toISOString(),
+      ...(acpSessionId ? { acpSessionId } : {}),
+      ...(parentId ? { parentId } : {}),
       ...(launch ? { launch } : {}),
       ...(input.worktree ? { worktree: { ...input.worktree } } : {}),
+      ...(input.workLink ? { workLink: { ...input.workLink } } : {}),
+      ...(modelPreset ? { modelPreset } : {}),
     };
     this.sessions = [session, ...this.sessions];
     this.write();
@@ -98,7 +169,7 @@ export class NativeAcpSessionStore {
 
   rename(sessionId: string, title: string): void {
     const session = this.sessions.find((candidate) => candidate.id === sessionId);
-    if (!session) throw new Error("Antigravity chat not found");
+    if (!session) throw new Error(`${this.config.label} chat not found`);
     session.title = sessionTitle(title);
     this.write();
   }
@@ -129,8 +200,8 @@ export class NativeAcpSessionStore {
     if (!this.loaded || this.readFailed) return;
     const snapshot = JSON.stringify({ sessions: this.sessions }, null, 2);
     this.chain = this.chain
-      .then(() => this.io.write(ANTIGRAVITY_ACP_STORE, `${snapshot}\n`))
-      .catch((error: unknown) => console.error("Failed to persist Antigravity chats", error));
+      .then(() => this.io.write(this.config.storeFile, `${snapshot}\n`))
+      .catch((error: unknown) => console.error(`Failed to persist ${this.config.label} chats`, error));
   }
 }
 
@@ -144,12 +215,16 @@ function validPath(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && value.length <= PATH_LIMIT && !value.includes("\0");
 }
 
-function parseRecord(raw: unknown): AntigravityAcpSessionRecord[] {
+function parseRecord(
+  raw: unknown,
+  idPattern: RegExp,
+  agentKind: "antigravity" | "gjc",
+): AntigravityAcpSessionRecord[] {
   if (!raw || typeof raw !== "object") return [];
   const value = raw as Record<string, unknown>;
   if (
     typeof value.id !== "string" ||
-    !SESSION_ID.test(value.id) ||
+    !idPattern.test(value.id) ||
     typeof value.title !== "string" ||
     !value.title.trim() ||
     !validPath(value.workspace) ||
@@ -158,11 +233,13 @@ function parseRecord(raw: unknown): AntigravityAcpSessionRecord[] {
     return [];
   let launch: AgentLaunchOptions | undefined;
   try {
-    launch = launchOptions("antigravity", value.launch);
+    launch = launchOptions(agentKind, value.launch);
   } catch {
     launch = undefined;
   }
   const worktree = parseManagedWorktree(value.worktree);
+  const workLink = parseSessionWorkLink(value.workLink);
+  const modelPreset = safeModelPreset(value.modelPreset) ? value.modelPreset.trim() : undefined;
   return [
     {
       id: value.id,
@@ -173,8 +250,13 @@ function parseRecord(raw: unknown): AntigravityAcpSessionRecord[] {
       ...(typeof value.acpSessionId === "string" && ACP_SESSION_ID.test(value.acpSessionId)
         ? { acpSessionId: value.acpSessionId }
         : {}),
+      ...(typeof value.parentId === "string" && idPattern.test(value.parentId)
+        ? { parentId: value.parentId }
+        : {}),
       ...(launch ? { launch } : {}),
       ...(worktree ? { worktree } : {}),
+      ...(workLink ? { workLink } : {}),
+      ...(modelPreset ? { modelPreset } : {}),
     },
   ];
 }

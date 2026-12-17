@@ -8,7 +8,6 @@ import {
   type AgentEvent,
   type AgentKindId,
   type AgentSession,
-  type CreateSessionInput,
   type ManagedWorktree,
   type MessageDelivery,
   type MessageInput,
@@ -352,22 +351,27 @@ export function createTauriParallelBridge(
     launch: Omit<AgentLaunchOptions, "model"> | undefined,
   ): Promise<AgentSession> => {
     const model = attempt.preset === PARALLEL_AGENT_DEFAULT_MODEL ? undefined : attempt.preset;
-    const input: CreateSessionInput = {
-      runtime: "omp-rpc",
+    if (group.agentKind === "omp") {
+      const attemptLaunch: AgentLaunchOptions = { ...launch, ...(model ? { model } : {}) };
+      return options.bridge.createSession({
+        runtime: "omp-rpc",
+        agentKind: "omp",
+        title: `${group.title} · #${attempt.id} ${attempt.preset}`,
+        workspace: group.workspace,
+        isolation: "worktree",
+        worktreeBranch: attempt.branch,
+        ...(Object.keys(attemptLaunch).length > 0 ? { launch: attemptLaunch } : {}),
+      });
+    }
+    return options.bridge.createSession({
+      runtime: "gjc",
+      agentKind: "gjc",
       title: `${group.title} · #${attempt.id} ${attempt.preset}`,
       workspace: group.workspace,
       isolation: "worktree",
       worktreeBranch: attempt.branch,
-    };
-    if (group.agentKind === "omp") {
-      const attemptLaunch: AgentLaunchOptions = { ...launch, ...(model ? { model } : {}) };
-      return options.bridge.createSession({
-        ...input,
-        agentKind: "omp",
-        ...(Object.keys(attemptLaunch).length > 0 ? { launch: attemptLaunch } : {}),
-      });
-    }
-    return options.bridge.createSession({ ...input, ...(model ? { modelPreset: model } : {}) });
+      ...(model ? { modelPreset: model } : {}),
+    });
   };
 
   const terminalAttemptSession = async (

@@ -7,13 +7,20 @@ import {
 } from "./native-session-worktree";
 import { NativeTurnBaselines } from "./native-turn-diff";
 import type { AntigravityAcpController, ResolvedMessageInput } from "./tauri-acp-controller";
-import { NativeAcpSessionStore, isAntigravityAcpSessionId } from "./tauri-acp-store";
+import {
+  GJC_ACP_STORE_CONFIG,
+  NativeAcpSessionStore,
+  isAntigravityAcpSessionId,
+  isGjcAcpSessionId,
+  type AntigravityAcpSessionRecord,
+} from "./tauri-acp-store";
 import {
   destructiveSlashAction,
   destructiveSlashMessage,
   OPERATION_CANCELLED,
   OMP_REMOVAL_DETAIL,
   ANTIGRAVITY_REMOVAL_DETAIL,
+  GJC_REMOVAL_DETAIL,
   pushDestination,
   toolAllowConfirmation,
   validateMessageAttachments,
@@ -139,7 +146,6 @@ import {
   checkedWorktreeBranch,
   checkedWorktreePull,
   createNativeWorktree,
-  excludeGjcState,
   type NativeWorktreeCreation,
 } from "./native-worktree";
 import {
@@ -732,6 +738,8 @@ export interface TauriGjcBridgeOptions {
   turnBaselines?: NativeTurnBaselines;
   acpStore?: NativeAcpSessionStore;
   acp?: AntigravityAcpController;
+  gjcStore?: NativeAcpSessionStore;
+  gjcAcp?: AntigravityAcpController;
   attachments?: NativeAttachmentLedger;
 }
 
@@ -759,6 +767,9 @@ export class TauriGjcBridge {
   private readonly acpStore: NativeAcpSessionStore;
   private acp: AntigravityAcpController | undefined;
   private acpLoading: Promise<AntigravityAcpController> | undefined;
+  private readonly gjcStore: NativeAcpSessionStore;
+  private gjcAcp: AntigravityAcpController | undefined;
+  private gjcAcpLoading: Promise<AntigravityAcpController> | undefined;
 
   constructor(options: TauriGjcBridgeOptions = {}) {
     this.options = options;
@@ -770,6 +781,8 @@ export class TauriGjcBridge {
     this.turnBaselines = options.turnBaselines ?? new NativeTurnBaselines();
     this.acpStore = options.acpStore ?? new NativeAcpSessionStore();
     this.acp = options.acp;
+    this.gjcStore = options.gjcStore ?? new NativeAcpSessionStore(undefined, undefined, GJC_ACP_STORE_CONFIG);
+    this.gjcAcp = options.gjcAcp;
   }
 
   private ensureAcp(): Promise<AntigravityAcpController> {
@@ -808,20 +821,86 @@ export class TauriGjcBridge {
     return this.acpLoading;
   }
 
+  private ensureGjcAcp(): Promise<AntigravityAcpController> {
+    if (this.gjcAcp) return Promise.resolve(this.gjcAcp);
+    if (!this.gjcAcpLoading) {
+      this.gjcAcpLoading = Promise.all([
+        import("./tauri-acp-controller"),
+        import("./acp-native-providers"),
+        import("./tauri-acp-process"),
+      ]).then(
+        ([
+          { AntigravityAcpController, GJC_ACP_PROFILE },
+          { nativeAcpFsProvider, nativeAcpTerminalProvider },
+          { acpAvailability, spawnTauriAcp },
+        ]) => {
+          if (!this.gjcAcp) {
+            this.gjcAcp = new AntigravityAcpController({
+              store: this.gjcStore,
+              profile: {
+                ...GJC_ACP_PROFILE,
+                defaultModelPreset: async () => (await this.preferencesSnapshot())?.modelPreset?.trim() || undefined,
+              },
+              detect: () => acpAvailability(undefined, "gjc"),
+              spawn: (sessionId, cwd) => spawnTauriAcp(sessionId, cwd, { agent: "gjc" }),
+              emit: (event) => this.emit(event),
+              commandRules: this.commandRules,
+              fs: nativeAcpFsProvider,
+              terminal: nativeAcpTerminalProvider,
+              confirm: this.confirm,
+            });
+          }
+          return this.gjcAcp;
+        },
+        (error) => {
+          this.gjcAcpLoading = undefined;
+          throw error;
+        },
+      );
+    }
+    return this.gjcAcpLoading;
+  }
+
+  private acpKind(sessionId: string): "antigravity" | "gjc" | undefined {
+    if (isAntigravityAcpSessionId(sessionId) && this.acpStore.get(sessionId) !== undefined) return "antigravity";
+    if (isGjcAcpSessionId(sessionId) && this.gjcStore.get(sessionId) !== undefined) return "gjc";
+    return undefined;
+  }
+
   private isAcp(sessionId: string): boolean {
-    return isAntigravityAcpSessionId(sessionId) && this.acpStore.get(sessionId) !== undefined;
+    return this.acpKind(sessionId) !== undefined;
+  }
+
+  private acpController(sessionId: string): AntigravityAcpController | undefined {
+    const kind = this.acpKind(sessionId);
+    if (kind === "antigravity") return this.acp;
+    if (kind === "gjc") return this.gjcAcp;
+    return undefined;
+  }
+
+  private acpRecord(sessionId: string): AntigravityAcpSessionRecord | undefined {
+    const kind = this.acpKind(sessionId);
+    if (kind === "antigravity") return this.acpStore.get(sessionId);
+    if (kind === "gjc") return this.gjcStore.get(sessionId);
+    return undefined;
+  }
+
+  private ensureAcpFor(sessionId: string): Promise<AntigravityAcpController> {
+    return this.acpKind(sessionId) === "gjc" ? this.ensureGjcAcp() : this.ensureAcp();
   }
 
   private sessionWorkspace(sessionId: string): string {
     if (this.isAcp(sessionId)) {
-      return this.acp ? this.acp.workspaceOf(sessionId) : (this.acpStore.get(sessionId)?.workspace ?? "");
+      const controller = this.acpController(sessionId);
+      return controller ? controller.workspaceOf(sessionId) : (this.acpRecord(sessionId)?.workspace ?? "");
     }
     return this.requireSession(sessionId).session.workspace;
   }
 
   private sessionWorktree(sessionId: string): ManagedWorktree | undefined {
     if (this.isAcp(sessionId)) {
-      return this.acp ? this.acp.worktreeOf(sessionId) : this.acpStore.get(sessionId)?.worktree;
+      const controller = this.acpController(sessionId);
+      return controller ? controller.worktreeOf(sessionId) : this.acpRecord(sessionId)?.worktree;
     }
     return this.requireSession(sessionId).worktree;
   }
@@ -913,11 +992,18 @@ export class TauriGjcBridge {
   async start(): Promise<void> {
     if (!this.loaded) {
       await this.loadStoredSessions();
-      await this.acpStore.load().catch((error: unknown) => console.error("Failed to load Antigravity chats", error));
+      await Promise.all([
+        this.acpStore.load().catch((error: unknown) => console.error("Failed to load Antigravity chats", error)),
+        this.gjcStore.load().catch((error: unknown) => console.error("Failed to load GJC chats", error)),
+      ]);
       this.loaded = true;
       if (this.acpStore.list().length > 0) {
         const acp = await this.ensureAcp();
         void acp.prewarm?.().catch((error: unknown) => console.error("Failed to prewarm Antigravity", error));
+      }
+      if (this.gjcStore.list().length > 0) {
+        const gjc = await this.ensureGjcAcp();
+        void gjc.prewarm?.().catch((error: unknown) => console.error("Failed to prewarm GJC", error));
       }
       this.turnBaselines.seed([...this.sessions.values()].map((state) => state.session));
     }
@@ -930,6 +1016,7 @@ export class TauriGjcBridge {
     this.unlisten?.();
     this.unlisten = undefined;
     this.acp?.dispose();
+    this.gjcAcp?.dispose();
     for (const state of this.sessions.values()) {
       if (state.refreshTimer) clearTimeout(state.refreshTimer);
       if (state.jobsTimer) clearTimeout(state.jobsTimer);
@@ -1084,13 +1171,19 @@ export class TauriGjcBridge {
   }
 
   async listSessions(): Promise<AgentSession[]> {
-    const acpRows =
+    const [acpRows, gjcRows] = await Promise.all([
       this.acp
-        ? this.acp.rows()
+        ? Promise.resolve(this.acp.rows())
         : this.acpStore.list().length > 0
-          ? (await this.ensureAcp()).rows()
-          : [];
-    return [...[...this.sessions.values()].map((state) => state.session), ...acpRows]
+          ? this.ensureAcp().then((controller) => controller.rows())
+          : Promise.resolve([]),
+      this.gjcAcp
+        ? Promise.resolve(this.gjcAcp.rows())
+        : this.gjcStore.list().length > 0
+          ? this.ensureGjcAcp().then((controller) => controller.rows())
+          : Promise.resolve([]),
+    ]);
+    return [...[...this.sessions.values()].map((state) => state.session), ...acpRows, ...gjcRows]
       .sort((left, right) => (right.updatedAtMs ?? 0) - (left.updatedAtMs ?? 0));
   }
 
@@ -1101,15 +1194,16 @@ export class TauriGjcBridge {
         throw new Error("An Antigravity chat runs over ACP");
       return (await this.ensureAcp()).createSession(input);
     }
+    if (input.agentKind === "gjc" || (input.runtime === "gjc" && input.agentKind !== "omp")) {
+      if (input.runtime !== undefined && input.runtime !== "gjc")
+        throw new Error("A GJC chat runs over GJC");
+      return (await this.ensureGjcAcp()).createSession(input);
+    }
     if (!this.loaded || this.storeReadFailed)
       throw new Error("Session store has not been loaded; refusing to create a session");
-    if (
-      input.runtime !== undefined &&
-      input.runtime !== "gjc" &&
-      input.runtime !== "omp-rpc"
-    )
+    if (input.runtime !== undefined && input.runtime !== "omp-rpc")
       throw new Error("Only GJC and omp chat sessions can be created through this bridge");
-    if (input.agentKind !== undefined && input.agentKind !== "omp" && input.agentKind !== "gjc")
+    if (input.agentKind !== undefined && input.agentKind !== "omp")
       throw new Error("An RPC chat runs omp");
     if (input.title !== undefined && typeof input.title !== "string")
       throw new Error("Session title must be a string");
@@ -1162,8 +1256,6 @@ export class TauriGjcBridge {
       });
       worktree = createdWorktree.worktree;
       sessionWorkspace = worktree.path;
-    } else if (input.agentKind === "gjc" || input.runtime === "gjc") {
-      void excludeGjcState(workspace);
     }
     let native: NativeSession;
     try {
@@ -1251,7 +1343,7 @@ export class TauriGjcBridge {
 
   async renameSession(sessionId: string, title: string): Promise<void> {
     if (this.isAcp(sessionId)) {
-      if (title.trim()) await (await this.ensureAcp()).renameSession(sessionId, title);
+      if (title.trim()) await (await this.ensureAcpFor(sessionId)).renameSession(sessionId, title);
       return;
     }
     const state = this.requireSession(sessionId);
@@ -1268,11 +1360,18 @@ export class TauriGjcBridge {
     sessionId: string,
     action: "delete" | "hide",
   ): Promise<boolean> {
-    const acp = this.isAcp(sessionId);
-    const title = acp
-      ? (this.acp ? this.acp.sessionTitle(sessionId) : this.acpStore.get(sessionId)?.title)
+    const kind = this.acpKind(sessionId);
+    const controller = this.acpController(sessionId);
+    const title = kind
+      ? (controller ? controller.sessionTitle(sessionId) : this.acpRecord(sessionId)?.title)
       : this.sessions.get(sessionId)?.session.title;
-    const detail = [title, acp ? ANTIGRAVITY_REMOVAL_DETAIL : OMP_REMOVAL_DETAIL].filter(Boolean).join("\n\n");
+    const removalDetail =
+      kind === "gjc"
+        ? GJC_REMOVAL_DETAIL
+        : kind === "antigravity"
+          ? ANTIGRAVITY_REMOVAL_DETAIL
+          : OMP_REMOVAL_DETAIL;
+    const detail = [title, removalDetail].filter(Boolean).join("\n\n");
     const agreed = await confirmed(this.confirm, "세션을 삭제할까요?", detail);
     if (agreed && action === "delete") await this.worktreeRemoval.remember(sessionId);
     return agreed;
@@ -1280,7 +1379,7 @@ export class TauriGjcBridge {
 
   async deleteSession(sessionId: string): Promise<SessionRemovalResult> {
     if (this.isAcp(sessionId)) {
-      const acpController = await this.ensureAcp();
+      const acpController = await this.ensureAcpFor(sessionId);
       const decision = acpController.worktreeOf(sessionId) ? await this.worktreeRemoval.decide(sessionId) : undefined;
       await acpController.deleteSession(sessionId);
       if (!decision) return {};
@@ -1309,7 +1408,7 @@ export class TauriGjcBridge {
   }
 
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
-    if (this.isAcp(sessionId)) return (await (await this.ensureAcp()).getTranscript(sessionId)).map(projectTranscriptItemForDelivery);
+    if (this.isAcp(sessionId)) return (await (await this.ensureAcpFor(sessionId)).getTranscript(sessionId)).map(projectTranscriptItemForDelivery);
     const state = this.sessions.get(sessionId);
     if (state) {
       await this.loadColdTranscript(state);
@@ -1324,7 +1423,7 @@ export class TauriGjcBridge {
     const state = this.sessions.get(sessionId);
     if (!state) {
       if (!this.isAcp(sessionId)) return undefined;
-      return { loaded: (this.acp?.transcriptItems(sessionId) ?? []).map(projectTranscriptItemForDelivery) };
+      return { loaded: (this.acpController(sessionId)?.transcriptItems(sessionId) ?? []).map(projectTranscriptItemForDelivery) };
     }
     return {
       loaded: state.rows.items().map(projectTranscriptItemForDelivery),
@@ -1337,7 +1436,7 @@ export class TauriGjcBridge {
     request?: TranscriptPageRequest,
   ): Promise<TranscriptPage> {
     if (this.isAcp(sessionId)) {
-      const acpPage = await (await this.ensureAcp()).getTranscriptPage(sessionId, request);
+      const acpPage = await (await this.ensureAcpFor(sessionId)).getTranscriptPage(sessionId, request);
       return { ...acpPage, items: acpPage.items.map(projectTranscriptItemForDelivery) };
     }
     const state = this.sessions.get(sessionId);
@@ -1365,7 +1464,7 @@ export class TauriGjcBridge {
 
   async getTranscriptChanges(sessionId: string): Promise<TranscriptChange> {
     if (this.isAcp(sessionId))
-      return { kind: "full", items: (await (await this.ensureAcp()).getTranscript(sessionId)).map(projectTranscriptItemForDelivery) };
+      return { kind: "full", items: (await (await this.ensureAcpFor(sessionId)).getTranscript(sessionId)).map(projectTranscriptItemForDelivery) };
     const state = this.sessions.get(sessionId);
     if (state) {
       await this.loadColdTranscript(state);
@@ -1378,7 +1477,7 @@ export class TauriGjcBridge {
   }
 
   async getTranscriptRevision(sessionId: string): Promise<string | undefined> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).getTranscriptRevision(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).getTranscriptRevision(sessionId);
     const state = this.sessions.get(sessionId);
     return state ? `v${state.version}` : undefined;
   }
@@ -1386,7 +1485,7 @@ export class TauriGjcBridge {
   watchTranscripts(): void {}
 
   async refreshSessionContext(sessionId: string): Promise<void> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).refreshSessionContext(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).refreshSessionContext(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) return;
     await this.ensureProcess(state);
@@ -1409,7 +1508,7 @@ export class TauriGjcBridge {
   }
 
   async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).setSessionConfig(sessionId, configId, value);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).setSessionConfig(sessionId, configId, value);
     const state = this.requireSession(sessionId);
     await this.ensureProcess(state);
     if (configId === "model") {
@@ -1425,7 +1524,7 @@ export class TauriGjcBridge {
   }
 
   async cycleThinking(sessionId: string): Promise<string | undefined> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).cycleThinking(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).cycleThinking(sessionId);
     const state = this.requireSession(sessionId);
     await this.ensureProcess(state);
     const data = await this.rpc<Record<string, unknown>>(state, { type: "cycle_thinking_level" });
@@ -1444,7 +1543,7 @@ export class TauriGjcBridge {
   }
 
   async compactSession(sessionId: string): Promise<void> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).compactSession(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).compactSession(sessionId);
     const state = this.requireSession(sessionId);
     await this.ensureProcess(state);
     await this.rpc(state, { type: "compact" }, 0);
@@ -1678,6 +1777,9 @@ export class TauriGjcBridge {
   }
 
   async forkSession(input: ForkSessionInput): Promise<AgentSession> {
+    if (this.acpKind(input.sourceSessionId) === "gjc") {
+      return (await this.ensureGjcAcp()).forkSession(input);
+    }
     const source = this.requireSession(input.sourceSessionId);
     await this.ensureProcess(source);
     if (!source.sessionFile) await this.refreshState(source).catch(() => undefined);
@@ -1776,7 +1878,7 @@ export class TauriGjcBridge {
 
   async resumeSession(sessionId: string): Promise<AgentSession> {
     if (this.isAcp(sessionId)) {
-      const acpController = await this.ensureAcp();
+      const acpController = await this.ensureAcpFor(sessionId);
       await acpController.refreshSessionContext(sessionId);
       const row = acpController.rows().find((session) => session.id === sessionId);
       if (!row) throw new Error(`Unknown session: ${sessionId}`);
@@ -1825,8 +1927,6 @@ export class TauriGjcBridge {
       terminalSource = source !== undefined;
     }
     if (!source) throw new Error("이어갈 세션을 찾지 못했습니다.");
-    if (request.targetAgentKind === "gjc")
-      throw new Error("네이티브 앱의 GJC 채팅은 omp로 실행됩니다. 이어갈 대상으로 OMP를 골라 주세요.");
     const sourceKind = sessionAgentKind(source);
     if (!handoffTargetKinds(sourceKind).includes(request.targetAgentKind))
       throw new Error(
@@ -1887,7 +1987,7 @@ export class TauriGjcBridge {
         throw error;
       }
     }
-    if (runtime !== "omp-rpc" && runtime !== "antigravity-acp")
+    if (runtime !== "omp-rpc" && runtime !== "antigravity-acp" && runtime !== "gjc")
       throw new Error(
         `${target.name}(으)로는 네이티브 런타임에서 세션을 만들 수 없습니다.`,
       );
@@ -1898,7 +1998,7 @@ export class TauriGjcBridge {
         workspace: source.workspace,
         runtime,
         isolation: "workspace",
-        agentKind: runtime === "antigravity-acp" ? "antigravity" : "omp",
+        agentKind: runtime === "antigravity-acp" ? "antigravity" : runtime === "gjc" ? "gjc" : "omp",
         surface: "chat",
       });
       const delivery = await this.sendMessage(created.id, message);
@@ -1942,7 +2042,7 @@ export class TauriGjcBridge {
 
   private async deliverFollowUp(sessionId: string, input: MessageInput): Promise<MessageDelivery> {
     validateMessageAttachments(input);
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).queueFollowUp(sessionId, this.resolvedInput(input));
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).queueFollowUp(sessionId, this.resolvedInput(input));
     const state = this.requireSession(sessionId);
     this.dismissRecap(state);
     if (!state.working) return this.deliverMessage(sessionId, input);
@@ -1980,13 +2080,13 @@ export class TauriGjcBridge {
   }
 
   async listQueuedMessages(sessionId: string): Promise<QueuedMessage[]> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).listQueuedMessages(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).listQueuedMessages(sessionId);
     const state = this.sessions.get(sessionId);
     return state ? queuedMessages(state.queue) : [];
   }
 
   async flushQueuedNow(sessionId: string): Promise<boolean> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).flushQueuedNow(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).flushQueuedNow(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state || !state.running) return false;
     const data = await this.rpc<Record<string, unknown>>(state, { type: "abort_and_deliver_queue" }).catch((): Record<string, unknown> => ({}));
@@ -1999,7 +2099,7 @@ export class TauriGjcBridge {
 
   private async deliverSteer(sessionId: string, input: MessageInput): Promise<MessageDelivery> {
     validateMessageAttachments(input);
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).steerSession(sessionId, this.resolvedInput(input));
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).steerSession(sessionId, this.resolvedInput(input));
     const state = this.requireSession(sessionId);
     this.dismissRecap(state);
     if (!state.working) return this.deliverMessage(sessionId, input);
@@ -2020,7 +2120,7 @@ export class TauriGjcBridge {
     const state = acp ? undefined : this.requireSession(sessionId);
     const destructive = destructiveSlashAction(input);
     if (destructive) await this.authorize(destructiveSlashMessage(destructive));
-    if (acp || !state) return (await this.ensureAcp()).sendMessage(sessionId, this.resolvedInput(input));
+    if (acp || !state) return (await this.ensureAcpFor(sessionId)).sendMessage(sessionId, this.resolvedInput(input));
     this.dismissRecap(state);
     const text = input.text.trim();
     const hasAttachments = input.images.length > 0 || input.files.length > 0;
@@ -2140,17 +2240,22 @@ export class TauriGjcBridge {
   }
 
   async cancelRun(sessionId: string): Promise<void> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).cancelRun(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).cancelRun(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state || !state.running) return;
     await abortNativeSession(sessionId);
   }
 
   async resolveToolCall(toolId: string, decision: ToolDecision): Promise<void> {
-    if (this.acp?.sessionOfTool(toolId)) {
-      const info = this.acp.toolDecisionInfo(toolId, decision);
+    const acpOwner = this.acp?.sessionOfTool(toolId)
+      ? this.acp
+      : this.gjcAcp?.sessionOfTool(toolId)
+        ? this.gjcAcp
+        : undefined;
+    if (acpOwner) {
+      const info = acpOwner.toolDecisionInfo(toolId, decision);
       if (info.requiresConfirmation) await this.authorize("이 도구 실행을 허용할까요?", info.name);
-      return this.acp.resolveToolCall(toolId, decision);
+      return acpOwner.resolveToolCall(toolId, decision);
     }
     let pending: PendingApproval | undefined;
     let state: SessionState | undefined;
@@ -2215,7 +2320,7 @@ export class TauriGjcBridge {
     gateId: string,
     submission: QuestionSubmission,
   ): Promise<void> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).answerQuestion(sessionId, gateId, submission);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).answerQuestion(sessionId, gateId, submission);
     const entry = this.questions.get(gateId);
     const state = this.sessions.get(sessionId);
     if (!entry || !state || entry.pending.sessionId !== sessionId)
@@ -2321,7 +2426,7 @@ export class TauriGjcBridge {
   }
 
   async listPendingQuestions(sessionId: string): Promise<QuestionActivity[]> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).listPendingQuestions(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).listPendingQuestions(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) return [];
     return state.rows
@@ -2335,7 +2440,7 @@ export class TauriGjcBridge {
   }
 
   async markSessionRead(sessionId: string): Promise<void> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).markSessionRead(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).markSessionRead(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state || !state.session.unread) return;
     this.updateSession(state, { unread: false });
@@ -2344,7 +2449,7 @@ export class TauriGjcBridge {
   async getDiff(sessionId: string, options?: { scope: DiffScope }): Promise<DiffSnapshot> {
     const scope = diffScopeOf(options);
     if (scope === "turn") return this.turnBaselines.diff(sessionId);
-    if (this.isAcp(sessionId)) return { ...(await (await this.ensureAcp()).getDiff(sessionId)), turn: this.turnBaselines.state(sessionId) };
+    if (this.isAcp(sessionId)) return { ...(await (await this.ensureAcpFor(sessionId)).getDiff(sessionId)), turn: this.turnBaselines.state(sessionId) };
     const state = this.sessions.get(sessionId);
     const workspace = state?.session.workspace ?? "";
     if (!workspace) {
@@ -2373,7 +2478,7 @@ export class TauriGjcBridge {
 
   async readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent> {
     if (!/^[A-Za-z0-9._-]+$/u.test(artifactId)) throw new Error("Invalid artifact id");
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).readArtifact(sessionId, artifactId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).readArtifact(sessionId, artifactId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new Error(`Unknown session: ${sessionId}`);
     if (!state.running && !state.historyLoaded && state.rows.size === 0 && state.sessionFile) {
@@ -2426,7 +2531,7 @@ export class TauriGjcBridge {
   }
 
   async getGoal(sessionId: string): Promise<GoalSnapshot> {
-    if (this.isAcp(sessionId)) return (await this.ensureAcp()).getGoal(sessionId);
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).getGoal(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state || !state.running) return state?.goal ?? NO_GOAL;
     const data = await this.rpc<Record<string, unknown>>(state, { type: "goal", op: "get" }, 1500).catch(() => undefined);
@@ -2780,8 +2885,12 @@ export class TauriGjcBridge {
 
   private requireSession(sessionId: string): SessionState {
     const state = this.sessions.get(sessionId);
-    if (!state && this.isAcp(sessionId)) throw new Error("Antigravity 채팅에서는 지원하지 않는 기능입니다.");
-    if (!state) throw new Error(`Unknown session: ${sessionId}`);
+    if (!state) {
+      const kind = this.acpKind(sessionId);
+      if (kind === "gjc") throw new Error("GJC 채팅에서는 지원하지 않는 기능입니다.");
+      if (kind === "antigravity") throw new Error("Antigravity 채팅에서는 지원하지 않는 기능입니다.");
+      throw new Error(`Unknown session: ${sessionId}`);
+    }
     return state;
   }
 

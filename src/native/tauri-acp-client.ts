@@ -40,6 +40,7 @@ export type AcpRequestHandler = (method: string, params: unknown, id: string | n
 export type AcpNotificationHandler = (method: string, params: unknown) => void;
 
 export interface AcpClientOptions {
+  label?: string;
   log?(message: string, error?: unknown): void;
   onExit?(info: { code: number | null; signal: string | null; stderr: string }): void;
 }
@@ -62,11 +63,13 @@ export class AcpClient {
   private childExited = false;
   private requestHandler: AcpRequestHandler | undefined;
   private notificationHandler: AcpNotificationHandler | undefined;
+  private readonly label: string;
   private readonly log: (message: string, error?: unknown) => void;
   private readonly child: AcpProcess;
 
   constructor(child: AcpProcess, options: AcpClientOptions = {}) {
     this.child = child;
+    this.label = options.label ?? "agy acp";
     this.log = options.log ?? (() => undefined);
     if (options.onExit) this.exitListeners.add(options.onExit);
     child.stdout?.on("data", (chunk) => this.receive(chunk));
@@ -140,7 +143,7 @@ export class AcpClient {
     try {
       this.child.stdin?.end();
     } catch (error) {
-      this.log("closing agy acp input failed", error);
+      this.log(`closing ${this.label} input failed`, error);
     }
     if (!this.childExited) this.child.kill("SIGTERM");
     this.ended(null, "SIGTERM");
@@ -155,14 +158,14 @@ export class AcpClient {
     try {
       this.child.stdin?.write(`${JSON.stringify(message)}\n`);
     } catch (error) {
-      this.log("writing to agy acp failed", error);
+      this.log(`writing to ${this.label} failed`, error);
     }
   }
 
   private receive(chunk: string): void {
     this.buffer += chunk;
     if (this.buffer.length > MAX_LINE_BYTES) {
-      this.log("agy acp wrote a line past the limit");
+      this.log(`${this.label} wrote a line past the limit`);
       this.buffer = "";
       return;
     }
@@ -176,7 +179,7 @@ export class AcpClient {
       try {
         message = JSON.parse(line);
       } catch {
-        this.log("agy acp wrote a line that is not JSON");
+        this.log(`${this.label} wrote a line that is not JSON`);
         continue;
       }
       if (!message || typeof message !== "object" || Array.isArray(message)) continue;
@@ -256,6 +259,6 @@ export class AcpClient {
 
   private exitError(when: string): AcpExitError {
     const detail = this.stderrTail.trim();
-    return new AcpExitError(`agy acp ended ${when}${detail ? `: ${detail}` : ""}`);
+    return new AcpExitError(`${this.label} ended ${when}${detail ? `: ${detail}` : ""}`);
   }
 }

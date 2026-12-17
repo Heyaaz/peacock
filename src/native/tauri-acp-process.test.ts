@@ -98,4 +98,21 @@ describe("spawnTauriAcp", () => {
       reason: "no agy",
     });
   });
+
+  it("passes agent gjc when checking availability and starting gjc ACP", async () => {
+    const h = harness();
+    await spawnTauriAcp("gjc-1", "/work", {
+      agent: "gjc",
+      invokeNative: h.invokeNative as never,
+      listenEvents: h.listenEvents,
+    });
+    const startCall = h.calls.find(([command]) => command === "native_acp_start");
+    expect(startCall?.[1]).toMatchObject({ cwd: "/work", agent: "gjc" });
+    const availInvoke = vi.fn(async () => ({ installed: true, binary: "/bin/gjc" }));
+    expect(await acpAvailability(availInvoke as never, "gjc")).toEqual({
+      installed: true,
+      binary: "/bin/gjc",
+    });
+    expect(availInvoke).toHaveBeenCalledWith("native_acp_available", { agent: "gjc" });
+  });
 });

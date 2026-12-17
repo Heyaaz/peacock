@@ -9,6 +9,7 @@ import type {
   CreateSessionInput,
   DiffSnapshot,
   FileAttachment,
+  ForkSessionInput,
   GitStatusSnapshot,
   GoalSnapshot,
   ImageAttachment,
@@ -18,6 +19,7 @@ import type {
   QueuedMessage,
   QuestionActivity,
   QuestionSubmission,
+  SessionCapabilities,
   SessionStatus,
   ThoughtActivity,
   ToolActivity,
@@ -30,9 +32,10 @@ import type {
   TodoSnapshotPhase,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
-import { withTranscriptRevision } from "../../shared/agent-contract";
+import { parseSessionWorkLink, withTranscriptRevision } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchOptions } from "../../shared/agent-launch";
+import { safeModelPreset } from "../../shared/parallel-run";
 import { isDefaultSessionTitle } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
 import { selectTranscriptPage } from "../../shared/transcript-page";
@@ -50,7 +53,13 @@ import {
   parseNativeError,
 } from "./native-bridge";
 import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
-import { checkedAbsoluteWorkspace, checkedWorktreeBranch, createNativeWorktree } from "./native-worktree";
+import {
+  checkedAbsoluteWorkspace,
+  checkedWorktreeBranch,
+  checkedWorktreePull,
+  createNativeWorktree,
+  excludeGjcState,
+} from "./native-worktree";
 import { discardNativeSessionWorktree } from "./native-session-worktree";
 import type { NativeCommandRulesStore } from "./command-rules-store";
 import { AcpClient, AcpError, type AcpProcess } from "./tauri-acp-client";
@@ -77,6 +86,7 @@ import {
 } from "./tauri-acp-types";
 import {
   ANTIGRAVITY_ACP_SESSION_PREFIX,
+  GJC_ACP_SESSION_PREFIX,
   type AntigravityAcpSessionRecord,
   type NativeAcpSessionStore,
 } from "./tauri-acp-store";
@@ -117,11 +127,53 @@ export interface AcpTerminalProvider {
   create(request: AcpTerminalCreateRequest): Promise<AcpTerminalConnection> | AcpTerminalConnection;
 }
 
+export interface AcpAgentProfile {
+  agentKind: "antigravity" | "gjc";
+  runtime: "antigravity-acp" | "gjc";
+  label: string;
+  binaryLabel: string;
+  accent: string;
+  sessionPrefix: string;
+  worktreeSuffixPrefix: string;
+  supportsFullWorktree?: boolean;
+  deleteRemoteSession?: boolean;
+  capabilitiesOverride?: Partial<SessionCapabilities>;
+  defaultModelPreset?: () => Promise<string | undefined>;
+}
+
+export const ANTIGRAVITY_ACP_PROFILE: AcpAgentProfile = {
+  agentKind: "antigravity",
+  runtime: "antigravity-acp",
+  label: "Antigravity",
+  binaryLabel: "agy",
+  accent: "#3186FF",
+  sessionPrefix: ANTIGRAVITY_ACP_SESSION_PREFIX,
+  worktreeSuffixPrefix: "agy",
+};
+
+export const GJC_ACP_PROFILE: AcpAgentProfile = {
+  agentKind: "gjc",
+  runtime: "gjc",
+  label: "GJC",
+  binaryLabel: "gjc",
+  accent: "#ff8a34",
+  sessionPrefix: GJC_ACP_SESSION_PREFIX,
+  worktreeSuffixPrefix: "gjc",
+  supportsFullWorktree: true,
+  deleteRemoteSession: true,
+  capabilitiesOverride: {
+    goal: false,
+    sideQuestion: false,
+    suggestion: false,
+  },
+};
+
 export interface AntigravityAcpControllerOptions {
   store: NativeAcpSessionStore;
   detect(): Promise<AcpAvailability>;
   spawn(sessionId: string, cwd: string): Promise<AcpProcess>;
   emit(event: AgentEvent): void;
+  profile?: AcpAgentProfile;
   log?(message: string, error?: unknown): void;
   commandRules?: NativeCommandRulesStore;
   startStepTimeoutMs?: number;
@@ -169,8 +221,8 @@ function withinStep<T>(work: Promise<T>, label: string, timeoutMs: number, onLat
   });
 }
 
-function unsupported(what: string, sessionId: string): Error {
-  return new Error(`Antigravity does not support ${what} (${sessionId})`);
+function unsupported(label: string, what: string, sessionId: string): Error {
+  return new Error(`${label} does not support ${what} (${sessionId})`);
 }
 
 function baseName(value: string): string {
@@ -524,15 +576,24 @@ export class AntigravityAcpController {
   private disposed = false;
   private readonly log: (message: string, error?: unknown) => void;
   private readonly options: AntigravityAcpControllerOptions;
+  private readonly profile: AcpAgentProfile;
+  private readonly toolIdPattern: RegExp;
 
   constructor(options: AntigravityAcpControllerOptions) {
     this.options = options;
-    this.log = options.log ?? ((message, error) => console.error(`antigravity acp: ${message}`, error ?? ""));
+    this.profile = options.profile ?? ANTIGRAVITY_ACP_PROFILE;
+    this.toolIdPattern = new RegExp(
+      `^(${this.profile.sessionPrefix.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}[0-9a-f-]{36}):`,
+      "u",
+    );
+    this.log =
+      options.log ??
+      ((message, error) => console.error(`${this.profile.agentKind} acp: ${message}`, error ?? ""));
   }
 
 
   async getConnection(): Promise<BackendConnection> {
-    return { state: "connected", backend: "antigravity-acp", label: "Antigravity", detail: "ACP", workspace: "" };
+    return { state: "connected", backend: this.profile.runtime, label: this.profile.label, detail: "ACP", workspace: "" };
   }
 
   reconnect(): Promise<BackendConnection> {
@@ -548,7 +609,8 @@ export class AntigravityAcpController {
   }
 
   async createSession(input: CreateSessionInput): Promise<AgentSession> {
-    if ((input.agentKind ?? "antigravity") !== "antigravity") throw new Error("An Antigravity chat runs Antigravity");
+    if ((input.agentKind ?? this.profile.agentKind) !== this.profile.agentKind)
+      throw new Error(`A ${this.profile.label} chat runs ${this.profile.label}`);
     const workspace = checkedAbsoluteWorkspace(input.workspace);
     if (workspace.split("/").some((segment) => segment.toLowerCase().endsWith(".asar")))
       throw new Error("Workspace must be an existing folder");
@@ -557,30 +619,59 @@ export class AntigravityAcpController {
       ((path: string) => nativeWorkspaceFiles(path, 1).then(() => true, () => false))
     )(workspace);
     if (!exists) throw new Error("Workspace must be an existing folder");
-    if (input.isolation !== undefined && input.isolation !== "workspace" && input.isolation !== "worktree")
+    const isolation = input.isolation ?? "workspace";
+    if (isolation !== "workspace" && isolation !== "worktree")
       throw new Error("Session isolation must be workspace or worktree");
-    if (input.worktreePull !== undefined || input.worktreeBranchExisting !== undefined)
-      throw new Error("Antigravity chats start new worktree branches only");
     const branch = input.worktreeBranch === undefined ? undefined : checkedWorktreeBranch(input.worktreeBranch);
-    if (branch !== undefined && input.isolation !== "worktree") throw new Error("Session worktree branch requires worktree isolation");
-    const launch = launchOptions("antigravity", input.launch);
+    if (branch !== undefined && isolation !== "worktree")
+      throw new Error("Session worktree branch requires worktree isolation");
+    let pull: ReturnType<typeof checkedWorktreePull>;
+    if (this.profile.supportsFullWorktree) {
+      if (input.worktreeBranchExisting !== undefined && input.worktreeBranchExisting !== true)
+        throw new Error("Only a named worktree branch can be required to exist");
+      if (input.worktreeBranchExisting === true && (isolation !== "worktree" || branch === undefined))
+        throw new Error("Only a named worktree branch can be required to exist");
+      pull = input.worktreePull === undefined ? undefined : checkedWorktreePull(input.worktreePull);
+      if (
+        input.worktreePull !== undefined &&
+        (!pull || isolation !== "worktree" || branch === undefined || input.worktreeBranchExisting !== undefined)
+      )
+        throw new Error("Only a named new worktree branch can be fetched from a pull request head");
+    } else if (input.worktreePull !== undefined || input.worktreeBranchExisting !== undefined) {
+      throw new Error(`${this.profile.label} chats start new worktree branches only`);
+    }
+    const workLink = input.workLink === undefined ? undefined : parseSessionWorkLink(input.workLink);
+    if (input.workLink !== undefined && !workLink) throw new Error("Session work link is invalid");
+    let modelPreset: string | undefined;
+    if (input.modelPreset !== undefined) {
+      if (!safeModelPreset(input.modelPreset)) throw new Error("Session model preset is invalid");
+      modelPreset = input.modelPreset.trim();
+    }
+    const launch = launchOptions(this.profile.agentKind, input.launch);
     const agent = await this.options.detect();
-    if (!agent.installed) throw new Error(`Antigravity: ${agent.reason ?? "not installed"}`);
+    if (!agent.installed) throw new Error(`${this.profile.label}: ${agent.reason ?? "not installed"}`);
     const made =
-      input.isolation === "worktree"
+      isolation === "worktree"
         ? await createNativeWorktree({
             workspace,
             ...(branch !== undefined ? { branch } : {}),
-            suffix: `agy-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`,
+            ...(input.worktreeBranchExisting ? { branchExisting: true } : {}),
+            ...(pull ? { pull } : {}),
+            suffix: `${this.profile.worktreeSuffixPrefix}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`,
           })
         : undefined;
+    if (isolation !== "worktree" && this.profile.agentKind === "gjc") {
+      void excludeGjcState(workspace);
+    }
     let created: AntigravityAcpSessionRecord;
     try {
       created = this.options.store.create({
-        title: input.title?.trim() || baseName(workspace) || "Antigravity",
+        title: input.title?.trim() || baseName(workspace) || this.profile.label,
         workspace: made?.worktree.path ?? workspace,
         ...(launch ? { launch } : {}),
         ...(made ? { worktree: made.worktree } : {}),
+        ...(workLink ? { workLink } : {}),
+        ...(modelPreset ? { modelPreset } : {}),
       });
     } catch (error) {
       if (made) await discardNativeSessionWorktree(made);
@@ -589,6 +680,35 @@ export class AntigravityAcpController {
     const session = this.row(created);
     this.options.emit({ type: "session.created", session });
     return made?.setup ? { ...session, worktreeSetup: made.setup } : session;
+  }
+
+  async forkSession(input: ForkSessionInput): Promise<AgentSession> {
+    const client = await this.ensureProcess(input.sourceSessionId);
+    const source = this.chatFor(input.sourceSessionId);
+    if (!source.acpSessionId) throw new Error("This chat has nothing to fork yet");
+    const forked = await client.request<AcpNewSessionResult>(
+      "session/fork",
+      { sessionId: source.acpSessionId, cwd: source.record.workspace },
+      120_000,
+    );
+    if (typeof forked?.sessionId !== "string" || !forked.sessionId)
+      throw new Error(`${this.profile.label} did not fork the chat`);
+    const created = this.options.store.create({
+      title: input.title?.trim() || `${source.record.title} (포크)`,
+      workspace: source.record.workspace,
+      acpSessionId: forked.sessionId,
+      parentId: source.record.id,
+      ...(source.record.launch ? { launch: source.record.launch } : {}),
+      ...(source.record.worktree ? { worktree: source.record.worktree } : {}),
+      ...(source.record.workLink ? { workLink: source.record.workLink } : {}),
+      ...(source.record.modelPreset ? { modelPreset: source.record.modelPreset } : {}),
+    });
+    const chat = this.chatFor(created.id);
+    this.applySessionState(chat, forked);
+    const session = this.row(created);
+    this.options.emit({ type: "session.created", session });
+    await this.openChat(created.id, chat, client).catch(() => undefined);
+    return this.row(this.options.store.get(created.id) ?? created);
   }
 
   renameSession(sessionId: string, title: string): Promise<void> {
@@ -606,7 +726,13 @@ export class AntigravityAcpController {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    if (!this.options.store.get(sessionId)) return;
+    const record = this.options.store.get(sessionId);
+    if (!record) return;
+    const chat = this.chats.get(sessionId);
+    const acpId = chat?.acpSessionId ?? record.acpSessionId;
+    if (this.profile.deleteRemoteSession && acpId && this.client && !this.client.exited) {
+      await this.client.request("session/delete", { sessionId: acpId }, 2_000).catch(() => undefined);
+    }
     this.stopProcess(sessionId);
     this.options.store.delete(sessionId);
     this.forget(sessionId);
@@ -744,7 +870,7 @@ export class AntigravityAcpController {
       await client.request("session/prompt", { sessionId: chat.acpSessionId, prompt }, 0);
     } catch (error) {
       if (!chat.cancelRequested && !chat.interrupted)
-        this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
+        this.addNotice(chat, this.profile.label, error instanceof Error ? error.message : String(error), "warning");
     } finally {
       chat.activePrompts = Math.max(0, chat.activePrompts - 1);
       if (chat.activePrompts === 0) await this.finishTurn(chat.record.id, chat, client);
@@ -901,7 +1027,7 @@ export class AntigravityAcpController {
       if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
       this.terminals.delete(terminalId);
       void Promise.resolve(entry.connection.kill()).catch((error: unknown) =>
-        this.log(`${entry.sessionId ?? "antigravity"}: terminal kill failed`, error),
+        this.log(`${entry.sessionId ?? this.profile.agentKind}: terminal kill failed`, error),
       );
     }
   }
@@ -963,10 +1089,10 @@ export class AntigravityAcpController {
       try {
         await client.request("session/list", {}, 120_000);
       } catch (error) {
-        this.log("could not warm Antigravity with session/list", error);
+        this.log(`could not warm ${this.profile.label} with session/list`, error);
       }
     })()
-      .catch((error: unknown) => this.log("could not prewarm agy acp", error))
+      .catch((error: unknown) => this.log(`could not prewarm ${this.profile.binaryLabel} acp`, error))
       .finally(() => {
         this.warming = undefined;
       });
@@ -986,7 +1112,7 @@ export class AntigravityAcpController {
 
 
   sessionOfTool(toolId: string): string | undefined {
-    const match = new RegExp(`^(${ANTIGRAVITY_ACP_SESSION_PREFIX}[0-9a-f-]{36}):`, "u").exec(toolId);
+    const match = this.toolIdPattern.exec(toolId);
     return match?.[1] !== undefined && this.options.store.get(match[1]) !== undefined ? match[1] : undefined;
   }
 
@@ -1100,7 +1226,7 @@ export class AntigravityAcpController {
   async setSessionConfig(sessionId: string, configId: string, value: string): Promise<void> {
     const client = await this.ensureProcess(sessionId);
     const chat = this.chatFor(sessionId);
-    if (!chat.acpSessionId) throw new Error("Antigravity has not opened this chat yet");
+    if (!chat.acpSessionId) throw new Error(`${this.profile.label} has not opened this chat yet`);
     const result = await client.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", {
       sessionId: chat.acpSessionId,
       configId,
@@ -1115,7 +1241,7 @@ export class AntigravityAcpController {
   async cycleThinking(sessionId: string): Promise<string | undefined> {
     const chat = this.chatFor(sessionId);
     const option = chat.configs.find((entry) => entry.category === "thought_level" || entry.id === "thinking");
-    if (!option || option.type !== "select") throw unsupported("the thinking setting", sessionId);
+    if (!option || option.type !== "select") throw unsupported(this.profile.label, "the thinking setting", sessionId);
     const values = (option.options ?? []).flatMap((value) => ("group" in value ? value.options : [value]));
     const current = typeof option.currentValue === "string" ? option.currentValue : undefined;
     const at = values.findIndex((value) => value.value === current);
@@ -1166,12 +1292,13 @@ export class AntigravityAcpController {
 
   private async startProcess(sessionId: string, workspace: string): Promise<AcpClient> {
     const stepTimeout = this.options.startStepTimeoutMs ?? START_STEP_TIMEOUT_MS;
-    const agent = await withinStep(this.options.detect(), "agy 설치 확인", stepTimeout);
-    if (!agent.installed) throw new Error(`Antigravity: ${agent.reason ?? "not installed"}`);
-    const child = await withinStep(this.options.spawn(sessionId, workspace), "agy 실행", stepTimeout, (late) => {
+    const agent = await withinStep(this.options.detect(), `${this.profile.binaryLabel} 설치 확인`, stepTimeout);
+    if (!agent.installed) throw new Error(`${this.profile.label}: ${agent.reason ?? "not installed"}`);
+    const child = await withinStep(this.options.spawn(sessionId, workspace), `${this.profile.binaryLabel} 실행`, stepTimeout, (late) => {
       late.kill();
     });
     const client = new AcpClient(child, {
+      label: `${this.profile.binaryLabel} acp`,
       log: (message, error) => this.log(`${sessionId}: ${message}`, error),
       onExit: (info) => this.onProcessExit(client, info),
     });
@@ -1202,8 +1329,8 @@ export class AntigravityAcpController {
         clientInfo: { name: "Peacock" },
       });
       if (init.protocolVersion !== ACP_PROTOCOL_VERSION)
-        throw new Error(`Antigravity speaks ACP ${init.protocolVersion}; Peacock speaks ${ACP_PROTOCOL_VERSION}`);
-      if (this.disposed) throw new Error("Antigravity controller is disposed");
+        throw new Error(`${this.profile.label} speaks ACP ${init.protocolVersion}; Peacock speaks ${ACP_PROTOCOL_VERSION}`);
+      if (this.disposed) throw new Error(`${this.profile.label} controller is disposed`);
       this.client = client;
       return client;
     } catch (error) {
@@ -1259,7 +1386,7 @@ export class AntigravityAcpController {
         chat.acpSessionId = undefined;
         chat.record.acpSessionId = undefined;
         this.log(`could not load ${sessionId}; opening a new agent conversation`, error);
-        this.addNotice(chat, "Antigravity", "이전 대화를 불러오지 못해 새 대화로 이어갑니다.", "warning");
+        this.addNotice(chat, this.profile.label, "이전 대화를 불러오지 못해 새 대화로 이어갑니다.", "warning");
       } finally {
         chat.replaying = false;
       }
@@ -1277,7 +1404,7 @@ export class AntigravityAcpController {
       chat.record.acpSessionId = created.sessionId;
       this.options.store.reportSession(sessionId, created.sessionId);
       this.applySessionState(chat, created);
-      await this.applyLaunch(sessionId, client, chat.record.launch);
+      await this.applyLaunch(sessionId, client, chat.record.launch, chat.record.modelPreset);
     }
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
     if (historyShown) {
@@ -1314,14 +1441,14 @@ export class AntigravityAcpController {
       const wasWorking = chat.working || chat.activePrompts > 0;
       this.haltChat(chat);
       if (info.code !== null && info.code !== 0 && wasWorking)
-        this.addNotice(chat, "Antigravity", info.stderr.trim() || `agy acp exited with ${info.code}`, "warning");
+        this.addNotice(chat, this.profile.label, info.stderr.trim() || `${this.profile.binaryLabel} acp exited with ${info.code}`, "warning");
       this.setStatus(sessionId, "idle");
       this.emitUpdated(sessionId);
       if (!this.disposed && !client.closing)
-        this.log(`${sessionId}: agy acp exited${info.code === null ? "" : ` (${info.code})`}`);
+        this.log(`${sessionId}: ${this.profile.binaryLabel} acp exited${info.code === null ? "" : ` (${info.code})`}`);
     }
     if (affected.length === 0 && !this.disposed && !client.closing)
-      this.log(`agy acp exited${info.code === null ? "" : ` (${info.code})`}`);
+      this.log(`${this.profile.binaryLabel} acp exited${info.code === null ? "" : ` (${info.code})`}`);
   }
 
   private haltChat(chat: AcpChat): void {
@@ -1620,7 +1747,7 @@ export class AntigravityAcpController {
     } catch (error) {
       if (!chat.cancelRequested && !chat.interrupted) {
         outcome = { failed: true, activity: "failed" };
-        this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
+        this.addNotice(chat, this.profile.label, error instanceof Error ? error.message : String(error), "warning");
       }
     } finally {
       chat.activePrompts = Math.max(0, chat.activePrompts - 1);
@@ -1638,9 +1765,9 @@ export class AntigravityAcpController {
     const outcome = chat.turnOutcome ?? TURN_ENDED;
     const next = chat.cancelRequested ? undefined : chat.queued.shift();
     if (!chat.cancelRequested) {
-      if (outcome.notice) this.addNotice(chat, "Antigravity", outcome.notice, outcome.tone ?? "neutral");
+      if (outcome.notice) this.addNotice(chat, this.profile.label, outcome.notice, outcome.tone ?? "neutral");
       else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
-        this.addNotice(chat, "Antigravity", "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
+        this.addNotice(chat, this.profile.label, "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
     }
     chat.interrupted = false;
     chat.turnStartedAt = undefined;
@@ -1654,7 +1781,7 @@ export class AntigravityAcpController {
         void this.runPrompt(sessionId, this.chatFor(sessionId).openedClient ?? client, body);
       } catch (error) {
         chat.working = false;
-        this.addNotice(chat, "Antigravity", error instanceof Error ? error.message : String(error), "warning");
+        this.addNotice(chat, this.profile.label, error instanceof Error ? error.message : String(error), "warning");
         this.setStatus(sessionId, "failed", "failed");
         this.emitUpdated(sessionId);
       }
@@ -1790,7 +1917,7 @@ export class AntigravityAcpController {
       return Promise.reject(new AcpError("This session's agent is not running", -32002));
     const mode = typeof params?.mode === "string" ? params.mode : undefined;
     if (mode !== "form") return Promise.reject(new AcpError(`Unsupported elicitation mode: ${mode ?? "none"}`, -32602));
-    const message = typeof params.message === "string" && params.message.trim() ? params.message.trim() : "Antigravity asks a question";
+    const message = typeof params.message === "string" && params.message.trim() ? params.message.trim() : `${this.profile.label} asks a question`;
     const schema: AcpElicitationSchema =
       params.requestedSchema && typeof params.requestedSchema === "object" ? params.requestedSchema : {};
     const properties = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
@@ -1846,10 +1973,28 @@ export class AntigravityAcpController {
     chat.mode = result.modes?.currentModeId ?? configValue(chat.configs, "mode");
   }
 
-  private async applyLaunch(sessionId: string, client: AcpClient, launch: AntigravityAcpSessionRecord["launch"]): Promise<void> {
-    if (!launch) return;
+  private async applyLaunch(
+    sessionId: string,
+    client: AcpClient,
+    launch: AntigravityAcpSessionRecord["launch"],
+    explicitPreset?: string,
+  ): Promise<void> {
     const chat = this.chatFor(sessionId);
     if (!chat.acpSessionId) return;
+    const model = chat.configs.find((option) => option.category === "model" || option.id === "model");
+    let preset = explicitPreset;
+    let presetFromDefault = false;
+    if (!preset && !launch?.model && this.profile.defaultModelPreset) {
+      const configured = (await this.profile.defaultModelPreset().catch(() => undefined))?.trim();
+      if (configured) {
+        const offered = model ? configOptionValues(model) : [];
+        if (offered.length === 0 || offered.includes(configured)) {
+          preset = configured;
+          presetFromDefault = true;
+        }
+      }
+    }
+    if (!launch && !preset) return;
     const set = async (configId: string, value: string): Promise<boolean> => {
       try {
         const result = await client.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", {
@@ -1860,14 +2005,16 @@ export class AntigravityAcpController {
         if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
         return true;
       } catch (error) {
-        this.addNotice(chat, "Antigravity", `설정을 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        if (!presetFromDefault || value !== preset) {
+          this.addNotice(chat, this.profile.label, `설정을 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        }
         return false;
       }
     };
-    const model = chat.configs.find((option) => option.category === "model" || option.id === "model");
-    if (launch.model && model) await set(model.id, launch.model);
+    const requestedModel = launch?.model ?? preset;
+    if (requestedModel && model) await set(model.id, requestedModel);
     const effort = chat.configs.find((option) => option.category === "thought_level" || option.id === "thinking");
-    if (launch.effort && effort) {
+    if (launch?.effort && effort) {
       const requested = launch.effort;
       const offered = configOptionValues(effort);
       const value = offered.length === 0 ? requested : nearestEffort(requested, offered);
@@ -1876,18 +2023,18 @@ export class AntigravityAcpController {
         if (applied && value !== requested)
           this.addNotice(
             chat,
-            "Antigravity",
+            this.profile.label,
             `이 모델은 '${requested}' 생각 수준을 지원하지 않아 '${value}'로 시작합니다.`,
             "warning",
           );
       }
     }
-    if (launch.permissionMode) {
+    if (launch?.permissionMode) {
       try {
         await client.request("session/set_mode", { sessionId: chat.acpSessionId, modeId: launch.permissionMode });
         chat.mode = launch.permissionMode;
       } catch (error) {
-        this.addNotice(chat, "Antigravity", `모드를 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        this.addNotice(chat, this.profile.label, `모드를 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
       }
     }
   }
@@ -1945,8 +2092,11 @@ export class AntigravityAcpController {
     const chat = this.chats.get(record.id);
     const folder = baseName(record.workspace) || record.workspace;
     const changed = record.updatedAt ?? record.createdAt;
-    const entry = agentCatalogEntry("antigravity");
-    const capabilities = { ...(entry.chatCapabilities ?? entry.capabilities) };
+    const entry = agentCatalogEntry(this.profile.agentKind);
+    const capabilities = {
+      ...(entry.chatCapabilities ?? entry.capabilities),
+      ...(this.profile.capabilitiesOverride ?? {}),
+    };
     const model = chat ? configValue(chat.configs, "model") : undefined;
     const modelName = chat ? configName(chat.configs, "model") : undefined;
     const thinking = chat ? configValue(chat.configs, "thought_level") : undefined;
@@ -1963,23 +2113,25 @@ export class AntigravityAcpController {
     return {
       id: record.id,
       title: record.title,
-      subtitle: `${agentCatalogEntry("antigravity").name} · ${folder}`,
+      subtitle: `${entry.name} · ${folder}`,
       workspace: record.workspace,
-      runtime: "antigravity-acp",
+      runtime: this.profile.runtime,
       status,
       ...(this.revisions.has(record.id) ? { runRevision: this.revisions.get(record.id) } : {}),
       updatedAt: recentLabel(changed),
       updatedAtMs: timestampMs(changed),
+      ...(record.parentId ? { parentId: record.parentId } : {}),
       pinned: false,
       unread: this.unread.has(record.id),
-      accent: "#3186FF",
+      accent: this.profile.accent,
       ownership: "gajae",
       attachment: "attached",
       ...(capabilities.approvals ? { approvalChannel: true } : {}),
-      agentKind: "antigravity",
+      agentKind: this.profile.agentKind,
       surfaces: ["chat"],
       capabilities,
       ...(record.worktree ? { worktree: { ...record.worktree } } : {}),
+      ...(record.workLink ? { workLink: { ...record.workLink } } : {}),
       ...(model ? { model } : {}),
       ...(modelName ? { modelDisplay: modelName } : {}),
       ...(thinking ? { thinking } : {}),
@@ -1997,7 +2149,7 @@ export class AntigravityAcpController {
 
   private chatFor(sessionId: string): AcpChat {
     const record = this.options.store.get(sessionId);
-    if (!record) throw unsupported("this Antigravity chat", sessionId);
+    if (!record) throw unsupported(this.profile.label, `this ${this.profile.label} chat`, sessionId);
     let chat = this.chats.get(sessionId);
     if (!chat) {
       chat = {
@@ -2082,11 +2234,11 @@ export class AntigravityAcpController {
     const chat = this.chats.get(sessionId);
     if (!chat) return;
     const reason = error instanceof Error ? error.message : String(error);
-    const content = `Antigravity를 시작하지 못했습니다: ${reason}`;
+    const content = `${this.profile.label}를 시작하지 못했습니다: ${reason}`;
     this.log(`${sessionId}: start failed`, error);
     const last = chat.items.at(-1);
     if (last?.kind === "notice" && last.content === content) return;
-    this.addNotice(chat, "Antigravity", content, "warning");
+    this.addNotice(chat, this.profile.label, content, "warning");
     this.emitUpdated(sessionId);
   }
 

@@ -8,7 +8,7 @@ import type {
 } from "../../shared/agent-contract";
 import { NativeTurnBaselines } from "./native-turn-diff";
 import { NativeAttachmentLedger } from "./native-guards";
-import { NativeAcpSessionStore } from "./tauri-acp-store";
+import { NativeAcpSessionStore, GJC_ACP_STORE_CONFIG } from "./tauri-acp-store";
 import { TODO_REMINDER_MESSAGE } from "../../shared/todo-reminder";
 import type { NativeEvent } from "./native-state";
 import { createNativeCommandRulesStore } from "./command-rules-store";
@@ -132,7 +132,7 @@ function nativeEvent(value: NativeEvent) {
 }
 
 const createSession = (bridge: TauriGjcBridge) =>
-  bridge.createSession({ title: "s", workspace: "/work", runtime: "gjc" } as CreateSessionInput);
+  bridge.createSession({ title: "s", workspace: "/work", runtime: "omp-rpc", agentKind: "omp" } as CreateSessionInput);
 
 const jobPrompts = () =>
   mocks.writeNativeFrame.mock.calls.filter(
@@ -174,14 +174,15 @@ describe("TauriGjcBridge", () => {
     const session = await bridge.createSession({
       title: "새 세션",
       workspace: "/work",
-      agentKind: "gjc",
-      runtime: "gjc",
+      agentKind: "omp",
+      runtime: "omp-rpc",
     } as CreateSessionInput);
     expect(session).toMatchObject({
       id: "n1",
       title: "새 세션",
       workspace: "/work",
       runtime: "omp-rpc",
+      agentKind: "omp",
       status: "idle",
     });
 
@@ -1346,7 +1347,7 @@ describe("TauriGjcBridge parity", () => {
     mocks.startNativeSession.mockRejectedValueOnce(new Error("omp missing"));
     const { bridge } = await setup();
     await expect(
-      bridge.createSession({ title: "s", workspace: "/repo", runtime: "gjc", isolation: "worktree" } as CreateSessionInput),
+      bridge.createSession({ title: "s", workspace: "/repo", runtime: "omp-rpc", agentKind: "omp", isolation: "worktree" } as CreateSessionInput),
     ).rejects.toThrow("omp missing");
     expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["worktree", "remove", "--force", WT_PATH], "/repo", 60_000);
     expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["branch", "-D", "peacock/a"], "/repo", 60_000);
@@ -1355,7 +1356,7 @@ describe("TauriGjcBridge parity", () => {
     mocks.createNativeWorktree.mockResolvedValue({ worktree: WORKTREE, branchExisted: true });
     mocks.startNativeSession.mockRejectedValueOnce(new Error("omp missing"));
     await expect(
-      bridge.createSession({ title: "s", workspace: "/repo", runtime: "gjc", isolation: "worktree" } as CreateSessionInput),
+      bridge.createSession({ title: "s", workspace: "/repo", runtime: "omp-rpc", agentKind: "omp", isolation: "worktree" } as CreateSessionInput),
     ).rejects.toThrow("omp missing");
     expect(mocks.nativeRepoRun).toHaveBeenCalledTimes(1);
   });
@@ -1393,7 +1394,7 @@ describe("TauriGjcBridge parity", () => {
     preset = "codex-medium";
     await createSession(bridge);
     expect(mocks.startNativeSession).toHaveBeenLastCalledWith("/work", null, null, undefined, undefined, "/opt/bin/omp");
-    await bridge.createSession({ title: "s", workspace: "/work", runtime: "gjc", modelPreset: "deep" } as CreateSessionInput);
+    await bridge.createSession({ title: "s", workspace: "/work", runtime: "omp-rpc", agentKind: "omp", modelPreset: "deep" } as CreateSessionInput);
     expect(mocks.startNativeSession).toHaveBeenLastCalledWith("/work", null, null, undefined, "deep", "/opt/bin/omp");
   });
 
@@ -1543,21 +1544,18 @@ describe("TauriGjcBridge parity", () => {
     expect(mocks.callNativeRpc).toHaveBeenCalledWith("n1", { type: "abort_retry" }, expect.any(Number));
   });
 
-  it("returns the worktree setup report and keeps GJC state out of a plain workspace", async () => {
+  it("returns the worktree setup report without touching GJC state for omp sessions", async () => {
     const report = { setup: { status: "failed" as const, exitCode: 1, output: "npm ci failed" } };
     mocks.createNativeWorktree.mockResolvedValue({ worktree: WORKTREE, branchExisted: false, setup: report });
     mocks.startNativeSession.mockResolvedValueOnce({ id: "w1", cwd: WT_PATH, model: "m" });
     const { bridge } = await setup();
-    const created = await bridge.createSession({ title: "s", workspace: "/repo", runtime: "gjc", isolation: "worktree" } as CreateSessionInput);
+    const created = await bridge.createSession({ title: "s", workspace: "/repo", runtime: "omp-rpc", agentKind: "omp", isolation: "worktree" } as CreateSessionInput);
     expect(created.worktreeSetup).toEqual(report);
     expect((await bridge.listSessions()).find((session) => session.id === "w1")?.worktreeSetup).toBeUndefined();
     expect(mocks.excludeGjcState).not.toHaveBeenCalled();
-    const plain = await createSession(bridge);
-    expect(plain.worktreeSetup).toBeUndefined();
-    expect(mocks.excludeGjcState).toHaveBeenCalledWith("/work");
-    mocks.excludeGjcState.mockClear();
     mocks.startNativeSession.mockResolvedValueOnce({ id: "o1", cwd: "/work", model: "m" });
-    await bridge.createSession({ title: "o", workspace: "/work", runtime: "omp-rpc", agentKind: "omp", isolation: "workspace" } as CreateSessionInput);
+    const plain = await bridge.createSession({ title: "o", workspace: "/work", runtime: "omp-rpc", agentKind: "omp", isolation: "workspace" } as CreateSessionInput);
+    expect(plain.worktreeSetup).toBeUndefined();
     expect(mocks.excludeGjcState).not.toHaveBeenCalled();
   });
 
@@ -1751,7 +1749,85 @@ describe("TauriGjcBridge Antigravity routing", () => {
     expect(result).toMatchObject({ session: { id: AGY }, delivery: { kind: "sent" } });
     expect(acp.createSession).toHaveBeenCalledWith(expect.objectContaining({ runtime: "antigravity-acp", agentKind: "antigravity", workspace: "/work" }));
     expect((acp.sendMessage.mock.calls[0] as unknown[])[1]).toMatchObject({ text: expect.stringContaining("port the parser") });
-    await expect(bridge.handoffSession({ sourceSessionId: "n1", targetAgentKind: "gjc" })).rejects.toThrow("OMP를 골라 주세요");
+  });
+
+  it("creates, lists, messages, forks, hands off, and deletes GJC chats through the GJC ACP runtime instead of omp", async () => {
+    const GJC = "gjc-11111111-2222-3333-4444-555555555555";
+    const gjcRow: AgentSession = {
+      id: GJC,
+      title: "gjc chat",
+      subtitle: "GJC · work",
+      workspace: "/work",
+      runtime: "gjc",
+      agentKind: "gjc",
+      surfaces: ["chat"],
+      status: "idle",
+      updatedAt: "now",
+      updatedAtMs: 20,
+      pinned: false,
+      unread: false,
+      accent: "#ff8a34",
+      ownership: "gajae",
+      attachment: "attached",
+    };
+    const forkedRow: AgentSession = { ...gjcRow, id: "gjc-99999999-2222-3333-4444-555555555555", title: "gjc chat (포크)", parentId: GJC };
+    const saved = new Map<string, string>([
+      ["gjc-acp-sessions.json", JSON.stringify({ sessions: [{ id: GJC, title: "gjc chat", workspace: "/work", createdAt: "2026-12-15T00:00:00Z" }] })],
+    ]);
+    const gjcStore = new NativeAcpSessionStore(
+      { read: async (name) => saved.get(name) ?? null, write: async () => undefined },
+      undefined,
+      GJC_ACP_STORE_CONFIG,
+    );
+    const gjcAcp = {
+      rows: vi.fn(() => [gjcRow]),
+      createSession: vi.fn(async () => gjcRow),
+      forkSession: vi.fn(async () => forkedRow),
+      sendMessage: vi.fn(async () => "prompt" as const),
+      deleteSession: vi.fn(async () => undefined),
+      sessionTitle: vi.fn(() => "gjc chat"),
+      worktreeOf: vi.fn(() => undefined),
+      workspaceOf: vi.fn(() => "/work"),
+      getTranscript: vi.fn(async () => [{ id: "m1", kind: "message", sessionId: GJC, role: "user", content: "gjc ask", createdAt: "" }]),
+      sessionOfTool: vi.fn((toolId: string) => (toolId.startsWith(GJC) ? GJC : undefined)),
+      toolDecisionInfo: vi.fn(() => ({ name: "Allow once", requiresConfirmation: true })),
+      resolveToolCall: vi.fn(async () => undefined),
+      refreshSessionContext: vi.fn(async () => undefined),
+      setSessionConfig: vi.fn(async () => undefined),
+      cycleThinking: vi.fn(async () => "high"),
+      prewarm: vi.fn(async () => undefined),
+      dispose: vi.fn(),
+    };
+    const { bridge } = await setup({ gjcStore, gjcAcp: gjcAcp as never });
+    expect(gjcAcp.prewarm).toHaveBeenCalledTimes(1);
+    const created = await bridge.createSession({ title: "g", workspace: "/work", runtime: "gjc", agentKind: "gjc" } as CreateSessionInput);
+    expect(created).toMatchObject({ id: GJC, runtime: "gjc", agentKind: "gjc" });
+    expect(mocks.startNativeSession).not.toHaveBeenCalled();
+    expect((await bridge.listSessions()).map((session) => session.id)).toContain(GJC);
+    await bridge.refreshSessionContext(GJC);
+    expect(gjcAcp.refreshSessionContext).toHaveBeenCalledWith(GJC);
+    await bridge.setSessionConfig(GJC, "model", "codex-pro");
+    expect(gjcAcp.setSessionConfig).toHaveBeenCalledWith(GJC, "model", "codex-pro");
+    expect(await bridge.cycleThinking(GJC)).toBe("high");
+    await bridge.sendMessage(GJC, { text: "hello gjc", images: [], files: [] });
+    expect(gjcAcp.sendMessage).toHaveBeenCalledWith(GJC, { text: "hello gjc", images: [], files: [] });
+    const forked = await bridge.forkSession({ sourceSessionId: GJC });
+    expect(forked.id).toBe(forkedRow.id);
+    expect(gjcAcp.forkSession).toHaveBeenCalledWith({ sourceSessionId: GJC });
+    await bridge.resolveToolCall(`${GJC}:call-1`, { optionId: "allow-once" });
+    expect(gjcAcp.resolveToolCall).toHaveBeenCalledWith(`${GJC}:call-1`, { optionId: "allow-once" });
+    expect(await bridge.confirmSessionRemoval(GJC, "delete")).toBe(true);
+    expect(mocks.confirm).toHaveBeenLastCalledWith(
+      "세션을 삭제할까요?",
+      "gjc chat\n\n목록에서 지우고 이 세션의 GJC를 종료합니다. 대화는 GJC 기록에 남아 터미널에서 이어 갈 수 있습니다.",
+    );
+    await createSession(bridge);
+    frame("n1", { type: "message_start", messageId: "u1", message: { role: "user", content: [{ type: "text", text: "move to gjc" }] } });
+    const handed = await bridge.handoffSession({ sourceSessionId: "n1", targetAgentKind: "gjc" });
+    expect(handed).toMatchObject({ session: { id: GJC, runtime: "gjc", agentKind: "gjc" }, delivery: { kind: "sent" } });
+    expect(gjcAcp.createSession).toHaveBeenLastCalledWith(expect.objectContaining({ runtime: "gjc", agentKind: "gjc", workspace: "/work" }));
+    await bridge.deleteSession(GJC);
+    expect(gjcAcp.deleteSession).toHaveBeenCalledWith(GJC);
   });
 
   it("loads cold session pages without redundant transcript.synced and evicts oldest cold transcripts past the cap", async () => {

@@ -47,8 +47,8 @@ const source = {
 
 describe("handoff targets", () => {
   it("offers chat agents and Claude's terminal, never the source or Codex", () => {
-    expect(handoffTargetKinds("claude")).toEqual(["omp", "antigravity"]);
-    expect(handoffTargetKinds("omp")).toEqual(["claude", "antigravity"]);
+    expect(handoffTargetKinds("claude")).toEqual(["omp", "antigravity", "gjc"]);
+    expect(handoffTargetKinds("omp")).toEqual(["claude", "antigravity", "gjc"]);
     expect(handoffTargetKinds("gjc")).toEqual(["claude", "omp", "antigravity"]);
     expect(handoffTargetKinds("codex")).not.toContain("codex");
   });
