@@ -1,3 +1,4 @@
+import type { AgentSession } from "../backend/types";
 import type { RemoteMachineSummary } from "../../shared/mesh-ipc";
 
 /**
@@ -30,6 +31,20 @@ export function isMachineLost(
   if (!machineId) return false;
   const machine = machines.find((entry) => entry.id === machineId);
   return machine !== undefined && machine.status !== "connected";
+}
+
+export function sessionsOnConnectedMachines(
+  sessions: readonly AgentSession[],
+  machines: readonly MachineConnectionEntry[],
+): AgentSession[] {
+  const connected = new Set(
+    machines
+      .filter((machine) => machine.status === "connected")
+      .map((machine) => machine.id),
+  );
+  return sessions.filter(
+    (session) => !session.machineId || connected.has(session.machineId),
+  );
 }
 
 export function machineConnectionNotice(

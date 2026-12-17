@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentSession } from "../backend/types";
 import type { ParallelGroup } from "../../shared/parallel-run";
+import type { RemoteMachineSummary } from "../../shared/mesh-ipc";
 import type {
   ProjectPathResolution,
   RepoDesktopBridge,
 } from "../../shared/repo-ipc";
+import { sessionsOnConnectedMachines } from "./machine-connection";
 import { t, useLanguage } from "../i18n";
 import {
   ALL_PROJECTS_ID,
@@ -16,6 +18,16 @@ import {
 } from "./project-model";
 import { LOCAL_MACHINE_SECTION_ID, sessionListModel } from "./sidebar-model";
 import type { SessionGrouping, SessionProjectRef } from "./sidebar-model";
+import type { ProjectGroup } from "./project-model";
+
+export interface ProjectModel {
+  projectGroups: ProjectGroup[];
+  activeProjectId: string;
+  activeProject: ProjectGroup | null;
+  filteredSessions: AgentSession[];
+  shortcutSessions: AgentSession[];
+  projectOf: ((session: AgentSession) => SessionProjectRef | undefined) | undefined;
+}
 
 export function useProjectModel(
   sessions: AgentSession[],
@@ -24,18 +36,23 @@ export function useProjectModel(
   selectedProjectId: string,
   grouping: SessionGrouping,
   collapsedProjects: ReadonlySet<string>,
-) {
+  remoteMachines: readonly RemoteMachineSummary[] = [],
+): ProjectModel {
   const language = useLanguage();
   const [projectResolutions, setProjectResolutions] = useState<
     ProjectPathResolution[]
   >([]);
 
+  const visibleSessions = useMemo(
+    () => sessionsOnConnectedMachines(sessions, remoteMachines),
+    [sessions, remoteMachines],
+  );
   const workspaceKey = useMemo(
     () =>
-      [...new Set(sessions.filter((session) => !session.machineId).map(projectPathOf))]
+      [...new Set(visibleSessions.filter((session) => !session.machineId).map(projectPathOf))]
         .sort()
         .join("\n"),
-    [sessions],
+    [visibleSessions],
   );
   useEffect(() => {
     if (!repoBridge || !workspaceKey) return;
@@ -52,8 +69,8 @@ export function useProjectModel(
   }, [repoBridge, workspaceKey]);
 
   const projectGroups = useMemo(
-    () => buildProjectGroups(sessions, projectResolutions),
-    [sessions, projectResolutions],
+    () => buildProjectGroups(visibleSessions, projectResolutions),
+    [visibleSessions, projectResolutions],
   );
   const activeProjectId = useMemo(
     () => resolveProjectSelection(selectedProjectId, projectGroups),
@@ -64,8 +81,8 @@ export function useProjectModel(
     [projectGroups, activeProjectId],
   );
   const filteredSessions = useMemo(
-    () => sessionsOfProject(sessions, projectGroups, activeProjectId),
-    [sessions, projectGroups, activeProjectId],
+    () => sessionsOfProject(visibleSessions, projectGroups, activeProjectId),
+    [visibleSessions, projectGroups, activeProjectId],
   );
   const projectOf = useMemo(() => {
     if (activeProjectId !== ALL_PROJECTS_ID || grouping === "status") return undefined;

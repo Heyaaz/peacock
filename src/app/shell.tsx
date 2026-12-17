@@ -983,6 +983,7 @@ export default function App() {
     selectedProjectId,
     sessionGrouping.grouping,
     sessionGrouping.collapsedProjects,
+    meshMachines,
   );
 
   const selectedTranscript = selectedId

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { AgentSession } from "../backend/types";
 import {
   isMachineLost,
   machineConnectionNotice,
+  sessionsOnConnectedMachines,
   type MachineConnectionEntry,
 } from "./machine-connection";
 
@@ -62,5 +64,46 @@ describe("machineConnectionNotice", () => {
     expect(machineConnectionNotice(machines, [undefined, "m-office", "m-home"])?.machineId).toBe("m-office");
     expect(machineConnectionNotice(machines, ["m-home", "m-office"])?.machineId).toBe("m-home");
     expect(machineConnectionNotice([home, ...machines.slice(1)], ["m-home", "m-office"])?.machineId).toBe("m-office");
+  });
+});
+
+describe("sessionsOnConnectedMachines", () => {
+  function session(id: string, machineId?: string): AgentSession {
+    return {
+      id,
+      title: id,
+      subtitle: "",
+      workspace: "/tmp/work",
+      runtime: "herdr",
+      status: "idle",
+      updatedAt: "now",
+      pinned: false,
+      unread: false,
+      accent: "#fff",
+      ownership: "gajae",
+      attachment: "attached",
+      ...(machineId ? { machineId } : {}),
+    };
+  }
+
+  it("keeps local sessions and sessions on connected machines", () => {
+    const local = session("local");
+    const remote = session("remote", "m-home");
+    expect(sessionsOnConnectedMachines([local, remote], [home])).toEqual([local, remote]);
+  });
+
+  it("hides remote sessions whose machine is not connected or is unknown", () => {
+    const local = session("local");
+    const waiting = session("waiting", "m-office");
+    const failed = session("failed", "m-failed");
+    const gone = session("gone", "m-gone");
+    const machines = [
+      patched(office, { status: "disconnected" }),
+      { id: "m-failed", name: "failed", status: "error" as const },
+      { id: "m-dialing", name: "dialing", status: "connecting" as const },
+    ];
+    expect(
+      sessionsOnConnectedMachines([local, waiting, failed, gone], machines).map((entry) => entry.id),
+    ).toEqual(["local"]);
   });
 });
