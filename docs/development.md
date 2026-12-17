@@ -45,8 +45,8 @@ Never put these credentials in the repository or the packaged application. A
 successful public release produces the portable pair:
 
 ```text
-release/Peacock-0.6.5-darwin-arm64/Peacock-0.6.5-darwin-arm64.zip
-release/Peacock-0.6.5-darwin-arm64/Peacock-0.6.5-darwin-arm64.zip.sha256
+release/Peacock-0.6.6-darwin-arm64/Peacock-0.6.6-darwin-arm64.zip
+release/Peacock-0.6.6-darwin-arm64/Peacock-0.6.6-darwin-arm64.zip.sha256
 ```
 
 Published version artifacts are immutable. Bump `package.json`,
@@ -63,7 +63,7 @@ points only at the installers.
 
 ```bash
 GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
-gh release create v0.6.5 release/Peacock-0.6.5-darwin-arm64/Peacock-0.6.5-darwin-arm64.zip*
+gh release create v0.6.6 release/Peacock-0.6.6-darwin-arm64/Peacock-0.6.6-darwin-arm64.zip*
 (cd packages/npm && npm publish)
 ```
 
