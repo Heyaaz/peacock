@@ -12,6 +12,7 @@ const args = process.argv.slice(2);
 const realStart = args.includes("--real-start");
 const browserMode = args.includes("--browser");
 const measure = args.includes("--measure");
+const steerMode = args.includes("--steer") ? "steer" : args.includes("--steer-omp") ? "steer-omp" : null;
 
 async function run(command, argv) {
   const { execFile } = await import("node:child_process");
@@ -57,6 +58,7 @@ const text = (role, value) => ({ role, content: [{ type: "text", text: value }] 
 send({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576 });
 let promptId = null;
 let promptMessage = "";
+let steerCount = 0;
 const assistant = { role: "assistant", content: [] };
 const finish = () => {
   send({ type: "message_start", messageId: "a1", message: assistant });
@@ -130,6 +132,33 @@ const responses = {
 createInterface({ input: process.stdin }).on("line", (line) => {
   let frame;
   try { frame = JSON.parse(line); } catch { return; }
+  if (frame.type === "prompt" && frame.message === "Native steer start") {
+    promptId = frame.id;
+    send({ type: "response", id: frame.id, command: "prompt", success: true, data: { agentInvoked: true } });
+    send({ type: "agent_start" });
+    send({ type: "message_start", messageId: "u1", message: text("user", frame.message) });
+    send({ type: "message_end", messageId: "u1", message: text("user", frame.message) });
+    return;
+  }
+  if (frame.type === "steer") {
+    steerCount += 1;
+    const id = "s" + steerCount;
+    const deliver = () => {
+      send({ type: "message_start", messageId: id, message: text("user", frame.message) });
+      send({ type: "message_end", messageId: id, message: text("user", frame.message) });
+    };
+    if (steerCount === 1) deliver();
+    send({ type: "response", id: frame.id, command: "steer", success: true, data: {} });
+    if (steerCount !== 1) setTimeout(deliver, 400);
+    if (steerCount === 2) setTimeout(() => {
+      send({ type: "message_start", messageId: "a1", message: assistant });
+      send({ type: "message_end", messageId: "a1", message: text("assistant", "NATIVE_STEER_OK") });
+      send({ type: "turn_end", message: { ...text("assistant", "NATIVE_STEER_OK"), stopReason: "stop" } });
+      send({ type: "agent_end" });
+      send({ type: "prompt_result", id: promptId, agentInvoked: true, status: "completed", sessionSettled: true });
+    }, 1500);
+    return;
+  }
   if (frame.type === "prompt") {
     if (frame.message === "/context") {
       send({ type: "command_output", text: "Context usage: 0 / 100000 tokens (0%)" });
@@ -412,7 +441,7 @@ const result = await new Promise((resolve) => {
       ...process.env,
       PEACOCK_NATIVE_SMOKE_DATA: tempDir,
       PEACOCK_NATIVE_SMOKE_URL: `http://127.0.0.1:${address.port}/report`,
-      PEACOCK_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : "chat",
+      PEACOCK_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : steerMode ?? "chat",
     };
     if (realStart) delete env.OMP_PATH;
     else env.OMP_PATH = fakeOmpPath;

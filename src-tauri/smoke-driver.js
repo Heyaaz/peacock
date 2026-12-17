@@ -94,6 +94,18 @@
         "new session button",
       );
       newSession.click();
+      const wantedAgent = mode === "steer-omp" ? "omp" : "gjc";
+      const radio = await waitFor(
+        () => document.querySelector(`form.new-session-dialog input[name="session-agent"][value="${wantedAgent}"]`),
+        5000,
+        "agent option",
+      ).catch(() => null);
+      if (radio && !radio.checked) radio.click();
+      await sleep(100);
+      const chatSurface = [...document.querySelectorAll("form.new-session-dialog .session-kind-switch button")]
+        .find((button) => button.textContent.trim() === "채팅");
+      if (chatSurface && chatSurface.getAttribute("aria-pressed") !== "true") chatSurface.click();
+      await sleep(100);
       const submit = await waitFor(
         () => {
           const dialog = document.querySelector("form.new-session-dialog");
@@ -123,12 +135,55 @@
       }
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
       if (!setter) throw new Error("textarea setter missing");
-      setter.call(composer, "Native smoke check");
-      composer.dispatchEvent(new Event("input", { bubbles: true }));
-      await sleep(50);
-      composer.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-      );
+      const type = async (value) => {
+        setter.call(composer, value);
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(50);
+        composer.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      };
+      if (mode === "steer" || mode === "steer-omp") {
+        const chips = () => [...document.querySelectorAll(".composer-queue-item")];
+        const chipFor = (value) => chips().find((chip) => chip.textContent.includes(value));
+        await type("Native steer start");
+        await waitFor(() => document.querySelector("button.send-button--stop:not([disabled])"), 10000, "running state");
+        const steps = [];
+        for (const index of [1, 2]) {
+          const value = `Native steer follow ${index}`;
+          await type(value);
+          const send = await waitFor(() => chipFor(value)?.querySelector("button.composer-queue-send"), 5000, `queued chip ${index}`);
+          const started = Date.now();
+          send.click();
+          const seen = [];
+          let cleared = 0;
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline) {
+            const chip = chipFor(value);
+            const label = chip ? (chip.querySelector("em")?.textContent || chip.className) : "none";
+            if (seen.at(-1) !== label) seen.push(label);
+            if (!chip) {
+              cleared += 1;
+              if (cleared >= 10) break;
+            } else cleared = 0;
+            await sleep(30);
+          }
+          steps.push({ value, states: seen, clearedAfterMs: Date.now() - started - 300, cleared: !chipFor(value) });
+        }
+        await waitFor(() => document.body.innerText.includes("NATIVE_STEER_OK"), 10000, "turn end");
+        await waitFor(() => document.querySelector("button.send-button--stop[disabled]"), 5000, "idle state");
+        await sleep(1500);
+        const stored = Object.keys(localStorage)
+          .filter((key) => key.startsWith("peacock.composer.queue."))
+          .map((key) => [key, localStorage.getItem(key)]);
+        const leftover = chips().map((chip) => chip.textContent);
+        const transcript = document.body.innerText;
+        const delivered = [1, 2].every((index) => transcript.includes(`Native steer follow ${index}`));
+        const ok = steps.every((step) => step.cleared) && leftover.length === 0 && delivered;
+        report(ok ? "pass" : "fail", JSON.stringify({ mode, steps, leftover, stored, delivered, text: transcript.slice(0, 1500) }));
+        return;
+      }
+      await type("Native smoke check");
       let approved = false;
       const deadline = Date.now() + 30000;
       while (Date.now() < deadline) {
