@@ -81,6 +81,15 @@ describe("TerminalSessionPane", () => {
     expect(container.querySelector(".chat-header__actions")).toBeNull();
   });
 
+  it("shows the folder the agent works in and that folder's branch instead of the workspace's", async () => {
+    const container = await render({
+      session: row({ currentDirectory: { path: "/work/repo/app-297", branch: "feat/297" } }),
+      git: git("main"),
+    });
+    const chips = [...container.querySelectorAll(".chat-branch")].map((chip) => chip.textContent);
+    expect(chips).toEqual(["Claude Code · repo", "app-297", "feat/297"]);
+  });
+
   it("shows the agent's own mark in the header", async () => {
     const container = await render({ session: row({ agentKind: "claude" }) });
     expect(container.querySelector('.header-avatar [data-agent="claude"]')).not.toBeNull();

@@ -10,6 +10,7 @@ import type {
   MessageDelivery,
   MessageInput,
   SessionCapabilities,
+  SessionDirectory,
   SessionRemovalResult,
   SessionStatus,
   ToolActivity,
@@ -297,6 +298,7 @@ export class TerminalAgentController {
   private readonly facts = new Map<string, TerminalFacts>();
   private readonly statuses = new Map<string, SessionStatus>();
   private readonly unread = new Set<string>();
+  private readonly directories = new Map<string, SessionDirectory>();
   private readonly revisions = new Map<string, number>();
   private readonly ending = new Set<string>();
   private readonly killing = new Set<string>();
@@ -340,6 +342,7 @@ export class TerminalAgentController {
       emit: (event) => this.emit(event),
       overlay: (sessionId) => this.approvals.overlay(sessionId),
       onRows: (sessionId, rows) => this.approvals.noteRows(sessionId, rows),
+      onDirectory: (sessionId, cwd) => this.noteDirectory(sessionId, cwd),
       ...(options.transcripts?.pollMs !== undefined ? { pollMs: options.transcripts.pollMs } : {}),
       ...(options.transcripts?.initialBytes !== undefined ? { initialBytes: options.transcripts.initialBytes } : {}),
       log: (message, error) => this.log(message, error),
@@ -431,6 +434,7 @@ export class TerminalAgentController {
       surfaces: agent.chatRuntime ? ["terminal"] : [...agent.surfaces],
       capabilities: this.capabilities(record),
       ...(record.worktree ? { worktree: { ...record.worktree } } : {}),
+      ...(this.directories.has(record.id) ? { currentDirectory: { ...this.directories.get(record.id)! } } : {}),
       ...(record.machineId ? { machineId: record.machineId } : {}),
       ...(record.machineName ? { machineName: record.machineName } : {}),
       ...(record.terminalAddress ? { terminalAddress: record.terminalAddress } : {}),
@@ -464,6 +468,7 @@ export class TerminalAgentController {
     this.statuses.delete(sessionId);
     this.revisions.delete(sessionId);
     this.unread.delete(sessionId);
+    this.directories.delete(sessionId);
     this.ending.delete(sessionId);
     this.killing.delete(sessionId);
     this.generations.delete(sessionId);
@@ -1216,7 +1221,10 @@ export class TerminalAgentController {
     const previousStatus = this.statuses.get(sessionId);
     const changed = previousStatus !== status || offerChanged;
     this.statuses.set(sessionId, status);
-    if (previousStatus !== status) this.options.reportStatus?.(sessionId, status);
+    if (previousStatus !== status) {
+      this.options.reportStatus?.(sessionId, status);
+      void this.refreshDirectoryBranch(sessionId);
+    }
     if (changed) this.revisions.set(sessionId, (this.revisions.get(sessionId) ?? 0) + 1);
     if (activity) this.unread.add(sessionId);
     if (changed || activity) this.emitUpdated(sessionId);
@@ -1228,6 +1236,33 @@ export class TerminalAgentController {
         unread: true,
         category: activity,
       });
+  }
+
+  private noteDirectory(sessionId: string, cwd: string): void {
+    const record = this.options.get(sessionId);
+    if (!record) return;
+    const path = resolvePosixPath(cwd);
+    if (path === resolvePosixPath(record.workspace)) {
+      if (this.directories.delete(sessionId)) this.emitUpdated(sessionId);
+      return;
+    }
+    if (this.directories.get(sessionId)?.path === path) return;
+    this.directories.set(sessionId, { path });
+    this.emitUpdated(sessionId);
+    void this.refreshDirectoryBranch(sessionId);
+  }
+
+  private async refreshDirectoryBranch(sessionId: string): Promise<void> {
+    const known = this.directories.get(sessionId);
+    if (!known) return;
+    const branch = await this.options.git.status(known.path).then(
+      (status) => status.branch || undefined,
+      () => undefined,
+    );
+    const current = this.directories.get(sessionId);
+    if (current?.path !== known.path || current.branch === branch) return;
+    this.directories.set(sessionId, { path: known.path, ...(branch ? { branch } : {}) });
+    this.emitUpdated(sessionId);
   }
 
   private emitUpdated(sessionId: string): void {

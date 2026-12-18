@@ -5,6 +5,7 @@ import type { AgentSession } from "../backend/types";
 import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { PanelToggleButton } from "./panel-launcher";
+import { sessionBranch, sessionDirectoryLabel } from "./session-directory";
 import { TerminalView } from "./terminal-view";
 
 export type SplitDirection = "none" | "horizontal" | "vertical";
@@ -128,7 +129,8 @@ function TerminalSessionPaneView({
     writeSplitRatio(DEFAULT_SPLIT_RATIO);
   }, []);
 
-  const branch = git?.branch || session.worktree?.branch;
+  const here = session.currentDirectory;
+  const branch = sessionBranch(session, git?.branch);
   const showPanel = changedFiles && diffOpen;
   const hasActions = Boolean(splitEnabled || onTogglePanels);
 
@@ -151,8 +153,13 @@ function TerminalSessionPaneView({
               <span className="chat-branch" title={session.workspace}>
                 {session.subtitle}
               </span>
+              {here && (
+                <span className="chat-branch" title={t`에이전트가 작업 중인 폴더: ${here.path}`}>
+                  {sessionDirectoryLabel(session.workspace, here.path)}
+                </span>
+              )}
               {branch && (
-                <span className="chat-branch" title={t`${git?.workspace ?? session.workspace}의 현재 Git 브랜치`}>
+                <span className="chat-branch" title={t`${here?.path ?? git?.workspace ?? session.workspace}의 현재 Git 브랜치`}>
                   <GitBranch size={11} />
                   {branch}
                 </span>

@@ -460,6 +460,22 @@ describe("TerminalAgentController approvals", () => {
 });
 
 describe("TerminalAgentController transcripts", () => {
+  it("shows the folder the agent moved into with that folder's branch, and drops it back at the workspace", async () => {
+    const f = fixture([claudeRecord("terminal-a", { transcriptPath: "/claude/work/ref-1.jsonl" })]);
+    vi.mocked(f.git.status).mockImplementation(async (workspace: string) => ({ ...statusSnapshot(workspace === "/work/app-297" ? "feat/297" : "main"), workspace }));
+    const at = (cwd: string, uuid: string) =>
+      line({ parentUuid: null, ...common, cwd, type: "user", message: { role: "user", content: uuid }, uuid, timestamp: AT });
+    f.files.set("/claude/work/ref-1.jsonl", at("/work", "u1") + at("/work/app-297/", "u2"));
+    await f.controller.getTranscriptPage("terminal-a");
+    await vi.waitFor(() => expect(f.rowOf("terminal-a").currentDirectory).toEqual({ path: "/work/app-297", branch: "feat/297" }));
+    expect(f.git.status).toHaveBeenCalledWith("/work/app-297");
+
+    f.files.set("/claude/work/ref-1.jsonl", at("/work", "u1") + at("/work/app-297/", "u2") + at("/work", "u3"));
+    await f.controller.getTranscriptPage("terminal-a");
+    expect(f.rowOf("terminal-a").currentDirectory).toBeUndefined();
+    f.controller.dispose();
+  });
+
   it("reads the Claude Code transcript and reports what it appends", async () => {
     vi.useFakeTimers();
     const f = fixture([claudeRecord("terminal-a", { transcriptPath: "/claude/work/ref-1.jsonl" })], { transcripts: { pollMs: 50 } });

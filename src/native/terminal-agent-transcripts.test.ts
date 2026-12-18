@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { TerminalTranscripts, type TranscriptChunk, type TranscriptLocation } from "./terminal-agent-transcripts";
+import { TerminalTranscripts, lastTranscriptCwd, type TranscriptChunk, type TranscriptLocation } from "./terminal-agent-transcripts";
 
 function claudeLine(uuid: string, text: string): string {
   return (
@@ -130,5 +130,32 @@ describe("TerminalTranscripts LRU retention", () => {
 
     transcripts.dispose();
     expect(forgot).toEqual(["s1", "s2"]);
+  });
+
+  it("passes on the working folder the native sync reports", async () => {
+    const seen: Array<[string, string]> = [];
+    const transcripts = new TerminalTranscripts({
+      locate: async () => ({ format: "claude", path: "/home/u/.claude/projects/w/s.jsonl" }),
+      read: vi.fn(),
+      syncNative: async () => ({ changed: true, revision: "r1", items: [], cwd: "/w/app" }),
+      emit: () => undefined,
+      onDirectory: (sessionId, cwd) => seen.push([sessionId, cwd]),
+    });
+    await transcripts.page("s1");
+    expect(seen).toEqual([["s1", "/w/app"]]);
+    transcripts.dispose();
+  });
+});
+
+describe("lastTranscriptCwd", () => {
+  it("takes the last main-thread cwd and skips side chains and lines without one", () => {
+    const text = [
+      JSON.stringify({ type: "user", cwd: "/w" }),
+      JSON.stringify({ type: "user", cwd: "/w/app \"x\"" }),
+      JSON.stringify({ type: "user", isSidechain: true, cwd: "/elsewhere" }),
+      JSON.stringify({ type: "summary" }),
+    ].join("\n");
+    expect(lastTranscriptCwd(text)).toBe('/w/app "x"');
+    expect(lastTranscriptCwd(JSON.stringify({ type: "user" }))).toBeUndefined();
   });
 });

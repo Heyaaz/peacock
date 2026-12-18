@@ -387,6 +387,11 @@ export function parseSessionWorkLink(value: unknown): SessionWorkLink | undefine
   return undefined;
 }
 
+export interface SessionDirectory {
+  path: string;
+  branch?: string;
+}
+
 export interface AgentSession {
   id: string;
   title: string;
@@ -415,6 +420,7 @@ export interface AgentSession {
   ownership: SessionOwnership;
   attachment: SessionAttachment;
   worktree?: ManagedWorktree;
+  currentDirectory?: SessionDirectory;
   machineId?: string;
   machineName?: string;
   terminalAddress?: string;

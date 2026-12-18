@@ -670,6 +670,7 @@ pub(crate) struct ClaudeTranscriptParser {
     pending: HashMap<String, String>,
     last_prompt: Option<LastPrompt>,
     compacted_tokens: f64,
+    cwd: Option<String>,
 }
 
 impl ClaudeTranscriptParser {
@@ -679,7 +680,12 @@ impl ClaudeTranscriptParser {
             pending: HashMap::new(),
             last_prompt: None,
             compacted_tokens: 0.0,
+            cwd: None,
         }
+    }
+
+    pub(crate) fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
     }
 
     #[cfg(test)]
@@ -705,6 +711,11 @@ impl ClaudeTranscriptParser {
         let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(trimmed) else {
             return;
         };
+        if entry.get("isSidechain").and_then(Value::as_bool) != Some(true) {
+            if let Some(cwd) = entry.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+                self.cwd = Some(cwd.to_string());
+            }
+        }
         self.fold(&entry);
     }
 
@@ -1896,6 +1907,13 @@ impl AnyParser {
         }
     }
 
+    fn cwd(&self) -> Option<&str> {
+        match self {
+            Self::Claude(parser) => parser.cwd(),
+            Self::Omp(_) => None,
+        }
+    }
+
     fn items(&self) -> Vec<Value> {
         match self {
             Self::Claude(parser) => parser.items(),
@@ -2024,11 +2042,15 @@ pub(crate) fn sync_terminal_transcript(home: &Path, request: &Value) -> Result<V
     }
     let revision = format!("{location_key}:{identity}:{}", follower.offset);
     let result = if changed {
-        json!({
+        let mut value = json!({
             "changed": true,
             "revision": revision,
             "items": follower.parser.items(),
-        })
+        });
+        if let Some(cwd) = follower.parser.cwd() {
+            value["cwd"] = Value::String(cwd.to_string());
+        }
+        value
     } else {
         json!({
             "changed": false,
@@ -2679,6 +2701,19 @@ mod tests {
         assert_eq!(r3["changed"], json!(true));
         assert_eq!(r3["items"].as_array().unwrap().len(), 2);
         assert_eq!(r3["items"][1]["content"], json!("world"));
+        assert!(r3.get("cwd").is_none());
+
+        let moved = line(json!({
+            "parentUuid": "a1", "isSidechain": false, "type": "user", "cwd": "/work/app-297",
+            "message": {"role": "user", "content": "next"}, "uuid": "u2", "timestamp": AT
+        }));
+        let side = line(json!({
+            "parentUuid": "u2", "isSidechain": true, "type": "user", "cwd": "/elsewhere",
+            "message": {"role": "user", "content": "side"}, "uuid": "s1", "timestamp": AT
+        }));
+        fs::write(&file, format!("{first}{second}{moved}{side}")).unwrap();
+        let r4 = sync_terminal_transcript(&home, &req).unwrap();
+        assert_eq!(r4["cwd"], json!("/work/app-297"));
 
         forget_terminal_transcript("te-1");
         let _ = fs::remove_dir_all(home);

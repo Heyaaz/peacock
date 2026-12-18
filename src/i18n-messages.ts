@@ -87,6 +87,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "{0}에게 메시지 보내기": "Send a message to {0}",
   "{0}에서 포크": "Fork at {0}",
   "{0}의 현재 Git 브랜치": "Git branch in {0}",
+  "에이전트가 작업 중인 폴더: {0}": "Folder the agent is working in: {0}",
   "{0}천": "{0}k",
   "{0}초 남음": "{0}s left",
   "· 세션": "· Session",

@@ -45,6 +45,24 @@ const PARSERS: Record<TranscriptFormat, (sessionId: string) => TranscriptParser>
   omp: createOmpTranscriptParser,
 };
 
+const CWD_FIELD = /"cwd":"((?:[^"\\]|\\.)*)"/u;
+
+export function lastTranscriptCwd(text: string): string | undefined {
+  let found: string | undefined;
+  for (const line of text.split("\n")) {
+    if (line.includes('"isSidechain":true')) continue;
+    const match = CWD_FIELD.exec(line);
+    if (!match) continue;
+    try {
+      const cwd = JSON.parse(`"${match[1]}"`) as unknown;
+      if (typeof cwd === "string" && cwd) found = cwd;
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
+
 function locationKey(location: TranscriptLocation | undefined): string | undefined {
   if (!location) return undefined;
   if ("path" in location) return `${location.format}:${location.path}`;
@@ -57,6 +75,7 @@ export class TranscriptFollower {
   private identity: string | undefined;
   private offset = 0;
   private torn = false;
+  private latestCwd: string | undefined;
   readonly sessionId: string;
   private readonly reader: TranscriptReader;
   private readonly initialBytes: number;
@@ -97,6 +116,10 @@ export class TranscriptFollower {
     return this.parser.items();
   }
 
+  cwd(): string | undefined {
+    return this.latestCwd;
+  }
+
   revision(): string | undefined {
     return this.identity === undefined
       ? undefined
@@ -108,6 +131,7 @@ export class TranscriptFollower {
     this.identity = undefined;
     this.offset = 0;
     this.torn = false;
+    this.latestCwd = undefined;
     this.parser = PARSERS[location?.format ?? "claude"](this.sessionId);
   }
 
@@ -131,6 +155,7 @@ export class TranscriptFollower {
       }
       if (text) {
         this.parser.write(text);
+        if (location.format === "claude") this.latestCwd = lastTranscriptCwd(text) ?? this.latestCwd;
         consumed = true;
       }
     }
@@ -143,6 +168,7 @@ export interface NativeTranscriptSync {
   missing?: boolean;
   revision?: string;
   items?: TranscriptItem[];
+  cwd?: string;
 }
 
 export type NativeTranscriptSyncer = (
@@ -158,6 +184,7 @@ export interface TerminalTranscriptsOptions {
   emit(event: AgentEvent): void;
   overlay?(sessionId: string): ApprovalOverlay[];
   onRows?(sessionId: string, rows: readonly TranscriptItem[]): void;
+  onDirectory?(sessionId: string, cwd: string): void;
   pollMs?: number;
   initialBytes?: number;
   maxRetainedUnwatched?: number;
@@ -393,6 +420,7 @@ export class TerminalTranscripts {
               readChanged = true;
               this.nativeState.set(sessionId, { revision: synced.revision, items: synced.items });
               rawItems = synced.items;
+              if (synced.cwd) this.options.onDirectory?.(sessionId, synced.cwd);
             } else {
               const items = previous?.items ?? [];
               this.nativeState.set(sessionId, { revision: synced.revision ?? previous?.revision, items });
@@ -409,6 +437,8 @@ export class TerminalTranscripts {
         }
         readChanged = await follower.sync(location);
         rawItems = follower.items();
+        const cwd = follower.cwd();
+        if (readChanged && cwd) this.options.onDirectory?.(sessionId, cwd);
       }
       if (readChanged) this.options.onRows?.(sessionId, rawItems);
       const version = this.overlayVersions.get(sessionId) ?? 0;

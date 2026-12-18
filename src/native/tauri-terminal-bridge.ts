@@ -779,6 +779,7 @@ export function createTauriTerminalBridge(
           ...(record.missing === true ? { missing: true } : {}),
           ...(typeof record.revision === "string" ? { revision: record.revision } : {}),
           ...(Array.isArray(record.items) ? { items: record.items as TranscriptItem[] } : {}),
+          ...(typeof record.cwd === "string" && record.cwd ? { cwd: record.cwd } : {}),
         };
       } catch {
         return undefined;

@@ -6,6 +6,7 @@ import { t } from "../i18n";
 import { AgentMark } from "./agent-mark";
 import { statusLabel } from "./format";
 import { PanelToggleButton } from "./panel-launcher";
+import { sessionBranch, sessionDirectoryLabel } from "./session-directory";
 
 interface ChatHeaderProps {
   selectedSession: AgentSession;
@@ -58,14 +59,21 @@ function ChatHeaderView({
               {selectedSession.subtitle}
             </span>
           )}
-          {(selectedGit?.branch ||
-            selectedSession.worktree?.branch) && (
+          {selectedSession.currentDirectory && (
             <span
               className="chat-branch"
-              title={t`${selectedGit?.workspace ?? selectedSession.workspace}의 현재 Git 브랜치`}
+              title={t`에이전트가 작업 중인 폴더: ${selectedSession.currentDirectory.path}`}
+            >
+              {sessionDirectoryLabel(selectedSession.workspace, selectedSession.currentDirectory.path)}
+            </span>
+          )}
+          {sessionBranch(selectedSession, selectedGit?.branch) && (
+            <span
+              className="chat-branch"
+              title={t`${selectedSession.currentDirectory?.path ?? selectedGit?.workspace ?? selectedSession.workspace}의 현재 Git 브랜치`}
             >
               <GitBranch size={11} />
-              {selectedGit?.branch || selectedSession.worktree?.branch}
+              {sessionBranch(selectedSession, selectedGit?.branch)}
             </span>
           )}
         </small>
