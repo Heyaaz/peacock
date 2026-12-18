@@ -42,6 +42,14 @@ function hasBlockingOverlay(): boolean {
   );
 }
 
+export const BROWSER_FIT_WIDTH = 390;
+const BROWSER_FIT_MIN_ZOOM = 0.5;
+
+export function browserFitZoom(width: number): number {
+  if (width >= BROWSER_FIT_WIDTH) return 1;
+  return Math.max(BROWSER_FIT_MIN_ZOOM, Math.floor((width / BROWSER_FIT_WIDTH) * 100) / 100);
+}
+
 function buildAgentConnectionSnippet(grant: BrowserPaneIssuedGrant, url: string): string {
   return [
     `# Peacock Scoped Browser Pane CDP (${url || "about:blank"})`,
@@ -168,6 +176,7 @@ export function BrowserPane({
     const el = hostRef.current;
     if (!el || !bridge) return;
 
+    let appliedZoom: number | undefined;
     const syncBounds = (): void => {
       if (hasBlockingOverlay()) {
         void bridge.hide(paneId);
@@ -178,12 +187,19 @@ export function BrowserPane({
         void bridge.hide(paneId);
         return;
       }
-      void bridge.show(paneId, resolvedUrl, {
-        x: rect.left,
-        y: rect.top,
-        width: rect.width,
-        height: rect.height,
-      });
+      const zoom = browserFitZoom(rect.width);
+      void bridge
+        .show(paneId, resolvedUrl, {
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+        })
+        .then(() => {
+          if (zoom === appliedZoom) return;
+          appliedZoom = zoom;
+          return bridge.command(paneId, { kind: "zoom", factor: zoom });
+        });
     };
 
     syncBounds();

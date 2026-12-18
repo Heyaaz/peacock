@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPaneState } from "../../shared/mesh-ipc";
-import { BrowserPane } from "./browser-pane";
+import { BROWSER_FIT_WIDTH, BrowserPane, browserFitZoom } from "./browser-pane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -242,5 +242,40 @@ describe("the browser pane's address bar", () => {
     pageState({ url: "http://a.test/" });
     await type(address(container), "https://typed.test");
     expect(container.querySelector('.browser-pane__address [role="img"]')).toBeNull();
+  });
+});
+
+describe("the browser pane's fit to its width", () => {
+  it("keeps 100% from the fit width up and shrinks the page below it, never under half", () => {
+    expect(browserFitZoom(BROWSER_FIT_WIDTH)).toBe(1);
+    expect(browserFitZoom(800)).toBe(1);
+    expect(browserFitZoom(300)).toBe(0.76);
+    expect(browserFitZoom(100)).toBe(0.5);
+  });
+
+  it("zooms the page to fit a narrow pane and sends the zoom again only when it changes", async () => {
+    let width = 300;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ left: 0, top: 0, width, height: 600, right: width, bottom: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect,
+    );
+    try {
+      await render();
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(commands().filter((command) => (command as { kind: string }).kind === "zoom")).toEqual([
+        { kind: "zoom", factor: 0.76 },
+      ]);
+      width = 900;
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(commands().filter((command) => (command as { kind: string }).kind === "zoom")).toEqual([
+        { kind: "zoom", factor: 0.76 },
+        { kind: "zoom", factor: 1 },
+      ]);
+    } finally {
+      rect.mockRestore();
+    }
   });
 });
