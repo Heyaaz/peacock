@@ -1241,7 +1241,7 @@ export class AntigravityAcpController {
   async cycleThinking(sessionId: string): Promise<string | undefined> {
     const chat = this.chatFor(sessionId);
     const option = chat.configs.find((entry) => entry.category === "thought_level" || entry.id === "thinking");
-    if (!option || option.type !== "select") throw unsupported(this.profile.label, "the thinking setting", sessionId);
+    if (!option || option.type !== "select") return undefined;
     const values = (option.options ?? []).flatMap((value) => ("group" in value ? value.options : [value]));
     const current = typeof option.currentValue === "string" ? option.currentValue : undefined;
     const at = values.findIndex((value) => value.value === current);

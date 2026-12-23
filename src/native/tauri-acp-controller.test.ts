@@ -77,6 +77,7 @@ class FakeProcess implements AcpProcess {
   readonly cancels: unknown[] = [];
   holdPrompts = false;
   failLoad = false;
+  configAfterSet: unknown[] = CONFIG;
   abandonPermission = false;
   lastSessionId = "acp-session-1";
   private nextSession = 1;
@@ -212,7 +213,7 @@ class FakeProcess implements AcpProcess {
       return;
     }
     if (method === "session/set_config_option") {
-      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: CONFIG } });
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: this.configAfterSet } });
       return;
     }
     if (method === "session/set_mode") {
@@ -509,6 +510,30 @@ describe("AntigravityAcpController", () => {
         (item) => item.kind === "notice" && item.content.includes("max") && item.content.includes("high"),
       ),
     ).toBe(true);
+    controller.dispose();
+  });
+
+  it("reports no thinking level instead of failing when the model offers none", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      agentKind: "antigravity",
+      title: "chat",
+      isolation: "workspace",
+    });
+    await controller.refreshSessionContext(created.id);
+    processes[0]!.configAfterSet = CONFIG.filter((option) => option.id !== "thought_level");
+    await controller.setSessionConfig(created.id, "model", "gemini-pro-orchestrator");
+
+    await expect(controller.cycleThinking(created.id)).resolves.toBeUndefined();
+    expect(
+      processes[0]!.writes.some(
+        (write) =>
+          write.method === "session/set_config_option" &&
+          (write.params as { configId?: string } | undefined)?.configId === "thought_level",
+      ),
+    ).toBe(false);
     controller.dispose();
   });
 
