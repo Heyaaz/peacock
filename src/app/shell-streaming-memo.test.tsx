@@ -435,7 +435,7 @@ describe("session shortcuts from the main process", () => {
     expect(shownSession()).toBe("s-1");
   });
 
-  it("keeps the reason a link was refused until it is closed, and closes it from its labelled button", async () => {
+  it("lets the reason a link was refused go by itself after three seconds", async () => {
     await mountApp();
     vi.useFakeTimers();
     try {
@@ -443,14 +443,24 @@ describe("session shortcuts from the main process", () => {
         shortcut!({ type: "invalidLink", reason: { kind: "path", path: "/no/such/folder" } }),
       );
       expect(host!.querySelector(".app-toast--error")?.getAttribute("role")).toBe("alert");
-      expect(notice()).toContain("/no/such/folder");
-
       await act(async () => {
-        vi.advanceTimersByTime(60_000);
+        vi.advanceTimersByTime(2_999);
       });
+      expect(notice()).toContain("/no/such/folder");
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(notice()).toBeNull();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("closes the reason a link was refused from its labelled button", async () => {
+    await mountApp();
+    await act(async () =>
+      shortcut!({ type: "invalidLink", reason: { kind: "path", path: "/no/such/folder" } }),
+    );
     expect(notice()).toContain("/no/such/folder");
 
     const close = host!.querySelector<HTMLButtonElement>(".app-toast__close")!;
@@ -482,7 +492,7 @@ describe("session shortcuts from the main process", () => {
       expect(host!.querySelector(".app-toast--error")).toBeNull();
 
       await act(async () => {
-        vi.advanceTimersByTime(4_499);
+        vi.advanceTimersByTime(2_999);
       });
       expect(notice()).not.toBeNull();
       await act(async () => {
@@ -509,13 +519,13 @@ describe("session shortcuts from the main process", () => {
       expect(notice()).toBe("현재 모델은 추론 effort 전환을 지원하지 않습니다.");
 
       await act(async () => {
-        vi.advanceTimersByTime(4_500);
+        vi.advanceTimersByTime(3_000);
       });
       expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
       expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
 
       await act(async () => {
-        vi.advanceTimersByTime(4_499);
+        vi.advanceTimersByTime(2_999);
       });
       expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
       await act(async () => {

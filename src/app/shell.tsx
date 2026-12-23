@@ -312,7 +312,7 @@ export default function App() {
   const dismissAppNotice = useCallback(() => setAppNotice(""), []);
   useNoticeLifetime(appNotice, dismissAppNotice);
   const shownNotices = routeAppMessages(appError, appNotice);
-  useNoticeLifetime(shownNotices.noticeIsError ? appError : "", dismissAppError);
+  useNoticeLifetime(shownNotices.error || (shownNotices.noticeIsError ? appError : ""), dismissAppError);
   const exportSessionHtml = useCallback(
     (session: AgentSession) => {
       if (!backend.exportSessionHtml) return;

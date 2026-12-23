@@ -47,7 +47,7 @@ describe("switching the thinking level", () => {
     expect(setAppError).not.toHaveBeenCalled();
   });
 
-  it("keeps a failure until it is closed", async () => {
+  it("reports a failure as an error", async () => {
     const { actions, setAppError, setAppNotice } = sessionActions(async () => {
       throw new Error("연결이 끊겼습니다");
     });

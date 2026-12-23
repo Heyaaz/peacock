@@ -11,9 +11,9 @@ describe("how a notice is told to a screen reader", () => {
   });
 });
 
-describe("how long an announcement stays", () => {
-  it("is what every message had before errors were told apart", () => {
-    expect(NOTICE_LIFETIME_MS).toBe(4_500);
+describe("how long a notice stays", () => {
+  it("is three seconds, for an error and an announcement alike", () => {
+    expect(NOTICE_LIFETIME_MS).toBe(3_000);
   });
 });
 
