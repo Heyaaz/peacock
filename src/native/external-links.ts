@@ -10,6 +10,17 @@ function externalUrl(raw: unknown, base: string): string | undefined {
   }
 }
 
+function replacesApp(raw: string | null, base: string): boolean {
+  if (raw === null || raw.startsWith("#")) return false;
+  try {
+    const url = new URL(raw, base);
+    const app = new URL(base);
+    return url.protocol === app.protocol && url.host === app.host;
+  } catch {
+    return false;
+  }
+}
+
 export function installExternalLinks(target: Window, open: (url: string) => Promise<void>): () => void {
   const originalOpen = target.open;
   const launch = (url: string): void => {
@@ -27,8 +38,12 @@ export function installExternalLinks(target: Window, open: (url: string) => Prom
     if (event.defaultPrevented || event.button !== 0) return;
     const element = event.target instanceof Element ? event.target.closest("a[href]") : null;
     if (!(element instanceof HTMLAnchorElement)) return;
-    const external = externalUrl(element.getAttribute("href"), target.location.href);
-    if (!external) return;
+    const href = element.getAttribute("href");
+    const external = externalUrl(href, target.location.href);
+    if (!external) {
+      if (!element.hasAttribute("download") && replacesApp(href, target.location.href)) event.preventDefault();
+      return;
+    }
     event.preventDefault();
     launch(external);
   };

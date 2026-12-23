@@ -32,6 +32,19 @@ describe("installExternalLinks", () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it("never lets a relative link replace the app, but keeps downloads", () => {
+    const open = vi.fn(async () => undefined);
+    dispose = installExternalLinks(window, open);
+    document.body.innerHTML = '<a id="doc" href="docs/PLAN.md">d</a><a id="save" href="docs/PLAN.md" download>s</a>';
+    const doc = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("doc")!.dispatchEvent(doc);
+    const save = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("save")!.dispatchEvent(save);
+    expect(doc.defaultPrevented).toBe(true);
+    expect(save.defaultPrevented).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("ignores non-web schemes and insecure HTTP links", () => {
     const open = vi.fn(async () => undefined);
     dispose = installExternalLinks(window, open);

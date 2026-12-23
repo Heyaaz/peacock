@@ -1,5 +1,6 @@
 import ReactMarkdown from "react-markdown";
 import { streamingMarkdownState } from "../transcript-utils";
+import { MarkdownLink, markdownUrlTransform } from "./markdown-link";
 import { MARKDOWN_REMARK_PLUGINS } from "./markdown-plugins";
 import { isValidElement, memo, useRef } from "react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
@@ -50,10 +51,12 @@ function codeBlockView(
 }
 
 const MARKDOWN_COMPONENTS = {
+  a: MarkdownLink,
   pre: (props: ComponentPropsWithoutRef<"pre">) => codeBlockView(props, true),
 };
 
 const STREAMING_MARKDOWN_COMPONENTS = {
+  a: MarkdownLink,
   pre: (props: ComponentPropsWithoutRef<"pre">) => codeBlockView(props, false),
 };
 
@@ -68,6 +71,7 @@ export const MarkdownBody = memo(function MarkdownBody({
     <CardBoundary name="markdown" resetKeys={[children]} fallback={<PlainTextFallback text={children} />}>
       <ReactMarkdown
         remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+        urlTransform={markdownUrlTransform}
         components={streaming ? STREAMING_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
       >
         {children}

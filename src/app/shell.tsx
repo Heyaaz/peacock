@@ -109,6 +109,8 @@ import { useMessageDelivery } from "./use-message-delivery";
 import { useSendMessage } from "./use-send-message";
 import { SubagentStrip, SubagentsPanel, TurnStatusLine } from "./turn-status";
 import { LiveSubagentToolsContext, NO_LIVE_SUBAGENT_TOOLS } from "./live-subagent-tools";
+import { OpenFileLinkContext, pathInWorkspace } from "./markdown-link";
+import { resolveTerminalFilePath } from "../doriterm/terminal/file-links";
 import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
 import { detectRepeatedCalls } from "./repeated-calls";
@@ -1635,6 +1637,34 @@ export default function App() {
     setBrowserOpen(false);
     setFilesPane({ open: true, sessionId: session.id, rootLabel: directoryName(session.workspace) });
   }, []);
+  const linkSessionId = selectedSession?.id;
+  const linkWorkspace = selectedSession?.workspace;
+  const linkMachineId = selectedSession?.machineId;
+  const linkMachineName = selectedSession?.machineName;
+  const openTranscriptFile = useMemo(() => {
+    if (linkSessionId === undefined || linkWorkspace === undefined) return null;
+    if (window.agentControlDesktop?.mesh)
+      return (path: string): void => {
+        setLauncherOpen(false);
+        openFilePathInViewer(
+          resolveTerminalFilePath(path, linkWorkspace),
+          linkWorkspace,
+          linkMachineId,
+          linkMachineName,
+        );
+      };
+    if (!backend.readSessionFile || !backend.listSessionFiles || linkMachineId) return null;
+    return (path: string): void => {
+      setLauncherOpen(false);
+      setBrowserOpen(false);
+      setFilesPane({
+        open: true,
+        sessionId: linkSessionId,
+        rootLabel: directoryName(linkWorkspace),
+        filePath: pathInWorkspace(path, linkWorkspace),
+      });
+    };
+  }, [backend, linkMachineId, linkMachineName, linkSessionId, linkWorkspace, openFilePathInViewer]);
   const openDiffPanel = useCallback((): void => {
     setLauncherOpen(false);
     setDiffOpen(true);
@@ -2182,6 +2212,7 @@ export default function App() {
         />
       ) : terminalSession ? null : selectedSession ? (
         <LiveSubagentToolsContext.Provider value={liveSubagentTools}>
+        <OpenFileLinkContext.Provider value={openTranscriptFile}>
         <main className="workspace" data-surface={viewSurface}>
           <ChatHeader
             selectedSession={selectedSession}
@@ -2600,6 +2631,7 @@ export default function App() {
             )}
           </div>
         </main>
+        </OpenFileLinkContext.Provider>
         </LiveSubagentToolsContext.Provider>
       ) : (
         <main

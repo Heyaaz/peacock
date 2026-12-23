@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
@@ -19,6 +19,7 @@ import type {
   RemoteFileListResult,
 } from "../../shared/mesh-ipc";
 import { t } from "../i18n";
+import { OpenFileLinkContext, resolveLinkedFile } from "./markdown-link";
 import { PanelListButton } from "./panel-launcher";
 import { writeClipboard } from "./remote-access";
 import { MarkdownBody } from "./transcript-markdown";
@@ -117,6 +118,17 @@ export function FileViewerPane({
       }
     },
     [bridge, machineId, source],
+  );
+
+  const selectedPath = selectedFile?.path;
+  const openLinkedFile = useMemo(
+    () =>
+      selectedPath === undefined
+        ? null
+        : (path: string): void => {
+            void loadFile(resolveLinkedFile(path, selectedPath.replace(/[^\\/]*$/u, "")));
+          },
+    [loadFile, selectedPath],
   );
 
   useEffect(() => {
@@ -379,7 +391,9 @@ export function FileViewerPane({
                 )}
                 {(mdMode === "preview" || mdMode === "split") && (
                   <div className="file-pane__md-preview">
-                    <MarkdownBody>{selectedFile.text ?? ""}</MarkdownBody>
+                    <OpenFileLinkContext.Provider value={openLinkedFile}>
+                      <MarkdownBody>{selectedFile.text ?? ""}</MarkdownBody>
+                    </OpenFileLinkContext.Provider>
                   </div>
                 )}
               </div>
