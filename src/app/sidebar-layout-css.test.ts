@@ -34,6 +34,16 @@ describe("the sidebar's column", () => {
   });
 });
 
+describe("the phone layout", () => {
+  it("puts the conversation in the only column, not in a second one beside an empty first", async () => {
+    const source = await css;
+    const phone = source.match(/@media \(max-width: 560px\) \{\s*\.app-shell \{[\s\S]*?\n\}/u)?.[0] ?? "";
+    expect(phone).toContain("grid-template-columns: minmax(0, 1fr);");
+    expect(rule(phone, "  .workspace-surface")).toContain("grid-column: 1;");
+    expect(source.indexOf(phone)).toBeGreaterThan(source.indexOf("\n.workspace-surface {"));
+  });
+});
+
 describe("a collapsed sidebar", () => {
   it("applies only where the sidebar is a column, not the 76px rail or the drawer", async () => {
     const source = await css;

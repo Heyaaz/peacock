@@ -8511,6 +8511,9 @@ button.diff-line-number:hover {
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
   }
+  .workspace-surface {
+    grid-column: 1;
+  }
   .app-toasts--column {
     left: 0;
   }
