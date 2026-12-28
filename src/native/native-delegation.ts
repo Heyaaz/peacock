@@ -90,6 +90,7 @@ export interface DelegationSessionRequest {
   access: DelegationAccess;
   title: string;
   model?: string;
+  effort?: string;
   launch?: AgentLaunchOptions;
   workspace: string;
   worktree?: ManagedWorktree;
@@ -1284,6 +1285,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         access: record.access,
         title: record.title,
         ...(record.model ? { model: record.model } : {}),
+        ...(record.effort ? { effort: record.effort } : {}),
         workspace,
         ...(worktree ? { worktree } : {}),
         permission: delegationPermission(record.agent, record.access)!,
@@ -1316,6 +1318,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       }
       const turn = held.get(id);
       apply(id, { type: "submitted" });
+      if (worked.has(id) && records.get(id)?.state === "submitted") apply(id, { type: "working" });
       if (turn) {
         held.delete(id);
         settleTurn(id, turn);
@@ -1339,6 +1342,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     agent: record.agent,
     access: record.access,
     state: record.state,
+    ...(record.effort ? { effort: record.effort } : {}),
     ...(record.workspace ? { workspace: record.workspace } : {}),
     ...(record.reason ? { reason: record.reason } : {}),
     note: [
@@ -1378,15 +1382,14 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     if (new TextEncoder().encode(task).length > DELEGATION_LIMITS.taskBytes)
       throw new DelegationError("too_large", `task는 ${DELEGATION_LIMITS.taskBytes}바이트를 넘을 수 없습니다`);
     const model = optionalText(args, "model");
+    const effort = optionalText(args, "effort");
     const baseId = optionalText(args, "base");
     const title = (optionalText(args, "title") ?? task.trim().split("\n")[0]!).slice(
       0,
       DELEGATION_LIMITS.titleLength,
     );
-    if (model) {
-      const fault = launchOptionsFault(agent, { model });
-      if (fault) throw new DelegationError("invalid_args", fault);
-    }
+    const fault = launchOptionsFault(agent, { model, effort });
+    if (fault) throw new DelegationError("invalid_args", fault);
     if (isWorker(conductorSessionId))
       throw new DelegationError("depth_limit", "워커 세션은 다시 위임할 수 없습니다");
     const [conductorLookup, agentsLookup, noticeLookup] = await Promise.allSettled([
@@ -1441,6 +1444,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       access,
       title,
       ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       ...(baseId ? { base: baseId } : {}),
       ...(notice ? { notice } : {}),
       state: "starting",

@@ -11,6 +11,7 @@ import type { AgentEvent, AgentSession } from "../backend/types";
 
 const probe = vi.hoisted(() => ({
   session: null as AgentSession | null,
+  workers: [] as string[],
   sessions: [] as AgentSession[],
   selectSession: null as null | ((sessionId: string) => void),
   refreshSessionContext: null as null | ((sessionId: string) => Promise<void>),
@@ -28,6 +29,12 @@ vi.mock("../backend/use-agent-backend", () => {
       usage: undefined,
       unsupportedActions: undefined,
       terminalSessions: true,
+      delegations: {
+        list: () => probe.workers.map((sessionId) => ({ id: sessionId, sessionId, conductorSessionId: "conductor" })),
+        onChanged: () => () => undefined,
+        autoWake: () => true,
+        setAutoWake: async () => undefined,
+      },
       getConnection: async () => ({
         state: "connected" as const,
         backend: "gjc" as const,
@@ -164,6 +171,7 @@ beforeEach(() => {
   probe.terminalUnmounts = [];
   probe.agentTerminalMounts = [];
   probe.agentTerminalUnmounts = [];
+  probe.workers = [];
 });
 
 afterEach(() => {
@@ -333,6 +341,29 @@ describe("selecting an empty Antigravity session", () => {
     expect(probe.terminalMounts).not.toContain(shell.id);
     expect(probe.agentTerminalUnmounts).not.toContain(agent.id);
     expect(probe.terminalUnmounts).not.toContain(shell.id);
+  });
+
+  it("does not bring the terminals of delegated workers back before they are selected", async () => {
+    const terminal = (id: string): AgentSession => ({
+      ...probe.session!,
+      id,
+      runtime: "herdr",
+      agentKind: "claude",
+      surfaces: ["terminal", "chat"],
+      machineId: undefined,
+    });
+    probe.workers = ["finished-worker"];
+    probe.sessions = [probe.session!, terminal("finished-worker"), terminal("own-agent")];
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(createElement(App));
+    });
+    await vi.waitFor(() => expect(probe.agentTerminalMounts).toContain("own-agent"));
+    expect(probe.agentTerminalMounts).not.toContain("finished-worker");
+    await act(async () => probe.selectSession!("finished-worker"));
+    await vi.waitFor(() => expect(probe.agentTerminalMounts).toContain("finished-worker"));
   });
 
   it("keeps a Claude Code agent terminal mounted while another session is selected", async () => {

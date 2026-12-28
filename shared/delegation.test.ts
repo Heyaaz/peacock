@@ -230,6 +230,7 @@ describe("delegation permissions", () => {
       model: "fake/other",
       permissionMode: "yolo",
     });
+    expect(delegatedLaunch("codex", "read", { effort: "low" }, "gpt", "xhigh")).toEqual({ model: "gpt", effort: "xhigh" });
     expect(delegatedLaunch("codex", "write", undefined)).toBeUndefined();
     expect(delegatedLaunch("claude", "write", { permissionMode: "nonsense" }, "opus")).toEqual({ model: "opus" });
   });

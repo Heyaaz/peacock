@@ -296,7 +296,13 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
       const adapter = maker(request.agent);
       if (!adapter) throw new Error(unwired(request.agent));
       const preferred = await options.agentPreferences?.();
-      const launch = delegatedLaunch(request.agent, request.access, preferred?.[request.agent]?.launch, request.model);
+      const launch = delegatedLaunch(
+        request.agent,
+        request.access,
+        preferred?.[request.agent]?.launch,
+        request.model,
+        request.effort,
+      );
       return adapter.createSession({ ...request, ...(launch ? { launch } : {}) });
     },
     notice: async (agent, access) => {

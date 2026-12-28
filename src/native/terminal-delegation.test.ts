@@ -608,6 +608,36 @@ describe("terminal delegation recovery", () => {
   });
 });
 
+describe("terminal delegation activity", () => {
+  const working = (signals: DelegationSignal[]) => signals.filter((signal) => signal.type === "working").length;
+
+  it("says a worker is still working each time its transcript grows, and nothing while it stands still", async () => {
+    const f = fixture();
+    const sessionId = await deliveredCodex(f);
+    await pause(40);
+    const before = working(f.signals);
+    await pause(60);
+    expect(working(f.signals)).toBe(before);
+    f.files.set(ROLLOUT, f.files.get(ROLLOUT)! + lines({ timestamp: AT(), type: "event_msg", payload: { type: "agent_message", message: "…" } }));
+    await vi.waitFor(() => expect(working(f.signals)).toBe(before + 1));
+    await pause(40);
+    expect(working(f.signals)).toBe(before + 1);
+    expect(f.signals.at(-1)).toEqual({ type: "working", sessionId });
+  });
+
+  it("does not call a worker that waits for an approval working because its transcript grew", async () => {
+    const f = fixture();
+    const sessionId = await deliveredCodex(f);
+    await pause(40);
+    f.report(sessionId, "state=blocked:app=codex");
+    await pause(20);
+    const before = working(f.signals);
+    f.files.set(ROLLOUT, f.files.get(ROLLOUT)! + lines({ timestamp: AT(), type: "event_msg", payload: { type: "agent_message", message: "…" } }));
+    await pause(60);
+    expect(working(f.signals)).toBe(before);
+  });
+});
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const WAITING_ON_BACKGROUND = "백그라운드 작업이 끝나기를 기다리고 있습니다";
 const shellTask = [{ id: "task-1", type: "shell", status: "running", description: "test", command: "npm test" }];

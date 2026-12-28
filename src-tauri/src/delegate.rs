@@ -827,6 +827,7 @@ fn tool_list(agents: Option<Vec<Value>>) -> Value {
                     "access": {"type": "string", "enum": ["read", "write"], "description": "read: the worker reads your working folder and may not edit it. write: the worker edits a new git worktree."},
                     "title": {"type": "string", "description": "Short name shown in Peacock."},
                     "model": {"type": "string", "description": "Model name the chosen agent accepts. Omit for its default."},
+                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort for the worker. claude and antigravity take low to max, codex also takes ultra, omp takes none. Omit it unless the user or the task calls for a particular effort: the worker then runs at the user's default. antigravity may round it to what the model offers."},
                     "base": {"type": "string", "description": "Id of one of your finished delegations. read runs in its worktree; write starts a new worktree from its result snapshot."}
                 },
                 "required": ["agent", "task", "access"],
@@ -1417,6 +1418,12 @@ mod tests {
             tools["result"]["tools"][0]["inputSchema"]["properties"]["agent"]["enum"],
             json!(ALL_AGENTS)
         );
+        let schema = &tools["result"]["tools"][0]["inputSchema"];
+        assert_eq!(
+            schema["properties"]["effort"]["enum"],
+            json!(["low", "medium", "high", "xhigh", "max", "ultra"])
+        );
+        assert_eq!(schema["required"], json!(["agent", "task", "access"]));
 
         fake_server(&socket, |_, _| {
             json!({"result": {"agents": [
@@ -1447,7 +1454,7 @@ mod tests {
                 }
             })
         });
-        let (is_error, text) = client.call(1, "delegate", json!({"agent": "claude", "task": "t", "access": "read"}));
+        let (is_error, text) = client.call(1, "delegate", json!({"agent": "claude", "task": "t", "access": "read", "effort": "xhigh"}));
         assert!(!is_error, "{text}");
         assert!(text.contains("dlg-1"));
         let requests = server.join().unwrap();
@@ -1456,6 +1463,7 @@ mod tests {
         assert!(requests.iter().all(|request| request["requestId"] == requests[0]["requestId"]));
         assert_eq!(requests[0]["token"], "secret");
         assert_eq!(requests[0]["args"]["task"], "t");
+        assert_eq!(requests[0]["args"]["effort"], "xhigh");
     }
 
     #[test]

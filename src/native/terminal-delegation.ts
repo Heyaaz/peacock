@@ -259,6 +259,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         const stamp = await transcriptStamp(sessionId);
         if (turns.get(sessionId) !== turn) return;
         if (stamp !== undefined && (stamp !== turn.stamp || turn.completedSeen)) {
+          const grew = turn.stamp !== undefined && stamp !== turn.stamp;
           turn.stamp = stamp;
           const ending = await readEnding(sessionId, turn);
           if (turns.get(sessionId) !== turn) return;
@@ -272,6 +273,8 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
           } else if (ending) {
             fail(sessionId, ending);
             return;
+          } else if (grew && workerKind(sessionId) && row(sessionId)?.status === "running") {
+            publish({ type: "working", sessionId });
           }
         }
         watch(sessionId, turn);

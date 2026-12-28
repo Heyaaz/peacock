@@ -336,6 +336,41 @@ describe("delegation coordinator: start and completion", () => {
     expect(test.record()).toMatchObject({ state: "completed", answer: "결과" });
   });
 
+  it("counts a worker as running once its task is in when it started before the delivery was confirmed", async () => {
+    const test = setup();
+    const delivery = deferred<MessageDelivery>();
+    test.host.sendFirstMessage.mockReturnValueOnce(delivery.promise);
+    await test.delegate();
+    await test.signal({ type: "working", sessionId: "w-1" });
+    expect(test.record().state).toBe("starting");
+    delivery.resolve("prompt");
+    await drain();
+    expect(test.record().state).toBe("running");
+  });
+
+  it("leaves an approval alone when it came up before the delivery was confirmed", async () => {
+    const test = setup();
+    const delivery = deferred<MessageDelivery>();
+    test.host.sendFirstMessage.mockReturnValueOnce(delivery.promise);
+    await test.delegate();
+    await test.signal({ type: "working", sessionId: "w-1" });
+    await test.signal({ type: "needs_user", sessionId: "w-1", summary: "승인" });
+    delivery.resolve("prompt");
+    await drain();
+    expect(test.record()).toMatchObject({ state: "needs_user", attention: "승인" });
+  });
+
+  it("starts the worker at the effort the conductor asked for and reports it back", async () => {
+    const test = setup();
+    const asked = await test.delegate({ effort: "xhigh" });
+    expect(asked.result.effort).toBe("xhigh");
+    expect(test.host.createSession.mock.calls[0]![0]).toMatchObject({ effort: "xhigh" });
+    expect(parseDelegationRecord(test.stored()[0])?.effort).toBe("xhigh");
+    expect((await test.call("boss", "status", { ids: ["dlg-1"] })).result.results[0].effort).toBe("xhigh");
+    await test.delegate();
+    expect(test.host.createSession.mock.calls[1]![0]).not.toHaveProperty("effort");
+  });
+
   it("drops a held completion when delivery turns out to have failed", async () => {
     const test = setup();
     const delivery = deferred<MessageDelivery>();
@@ -665,6 +700,9 @@ describe("delegation coordinator: guards", () => {
       [{ task: " " }, "invalid_args"],
       [{ task: "a".repeat(60_001) }, "too_large"],
       [{ model: "bad model" }, "invalid_args"],
+      [{ effort: "ultra" }, "invalid_args"],
+      [{ agent: "omp", effort: "high" }, "invalid_args"],
+      [{ effort: 3 }, "invalid_args"],
       [{ title: 3 }, "invalid_args"],
       [{ base: "dlg-404" }, "not_found"],
     ];

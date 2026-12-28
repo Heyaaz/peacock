@@ -172,6 +172,10 @@ describe("native delegation host", () => {
     });
     await made.host.createSession({ ...request, agent: "codex" });
     expect(terminal.createSession).toHaveBeenLastCalledWith({ ...request, agent: "codex", launch: { model: "gemini-4-neon" } });
+    await made.host.createSession({ ...request, agent: "claude", access: "read", effort: "max" });
+    expect(terminal.createSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ launch: { model: "gemini-4-neon", effort: "max" } }),
+    );
     const { model: _model, ...unnamed } = request;
     await made.host.createSession({ ...unnamed, agent: "claude" });
     expect(terminal.createSession).toHaveBeenLastCalledWith({

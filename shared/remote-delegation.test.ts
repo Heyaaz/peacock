@@ -26,6 +26,7 @@ const record = (overrides: Partial<DelegationRecord> & { id: string }): Delegati
 
 const secrets: Partial<DelegationRecord> = {
   model: "opus",
+  effort: "high",
   base: "dlg-0",
   resumeState: "running",
   workspace: "/Users/me/private/worktrees/w1",

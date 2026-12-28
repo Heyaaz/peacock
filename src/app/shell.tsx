@@ -893,11 +893,13 @@ export default function App() {
   const prewarmedTerminalsRef = useRef(false);
   useEffect(() => {
     if (prewarmedTerminalsRef.current) return;
+    const workers = new Set(delegationBoardOf(backend)?.list().map((record) => record.sessionId));
     const ids = sessions
       .filter(
         (session) =>
           runsInTerminal(session) &&
           !session.machineId &&
+          !workers.has(session.id) &&
           (session.agentKind ?? "shell") !== "shell",
       )
       .slice(0, MAX_PREWARMED_TERMINALS)
@@ -909,7 +911,7 @@ export default function App() {
       for (const id of ids) if (!merged.includes(id)) merged.push(id);
       return merged.slice(-MAX_MOUNTED_TERMINALS);
     });
-  }, [sessions]);
+  }, [backend, sessions]);
   const mountedTerminals = terminalWindow
     .map((id) => sessions.find((session) => session.id === id))
     .filter((session): session is AgentSession => session !== undefined);

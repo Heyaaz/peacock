@@ -143,6 +143,7 @@ export function delegatedLaunch(
   access: DelegationAccess,
   preferred: unknown,
   model?: string,
+  effort?: string,
 ): AgentLaunchOptions | undefined {
   let defaults: AgentLaunchOptions | undefined;
   try {
@@ -155,6 +156,7 @@ export function delegatedLaunch(
   const launch: AgentLaunchOptions = {
     ...rest,
     ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
     ...(access === "write" && mode ? { permissionMode: mode } : {}),
   };
   return Object.keys(launch).length > 0 ? launch : undefined;
@@ -168,6 +170,7 @@ export interface DelegationRecord {
   access: DelegationAccess;
   title: string;
   model?: string;
+  effort?: string;
   base?: string;
   state: DelegationState;
   resumeState?: DelegationResumeState;
@@ -550,6 +553,7 @@ export interface DelegationView {
   title: string;
   access: DelegationAccess;
   state: DelegationState;
+  effort?: string;
   answer?: string;
   answerTruncated: boolean;
   answerFile?: string;
@@ -589,6 +593,7 @@ export function delegationView(record: DelegationRecord, now: number): Delegatio
     title: record.title,
     access: record.access,
     state: record.state,
+    ...(record.effort ? { effort: record.effort } : {}),
     ...(record.answer !== undefined ? { answer: record.answer } : {}),
     answerTruncated: record.answerTruncated === true,
     ...(record.answerFile ? { answerFile: record.answerFile } : {}),
@@ -616,6 +621,7 @@ export function delegationView(record: DelegationRecord, now: number): Delegatio
 
 const OPTIONAL_STRINGS = [
   "model",
+  "effort",
   "base",
   "sessionId",
   "workspace",
