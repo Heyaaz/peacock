@@ -304,6 +304,22 @@ function defaultListenDragDrop(handler: (event: TerminalDragDrop) => void): Prom
 }
 
 const REPLAY_LINE_SEARCH = 4096;
+const REPLAY_PIECE = 8192;
+
+function replayPieces(text: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + REPLAY_PIECE, text.length);
+    if (end < text.length) {
+      const last = text.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    }
+    pieces.push(JSON.parse(JSON.stringify(text.slice(start, end))) as string);
+    start = end;
+  }
+  return pieces;
+}
 
 export class ReplayBuffer {
   private chunks: string[] = [];
@@ -318,7 +334,8 @@ export class ReplayBuffer {
 
   push(chunk: string): void {
     if (!chunk) return;
-    this.chunks.push(chunk);
+    if (chunk.length <= REPLAY_PIECE) this.chunks.push(chunk);
+    else this.chunks.push(...replayPieces(chunk));
     this.length += chunk.length;
     while (this.chunks.length > 1 && this.length - this.chunks[0]!.length >= this.limit) {
       const dropped = this.chunks.shift()!;

@@ -398,6 +398,26 @@ describe("native terminal replay", () => {
     expect(text).not.toContain("line 0\r\n");
   });
 
+  it("keeps no more than one piece over its limit when one long output fills it", () => {
+    const replay = new ReplayBuffer(64 * 1024);
+    replay.push("x".repeat(500 * 1024));
+    replay.push("end\r\n");
+    const kept = (replay as unknown as { chunks: string[] }).chunks.join("").length;
+    expect(kept).toBeGreaterThanOrEqual(64 * 1024);
+    expect(kept).toBeLessThanOrEqual(64 * 1024 + 8192);
+    expect(replay.read().endsWith("xend\r\n")).toBe(true);
+  });
+
+  it("reads a long output back the same with emoji on every boundary", () => {
+    const text = `a${"🙂".repeat(20_000)}\ud83d`;
+    const replay = new ReplayBuffer(100_000);
+    replay.push(text);
+    expect(replay.read()).toBe(text);
+    const chunks = (replay as unknown as { chunks: string[] }).chunks;
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks.slice(0, -1)) expect(chunk.isWellFormed()).toBe(true);
+  });
+
   it("gives a second view the modes the agent set before a long output", async () => {
     const record: TerminalSessionRecord = { id: "terminal-s", title: "S", workspace: "/work", createdAt: AT, agentKind: "shell" };
     const f = fixture([record]);
