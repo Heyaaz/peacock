@@ -2269,9 +2269,31 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
  function safeLinkHref(uri) {
      if (!uri)
          return undefined;
-@@ -356,6 +436,10 @@
+@@ -355,7 +435,32 @@
+         style: "",
      };
  }
++function identicalRunLength(getCell, cell, col, end, cursorCol) {
++    const key = linkIdentity(cell);
++    let next = col + 1;
++    for (; next < end && next !== cursorCol; next++) {
++        const other = getCell(next);
++        if (other.char !== cell.char ||
++            other.chars !== cell.chars ||
++            (other.width ?? 1) !== (cell.width ?? 1) ||
++            other.fg !== cell.fg ||
++            other.bg !== cell.bg ||
++            other.flags !== cell.flags ||
++            other.fgRgb !== cell.fgRgb ||
++            other.bgRgb !== cell.bgRgb ||
++            other.underlineStyle !== cell.underlineStyle ||
++            other.underlineRgb !== cell.underlineRgb ||
++            other.spacerHead === true ||
++            linkIdentity(other) !== key)
++            break;
++    }
++    return next - col;
++}
  export class Renderer {
 +    /** Holds the shared WebGL target's size through a move of terminal boxes; see GpuGrid.holdTarget. */
 +    static holdGpuTarget() {
@@ -2280,7 +2302,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
      get hasImageFlow() {
          return (this.container.parentElement?.classList.contains("has-image-flow") ??
              false);
-@@ -371,9 +455,13 @@
+@@ -371,9 +476,13 @@
          this._scrollbackRowEls = [];
          this._scrollbackKeys = [];
          this._scrollbackRowHeight = 0;
@@ -2294,7 +2316,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this._scrollbackTopSpacer = null;
          this._scrollbackBottomSpacer = null;
          this.rowText = new WeakMap();
-@@ -383,6 +471,7 @@
+@@ -383,6 +492,7 @@
          this.needsSetup = false;
          this.colorsChanged = false;
          this.painted = false;
@@ -2302,7 +2324,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.gpu = null;
          this.gpuWanted = false;
          this.gpuShown = false;
-@@ -395,7 +484,12 @@
+@@ -395,7 +505,12 @@
          this.searchActive = false;
          this.gpuPalette = null;
          this.gpuCursor = null;
@@ -2315,7 +2337,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.hostObserver = null;
          this.blinkTimer = null;
          this.cellContext = null;
-@@ -409,6 +503,16 @@
+@@ -409,6 +524,16 @@
          this.cellSuspended = false;
          this.cellRowHeight = 0;
          this.cellCharWidth = 0;
@@ -2332,7 +2354,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.container = container;
          this.gpuWanted = options.renderer === "webgl";
          this.colorHost = options.colorHost ?? container;
-@@ -438,6 +542,7 @@
+@@ -438,6 +563,7 @@
          this._scrollbackGapSpacers = [];
          this._renderedScrollbackCount = -1;
          this._renderedDiscardedCount = -1;
@@ -2340,7 +2362,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.cellEnabled = false;
          this.cellRowHeight = 0;
          this.cellCharWidth = 0;
-@@ -482,6 +587,10 @@
+@@ -482,6 +608,10 @@
              charWidth > 0 &&
              !this.hasImageFlow &&
              !this.cellSuspended &&
@@ -2351,7 +2373,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
              (this.cellContext ?? (this.cellContext = this.cellCanvas.getContext("2d"))) !== null;
          if (!enabled) {
              const changed = this.cellEnabled;
-@@ -515,6 +624,101 @@
+@@ -515,6 +645,101 @@
          this.cellCanvas.height = 0;
          this.cellCanvas.hidden = true;
      }
@@ -2453,7 +2475,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
      /** Allocates the canvas bitmap on the first row that has canvas cells. */
      ensureCellImage() {
          if (this.cellImage)
-@@ -571,6 +775,8 @@
+@@ -571,6 +796,8 @@
          // Keeping their boundaries lets a redraw preserve unchanged Unicode cells.
          const parts = [];
          let linkHtml = "";
@@ -2462,7 +2484,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          const content = {
              text: "",
              specialCells: [],
-@@ -612,14 +818,18 @@
+@@ -612,14 +839,18 @@
              const nextLinkKey = href ? linkKey : "";
              if (nextLinkKey !== outputLinkKey) {
                  if (outputLinkKey)
@@ -2483,7 +2505,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
              else
                  parts.push(content);
          };
-@@ -768,7 +978,10 @@
+@@ -768,7 +999,10 @@
                  }
                  const ch = cell.chars ?? (cp >= 32 ? String.fromCodePoint(cp) : " ");
                  recordText(ch, col, 2);
@@ -2495,7 +2517,33 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
                  const cursor = cursorCol >= col && cursorCol < col + 2;
                  const cls = cursor ? "term-wide term-cursor" : "term-wide";
                  appendStyledSpan(cls, cursor ? cursorCellStyle(style) : style, ch, cellLinkKey, cellLinkUri);
-@@ -840,7 +1053,7 @@
+@@ -815,6 +1049,25 @@
+                         className += " term-box-bold";
+                     if (cursor)
+                         className += className ? " term-cursor" : "term-cursor";
++                    const span = !cursor && boxStyle && cell.spacerHead !== true && (cp === 0x2500 || cp === 0x2501)
++                        ? identicalRunLength(getCell, cell, col, Math.min(lineLen, this.cols), cursorCol)
++                        : 1;
++                    if (span > 1) {
++                        for (let next = col + 1; next < col + span; next++) {
++                            recordText(ch, next);
++                            if (canvasTop && canvasBackground !== undefined) {
++                                canvasTop[next] = canvasBackground;
++                                canvasBottom[next] = canvasBackground;
++                            }
++                        }
++                        appendStyledSpan(className, columnStyle(span) + style + boxStyle.style, ch.repeat(span), cellLinkKey, cellLinkUri);
++                        runStyle = "";
++                        runLinkKey = "";
++                        runLinkUri = undefined;
++                        col += span - 1;
++                        runStart = col + 1;
++                        continue;
++                    }
+                     appendStyledSpan(className, (cursor ? cursorCellStyle(style) : style) + (boxStyle?.style ?? ""), ch, cellLinkKey, cellLinkUri);
+                     runStyle = "";
+                     runLinkKey = "";
+@@ -840,7 +1093,7 @@
          flushRun(this.cols);
          flushCanvasRun();
          if (outputLinkKey)
@@ -2504,7 +2552,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.updateRowParts(rowEl, parts);
          this.rowText.set(rowEl, content);
          if (canvasTop)
-@@ -893,9 +1106,9 @@
+@@ -893,9 +1146,9 @@
          }
          const retained = start + parts.length - newEnd;
          const replaced = Math.max(oldEnd - start, newEnd - start);
@@ -2516,7 +2564,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          }
          else {
              // Replace only the changed middle, retaining the native text nodes and
-@@ -904,12 +1117,12 @@
+@@ -904,12 +1157,12 @@
              range.setStart(row, start);
              range.setEnd(row, oldEnd);
              range.deleteContents();
@@ -2535,7 +2583,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          }
          this.rowParts.set(row, parts);
      }
-@@ -950,10 +1163,11 @@
+@@ -950,10 +1203,11 @@
              !selection.isCollapsed &&
              (this.container.contains(selection.anchorNode) ||
                  this.container.contains(selection.focusNode));
@@ -2551,7 +2599,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
              hasDiscardedCount &&
              scrollbackCount === this._renderedScrollbackCount &&
              discardedCount === this._renderedDiscardedCount;
-@@ -1033,7 +1247,7 @@
+@@ -1033,7 +1287,7 @@
                  rowEl.className = "term-row term-scrollback-row";
                  this._updateScrollbackRow(core, offset, rowEl);
              }
@@ -2560,7 +2608,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
                  this._updateScrollbackRow(core, offset, rowEl);
              }
              if (rowEl !== nextSibling) {
-@@ -1045,15 +1259,47 @@
+@@ -1045,14 +1299,46 @@
          this._scrollbackRowEls = nextRows;
          this._scrollbackKeys = keys;
          this._renderedScrollbackCount = scrollbackCount;
@@ -2575,7 +2623,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
              this._scrollbackBottomSpacer.style.height = `${ordered.length ? (scrollbackCount - ordered[ordered.length - 1] - 1) * rowHeight : 0}px`;
          }
 +        this.scrollbackStale = false;
-     }
++    }
 +    /**
 +     * A GPU frame leaves the history rows' text for later (staleScrollback), but the view scrolls to the new end in the
 +     * same frame: the spacers take the new row count now, at the frame's row height, so the scroll height matches the
@@ -2604,11 +2652,10 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
 +        // of the history, which holds the total at the new count wherever it can.
 +        this._scrollbackTopSpacer.style.height = `${Math.max(0, count - (last - first + 1)) * rowHeight}px`;
 +        this._scrollbackBottomSpacer.style.height = "0px";
-+    }
+     }
      /** Applies application color overrides; true when any changed. */
      syncColorOverrides(colors = {}) {
-         let changed = false;
-@@ -1149,15 +1395,22 @@
+@@ -1149,15 +1435,22 @@
              this.needsSetup = false;
              resized = true;
          }
@@ -2638,7 +2685,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.syncScrollback(core, viewport && {
              ...viewport,
              selectedRows: positions
-@@ -1218,7 +1471,9 @@
+@@ -1218,7 +1511,9 @@
          // Newly mounted history moves the live rows; keep the canvas over them.
          if (this.gpuShown)
              this._placeGpuCanvas();
@@ -2649,7 +2696,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.colorsChanged = false;
          this.selection.afterRender(this.selectionRows(), positions);
          this.painted = true;
-@@ -1330,10 +1585,18 @@
+@@ -1330,10 +1625,18 @@
      requestSetup() {
          this.needsSetup = true;
      }
@@ -2668,7 +2715,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
      /** Replaces decorations only, preserving native text selection. */
      setSearchDecorations(decorations) {
          this.searchActive = decorations.firstChild !== null;
-@@ -1349,15 +1612,34 @@
+@@ -1349,15 +1652,34 @@
      requestText() {
          this.forceText = true;
      }
@@ -2706,7 +2753,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
              !this.searchActive &&
              viewport?.live === true &&
              !!viewport.charWidth &&
-@@ -1372,28 +1654,47 @@
+@@ -1372,28 +1694,47 @@
          if (!this.gpu) {
              this.gpu = GpuGrid.create();
              if (!this.gpu) {
@@ -2758,7 +2805,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          }, this.gpuPalette);
          const all = this.gpuAllDirty || reconfigured || resized || this.colorsChanged;
          for (let r = 0; r < this.rows; r++) {
-@@ -1417,16 +1718,62 @@
+@@ -1417,16 +1758,62 @@
                  return false;
              }
          }
@@ -2823,7 +2870,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.graphics.reconcile(core, {
              scrollTop: viewport.scrollTop,
              clientHeight: viewport.clientHeight,
-@@ -1440,6 +1787,9 @@
+@@ -1440,6 +1827,9 @@
              this.gpu.canvas.hidden = false;
              this.container.classList.add("term-gpu-active");
              this.gpuShown = true;
@@ -2833,7 +2880,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          }
          this.painted = true;
          return true;
-@@ -1460,10 +1810,14 @@
+@@ -1460,10 +1850,14 @@
              row: cursor.row,
              col: cursor.col,
              shape: cursor.shape ?? "block",
@@ -2850,7 +2897,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.gpu.setCursor(this._blinkedCursor(blinking));
      }
      /** Focus and blink classes change without output; redraw the cursor then. */
-@@ -1471,15 +1825,20 @@
+@@ -1471,15 +1865,20 @@
          const host = this.container.parentElement;
          if (!host || this.hostObserver)
              return;
@@ -2873,7 +2920,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          });
      }
      /** The cursor with the CSS blink phase applied: on for the first half second. */
-@@ -1500,23 +1859,110 @@
+@@ -1500,23 +1899,110 @@
              if (!this.gpu || !this.gpuShown)
                  return;
              this.gpu.setCursor(this._blinkedCursor(true));
@@ -2895,7 +2942,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
 +            this.gpuPlaced = true;
 +            this._syncGpuFramed();
 +        }
-     }
++    }
 +    /** The rows stop painting (terminal.css) only while the GPU canvas holds a frame and sits over them. */
 +    _syncGpuFramed() {
 +        this.container.classList.toggle("term-gpu-framed", this.gpuShown && this.gpuPlaced && (this.gpu?.framed ?? false));
@@ -2972,7 +3019,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
 +        this.gpuAllDirty = true;
 +        for (let r = 0; r < this.rows; r++)
 +            this.staleRows.add(r);
-+    }
+     }
      _hideGpu() {
          this._syncBlink(false);
 +        this.gpuCore = null;
@@ -2986,7 +3033,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
          this.gpuShown = false;
      }
      /** Resolves the theme's CSS colors to RGB for the GPU path. */
-@@ -1534,6 +1980,9 @@
+@@ -1534,6 +2020,9 @@
              fg: read("--term-app-fg", "var(--term-fg, #e5e5e5)"),
              bg: read("--term-app-bg", "var(--term-bg, #000)"),
              cursor: read("--term-app-cursor", "var(--term-cursor, var(--term-app-fg, var(--term-fg, #e5e5e5)))"),
@@ -2996,7 +3043,7 @@ diff --git a/node_modules/@wterm/dom/dist/renderer.js b/node_modules/@wterm/dom/
              ansi: Array.from({ length: 16 }, (_, i) => read(`--term-color-${i}`, "#000")),
          };
          probe.remove();
-@@ -1542,6 +1991,9 @@
+@@ -1542,6 +2031,9 @@
      destroy() {
          this.hostObserver?.disconnect();
          this.hostObserver = null;
