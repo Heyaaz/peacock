@@ -1,3 +1,5 @@
+import v8 from "node:v8";
+import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import type { TranscriptItem } from "./backend/types";
 import {
@@ -16,6 +18,8 @@ import {
   isNearTranscriptBottom,
   progressBlockId,
   resolveTurnProgress,
+  transcriptArrayExtendsPrefix,
+  transcriptArrayPreservesShape,
   transcriptRowEstimate,
   transcriptScrollIntent,
   shouldFollowTranscript,
@@ -110,6 +114,38 @@ describe("streamingMarkdownState", () => {
     const second = streamingMarkdownState("```\nline\n\nmore\n```\n", first);
     expect(second.blocks).toEqual(["```\nline\n\nmore\n```\n"]);
     expect(second.pending).toBe("");
+  });
+
+  it("incrementally scans long lists without blank lines and reuses blocks array", () => {
+    let content = "Intro\n\n";
+    let state = streamingMarkdownState(content);
+    const stableBlocks = state.blocks;
+    for (let index = 1; index <= 120; index += 1) {
+      content += `- item ${index}: details for streaming row ${index}\n`;
+      state = streamingMarkdownState(content, state);
+      expect(state.blocks).toBe(stableBlocks);
+    }
+    const whole = streamingMarkdownState(content);
+    expect(state.boundary).toBe(whole.boundary);
+    expect(state.blocks).toEqual(whole.blocks);
+    expect(state.pending).toBe(whole.pending);
+
+    content += "\nClosing paragraph";
+    state = streamingMarkdownState(content, state);
+    const finalWhole = streamingMarkdownState(content);
+    expect(state.boundary).toBe(finalWhole.boundary);
+    expect(state.blocks).toEqual(finalWhole.blocks);
+    expect(state.pending).toBe("Closing paragraph");
+  });
+
+  it("handles fence markers split across partial lines", () => {
+    let state = streamingMarkdownState("``");
+    state = streamingMarkdownState("```ts\n", state);
+    state = streamingMarkdownState("```ts\nconst a = 1;\n\nconst b = 2;\n``", state);
+    expect(state.blocks).toEqual([]);
+    state = streamingMarkdownState("```ts\nconst a = 1;\n\nconst b = 2;\n```\nnext", state);
+    expect(state.blocks).toEqual(["```ts\nconst a = 1;\n\nconst b = 2;\n```\n"]);
+    expect(state.pending).toBe("next");
   });
 });
 
@@ -651,6 +687,94 @@ describe("updateTranscriptItem", () => {
         (item) => item,
       ),
     ).toBe(transcripts);
+  });
+
+  it("tracks shape preservation directionally across chains and breaks on structural edits", () => {
+    const base: TranscriptItem[] = [notice, message];
+    let transcripts: Record<string, TranscriptItem[]> = { "session-1": base };
+    let mid = base;
+    for (let step = 1; step <= 20; step += 1) {
+      transcripts = updateTranscriptItem(
+        transcripts,
+        "session-1",
+        message.id,
+        (item) =>
+          item.kind === "message"
+            ? { ...item, content: `chunk-${step}` }
+            : item,
+      );
+      if (step === 10) mid = transcripts["session-1"]!;
+    }
+    const latest = transcripts["session-1"]!;
+
+    expect(transcriptArrayPreservesShape(base, base)).toBe(true);
+    expect(transcriptArrayPreservesShape(latest, base)).toBe(true);
+    expect(transcriptArrayPreservesShape(latest, mid)).toBe(true);
+    expect(transcriptArrayPreservesShape(base, latest)).toBe(false);
+    expect(transcriptArrayPreservesShape(mid, latest)).toBe(false);
+
+    const appended = mergeTranscriptItem(latest, {
+      ...message,
+      id: "m-extra",
+      content: "appended",
+    });
+    expect(transcriptArrayPreservesShape(appended, latest)).toBe(false);
+    expect(transcriptArrayExtendsPrefix(appended, latest)).toBe(true);
+    expect(transcriptArrayExtendsPrefix(latest, appended)).toBe(false);
+    expect(transcriptArrayExtendsPrefix(latest, base)).toBe(false);
+
+    const appendedTwice = mergeTranscriptItem(appended, {
+      ...message,
+      id: "m-extra-2",
+      content: "appended-2",
+    });
+    expect(transcriptArrayExtendsPrefix(appendedTwice, appended)).toBe(true);
+    expect(transcriptArrayExtendsPrefix(appendedTwice, latest)).toBe(false);
+  });
+
+  it("does not retain strong chains of intermediate derived arrays", async () => {
+    v8.setFlagsFromString("--expose-gc");
+    const triggerGc = vm.runInNewContext("gc") as () => void;
+
+    const buildShapeChain = () => {
+      const root: TranscriptItem[] = [notice, message];
+      let current = root;
+      let middleRef: WeakRef<TranscriptItem[]> | undefined;
+      for (let step = 1; step <= 40; step += 1) {
+        current = mergeTranscriptItem(current, {
+          ...message,
+          content: `stream-${step}`,
+        });
+        if (step === 20) middleRef = new WeakRef(current);
+      }
+      return { root, latest: current, middleRef: middleRef! };
+    };
+
+    const buildPrefixChain = () => {
+      let current: TranscriptItem[] = [notice];
+      let middleRef: WeakRef<TranscriptItem[]> | undefined;
+      for (let step = 1; step <= 40; step += 1) {
+        current = mergeTranscriptItem(current, {
+          ...message,
+          id: `item-${step}`,
+          content: `payload-${step}`,
+        });
+        if (step === 20) middleRef = new WeakRef(current);
+      }
+      return { latest: current, middleRef: middleRef! };
+    };
+
+    const shape = buildShapeChain();
+    const prefix = buildPrefixChain();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    triggerGc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    triggerGc();
+
+    expect(transcriptArrayPreservesShape(shape.latest, shape.root)).toBe(true);
+    expect(shape.middleRef.deref()).toBeUndefined();
+    expect(prefix.middleRef.deref()).toBeUndefined();
   });
 });
 
@@ -1826,6 +1950,68 @@ describe("mergeDiscoveredSessions", () => {
         [session("kept", "idle")],
       ).map((entry) => entry.id),
     ).toEqual(["kept"]);
+  });
+
+  it("preserves array and session object references when nothing changed", () => {
+    const first: ReturnType<typeof session> & { runRevision: number; model?: string; liveStatus?: { phase: string } } = {
+      ...session("a", "idle"),
+      runRevision: 3,
+      model: "opus",
+      liveStatus: { phase: "idle" },
+    };
+    const second: ReturnType<typeof session> & { runRevision: number; model?: string; liveStatus?: { phase: string } } = {
+      ...session("b", "running"),
+      runRevision: 5,
+      model: "sonnet",
+    };
+    const current = [first, second];
+
+    const unchanged = mergeDiscoveredSessions(current, [
+      {
+        ...session("b", "idle"),
+        runRevision: 4,
+        model: undefined,
+      },
+      {
+        ...session("a", "idle"),
+        runRevision: 3,
+        model: undefined,
+        liveStatus: { phase: "idle" },
+      },
+    ]);
+
+    expect(unchanged).toBe(current);
+    expect(unchanged[0]).toBe(first);
+    expect(unchanged[1]).toBe(second);
+  });
+
+  it("reuses unchanged session references while updating only changed or added sessions", () => {
+    const first = { ...session("a", "idle"), runRevision: 1 };
+    const second = { ...session("b", "idle"), runRevision: 1 };
+    const current = [first, second];
+
+    const updatedStatus = mergeDiscoveredSessions(current, [
+      { ...session("a", "idle"), runRevision: 1 },
+      { ...session("b", "running"), runRevision: 2 },
+    ]);
+
+    expect(updatedStatus).not.toBe(current);
+    expect(updatedStatus[0]).toBe(first);
+    expect(updatedStatus[1]).not.toBe(second);
+    expect(updatedStatus[1]).toEqual({
+      ...session("b", "running"),
+      runRevision: 2,
+    });
+
+    const addedField = mergeDiscoveredSessions(current, [
+      { ...session("a", "idle"), runRevision: 1, extra: "yes" } as typeof first,
+      { ...session("b", "idle"), runRevision: 1 },
+    ]);
+
+    expect(addedField).not.toBe(current);
+    expect(addedField[0]).not.toBe(first);
+    expect(addedField[0]).toMatchObject({ id: "a", extra: "yes" });
+    expect(addedField[1]).toBe(second);
   });
 });
 

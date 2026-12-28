@@ -6,8 +6,8 @@ use std::net::Shutdown;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -220,30 +220,45 @@ impl Server {
         Ok(server)
     }
 
-    fn serve(&self, mut stream: UnixStream) {
+    fn serve(&self, stream: UnixStream) {
         let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-        let mut line = Vec::new();
-        let read = BufReader::new(&stream)
-            .take(REQUEST_LIMIT as u64 + 1)
-            .read_until(b'\n', &mut line);
-        if read.is_err() {
+        let Ok(mut writer) = stream.try_clone() else {
+            let _ = stream.shutdown(Shutdown::Both);
             return;
-        }
-        let response = if line.len() > REQUEST_LIMIT {
-            failure("too_large", "the request is too large", false)
-        } else if line.last() != Some(&b'\n') {
-            return;
-        } else {
-            self.respond(&line)
         };
-        let mut text = response.to_string();
-        if text.len() + 1 > RESPONSE_LIMIT {
-            text = failure("too_large", "the response is too large", false).to_string();
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = reader
+                .by_ref()
+                .take(REQUEST_LIMIT as u64 + 1)
+                .read_until(b'\n', &mut line);
+            match read {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let (response, keep_open) = if line.len() > REQUEST_LIMIT {
+                (failure("too_large", "the request is too large", false), false)
+            } else if line.last() != Some(&b'\n') {
+                break;
+            } else {
+                (self.respond(&line), true)
+            };
+            let mut text = response.to_string();
+            if text.len() + 1 > RESPONSE_LIMIT {
+                text = failure("too_large", "the response is too large", false).to_string();
+            }
+            text.push('\n');
+            if writer.write_all(text.as_bytes()).is_err() {
+                break;
+            }
+            if !keep_open {
+                break;
+            }
         }
-        text.push('\n');
-        let _ = stream.write_all(text.as_bytes());
-        let _ = stream.shutdown(Shutdown::Both);
+        let _ = writer.shutdown(Shutdown::Both);
     }
 
     fn respond(&self, line: &[u8]) -> Value {
@@ -261,6 +276,22 @@ impl Server {
         let Some(tool) = field("tool").filter(|tool| REQUEST_TOOLS.contains(tool)) else {
             return failure("unknown_tool", "unknown request", false);
         };
+        let args_value = request.get("args").cloned().unwrap_or_else(|| json!({}));
+        let hold_ms = if tool == "status" {
+            args_value
+                .get("holdMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(20_000)
+        } else {
+            0
+        };
+        let wait_timeout = if hold_ms > 0 {
+            self.reply_timeout
+                .max(Duration::from_millis(hold_ms) + Duration::from_secs(3))
+        } else {
+            self.reply_timeout
+        };
         let channel = self.next_channel.fetch_add(1, Ordering::SeqCst);
         let (sender, receiver) = mpsc::sync_channel(1);
         lock(&self.pending).insert(channel, sender);
@@ -269,10 +300,10 @@ impl Server {
             "sessionId": session,
             "requestId": request_id,
             "tool": tool,
-            "args": request.get("args").cloned().unwrap_or_else(|| json!({})),
+            "args": args_value,
         }));
         let reply = if delivered {
-            receiver.recv_timeout(self.reply_timeout).ok()
+            receiver.recv_timeout(wait_timeout).ok()
         } else {
             None
         };
@@ -427,13 +458,20 @@ async fn snapshot_commit(workspace: &Path, id: &str) -> Result<String, String> {
         let detail = taken.get("detail").and_then(Value::as_str).unwrap_or_default();
         return Err(format!("{reason} {detail}").trim().to_string());
     };
-    let head = snapshot_git(workspace, &["rev-parse", "--verify", "HEAD"]).await?;
-    let message = format!("peacock delegation snapshot {id}");
-    let commit = snapshot_git(
-        workspace,
-        &["commit-tree", "--no-gpg-sign", "-p", &head, "-m", &message, tree],
-    )
-    .await?;
+    let rev = snapshot_git(workspace, &["log", "-1", "--format=%H%n%T", "HEAD"]).await?;
+    let mut lines = rev.lines();
+    let head = lines.next().unwrap_or_default().trim().to_string();
+    let head_tree = lines.next().unwrap_or_default().trim().to_string();
+    let commit = if !head.is_empty() && head_tree == tree {
+        head
+    } else {
+        let message = format!("peacock delegation snapshot {id}");
+        snapshot_git(
+            workspace,
+            &["commit-tree", "--no-gpg-sign", "-p", &head, "-m", &message, tree],
+        )
+        .await?
+    };
     snapshot_git(workspace, &["update-ref", &format!("{SNAPSHOT_REF_PREFIX}{id}"), &commit]).await?;
     Ok(commit)
 }
@@ -495,7 +533,7 @@ impl ShimConfig {
             token_file,
             retry_budget: Duration::from_secs(30),
             retry_pause: Duration::from_millis(500),
-            poll_interval: Duration::from_secs(2),
+            poll_interval: Duration::from_millis(800),
             list_budget: Duration::from_secs(3),
             reply_timeout: SHIM_REPLY_TIMEOUT,
         }
@@ -504,6 +542,183 @@ impl ShimConfig {
     fn from_env() -> ShimConfig {
         let path = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         ShimConfig::new(path(SOCKET_ENV), path(TOKEN_FILE_ENV))
+    }
+}
+
+fn initial_poll_interval(max_interval: Duration) -> Duration {
+    if max_interval.is_zero() {
+        return Duration::ZERO;
+    }
+    (max_interval / 8)
+        .clamp(Duration::from_millis(10), Duration::from_millis(100))
+        .min(max_interval)
+}
+
+struct CancelFlag {
+    cancelled: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl CancelFlag {
+    fn new() -> Arc<CancelFlag> {
+        Arc::new(CancelFlag {
+            cancelled: Mutex::new(false),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn cancel(&self) {
+        let mut flag = lock(&self.cancelled);
+        if !*flag {
+            *flag = true;
+            self.changed.notify_all();
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        *lock(&self.cancelled)
+    }
+
+    fn wait_timeout(&self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        let mut flag = lock(&self.cancelled);
+        while !*flag {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            let (guard, timeout) = self
+                .changed
+                .wait_timeout(flag, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            flag = guard;
+            if timeout.timed_out() {
+                return !*flag;
+            }
+        }
+        false
+    }
+}
+
+struct SocketClient {
+    socket: PathBuf,
+    token_file: PathBuf,
+    token: Option<String>,
+    conn: Option<(BufReader<UnixStream>, UnixStream)>,
+}
+
+impl SocketClient {
+    fn from_config(config: &ShimConfig) -> Result<SocketClient, CallError> {
+        let (Some(socket), Some(token_file)) = (&config.socket, &config.token_file) else {
+            return Err(CallError::new("unconfigured", "this session was not set up to delegate", false));
+        };
+        Ok(SocketClient {
+            socket: socket.clone(),
+            token_file: token_file.clone(),
+            token: None,
+            conn: None,
+        })
+    }
+
+    fn load_token(&mut self) -> Result<&str, CallError> {
+        if self.token.is_none() {
+            let raw = std::fs::read_to_string(&self.token_file)
+                .map_err(|_| CallError::unavailable("the delegation token is not available"))?;
+            self.token = Some(raw.trim().to_string());
+        }
+        Ok(self.token.as_deref().unwrap_or_default())
+    }
+
+    fn call(
+        &mut self,
+        request_id: &str,
+        tool: &str,
+        args: &Value,
+        reply_timeout: Duration,
+    ) -> Result<Value, CallError> {
+        let token = self.load_token()?.to_string();
+        let mut line =
+            json!({"token": token, "requestId": request_id, "tool": tool, "args": args}).to_string();
+        line.push('\n');
+        if line.len() > REQUEST_LIMIT {
+            return Err(CallError::new("too_large", "the request is too large", false));
+        }
+        let read_timeout = reply_timeout.max(Duration::from_millis(10));
+        let mut attempt = 0;
+        let reply = loop {
+            let reused = self.conn.is_some();
+            if self.conn.is_none() {
+                let stream = UnixStream::connect(&self.socket)
+                    .map_err(|_| CallError::unavailable("Peacock is not running"))?;
+                let reader = stream
+                    .try_clone()
+                    .map_err(|_| CallError::unavailable("Peacock is not running"))?;
+                self.conn = Some((BufReader::new(reader), stream));
+            }
+            let (reader, writer) = self.conn.as_mut().unwrap();
+            let _ = reader.get_ref().set_read_timeout(Some(read_timeout));
+            let _ = writer.set_write_timeout(Some(READ_TIMEOUT));
+            if writer.write_all(line.as_bytes()).is_err() {
+                self.conn = None;
+                if reused && attempt == 0 {
+                    attempt += 1;
+                    continue;
+                }
+                return Err(CallError::unavailable("Peacock closed the connection"));
+            }
+            let mut reply = Vec::new();
+            let read = reader
+                .by_ref()
+                .take(RESPONSE_LIMIT as u64 + 1)
+                .read_until(b'\n', &mut reply);
+            match read {
+                Ok(0) => {
+                    self.conn = None;
+                    if reused && attempt == 0 {
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(CallError::unavailable("Peacock closed the connection"));
+                }
+                Ok(_) => break reply,
+                Err(_) => {
+                    self.conn = None;
+                    if reused && reply.is_empty() && attempt == 0 {
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(CallError::unavailable("Peacock did not answer"));
+                }
+            }
+        };
+        if reply.len() > RESPONSE_LIMIT {
+            self.conn = None;
+            return Err(CallError::new("too_large", "the response is too large", false));
+        }
+        if reply.last() != Some(&b'\n') {
+            self.conn = None;
+            return Err(CallError::unavailable("Peacock closed the connection"));
+        }
+        let reply: Value = serde_json::from_slice(&reply).map_err(|_| {
+            self.conn = None;
+            CallError::new("invalid_response", "Peacock sent an unreadable answer", false)
+        })?;
+        if let Some(error) = reply.get("error") {
+            let code = error.get("code").and_then(Value::as_str).unwrap_or("internal");
+            if code == "unauthorized" {
+                self.token = None;
+                self.conn = None;
+            }
+            return Err(CallError::new(
+                code,
+                error.get("message").and_then(Value::as_str).unwrap_or("unknown error"),
+                error.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+            ));
+        }
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| CallError::new("invalid_response", "Peacock sent no result", false))
     }
 }
 
@@ -528,71 +743,26 @@ impl CallError {
 }
 
 fn socket_call(
+    client: &mut Option<SocketClient>,
     config: &ShimConfig,
     request_id: &str,
     tool: &str,
     args: &Value,
     reply_timeout: Duration,
 ) -> Result<Value, CallError> {
-    let (Some(socket), Some(token_file)) = (&config.socket, &config.token_file) else {
-        return Err(CallError::new("unconfigured", "this session was not set up to delegate", false));
-    };
-    let token = std::fs::read_to_string(token_file)
-        .map_err(|_| CallError::unavailable("the delegation token is not available"))?;
-    let mut line = json!({"token": token.trim(), "requestId": request_id, "tool": tool, "args": args}).to_string();
-    line.push('\n');
-    if line.len() > REQUEST_LIMIT {
-        return Err(CallError::new("too_large", "the request is too large", false));
+    if client.is_none() {
+        *client = Some(SocketClient::from_config(config)?);
     }
-    let mut stream = UnixStream::connect(socket).map_err(|_| CallError::unavailable("Peacock is not running"))?;
-    let _ = stream.set_read_timeout(Some(reply_timeout.max(Duration::from_millis(10))));
-    let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-    stream
-        .write_all(line.as_bytes())
-        .map_err(|_| CallError::unavailable("Peacock closed the connection"))?;
-    let mut reply = Vec::new();
-    BufReader::new(&stream)
-        .take(RESPONSE_LIMIT as u64 + 1)
-        .read_until(b'\n', &mut reply)
-        .map_err(|_| CallError::unavailable("Peacock did not answer"))?;
-    if reply.len() > RESPONSE_LIMIT {
-        return Err(CallError::new("too_large", "the response is too large", false));
-    }
-    if reply.last() != Some(&b'\n') {
-        return Err(CallError::unavailable("Peacock closed the connection"));
-    }
-    let reply: Value = serde_json::from_slice(&reply)
-        .map_err(|_| CallError::new("invalid_response", "Peacock sent an unreadable answer", false))?;
-    if let Some(error) = reply.get("error") {
-        return Err(CallError::new(
-            error.get("code").and_then(Value::as_str).unwrap_or("internal"),
-            error.get("message").and_then(Value::as_str).unwrap_or("unknown error"),
-            error.get("retryable").and_then(Value::as_bool).unwrap_or(false),
-        ));
-    }
-    reply
-        .get("result")
-        .cloned()
-        .ok_or_else(|| CallError::new("invalid_response", "Peacock sent no result", false))
-}
-
-fn pause(duration: Duration, cancelled: &AtomicBool) -> bool {
-    let deadline = Instant::now() + duration;
-    loop {
-        if cancelled.load(Ordering::SeqCst) {
-            return false;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return true;
-        }
-        thread::sleep(left.min(Duration::from_millis(50)));
-    }
+    client
+        .as_mut()
+        .unwrap()
+        .call(request_id, tool, args, reply_timeout)
 }
 
 fn call_with_retry(
+    client: &mut Option<SocketClient>,
     config: &ShimConfig,
-    cancelled: &AtomicBool,
+    cancelled: &CancelFlag,
     request_id: &str,
     tool: &str,
     args: &Value,
@@ -600,14 +770,14 @@ fn call_with_retry(
 ) -> Option<Result<Value, CallError>> {
     let deadline = Instant::now() + budget;
     loop {
-        if cancelled.load(Ordering::SeqCst) {
+        if cancelled.is_cancelled() {
             return None;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         let reply_timeout = config.reply_timeout.min(left.max(config.list_budget));
-        match socket_call(config, request_id, tool, args, reply_timeout) {
+        match socket_call(client, config, request_id, tool, args, reply_timeout) {
             Err(error) if error.retryable && Instant::now() < deadline => {
-                if !pause(config.retry_pause.min(left), cancelled) {
+                if !cancelled.wait_timeout(config.retry_pause.min(left)) {
                     return None;
                 }
             }
@@ -690,13 +860,15 @@ fn tool_list(agents: Option<Vec<Value>>) -> Value {
 
 struct Call {
     config: ShimConfig,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<CancelFlag>,
     request_id: String,
+    client: Option<SocketClient>,
 }
 
 impl Call {
-    fn list(&self) -> Option<Value> {
+    fn list(&mut self) -> Option<Value> {
         let agents = call_with_retry(
+            &mut self.client,
             &self.config,
             &self.cancelled,
             &self.request_id,
@@ -709,8 +881,9 @@ impl Call {
         ))
     }
 
-    fn forward(&self, tool: &str, args: &Value) -> Option<(Value, Delivery)> {
+    fn forward(&mut self, tool: &str, args: &Value) -> Option<(Value, Delivery)> {
         let outcome = call_with_retry(
+            &mut self.client,
             &self.config,
             &self.cancelled,
             &self.request_id,
@@ -737,7 +910,7 @@ impl Call {
         Some((result, delivery))
     }
 
-    fn acknowledge(&self, delivery: Delivery, delivered: bool) {
+    fn acknowledge(&mut self, delivery: Delivery, delivered: bool) {
         let seen = if delivered { delivery.seen } else { serde_json::Map::new() };
         let mut args = json!({ "seen": seen });
         if delivery.waited {
@@ -745,9 +918,11 @@ impl Call {
         } else if args["seen"].as_object().is_some_and(serde_json::Map::is_empty) {
             return;
         }
+        let never_cancelled = CancelFlag::new();
         let _ = call_with_retry(
+            &mut self.client,
             &self.config,
-            &AtomicBool::new(false),
+            &never_cancelled,
             &format!("{}-ack", self.request_id),
             "ack",
             &args,
@@ -755,7 +930,7 @@ impl Call {
         );
     }
 
-    fn wait(&self, args: &Value) -> Option<(Value, Delivery)> {
+    fn wait(&mut self, args: &Value) -> Option<(Value, Delivery)> {
         let seconds = args
             .get("timeoutSec")
             .and_then(Value::as_f64)
@@ -766,33 +941,87 @@ impl Call {
             query["ids"] = ids.clone();
         }
         let deadline = Instant::now() + Duration::from_secs(seconds);
+        let initial_poll = initial_poll_interval(self.config.poll_interval);
+        let max_hold_ms = if self.config.poll_interval >= Duration::from_millis(50) {
+            self.config
+                .reply_timeout
+                .saturating_sub(Duration::from_secs(5))
+                .as_millis()
+                .min(15_000) as u64
+        } else {
+            0
+        };
+        let mut poll_delay = initial_poll;
+        let mut last_fingerprint: Option<Vec<(String, String, i64)>> = None;
         let mut latest: Option<Value> = None;
         let mut failed: Option<CallError> = None;
         let mut round = 0u32;
         loop {
-            if self.cancelled.load(Ordering::SeqCst) {
+            if self.cancelled.is_cancelled() {
                 return None;
             }
             round += 1;
             let left = deadline.saturating_duration_since(Instant::now());
-            let reply_timeout = self.config.reply_timeout.min(left.max(self.config.list_budget));
+            let hold_ms = if max_hold_ms > 0 && !left.is_zero() {
+                (left.as_millis() as u64).min(max_hold_ms)
+            } else {
+                0
+            };
+            let mut round_query = query.clone();
+            if hold_ms > 0 {
+                round_query["holdMs"] = json!(hold_ms);
+            }
+            let reply_timeout = if hold_ms > 0 {
+                (Duration::from_millis(hold_ms) + Duration::from_secs(5)).min(self.config.reply_timeout)
+            } else {
+                self.config.reply_timeout.min(left.max(self.config.list_budget))
+            };
             let request_id = format!("{}-{round}", self.request_id);
-            match socket_call(&self.config, &request_id, "status", &query, reply_timeout) {
+            let sleep_for = match socket_call(
+                &mut self.client,
+                &self.config,
+                &request_id,
+                "status",
+                &round_query,
+                reply_timeout,
+            ) {
                 Ok(status) => {
                     let ready = status.get("ready").and_then(Value::as_bool) == Some(true);
+                    let fingerprint = status_fingerprint(status.get("results"));
+                    let changed = last_fingerprint.as_ref() != Some(&fingerprint);
+                    last_fingerprint = Some(fingerprint);
                     latest = Some(status);
                     if ready {
                         break;
                     }
+                    if changed {
+                        poll_delay = initial_poll
+                            .saturating_mul(2)
+                            .min(self.config.poll_interval);
+                        initial_poll
+                    } else {
+                        let current = poll_delay;
+                        poll_delay = poll_delay
+                            .saturating_mul(2)
+                            .min(self.config.poll_interval);
+                        current
+                    }
                 }
-                Err(error) if error.retryable => failed = Some(error),
+                Err(error) if error.retryable => {
+                    failed = Some(error);
+                    let current = poll_delay;
+                    poll_delay = poll_delay
+                        .saturating_mul(2)
+                        .min(self.config.poll_interval);
+                    current
+                }
                 Err(error) => return Some((tool_failure(error), Delivery::waiting())),
-            }
+            };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            if !pause(self.config.poll_interval.min(left), &self.cancelled) {
+            if !self.cancelled.wait_timeout(sleep_for.min(left)) {
                 return None;
             }
         }
@@ -817,6 +1046,31 @@ struct Delivery {
     waited: bool,
 }
 
+fn status_fingerprint(results: Option<&Value>) -> Vec<(String, String, i64)> {
+    results
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    let id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let state = item
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let seq = item.get("seq").and_then(Value::as_i64).unwrap_or(-1);
+                    (id, state, seq)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl Delivery {
     fn waiting() -> Delivery {
         Delivery {
@@ -836,9 +1090,9 @@ impl Delivery {
     }
 }
 
-fn send<W: Write>(output: &Mutex<W>, message: Value, cancelled: Option<&AtomicBool>) -> bool {
+fn send<W: Write>(output: &Mutex<W>, message: Value, cancelled: Option<&CancelFlag>) -> bool {
     let mut output = lock(output);
-    if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+    if cancelled.is_some_and(CancelFlag::is_cancelled) {
         return false;
     }
     writeln!(output, "{message}").and_then(|_| output.flush()).is_ok()
@@ -887,7 +1141,7 @@ fn initialize_result(params: &Value) -> Value {
 
 fn serve_mcp<R: BufRead, W: Write + Send + 'static>(mut input: R, output: W, config: ShimConfig) {
     let output = Arc::new(Mutex::new(output));
-    let active: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active: Arc<Mutex<HashMap<String, Arc<CancelFlag>>>> = Arc::new(Mutex::new(HashMap::new()));
     let nonce = random_hex(8).unwrap_or_else(|_| std::process::id().to_string());
     while let Some(line) = read_message(&mut input) {
         let Some(line) = line else {
@@ -913,7 +1167,7 @@ fn serve_mcp<R: BufRead, W: Write + Send + 'static>(mut input: R, output: W, con
             if method == "notifications/cancelled" {
                 if let Some(target) = params.get("requestId") {
                     if let Some(flag) = lock(&active).get(&target.to_string()) {
-                        flag.store(true, Ordering::SeqCst);
+                        flag.cancel();
                     }
                 }
             }
@@ -932,12 +1186,14 @@ fn serve_mcp<R: BufRead, W: Write + Send + 'static>(mut input: R, output: W, con
             }
             "tools/list" | "tools/call" => {
                 let key = id.to_string();
-                let call = Call {
+                let cancelled = CancelFlag::new();
+                let mut call = Call {
                     config: config.clone(),
-                    cancelled: Arc::new(AtomicBool::new(false)),
+                    cancelled: cancelled.clone(),
                     request_id: format!("{nonce}-{}", &digest(&key)[..16]),
+                    client: None,
                 };
-                lock(&active).insert(key.clone(), call.cancelled.clone());
+                lock(&active).insert(key.clone(), cancelled.clone());
                 let output = output.clone();
                 let active = active.clone();
                 let listing = method == "tools/list";
@@ -952,7 +1208,7 @@ fn serve_mcp<R: BufRead, W: Write + Send + 'static>(mut input: R, output: W, con
                     };
                     match outcome {
                         Some((result, delivery)) => {
-                            let delivered = send(&output, rpc_result(&id, result), Some(&call.cancelled));
+                            let delivered = send(&output, rpc_result(&id, result), Some(&cancelled));
                             call.acknowledge(delivery, delivered);
                         }
                         None if tool == "wait" => call.acknowledge(Delivery::waiting(), false),
@@ -967,7 +1223,7 @@ fn serve_mcp<R: BufRead, W: Write + Send + 'static>(mut input: R, output: W, con
         }
     }
     for flag in lock(&active).values() {
-        flag.store(true, Ordering::SeqCst);
+        flag.cancel();
     }
 }
 
@@ -1674,5 +1930,60 @@ mod tests {
         assert_eq!(antigravity_tool_permission(&path), Ok(None));
         std::fs::write(&path, "{").unwrap();
         assert!(antigravity_tool_permission(&path).is_err());
+    }
+
+    #[test]
+    fn server_reuses_a_persistent_socket_connection_across_requests() {
+        let scratch = Scratch::new();
+        let (server, requests) = scratch_server(&scratch, Duration::from_secs(2));
+        answer_all(server.clone(), requests, |request| {
+            json!({"result": request["requestId"]})
+        });
+        let token = token_of(&server, "boss");
+        let mut stream = UnixStream::connect(&server.socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        for round in 1..=5 {
+            let mut line = json!({
+                "token": token,
+                "requestId": format!("req-{round}"),
+                "tool": "agents",
+                "args": {}
+            })
+            .to_string();
+            line.push('\n');
+            stream.write_all(line.as_bytes()).unwrap();
+            let mut reply = String::new();
+            reader.read_line(&mut reply).unwrap();
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(parsed["result"], format!("req-{round}"));
+        }
+    }
+
+    #[test]
+    fn cancel_flag_wakes_immediately_and_default_poll_uses_adaptive_backoff() {
+        let defaults = ShimConfig::new(None, None);
+        assert_eq!(defaults.poll_interval, Duration::from_millis(800));
+        assert_eq!(
+            initial_poll_interval(defaults.poll_interval),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            initial_poll_interval(Duration::from_millis(20)),
+            Duration::from_millis(10)
+        );
+
+        let flag = CancelFlag::new();
+        let waiter = flag.clone();
+        let handle = thread::spawn(move || {
+            let started = Instant::now();
+            let completed = waiter.wait_timeout(Duration::from_secs(5));
+            (completed, started.elapsed())
+        });
+        thread::sleep(Duration::from_millis(20));
+        flag.cancel();
+        let (completed, elapsed) = handle.join().unwrap();
+        assert!(!completed);
+        assert!(elapsed < Duration::from_millis(250));
     }
 }

@@ -33,6 +33,7 @@ export const DELEGATION_LIMITS = {
   attentionLength: 500,
   reasonLength: 1_000,
   history: 50,
+  viewChangedFiles: 30,
 } as const;
 
 export const DELEGATION_CANCEL_TIMEOUT_MS = 10_000;
@@ -197,6 +198,9 @@ export interface DelegationRecord {
   reportedSeq: number;
   wake?: DelegationWakeMark;
   wakeAttempts?: number;
+  releasedAt?: number;
+  sessionGone?: boolean;
+  worktreeGone?: boolean;
 }
 
 export type DelegationEvent =
@@ -254,6 +258,25 @@ function settle(
 
 export function holdsDelegationSlot(record: DelegationRecord): boolean {
   return !isDelegationSettled(record.state) || record.unconfirmed === true;
+}
+
+export function isDelegationAcknowledged(record: DelegationRecord): boolean {
+  if (record.unconfirmed) return false;
+  if (record.state === "completed") return record.reportedSeq >= record.seq;
+  return record.state === "failed" || record.state === "cancelled";
+}
+
+export function isDelegationResting(record: DelegationRecord): boolean {
+  if (!isDelegationAcknowledged(record) || record.userIntervened) return false;
+  const untouched = record.access === "read" || record.worktreeGone === true;
+  if (record.state === "completed") return untouched || record.changedFiles?.length === 0;
+  return record.state === "cancelled" && untouched;
+}
+
+export function hasLiveBaseReference(records: Iterable<DelegationRecord>, id: string): boolean {
+  for (const candidate of records)
+    if (candidate.base === id && (holdsDelegationSlot(candidate) || candidate.state === "unknown")) return true;
+  return false;
 }
 
 export function applyDelegationEvent(
@@ -533,6 +556,8 @@ export interface DelegationView {
   workspace?: string;
   branch?: string;
   changedFiles?: string[];
+  changedFileCount?: number;
+  alreadyReported?: boolean;
   baseCommit?: string;
   snapshot?: string;
   snapshotDiff?: string;
@@ -569,7 +594,10 @@ export function delegationView(record: DelegationRecord, now: number): Delegatio
     ...(record.answerFile ? { answerFile: record.answerFile } : {}),
     ...(record.workspace ? { workspace: record.workspace } : {}),
     ...(record.branch ? { branch: record.branch } : {}),
-    ...(record.changedFiles ? { changedFiles: record.changedFiles } : {}),
+    ...(record.changedFiles ? { changedFiles: record.changedFiles.slice(0, DELEGATION_LIMITS.viewChangedFiles) } : {}),
+    ...(record.changedFiles && record.changedFiles.length > DELEGATION_LIMITS.viewChangedFiles
+      ? { changedFileCount: record.changedFiles.length }
+      : {}),
     ...(record.baseCommit ? { baseCommit: record.baseCommit } : {}),
     ...(record.snapshot ? { snapshot: record.snapshot } : {}),
     ...(record.snapshot && record.baseCommit
@@ -673,6 +701,10 @@ export function parseDelegationRecord(value: unknown): DelegationRecord | undefi
   if (source.unconfirmed === true && (state === "unknown" || state === "failed")) record.unconfirmed = true;
   if (source.stopped === true && state === "needs_user") record.stopped = true;
   if (source.sendStarted === true) record.sendStarted = true;
+  const releasedAt = count("releasedAt");
+  if (releasedAt !== undefined) record.releasedAt = releasedAt;
+  if (source.sessionGone === true) record.sessionGone = true;
+  if (source.worktreeGone === true) record.worktreeGone = true;
   return record;
 }
 

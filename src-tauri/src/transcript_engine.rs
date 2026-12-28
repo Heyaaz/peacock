@@ -1,9 +1,11 @@
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const MAX_TOOL_TEXT: usize = 12_000;
@@ -15,6 +17,9 @@ const MAX_CACHED_OMP_SESSIONS: usize = 6;
 const PAGE_REQUEST_LIMIT: usize = 20;
 const SOFT_ITEM_LIMIT: usize = 1_000;
 const REQUEST_PREVIEW_LIMIT: usize = 240;
+const FOLLOWER_MAX_ROWS: usize = 4_000;
+const FOLLOWER_MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PENDING_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 const TODO_REMINDER_TAG: &str = "[Peacock todo 알림]";
 const TODO_REMINDER_BODY: &str = "todo 목록이 한동안 갱신되지 않았습니다. 끝낸 항목은 완료로, 지금 하는 항목은 진행 중으로 표시해 todo를 다시 보내 주세요. 다음 도구 호출과 같은 스텝에서 해도 됩니다.";
@@ -461,18 +466,83 @@ fn card_tool_name(name: &str) -> &str {
     }
 }
 
+enum ParserDelta {
+    Unchanged,
+    Reset,
+    Diff {
+        upserts: Vec<Value>,
+        removed_ids: Vec<String>,
+    },
+}
+
+fn approx_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Number(_) => 16,
+        Value::String(s) => 24 + s.len(),
+        Value::Array(items) => 24 + items.iter().map(approx_value_bytes).sum::<usize>(),
+        Value::Object(map) => {
+            48 + map
+                .iter()
+                .map(|(k, v)| 24 + k.len() + approx_value_bytes(v))
+                .sum::<usize>()
+        }
+    }
+}
+
+fn is_live_row(item: &Value) -> bool {
+    match item.get("kind").and_then(Value::as_str) {
+        Some("tool") => matches!(
+            item.get("status").and_then(Value::as_str),
+            Some("running" | "pending" | "approval-required")
+        ),
+        Some("message" | "thought") => {
+            item.get("streaming").and_then(Value::as_bool) == Some(true)
+        }
+        Some("question") => {
+            item.get("answerable").and_then(Value::as_bool) == Some(true)
+                || item.get("status").and_then(Value::as_str) == Some("pending")
+        }
+        _ => false,
+    }
+}
+
 struct TranscriptRows {
     session_id: String,
-    list: Vec<Value>,
+    list: VecDeque<Value>,
+    row_bytes: VecDeque<usize>,
     index: HashMap<String, usize>,
+    popped_front: usize,
+    total_bytes: usize,
+    max_rows: usize,
+    max_bytes: usize,
+    dirty_upserts: HashSet<String>,
+    dirty_removed: HashSet<String>,
+    full_reset: bool,
 }
 
 impl TranscriptRows {
     fn new(session_id: String) -> Self {
+        Self::with_limits(session_id, FOLLOWER_MAX_ROWS, FOLLOWER_MAX_BYTES)
+    }
+
+    fn unlimited(session_id: String) -> Self {
+        Self::with_limits(session_id, usize::MAX, usize::MAX)
+    }
+
+    fn with_limits(session_id: String, max_rows: usize, max_bytes: usize) -> Self {
         Self {
             session_id,
-            list: Vec::new(),
+            list: VecDeque::new(),
+            row_bytes: VecDeque::new(),
             index: HashMap::new(),
+            popped_front: 0,
+            total_bytes: 0,
+            max_rows,
+            max_bytes,
+            dirty_upserts: HashSet::new(),
+            dirty_removed: HashSet::new(),
+            full_reset: false,
         }
     }
 
@@ -484,6 +554,10 @@ impl TranscriptRows {
         format!("{}:{part1}:{part2}", self.session_id)
     }
 
+    fn position(&self, id: &str) -> Option<usize> {
+        self.index.get(id).and_then(|&pos| pos.checked_sub(self.popped_front))
+    }
+
     fn has(&self, id: &str) -> bool {
         self.index.contains_key(id)
     }
@@ -492,29 +566,99 @@ impl TranscriptRows {
         let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_string) else {
             return;
         };
-        if let Some(&at) = self.index.get(&id) {
+        let bytes = approx_value_bytes(&item);
+        if let Some(at) = self.position(&id) {
+            if self.list[at] == item {
+                return;
+            }
+            self.total_bytes = self.total_bytes.saturating_sub(self.row_bytes[at]) + bytes;
             self.list[at] = item;
+            self.row_bytes[at] = bytes;
         } else {
-            let at = self.list.len();
-            self.index.insert(id, at);
-            self.list.push(item);
+            let pos = self.popped_front + self.list.len();
+            self.index.insert(id.clone(), pos);
+            self.list.push_back(item);
+            self.row_bytes.push_back(bytes);
+            self.total_bytes += bytes;
         }
+        self.dirty_removed.remove(&id);
+        self.dirty_upserts.insert(id);
+        self.enforce_budget();
     }
 
     fn update<F: FnOnce(&mut Map<String, Value>)>(&mut self, id: &str, f: F) {
-        if let Some(&at) = self.index.get(id) {
-            if let Some(obj) = self.list[at].as_object_mut() {
-                f(obj);
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        let before = self.list[at].clone();
+        if let Some(obj) = self.list[at].as_object_mut() {
+            f(obj);
+        }
+        if self.list[at] == before {
+            return;
+        }
+        let bytes = approx_value_bytes(&self.list[at]);
+        self.total_bytes = self.total_bytes.saturating_sub(self.row_bytes[at]) + bytes;
+        self.row_bytes[at] = bytes;
+        self.dirty_removed.remove(id);
+        self.dirty_upserts.insert(id.to_string());
+        self.enforce_budget();
+    }
+
+    fn remove(&mut self, id: &str) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        let removed_bytes = if at == 0 {
+            self.list.pop_front();
+            self.popped_front += 1;
+            self.index.remove(id);
+            self.row_bytes.pop_front().unwrap_or(0)
+        } else if at + 1 == self.list.len() {
+            self.list.pop_back();
+            self.index.remove(id);
+            self.row_bytes.pop_back().unwrap_or(0)
+        } else {
+            self.list.remove(at);
+            let bytes = self.row_bytes.remove(at).unwrap_or(0);
+            self.reindex();
+            bytes
+        };
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+        self.dirty_upserts.remove(id);
+        self.dirty_removed.insert(id.to_string());
+    }
+
+    fn truncate(&mut self, len: usize) {
+        while self.list.len() > len {
+            if let Some(removed) = self.list.pop_back() {
+                if let Some(bytes) = self.row_bytes.pop_back() {
+                    self.total_bytes = self.total_bytes.saturating_sub(bytes);
+                }
+                if let Some(id) = removed.get("id").and_then(Value::as_str) {
+                    self.index.remove(id);
+                    self.dirty_upserts.remove(id);
+                    self.dirty_removed.insert(id.to_string());
+                }
             }
         }
     }
 
-    fn remove(&mut self, id: &str) {
-        if !self.index.contains_key(id) {
-            return;
+    fn clear(&mut self) {
+        if !self.list.is_empty() {
+            self.full_reset = true;
         }
-        self.list
-            .retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+        self.list.clear();
+        self.row_bytes.clear();
+        self.index.clear();
+        self.popped_front = 0;
+        self.total_bytes = 0;
+        self.dirty_upserts.clear();
+        self.dirty_removed.clear();
+    }
+
+    fn reindex(&mut self) {
+        self.popped_front = 0;
         self.index.clear();
         for (at, item) in self.list.iter().enumerate() {
             if let Some(item_id) = item.get("id").and_then(Value::as_str) {
@@ -523,13 +667,99 @@ impl TranscriptRows {
         }
     }
 
-    fn clear(&mut self) {
-        self.list.clear();
-        self.index.clear();
+    fn enforce_budget(&mut self) {
+        while self.list.len() > 1
+            && (self.list.len() > self.max_rows || self.total_bytes > self.max_bytes)
+        {
+            if !is_live_row(&self.list[0]) {
+                if let Some(removed) = self.list.pop_front() {
+                    if let Some(bytes) = self.row_bytes.pop_front() {
+                        self.total_bytes = self.total_bytes.saturating_sub(bytes);
+                    }
+                    self.popped_front += 1;
+                    if let Some(id) = removed.get("id").and_then(Value::as_str) {
+                        self.index.remove(id);
+                        self.dirty_upserts.remove(id);
+                        self.dirty_removed.insert(id.to_string());
+                    }
+                }
+                continue;
+            }
+            let mut drop_indices = Vec::new();
+            let mut rem_rows = self.list.len();
+            let mut rem_bytes = self.total_bytes;
+            for i in 0..self.list.len().saturating_sub(1) {
+                if rem_rows <= self.max_rows && rem_bytes <= self.max_bytes {
+                    break;
+                }
+                if !is_live_row(&self.list[i]) {
+                    drop_indices.push(i);
+                    rem_rows -= 1;
+                    rem_bytes = rem_bytes.saturating_sub(self.row_bytes[i]);
+                }
+            }
+            if drop_indices.is_empty() {
+                break;
+            }
+            let drop_set: HashSet<usize> = drop_indices.into_iter().collect();
+            let mut new_list = VecDeque::with_capacity(self.list.len() - drop_set.len());
+            let mut new_bytes = VecDeque::with_capacity(self.row_bytes.len() - drop_set.len());
+            let mut new_total = 0usize;
+            for (idx, (item, bytes)) in self.list.drain(..).zip(self.row_bytes.drain(..)).enumerate() {
+                if drop_set.contains(&idx) {
+                    if let Some(id) = item.get("id").and_then(Value::as_str) {
+                        self.dirty_upserts.remove(id);
+                        self.dirty_removed.insert(id.to_string());
+                    }
+                } else {
+                    new_total += bytes;
+                    new_list.push_back(item);
+                    new_bytes.push_back(bytes);
+                }
+            }
+            self.list = new_list;
+            self.row_bytes = new_bytes;
+            self.total_bytes = new_total;
+            self.reindex();
+            break;
+        }
+    }
+
+    fn take_delta(&mut self) -> ParserDelta {
+        if self.full_reset {
+            self.full_reset = false;
+            self.dirty_upserts.clear();
+            self.dirty_removed.clear();
+            return ParserDelta::Reset;
+        }
+        if self.dirty_upserts.is_empty() && self.dirty_removed.is_empty() {
+            return ParserDelta::Unchanged;
+        }
+        let dirty_upserts = std::mem::take(&mut self.dirty_upserts);
+        let mut indices: Vec<usize> = dirty_upserts
+            .into_iter()
+            .filter_map(|id| self.position(&id))
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let upserts: Vec<Value> = indices.into_iter().map(|i| self.list[i].clone()).collect();
+        let removed_ids: Vec<String> = self
+            .dirty_removed
+            .drain()
+            .filter(|id| !self.index.contains_key(id))
+            .collect();
+        if upserts.is_empty() && removed_ids.is_empty() {
+            ParserDelta::Unchanged
+        } else {
+            ParserDelta::Diff {
+                upserts,
+                removed_ids,
+            }
+        }
     }
 
     fn items(&self) -> Vec<Value> {
-        self.list.clone()
+        self.list.iter().cloned().collect()
     }
 }
 
@@ -671,21 +901,35 @@ pub(crate) struct ClaudeTranscriptParser {
     last_prompt: Option<LastPrompt>,
     compacted_tokens: f64,
     cwd: Option<String>,
+    cwd_dirty: bool,
 }
 
 impl ClaudeTranscriptParser {
     pub(crate) fn new(session_id: String) -> Self {
+        Self::with_rows(TranscriptRows::new(session_id))
+    }
+
+    fn new_unbounded(session_id: String) -> Self {
+        Self::with_rows(TranscriptRows::unlimited(session_id))
+    }
+
+    fn with_rows(rows: TranscriptRows) -> Self {
         Self {
-            rows: TranscriptRows::new(session_id),
+            rows,
             pending: HashMap::new(),
             last_prompt: None,
             compacted_tokens: 0.0,
             cwd: None,
+            cwd_dirty: false,
         }
     }
 
     pub(crate) fn cwd(&self) -> Option<&str> {
         self.cwd.as_deref()
+    }
+
+    fn take_cwd_changed(&mut self) -> bool {
+        std::mem::take(&mut self.cwd_dirty)
     }
 
     #[cfg(test)]
@@ -713,7 +957,10 @@ impl ClaudeTranscriptParser {
         };
         if entry.get("isSidechain").and_then(Value::as_bool) != Some(true) {
             if let Some(cwd) = entry.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
-                self.cwd = Some(cwd.to_string());
+                if self.cwd.as_deref() != Some(cwd) {
+                    self.cwd = Some(cwd.to_string());
+                    self.cwd_dirty = true;
+                }
             }
         }
         self.fold(&entry);
@@ -721,6 +968,10 @@ impl ClaudeTranscriptParser {
 
     pub(crate) fn items(&self) -> Vec<Value> {
         self.rows.items()
+    }
+
+    fn take_delta(&mut self) -> ParserDelta {
+        self.rows.take_delta()
     }
 
     fn settle_pending(&mut self, status: &str) {
@@ -1300,6 +1551,7 @@ pub(crate) struct OmpTranscriptParser {
     children: HashMap<Option<String>, usize>,
     row_entry: HashMap<String, String>,
     branched: bool,
+    branch_reset: bool,
     entries: usize,
     file_leaf: Option<Option<String>>,
     last_self_selected: Option<String>,
@@ -1310,13 +1562,22 @@ pub(crate) struct OmpTranscriptParser {
 
 impl OmpTranscriptParser {
     pub(crate) fn new(session_id: String) -> Self {
+        Self::with_rows(TranscriptRows::new(session_id))
+    }
+
+    fn new_unbounded(session_id: String) -> Self {
+        Self::with_rows(TranscriptRows::unlimited(session_id))
+    }
+
+    fn with_rows(rows: TranscriptRows) -> Self {
         Self {
-            rows: TranscriptRows::new(session_id),
+            rows,
             pending: HashMap::new(),
             parents: HashMap::new(),
             children: HashMap::new(),
             row_entry: HashMap::new(),
             branched: false,
+            branch_reset: false,
             entries: 0,
             file_leaf: None,
             last_self_selected: None,
@@ -1339,6 +1600,7 @@ impl OmpTranscriptParser {
             leaf: value,
             at: self.entries,
         });
+        self.branch_reset = true;
     }
 
     pub(crate) fn feed_line(&mut self, line: &str) {
@@ -1364,15 +1626,14 @@ impl OmpTranscriptParser {
         self.fold(&entry);
     }
 
-    pub(crate) fn items(&self) -> Vec<Value> {
-        let all = self.rows.items();
+    fn active_path(&self) -> Option<HashSet<String>> {
         let leaf = self.active_leaf();
         let override_active = self
             .leaf_override
             .as_ref()
             .is_some_and(|ov| ov.at == self.entries);
         if (!self.branched && !override_active) || leaf.is_none() {
-            return all;
+            return None;
         }
         let mut path = HashSet::new();
         let mut cursor = leaf.flatten();
@@ -1385,6 +1646,14 @@ impl OmpTranscriptParser {
                 None => break,
             }
         }
+        Some(path)
+    }
+
+    pub(crate) fn items(&self) -> Vec<Value> {
+        let all = self.rows.items();
+        let Some(path) = self.active_path() else {
+            return all;
+        };
         all.into_iter()
             .filter(|item| {
                 let Some(item_id) = item.get("id").and_then(Value::as_str) else {
@@ -1398,7 +1667,54 @@ impl OmpTranscriptParser {
             .collect()
     }
 
+    fn take_delta(&mut self) -> ParserDelta {
+        let delta = self.rows.take_delta();
+        if self.branch_reset {
+            self.branch_reset = false;
+            return ParserDelta::Reset;
+        }
+        if let ParserDelta::Diff { ref removed_ids, .. } = delta {
+            for id in removed_ids {
+                self.row_entry.remove(id);
+            }
+        }
+        let Some(path) = self.active_path() else {
+            return delta;
+        };
+        match delta {
+            ParserDelta::Unchanged => ParserDelta::Unchanged,
+            ParserDelta::Reset => ParserDelta::Reset,
+            ParserDelta::Diff {
+                upserts,
+                removed_ids,
+            } => {
+                let filtered_upserts: Vec<Value> = upserts
+                    .into_iter()
+                    .filter(|item| {
+                        let Some(item_id) = item.get("id").and_then(Value::as_str) else {
+                            return true;
+                        };
+                        match self.row_entry.get(item_id) {
+                            None => true,
+                            Some(entry_id) => path.contains(entry_id),
+                        }
+                    })
+                    .collect();
+                if filtered_upserts.is_empty() && removed_ids.is_empty() {
+                    ParserDelta::Unchanged
+                } else {
+                    ParserDelta::Diff {
+                        upserts: filtered_upserts,
+                        removed_ids,
+                    }
+                }
+            }
+        }
+    }
+
     fn link(&mut self, id: &str, parent_id: Option<&Value>, active_leaf_id: Option<&Value>) {
+        let prev_leaf = self.active_leaf();
+        let was_branched = self.branched;
         self.entries += 1;
         if !self.parents.contains_key(id) {
             let parent = match parent_id {
@@ -1420,6 +1736,17 @@ impl OmpTranscriptParser {
             _ => {
                 self.file_leaf = Some(Some(id.to_string()));
                 self.last_self_selected = Some(id.to_string());
+            }
+        }
+        let next_leaf = self.active_leaf();
+        if self.branched && (was_branched != self.branched || prev_leaf != next_leaf) {
+            let extended = matches!(
+                (&prev_leaf, &next_leaf),
+                (Some(Some(prev)), Some(Some(next)))
+                    if self.parents.get(next).and_then(|p| p.as_deref()) == Some(prev.as_str())
+            );
+            if !extended && prev_leaf.is_some() {
+                self.branch_reset = true;
             }
         }
     }
@@ -2005,6 +2332,10 @@ impl CodexTranscriptParser {
         self.rows.items()
     }
 
+    fn take_delta(&mut self) -> ParserDelta {
+        self.rows.take_delta()
+    }
+
     fn fold(&mut self, entry: &Map<String, Value>) {
         let empty = Map::new();
         let payload = as_object(entry.get("payload")).unwrap_or(&empty);
@@ -2115,17 +2446,10 @@ impl CodexTranscriptParser {
             return;
         }
         let from = self.prompts[self.prompts.len().saturating_sub(turns as usize)].clone();
-        let items = self.rows.items();
-        let Some(at) = items
-            .iter()
-            .position(|item| item.get("id").and_then(Value::as_str) == Some(from.as_str()))
-        else {
+        let Some(at) = self.rows.position(&from) else {
             return;
         };
-        self.rows.clear();
-        for item in items.into_iter().take(at) {
-            self.rows.put(item);
-        }
+        self.rows.truncate(at);
         let rows = &self.rows;
         self.prompts.retain(|id| rows.has(id));
         self.pending.clear();
@@ -2440,7 +2764,7 @@ pub(crate) fn parse_omp_session_file(agent_dir: &Path, path: &Path, session_id: 
     let resolved = resolve_jsonl_inside(agent_dir, path, "omp session file", "omp agent folder")?;
     let file = File::open(&resolved).map_err(|error| format!("read omp session file: {error}"))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut parser = OmpTranscriptParser::new(session_id.to_string());
+    let mut parser = OmpTranscriptParser::new_unbounded(session_id.to_string());
     let mut buf = Vec::with_capacity(4096);
     loop {
         buf.clear();
@@ -2460,7 +2784,7 @@ pub(crate) fn parse_claude_transcript_file(projects: &Path, path: &Path, session
     let resolved = resolve_jsonl_inside(projects, path, "Claude transcript", "Claude projects folder")?;
     let file = File::open(&resolved).map_err(|error| format!("read Claude transcript: {error}"))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut parser = ClaudeTranscriptParser::new(session_id.to_string());
+    let mut parser = ClaudeTranscriptParser::new_unbounded(session_id.to_string());
     let mut buf = Vec::with_capacity(4096);
     loop {
         buf.clear();
@@ -2506,6 +2830,21 @@ impl AnyParser {
         }
     }
 
+    fn take_cwd_changed(&mut self) -> bool {
+        match self {
+            Self::Claude(parser) => parser.take_cwd_changed(),
+            Self::Omp(_) | Self::Codex(_) => false,
+        }
+    }
+
+    fn take_delta(&mut self) -> ParserDelta {
+        match self {
+            Self::Claude(parser) => parser.take_delta(),
+            Self::Omp(parser) => parser.take_delta(),
+            Self::Codex(parser) => parser.take_delta(),
+        }
+    }
+
     fn items(&self) -> Vec<Value> {
         match self {
             Self::Claude(parser) => parser.items(),
@@ -2520,13 +2859,35 @@ struct StoredFollower {
     identity: Option<String>,
     offset: u64,
     torn: bool,
+    pending_line: Vec<u8>,
+    version: u64,
+    revision: Option<String>,
     parser: AnyParser,
+}
+
+impl StoredFollower {
+    fn new(format: &str, session_id: String) -> Self {
+        Self {
+            location_key: String::new(),
+            identity: None,
+            offset: 0,
+            torn: false,
+            pending_line: Vec::new(),
+            version: 0,
+            revision: None,
+            parser: AnyParser::new(format, session_id),
+        }
+    }
+}
+
+struct RegistryEntry {
+    follower: Arc<Mutex<StoredFollower>>,
     touched: u64,
 }
 
 #[derive(Default)]
 struct FollowerRegistry {
-    followers: HashMap<String, StoredFollower>,
+    followers: HashMap<String, RegistryEntry>,
     clock: u64,
 }
 
@@ -2536,19 +2897,23 @@ impl FollowerRegistry {
         self.clock
     }
 
-    fn prune(&mut self) {
+    fn prune(&mut self) -> Vec<Arc<Mutex<StoredFollower>>> {
+        let mut evicted = Vec::new();
         while self.followers.len() > MAX_STORED_FOLLOWERS {
             let oldest = self
                 .followers
                 .iter()
-                .min_by_key(|(_, value)| value.touched)
+                .min_by_key(|(_, entry)| entry.touched)
                 .map(|(key, _)| key.clone());
             if let Some(key) = oldest {
-                self.followers.remove(&key);
+                if let Some(removed) = self.followers.remove(&key) {
+                    evicted.push(removed.follower);
+                }
             } else {
                 break;
             }
         }
+        evicted
     }
 }
 
@@ -2570,10 +2935,18 @@ pub(crate) fn sync_terminal_transcript(home: &Path, request: &Value) -> Result<V
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_INITIAL_BYTES)
         .min(TRANSCRIPT_MAX_BYTES);
+    let since_revision = request
+        .get("sinceRevision")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     let resolved = crate::terminal::resolve_allowed_transcript_file(home, request)?;
     let Some((canonical, shown, size, identity)) = resolved else {
-        let mut reg = FOLLOWERS.lock().map_err(|_| "follower lock poisoned".to_string())?;
-        let removed = reg.followers.remove(session_id).is_some();
+        let removed_arc = {
+            let mut reg = FOLLOWERS.lock().map_err(|_| "follower lock poisoned".to_string())?;
+            reg.followers.remove(session_id).map(|entry| entry.follower)
+        };
+        let removed = removed_arc.is_some();
+        drop(removed_arc);
         return Ok(json!({
             "missing": true,
             "changed": removed,
@@ -2581,29 +2954,38 @@ pub(crate) fn sync_terminal_transcript(home: &Path, request: &Value) -> Result<V
         }));
     };
     let location_key = format!("{format}:{shown}");
-    let mut reg = FOLLOWERS.lock().map_err(|_| "follower lock poisoned".to_string())?;
-    let touched = reg.touch();
-    let follower = reg
-        .followers
-        .entry(session_id.to_string())
-        .or_insert_with(|| StoredFollower {
-            location_key: String::new(),
-            identity: None,
-            offset: 0,
-            torn: false,
-            parser: AnyParser::new(format, session_id.to_string()),
-            touched,
-        });
-    follower.touched = touched;
+    let (follower_arc, evicted) = {
+        let mut reg = FOLLOWERS.lock().map_err(|_| "follower lock poisoned".to_string())?;
+        let touched = reg.touch();
+        let entry = reg
+            .followers
+            .entry(session_id.to_string())
+            .or_insert_with(|| RegistryEntry {
+                follower: Arc::new(Mutex::new(StoredFollower::new(format, session_id.to_string()))),
+                touched,
+            });
+        entry.touched = touched;
+        let arc = Arc::clone(&entry.follower);
+        let evicted = reg.prune();
+        (arc, evicted)
+    };
+    drop(evicted);
+
+    let mut follower_guard = follower_arc
+        .lock()
+        .map_err(|_| "session follower lock poisoned".to_string())?;
+    let follower = &mut *follower_guard;
+    let prev_revision = follower.revision.clone();
     let moved = follower.location_key != location_key;
-    let mut changed = false;
+    let mut reset = false;
     if moved || follower.identity.as_deref() != Some(identity.as_str()) || size < follower.offset {
         follower.location_key = location_key.clone();
         follower.identity = Some(identity.clone());
         follower.offset = size.saturating_sub(initial_bytes);
         follower.torn = follower.offset > 0;
+        follower.pending_line.clear();
         follower.parser = AnyParser::new(format, session_id.to_string());
-        changed = true;
+        reset = true;
     }
     if size > follower.offset {
         let mut file = File::open(&canonical).map_err(|error| format!("open transcript: {error}"))?;
@@ -2620,21 +3002,101 @@ pub(crate) fn sync_terminal_transcript(home: &Path, request: &Value) -> Result<V
             if read == 0 {
                 break;
             }
+            follower.offset += read as u64;
             if !buf.ends_with(b"\n") {
+                if !follower.torn {
+                    if follower.pending_line.len().saturating_add(buf.len()) > MAX_PENDING_LINE_BYTES {
+                        follower.pending_line.clear();
+                        follower.torn = true;
+                    } else {
+                        follower.pending_line.extend_from_slice(&buf);
+                    }
+                }
                 break;
             }
-            follower.offset += read as u64;
             if follower.torn {
                 follower.torn = false;
+                follower.pending_line.clear();
                 continue;
             }
-            let line = String::from_utf8_lossy(&buf);
-            follower.parser.feed_line(&line);
-            changed = true;
+            if !follower.pending_line.is_empty() {
+                if follower.pending_line.len().saturating_add(buf.len()) > MAX_PENDING_LINE_BYTES {
+                    follower.pending_line.clear();
+                    continue;
+                }
+                follower.pending_line.extend_from_slice(&buf);
+                let line = String::from_utf8_lossy(&follower.pending_line);
+                follower.parser.feed_line(&line);
+                follower.pending_line.clear();
+            } else {
+                let line = String::from_utf8_lossy(&buf);
+                follower.parser.feed_line(&line);
+            }
         }
     }
-    let revision = format!("{location_key}:{identity}:{}", follower.offset);
-    let result = if changed {
+    let delta = follower.parser.take_delta();
+    let cwd_changed = follower.parser.take_cwd_changed();
+    let content_changed = reset || cwd_changed || !matches!(delta, ParserDelta::Unchanged);
+    if content_changed || follower.revision.is_none() {
+        follower.version += 1;
+        follower.revision = Some(format!("{location_key}:{identity}:{}", follower.version));
+    }
+    let revision_matches = since_revision.is_some()
+        && prev_revision.is_some()
+        && since_revision == prev_revision.as_deref();
+    let revision_mismatch = since_revision.is_some() && !revision_matches;
+    let revision = follower.revision.clone().unwrap_or_default();
+    let result = if !content_changed && !revision_mismatch {
+        json!({
+            "changed": false,
+            "revision": revision,
+        })
+    } else if !reset && revision_matches {
+        match delta {
+            ParserDelta::Diff {
+                upserts,
+                removed_ids,
+            } => {
+                let mut value = json!({
+                    "changed": true,
+                    "revision": revision,
+                    "delta": true,
+                    "upserts": upserts,
+                    "removedIds": removed_ids,
+                });
+                if cwd_changed {
+                    if let Some(cwd) = follower.parser.cwd() {
+                        value["cwd"] = Value::String(cwd.to_string());
+                    }
+                }
+                value
+            }
+            ParserDelta::Unchanged => {
+                let mut value = json!({
+                    "changed": true,
+                    "revision": revision,
+                    "delta": true,
+                    "upserts": [],
+                    "removedIds": [],
+                });
+                if let Some(cwd) = follower.parser.cwd() {
+                    value["cwd"] = Value::String(cwd.to_string());
+                }
+                value
+            }
+            ParserDelta::Reset => {
+                let mut value = json!({
+                    "changed": true,
+                    "revision": revision,
+                    "items": follower.parser.items(),
+                });
+                if let Some(cwd) = follower.parser.cwd() {
+                    value["cwd"] = Value::String(cwd.to_string());
+                }
+                value
+            }
+        }
+    } else {
         let mut value = json!({
             "changed": true,
             "revision": revision,
@@ -2644,20 +3106,16 @@ pub(crate) fn sync_terminal_transcript(home: &Path, request: &Value) -> Result<V
             value["cwd"] = Value::String(cwd.to_string());
         }
         value
-    } else {
-        json!({
-            "changed": false,
-            "revision": revision,
-        })
     };
-    reg.prune();
     Ok(result)
 }
 
 pub(crate) fn forget_terminal_transcript(session_id: &str) {
-    if let Ok(mut reg) = FOLLOWERS.lock() {
-        reg.followers.remove(session_id);
-    }
+    let removed = FOLLOWERS
+        .lock()
+        .ok()
+        .and_then(|mut reg| reg.followers.remove(session_id));
+    drop(removed);
 }
 
 fn home_directory() -> Result<PathBuf, String> {
@@ -2883,15 +3341,23 @@ pub(crate) fn select_transcript_page(
 }
 
 struct CachedOmpSession {
+    identity: Option<String>,
+    offset: u64,
     len: u64,
     modified_nanos: u128,
+    pending_line: Vec<u8>,
+    parser: OmpTranscriptParser,
     items: Vec<Value>,
+}
+
+struct OmpCacheEntry {
+    session: Arc<Mutex<CachedOmpSession>>,
     touched: u64,
 }
 
 #[derive(Default)]
 struct OmpSessionCache {
-    entries: HashMap<(PathBuf, String), CachedOmpSession>,
+    entries: HashMap<(PathBuf, String), OmpCacheEntry>,
     clock: u64,
 }
 
@@ -2901,7 +3367,8 @@ impl OmpSessionCache {
         self.clock
     }
 
-    fn prune(&mut self) {
+    fn prune(&mut self) -> Vec<Arc<Mutex<CachedOmpSession>>> {
+        let mut evicted = Vec::new();
         while self.entries.len() > MAX_CACHED_OMP_SESSIONS {
             let oldest = self
                 .entries
@@ -2909,11 +3376,14 @@ impl OmpSessionCache {
                 .min_by_key(|(_, entry)| entry.touched)
                 .map(|(key, _)| key.clone());
             if let Some(key) = oldest {
-                self.entries.remove(&key);
+                if let Some(removed) = self.entries.remove(&key) {
+                    evicted.push(removed.session);
+                }
             } else {
                 break;
             }
         }
+        evicted
     }
 }
 
@@ -2928,6 +3398,80 @@ fn modified_nanos(meta: &fs::Metadata) -> u128 {
         .unwrap_or(0)
 }
 
+#[cfg(unix)]
+fn file_identity(meta: &fs::Metadata) -> String {
+    format!("{}:{}", meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn file_identity(meta: &fs::Metadata) -> String {
+    meta.created()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos().to_string())
+        .unwrap_or_default()
+}
+
+fn read_omp_lines_from(
+    path: &Path,
+    start_offset: u64,
+    target_len: u64,
+    pending_line: &mut Vec<u8>,
+    parser: &mut OmpTranscriptParser,
+) -> Result<u64, String> {
+    let mut offset = start_offset;
+    if target_len <= offset {
+        return Ok(offset);
+    }
+    let mut file = File::open(path).map_err(|error| format!("read omp session file: {error}"))?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| format!("seek omp session file: {error}"))?;
+    }
+    let to_read = target_len - offset;
+    let mut reader = BufReader::with_capacity(64 * 1024, file.take(to_read));
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        let read = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|error| format!("read omp session file: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        offset += read as u64;
+        if buf.ends_with(b"\n") {
+            if !pending_line.is_empty() {
+                if pending_line.len().saturating_add(buf.len()) <= MAX_PENDING_LINE_BYTES {
+                    pending_line.extend_from_slice(&buf);
+                    let line = String::from_utf8_lossy(pending_line);
+                    parser.feed_line(&line);
+                }
+                pending_line.clear();
+            } else {
+                let line = String::from_utf8_lossy(&buf);
+                parser.feed_line(&line);
+            }
+        } else {
+            if pending_line.len().saturating_add(buf.len()) <= MAX_PENDING_LINE_BYTES {
+                pending_line.extend_from_slice(&buf);
+                let candidate = String::from_utf8_lossy(pending_line);
+                if serde_json::from_str::<Value>(candidate.trim())
+                    .ok()
+                    .is_some_and(|value| value.is_object())
+                {
+                    parser.feed_line(&candidate);
+                    pending_line.clear();
+                }
+            } else {
+                pending_line.clear();
+            }
+            break;
+        }
+    }
+    Ok(offset)
+}
+
 pub(crate) fn parse_omp_session_page(
     agent_dir: &Path,
     path: &Path,
@@ -2939,46 +3483,73 @@ pub(crate) fn parse_omp_session_page(
     let info = fs::metadata(&resolved).map_err(|error| format!("read omp session metadata: {error}"))?;
     let len = info.len();
     let mod_nanos = modified_nanos(&info);
+    let identity = file_identity(&info);
     let cache_key = (resolved.clone(), session_id.to_string());
-    if let Ok(mut cache) = OMP_SESSION_CACHE.lock() {
+    let (entry_arc, evicted) = {
+        let mut cache = OMP_SESSION_CACHE
+            .lock()
+            .map_err(|_| "omp session cache lock poisoned".to_string())?;
         let touched = cache.touch();
-        if let Some(entry) = cache.entries.get_mut(&cache_key) {
-            if entry.len == len && entry.modified_nanos == mod_nanos {
-                entry.touched = touched;
+        let entry = cache.entries.entry(cache_key).or_insert_with(|| OmpCacheEntry {
+            session: Arc::new(Mutex::new(CachedOmpSession {
+                identity: None,
+                offset: 0,
+                len: 0,
+                modified_nanos: 0,
+                pending_line: Vec::new(),
+                parser: OmpTranscriptParser::new_unbounded(session_id.to_string()),
+                items: Vec::new(),
+            })),
+            touched,
+        });
+        entry.touched = touched;
+        let arc = Arc::clone(&entry.session);
+        let evicted = cache.prune();
+        (arc, evicted)
+    };
+    drop(evicted);
+
+    let mut guard = entry_arc
+        .lock()
+        .map_err(|_| "omp session entry lock poisoned".to_string())?;
+    let entry = &mut *guard;
+    let same_identity = entry.identity.as_deref() == Some(identity.as_str());
+    if same_identity && entry.len == len && entry.modified_nanos == mod_nanos {
+        return select_transcript_page(&entry.items, before_id, around_id);
+    }
+    if same_identity && len > entry.len && entry.offset <= len {
+        match read_omp_lines_from(
+            &resolved,
+            entry.offset,
+            len,
+            &mut entry.pending_line,
+            &mut entry.parser,
+        ) {
+            Ok(next_offset) => {
+                entry.offset = next_offset;
+                entry.len = len;
+                entry.modified_nanos = mod_nanos;
+                entry.items = entry.parser.items();
                 return select_transcript_page(&entry.items, before_id, around_id);
+            }
+            Err(error) => {
+                entry.identity = None;
+                return Err(error);
             }
         }
     }
-    let file = File::open(&resolved).map_err(|error| format!("read omp session file: {error}"))?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut parser = OmpTranscriptParser::new(session_id.to_string());
-    let mut buf = Vec::with_capacity(4096);
-    loop {
-        buf.clear();
-        let read = reader
-            .read_until(b'\n', &mut buf)
-            .map_err(|error| format!("read omp session file: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        let line = String::from_utf8_lossy(&buf);
-        parser.feed_line(&line);
-    }
+    let mut parser = OmpTranscriptParser::new_unbounded(session_id.to_string());
+    let mut pending_line = Vec::new();
+    let next_offset = read_omp_lines_from(&resolved, 0, len, &mut pending_line, &mut parser)?;
     let items = parser.items();
     let page = select_transcript_page(&items, before_id, around_id)?;
-    if let Ok(mut cache) = OMP_SESSION_CACHE.lock() {
-        let touched = cache.touch();
-        cache.entries.insert(
-            cache_key,
-            CachedOmpSession {
-                len,
-                modified_nanos: mod_nanos,
-                items,
-                touched,
-            },
-        );
-        cache.prune();
-    }
+    entry.identity = Some(identity);
+    entry.offset = next_offset;
+    entry.len = len;
+    entry.modified_nanos = mod_nanos;
+    entry.pending_line = pending_line;
+    entry.parser = parser;
+    entry.items = items;
     Ok(page)
 }
 
@@ -3548,5 +4119,228 @@ mod tests {
         assert_eq!(items[1]["status"], json!("failed"));
         assert_eq!(items[1]["output"], json!("boom"));
         assert_eq!(items[2]["content"], json!("[image]"));
+    }
+
+    #[test]
+    fn sync_terminal_transcript_incremental_delta_partial_lines_and_non_display_skip() {
+        use std::io::Write;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let home = std::env::temp_dir().join(format!("peacock-te-delta-{}-{stamp}", std::process::id()));
+        let folder = home.join(".claude").join("projects").join("-work");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("delta.jsonl");
+        let first = claude_prompt("u1", None, json!("hello"));
+        fs::write(&file, &first).unwrap();
+
+        let r1 = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file}),
+        )
+        .unwrap();
+        assert_eq!(r1["changed"], json!(true));
+        assert!(r1.get("delta").is_none());
+        assert_eq!(r1["items"].as_array().unwrap().len(), 1);
+        let rev1 = r1["revision"].as_str().unwrap().to_string();
+
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(line(json!({"type": "progress", "pct": 42})).as_bytes()).unwrap();
+        }
+        let r2 = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": rev1}),
+        )
+        .unwrap();
+        assert_eq!(r2["changed"], json!(false));
+        assert_eq!(r2["revision"], json!(rev1));
+        assert!(r2.get("items").is_none());
+        assert!(r2.get("upserts").is_none());
+
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(claude_answer("a1", "u1", json!([{"type": "text", "text": "world"}])).as_bytes())
+                .unwrap();
+        }
+        let r3 = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": rev1}),
+        )
+        .unwrap();
+        assert_eq!(r3["changed"], json!(true));
+        assert_eq!(r3["delta"], json!(true));
+        assert!(r3.get("items").is_none());
+        assert_eq!(r3["upserts"].as_array().unwrap().len(), 1);
+        assert_eq!(r3["upserts"][0]["content"], json!("world"));
+        assert_eq!(r3["removedIds"], json!([]));
+        let rev2 = r3["revision"].as_str().unwrap().to_string();
+        assert_ne!(rev2, rev1);
+
+        let full_next = claude_answer("a2", "a1", json!([{"type": "text", "text": "split line"}]));
+        let split_at = full_next.len() / 2;
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(&full_next.as_bytes()[..split_at]).unwrap();
+        }
+        let r4 = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": rev2}),
+        )
+        .unwrap();
+        assert_eq!(r4["changed"], json!(false));
+        let r4_repeat = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": rev2}),
+        )
+        .unwrap();
+        assert_eq!(r4_repeat["changed"], json!(false));
+
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(&full_next.as_bytes()[split_at..]).unwrap();
+        }
+        let r5 = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": rev2}),
+        )
+        .unwrap();
+        assert_eq!(r5["changed"], json!(true));
+        assert_eq!(r5["delta"], json!(true));
+        assert_eq!(r5["upserts"].as_array().unwrap().len(), 1);
+        assert_eq!(r5["upserts"][0]["content"], json!("split line"));
+        let rev3 = r5["revision"].as_str().unwrap().to_string();
+
+        let r_stale = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": "stale-rev"}),
+        )
+        .unwrap();
+        assert_eq!(r_stale["changed"], json!(true));
+        assert!(r_stale.get("delta").is_none());
+        assert_eq!(r_stale["items"].as_array().unwrap().len(), 3);
+
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(
+                claude_prompt(
+                    "c1",
+                    Some("a2"),
+                    json!("<command-name>/clear</command-name>"),
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        let r_clear = sync_terminal_transcript(
+            &home,
+            &json!({"sessionId": "te-delta-1", "format": "claude", "path": file, "sinceRevision": rev3}),
+        )
+        .unwrap();
+        assert_eq!(r_clear["changed"], json!(true));
+        assert!(r_clear.get("delta").is_none());
+        assert_eq!(r_clear["items"].as_array().unwrap().len(), 0);
+
+        forget_terminal_transcript("te-delta-1");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn transcript_rows_enforces_budget_and_preserves_live_items() {
+        let mut rows = TranscriptRows::with_limits("s".into(), 3, usize::MAX);
+        let input = Map::new();
+        rows.put(tool_row("s", "s:t1".into(), "Bash", &input, "ls".into(), None));
+        rows.put(message_row("s", "s:m1".into(), "user", "one".into(), None));
+        rows.put(message_row("s", "s:m2".into(), "assistant", "two".into(), None));
+        rows.put(message_row("s", "s:m3".into(), "user", "three".into(), None));
+        rows.put(message_row("s", "s:m4".into(), "assistant", "four".into(), None));
+
+        let items = rows.items();
+        let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["s:t1", "s:m3", "s:m4"]);
+        assert!(rows.has("s:t1"));
+        assert!(!rows.has("s:m1"));
+        assert!(!rows.has("s:m2"));
+        assert_eq!(rows.position("s:t1"), Some(0));
+        assert_eq!(rows.position("s:m3"), Some(1));
+        assert_eq!(rows.position("s:m4"), Some(2));
+
+        match rows.take_delta() {
+            ParserDelta::Diff {
+                upserts,
+                removed_ids,
+            } => {
+                assert_eq!(upserts.len(), 3);
+                assert!(removed_ids.contains(&"s:m1".to_string()));
+                assert!(removed_ids.contains(&"s:m2".to_string()));
+            }
+            _ => panic!("expected diff delta"),
+        }
+
+        let mut byte_rows = TranscriptRows::with_limits("s".into(), 100, 900);
+        let body = "x".repeat(250);
+        for i in 0..5 {
+            byte_rows.put(message_row(
+                "s",
+                format!("s:b{i}"),
+                "assistant",
+                body.clone(),
+                None,
+            ));
+        }
+        assert!(byte_rows.items().len() <= 2);
+        assert!(byte_rows.total_bytes <= 900);
+    }
+
+    #[test]
+    fn omp_session_page_incrementally_parses_appends_and_resets_on_truncate() {
+        use std::io::Write;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("peacock-omp-inc-{}-{stamp}", std::process::id()));
+        let folder = root.join("sessions").join("-w");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("inc.jsonl");
+
+        let turn1 = format!(
+            "{}{}",
+            omp_entry("u1", None, json!({"role": "user", "content": "q1"})),
+            omp_entry("a1", Some("u1"), json!({"role": "assistant", "content": [{"type": "text", "text": "ans1"}]})),
+        );
+        let turn2 = format!(
+            "{}{}",
+            omp_entry("u2", Some("a1"), json!({"role": "user", "content": "q2"})),
+            omp_entry("a2", Some("u2"), json!({"role": "assistant", "content": [{"type": "text", "text": "ans2"}]})),
+        );
+        fs::write(&file, format!("{turn1}{turn2}")).unwrap();
+
+        let p1 = parse_omp_session_page(&root, &file, "s-inc", None, None).unwrap();
+        assert_eq!(p1["items"].as_array().unwrap().len(), 4);
+        assert_eq!(p1["lastId"], json!("s-inc:a2:0"));
+
+        let turn3 = format!(
+            "{}{}",
+            omp_entry("u3", Some("a2"), json!({"role": "user", "content": "q3"})),
+            omp_entry("a3", Some("u3"), json!({"role": "assistant", "content": [{"type": "text", "text": "ans3"}]})),
+        );
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(turn3.as_bytes()).unwrap();
+        }
+        let p2 = parse_omp_session_page(&root, &file, "s-inc", None, None).unwrap();
+        assert_eq!(p2["items"].as_array().unwrap().len(), 6);
+        assert_eq!(p2["lastId"], json!("s-inc:a3:0"));
+
+        fs::write(&file, &turn1).unwrap();
+        let p3 = parse_omp_session_page(&root, &file, "s-inc", None, None).unwrap();
+        assert_eq!(p3["items"].as_array().unwrap().len(), 2);
+        assert_eq!(p3["lastId"], json!("s-inc:a1:0"));
+
+        let _ = fs::remove_dir_all(root);
     }
 }

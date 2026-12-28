@@ -91,13 +91,24 @@ describe("i18n", () => {
     expect(t("세션이 없습니다")).toBe("세션이 없습니다");
   });
 
-  it("serves English from the dictionary bundled with the app", async () => {
+  it("serves English from the dictionary loaded lazily on demand", async () => {
     unloadEnglishDictionary();
-    await ensureEnglishDictionary();
+    const first = ensureEnglishDictionary();
+    const second = ensureEnglishDictionary();
+    expect(second).toBe(first);
+    await first;
     expect(getLanguage()).toBe("ko");
     expect(t("세션이 없습니다")).toBe("세션이 없습니다");
     setLanguageMode("en");
     expect(getLanguage()).toBe("en");
+    expect(t("세션이 없습니다")).toBe("No sessions");
+  });
+
+  it("loads the English dictionary automatically when switching to English while unloaded", async () => {
+    unloadEnglishDictionary();
+    setLanguageMode("en");
+    expect(getLanguage()).toBe("en");
+    await ensureEnglishDictionary();
     expect(t("세션이 없습니다")).toBe("No sessions");
   });
 

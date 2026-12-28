@@ -5,6 +5,7 @@ import type {
   ManagedWorktree,
   MessageDelivery,
   TranscriptItem,
+  WorkerCleanupSummary,
 } from "../../shared/agent-contract";
 import type { AgentLaunchOptions } from "../../shared/agent-launch";
 import { launchOptionsFault } from "../../shared/agent-launch";
@@ -20,6 +21,8 @@ import {
   delegationNote,
   delegationPermission,
   delegationView,
+  hasLiveBaseReference,
+  isDelegationAcknowledged,
   isDelegationAgent,
   isDelegationSettled,
   isDelegationUnreceived,
@@ -42,6 +45,7 @@ import {
   type DelegationWakeOutcome,
 } from "../../shared/delegation";
 import { nativeDataDir, nativeStoreRead, nativeStoreWrite } from "./native-bridge";
+import type { WorktreeProof } from "./native-delegation-reclaim";
 import { hostFormat } from "./native-host-text";
 import { createNativeWorktree } from "./native-worktree";
 
@@ -53,6 +57,12 @@ const ANSWER_DELAYS = [0, 250, 500, 1_000, 2_000, 4_000] as const;
 const WORKSPACE_WAIT_MS = 10_000;
 const CANCEL_REPLY_MS = 15_000;
 const WAIT_ID_LIMIT = 12;
+const MAX_HOLD_MS = 20_000;
+const HOLD_LEASE_MARGIN_MS = 3_000;
+const LAST_WAKE_DELAY_MS = 150;
+const READ_GRACE_MS = 45_000;
+const WRITE_GRACE_MS = 150_000;
+const RECLAIMED_BASE_REASON = "base 위임의 작업 폴더가 이미 정리되었습니다";
 const RESTART_REASON = "앱이 다시 시작되어 이 위임의 결과를 확인하지 못했습니다";
 const UNCONFIRMED_STOP_REASON = "일꾼 세션의 중단을 확인하지 못했습니다";
 const STOPPED_BY_USER = "사용자가 일꾼을 멈췄습니다";
@@ -91,6 +101,7 @@ export type DelegationSignal =
       sessionId: string;
       outcome: "completed" | "failed" | "cancelled" | "limit";
       detail?: string;
+      answer?: string;
     }
   | { type: "working"; sessionId: string }
   | { type: "idle"; sessionId: string }
@@ -147,6 +158,15 @@ export interface DelegationHost extends DelegationGit {
   conductorState(sessionId: string): Promise<DelegationConductorState>;
   inputState(sessionId: string): Promise<DelegationInputState>;
   wake(sessionId: string, text: string): Promise<DelegationWakeOutcome>;
+  release?(sessionId: string): Promise<boolean>;
+  viewedSession?(): string | null;
+  removeSession?(
+    sessionId: string,
+    worktree: "keep" | "untouched" | "lossless",
+    proof?: WorktreeProof,
+  ): Promise<"removed" | "kept">;
+  removeWorktree?(sessionId: string, proof: WorktreeProof): Promise<"removed" | "kept">;
+  confirmCleanup?(summary: WorkerCleanupSummary): Promise<boolean>;
 }
 
 export interface DelegationRequest {
@@ -171,9 +191,11 @@ export interface DelegationCoordinatorOptions {
   sleep?: (ms: number) => Promise<void>;
   wakeDelayMs?: number;
   waitLeaseMs?: number;
+  reclaim?: { readGraceMs?: number; writeGraceMs?: number };
 }
 
 export interface DelegationCoordinator {
+  reclaimWorkers(conductorSessionId: string): Promise<WorkerCleanupSummary>;
   start(): Promise<void>;
   handle(request: DelegationRequest): Promise<DelegationResponse>;
   list(): DelegationRecord[];
@@ -287,6 +309,17 @@ export function createNativeDelegationGit(
   };
 }
 
+interface HeldTurn {
+  outcome: "completed" | "failed" | "limit";
+  answer?: string;
+}
+
+function worktreeProof(record: DelegationRecord): WorktreeProof | undefined {
+  const { id, workspace, repository, branch, baseCommit, snapshot } = record;
+  if (record.access !== "write" || !workspace || !repository || !branch || !baseCommit) return undefined;
+  return { id, workspace, repository, branch, baseCommit, ...(snapshot ? { snapshot } : {}) };
+}
+
 interface LaunchPlan {
   conductor: DelegationConductor;
   base?: DelegationRecord;
@@ -307,7 +340,6 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   const now = options.now ?? Date.now;
   const newId = options.newId ?? (() => crypto.randomUUID().replaceAll("-", "").slice(0, 12));
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const wakeDelayMs = options.wakeDelayMs ?? DELEGATION_WAKE_BATCH_MS;
   const waitLeaseMs = options.waitLeaseMs ?? DELEGATION_WAIT_LEASE_MS;
 
   const records = new Map<string, DelegationRecord>();
@@ -317,7 +349,9 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   const delivering = new Set<string>();
   const worked = new Set<string>();
   const recovering = new Set<string>();
-  const held = new Map<string, "completed" | "failed" | "limit">();
+  const held = new Map<string, HeldTurn>();
+  const sessionToDelegation = new Map<string, string>();
+  const waiters = new Map<string, Set<() => void>>();
   const finalizing = new Set<string>();
   const stops = new Map<string, Promise<void>>();
   const confirmedStops = new Map<string, number>();
@@ -329,13 +363,19 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   const workers = new Set<string>();
   const interrupted = new Set<string>();
   const submissions = new Map<string, number>();
-  const wakeScheduled = new Set<string>();
+  const wakeScheduled = new Map<string, number>();
   const leaseScheduled = new Set<string>();
   const waking = new Set<string>();
   const wakeAgain = new Set<string>();
+  const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const reclaimTokens = new Map<string, symbol>();
+  const reclaimingSessions = new Set<string>();
+  const removingWorktrees = new Set<string>();
+  let reclaimChain: Promise<unknown> = Promise.resolve();
   let disposed = false;
   let loaded: Promise<void> | undefined;
   let persistChain: Promise<void> = Promise.resolve();
+  let queuedWrite: Promise<void> | undefined;
   let wakeChoices: Promise<void> = Promise.resolve();
 
   const list = (): DelegationRecord[] =>
@@ -355,9 +395,17 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     );
   };
 
+  const notify = (conductorSessionId: string): void => {
+    for (const wake of [...(waiters.get(conductorSessionId) ?? [])]) wake();
+  };
+
   const persist = (): Promise<void> => {
-    const snapshot = serializeDelegationStore(records.values(), wakeOff, workers, interrupted);
-    const write = persistChain.then(() => writeStore(DELEGATION_STORE_FILE, snapshot));
+    if (queuedWrite) return queuedWrite;
+    const write = persistChain.then(() => {
+      queuedWrite = undefined;
+      return writeStore(DELEGATION_STORE_FILE, serializeDelegationStore(records.values(), wakeOff, workers, interrupted));
+    });
+    queuedWrite = write;
     persistChain = write.then(
       () => undefined,
       () => undefined,
@@ -410,6 +458,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       return;
     }
     if (signal.type === "deleted") {
+      submissions.delete(sessionId);
       if (interrupted.delete(sessionId)) save();
       return;
     }
@@ -513,15 +562,134 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   };
 
   const scheduleWake = (conductorSessionId: string): void => {
-    if (disposed || wakeScheduled.has(conductorSessionId)) return;
+    if (disposed) return;
     if (wakeCandidates(records.values(), conductorSessionId).length === 0) return;
-    wakeScheduled.add(conductorSessionId);
+    const delay =
+      options.wakeDelayMs ??
+      ([...records.values()].some(
+        (record) => record.conductorSessionId === conductorSessionId && !isDelegationSettled(record.state),
+      )
+        ? DELEGATION_WAKE_BATCH_MS
+        : LAST_WAKE_DELAY_MS);
+    if ((wakeScheduled.get(conductorSessionId) ?? Infinity) <= delay) return;
+    wakeScheduled.set(conductorSessionId, delay);
     track(
-      sleep(wakeDelayMs).then(() => {
-        wakeScheduled.delete(conductorSessionId);
+      sleep(delay).then(() => {
+        if (wakeScheduled.get(conductorSessionId) === delay) wakeScheduled.delete(conductorSessionId);
         return evaluateWake(conductorSessionId);
       }),
     );
+  };
+
+  const exclusively = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = reclaimChain.then(work);
+    reclaimChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const releasable = (record: DelegationRecord | undefined): record is DelegationRecord & { sessionId: string } =>
+    !!record?.sessionId &&
+    !record.releasedAt &&
+    !record.sessionGone &&
+    !record.userIntervened &&
+    isDelegationAcknowledged(record);
+
+  const cancelReclaim = (id: string): void => {
+    reclaimTokens.delete(id);
+    clearTimeout(graceTimers.get(id));
+    graceTimers.delete(id);
+  };
+
+  const scheduleReclaim = (id: string): void => {
+    const record = records.get(id);
+    if (disposed || !options.reclaim || !host.release || !releasable(record)) {
+      cancelReclaim(id);
+      return;
+    }
+    if (graceTimers.has(id)) return;
+    const grace =
+      record.access === "read"
+        ? (options.reclaim.readGraceMs ?? READ_GRACE_MS)
+        : (options.reclaim.writeGraceMs ?? WRITE_GRACE_MS);
+    const token = Symbol(id);
+    reclaimTokens.set(id, token);
+    graceTimers.set(
+      id,
+      setTimeout(() => {
+        graceTimers.delete(id);
+        track(
+          exclusively(() => autoReclaim(id, token)).catch((error: unknown) =>
+            console.error("Delegated worker could not be reclaimed", error),
+          ),
+        );
+      }, grace),
+    );
+  };
+
+  const amend = (id: string, patch: Partial<DelegationRecord>): void => {
+    const record = records.get(id);
+    if (!record) return;
+    records.set(id, { ...record, ...patch });
+    save();
+    publish();
+  };
+
+  const releaseProcess = async (sessionId: string): Promise<boolean> => {
+    if (!host.release) return false;
+    reclaimingSessions.add(sessionId);
+    try {
+      return await host.release(sessionId);
+    } finally {
+      reclaimingSessions.delete(sessionId);
+    }
+  };
+
+  const isBusy = async (sessionId: string): Promise<boolean> => {
+    const state = await host.inspect(sessionId).catch(() => undefined);
+    return state?.activity === "working" || state?.activity === "waiting";
+  };
+
+  const reclaimUntouched = async (id: string): Promise<void> => {
+    const record = records.get(id);
+    if (!record?.sessionId || record.worktreeGone || record.userIntervened || !host.removeWorktree) return;
+    const proof = worktreeProof(record);
+    if (!proof || [...records.values()].some((candidate) => candidate.base === id)) return;
+    removingWorktrees.add(id);
+    try {
+      if ((await host.removeWorktree(record.sessionId, proof)) === "removed") amend(id, { worktreeGone: true });
+    } finally {
+      removingWorktrees.delete(id);
+    }
+  };
+
+  const autoReclaim = async (id: string, token: symbol): Promise<void> => {
+    const current = (): (DelegationRecord & { sessionId: string }) | undefined => {
+      const record = records.get(id);
+      return !disposed && reclaimTokens.get(id) === token && releasable(record) ? record : undefined;
+    };
+    const record = current();
+    if (!record) return;
+    const postpone = (): void => {
+      cancelReclaim(id);
+      scheduleReclaim(id);
+    };
+    if (host.viewedSession?.() === record.sessionId) {
+      postpone();
+      return;
+    }
+    const state = await host.inspect(record.sessionId);
+    if (!current()) return;
+    if (state.activity === "working" || state.activity === "waiting" || host.viewedSession?.() === record.sessionId) {
+      postpone();
+      return;
+    }
+    if (state.activity !== "idle" && state.activity !== "exited") return;
+    if (!(await releaseProcess(record.sessionId))) return;
+    amend(id, { releasedAt: now() });
+    await reclaimUntouched(id);
   };
 
   const apply = (id: string, event: DelegationEvent): DelegationRecord | undefined => {
@@ -530,8 +698,12 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     const next = applyDelegationEvent(previous, event, now());
     if (next === previous) return previous;
     records.set(id, next);
+    if (event.type === "working" && previous.state === "running" && next.state === "running") return next;
+    if (next.sessionId && next.sessionId !== previous.sessionId) sessionToDelegation.set(next.sessionId, id);
     save();
     publish();
+    notify(next.conductorSessionId);
+    scheduleReclaim(id);
     if (isDelegationSettled(next.state)) {
       held.delete(id);
       confirmations.get(id)?.();
@@ -546,31 +718,58 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
 
   const answerName = (id: string): string => `delegation-answer-${id}.md`;
 
-  const discard = async (record: DelegationRecord): Promise<void> => {
+  const discard = async (record: DelegationRecord, keepSnapshot: boolean): Promise<void> => {
     await deleteStore(answerName(record.id)).catch((error: unknown) =>
       console.error("Delegation answer could not be removed", error),
     );
-    if (record.access === "write" && record.repository)
+    const onlyCopy = record.worktreeGone && record.snapshot && record.changedFiles?.length !== 0;
+    if (record.access === "write" && record.repository && !keepSnapshot && !onlyCopy)
       await host
         .deleteSnapshot(record.repository, record.id)
         .catch((error: unknown) => console.error("Delegation snapshot could not be removed", error));
   };
 
+  const cascade = async (record: DelegationRecord): Promise<boolean> => {
+    const { sessionId } = record;
+    if (!host.removeSession || !sessionId || record.sessionGone) return false;
+    const write = record.access === "write" && !record.worktreeGone;
+    if (record.userIntervened || host.viewedSession?.() === sessionId) return write;
+    const proof = write ? worktreeProof(record) : undefined;
+    if (write && !proof) return true;
+    try {
+      if (await isBusy(sessionId)) return write;
+      if (proof) await releaseProcess(sessionId);
+      const outcome = await host.removeSession(sessionId, proof ? "untouched" : "keep", ...(proof ? [proof] : []));
+      return write && outcome === "kept";
+    } catch (error) {
+      console.error("Delegated worker session could not be removed", error);
+      return write;
+    }
+  };
+
   const prune = async (): Promise<void> => {
     const doomed = prunableDelegations([...records.values()]);
     if (doomed.length === 0) return;
-    for (const { id } of doomed) {
+    for (const { id, sessionId } of doomed) {
       records.delete(id);
+      if (sessionId && sessionToDelegation.get(sessionId) === id) sessionToDelegation.delete(sessionId);
       launches.delete(id);
       launched.delete(id);
       sending.delete(id);
       worked.delete(id);
       held.delete(id);
       confirmedStops.delete(id);
+      cancelReclaim(id);
     }
     await persist();
     publish();
-    for (const record of doomed) await discard(record);
+    const unmerged = new Set<string>();
+    if (host.removeSession)
+      await exclusively(async () => {
+        const readFirst = [...doomed].sort((left, right) => Number(left.access === "write") - Number(right.access === "write"));
+        for (const record of readFirst) if (await cascade(record)) unmerged.add(record.id);
+      });
+    for (const record of doomed) await discard(record, unmerged.has(record.id));
   };
 
   const schedulePrune = (): void => {
@@ -581,10 +780,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     );
   };
 
-  const workerOf = (sessionId: string): string | undefined => {
-    for (const record of records.values()) if (record.sessionId === sessionId) return record.id;
-    return undefined;
-  };
+  const workerOf = (sessionId: string): string | undefined => sessionToDelegation.get(sessionId);
 
   const isWorker = (sessionId: string): boolean => workers.has(sessionId) || workerOf(sessionId) !== undefined;
 
@@ -710,12 +906,22 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
   };
 
-  const finalize = async (id: string): Promise<void> => {
+  const hintedTurnAnswer = async (sessionId: string, hint: string): Promise<DelegationTurnAnswer> => {
+    const items = await host.transcript(sessionId).catch((): TranscriptItem[] => []);
+    const recorded = turnAnswer(items);
+    const preferred =
+      recorded.closed && (recorded.text.includes(hint.trim()) || recorded.text.length > hint.length);
+    return { text: preferred ? recorded.text : hint, closed: true, userMessages: recorded.userMessages };
+  };
+
+  const finalize = async (id: string, hintedAnswer?: string): Promise<void> => {
     const sessionId = records.get(id)?.sessionId;
     if (!sessionId || finalizing.has(id)) return;
     finalizing.add(id);
     try {
-      const answer = await readAnswer(id, sessionId);
+      const answer = hintedAnswer?.trim()
+        ? await hintedTurnAnswer(sessionId, hintedAnswer)
+        : await readAnswer(id, sessionId);
       const record = records.get(id);
       if (!record || isDelegationSettled(record.state) || record.state === "cancelling") return;
       if (answer.userMessages > 1) apply(id, { type: "user_message" });
@@ -749,13 +955,14 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
   };
 
-  const settleTurn = (id: string, outcome: "completed" | "failed" | "limit", detail?: string): void => {
-    if (outcome === "completed") track(finalize(id));
+  const settleTurn = (id: string, { outcome, answer }: HeldTurn, detail?: string): void => {
+    if (outcome === "completed") track(finalize(id, answer));
     else if (outcome === "limit") apply(id, { type: "failed", reason: "limit_exceeded" });
     else apply(id, { type: "failed", reason: detail ? `turn_failed: ${detail}` : "turn_failed" });
   };
 
   const receive = (signal: DelegationSignal): void => {
+    if (signal.type === "exited" && reclaimingSessions.has(signal.sessionId)) return;
     followConductor(signal);
     if (signal.type === "idle" || signal.type === "turn" || signal.type === "conductor")
       scheduleWake(signal.sessionId);
@@ -789,6 +996,9 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     const record = id ? records.get(id) : undefined;
     if (signal.type === "deleted" && workers.delete(signal.sessionId)) save();
     if (!id || !record) return;
+    if (signal.type === "working" || signal.type === "user_message" || signal.type === "deleted") cancelReclaim(id);
+    else if (signal.type === "idle") scheduleReclaim(id);
+    if (signal.type === "deleted" && isDelegationSettled(record.state)) amend(id, { sessionGone: true });
     if (record.unconfirmed) {
       const over =
         signal.type === "turn" ||
@@ -827,14 +1037,14 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
           return;
         }
         if (record.state === "starting" || record.resumeState === "starting") {
-          if (!held.has(id)) held.set(id, signal.outcome);
+          if (!held.has(id)) held.set(id, { outcome: signal.outcome, answer: signal.answer });
           return;
         }
-        settleTurn(id, signal.outcome, signal.detail);
+        settleTurn(id, { outcome: signal.outcome, answer: signal.answer }, signal.detail);
         return;
       case "exited":
         if (cancelling) confirmStop(id);
-        else if (!finalizing.has(id) && held.get(id) !== "completed")
+        else if (!finalizing.has(id) && held.get(id)?.outcome !== "completed")
           apply(id, {
             type: "failed",
             reason: signal.killed ? "process_killed" : `process_exited(${signal.exitCode ?? "?"})`,
@@ -929,8 +1139,11 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         if (raw !== null) {
           const parsed = parseDelegationStore(raw);
           if (parsed.corrupt || parsed.dropped > 0) await writeStore(DELEGATION_BACKUP_FILE, raw);
-          for (const record of parsed.records)
+          for (const record of parsed.records) {
             records.set(record.id, record.wake === "sending" ? markDelegationWake(record, "uncertain") : record);
+            if (record.sessionId && !sessionToDelegation.has(record.sessionId))
+              sessionToDelegation.set(record.sessionId, record.id);
+          }
           for (const sessionId of parsed.wakeOff) wakeOff.add(sessionId);
           for (const sessionId of parsed.workers) workers.add(sessionId);
           for (const sessionId of parsed.interrupted) interrupted.add(sessionId);
@@ -938,6 +1151,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         const unfinished = [...records.values()].filter((record) => !isDelegationSettled(record.state));
         for (const record of unfinished) track(recoverOne(record.id));
         for (const record of records.values()) if (record.unconfirmed) track(releaseIfStopped(record.id));
+        for (const id of records.keys()) scheduleReclaim(id);
         for (const sessionId of new Set([...records.values()].map((record) => record.conductorSessionId)))
           scheduleWake(sessionId);
         schedulePrune();
@@ -1034,11 +1248,11 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         await forceStop(id, session.sessionId);
         return;
       }
-      const outcome = held.get(id);
+      const turn = held.get(id);
       apply(id, { type: "submitted" });
-      if (outcome) {
+      if (turn) {
         held.delete(id);
-        settleTurn(id, outcome);
+        settleTurn(id, turn);
       }
     } catch (error) {
       delivering.delete(id);
@@ -1109,11 +1323,20 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
     if (isWorker(conductorSessionId))
       throw new DelegationError("depth_limit", "일꾼 세션은 다시 위임할 수 없습니다");
-    const conductor = await host.conductor(conductorSessionId);
+    const [conductorLookup, agentsLookup, noticeLookup] = await Promise.allSettled([
+      host.conductor(conductorSessionId),
+      host.agents(),
+      host.notice?.(agent, access),
+    ]);
+    const unwrap = <T>(settled: PromiseSettledResult<T>): T => {
+      if (settled.status === "rejected") throw settled.reason;
+      return settled.value;
+    };
+    const conductor = unwrap(conductorLookup);
     if (!conductor) throw new DelegationError("unknown_session", "지휘자 세션을 찾지 못했습니다");
     if (conductor.planMode && access === "write")
       throw new DelegationError("plan_mode", "plan 모드의 지휘자는 write 위임을 할 수 없습니다");
-    const option = (await host.agents()).find((candidate) => candidate.id === agent);
+    const option = unwrap(agentsLookup).find((candidate) => candidate.id === agent);
     if (!option?.available)
       throw new DelegationError("agent_unavailable", option?.reason ?? `${agent}를 지금 사용할 수 없습니다`);
     let base: DelegationRecord | undefined;
@@ -1122,13 +1345,15 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       if (!isDelegationSettled(base.state))
         throw new DelegationError("base_running", "base 위임이 아직 끝나지 않았습니다");
       if (!base.workspace) throw new DelegationError("base_unavailable", "base 위임에 작업 폴더가 없습니다");
+      if (access === "read" && base.worktreeGone)
+        throw new DelegationError("base_unavailable", RECLAIMED_BASE_REASON);
       if (access === "write" && !base.snapshot)
         throw new DelegationError(
           "base_unavailable",
           `write의 base는 스냅샷이 있는 완료된 write 위임이어야 합니다${base.snapshotError ? `: ${base.snapshotError}` : ""}`,
         );
     }
-    const notice = await host.notice?.(agent, access);
+    const notice = unwrap(noticeLookup);
     const raced = byRequest(conductorSessionId, requestId);
     if (raced) return answerDelegate(raced);
     const limit = delegationLimitFault(records.values(), conductorSessionId);
@@ -1139,6 +1364,8 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
           ? `동시에 맡길 수 있는 위임은 ${DELEGATION_LIMITS.perConductor}개입니다. wait로 끝나기를 기다리세요`
           : `앱 전체에서 진행 중인 위임이 ${DELEGATION_LIMITS.total}개입니다`,
       );
+    if (base && access === "read" && (removingWorktrees.has(base.id) || records.get(base.id)?.worktreeGone))
+      throw new DelegationError("base_unavailable", RECLAIMED_BASE_REASON);
     const at = now();
     const record: DelegationRecord = {
       id: `dlg-${newId()}`,
@@ -1174,13 +1401,14 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       throw new DelegationError("storage_failed", `위임 기록을 저장하지 못했습니다: ${messageOf(error)}`, true);
     }
     publish();
+    notify(conductorSessionId);
     const work = launch(record.id, { conductor, ...(base ? { base } : {}), task, ready });
     launched.set(record.id, work);
     track(work);
     return answerDelegate(record);
   };
 
-  const status = (conductorSessionId: string, requestId: string, args: Record<string, unknown>) => {
+  const waitStatus = (conductorSessionId: string, args: Record<string, unknown>, at: number) => {
     const ids = args.ids;
     let candidates: DelegationRecord[];
     if (ids === undefined || ids === null || (Array.isArray(ids) && ids.length === 0)) {
@@ -1198,14 +1426,48 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         throw new DelegationError("invalid_args", `ids는 ${WAIT_ID_LIMIT}개까지의 배열이어야 합니다`);
       candidates = [...new Set(ids)].map((id) => owned(conductorSessionId, id));
     }
+    const unreported = (record: DelegationRecord): boolean => record.seq > record.reportedSeq;
     const ready =
-      candidates.some((record) => record.seq > record.reportedSeq) ||
-      candidates.every((record) => isDelegationSettled(record.state));
+      candidates.some(
+        (record) => unreported(record) && (isDelegationSettled(record.state) || record.state === "needs_user"),
+      ) || candidates.every((record) => isDelegationSettled(record.state));
+    const mixed = candidates.some((record) => !isDelegationSettled(record.state) || unreported(record));
+    const results = candidates.map((record): DelegationView => {
+      const view = delegationView(record, at);
+      if (!mixed || !isDelegationSettled(record.state) || unreported(record)) return view;
+      const { answer, changedFiles, changedFileCount, ...compact } = view;
+      return { ...compact, alreadyReported: true };
+    });
+    return { ready, results };
+  };
+
+  const status = async (conductorSessionId: string, requestId: string, args: Record<string, unknown>) => {
+    const holdMs =
+      typeof args.holdMs === "number" && Number.isFinite(args.holdMs)
+        ? Math.min(MAX_HOLD_MS, Math.max(0, args.holdMs))
+        : 0;
     const at = now();
+    let current = waitStatus(conductorSessionId, args, at);
     const waitId = typeof args.waitId === "string" && args.waitId ? args.waitId : requestId;
     const active = waits.get(conductorSessionId) ?? new Map<string, number>();
-    waits.set(conductorSessionId, active.set(waitId, at + waitLeaseMs));
-    return { ready, results: candidates.map((record): DelegationView => delegationView(record, at)) };
+    const lease = holdMs > 0 ? Math.max(waitLeaseMs, holdMs + HOLD_LEASE_MARGIN_MS) : waitLeaseMs;
+    waits.set(conductorSessionId, active.set(waitId, at + lease));
+    if (current.ready || holdMs <= 0 || disposed) return current;
+    const expired = sleep(holdMs).then(() => true);
+    for (let done = false; !done && !current.ready; ) {
+      let wake!: () => void;
+      const changed = new Promise<boolean>((resolve) => {
+        wake = () => resolve(false);
+      });
+      const set = waiters.get(conductorSessionId) ?? new Set<() => void>();
+      waiters.set(conductorSessionId, set.add(wake));
+      const timedOut = await Promise.race([changed, expired]);
+      set.delete(wake);
+      if (set.size === 0) waiters.delete(conductorSessionId);
+      done = timedOut || disposed;
+      current = waitStatus(conductorSessionId, args, now());
+    }
+    return current;
   };
 
   const report = (id: string, seq: number): boolean => {
@@ -1221,10 +1483,13 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     let changed = false;
     for (const [id, seq] of Object.entries(fields(args.seen))) {
       if (records.get(id)?.conductorSessionId !== conductorSessionId || typeof seq !== "number") continue;
-      changed = report(id, seq) || changed;
+      if (!report(id, seq)) continue;
+      changed = true;
+      scheduleReclaim(id);
     }
     if (typeof args.waitId === "string") waits.get(conductorSessionId)?.delete(args.waitId);
     if (changed) {
+      notify(conductorSessionId);
       await persist();
       publish();
     }
@@ -1239,6 +1504,77 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     else if (record.unconfirmed && record.sessionId)
       await Promise.race([forceStop(record.id, record.sessionId), sleep(CANCEL_REPLY_MS)]);
     return delegationView(latest(record), now());
+  };
+
+  const cleanable = (record: DelegationRecord): record is DelegationRecord & { sessionId: string } =>
+    !!record.sessionId &&
+    !record.sessionGone &&
+    !record.userIntervened &&
+    isDelegationAcknowledged(record) &&
+    host.viewedSession?.() !== record.sessionId &&
+    !hasLiveBaseReference(records.values(), record.id);
+
+  const removeWorker = async (id: string): Promise<{ session: boolean; worktree: boolean }> => {
+    const untouched = { session: false, worktree: false };
+    const record = records.get(id);
+    if (!record || !cleanable(record) || !host.removeSession) return untouched;
+    const write = record.access === "write" && !record.worktreeGone;
+    const proof = write ? worktreeProof(record) : undefined;
+    if (write && !proof) return untouched;
+    try {
+      if (await isBusy(record.sessionId)) return untouched;
+      cancelReclaim(id);
+      if (await releaseProcess(record.sessionId)) amend(id, { releasedAt: now() });
+      const latestRecord = records.get(id);
+      if (!latestRecord || !cleanable(latestRecord)) return untouched;
+      const outcome = await host.removeSession(
+        record.sessionId,
+        proof ? "lossless" : "keep",
+        ...(proof ? [proof] : []),
+      );
+      if (outcome !== "removed") return untouched;
+      amend(id, {
+        releasedAt: records.get(id)?.releasedAt ?? now(),
+        sessionGone: true,
+        ...(proof ? { worktreeGone: true } : {}),
+      });
+      return { session: true, worktree: !!proof };
+    } catch (error) {
+      console.error("Delegated worker session could not be removed", error);
+      return untouched;
+    }
+  };
+
+  const reclaimWorkers = async (conductorSessionId: string): Promise<WorkerCleanupSummary> => {
+    await load();
+    const nothing = { sessions: 0, worktrees: 0, kept: 0 };
+    if (!host.removeSession) return nothing;
+    const remaining = list().filter(
+      (record) => record.conductorSessionId === conductorSessionId && record.sessionId && !record.sessionGone,
+    );
+    const candidates = remaining
+      .filter(cleanable)
+      .sort((left, right) => Number(left.access === "write") - Number(right.access === "write"));
+    const excluded = remaining.length - candidates.length;
+    if (candidates.length === 0) return { ...nothing, kept: excluded };
+    const expected = {
+      sessions: candidates.length,
+      worktrees: candidates.filter((record) => !record.worktreeGone && worktreeProof(record)).length,
+      kept: excluded,
+    };
+    if (host.confirmCleanup && !(await host.confirmCleanup(expected))) return nothing;
+    const work = exclusively(async () => {
+      const summary = { ...nothing, kept: excluded };
+      for (const { id } of candidates) {
+        const removed = await removeWorker(id);
+        if (removed.session) summary.sessions += 1;
+        else summary.kept += 1;
+        if (removed.worktree) summary.worktrees += 1;
+      }
+      return summary;
+    });
+    track(work);
+    return work;
   };
 
   const dispatch = async (request: DelegationRequest): Promise<unknown> => {
@@ -1261,6 +1597,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   };
 
   return {
+    reclaimWorkers,
     start: () => load(),
     handle: async (request) => {
       try {
@@ -1310,6 +1647,8 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     },
     dispose: () => {
       disposed = true;
+      for (const conductorSessionId of [...waiters.keys()]) notify(conductorSessionId);
+      for (const id of [...graceTimers.keys()]) cancelReclaim(id);
       unsubscribe();
       listeners.clear();
     },

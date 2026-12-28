@@ -125,6 +125,10 @@ const DIALOG_STEADY_MS = 1_500;
 const INTERRUPT_KEY = "\x1b";
 const INTERRUPT_CTRL_C = "\x03";
 const OMP_LOCATE_MS = 2000;
+const OMP_LOCATE_MAX_BACKOFF_MS = 15_000;
+const OMP_LOCATE_KNOWN_MS = 10_000;
+const OMP_LOCATE_ACTIVE_MS = 30_000;
+const OMP_ACTIVE_WINDOW_MS = 60_000;
 const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
 
 export function versionAtLeast(version: string | undefined, minimum: string): boolean {
@@ -289,6 +293,7 @@ export interface TerminalAgentControllerOptions {
   readScreen?(sessionId: string): Promise<TerminalScreen | undefined>;
   confirmTerminal?(sessionId: string, data: string, expect: { generation: number; seq: number; output: number }): Promise<boolean>;
   coversHome?(path: string): Promise<boolean | undefined>;
+  resubmitTerminal?(sessionId: string, expect: { generation: number; seq: number }): Promise<boolean>;
   screenSettleMs?: number;
   dialogSteadyMs?: number;
   startupWindowMs?: number;
@@ -476,7 +481,11 @@ export class TerminalAgentController {
   private readonly channels = new Map<number, NativeHookChannel>();
   private readonly processes = new Map<string, { pid?: number; createdMs?: number }>();
   private readonly launchedAt = new Map<string, number>();
-  private readonly ompLocations = new Map<string, { location: TranscriptLocation | undefined; sessionId?: string; at: number }>();
+  private readonly ompLocations = new Map<
+    string,
+    { location: TranscriptLocation | undefined; sessionId?: string; at: number; nextAt: number; misses: number }
+  >();
+  private readonly ompTranscriptUpdatedAt = new Map<string, number>();
   private readonly turnBaselines: NativeTurnBaselines;
   private readonly approvals: TerminalApprovals;
   private readonly transcripts: TerminalTranscripts;
@@ -523,7 +532,10 @@ export class TerminalAgentController {
       emit: (event) => this.emit(event),
       overlay: (sessionId) => this.approvals.overlay(sessionId),
       ended: (sessionId) => this.terminalEnded(sessionId),
-      onRows: (sessionId, rows) => this.approvals.noteRows(sessionId, rows),
+      onRows: (sessionId, rows) => {
+        this.approvals.noteRows(sessionId, rows);
+        if (rows.length > 0) this.ompTranscriptUpdatedAt.set(sessionId, this.now());
+      },
       onDirectory: (sessionId, cwd) => this.noteDirectory(sessionId, cwd),
       ...(options.transcripts?.pollMs !== undefined ? { pollMs: options.transcripts.pollMs } : {}),
       ...(options.transcripts?.initialBytes !== undefined ? { initialBytes: options.transcripts.initialBytes } : {}),
@@ -681,6 +693,7 @@ export class TerminalAgentController {
     this.processes.delete(sessionId);
     this.launchedAt.delete(sessionId);
     this.ompLocations.delete(sessionId);
+    this.ompTranscriptUpdatedAt.delete(sessionId);
     this.approvals.forget(sessionId);
     this.transcripts.forget(sessionId);
     this.codex.delete(sessionId);
@@ -1402,6 +1415,11 @@ export class TerminalAgentController {
     return this.options.sendTerminalIfUnchanged(sessionId, text.replaceAll("\x1b", ""), expect);
   }
 
+  async resubmitIfUnchanged(sessionId: string, expect: { generation: number; seq: number }): Promise<boolean> {
+    if (!this.options.resubmitTerminal || this.holdsChat(sessionId) || this.facts.get(sessionId)?.state !== "live") return false;
+    return this.options.resubmitTerminal(sessionId, expect);
+  }
+
   observeStart(sessionId: string, response: Record<string, unknown>, plan?: TerminalLaunchPlan): void {
     const record = this.options.get(sessionId);
     if (!record) return;
@@ -1428,6 +1446,7 @@ export class TerminalAgentController {
       if (earlier === "failed" || earlier === "cancelled") this.startups.delete(sessionId);
       this.armStartupWindow(sessionId);
       this.ompLocations.delete(sessionId);
+    this.ompTranscriptUpdatedAt.delete(sessionId);
       if (plan.hooked) this.approvalHooked.add(sessionId);
       else this.approvalHooked.delete(sessionId);
       if (plan.agentSessionRef && plan.agentSessionRef !== record.agentSessionRef)
@@ -1501,6 +1520,7 @@ export class TerminalAgentController {
       if (known !== generation) this.generations.set(sessionId, generation);
     }
     if (value.kind === "output" && typeof value.data === "string") {
+      this.resetOmpLocateBackoff(sessionId);
       if (!this.facts.has(sessionId)) this.update(sessionId, { state: "live", reported: false, status: null }, false);
       let scanner = this.scanners.get(sessionId);
       if (!scanner) {
@@ -1513,6 +1533,7 @@ export class TerminalAgentController {
       return;
     }
     if (value.kind === "input") {
+      this.resetOmpLocateBackoff(sessionId);
       const key = value.key === "submit" || value.key === "escape" ? value.key : "text";
       this.signal({ type: "input", sessionId, key });
       this.watchScreen(sessionId);
@@ -2336,12 +2357,28 @@ export class TerminalAgentController {
     return undefined;
   }
 
+  private resetOmpLocateBackoff(sessionId: string): void {
+    const known = this.ompLocations.get(sessionId);
+    if (!known || known.location !== undefined || known.misses === 0) return;
+    known.misses = 0;
+    known.nextAt = Math.min(known.nextAt, known.at + OMP_LOCATE_MS);
+  }
+
   private async locateOmp(record: TerminalSessionRecord): Promise<TranscriptLocation | undefined> {
+    const now = this.now();
     const known = this.ompLocations.get(record.id);
-    if (known && this.now() - known.at < OMP_LOCATE_MS) {
-      if (known.location && !record.agentSessionRef && known.sessionId)
-        this.options.reportAgentSession(record.id, { agentSessionRef: known.sessionId });
-      return known.location;
+    if (known) {
+      let nextAt = known.nextAt;
+      if (known.location) {
+        const updatedAt = this.ompTranscriptUpdatedAt.get(record.id);
+        const active = updatedAt !== undefined && now - updatedAt < OMP_ACTIVE_WINDOW_MS;
+        if (active) nextAt = Math.max(nextAt, known.at + OMP_LOCATE_ACTIVE_MS);
+      }
+      if (now < nextAt) {
+        if (known.location && !record.agentSessionRef && known.sessionId)
+          this.options.reportAgentSession(record.id, { agentSessionRef: known.sessionId });
+        return known.location;
+      }
     }
     let found: OmpLocateResult | undefined;
     if (this.options.locateOmpSession) {
@@ -2374,11 +2411,28 @@ export class TerminalAgentController {
       });
     }
     const location: TranscriptLocation | undefined = found ? { format: "omp", path: found.path } : undefined;
-    this.ompLocations.set(record.id, {
-      location,
-      ...(found?.id ? { sessionId: found.id } : {}),
-      at: this.now(),
-    });
+    const finishedAt = this.now();
+    if (location) {
+      const updatedAt = this.ompTranscriptUpdatedAt.get(record.id);
+      const active = updatedAt !== undefined && finishedAt - updatedAt < OMP_ACTIVE_WINDOW_MS;
+      const ttl = active ? OMP_LOCATE_ACTIVE_MS : OMP_LOCATE_KNOWN_MS;
+      this.ompLocations.set(record.id, {
+        location,
+        ...(found?.id ? { sessionId: found.id } : {}),
+        at: finishedAt,
+        nextAt: finishedAt + ttl,
+        misses: 0,
+      });
+    } else {
+      const misses = (known?.misses ?? 0) + 1;
+      const delay = Math.min(OMP_LOCATE_MAX_BACKOFF_MS, OMP_LOCATE_MS * 2 ** (misses - 1));
+      this.ompLocations.set(record.id, {
+        location: undefined,
+        at: finishedAt,
+        nextAt: finishedAt + delay,
+        misses,
+      });
+    }
     return location;
   }
 

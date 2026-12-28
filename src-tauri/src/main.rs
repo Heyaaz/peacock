@@ -1232,6 +1232,7 @@ fn app_navigation_allowed(raw_url: &str, dev_server: bool) -> bool {
 }
 
 fn cleanup_background(app: &AppHandle) {
+    legacy::wait_for_startup_timeout(Duration::from_secs(5));
     quick::cleanup_captures(app);
     remote::stop(app);
     let _ = tauri::async_runtime::block_on(native_ops::shutdown_onboarding_signin());
@@ -1530,6 +1531,7 @@ fn main() {
             terminal::terminal_write,
             terminal::terminal_send,
             terminal::terminal_keys,
+            terminal::terminal_resubmit,
             terminal::terminal_resize,
             terminal::terminal_pause,
             terminal::terminal_kill,

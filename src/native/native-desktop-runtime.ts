@@ -172,35 +172,54 @@ export function createDesktopRuntime(options: DesktopRuntimeOptions): DesktopRun
     }
   };
 
+  let deletedBeforeSeed: Set<string> | null = null;
+
   return {
     integration,
     shortcuts,
     cycleEffort,
     abortRun,
     async start() {
-      try {
-        integration.seed(await options.listSessions());
-      } catch (error) {
-        onError(error);
-      }
-      render(integration.state());
-      return startDesktopEvents({
-        handlers: {
-          sessionShortcut: (shortcut) => shortcuts.publish(shortcut),
-          cycleEffort: () => {
-            for (const listener of [...cycleEffort]) listener();
+      const deleted = new Set<string>();
+      deletedBeforeSeed = deleted;
+      const seed = options
+        .listSessions()
+        .then((sessions) => {
+          integration.seed(
+            deleted.size === 0
+              ? sessions
+              : sessions.filter((session) => !deleted.has(session.id)),
+          );
+        })
+        .catch((error) => {
+          onError(error);
+        })
+        .finally(() => {
+          if (deletedBeforeSeed === deleted) deletedBeforeSeed = null;
+          render(integration.state());
+        });
+      const [, unlisten] = await Promise.all([
+        seed,
+        startDesktopEvents({
+          handlers: {
+            sessionShortcut: (shortcut) => shortcuts.publish(shortcut),
+            cycleEffort: () => {
+              for (const listener of [...cycleEffort]) listener();
+            },
+            abortRun: () => {
+              for (const listener of [...abortRun]) listener();
+            },
           },
-          abortRun: () => {
-            for (const listener of [...abortRun]) listener();
-          },
-        },
-        isDirectory: options.isDirectory ?? nativeDirectoryCheck(invokeNative),
-        invokeNative,
-        ...(options.listenNative ? { listenNative: options.listenNative } : {}),
-        onError,
-      });
+          isDirectory: options.isDirectory ?? nativeDirectoryCheck(invokeNative),
+          invokeNative,
+          ...(options.listenNative ? { listenNative: options.listenNative } : {}),
+          onError,
+        }),
+      ]);
+      return unlisten;
     },
     observe(event) {
+      if (event.type === "session.deleted") deletedBeforeSeed?.add(event.sessionId);
       integration.observe(event);
       if (event.type === "session.activity") void announce(event);
     },

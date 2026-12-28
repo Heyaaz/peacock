@@ -9,9 +9,9 @@ use tokio::process::Command;
 
 use super::{
     app_data, ensure_main, find_executable, require_destructive_approval, run_command,
-    run_command_limited, stored_project_settings, SingleFlight, GH_READ_TIMEOUT, GIT_READ_TIMEOUT,
-    GIT_STATUS_TIMEOUT, GIT_TIMEOUT, GIT_WRITE_TIMEOUT, MANAGED_WORKTREE_REQUIRED, PUSH_TIMEOUT,
-    UNTRACKED_LIMIT,
+    run_command_limited, stored_project_settings, SingleFlight, DIFF_MAX_BYTES, GH_READ_TIMEOUT,
+    GIT_READ_TIMEOUT, GIT_STATUS_TIMEOUT, GIT_TIMEOUT, GIT_WRITE_TIMEOUT,
+    MANAGED_WORKTREE_REQUIRED, PUSH_TIMEOUT, UNTRACKED_LIMIT,
 };
 
 pub(super) fn parse_status_header(header: &str) -> (String, Option<String>, i32, i32) {
@@ -162,6 +162,167 @@ pub(super) fn safe_git_path(path: &str) -> bool {
         && !path.split('/').any(|segment| segment == "..")
 }
 
+const UNTRACKED_BINARY_SNIFF_BYTES: usize = 8 * 1024;
+const UNTRACKED_FILE_MAX_BYTES: usize = 1024 * 1024;
+
+fn read_bounded_bytes(path: &Path, max_bytes: usize) -> Option<(Vec<u8>, bool, bool)> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let sniff_limit = UNTRACKED_BINARY_SNIFF_BYTES.min(max_bytes);
+    let mut head = Vec::with_capacity(sniff_limit);
+    file.by_ref()
+        .take(sniff_limit as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    if head.contains(&0) {
+        return Some((head, true, false));
+    }
+    if head.len() < sniff_limit {
+        return Some((head, false, false));
+    }
+    let remaining = max_bytes.saturating_sub(head.len());
+    if remaining == 0 {
+        let mut probe = [0u8; 1];
+        let truncated = file.read(&mut probe).ok().unwrap_or(0) > 0;
+        return Some((head, false, truncated));
+    }
+    let mut extra = Vec::new();
+    file.by_ref()
+        .take(remaining as u64 + 1)
+        .read_to_end(&mut extra)
+        .ok()?;
+    let truncated = extra.len() > remaining;
+    if truncated {
+        extra.truncate(remaining);
+    }
+    head.extend_from_slice(&extra);
+    Some((head, false, truncated))
+}
+
+fn format_untracked_binary_diff(path: &str, mode: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\nnew file mode {mode}\nBinary files /dev/null and b/{path} differ\n"
+    )
+}
+
+fn format_untracked_text_diff(path: &str, mode: &str, bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return format!("diff --git a/{path} b/{path}\nnew file mode {mode}\n");
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let has_trailing_newline = text.ends_with('\n');
+    let body = text.strip_suffix('\n').unwrap_or(&text);
+    let line_count = body.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let mut patch = String::with_capacity(bytes.len() + line_count + path.len() * 3 + 96);
+    use std::fmt::Write;
+    let _ = writeln!(patch, "diff --git a/{path} b/{path}");
+    let _ = writeln!(patch, "new file mode {mode}");
+    patch.push_str("--- /dev/null\n");
+    let _ = writeln!(patch, "+++ b/{path}");
+    if line_count == 1 {
+        patch.push_str("@@ -0,0 +1 @@\n");
+    } else {
+        let _ = writeln!(patch, "@@ -0,0 +1,{line_count} @@");
+    }
+    for line in body.split('\n') {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    if !has_trailing_newline {
+        patch.push_str("\\ No newline at end of file\n");
+    }
+    if patch.len() > DIFF_MAX_BYTES {
+        let mut end = DIFF_MAX_BYTES;
+        while end > 0 && !patch.is_char_boundary(end) {
+            end -= 1;
+        }
+        patch.truncate(end);
+    }
+    patch
+}
+
+fn untracked_file_diff_entry(
+    workspace: &Path,
+    workspace_real: &Path,
+    file: &str,
+    max_bytes: usize,
+) -> Option<Value> {
+    let normalized = file.replace('\\', "/");
+    if !safe_git_path(&normalized) {
+        return None;
+    }
+    let full_path = workspace.join(file);
+    let meta = fs::symlink_metadata(&full_path).ok()?;
+    if meta.file_type().is_symlink() {
+        let parent = full_path.parent()?;
+        let parent_real = fs::canonicalize(parent).ok()?;
+        if parent_real != workspace_real && !strictly_inside(workspace_real, &parent_real) {
+            return None;
+        }
+        let target = fs::read_link(&full_path).ok()?;
+        let target_text = target.to_string_lossy();
+        let patch = format_untracked_text_diff(&normalized, "120000", target_text.as_bytes());
+        return Some(json!({
+            "id": file,
+            "path": normalized,
+            "patch": patch,
+        }));
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let real = fs::canonicalize(&full_path).ok()?;
+    if !strictly_inside(workspace_real, &real) {
+        return None;
+    }
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            "100755"
+        } else {
+            "100644"
+        }
+    };
+    #[cfg(not(unix))]
+    let mode = "100644";
+    let (mut bytes, is_binary, truncated) = read_bounded_bytes(&full_path, max_bytes)?;
+    if is_binary {
+        return Some(json!({
+            "id": file,
+            "path": normalized,
+            "patch": format_untracked_binary_diff(&normalized, mode),
+        }));
+    }
+    if truncated {
+        if let Err(err) = std::str::from_utf8(&bytes) {
+            if err.error_len().is_none() {
+                bytes.truncate(err.valid_up_to());
+            }
+        }
+    }
+    let patch = format_untracked_text_diff(&normalized, mode, &bytes);
+    Some(json!({
+        "id": file,
+        "path": normalized,
+        "patch": patch,
+    }))
+}
+
+fn untracked_diff_entries(workspace: &Path, untracked: &[String], max_bytes: usize) -> Vec<Value> {
+    let Ok(workspace_real) = fs::canonicalize(workspace) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::with_capacity(untracked.len());
+    for file in untracked {
+        if let Some(entry) = untracked_file_diff_entry(workspace, &workspace_real, file, max_bytes) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
 #[tauri::command]
 pub async fn native_git_diff(
     window: WebviewWindow,
@@ -169,6 +330,13 @@ pub async fn native_git_diff(
     workspace: String,
 ) -> Result<Value, String> {
     ensure_main(&window)?;
+    native_git_diff_impl(session_id, workspace).await
+}
+
+pub(super) async fn native_git_diff_impl(
+    session_id: String,
+    workspace: String,
+) -> Result<Value, String> {
     let inside = run_command(
         "git",
         &["-C", &workspace, "rev-parse", "--is-inside-work-tree"],
@@ -186,18 +354,24 @@ pub async fn native_git_diff(
             "error": "이 작업 폴더는 Git 저장소가 아니어서 변경 내용을 볼 수 없습니다."
         }));
     }
-    let tracked = run_command(
-        "git",
-        &["-C", &workspace, "diff", "--no-ext-diff", "HEAD"],
-        None,
-        GIT_TIMEOUT,
-    )
-    .await;
+    let diff_args = ["-C", workspace.as_str(), "diff", "--no-ext-diff", "HEAD"];
+    let untracked_args = [
+        "-C",
+        workspace.as_str(),
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    let (tracked, untracked_list) = tokio::join!(
+        run_command("git", &diff_args, None, GIT_TIMEOUT),
+        run_command("git", &untracked_args, None, GIT_TIMEOUT)
+    );
     let mut files = match tracked {
         Ok((stdout, _, code)) if code == 0 => changed_files_from_diff(&stdout),
         Ok((stdout, _, _)) if !stdout.is_empty() => changed_files_from_diff(&stdout),
         Ok(_) => {
-            let fallback = run_command(
+            run_command(
                 "git",
                 &["-C", &workspace, "diff", "--no-ext-diff", "--cached"],
                 None,
@@ -211,8 +385,7 @@ pub async fn native_git_diff(
                     Vec::new()
                 }
             })
-            .unwrap_or_default();
-            fallback
+            .unwrap_or_default()
         }
         Err(error) => {
             return Ok(json!({
@@ -223,50 +396,22 @@ pub async fn native_git_diff(
             }));
         }
     };
-    if let Ok((stdout, _, code)) = run_command(
-        "git",
-        &[
-            "-C",
-            &workspace,
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ],
-        None,
-        GIT_TIMEOUT,
-    )
-    .await
-    {
+    if let Ok((stdout, _, code)) = untracked_list {
         if code == 0 {
-            for file in stdout
+            let untracked: Vec<String> = stdout
                 .split('\0')
                 .filter(|entry| !entry.is_empty())
                 .take(UNTRACKED_LIMIT)
-            {
-                if let Ok((diff, _, _)) = run_command(
-                    "git",
-                    &[
-                        "-C",
-                        &workspace,
-                        "diff",
-                        "--no-ext-diff",
-                        "--no-index",
-                        "--",
-                        "/dev/null",
-                        file,
-                    ],
-                    None,
-                    GIT_TIMEOUT,
-                )
+                .map(str::to_string)
+                .collect();
+            if !untracked.is_empty() {
+                let workspace_path = PathBuf::from(&workspace);
+                if let Ok(untracked_entries) = tauri::async_runtime::spawn_blocking(move || {
+                    untracked_diff_entries(&workspace_path, &untracked, UNTRACKED_FILE_MAX_BYTES)
+                })
                 .await
                 {
-                    let normalized = file.replace('\\', "/");
-                    for mut entry in changed_files_from_diff(&diff) {
-                        entry["id"] = Value::String(file.to_string());
-                        entry["path"] = Value::String(normalized.clone());
-                        files.push(entry);
-                    }
+                    files.extend(untracked_entries);
                 }
             }
         }
@@ -1268,5 +1413,179 @@ pub(super) async fn native_worktree_prepare_impl(
         report.insert("setup".into(), setup);
     }
     Ok(Value::Object(report))
+}
+
+#[cfg(test)]
+mod untracked_diff_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "peacock-git-diff-{label}-{}-{}",
+                std::process::id(),
+                TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn formats_untracked_text_empty_missing_newline_and_binary_files() {
+        let temp = TempDir::new("formats");
+        fs::write(temp.0.join("empty.txt"), b"").unwrap();
+        fs::write(temp.0.join("one.txt"), b"hello\n").unwrap();
+        fs::write(temp.0.join("no_nl.txt"), b"alpha\nbeta").unwrap();
+        fs::write(temp.0.join("multi.txt"), b"first\nsecond\n").unwrap();
+        fs::write(temp.0.join("bin.dat"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(temp.0.join("one.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let files: Vec<String> = [
+            "empty.txt",
+            "one.txt",
+            "no_nl.txt",
+            "multi.txt",
+            "bin.dat",
+            "../outside.txt",
+            "missing.txt",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let entries = untracked_diff_entries(&temp.0, &files, UNTRACKED_FILE_MAX_BYTES);
+        assert_eq!(entries.len(), 5);
+
+        assert_eq!(
+            entries[0]["patch"],
+            "diff --git a/empty.txt b/empty.txt\nnew file mode 100644\n"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            entries[1]["patch"],
+            "diff --git a/one.txt b/one.txt\nnew file mode 100755\n--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1 @@\n+hello\n"
+        );
+        assert_eq!(
+            entries[2]["patch"],
+            "diff --git a/no_nl.txt b/no_nl.txt\nnew file mode 100644\n--- /dev/null\n+++ b/no_nl.txt\n@@ -0,0 +1,2 @@\n+alpha\n+beta\n\\ No newline at end of file\n"
+        );
+        assert_eq!(
+            entries[3]["patch"],
+            "diff --git a/multi.txt b/multi.txt\nnew file mode 100644\n--- /dev/null\n+++ b/multi.txt\n@@ -0,0 +1,2 @@\n+first\n+second\n"
+        );
+        assert_eq!(
+            entries[4]["patch"],
+            "diff --git a/bin.dat b/bin.dat\nnew file mode 100644\nBinary files /dev/null and b/bin.dat differ\n"
+        );
+    }
+
+    #[test]
+    fn rejects_symlink_escape_and_bounds_large_untracked_files() {
+        let temp = TempDir::new("bounds");
+        let outside = TempDir::new("outside");
+        let secret = outside.0.join("secret.txt");
+        fs::write(&secret, b"secret\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside.0, temp.0.join("linked_dir")).unwrap();
+            std::os::unix::fs::symlink("target.txt", temp.0.join("rel_link")).unwrap();
+        }
+
+        fs::write(temp.0.join("big.txt"), "abcdef\n".repeat(100)).unwrap();
+
+        let requested = vec![
+            "linked_dir/secret.txt".to_string(),
+            "rel_link".to_string(),
+            "big.txt".to_string(),
+        ];
+        let entries = untracked_diff_entries(&temp.0, &requested, 16);
+
+        #[cfg(unix)]
+        {
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0]["path"], "rel_link");
+            assert!(entries[0]["patch"]
+                .as_str()
+                .unwrap()
+                .contains("new file mode 120000\n"));
+            assert!(entries[0]["patch"]
+                .as_str()
+                .unwrap()
+                .contains("+target.txt\n\\ No newline at end of file\n"));
+            assert_eq!(entries[1]["path"], "big.txt");
+            assert!(entries[1]["patch"].as_str().unwrap().len() < 256);
+        }
+    }
+
+    #[tokio::test]
+    async fn native_git_diff_handles_large_untracked_batch_in_rust() {
+        let temp = TempDir::new("batch");
+        git(&temp.0, &["init", "-q", "-b", "main"]);
+        git(&temp.0, &["config", "user.email", "test@example.com"]);
+        git(&temp.0, &["config", "user.name", "Test"]);
+        git(&temp.0, &["config", "commit.gpgsign", "false"]);
+        fs::write(temp.0.join("tracked.txt"), "base\n").unwrap();
+        git(&temp.0, &["add", "tracked.txt"]);
+        git(&temp.0, &["commit", "-qm", "init"]);
+        fs::write(temp.0.join("tracked.txt"), "changed\n").unwrap();
+
+        let nested = temp.0.join("many");
+        fs::create_dir_all(&nested).unwrap();
+        for index in 0..220 {
+            fs::write(
+                nested.join(format!("file-{index:03}.txt")),
+                format!("line-{index}\n"),
+            )
+            .unwrap();
+        }
+
+        let snapshot = native_git_diff_impl(
+            "s1".into(),
+            temp.0.to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
+        let files = snapshot["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1 + UNTRACKED_LIMIT);
+        assert_eq!(files[0]["path"], "tracked.txt");
+        assert_eq!(files[1]["path"], "many/file-000.txt");
+        assert!(files[1]["patch"]
+            .as_str()
+            .unwrap()
+            .contains("@@ -0,0 +1 @@\n+line-0\n"));
+    }
 }
 

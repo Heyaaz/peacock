@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CreateSessionInput, MessageInput } from "../../shared/agent-contract";
+import type { CreateSessionInput, MessageInput, TranscriptItem } from "../../shared/agent-contract";
 import { delegationPermission } from "../../shared/delegation";
 import type { NativeCommandRulesStore } from "./command-rules-store";
 import type { DelegationSessionRequest, DelegationSignal } from "./native-delegation";
@@ -214,6 +214,22 @@ describe("omp delegation adapter", () => {
     frame({ type: "prompt_result", id: "g1", status: "aborted", agentInvoked: true });
     await expect(made.adapter.interrupt("n1")).resolves.toBe(true);
     expect(made.adapter.interrupted("n1")).toBe(true);
+  });
+
+  it("recovers a completed turn from the transcript after a restart", async () => {
+    const made = await setup();
+    await made.adapter.createSession(request("read"));
+    const session = (await made.bridge.listSessions())[0];
+    const read = vi.spyOn(made.bridge, "getTranscript").mockResolvedValue([
+      { kind: "message", role: "user", content: "task" },
+      { kind: "message", role: "assistant", content: "done" },
+    ] as TranscriptItem[]);
+
+    await expect(made.adapter.inspect("n1", session)).resolves.toEqual({ activity: "idle", turnCompleted: true });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    read.mockResolvedValue([]);
+    await expect(made.adapter.inspect("n1", session)).resolves.toEqual({ activity: "idle" });
   });
 
   it("ends the worker's own process and keeps the session", async () => {

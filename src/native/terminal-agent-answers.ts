@@ -68,7 +68,10 @@ function object(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : {};
 }
 
+let shared: { text: string; rows: Row[] } | undefined;
+
 function rows(text: string): Row[] {
+  if (shared?.text === text) return shared.rows;
   const parsed: Row[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -300,7 +303,71 @@ export function transcriptTurnState(kind: "claude" | "codex", text: string): Tur
   return waiting ? "background" : "completed";
 }
 
-const TAIL_BYTES = 4 * 1024 * 1024;
+export interface TranscriptReading {
+  turn: TurnState;
+  answer?: { text: string; turnId?: string };
+}
+
+export function transcriptReading(kind: "claude" | "codex", text: string): TranscriptReading {
+  shared = { text, rows: rows(text) };
+  try {
+    const answer: { text: string; turnId?: string } | undefined =
+      kind === "codex" ? codexCompletedAnswer(text) : claudeCompletedAnswer(text);
+    return { turn: transcriptTurnState(kind, text), ...(answer ? { answer } : {}) };
+  } finally {
+    shared = undefined;
+  }
+}
+
+export function completedAnswerOf(
+  turn: TurnRecord | undefined,
+  found: { text: string; turnId?: string } | undefined,
+): { text: string; turnId?: string } | undefined {
+  if (turn?.state === "interrupted") return undefined;
+  if (turn?.state === "completed" && turn.answer)
+    return { text: turn.answer, ...(turn.turnId ? { turnId: turn.turnId } : {}) };
+  if (turn?.state === "running" && !turn.turnId) return undefined;
+  if (!found || (turn?.turnId && found.turnId !== turn.turnId)) return undefined;
+  return found;
+}
+
+export const TAIL_BYTES = 4 * 1024 * 1024;
+
+export function createTranscriptTailCache(read: TranscriptReader) {
+  const held = new Map<string, Map<string, { stamp: string; value: unknown }>>();
+  const stamp = async (location: TranscriptLocation): Promise<string | undefined> => {
+    const info = await read(location, 0, 0);
+    return info ? JSON.stringify([info.path, info.identity, info.size]) : undefined;
+  };
+  return {
+    stamp,
+    async derive<T>(
+      sessionId: string,
+      slot: string,
+      location: TranscriptLocation,
+      parse: (tail: string) => T,
+      { bytes = TAIL_BYTES, variant = "" }: { bytes?: number; variant?: string } = {},
+    ): Promise<T | undefined> {
+      const current = await stamp(location);
+      if (current === undefined) {
+        held.get(sessionId)?.delete(slot);
+        return undefined;
+      }
+      const key = JSON.stringify([current, bytes, variant]);
+      const found = held.get(sessionId)?.get(slot);
+      if (found?.stamp === key) return found.value as T;
+      const tail = await readTranscriptTail(read, location, bytes);
+      if (tail === undefined) return undefined;
+      const value = parse(tail);
+      const slots = held.get(sessionId) ?? new Map<string, { stamp: string; value: unknown }>();
+      held.set(sessionId, slots.set(slot, { stamp: key, value }));
+      return value;
+    },
+    forget(sessionId: string): void {
+      held.delete(sessionId);
+    },
+  };
+}
 
 export async function readTranscriptTail(
   read: TranscriptReader,

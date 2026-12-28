@@ -207,20 +207,19 @@ describe("delegation assembly", () => {
     made.stop!();
   });
 
-  it("revokes the token and stops the workers when the orchestrator session is deleted", async () => {
+  it("revokes the token, stops and reclaims read workers when the orchestrator session is deleted", async () => {
     const made = await setup();
     const conductor = await made.routed.createSession(chat);
     await made.routed.refreshSessionContext(conductor.id);
     await made.ask(conductor.id, "delegate", { agent: "antigravity", task: "look", access: "read" }, "r1");
     await vi.waitFor(() => expect(sent("session/prompt")).toHaveLength(1));
-    const worker = made.board().list()[0]!.sessionId!;
 
     await made.routed.deleteSession(conductor.id);
 
     await vi.waitFor(() => expect(made.invokeNative).toHaveBeenCalledWith("delegate_revoke", { sessionId: conductor.id }));
     await vi.waitFor(() => expect(made.board().list()).toEqual([]));
     expect(sent("session/cancel")).toEqual([{ sessionId: "acp-2" }]);
-    expect((await made.routed.listSessions()).map((session) => session.id)).toEqual([worker]);
+    await vi.waitFor(async () => expect((await made.routed.listSessions()).map((session) => session.id)).toEqual([]));
     made.stop!();
   });
 

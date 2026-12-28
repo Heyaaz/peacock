@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { RemoteDelegations } from "../src/backend/remote-delegations.js";
 import type { AgentSession, DelegationBoard } from "./agent-contract.js";
-import type { DelegationRecord } from "./delegation.js";
+import { DELEGATION_LIMITS, type DelegationRecord } from "./delegation.js";
 import {
   parseRemoteDelegations,
   remoteDelegationSignature,
@@ -77,6 +78,64 @@ describe("toRemoteDelegation", () => {
       userIntervened: true,
     });
     expect(JSON.stringify(sent)).not.toMatch(/secret|private|deadbeef|abc123|mcp-request|ssh/u);
+  });
+});
+
+describe("attention on a remote record", () => {
+  it("travels, clipped, only while the worker waits for the user", () => {
+    const attention = "a".repeat(DELEGATION_LIMITS.attentionLength + 50);
+    const sent = toRemoteDelegation(record({ id: "dlg-1", state: "needs_user", attention }));
+    expect(sent.attention).toBe("a".repeat(DELEGATION_LIMITS.attentionLength));
+    expect(toRemoteDelegation(record({ id: "dlg-2", state: "running", attention }))).not.toHaveProperty("attention");
+    expect(toRemoteDelegation(record({ id: "dlg-3", state: "needs_user" }))).not.toHaveProperty("attention");
+  });
+
+  it("is read back, and a malformed or misplaced one is dropped without losing the record", () => {
+    const row = toRemoteDelegation(record({ id: "dlg-1", state: "needs_user", attention: "approve Bash" }));
+    const parsed = parseRemoteDelegations({
+      records: [
+        row,
+        { ...row, id: "dlg-2", attention: 7 },
+        { ...row, id: "dlg-3", state: "running" },
+        { ...row, id: "dlg-4", attention: "b".repeat(DELEGATION_LIMITS.attentionLength + 1) },
+      ],
+      autoWakeOff: [],
+    })!;
+    expect(parsed.records.map((current) => current.attention)).toEqual([
+      "approve Bash",
+      undefined,
+      undefined,
+      "b".repeat(DELEGATION_LIMITS.attentionLength),
+    ]);
+  });
+
+  it("counts as a change of the snapshot", () => {
+    const signature = (attention: string) =>
+      remoteDelegationSignature({
+        records: [toRemoteDelegation(record({ id: "dlg-1", state: "needs_user", attention }))],
+        autoWakeOff: [],
+      });
+    expect(signature("first")).not.toBe(signature("second"));
+  });
+});
+
+describe("RemoteDelegations", () => {
+  it("leaves listeners and records alone when a fetched snapshot says nothing new", () => {
+    const delegations = new RemoteDelegations(async () => undefined);
+    const listener = vi.fn();
+    delegations.onChanged(listener);
+    delegations.apply({ records: [], autoWakeOff: [] });
+    expect(listener).not.toHaveBeenCalled();
+    const snapshot = () => ({
+      records: [toRemoteDelegation(record({ id: "dlg-1", state: "needs_user", attention: "approve" }))],
+      autoWakeOff: [],
+    });
+    delegations.apply(snapshot());
+    const records = delegations.list();
+    delegations.apply(snapshot());
+    expect(delegations.list()).toBe(records);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(delegations.revision).toBe(3);
   });
 });
 

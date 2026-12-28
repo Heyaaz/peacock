@@ -32,6 +32,14 @@ export interface BackendEventContext {
   onTurnCompleted?: (sessionId: string) => void;
 }
 
+function isDurableUserMessage(item: TranscriptItem): boolean {
+  return (
+    item.kind === "message" &&
+    item.role === "user" &&
+    !item.id.startsWith("local-prompt-")
+  );
+}
+
 export function createBackendEventHandler(
   context: BackendEventContext,
 ): (event: AgentEvent) => void {
@@ -88,22 +96,21 @@ export function createBackendEventHandler(
     } else if (event.type === "transcript.appended") {
       const tracked = tracksTranscriptSession(event.item.sessionId);
       if (tracked) noteTranscriptEvent(event.item.sessionId, [event.item.id]);
-      messageDeliveryTrackerRef.current!.observeUserEvent(
-        event.item.sessionId,
-        event.item,
-        Date.now(),
-      );
-      setMessageDeliveryRevision((revision) => revision + 1);
-      if (tracked && !event.item.id.startsWith("local-prompt-"))
-        updateRequestSummaries(event.item.sessionId, [event.item]);
+      if (isDurableUserMessage(event.item)) {
+        messageDeliveryTrackerRef.current?.observeUserEvent(
+          event.item.sessionId,
+          event.item,
+          Date.now(),
+        );
+        setMessageDeliveryRevision((revision) => revision + 1);
+        if (tracked) updateRequestSummaries(event.item.sessionId, [event.item]);
+      }
       setTranscripts((current) => {
         const items = current[event.item.sessionId];
         if (!items) return current;
-        const next = cacheTranscript(
-          current,
-          event.item.sessionId,
-          mergeLiveTranscriptItems(event.item.sessionId, items, [event.item]),
-        );
+        const merged = mergeLiveTranscriptItems(event.item.sessionId, items, [event.item]);
+        if (merged === items) return current;
+        const next = cacheTranscript(current, event.item.sessionId, merged);
         transcriptsRef.current = next;
         return next;
       });
@@ -111,35 +118,33 @@ export function createBackendEventHandler(
       const tracked = tracksTranscriptSession(event.sessionId);
       if (tracked)
         noteTranscriptEvent(event.sessionId, event.items.map((item) => item.id));
-      messageDeliveryTrackerRef.current!.observeTranscript(
-        event.sessionId,
-        event.items,
-        { kind: "other", complete: false },
-        Date.now(),
-      );
-      setMessageDeliveryRevision((revision) => revision + 1);
-      if (tracked)
-        updateRequestSummaries(
+      const durableUsers = event.items.filter(isDurableUserMessage);
+      if (durableUsers.length > 0) {
+        messageDeliveryTrackerRef.current?.observeTranscript(
           event.sessionId,
-          event.items.filter(
-            (item) =>
-              item.kind !== "message" ||
-              item.role !== "user" ||
-              !item.id.startsWith("local-prompt-"),
-          ),
+          event.items,
+          { kind: "other", complete: false },
+          Date.now(),
         );
+        setMessageDeliveryRevision((revision) => revision + 1);
+        if (tracked) updateRequestSummaries(event.sessionId, durableUsers);
+      }
       setTranscripts((current) => {
         const existing = current[event.sessionId];
         if (!existing) return current;
         const pageState = transcriptPageStatesRef.current[event.sessionId];
         const historical = pageState?.scope.kind === "around" || pageState?.hasMoreAfter;
         const items = historical
-          ? mergeLiveTranscriptItems(
-              event.sessionId,
-              existing,
-              event.items.filter((item) => existing.some((row) => row.id === item.id)),
-            )
+          ? (() => {
+              const existingIds = new Set(existing.map((row) => row.id));
+              return mergeLiveTranscriptItems(
+                event.sessionId,
+                existing,
+                event.items.filter((item) => existingIds.has(item.id)),
+              );
+            })()
           : mergeTranscriptTail(existing, event.items);
+        if (items === existing) return current;
         const next = cacheTranscript(current, event.sessionId, items);
         transcriptsRef.current = next;
         return next;
@@ -187,14 +192,15 @@ export function createBackendEventHandler(
       const tracked = tracksTranscriptSession(event.message.sessionId);
       if (tracked)
         noteTranscriptEvent(event.message.sessionId, [event.message.id]);
-      messageDeliveryTrackerRef.current!.observeUserEvent(
-        event.message.sessionId,
-        event.message,
-        Date.now(),
-      );
-      setMessageDeliveryRevision((revision) => revision + 1);
-      if (tracked && !event.message.id.startsWith("local-prompt-"))
-        updateRequestSummaries(event.message.sessionId, [event.message]);
+      if (isDurableUserMessage(event.message)) {
+        messageDeliveryTrackerRef.current?.observeUserEvent(
+          event.message.sessionId,
+          event.message,
+          Date.now(),
+        );
+        setMessageDeliveryRevision((revision) => revision + 1);
+        if (tracked) updateRequestSummaries(event.message.sessionId, [event.message]);
+      }
       setTranscripts((current) => {
         const next = updateTranscriptItem(
           current,

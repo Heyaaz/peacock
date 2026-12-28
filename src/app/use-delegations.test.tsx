@@ -165,6 +165,43 @@ describe("useDelegations", () => {
   });
 });
 
+describe("finished workers", () => {
+  const done = (id: string, overrides: Partial<DelegationRecord> = {}) =>
+    record({ id, sessionId: id, state: "completed", reportedSeq: 1, ...overrides });
+
+  it("tells which workers are at rest and how many each conductor can clean up", async () => {
+    const { board } = fakeBoard([
+      done("read"),
+      done("unchanged", { access: "write", changedFiles: [] }),
+      done("gone", { access: "write", changedFiles: ["a"], ...{ worktreeGone: true } }),
+      done("unmerged", { access: "write", changedFiles: ["a"] }),
+      done("unknown-changes", { access: "write" }),
+      done("unread", { reportedSeq: 0 }),
+      done("touched", { userIntervened: true }),
+      done("unsure", { state: "cancelled", unconfirmed: true }),
+      done("failed", { state: "failed" }),
+      done("deleted", { ...{ sessionGone: true } }),
+    ]);
+    const { latest } = await mount(board);
+    expect([...latest()!.restingWorkers!]).toEqual(["read", "unchanged", "gone", "deleted"]);
+    expect(latest()!.cleanableByConductor!.get("conductor")).toBe(6);
+  });
+
+  it("replaces only what changed", async () => {
+    const running = record({ id: "busy", sessionId: "busy" });
+    const fake = fakeBoard([done("read"), running]);
+    const { latest } = await mount(fake.board);
+    const first = latest()!;
+    await act(async () => fake.push([done("read"), { ...running, state: "unknown", seq: 2 }]));
+    const next = latest()!;
+    expect(next.unreceived).not.toBe(first.unreceived);
+    expect(next.conductorOf).toBe(first.conductorOf);
+    expect(next.conductors).toBe(first.conductors);
+    expect(next.restingWorkers).toBe(first.restingWorkers);
+    expect(next.cleanableByConductor).toBe(first.cleanableByConductor);
+  });
+});
+
 describe("the automatic continuation switch", () => {
   it("follows a change made on another device while it is open", async () => {
     const fake = fakeBoard([]);

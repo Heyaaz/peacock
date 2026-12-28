@@ -16,6 +16,10 @@ vi.mock("react-markdown", () => ({
 }));
 
 import { TranscriptItemView } from "./transcript";
+import {
+  STREAMING_PENDING_THROTTLE_CHARS,
+  STREAMING_PENDING_THROTTLE_MS,
+} from "./transcript-markdown";
 
 const noop = () => undefined;
 
@@ -44,6 +48,7 @@ describe("assistant markdown is parsed once per closed block", () => {
   let host: HTMLDivElement;
 
   afterEach(() => {
+    vi.useRealTimers();
     act(() => root?.unmount());
     host?.remove();
     parsed.texts.length = 0;
@@ -105,5 +110,59 @@ describe("assistant markdown is parsed once per closed block", () => {
     });
     expect(parsed.texts).toEqual(["**a**\n\n", "**b**\n\n", "partial"]);
     expect(host.textContent).toContain("partial");
+  });
+
+  it("throttles reparsing of a long streaming list and flushes when settled or finished", async () => {
+    vi.useFakeTimers();
+    const listItem = (index: number) =>
+      `- list item ${index}: ${"x".repeat(48)}\n`;
+    const initialCount = Math.ceil(STREAMING_PENDING_THROTTLE_CHARS / 60) + 5;
+    let initial = "";
+    for (let i = 1; i <= initialCount; i += 1) initial += listItem(i);
+
+    await mount(view(assistant(initial, true)));
+    expect(parsed.texts).toHaveLength(1);
+
+    let current = initial;
+    for (let step = 1; step <= 10; step += 1) {
+      vi.advanceTimersByTime(10);
+      current += listItem(initialCount + step);
+      await act(async () => {
+        root.render(view(assistant(current, true)));
+      });
+    }
+    expect(parsed.texts).toHaveLength(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(STREAMING_PENDING_THROTTLE_MS);
+    });
+    expect(parsed.texts).toHaveLength(2);
+    expect(parsed.texts[1]).toBe(current);
+    expect(host.textContent).toContain(`list item ${initialCount + 10}`);
+
+    const withMore = `${current}${listItem(initialCount + 11)}`;
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+      root.render(view(assistant(withMore, true)));
+    });
+    expect(parsed.texts).toHaveLength(2);
+
+    const committed = `${withMore}\nNext paragraph`;
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+      root.render(view(assistant(committed, true)));
+    });
+    expect(parsed.texts).toEqual([
+      initial,
+      current,
+      `${withMore}\n`,
+      "Next paragraph",
+    ]);
+    expect(host.textContent).toContain("Next paragraph");
+
+    await act(async () => {
+      root.render(view(assistant(committed, false)));
+    });
+    expect(parsed.texts.at(-1)).toBe(committed);
   });
 });

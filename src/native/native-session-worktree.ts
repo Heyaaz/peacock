@@ -225,6 +225,26 @@ export class SessionWorktreeRemoval {
     return this.offer(sessionId);
   }
 
+  async assessFor(
+    sessionId: string,
+    accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
+  ): Promise<SessionWorktreeDecision | undefined> {
+    try {
+      const sessions = await this.options.listSessions();
+      const worktree = sessions.find((session) => session.id === sessionId)?.worktree;
+      if (!worktree?.managed) return undefined;
+      const assessment = await this.assess(worktree, sessionId, sessions);
+      if (assessment.kind !== "removable") return undefined;
+      return (await accept(assessment.plan)) === true ? { sessionId, worktree, plan: assessment.plan } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  preset(sessionId: string, decision: SessionWorktreeDecision | undefined): void {
+    this.answers.set(sessionId, { decision, expires: this.now() + ANSWER_TTL_MS });
+  }
+
   async run(decision: SessionWorktreeDecision): Promise<WorktreeRemovalOutcome> {
     let sessions: readonly AgentSession[];
     try {

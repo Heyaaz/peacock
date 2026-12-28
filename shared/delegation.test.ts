@@ -7,7 +7,10 @@ import {
   delegatedLaunch,
   delegationPermission,
   delegationView,
+  hasLiveBaseReference,
   holdsDelegationSlot,
+  isDelegationAcknowledged,
+  isDelegationResting,
   isDelegationSettled,
   markDelegationWake,
   parseDelegationStore,
@@ -530,5 +533,62 @@ describe("a failure whose worker may still be running", () => {
 describe("codex permissions", () => {
   it("keeps the person as the reviewer of read approvals", () => {
     expect(delegationPermission("codex", "read")!.args.join(" ")).toContain('-c approvals_reviewer="user"');
+  });
+});
+
+describe("changed files in a view", () => {
+  const files = (count: number) => Array.from({ length: count }, (_, index) => `f${index}`);
+
+  it("lists everything up to thirty and counts the rest above it", () => {
+    const small = delegationView(record({ changedFiles: files(30) }), 1);
+    expect(small.changedFiles).toEqual(files(30));
+    expect(small.changedFileCount).toBeUndefined();
+    const big = delegationView(record({ changedFiles: files(31) }), 1);
+    expect(big.changedFiles).toEqual(files(30));
+    expect(big.changedFileCount).toBe(31);
+  });
+});
+
+describe("worker reclamation policy", () => {
+  const done = (patch: Partial<DelegationRecord> = {}) =>
+    record({ state: "completed", seq: 2, reportedSeq: 2, ...patch });
+
+  it("counts a result as acknowledged only once it is settled, confirmed and received", () => {
+    expect(isDelegationAcknowledged(done())).toBe(true);
+    expect(isDelegationAcknowledged(done({ reportedSeq: 1 }))).toBe(false);
+    expect(isDelegationAcknowledged(record({ state: "failed", seq: 2 }))).toBe(true);
+    expect(isDelegationAcknowledged(record({ state: "cancelled", seq: 2 }))).toBe(true);
+    expect(isDelegationAcknowledged(record({ state: "failed", unconfirmed: true }))).toBe(false);
+    expect(isDelegationAcknowledged(done({ state: "unknown" }))).toBe(false);
+    expect(isDelegationAcknowledged(done({ state: "running" }))).toBe(false);
+  });
+
+  it("calls a worker resting only when it left nothing to look after", () => {
+    expect(isDelegationResting(done())).toBe(true);
+    expect(isDelegationResting(done({ userIntervened: true }))).toBe(false);
+    expect(isDelegationResting(done({ access: "write" }))).toBe(false);
+    expect(isDelegationResting(done({ access: "write", changedFiles: [] }))).toBe(true);
+    expect(isDelegationResting(done({ access: "write", changedFiles: ["a"] }))).toBe(false);
+    expect(isDelegationResting(done({ access: "write", changedFiles: ["a"], worktreeGone: true }))).toBe(true);
+    expect(isDelegationResting(done({ state: "cancelled" }))).toBe(true);
+    expect(isDelegationResting(done({ state: "cancelled", access: "write", changedFiles: [] }))).toBe(false);
+    expect(isDelegationResting(done({ state: "failed" }))).toBe(false);
+  });
+
+  it("sees a base as referenced while the follow-up is unfinished or unresolved", () => {
+    const follower = (patch: Partial<DelegationRecord>) => [record({ id: "dlg-2", base: "dlg-1", ...patch })];
+    expect(hasLiveBaseReference(follower({ state: "running" }), "dlg-1")).toBe(true);
+    expect(hasLiveBaseReference(follower({ state: "unknown" }), "dlg-1")).toBe(true);
+    expect(hasLiveBaseReference(follower({ state: "failed", unconfirmed: true }), "dlg-1")).toBe(true);
+    expect(hasLiveBaseReference(follower({ state: "completed" }), "dlg-1")).toBe(false);
+    expect(hasLiveBaseReference(follower({ state: "running" }), "dlg-9")).toBe(false);
+  });
+
+  it("keeps the reclamation marks across a restart and ignores malformed ones", () => {
+    const marked = done({ releasedAt: 5, sessionGone: true, worktreeGone: true });
+    expect(parseDelegationStore(serializeDelegationStore([marked])).records[0]).toEqual(marked);
+    const broken = { ...done(), releasedAt: "5", sessionGone: 1, worktreeGone: "yes" };
+    const parsed = parseDelegationStore(JSON.stringify({ delegations: [broken] })).records[0]!;
+    expect(parsed).toEqual(done());
   });
 });

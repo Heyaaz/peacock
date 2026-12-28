@@ -334,32 +334,70 @@ export function withoutStatusLineWork(progress: ProgressBlock | null): ProgressB
 
 export const TRANSCRIPT_BOTTOM_EPSILON_PX = 3;
 
-export function commitMarkdownBlocks(content: string): {
+interface MarkdownFenceState {
+  marker: string;
+  length: number;
+}
+
+interface MarkdownScanCursor {
+  scanned: number;
+  fence: MarkdownFenceState | undefined;
+}
+
+const markdownScanCursor = new WeakMap<
+  StreamingMarkdownState,
+  MarkdownScanCursor
+>();
+
+function scanMarkdownBlocks(
+  content: string,
+  startOffset: number,
+  initialBoundary: number,
+  initialFence: MarkdownFenceState | undefined,
+): {
   boundary: number;
-  blocks: readonly string[];
+  blocks: string[];
+  scanned: number;
+  fence: MarkdownFenceState | undefined;
 } {
-  let fence: { marker: string; length: number } | undefined;
-  let offset = 0;
-  let boundary = 0;
-  let blockStart = 0;
+  let fence = initialFence;
+  let offset = startOffset;
+  let boundary = initialBoundary;
+  let blockStart = initialBoundary;
   const blocks: string[] = [];
   const commit = (next: number): void => {
     boundary = next;
     blocks.push(content.slice(blockStart, next));
     blockStart = next;
   };
-  for (const line of content.split(/(?<=\n)/u)) {
+  while (offset < content.length) {
+    const newline = content.indexOf("\n", offset);
+    if (newline === -1) break;
+    const lineEnd = newline + 1;
+    const line = content.slice(offset, lineEnd);
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)/u.exec(line);
     if (marker) {
       if (!fence) fence = { marker: marker[1][0], length: marker[1].length };
-      else if (marker[1][0] === fence.marker && marker[1].length >= fence.length && !marker[2].trim()) {
+      else if (
+        marker[1][0] === fence.marker &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      ) {
         fence = undefined;
-        if (line.endsWith("\n")) commit(offset + line.length);
+        commit(lineEnd);
       }
     }
-    offset += line.length;
+    offset = lineEnd;
     if (!fence && /^\s*\n$/u.test(line)) commit(offset);
   }
+  return { boundary, blocks, scanned: offset, fence };
+}
+
+export function commitMarkdownBlocks(content: string): {
+  boundary: number;
+  blocks: readonly string[];
+} {
+  const { boundary, blocks } = scanMarkdownBlocks(content, 0, 0, undefined);
   return { boundary, blocks };
 }
 
@@ -385,23 +423,49 @@ export function streamingMarkdownState(
 ): StreamingMarkdownState {
   if (previous?.content === content) return previous;
   let boundary = 0;
-  let blocks: string[] = [];
+  let blocks: readonly string[] = [];
+  let cursor: MarkdownScanCursor;
   if (
     previous &&
+    content.length >= previous.content.length &&
     content.startsWith(previous.content) &&
     previous.boundary <= content.length
   ) {
-    boundary = previous.boundary;
-    blocks = [...previous.blocks];
-    const appended = commitMarkdownBlocks(content.slice(boundary));
-    boundary += appended.boundary;
-    blocks.push(...appended.blocks);
+    const previousCursor = markdownScanCursor.get(previous);
+    const startOffset =
+      previousCursor && previousCursor.scanned >= previous.boundary
+        ? previousCursor.scanned
+        : previous.boundary;
+    const initialFence =
+      previousCursor && previousCursor.scanned >= previous.boundary
+        ? previousCursor.fence
+        : undefined;
+    const scanned = scanMarkdownBlocks(
+      content,
+      startOffset,
+      previous.boundary,
+      initialFence,
+    );
+    boundary = scanned.boundary;
+    blocks =
+      scanned.blocks.length > 0
+        ? [...previous.blocks, ...scanned.blocks]
+        : previous.blocks;
+    cursor = { scanned: scanned.scanned, fence: scanned.fence };
   } else {
-    const whole = commitMarkdownBlocks(content);
+    const whole = scanMarkdownBlocks(content, 0, 0, undefined);
     boundary = whole.boundary;
-    blocks = [...whole.blocks];
+    blocks = whole.blocks;
+    cursor = { scanned: whole.scanned, fence: whole.fence };
   }
-  return { content, boundary, blocks, pending: content.slice(boundary) };
+  const next: StreamingMarkdownState = {
+    content,
+    boundary,
+    blocks,
+    pending: content.slice(boundary),
+  };
+  markdownScanCursor.set(next, cursor);
+  return next;
 }
 
 export function parseSkillInvocation(text: string): { name: string; args: string } | undefined {
@@ -1115,7 +1179,7 @@ export function cacheTranscript(
   if (
     previous &&
     previous !== items &&
-    transcriptPrefixDerivedFrom.get(items) !== previous
+    !transcriptArrayExtendsPrefix(items, previous)
   ) {
     const shared = Math.min(previous.length, items.length);
     let prefixSame = true;
@@ -1236,9 +1300,20 @@ interface TranscriptArrayMeta {
   hasUserImages: boolean;
 }
 
+interface TranscriptShapeLineage {
+  root: symbol;
+  rev: number;
+}
+
 const transcriptArrayMeta = new WeakMap<readonly TranscriptItem[], TranscriptArrayMeta>();
-const transcriptShapeDerivedFrom = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
-const transcriptPrefixDerivedFrom = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
+const transcriptShapeLineage = new WeakMap<
+  readonly TranscriptItem[],
+  TranscriptShapeLineage
+>();
+const transcriptPrefixDerivedFrom = new WeakMap<
+  readonly TranscriptItem[],
+  WeakRef<readonly TranscriptItem[]>
+>();
 
 function itemHasLocalEcho(item: TranscriptItem): boolean {
   return item.kind === "message" && isLocalEcho(item.id);
@@ -1297,7 +1372,15 @@ function derivedWithShape<T extends TranscriptItem[]>(
   meta: TranscriptArrayMeta,
 ): T {
   transcriptArrayMeta.set(items, meta);
-  transcriptShapeDerivedFrom.set(items, base);
+  let baseLineage = transcriptShapeLineage.get(base);
+  if (!baseLineage) {
+    baseLineage = { root: Symbol("transcript-shape"), rev: 0 };
+    transcriptShapeLineage.set(base, baseLineage);
+  }
+  transcriptShapeLineage.set(items, {
+    root: baseLineage.root,
+    rev: baseLineage.rev + 1,
+  });
   return items;
 }
 
@@ -1307,7 +1390,7 @@ function derivedWithPrefix<T extends TranscriptItem[]>(
   meta: TranscriptArrayMeta,
 ): T {
   transcriptArrayMeta.set(items, meta);
-  transcriptPrefixDerivedFrom.set(items, base);
+  transcriptPrefixDerivedFrom.set(items, new WeakRef(base));
   return items;
 }
 
@@ -1315,13 +1398,22 @@ export function transcriptArrayPreservesShape(
   after: readonly TranscriptItem[],
   before: readonly TranscriptItem[],
 ): boolean {
-  let current = after;
-  while (true) {
-    const parent = transcriptShapeDerivedFrom.get(current);
-    if (parent === before) return true;
-    if (parent === undefined) return false;
-    current = parent;
-  }
+  if (after === before) return true;
+  const afterLineage = transcriptShapeLineage.get(after);
+  if (!afterLineage) return false;
+  const beforeLineage = transcriptShapeLineage.get(before);
+  if (!beforeLineage) return false;
+  return (
+    afterLineage.root === beforeLineage.root &&
+    afterLineage.rev >= beforeLineage.rev
+  );
+}
+
+export function transcriptArrayExtendsPrefix(
+  after: readonly TranscriptItem[],
+  before: readonly TranscriptItem[],
+): boolean {
+  return transcriptPrefixDerivedFrom.get(after)?.deref() === before;
 }
 
 function sortedInsert(list: number[], value: number): void {
@@ -1564,9 +1656,7 @@ export function mergeTranscriptItem(
   if (index >= 0) {
     if (supersedesRunningTool(items[index]!, item)) {
       const copy = items.slice();
-      transcriptArrayMeta.set(copy, meta);
-      transcriptShapeDerivedFrom.set(copy, items);
-      return copy;
+      return derivedWithShape(copy, items, meta);
     }
     const next = items.map((existing, at) => (at === index ? item : existing));
     return derivedWithShape(next, items, metaAfterAdd(meta, [item]));
@@ -1588,15 +1678,11 @@ export function mergeTranscriptItem(
       items.some((existing) => existing.kind === "message" && existing.role === "user" &&
         isLiveEcho(existing.id) && sameUserRequest(existing, item))) {
       const copy = items.slice();
-      transcriptArrayMeta.set(copy, meta);
-      transcriptShapeDerivedFrom.set(copy, items);
-      return copy;
+      return derivedWithShape(copy, items, meta);
     }
     if (isDuplicateLiveUserEcho(items, item)) {
       const copy = items.slice();
-      transcriptArrayMeta.set(copy, meta);
-      transcriptShapeDerivedFrom.set(copy, items);
-      return copy;
+      return derivedWithShape(copy, items, meta);
     }
     const superseded = supersededLocalIndex(items, item);
     if (superseded >= 0) {
@@ -1711,7 +1797,11 @@ export function updateTranscriptItem(
 
   const updatedItems = items.slice();
   updatedItems[index] = updatedItem;
-  derivedWithShape(updatedItems, items, metaAfterAdd(metaFor(items), [updatedItem]));
+  if (updatedItem.id === current.id) {
+    derivedWithShape(updatedItems, items, metaAfterAdd(metaFor(items), [updatedItem]));
+  } else {
+    setMeta(updatedItems, metaAfterAdd(metaFor(items), [updatedItem]));
+  }
   return { ...transcripts, [sessionId]: updatedItems };
 }
 
@@ -1720,6 +1810,51 @@ export function discoveryRevisionIsFresh(
   discoveredRevision: number | undefined,
 ): boolean {
   return (discoveredRevision ?? 0) >= (knownRevision ?? 0);
+}
+
+function mergeDiscoveredSession<
+  T extends {
+    id: string;
+    unread: boolean;
+    status?: string;
+    runRevision?: number;
+    updatedAtMs?: number;
+  },
+>(existing: T, session: T): T {
+  const currentRevision = existing.runRevision ?? 0;
+  const discoveredRevision = session.runRevision ?? 0;
+  const nextStatus =
+    currentRevision > discoveredRevision ? existing.status : session.status;
+  const hasRunRevision =
+    existing.runRevision !== undefined || session.runRevision !== undefined;
+  const nextRunRevision = hasRunRevision
+    ? Math.max(currentRevision, discoveredRevision)
+    : undefined;
+
+  let unchanged =
+    Object.prototype.hasOwnProperty.call(existing, "status") &&
+    Object.is(existing.status, nextStatus) &&
+    (!hasRunRevision ||
+      (Object.prototype.hasOwnProperty.call(existing, "runRevision") &&
+        Object.is(existing.runRevision, nextRunRevision)));
+
+  if (unchanged) {
+    for (const key of Object.keys(session)) {
+      if (!Object.prototype.hasOwnProperty.call(existing, key)) {
+        unchanged = false;
+        break;
+      }
+    }
+  }
+
+  if (unchanged) return existing;
+
+  return {
+    ...session,
+    ...existing,
+    status: nextStatus,
+    ...(hasRunRevision ? { runRevision: nextRunRevision } : {}),
+  };
 }
 
 export function mergeDiscoveredSessions<
@@ -1751,19 +1886,7 @@ export function mergeDiscoveredSessions<
   const merged = discovered.map((session) => {
     const existing = known.get(session.id);
     if (!existing) return session;
-    const currentRevision = existing.runRevision ?? 0;
-    const discoveredRevision = session.runRevision ?? 0;
-    return {
-      ...session,
-      ...existing,
-      status:
-        currentRevision > discoveredRevision
-          ? existing.status
-          : session.status,
-      ...(existing.runRevision !== undefined || session.runRevision !== undefined
-        ? { runRevision: Math.max(currentRevision, discoveredRevision) }
-        : {}),
-    };
+    return mergeDiscoveredSession(existing, session);
   });
   const order = new Map(current.map((session, index) => [session.id, index]));
   const seen = merged.filter((session) => order.has(session.id));
@@ -1771,5 +1894,11 @@ export function mergeDiscoveredSessions<
   seen.sort(
     (left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0),
   );
-  return [...retained, ...seen, ...fresh];
+  const next = [...retained, ...seen, ...fresh];
+  if (
+    next.length === current.length &&
+    next.every((session, index) => session === current[index])
+  )
+    return current as T[];
+  return next;
 }

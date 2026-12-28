@@ -179,6 +179,132 @@ const exampleRequests = (): string[] => [
   t("테스트를 실행하고 실패한 걸 알려 줘"),
 ];
 
+interface TodoFilterCache {
+  raw: readonly TranscriptItem[];
+  filtered: readonly TranscriptItem[];
+  hasEmptyTodo: boolean;
+}
+
+interface SettledCache {
+  items: readonly TranscriptItem[];
+  status: TurnSessionHint["status"];
+  phase: TurnSessionHint["phase"];
+  settled: boolean;
+}
+
+interface ProgressCache {
+  sessionId: string;
+  items: readonly TranscriptItem[];
+  status: TurnSessionHint["status"];
+  phase: TurnSessionHint["phase"];
+  retrying: TurnSessionHint["retrying"];
+  progress: ReturnType<typeof withoutStatusLineWork>;
+}
+
+interface MeasuredSlotCache {
+  sessionId: string;
+  key: VirtualItem["key"];
+  block: unknown;
+  width: number;
+  recorded: number;
+  thoughtsExpanded: boolean;
+  toolViewMode: ToolViewMode;
+  newestReply: boolean;
+  retry: SessionRetry | undefined;
+  retryNow: boolean;
+  autoDenyHint: TranscriptProps["autoDenyHint"];
+}
+
+function sameItemPrefix(
+  left: readonly TranscriptItem[],
+  right: readonly TranscriptItem[],
+  count: number,
+): boolean {
+  for (let index = count - 1; index >= 0; index -= 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function sameBlockRefs<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = right.length - 1; index >= 0; index -= 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function isTailStreamingDelta(
+  previous: readonly TranscriptItem[],
+  next: readonly TranscriptItem[],
+): boolean {
+  if (previous.length === 0 || next.length !== previous.length) return false;
+  const last = next.length - 1;
+  const before = previous[last]!;
+  const after = next[last]!;
+  if (before.id !== after.id) return false;
+  const sameAssistantStream =
+    before.kind === "message" &&
+    before.role === "assistant" &&
+    before.streaming === true &&
+    after.kind === "message" &&
+    after.role === "assistant" &&
+    after.streaming === true;
+  const sameThoughtStream =
+    before.kind === "thought" &&
+    before.streaming === true &&
+    after.kind === "thought" &&
+    after.streaming === true;
+  if (!sameAssistantStream && !sameThoughtStream) return false;
+  return sameItemPrefix(previous, next, last);
+}
+
+function filterEmptyTodosCached(
+  previous: TodoFilterCache | null,
+  allItems: readonly TranscriptItem[],
+): TodoFilterCache {
+  if (previous && previous.raw === allItems) return previous;
+  if (previous) {
+    if (allItems.length === previous.raw.length && allItems.length > 0) {
+      const last = allItems.length - 1;
+      const prevTail = previous.raw[last]!;
+      const nextTail = allItems[last]!;
+      if (
+        !isEmptyTodoSnapshot(prevTail) &&
+        !isEmptyTodoSnapshot(nextTail) &&
+        sameItemPrefix(previous.raw, allItems, last)
+      ) {
+        if (!previous.hasEmptyTodo) {
+          return { raw: allItems, filtered: allItems, hasEmptyTodo: false };
+        }
+        const filtered = previous.filtered.slice();
+        filtered[filtered.length - 1] = nextTail;
+        return { raw: allItems, filtered, hasEmptyTodo: true };
+      }
+    } else if (
+      allItems.length === previous.raw.length + 1 &&
+      sameItemPrefix(previous.raw, allItems, previous.raw.length)
+    ) {
+      const added = allItems[previous.raw.length]!;
+      if (isEmptyTodoSnapshot(added)) {
+        return { raw: allItems, filtered: previous.filtered, hasEmptyTodo: true };
+      }
+      return previous.hasEmptyTodo
+        ? { raw: allItems, filtered: [...previous.filtered, added], hasEmptyTodo: true }
+        : { raw: allItems, filtered: allItems, hasEmptyTodo: false };
+    }
+  }
+  const hasEmptyTodo = allItems.some(isEmptyTodoSnapshot);
+  return {
+    raw: allItems,
+    filtered: hasEmptyTodo
+      ? allItems.filter((item) => !isEmptyTodoSnapshot(item))
+      : allItems,
+    hasEmptyTodo,
+  };
+}
+
 export function Transcript({
   sessionId,
   items: allItems,
@@ -217,13 +343,12 @@ export function Transcript({
   assistantName,
   assistantKind,
 }: TranscriptProps) {
-  const items = useMemo(
-    () =>
-      allItems.some(isEmptyTodoSnapshot)
-        ? allItems.filter((item) => !isEmptyTodoSnapshot(item))
-        : allItems,
-    [allItems],
-  );
+  const todoFilterRef = useRef<TodoFilterCache | null>(null);
+  const items = useMemo(() => {
+    const next = filterEmptyTodosCached(todoFilterRef.current, allItems);
+    todoFilterRef.current = next;
+    return next.filtered;
+  }, [allItems]);
   const effectiveThoughtsExpanded = toolViewMode === "detailed" || thoughtsExpanded;
   const transcriptRef = useRef<HTMLDivElement>(null);
   const [mountedReading] = useState(() => readingPositions.get(sessionId) ?? null);
@@ -305,10 +430,26 @@ export function Transcript({
     });
   }, [attentionAttempts, items]);
   const turnClockRef = useRef(new Map<string, StoredTurnClock>());
+  const settledCacheRef = useRef<SettledCache | null>(null);
+  const progressCacheRef = useRef<ProgressCache | null>(null);
   const turnStatus = turnSession?.status;
   const turnPhase = turnSession?.phase;
   const turnRetrying = turnSession?.retrying;
-  const newestSettled = lastTurnSettled(visibleItems, { status: turnStatus, phase: turnPhase });
+  const newestSettled = useMemo(() => {
+    const previous = settledCacheRef.current;
+    if (
+      previous &&
+      previous.status === turnStatus &&
+      previous.phase === turnPhase &&
+      (previous.items === visibleItems || isTailStreamingDelta(previous.items, visibleItems))
+    ) {
+      settledCacheRef.current = { ...previous, items: visibleItems };
+      return previous.settled;
+    }
+    const settled = lastTurnSettled(visibleItems, { status: turnStatus, phase: turnPhase });
+    settledCacheRef.current = { items: visibleItems, status: turnStatus, phase: turnPhase, settled };
+    return settled;
+  }, [turnPhase, turnStatus, visibleItems]);
   const newestReply = useMemo(() => newestReplyId(visibleItems), [visibleItems]);
   const [layoutCache] = useState(() => new TranscriptLayoutCache());
   const foldsEnabled = toolViewMode !== "detailed";
@@ -342,17 +483,52 @@ export function Transcript({
     onRetryLastRequest?.(sessionId);
   }, [onRetryLastRequest, sessionId]);
   const rows = useMemo(() => {
-    const previous = turnClockRef.current.get(sessionId);
-    const resolved = resolveTurnProgress(
-      items,
-      { status: turnStatus, phase: turnPhase, retrying: turnRetrying },
+    const cachedProgress = progressCacheRef.current;
+    const storedClock = turnClockRef.current.get(sessionId);
+    let visibleProgress: ReturnType<typeof withoutStatusLineWork>;
+    if (
+      cachedProgress &&
+      cachedProgress.sessionId === sessionId &&
+      cachedProgress.status === turnStatus &&
+      cachedProgress.phase === turnPhase &&
+      cachedProgress.retrying === turnRetrying &&
+      cachedProgress.progress === null &&
+      storedClock &&
+      storedClock.clock.heldAt === undefined &&
+      storedClock.clock.ran &&
+      isTailStreamingDelta(cachedProgress.items, items)
+    ) {
+      const tail = items[items.length - 1]!;
+      const detail = tail.kind === "message" || tail.kind === "thought" ? tail.content.length : "";
+      const signature = `${items.length}:${tail.id}:${detail}`;
+      if (storedClock.activity.signature !== signature) {
+        turnClockRef.current.set(sessionId, {
+          ...storedClock,
+          activity: { signature, at: Date.now() },
+        });
+      }
+      visibleProgress = null;
+    } else {
+      const resolved = resolveTurnProgress(
+        items,
+        { status: turnStatus, phase: turnPhase, retrying: turnRetrying },
+        sessionId,
+        storedClock,
+        Date.now(),
+      );
+      if (resolved.stored) turnClockRef.current.set(sessionId, resolved.stored);
+      else turnClockRef.current.delete(sessionId);
+      visibleProgress = withoutStatusLineWork(resolved.progress);
+    }
+    progressCacheRef.current = {
       sessionId,
-      previous,
-      Date.now(),
-    );
-    if (resolved.stored) turnClockRef.current.set(sessionId, resolved.stored);
-    else turnClockRef.current.delete(sessionId);
-    const blocks = appendProgressBlock(grouped, withoutStatusLineWork(resolved.progress));
+      items,
+      status: turnStatus,
+      phase: turnPhase,
+      retrying: turnRetrying,
+      progress: visibleProgress,
+    };
+    const blocks = appendProgressBlock(grouped, visibleProgress);
     if (renderedAttempts.length === 0) return blocks;
     return [
       ...blocks,
@@ -614,18 +790,74 @@ export function Transcript({
     startResizeRestore();
   }, [items.length, loadingPage, revealId, rows, sessionId, virtualizer]);
 
+  const measuredSlotsRef = useRef(new WeakMap<HTMLElement, MeasuredSlotCache>());
+  const measuredRowsRef = useRef<typeof rows | null>(null);
   useLayoutEffect(() => {
     const scroller = transcriptRef.current;
     if (!scroller) return;
-    const reserved = new Map(virtualItems.map((row) => [row.index, row.size]));
+    const width = transcriptReadingWidth(scroller);
+    const previousRows = measuredRowsRef.current;
+    const forceRecheck =
+      previousRows !== null && previousRows !== rows && sameBlockRefs(previousRows, rows);
+    measuredRowsRef.current = rows;
+    const reserved = new Map(virtualItems.map((row) => [row.index, row]));
+    const cache = measuredSlotsRef.current;
     for (const slot of scroller.querySelectorAll<HTMLElement>(".transcript-slot")) {
       const index = Number(slot.dataset.index);
-      const recorded = reserved.get(index);
-      if (recorded === undefined) continue;
-      if (Math.abs(recorded - slot.offsetHeight) <= 1) continue;
-      measureInCommit(slot);
+      const virtualRow = reserved.get(index);
+      const block = rows[index];
+      if (!virtualRow || !block) continue;
+      const isNewestReply = block.kind === "item" && block.item.id === newestReply;
+      const progressRetry = block.kind === "progress" && turnRetrying ? retry : undefined;
+      const progressRetryNow = block.kind === "progress" ? retryNow : false;
+      const cached = cache.get(slot);
+      if (
+        !forceRecheck &&
+        cached &&
+        cached.sessionId === sessionId &&
+        cached.key === virtualRow.key &&
+        cached.block === block &&
+        cached.width === width &&
+        cached.recorded === virtualRow.size &&
+        cached.thoughtsExpanded === effectiveThoughtsExpanded &&
+        cached.toolViewMode === toolViewMode &&
+        cached.newestReply === isNewestReply &&
+        cached.retry === progressRetry &&
+        cached.retryNow === progressRetryNow &&
+        cached.autoDenyHint === autoDenyHint
+      ) {
+        continue;
+      }
+      const height = slot.offsetHeight;
+      const changed = Math.abs(virtualRow.size - height) > 1;
+      if (changed) measureInCommit(slot);
+      cache.set(slot, {
+        sessionId,
+        key: virtualRow.key,
+        block,
+        width,
+        recorded: changed ? height : virtualRow.size,
+        thoughtsExpanded: effectiveThoughtsExpanded,
+        toolViewMode,
+        newestReply: isNewestReply,
+        retry: progressRetry,
+        retryNow: progressRetryNow,
+        autoDenyHint,
+      });
     }
-  }, [measureInCommit, rows, virtualItems]);
+  }, [
+    autoDenyHint,
+    effectiveThoughtsExpanded,
+    measureInCommit,
+    newestReply,
+    retry,
+    retryNow,
+    rows,
+    sessionId,
+    toolViewMode,
+    turnRetrying,
+    virtualItems,
+  ]);
 
   const totalSize = virtualizer.getTotalSize();
 

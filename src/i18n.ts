@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { MESSAGES } from "./i18n-messages";
 
 export type LanguageMode = "ko" | "en" | "system";
 export type ResolvedLanguage = "ko" | "en";
@@ -66,28 +65,54 @@ export function storeLanguageMode(
 
 let currentMode: LanguageMode = readLanguageMode();
 let currentLanguage: ResolvedLanguage = resolveLanguage(currentMode);
-let englishMessages: Readonly<Record<string, string>> | null = MESSAGES;
+let englishMessages: Readonly<Record<string, string>> | null = null;
+let loadingEnglishMessages: Promise<void> | null = null;
+let dictionaryVersion = 0;
+
+function notifyListeners(): void {
+  for (const listener of listeners) listener();
+}
 
 export function installEnglishDictionary(
   messages: Readonly<Record<string, string>>,
 ): void {
   englishMessages = messages;
+  loadingEnglishMessages = null;
+  dictionaryVersion += 1;
+  if (resolveLanguage(currentMode) === "en") {
+    currentLanguage = "en";
+    applyDocumentLanguage("en");
+    notifyListeners();
+  }
 }
 
 export function unloadEnglishDictionary(): void {
   englishMessages = null;
+  loadingEnglishMessages = null;
 }
 
 export function ensureEnglishDictionary(): Promise<void> {
-  if (!englishMessages) {
-    englishMessages = MESSAGES;
-    if (resolveLanguage(currentMode) === "en" && currentLanguage !== "en") {
-      currentLanguage = "en";
-      applyDocumentLanguage("en");
-      for (const listener of listeners) listener();
-    }
+  if (englishMessages) return Promise.resolve();
+  if (!loadingEnglishMessages) {
+    const request = import("./i18n-messages")
+      .then((module) => {
+        if (loadingEnglishMessages !== request) return;
+        if (!englishMessages) {
+          englishMessages = module.MESSAGES;
+          dictionaryVersion += 1;
+        }
+        if (resolveLanguage(currentMode) === "en") {
+          currentLanguage = "en";
+          applyDocumentLanguage("en");
+          notifyListeners();
+        }
+      })
+      .finally(() => {
+        if (loadingEnglishMessages === request) loadingEnglishMessages = null;
+      });
+    loadingEnglishMessages = request;
   }
-  return Promise.resolve();
+  return loadingEnglishMessages;
 }
 
 function applyDocumentLanguage(language: ResolvedLanguage): void {
@@ -105,10 +130,12 @@ export function getLanguage(): ResolvedLanguage {
 export function setLanguageMode(mode: LanguageMode): ResolvedLanguage {
   currentMode = mode;
   storeLanguageMode(mode);
-  if (!englishMessages) englishMessages = MESSAGES;
   currentLanguage = resolveLanguage(mode);
   applyDocumentLanguage(currentLanguage);
-  for (const listener of listeners) listener();
+  notifyListeners();
+  if (currentLanguage === "en" && !englishMessages) {
+    void ensureEnglishDictionary().catch(() => undefined);
+  }
   return currentLanguage;
 }
 
@@ -116,7 +143,7 @@ export function initializeLanguage(): void {
   currentMode = readLanguageMode();
   currentLanguage = resolveLanguage(currentMode);
   applyDocumentLanguage(currentLanguage);
-  if (currentLanguage === "en") void ensureEnglishDictionary();
+  if (currentLanguage === "en") void ensureEnglishDictionary().catch(() => undefined);
 }
 
 function subscribe(listener: Listener): () => void {
@@ -124,12 +151,17 @@ function subscribe(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
+function getLanguageSnapshot(): string {
+  return `${currentLanguage}:${dictionaryVersion}`;
+}
+
 export function useLanguageMode(): LanguageMode {
   return useSyncExternalStore(subscribe, getLanguageMode, getLanguageMode);
 }
 
 export function useLanguage(): ResolvedLanguage {
-  return useSyncExternalStore(subscribe, getLanguage, getLanguage);
+  useSyncExternalStore(subscribe, getLanguageSnapshot, getLanguageSnapshot);
+  return currentLanguage;
 }
 
 function interpolate(

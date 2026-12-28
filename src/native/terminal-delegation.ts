@@ -9,12 +9,19 @@ import type {
 } from "./native-delegation";
 import { composerInputState, type DelegationAdapter } from "./native-delegation-host";
 import type { TauriTerminalBridge } from "./tauri-terminal-bridge";
-import { turnEnding, type TurnEnding } from "./terminal-agent-answers";
+import {
+  completedAnswerOf,
+  createTranscriptTailCache,
+  transcriptReading,
+  turnEnding,
+  type TranscriptReading,
+  type TurnEnding,
+} from "./terminal-agent-answers";
 import { CODEX_SILENT_DETAIL } from "./terminal-agent-codex";
 import { onTerminalDraftChange, terminalDraftActive } from "./terminal-agent-composer";
 import type { TerminalAgentSignal } from "./terminal-agent-controller";
 import { canConduct, delegationOf, orchestratorOf } from "./terminal-agent-delegation";
-import { promptDigests, TerminalInputLedger, unwrapPastes } from "./terminal-agent-input";
+import { promptDigest, promptDigests, TerminalInputLedger, unwrapPastes } from "./terminal-agent-input";
 
 export interface TerminalDelegationTiming {
   deliveryTimeoutMs: number;
@@ -26,6 +33,7 @@ export interface TerminalDelegationTiming {
   answerMs: number;
   backgroundMs: number;
   settleMs: number;
+  resubmitMs: readonly number[];
 }
 
 export interface TerminalDelegationOptions {
@@ -46,10 +54,13 @@ const DEFAULT_TIMING: TerminalDelegationTiming = {
   answerMs: 5_000,
   backgroundMs: 10 * 60_000,
   settleMs: 15_000,
+  resubmitMs: [1_500, 4_000],
 };
 const TAIL_BYTES = 256 * 1024;
 const CLOCK_SLACK_MS = 2_000;
 const INPUT_NOTICE_MS = 300;
+const ANSWER_STEPS_MS = [80, 150, 250];
+const DELIVERY_FALLBACK_POLLS = 4;
 const START_SETTLE_MS = 35_000;
 const NOT_READY = "일꾼 에이전트가 작업을 받을 준비가 되지 않았습니다";
 const NEEDS_TERMINAL = "일꾼 터미널에서 시작 확인이 필요합니다";
@@ -60,19 +71,30 @@ const WAITING_ON_BACKGROUND = "백그라운드 작업이 끝나기를 기다리�
 interface Delivery {
   cancelled: boolean;
   done: Promise<void>;
+  nudge: () => void;
 }
 
 interface Turn {
   at: number;
   turnId?: string;
-  size?: number;
+  stamp?: string;
   completedSeen?: boolean;
   watch?: ReturnType<typeof setTimeout>;
 }
 
+interface Acceptance {
+  stopped: boolean;
+  timeout?: ReturnType<typeof setTimeout>;
+  retry?: ReturnType<typeof setTimeout>;
+}
+
 type Worker = "claude" | "codex";
 
-export function createTerminalDelegationAdapter(options: TerminalDelegationOptions): DelegationAdapter {
+export type TerminalDelegationAdapter = DelegationAdapter & {
+  release(sessionId: string): Promise<boolean>;
+};
+
+export function createTerminalDelegationAdapter(options: TerminalDelegationOptions): TerminalDelegationAdapter {
   const { terminal } = options;
   const agents = terminal.agents;
   const composerInput = options.composerInput ?? composerInputState;
@@ -92,8 +114,12 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
   const notices = new Map<string, ReturnType<typeof setTimeout>>();
   const background = new Map<string, ReturnType<typeof setTimeout>>();
   const wakes = new Map<string, string>();
-  const accepting = new Map<string, ReturnType<typeof setTimeout>>();
+  const accepting = new Map<string, Acceptance>();
   const cancelling = new Set<string>();
+
+  const tails = createTranscriptTailCache((location, offset, limit) =>
+    agents["options"].readTranscript(location, offset, limit),
+  );
 
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const message = (text: string) => ({ text, images: [], files: [] });
@@ -133,6 +159,15 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     background.delete(sessionId);
   };
 
+  const stopAccepting = (sessionId: string): void => {
+    const token = accepting.get(sessionId);
+    if (!token) return;
+    token.stopped = true;
+    clearTimeout(token.timeout);
+    clearTimeout(token.retry);
+    accepting.delete(sessionId);
+  };
+
   const closeTurn = (sessionId: string): Turn | undefined => {
     resumedWork(sessionId);
     cancelling.delete(sessionId);
@@ -145,28 +180,32 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
   const answerVisible = async (sessionId: string, answer: string | undefined): Promise<void> => {
     const expected = answer?.trim().slice(-200);
     const deadline = now() + timing.answerMs;
-    for (;;) {
+    for (let attempt = 0; ; attempt += 1) {
       const found = turnAnswer(await terminal.getTranscript(sessionId).catch(() => []));
       if (found.closed && found.text && (!expected || found.text.includes(expected))) return;
-      if (now() >= deadline) return;
-      await sleep(timing.pollMs);
+      const left = deadline - now();
+      if (left <= 0) return;
+      await sleep(Math.min(left, timing.pollMs, ANSWER_STEPS_MS[attempt] ?? timing.pollMs));
     }
   };
 
   const complete = (sessionId: string, answer: string | undefined): void => {
     closeTurn(sessionId);
+    stopAccepting(sessionId);
     expecting.delete(sessionId);
     interrupted.delete(sessionId);
     if (!workerKind(sessionId)) return;
+    const trimmed = answer?.trim();
     chain(sessionId, async () => {
       await answerVisible(sessionId, answer);
-      publish({ type: "turn", sessionId, outcome: "completed" });
+      publish({ type: "turn", sessionId, outcome: "completed", ...(trimmed ? { answer: trimmed } : {}) });
     });
   };
 
   const fail = (sessionId: string, ending: TurnEnding): void => {
     const asked = cancelling.has(sessionId) && ending.outcome === "cancelled";
     closeTurn(sessionId);
+    stopAccepting(sessionId);
     expecting.delete(sessionId);
     if (ending.outcome === "cancelled") interrupted.add(sessionId);
     agents.noteTurnStopped(sessionId, ending.outcome === "cancelled" ? "idle" : "error");
@@ -182,19 +221,42 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
   const readEnding = async (sessionId: string, turn: Turn): Promise<TurnEnding | undefined> => {
     const kind = agentKind(sessionId);
     if (!kind) return undefined;
-    const tail = await agents.transcriptTail(sessionId, TAIL_BYTES);
-    if (tail === undefined) return undefined;
-    return turnEnding(kind, tail, { ...(turn.turnId ? { turnId: turn.turnId } : {}), since: turn.at - CLOCK_SLACK_MS });
+    const location = await agents.transcriptLocation(sessionId);
+    if (!location) return undefined;
+    const options = { ...(turn.turnId ? { turnId: turn.turnId } : {}), since: turn.at - CLOCK_SLACK_MS };
+    return tails.derive(sessionId, "ending", location, (tail) => turnEnding(kind, tail, options), {
+      bytes: TAIL_BYTES,
+      variant: JSON.stringify([kind, options]),
+    });
+  };
+
+  const transcriptStamp = async (sessionId: string): Promise<string | undefined> => {
+    const location = await agents.transcriptLocation(sessionId);
+    return location ? tails.stamp(location) : undefined;
+  };
+
+  const readState = async (sessionId: string): Promise<{ turn: TranscriptReading["turn"]; answer?: string }> => {
+    const kind = agentKind(sessionId);
+    if (!kind) return { turn: "none" };
+    const ledgerTurn = agents["turns"].get(sessionId);
+    const reading = await (async () => {
+      const location = await agents.transcriptLocation(sessionId);
+      if (!location) return undefined;
+      return tails.derive(sessionId, "state", location, (tail) => transcriptReading(kind, tail), { variant: kind });
+    })().catch(() => undefined);
+    const current = agents["turns"].get(sessionId);
+    const answer = current === ledgerTurn ? completedAnswerOf(current, reading?.answer) : undefined;
+    return { turn: reading?.turn ?? "none", ...(answer ? { answer: answer.text } : {}) };
   };
 
   const watch = (sessionId: string, turn: Turn): void => {
     turn.watch = setTimeout(() => {
       void (async () => {
         if (turns.get(sessionId) !== turn) return;
-        const size = await agents.transcriptSize(sessionId);
+        const stamp = await transcriptStamp(sessionId);
         if (turns.get(sessionId) !== turn) return;
-        if (size !== undefined && (size !== turn.size || turn.completedSeen)) {
-          turn.size = size;
+        if (stamp !== undefined && (stamp !== turn.stamp || turn.completedSeen)) {
+          turn.stamp = stamp;
           const ending = await readEnding(sessionId, turn);
           if (turns.get(sessionId) !== turn) return;
           if (ending?.outcome === "completed") {
@@ -265,14 +327,18 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
   const terminalRow = (sessionId: string) => agents.terminalRow(sessionId).catch(() => undefined);
 
   const forget = (sessionId: string): void => {
+    stopAccepting(sessionId);
     closeTurn(sessionId);
     const delivery = deliveries.get(sessionId);
     if (delivery) delivery.cancelled = true;
+    delivery?.nudge();
     holds.get(sessionId)?.();
     holds.delete(sessionId);
     expecting.delete(sessionId);
     interrupted.delete(sessionId);
     wakes.delete(sessionId);
+    stopAccepting(sessionId);
+    tails.forget(sessionId);
     confirmations.delete(sessionId);
     ledger.forget(sessionId);
     clearInterval(waiting.get(sessionId));
@@ -286,6 +352,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     if (!agentKind(sessionId) || (!workerKind(sessionId) && !isConductor(sessionId))) return;
     switch (signal.type) {
       case "submitted": {
+        stopAccepting(sessionId);
         interrupted.delete(sessionId);
         openTurn(sessionId, signal.turnId);
         const prompt = signal.prompt?.trim();
@@ -308,16 +375,20 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         return;
       }
       case "completed":
+        stopAccepting(sessionId);
         if (!signal.background || !workerKind(sessionId)) complete(sessionId, signal.answer);
         else if (agents.launchState(sessionId).state !== "exited") awaitBackground(sessionId);
         return;
       case "interrupted":
+        stopAccepting(sessionId);
         fail(sessionId, { outcome: "cancelled" });
         return;
       case "working":
+        stopAccepting(sessionId);
         resumedWork(sessionId);
         return;
       case "error":
+        stopAccepting(sessionId);
         void errored(sessionId).catch((error: unknown) => log(`could not settle the error of ${sessionId}`, error));
         return;
       case "input":
@@ -325,7 +396,9 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         noticeInput(sessionId);
         return;
       case "exited": {
+        stopAccepting(sessionId);
         closeTurn(sessionId);
+        stopAccepting(sessionId);
         expecting.delete(sessionId);
         const exit = {
           type: "exited" as const,
@@ -359,13 +432,42 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
 
   const deliver = async (sessionId: string, kind: Worker, text: string): Promise<MessageDelivery> => {
     let finished = (): void => undefined;
+    let nudged = false;
+    let resume: (() => void) | undefined;
     const delivery: Delivery = {
       cancelled: false,
+      nudge: () => {
+        nudged = true;
+        resume?.();
+      },
       done: new Promise<void>((resolve) => {
         finished = resolve;
       }),
     };
     deliveries.set(sessionId, delivery);
+    const unsubscribe = [
+      agents.onSignal((signal) => {
+        if (signal.sessionId === sessionId) delivery.nudge();
+      }),
+      agents.onEvent((event) => {
+        const changed =
+          (event.type === "session.updated" && event.session.id === sessionId) ||
+          (event.type === "session.deleted" && event.sessionId === sessionId);
+        if (changed) delivery.nudge();
+      }),
+    ];
+    const pause = () =>
+      new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          resume = undefined;
+          nudged = false;
+          resolve();
+        };
+        const timer = setTimeout(done, timing.pollMs * DELIVERY_FALLBACK_POLLS);
+        resume = done;
+        if (nudged) done();
+      });
     try {
       await agents.ensureTerminal(sessionId);
       const started = now();
@@ -391,28 +493,78 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
             expecting.add(sessionId);
             const sent = await agents.sendMessage(sessionId, message(text));
             if (typeof sent === "string") {
-              accept(sessionId);
+              accept(sessionId, text);
               return sent;
             }
             expecting.delete(sessionId);
+            await sleep(timing.pollMs);
+            nudged = false;
           }
         }
         if (now() >= deadline) return refuse(NOT_READY);
-        await sleep(timing.pollMs);
+        await pause();
       }
     } finally {
+      for (const stop of unsubscribe) stop();
       deliveries.delete(sessionId);
       finished();
     }
   };
 
-  const accept = (sessionId: string): void => {
-    accepting.set(
-      sessionId,
-      setTimeout(() => {
-        if (!expecting.has(sessionId) || inTurn(sessionId)) return;
-        fail(sessionId, { outcome: "failed", detail: NOT_ACCEPTED });
-      }, timing.acceptMs),
+  const stillAccepting = (sessionId: string, token: Acceptance): boolean =>
+    !token.stopped && accepting.get(sessionId) === token;
+
+  const unaccepted = (sessionId: string): boolean => {
+    if (!expecting.has(sessionId) || inTurn(sessionId) || turns.has(sessionId)) return false;
+    if (interrupted.has(sessionId) || cancelling.has(sessionId) || background.has(sessionId)) return false;
+    if (workerKind(sessionId) === undefined) return false;
+    const state = agents.launchState(sessionId);
+    return state.state === "live" && state.ready && state.blocked === undefined && !agents.hasPendingApproval(sessionId);
+  };
+
+  const scheduleResubmit = (
+    sessionId: string,
+    token: Acceptance,
+    expect: { generation: number; seq: number },
+    startedAt: number,
+    attempt: number,
+  ): void => {
+    const offset = timing.resubmitMs[attempt];
+    if (offset === undefined) return;
+    token.retry = setTimeout(
+      () => {
+        void (async () => {
+          if (!stillAccepting(sessionId, token)) return;
+          if (unaccepted(sessionId) && !(await agents.resubmitIfUnchanged(sessionId, expect))) return;
+          if (stillAccepting(sessionId, token)) scheduleResubmit(sessionId, token, expect, startedAt, attempt + 1);
+        })().catch((error: unknown) => log(`could not submit the task of ${sessionId} again`, error));
+      },
+      Math.max(0, startedAt + offset - now()),
+    );
+  };
+
+  const resubmitUnaccepted = async (sessionId: string, token: Acceptance, text: string, startedAt: number): Promise<void> => {
+    const [found, digest] = await Promise.all([terminalRow(sessionId), promptDigest(text.trim().replaceAll("\x1b", ""))]);
+    const input = found?.input;
+    if (!stillAccepting(sessionId, token) || found?.running !== true || !input) return;
+    if (input.seq !== input.submitSeq || input.submitPasted !== true || input.submitHash !== digest) return;
+    scheduleResubmit(sessionId, token, { generation: found.generation, seq: input.seq }, startedAt, 0);
+  };
+
+  const accept = (sessionId: string, text: string): void => {
+    stopAccepting(sessionId);
+    if (!expecting.has(sessionId)) return;
+    const startedAt = now();
+    const token: Acceptance = { stopped: false };
+    accepting.set(sessionId, token);
+    token.timeout = setTimeout(() => {
+      stopAccepting(sessionId);
+      if (!expecting.has(sessionId) || inTurn(sessionId)) return;
+      fail(sessionId, { outcome: "failed", detail: NOT_ACCEPTED });
+    }, timing.acceptMs);
+    if (timing.resubmitMs.length === 0) return;
+    void resubmitUnaccepted(sessionId, token, text, startedAt).catch((error: unknown) =>
+      log(`could not read the submitted task of ${sessionId}`, error),
     );
   };
 
@@ -420,6 +572,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     const delivery = deliveries.get(sessionId);
     const held = holds.get(sessionId);
     if (delivery) delivery.cancelled = true;
+    delivery?.nudge();
     held?.();
     holds.delete(sessionId);
     return delivery !== undefined;
@@ -441,9 +594,20 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     const starting = deliveries.get(sessionId)?.done;
     cancelDelivery(sessionId);
     if (starting) await settled(starting);
+    stopAccepting(sessionId);
     await agents.stopTerminal(sessionId);
     closeTurn(sessionId);
+    stopAccepting(sessionId);
     expecting.delete(sessionId);
+  };
+
+  const release = async (sessionId: string): Promise<boolean> => {
+    if (turns.has(sessionId) || expecting.has(sessionId) || deliveries.has(sessionId)) return false;
+    if (accepting.has(sessionId) || cancelling.has(sessionId) || background.has(sessionId)) return false;
+    if (agents.hasPendingApproval(sessionId)) return false;
+    if (agents.launchState(sessionId).state !== "live") return true;
+    await agents.stopTerminal(sessionId);
+    return true;
   };
 
   const composerState = (sessionId: string): DelegationInputState =>
@@ -516,7 +680,6 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     await agents.terminalsListed();
     const record = agents.sessionRecord(sessionId);
     if (!record || !agentKind(sessionId)) return { activity: "missing" };
-    const lastAnswer = () => agents.lastCompletedAnswer(sessionId).catch(() => undefined);
     const finished = async (activity: "idle" | "exited", answer: string | undefined): Promise<DelegationSessionState> => {
       await answerVisible(sessionId, answer);
       return { activity, turnCompleted: true };
@@ -533,10 +696,9 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         deadline = now() + timing.settleMs;
         continue;
       }
-      const turn = await agents.turnState(sessionId).catch(() => "none" as const);
+      const { turn, answer } = await readState(sessionId);
       if (!listed.found?.running) {
-        const answer = await lastAnswer();
-        return answer || turn === "completed" ? finished("exited", answer?.text) : { activity: "exited" };
+        return answer || turn === "completed" ? finished("exited", answer) : { activity: "exited" };
       }
       const unsent = turn === "none" ? { unsent: true } : {};
       const status = agents.row(record).status;
@@ -554,8 +716,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         takeOver(sessionId);
         return { activity: "working", ...(agents.guessesStatus(sessionId) ? {} : { running: true as const }), ...unsent };
       }
-      const answer = await lastAnswer();
-      if (answer || turn === "completed") return finished("idle", answer?.text);
+      if (answer || turn === "completed") return finished("idle", answer);
       const state = agents.launchState(sessionId);
       const settledStatus = state.state === "live" && state.reported && status !== "unknown";
       if (turn === "ended" || settledStatus || now() >= deadline) {
@@ -597,7 +758,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         const typing = deliveries.get(sessionId)?.done;
         cancelDelivery(sessionId);
         if (typing) await settled(typing);
-        clearTimeout(accepting.get(sessionId));
+        stopAccepting(sessionId);
       } else if (cancelDelivery(sessionId)) return true;
       await agents.terminalsListed();
       if (agents.launchState(sessionId).state !== "live") return true;
@@ -613,6 +774,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
       return false;
     },
     terminate,
+    release,
     turnOpen: (sessionId) => workerKind(sessionId) !== undefined && (turns.has(sessionId) || expecting.has(sessionId)),
     inspect,
     planMode: (session) => agents.permissionMode(session.id) === "plan",

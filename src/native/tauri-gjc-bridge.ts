@@ -295,9 +295,79 @@ interface QueueState {
   followUp: string[];
 }
 
+function sessionValueEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+    return false;
+  }
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sessionValueEqual(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj);
+  let leftDefined = 0;
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index]!;
+    const value = leftObj[key];
+    if (value === undefined) continue;
+    leftDefined += 1;
+    if (!sessionValueEqual(value, rightObj[key])) return false;
+  }
+  const rightKeys = Object.keys(rightObj);
+  let rightDefined = 0;
+  for (let index = 0; index < rightKeys.length; index += 1) {
+    if (rightObj[rightKeys[index]!] !== undefined) rightDefined += 1;
+  }
+  return leftDefined === rightDefined;
+}
+
+function rowActivityLabel(item: TranscriptItem): string | undefined {
+  if (
+    item.kind === "tool" &&
+    (item.status === "running" || item.status === "pending" || item.status === "approval-required")
+  ) {
+    return item.description && item.description !== item.name ? `${item.name} · ${item.description}` : item.name;
+  }
+  if (item.kind === "thought" && item.streaming) return "생각하는 중";
+  if (item.kind === "message" && item.role === "assistant" && item.streaming) return "답을 쓰는 중";
+  return undefined;
+}
+
+function trackActiveRowId(activeRowIds: string[], id: string, active: boolean): void {
+  const at = activeRowIds.indexOf(id);
+  if (active) {
+    if (at < 0) activeRowIds.push(id);
+  } else if (at >= 0) {
+    activeRowIds.splice(at, 1);
+  }
+}
+
+function trackRowEvents(activeRowIds: string[], events: readonly AgentEvent[]): void {
+  for (const event of events) {
+    if (event.type === "transcript.appended") {
+      trackActiveRowId(activeRowIds, event.item.id, rowActivityLabel(event.item) !== undefined);
+    } else if (event.type === "tool.updated") {
+      trackActiveRowId(activeRowIds, event.tool.id, rowActivityLabel(event.tool) !== undefined);
+    } else if (event.type === "message.updated") {
+      trackActiveRowId(activeRowIds, event.message.id, rowActivityLabel(event.message) !== undefined);
+    } else if (event.type === "message.delta") {
+      trackActiveRowId(activeRowIds, event.messageId, event.streaming);
+    } else if (event.type === "thought.delta") {
+      trackActiveRowId(activeRowIds, event.thoughtId, event.streaming);
+    }
+  }
+}
+
 interface SessionState {
   session: AgentSession;
   rows: OmpLiveRows;
+  activeRowIds: string[];
   version: number;
   running: boolean;
   starting?: Promise<void>;
@@ -1095,6 +1165,7 @@ export class TauriGjcBridge {
 
   private emitRows(state: SessionState, events: readonly AgentEvent[]): void {
     if (events.length === 0) return;
+    trackRowEvents(state.activeRowIds, events);
     state.version += 1;
     const revision = `v${state.version}`;
     for (const event of events) this.emit(withTranscriptRevision(projectAgentEvent(event), revision));
@@ -1145,6 +1216,7 @@ export class TauriGjcBridge {
       const state: SessionState = {
         session,
         rows: new OmpLiveRows(stored.id),
+        activeRowIds: [],
         version: 0,
         running: false,
         working: false,
@@ -1364,6 +1436,7 @@ export class TauriGjcBridge {
     const state: SessionState = {
       session,
       rows: new OmpLiveRows(native.id),
+      activeRowIds: [],
       version: 0,
       running: true,
       working: false,
@@ -1895,6 +1968,7 @@ export class TauriGjcBridge {
     const state: SessionState = {
       session,
       rows: new OmpLiveRows(native.id),
+      activeRowIds: [],
       version: 0,
       running: true,
       working: false,
@@ -2942,8 +3016,9 @@ export class TauriGjcBridge {
     state.recapEpoch += 1;
     const rowId = state.recapRow;
     state.recapRow = undefined;
-    if (!rowId || !state.rows.items().some((item) => item.id === rowId)) return;
+    if (!rowId || !state.rows.get(rowId)) return;
     state.rows.retain((item) => item.id !== rowId);
+    trackActiveRowId(state.activeRowIds, rowId, false);
     state.version += 1;
     this.emit(withTranscriptRevision({ type: "transcript.removed", sessionId: state.session.id, itemId: rowId }, `v${state.version}`));
   }
@@ -2996,22 +3071,24 @@ export class TauriGjcBridge {
     change: Partial<AgentSession>,
     touch = false,
   ): void {
-    const now = Date.now();
+    let changed = touch;
+    if (!changed) {
+      for (const key of Object.keys(change) as (keyof AgentSession)[]) {
+        if (!sessionValueEqual(state.session[key], change[key])) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    const now = touch ? Date.now() : 0;
     const next: AgentSession = {
       ...state.session,
       ...change,
       updatedAt: touch ? clockLabel(now) : state.session.updatedAt,
       updatedAtMs: touch ? now : state.session.updatedAtMs,
+      runRevision: (state.session.runRevision ?? 0) + 1,
     };
-    let changed = touch;
-    for (const key of Object.keys(change) as (keyof AgentSession)[]) {
-      if (JSON.stringify(state.session[key]) !== JSON.stringify(next[key])) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed && JSON.stringify(state.session) === JSON.stringify(next)) return;
-    next.runRevision = (state.session.runRevision ?? 0) + 1;
     state.session = next;
     this.emit({ type: "session.updated", session: next });
   }
@@ -3240,7 +3317,7 @@ export class TauriGjcBridge {
         const known = previous.get(job.id)?.startedAtMs;
         return known !== undefined ? { ...job, startedAtMs: known } : job;
       });
-    if (JSON.stringify(jobs) === JSON.stringify(state.jobs ?? [])) return;
+    if (sessionValueEqual(jobs, state.jobs ?? [])) return;
     state.jobs = jobs;
     this.syncSessionFromState(state);
   }
@@ -3482,7 +3559,11 @@ export class TauriGjcBridge {
       if (fromFile) {
         state.historyLoaded = true;
         state.rows.clear();
-        for (const item of fromFile) state.rows.put(item);
+        state.activeRowIds.length = 0;
+        for (const item of fromFile) {
+          state.rows.put(item);
+          if (rowActivityLabel(item) !== undefined) trackActiveRowId(state.activeRowIds, item.id, true);
+        }
         state.version += 1;
         this.emit(
           withTranscriptRevision(
@@ -3507,29 +3588,33 @@ export class TauriGjcBridge {
     }
     state.historyLoaded = true;
     state.rows.clear();
+    state.activeRowIds.length = 0;
     messages.forEach((raw, index) => {
       const message = record(raw);
       const role = string(message.role);
       if (!role) return;
       const messageId = `history-${index}`;
       if (role === "assistant") {
-        state.rows.apply({ type: "message_end", messageId, message });
+        trackRowEvents(state.activeRowIds, state.rows.apply({ type: "message_end", messageId, message }));
       } else if (role === "tool" || role === "toolResult") {
         const toolCallId = string(message.toolCallId, message.callId, message.id);
         if (!toolCallId) return;
-        state.rows.apply({
-          type: "message_start",
-          messageId,
-          message: {
-            role: "toolResult",
-            toolCallId,
-            content: message.content,
-            isError: message.isError,
-            details: message.details,
-          },
-        });
+        trackRowEvents(
+          state.activeRowIds,
+          state.rows.apply({
+            type: "message_start",
+            messageId,
+            message: {
+              role: "toolResult",
+              toolCallId,
+              content: message.content,
+              isError: message.isError,
+              details: message.details,
+            },
+          }),
+        );
       } else {
-        state.rows.apply({ type: "message_start", messageId, message });
+        trackRowEvents(state.activeRowIds, state.rows.apply({ type: "message_start", messageId, message }));
       }
     });
     state.version += 1;
@@ -3586,6 +3671,7 @@ export class TauriGjcBridge {
         continue;
       }
       candidate.rows.clear();
+      candidate.activeRowIds.length = 0;
       candidate.historyLoaded = false;
       this.coldTranscriptOrder.delete(id);
     }
@@ -3600,7 +3686,11 @@ export class TauriGjcBridge {
       if (this.sessions.get(state.session.id) !== state || state.running || state.historyLoaded) return;
       state.historyLoaded = true;
       state.rows.clear();
-      for (const item of items) state.rows.put(item);
+      state.activeRowIds.length = 0;
+      for (const item of items) {
+        state.rows.put(item);
+        if (rowActivityLabel(item) !== undefined) trackActiveRowId(state.activeRowIds, item.id, true);
+      }
       state.version += 1;
       this.touchColdTranscript(state);
     })();
@@ -3682,17 +3772,16 @@ export class TauriGjcBridge {
 
   private noteActivity(state: SessionState): void {
     if (!state.working) return;
-    const rows = state.rows.items();
     let activity: string | undefined;
-    for (let index = rows.length - 1; index >= 0 && activity === undefined; index -= 1) {
-      const item = rows[index]!;
-      if (
-        item.kind === "tool" &&
-        (item.status === "running" || item.status === "pending" || item.status === "approval-required")
-      )
-        activity = item.description && item.description !== item.name ? `${item.name} · ${item.description}` : item.name;
-      else if (item.kind === "thought" && item.streaming) activity = "생각하는 중";
-      else if (item.kind === "message" && item.role === "assistant" && item.streaming) activity = "답을 쓰는 중";
+    for (let index = state.activeRowIds.length - 1; index >= 0; index -= 1) {
+      const id = state.activeRowIds[index]!;
+      const item = state.rows.get(id);
+      const label = item ? rowActivityLabel(item) : undefined;
+      if (label !== undefined) {
+        activity = label;
+        break;
+      }
+      state.activeRowIds.splice(index, 1);
     }
     if (activity === state.session.liveStatus?.activity) return;
     const liveStatus = { ...(state.session.liveStatus ?? {}) };

@@ -1068,7 +1068,14 @@ export interface CreateSessionInput {
   orchestrator?: boolean;
 }
 
+export interface WorkerCleanupSummary {
+  sessions: number;
+  worktrees: number;
+  kept: number;
+}
+
 export interface DelegationBoard {
+  reclaimWorkers?(conductorSessionId: string): Promise<WorkerCleanupSummary>;
   list(): DelegationRecord[];
   onChanged(listener: (records: DelegationRecord[]) => void): () => void;
   autoWake(conductorSessionId: string): boolean;

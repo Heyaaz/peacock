@@ -39,7 +39,8 @@ export const INITIAL_READ_BYTES = 16 * 1024 * 1024;
 const READ_CHUNK_BYTES = 4 * 1024 * 1024;
 export const TRANSCRIPT_POLL_MS = 250;
 export const MAX_RETAINED_UNWATCHED_TRANSCRIPTS = 4;
-const APPEND_EVENT_LIMIT = 16;
+const MAX_SYNC_CONCURRENCY = 4;
+const MAX_IDLE_BACKOFF_EXP = 3;
 
 const PARSERS: Record<TranscriptFormat, (sessionId: string) => TranscriptParser> = {
   claude: createClaudeTranscriptParser,
@@ -169,13 +170,17 @@ export interface NativeTranscriptSync {
   changed: boolean;
   missing?: boolean;
   revision?: string;
+  delta?: boolean;
   items?: TranscriptItem[];
+  upserts?: TranscriptItem[];
+  removedIds?: string[];
   cwd?: string;
 }
 
 export type NativeTranscriptSyncer = (
   sessionId: string,
   location: TranscriptLocation,
+  sinceRevision?: string,
 ) => Promise<NativeTranscriptSync | undefined>;
 
 export interface TerminalTranscriptsOptions {
@@ -191,20 +196,80 @@ export interface TerminalTranscriptsOptions {
   pollMs?: number;
   initialBytes?: number;
   maxRetainedUnwatched?: number;
+  maxSyncConcurrency?: number;
   log?(message: string, error?: unknown): void;
+}
+
+interface NativeSessionCache {
+  revision?: string;
+  byId: Map<string, TranscriptItem>;
+  indexById: Map<string, number>;
+  items: TranscriptItem[];
+}
+
+interface PollSchedule {
+  idleTicks: number;
+  nextPollAt: number;
+}
+
+function buildNativeCache(items: TranscriptItem[], revision: string | undefined): NativeSessionCache {
+  const byId = new Map<string, TranscriptItem>();
+  const indexById = new Map<string, number>();
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    byId.set(item.id, item);
+    indexById.set(item.id, index);
+  }
+  return { revision, byId, indexById, items };
+}
+
+function applyNativeDelta(
+  previous: NativeSessionCache | undefined,
+  upserts: readonly TranscriptItem[],
+  removedIds: readonly string[],
+  revision: string | undefined,
+): { cache: NativeSessionCache; changedIndices: number[] | undefined } {
+  const byId = previous ? new Map(previous.byId) : new Map<string, TranscriptItem>();
+  let hadRemoval = false;
+  for (const id of removedIds) {
+    if (byId.delete(id)) hadRemoval = true;
+  }
+  if (!hadRemoval && previous) {
+    const items = previous.items.slice();
+    const indexById = new Map(previous.indexById);
+    const changedSet = new Set<number>();
+    for (const item of upserts) {
+      byId.set(item.id, item);
+      const existingIndex = indexById.get(item.id);
+      if (existingIndex !== undefined) {
+        items[existingIndex] = item;
+        changedSet.add(existingIndex);
+      } else {
+        const nextIndex = items.length;
+        indexById.set(item.id, nextIndex);
+        items.push(item);
+        changedSet.add(nextIndex);
+      }
+    }
+    const changedIndices = [...changedSet].sort((left, right) => left - right);
+    return { cache: { revision, byId, indexById, items }, changedIndices };
+  }
+  for (const item of upserts) byId.set(item.id, item);
+  const items = [...byId.values()];
+  return { cache: buildNativeCache(items, revision), changedIndices: undefined };
 }
 
 export class TerminalTranscripts {
   private readonly followers = new Map<string, TranscriptFollower>();
-  private readonly nativeState = new Map<string, { revision?: string; items: TranscriptItem[] }>();
+  private readonly nativeState = new Map<string, NativeSessionCache>();
   private watched = new Set<string>();
   private watchedKey = "";
   private readonly published = new Map<string, TranscriptItem[]>();
   private readonly baselines = new Map<string, TranscriptItem[]>();
   private readonly retainedOrder = new Set<string>();
+  private readonly pollSchedules = new Map<string, PollSchedule>();
   private timer: number | NodeJS.Timeout | undefined;
   private ticking = false;
-  private idleTicks = 0;
   private visibilityListening = false;
   private readonly syncing = new Map<string, Promise<{ changed: boolean }>>();
   private readonly composed = new Map<string, { version: number; ended: boolean; items: TranscriptItem[] }>();
@@ -221,7 +286,11 @@ export class TerminalTranscripts {
       this.clearTimer();
       return;
     }
-    this.idleTicks = 0;
+    const now = Date.now();
+    const delay = this.pollMs();
+    for (const sessionId of this.watched) {
+      this.pollSchedules.set(sessionId, { idleTicks: 0, nextPollAt: now + delay });
+    }
     if (!this.ticking && !this.timer) this.schedule();
   };
 
@@ -231,9 +300,18 @@ export class TerminalTranscripts {
     if (key !== this.watchedKey) {
       this.watchedKey = key;
       this.watched = new Set(ids);
-      for (const sessionId of ids) this.touchRetained(sessionId);
+      const now = Date.now();
+      const delay = this.pollMs();
+      for (const existing of [...this.pollSchedules.keys()]) {
+        if (!this.watched.has(existing)) this.pollSchedules.delete(existing);
+      }
+      for (const sessionId of ids) {
+        this.touchRetained(sessionId);
+        if (!this.pollSchedules.has(sessionId)) {
+          this.pollSchedules.set(sessionId, { idleTicks: 0, nextPollAt: now + delay });
+        }
+      }
       this.pruneUnwatched();
-      this.idleTicks = 0;
       this.clearTimer();
     }
     if (this.watched.size > 0) {
@@ -304,6 +382,7 @@ export class TerminalTranscripts {
     this.published.delete(sessionId);
     this.baselines.delete(sessionId);
     this.retainedOrder.delete(sessionId);
+    this.pollSchedules.delete(sessionId);
     this.watched.delete(sessionId);
     this.options.forgetNative?.(sessionId);
     if (this.watched.size === 0) {
@@ -326,6 +405,7 @@ export class TerminalTranscripts {
     this.composed.clear();
     this.overlayVersions.clear();
     this.retainedOrder.clear();
+    this.pollSchedules.clear();
   }
 
   private maxRetainedUnwatched(): number {
@@ -372,9 +452,20 @@ export class TerminalTranscripts {
   }
 
   private schedule(): void {
-    if (this.watched.size === 0 || this.hidden()) return;
+    if (this.watched.size === 0 || this.hidden() || this.ticking) return;
     this.clearTimer();
-    const delay = this.pollMs() * 2 ** Math.min(this.idleTicks, 3);
+    const now = Date.now();
+    const fallbackDelay = this.pollMs();
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const sessionId of this.watched) {
+      let entry = this.pollSchedules.get(sessionId);
+      if (!entry) {
+        entry = { idleTicks: 0, nextPollAt: now + fallbackDelay };
+        this.pollSchedules.set(sessionId, entry);
+      }
+      if (entry.nextPollAt < earliest) earliest = entry.nextPollAt;
+    }
+    const delay = Number.isFinite(earliest) ? Math.max(0, earliest - now) : fallbackDelay;
     const timer = setTimeout(() => {
       this.timer = undefined;
       void this.tick();
@@ -402,6 +493,8 @@ export class TerminalTranscripts {
       const location = await this.options.locate(sessionId);
       let readChanged = false;
       let rawItems: TranscriptItem[] | undefined;
+      let deltaChangedIndices: number[] | undefined;
+      let previousNativeItems: TranscriptItem[] | undefined;
       if (this.options.syncNative) {
         if (!location) {
           const previous = this.nativeState.get(sessionId);
@@ -412,22 +505,39 @@ export class TerminalTranscripts {
           }
           rawItems = [];
         } else {
-          const synced = await this.options.syncNative(sessionId, location);
+          const previous = this.nativeState.get(sessionId);
+          previousNativeItems = previous?.items;
+          const synced = await this.options.syncNative(sessionId, location, previous?.revision);
           if (synced !== undefined) {
-            const previous = this.nativeState.get(sessionId);
             if (synced.missing) {
               readChanged = Boolean(previous && (previous.items.length > 0 || previous.revision !== undefined));
-              this.nativeState.set(sessionId, { revision: undefined, items: [] });
+              this.nativeState.set(sessionId, buildNativeCache([], undefined));
               rawItems = [];
+            } else if (synced.changed && synced.delta === true) {
+              const applied = applyNativeDelta(
+                previous,
+                synced.upserts ?? [],
+                synced.removedIds ?? [],
+                synced.revision ?? previous?.revision,
+              );
+              readChanged = true;
+              this.nativeState.set(sessionId, applied.cache);
+              rawItems = applied.cache.items;
+              deltaChangedIndices = applied.changedIndices;
+              if (synced.cwd) this.options.onDirectory?.(sessionId, synced.cwd);
             } else if (synced.changed && Array.isArray(synced.items)) {
               readChanged = true;
-              this.nativeState.set(sessionId, { revision: synced.revision, items: synced.items });
-              rawItems = synced.items;
+              const nextCache = buildNativeCache(synced.items, synced.revision);
+              this.nativeState.set(sessionId, nextCache);
+              rawItems = nextCache.items;
               if (synced.cwd) this.options.onDirectory?.(sessionId, synced.cwd);
+            } else if (previous) {
+              previous.revision = synced.revision ?? previous.revision;
+              rawItems = previous.items;
             } else {
-              const items = previous?.items ?? [];
-              this.nativeState.set(sessionId, { revision: synced.revision ?? previous?.revision, items });
-              rawItems = items;
+              const emptyCache = buildNativeCache([], synced.revision);
+              this.nativeState.set(sessionId, emptyCache);
+              rawItems = emptyCache.items;
             }
           }
         }
@@ -447,12 +557,25 @@ export class TerminalTranscripts {
       const version = this.overlayVersions.get(sessionId) ?? 0;
       const held = this.composed.get(sessionId);
       const ended = this.options.ended?.(sessionId) ?? false;
-      const changed = readChanged || held?.version !== version || held.ended !== ended;
+      const overlayChanged = held?.version !== version;
+      const endedChanged = held !== undefined && held.ended !== ended;
+      const changed = readChanged || overlayChanged || held === undefined || endedChanged;
       if (changed) {
-        const composed = composeRows(rawItems, this.options.overlay?.(sessionId) ?? []);
+        const overlays = this.options.overlay?.(sessionId) ?? [];
+        const composed = composeRows(rawItems, overlays);
         const items = ended ? settleRows(composed) : composed;
         this.composed.set(sessionId, { version, ended, items });
-        this.publish(sessionId, items);
+        const canUseDeltaHint =
+          deltaChangedIndices !== undefined &&
+          overlays.length === 0 &&
+          !ended &&
+          !overlayChanged &&
+          !endedChanged &&
+          held !== undefined &&
+          previousNativeItems !== undefined &&
+          held.items.length === previousNativeItems.length &&
+          this.published.get(sessionId) === held.items;
+        this.publish(sessionId, items, canUseDeltaHint ? deltaChangedIndices : undefined);
       }
       return { changed };
     })().finally(() => this.syncing.delete(sessionId));
@@ -467,46 +590,81 @@ export class TerminalTranscripts {
       return;
     }
     this.ticking = true;
-    let changed = false;
     try {
+      const now = Date.now();
+      const due: string[] = [];
       for (const sessionId of [...this.watched]) {
-        try {
-          const result = await this.synced(sessionId);
-          if (result.changed) changed = true;
-        } catch (error) {
-          this.options.log?.(`could not read the transcript of ${sessionId}`, error);
-        }
+        const entry = this.pollSchedules.get(sessionId);
+        if (!entry || entry.nextPollAt <= now) due.push(sessionId);
+      }
+      if (due.length > 0) {
+        const concurrency = Math.max(
+          1,
+          Math.min(due.length, this.options.maxSyncConcurrency ?? MAX_SYNC_CONCURRENCY),
+        );
+        let cursor = 0;
+        const worker = async (): Promise<void> => {
+          while (cursor < due.length) {
+            const sessionId = due[cursor]!;
+            cursor += 1;
+            try {
+              const result = await this.synced(sessionId);
+              const doneAt = Date.now();
+              const entry = this.pollSchedules.get(sessionId);
+              if (entry && this.watched.has(sessionId)) {
+                entry.idleTicks = result.changed ? 0 : Math.min(entry.idleTicks + 1, MAX_IDLE_BACKOFF_EXP);
+                entry.nextPollAt = doneAt + this.pollMs() * 2 ** entry.idleTicks;
+              }
+            } catch (error) {
+              const doneAt = Date.now();
+              const entry = this.pollSchedules.get(sessionId);
+              if (entry && this.watched.has(sessionId)) {
+                entry.idleTicks = Math.min(entry.idleTicks + 1, MAX_IDLE_BACKOFF_EXP);
+                entry.nextPollAt = doneAt + this.pollMs() * 2 ** entry.idleTicks;
+              }
+              this.options.log?.(`could not read the transcript of ${sessionId}`, error);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
       }
     } finally {
       this.ticking = false;
     }
-    this.idleTicks = changed ? 0 : this.idleTicks + 1;
     if (this.watched.size > 0 && !this.hidden()) this.schedule();
   }
 
-  private publish(sessionId: string, items: TranscriptItem[]): void {
+  private publish(sessionId: string, items: TranscriptItem[], deltaChangedIndices?: readonly number[]): void {
     const previous = this.published.get(sessionId);
     if (!previous) return;
     this.published.set(sessionId, items);
-    if (previous.length > items.length || previous.some((item, index) => items[index]?.id !== item.id)) {
-      this.baselines.delete(sessionId);
-      this.options.emit({ type: "transcript.invalidated", sessionId });
-      return;
+    let changed: readonly number[];
+    if (deltaChangedIndices !== undefined) {
+      changed = deltaChangedIndices;
+    } else {
+      if (previous.length > items.length || previous.some((item, index) => items[index]?.id !== item.id)) {
+        this.baselines.delete(sessionId);
+        this.options.emit({ type: "transcript.invalidated", sessionId });
+        return;
+      }
+      const detected: number[] = [];
+      for (let index = 0; index < previous.length; index += 1) {
+        if (previous[index] !== items[index] && !transcriptItemEqual(previous[index]!, items[index]!)) {
+          detected.push(index);
+        }
+      }
+      for (let index = previous.length; index < items.length; index += 1) detected.push(index);
+      changed = detected;
     }
-    const changed: number[] = [];
-    for (let index = 0; index < previous.length; index += 1)
-      if (!transcriptItemEqual(previous[index]!, items[index]!)) changed.push(index);
-    for (let index = previous.length; index < items.length; index += 1) changed.push(index);
     if (changed.length === 0) return;
     const revision = this.revisionValue(sessionId);
-    if (changed.length <= APPEND_EVENT_LIMIT) {
-      for (const index of changed)
-        this.options.emit(
-          withTranscriptRevision({ type: "transcript.appended", item: items[index]! }, revision),
-        );
+    if (changed.length === 1) {
+      this.options.emit(
+        withTranscriptRevision({ type: "transcript.appended", item: items[changed[0]!]! }, revision),
+      );
       return;
     }
-    const from = Math.max(0, Math.min(changed[0]!, previous.length - 1));
+    const from = previous.length === 0 ? 0 : Math.max(0, Math.min(changed[0]!, previous.length - 1));
     this.options.emit(
       withTranscriptRevision({ type: "transcript.synced", sessionId, items: items.slice(from) }, revision),
     );

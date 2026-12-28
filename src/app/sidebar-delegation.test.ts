@@ -252,3 +252,50 @@ describe("a worker under its conductor", () => {
     }
   });
 });
+
+describe("finished workers in an open family", () => {
+  const listed = [
+    session({ id: "conductor" }),
+    session({ id: "resting" }),
+    session({ id: "active", status: "running" }),
+    session({ id: "asking", status: "waiting" }),
+    session({ id: "broken", status: "failed" }),
+    session({ id: "reading" }),
+    session({ id: "unmerged" }),
+  ];
+  const ids = ["resting", "active", "asking", "broken", "reading", "unmerged"];
+  const options = {
+    conductorOf: new Map(ids.map((id) => [id, "conductor"])),
+    restingWorkers: new Set(["resting", "active", "asking", "broken", "reading"]),
+    selectedId: "reading",
+  };
+  const shown = (model: Model) => rowsOf(model).map(([id]) => id).sort();
+
+  it("folds only the resting ones away", () => {
+    const model = sessionListModel(listed, options);
+    expect(shown(model)).toEqual(["active", "asking", "broken", "conductor", "reading", "unmerged"]);
+    expect(model.groups[0]!.rows[0]).toMatchObject({ hidden: 1, familyHead: true });
+  });
+
+  it("shows them all once the conductor's family is revealed", () => {
+    const model = sessionListModel(listed, { ...options, revealedFamilies: new Set(["conductor"]) });
+    expect(shown(model)).toEqual(["conductor", ...ids].sort());
+    expect(model.groups[0]!.rows[0]!.hidden).toBe(0);
+  });
+
+  it("leaves forks that are not delegations alone", () => {
+    const model = sessionListModel(
+      [session({ id: "parent" }), session({ id: "fork", parentId: "parent" })],
+      { restingWorkers: new Set(["fork"]) },
+    );
+    expect(shown(model)).toEqual(["fork", "parent"]);
+  });
+
+  it("keeps a resting worker whose own fork is still listed", () => {
+    const model = sessionListModel(
+      [session({ id: "conductor" }), session({ id: "resting" }), session({ id: "fork", parentId: "resting" })],
+      { conductorOf: links({ resting: "conductor" }), restingWorkers: new Set(["resting"]) },
+    );
+    expect(shown(model)).toEqual(["conductor", "fork", "resting"]);
+  });
+});

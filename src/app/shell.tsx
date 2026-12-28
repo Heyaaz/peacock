@@ -13,6 +13,7 @@ import type {
   BackendConnection,
   MessageInput,
   QuestionSubmission,
+  TranscriptItem,
 } from "../backend/types";
 import { useAgentBackend } from "../backend/use-agent-backend";
 import { backendActionSupport } from "../backend/backend-actions";
@@ -116,7 +117,7 @@ import { OpenFileLinkContext, pathInWorkspace } from "./markdown-link";
 import { resolveTerminalFilePath } from "../doriterm/terminal/file-links";
 import { focusComposerInput } from "./composer-focus";
 import { RepeatedCallChip } from "./repeated-call-chip";
-import { detectRepeatedCalls } from "./repeated-calls";
+import { detectRepeatedCalls, type RepeatedCall } from "./repeated-calls";
 import { ContextBar, ContextDialog } from "./context-usage";
 import { RuntimeQueue } from "./runtime-queue";
 import { SessionTreeDialog } from "./session-tree";
@@ -185,6 +186,118 @@ export {
 
 const NO_SIDE_EXCHANGES: readonly SideExchange[] = [];
 const NO_ALLOWANCES: readonly SessionAllowance[] = [];
+const EMPTY_APPROVALS: Extract<TranscriptItem, { kind: "tool" }>[] = [];
+const EMPTY_QUESTIONS: Extract<TranscriptItem, { kind: "question" }>[] = [];
+
+type PendingApprovalList = Extract<TranscriptItem, { kind: "tool" }>[];
+type PendingQuestionList = Extract<TranscriptItem, { kind: "question" }>[];
+
+interface TranscriptSignalsCache {
+  transcript: readonly TranscriptItem[];
+  pendingApprovals: PendingApprovalList;
+  pendingQuestionCards: PendingQuestionList;
+  repeatedCall: RepeatedCall | null;
+}
+
+function isPlainTranscriptItem(item: TranscriptItem): boolean {
+  return (
+    item.kind !== "tool" &&
+    item.kind !== "question" &&
+    !(item.kind === "message" && item.role === "user")
+  );
+}
+
+function sameTranscriptPrefix(
+  left: readonly TranscriptItem[],
+  right: readonly TranscriptItem[],
+  count: number,
+): boolean {
+  for (let index = count - 1; index >= 0; index -= 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function transcriptSignalsUnchanged(
+  previous: readonly TranscriptItem[],
+  next: readonly TranscriptItem[],
+): boolean {
+  if (previous === next) return true;
+  if (next.length === previous.length && next.length > 0) {
+    const last = next.length - 1;
+    return (
+      isPlainTranscriptItem(previous[last]!) &&
+      isPlainTranscriptItem(next[last]!) &&
+      sameTranscriptPrefix(previous, next, last)
+    );
+  }
+  if (next.length === previous.length + 1) {
+    return (
+      isPlainTranscriptItem(next[previous.length]!) &&
+      sameTranscriptPrefix(previous, next, previous.length)
+    );
+  }
+  return false;
+}
+
+function sameTranscriptItemRefs<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function sameRepeatedCall(left: RepeatedCall | null, right: RepeatedCall | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.tool === right.tool &&
+    left.count === right.count &&
+    left.summary === right.summary &&
+    left.polling === right.polling
+  );
+}
+
+function deriveTranscriptSignals(
+  previous: TranscriptSignalsCache | null,
+  transcript: readonly TranscriptItem[],
+): TranscriptSignalsCache {
+  if (previous && transcriptSignalsUnchanged(previous.transcript, transcript)) {
+    return {
+      transcript,
+      pendingApprovals: previous.pendingApprovals,
+      pendingQuestionCards: previous.pendingQuestionCards,
+      repeatedCall: previous.repeatedCall,
+    };
+  }
+  const rawApprovals = pendingToolApprovals(transcript);
+  const rawQuestions = pendingQuestions(transcript);
+  const rawRepeated = detectRepeatedCalls(transcript);
+  const nextApprovals =
+    rawApprovals.length === 0
+      ? EMPTY_APPROVALS
+      : previous && sameTranscriptItemRefs(previous.pendingApprovals, rawApprovals)
+        ? previous.pendingApprovals
+        : rawApprovals;
+  const nextQuestions =
+    rawQuestions.length === 0
+      ? EMPTY_QUESTIONS
+      : previous && sameTranscriptItemRefs(previous.pendingQuestionCards, rawQuestions)
+        ? previous.pendingQuestionCards
+        : rawQuestions;
+  const nextRepeated =
+    previous && sameRepeatedCall(previous.repeatedCall, rawRepeated)
+      ? previous.repeatedCall
+      : rawRepeated;
+  return {
+    transcript,
+    pendingApprovals: nextApprovals,
+    pendingQuestionCards: nextQuestions,
+    repeatedCall: nextRepeated,
+  };
+}
 
 export default function App() {
   const language = useLanguage();
@@ -892,11 +1005,12 @@ export default function App() {
     setCenterView,
   );
 
+  const viewedSessionId = selectedSession?.id ?? selectedId ?? null;
   useEffect(() => {
     const bridge = window.agentControlDesktop?.settings;
     if (!bridge) return;
-    void bridge.setViewedSession(chatId).catch(() => undefined);
-  }, [chatId]);
+    void bridge.setViewedSession(viewedSessionId).catch(() => undefined);
+  }, [viewedSessionId]);
 
   useEffect(
     () => () => {
@@ -1022,19 +1136,16 @@ export default function App() {
     },
     [backend, selectedId],
   );
-  const pendingApprovals = useMemo(
-    () => pendingToolApprovals(selectedTranscript),
-    [selectedTranscript],
-  );
+  const transcriptSignalsRef = useRef<TranscriptSignalsCache | null>(null);
+  const { pendingApprovals, pendingQuestionCards, repeatedCall } = useMemo(() => {
+    const next = deriveTranscriptSignals(transcriptSignalsRef.current, selectedTranscript);
+    transcriptSignalsRef.current = next;
+    return next;
+  }, [selectedTranscript]);
   const activeApprovalId =
     viewSurface === "chat"
       ? (pendingApprovals.find((tool) => tool.id === focusedApprovalId) ?? pendingApprovals[0])?.id
       : undefined;
-  const pendingQuestionCards = useMemo(
-    () => pendingQuestions(selectedTranscript),
-    [selectedTranscript],
-  );
-  const repeatedCall = useMemo(() => detectRepeatedCalls(selectedTranscript), [selectedTranscript]);
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const composerHandleRef = useRef<ComposerHandle>(null);
 
@@ -1106,6 +1217,15 @@ export default function App() {
       ...new Set(sessions.map((session) => session.workspace).filter(Boolean)),
     ],
     [sessions],
+  );
+  const selectedWorkspace = selectedSession?.workspace;
+  const isRpcChat = Boolean(rpcChat);
+  const composerWorkspaces = useMemo(
+    () =>
+      isRpcChat
+        ? recentWorkspaces.filter((workspace) => workspace !== selectedWorkspace)
+        : recentWorkspaces,
+    [isRpcChat, recentWorkspaces, selectedWorkspace],
   );
 
   const newSessionRequestRef = useRef(newSessionRequest);
@@ -2150,6 +2270,17 @@ export default function App() {
         onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
         onToggleSidebar={toggleSidebarByClick}
         {...(delegations ? { delegations } : {})}
+        {...(delegationBoardOf(backend)?.reclaimWorkers && !viewOnlyDevice
+          ? {
+              onReclaimWorkers: async (conductorSessionId: string) => {
+                try {
+                  await delegationBoardOf(backend)?.reclaimWorkers?.(conductorSessionId);
+                } catch (error) {
+                  setAppError(humanErrorMessage(error));
+                }
+              },
+            }
+          : {})}
       />
 
       {connectionNotice && (
@@ -2523,7 +2654,7 @@ export default function App() {
                   )}
                   sessionTitle={selectedSession.title}
                   workspace={selectedSession.workspace}
-                  workspaces={rpcChat ? recentWorkspaces.filter((workspace) => workspace !== selectedSession.workspace) : recentWorkspaces}
+                  workspaces={composerWorkspaces}
                   commands={selectedCommands}
                   commandsLoad={commandsLoad}
                   configOptions={composerConfigOptions}

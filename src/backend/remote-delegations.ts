@@ -5,7 +5,7 @@ import { remoteDelegationSignature, type RemoteDelegationSnapshot } from "../../
 export class RemoteDelegations implements DelegationBoard {
   private records: DelegationRecord[] = [];
   private wakeOff = new Set<string>();
-  private signature = "";
+  private signature = remoteDelegationSignature({ records: [], autoWakeOff: [] });
   private version = 0;
   private readonly listeners = new Set<(records: DelegationRecord[]) => void>();
   private readonly save: (conductorSessionId: string, enabled: boolean) => Promise<void>;

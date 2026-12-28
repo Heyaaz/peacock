@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentPreferencesMap, AgentSession, GjcDesktopBridge, SessionStatus } from "../../shared/agent-contract";
+import type { AgentPreferencesMap, AgentSession, GjcDesktopBridge, SessionStatus, TranscriptItem } from "../../shared/agent-contract";
 import {
   DELEGATION_AGENTS,
   DELEGATION_AGY_AUTO_NOTE,
   DELEGATION_AGY_AUTO_READ_NOTE,
   delegatedLaunch,
+  turnAnswer,
   type DelegationAgent,
   type DelegationWakeOutcome,
 } from "../../shared/delegation";
@@ -20,6 +21,8 @@ import {
   type DelegationSessionState,
   type DelegationSignal,
 } from "./native-delegation";
+import { verifyDelegationWorktree, type WorktreeProof } from "./native-delegation-reclaim";
+import { nativeGit, type NativeGitRunner, type SessionWorktreeRemoval } from "./native-session-worktree";
 import type { AcpAvailability } from "./tauri-acp-process";
 import { isAntigravityAcpSessionId, isGjcAcpSessionId } from "./tauri-acp-store";
 
@@ -28,6 +31,7 @@ export type DelegationBridge = Pick<
   "listSessions" | "createSession" | "sendMessage" | "cancelRun" | "getTranscript" | "onEvent"
 > & {
   stopSessionProcess?(sessionId: string): Promise<boolean>;
+  deleteSession?(sessionId: string): Promise<unknown>;
 };
 
 export interface DelegationAdapter {
@@ -37,6 +41,7 @@ export interface DelegationAdapter {
   createSession(request: DelegationSessionRequest): Promise<{ sessionId: string }>;
   interrupt(sessionId: string): Promise<boolean>;
   terminate(sessionId: string): Promise<void>;
+  release?(sessionId: string): Promise<boolean>;
   inspect(sessionId: string, session: AgentSession | undefined): Promise<DelegationSessionState>;
   planMode?(session: AgentSession): boolean;
   interrupted(sessionId: string): boolean;
@@ -60,6 +65,11 @@ export interface NativeDelegationHostOptions {
   composerInput?: (sessionId: string) => DelegationInputState;
   draftChanges?: (listener: (sessionId: string) => void) => () => void;
   stopConfirmMs?: number;
+  viewedSession?: () => string | null;
+  worktrees?: Pick<SessionWorktreeRemoval, "assessFor" | "preset" | "run">;
+  gitRunner?: NativeGitRunner;
+  turnSnapshotTree?: (workspace: string) => Promise<string | undefined>;
+  confirmCleanup?: (summary: { sessions: number; worktrees: number; kept: number }) => Promise<boolean>;
 }
 
 export interface NativeDelegationHost extends DelegationHost {
@@ -77,6 +87,24 @@ export function inspectDelegationRow(session: AgentSession | undefined, turnComp
   return activity === "idle" && turnCompleted ? { activity, turnCompleted } : { activity };
 }
 
+export async function inspectRestoredRow(
+  session: AgentSession | undefined,
+  outcome: () => string | undefined,
+  transcript: () => Promise<TranscriptItem[]>,
+): Promise<DelegationSessionState> {
+  const held = outcome();
+  if (held !== undefined || !session || activityOf(session.status) !== "idle")
+    return inspectDelegationRow(session, held === "completed");
+  const found = turnAnswer(await transcript().catch(() => []));
+  const later = outcome();
+  const restored = found.closed && found.text.trim().length > 0 && found.userMessages >= 1;
+  return inspectDelegationRow(session, later === undefined ? restored : later === "completed");
+}
+
+export function acpTurnAnswer(report: AcpTurnReport): string | undefined {
+  return ("answer" in report ? report.answer?.trim() : undefined) || undefined;
+}
+
 export function composerInputState(sessionId: string): DelegationInputState {
   try {
     if (!window.localStorage || draftSaver.hasPending(sessionId)) return "unknown";
@@ -89,7 +117,10 @@ export function composerInputState(sessionId: string): DelegationInputState {
 export function signalOfAcpTurn(report: AcpTurnReport): DelegationSignal {
   const { sessionId, outcome, detail } = report;
   switch (outcome) {
-    case "completed":
+    case "completed": {
+      const answer = acpTurnAnswer(report);
+      return { type: "turn", sessionId, outcome, ...(answer ? { answer } : {}) };
+    }
     case "cancelled":
       return { type: "turn", sessionId, outcome };
     case "max_tokens":
@@ -195,7 +226,11 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
     inspect: async (sessionId, session) =>
       session && running.has(sessionId)
         ? { activity: session.status === "waiting" ? "waiting" : "working" }
-        : inspectDelegationRow(session, turns.get(sessionId) === "completed"),
+        : inspectRestoredRow(
+            session,
+            () => (running.has(sessionId) ? "running" : turns.get(sessionId)),
+            () => bridge.getTranscript(sessionId),
+          ),
     interrupted: (sessionId) => turns.get(sessionId) === "cancelled",
     inputState: async (sessionId) => composerInput(sessionId),
     wake: async (sessionId, text) => {
@@ -325,6 +360,54 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
     },
     inputState: async (sessionId) => (await owner(sessionId)?.inputState(sessionId)) ?? "unknown",
     wake: async (sessionId, text) => (await owner(sessionId)?.wake(sessionId, text)) ?? "deferred",
+    release: async (sessionId) => {
+      const adapter = owner(sessionId);
+      if (!adapter?.release) return false;
+      return adapter.release(sessionId);
+    },
+    ...(options.viewedSession ? { viewedSession: options.viewedSession } : {}),
+    ...(options.confirmCleanup ? { confirmCleanup: options.confirmCleanup } : {}),
+    ...(bridge.deleteSession
+      ? {
+          removeSession: async (sessionId, worktree, proof?: WorktreeProof) => {
+            if (worktree === "keep") {
+              options.worktrees?.preset(sessionId, undefined);
+              await bridge.deleteSession!(sessionId);
+              return "removed" as const;
+            }
+            if (!proof || !options.worktrees) return "kept" as const;
+            const gitRunner = options.gitRunner ?? nativeGit;
+            const decision = await options.worktrees.assessFor(sessionId, (plan) =>
+              verifyDelegationWorktree(proof, worktree, {
+                git: gitRunner,
+                ...(options.turnSnapshotTree ? { turnSnapshotTree: options.turnSnapshotTree } : {}),
+                plan,
+              }),
+            );
+            if (!decision) return "kept" as const;
+            options.worktrees.preset(sessionId, decision);
+            await bridge.deleteSession!(sessionId);
+            return "removed" as const;
+          },
+        }
+      : {}),
+    ...(options.worktrees
+      ? {
+          removeWorktree: async (sessionId, proof: WorktreeProof) => {
+            const gitRunner = options.gitRunner ?? nativeGit;
+            const decision = await options.worktrees!.assessFor(sessionId, (plan) =>
+              verifyDelegationWorktree(proof, "untouched", {
+                git: gitRunner,
+                ...(options.turnSnapshotTree ? { turnSnapshotTree: options.turnSnapshotTree } : {}),
+                plan,
+              }),
+            );
+            if (!decision) return "kept" as const;
+            const outcome = await options.worktrees!.run(decision);
+            return outcome.status === "removed" ? ("removed" as const) : ("kept" as const);
+          },
+        }
+      : {}),
     dispose: () => {
       unregister();
       listeners.clear();

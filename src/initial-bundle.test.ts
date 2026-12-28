@@ -40,6 +40,12 @@ describe("initial renderer graph", () => {
     expect(settings).toContain('import("./device-connections-tab")');
   });
 
+  it("loads the English i18n dictionary lazily instead of statically", () => {
+    const i18n = source("i18n.ts");
+    expect(staticImports(i18n)).not.toContain("./i18n-messages");
+    expect(i18n).toContain('import("./i18n-messages")');
+  });
+
   it("keeps optional desktop bridges and deferred modals off initial static imports", () => {
     const nativeMain = staticImports(source("native-main.tsx"));
     expect(nativeMain).not.toContain("./native/tauri-mesh-bridge");

@@ -52,6 +52,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createNativeCommandRulesStore } from "./native/command-rules-store";
 import { routeTerminalAgents } from "./native/terminal-agent-router";
 import { SessionWorktreeRemoval } from "./native/native-session-worktree";
+import { nativeConfirm } from "./native/native-confirm";
+import { delegationCleanupConfirmation } from "./native/native-host-text";
 import { NativeAttachmentLedger } from "./native/native-guards";
 import type { AgentSession } from "../shared/agent-contract";
 import { nativeSmokeMode, nativeStoreRead, nativeStoreWrite } from "./native/native-bridge";
@@ -70,25 +72,37 @@ import "./index.css";
 initializeLanguage();
 const commandRules = createNativeCommandRulesStore();
 const repoBridge = createTauriRepoBridge();
-const appVersion = await getVersion();
-const nativePlatform = (await invoke<string>("native_platform").catch(() => {
-  if (typeof navigator === "undefined") return "linux";
-  const hint = `${navigator.platform} ${navigator.userAgent}`;
-  if (/Mac/i.test(hint)) return "darwin";
-  if (/Win/i.test(hint)) return "win32";
-  if (/Linux/i.test(hint)) return "linux";
-  return "linux";
-})) as NodeJS.Platform;
-const appUpdates = new NativeAppUpdateMonitor({
-  currentVersion: appVersion,
-  fetchStatus: appUpdateFetcher({
-    currentVersion: appVersion,
-    onError: (error) => console.error("App update check failed", error),
-  }),
-  announced: createAnnouncedVersionStore(nativeStoreRead, nativeStoreWrite),
-  notify: (update) => sendNotice(appUpdateNotice(update)),
-  onError: (message, error) => console.error(message, error),
+let resolvedAppVersion = "";
+const appVersionPromise = getVersion().then((version) => {
+  resolvedAppVersion = version;
+  return version;
 });
+const nativePlatformPromise = invoke<string>("native_platform")
+  .catch(() => {
+    if (typeof navigator === "undefined") return "linux";
+    const hint = `${navigator.platform} ${navigator.userAgent}`;
+    if (/Mac/i.test(hint)) return "darwin";
+    if (/Win/i.test(hint)) return "win32";
+    if (/Linux/i.test(hint)) return "linux";
+    return "linux";
+  })
+  .then((value) => value as NodeJS.Platform);
+let appUpdatesInstance: NativeAppUpdateMonitor | undefined;
+const getAppUpdates = async (): Promise<NativeAppUpdateMonitor> => {
+  if (appUpdatesInstance) return appUpdatesInstance;
+  const version = await appVersionPromise;
+  appUpdatesInstance ??= new NativeAppUpdateMonitor({
+    currentVersion: version,
+    fetchStatus: appUpdateFetcher({
+      currentVersion: version,
+      onError: (error) => console.error("App update check failed", error),
+    }),
+    announced: createAnnouncedVersionStore(nativeStoreRead, nativeStoreWrite),
+    notify: (update) => sendNotice(appUpdateNotice(update)),
+    onError: (message, error) => console.error(message, error),
+  });
+  return appUpdatesInstance;
+};
 let viewedSessionId: string | null = null;
 let desktopRuntime: DesktopRuntime | undefined;
 const deliverNotice = (notice: Parameters<DesktopRuntime["deliver"]>[0]): Promise<unknown> =>
@@ -102,8 +116,14 @@ const settingsBridge = createTauriSettingsBridge(commandRules, {
   onGjcUpdated: async () => {
     await bridge.reconnect();
   },
-  appVersion: async () => appVersion,
-  appUpdates,
+  appVersion: () => appVersionPromise,
+  appUpdates: {
+    status: () =>
+      appUpdatesInstance
+        ? appUpdatesInstance.status()
+        : { state: "unchecked", currentVersion: resolvedAppVersion },
+    check: (options) => getAppUpdates().then((monitor) => monitor.check(options)),
+  },
   resolveProjectRoot: async (path) => (await repoBridge.resolveProjects([path]))[0]?.root ?? path,
   onDesktopIntegration: async (saved) => {
     desktopRuntime?.applyDesktopIntegration(saved);
@@ -168,34 +188,47 @@ const bridge = new TauriGjcBridge({
 });
 gjcSessions = () => bridge.listSessions();
 const routedBridge = routeTerminalAgents(bridge, terminalBridge.agents);
-try {
-  await bridge.start();
-} catch (error) {
-  const root = document.getElementById("root");
-  if (root) root.textContent = `세션을 불러오지 못했습니다. 저장소를 확인한 뒤 다시 시작해 주세요. ${String(error)}`;
-  throw error;
-}
-
-const loaded = await settingsBridge.getPreferences().catch((error: unknown) => {
-  console.error("Preferences could not be loaded", error);
-  return undefined;
-});
+const [appVersion, nativePlatform, loaded] = await Promise.all([
+  appVersionPromise,
+  nativePlatformPromise,
+  settingsBridge.getPreferences().catch((error: unknown) => {
+    console.error("Preferences could not be loaded", error);
+    return undefined;
+  }),
+  bridge.start().catch((error: unknown) => {
+    const root = document.getElementById("root");
+    if (root) root.textContent = `세션을 불러오지 못했습니다. 저장소를 확인한 뒤 다시 시작해 주세요. ${String(error)}`;
+    throw error;
+  }),
+  import("./native/native-delegation-start")
+    .then(({ startNativeDelegation }) =>
+      startNativeDelegation({
+        bridge,
+        routed: routedBridge,
+        listAgents: () => terminalBridge.listAgents(),
+        host: {
+          agentPreferences: async () => (await settingsBridge.getPreferences()).agents,
+          viewedSession: () => viewedSessionId,
+          worktrees: worktreeRemoval,
+          turnSnapshotTree: async (workspace) => {
+            const raw = await invoke<{ kind?: unknown; tree?: unknown }>("native_turn_snapshot", { workspace });
+            return raw?.kind === "tree" && typeof raw.tree === "string" ? raw.tree : undefined;
+          },
+          confirmCleanup: async (summary) => {
+            const prompt = delegationCleanupConfirmation(summary);
+            return (await nativeConfirm(prompt.message, prompt.detail)) === true;
+          },
+        },
+        terminal: async ({ composerInput }) =>
+          (await import("./native/terminal-delegation")).createTerminalDelegationAdapter({
+            terminal: terminalBridge,
+            composerInput,
+          }),
+      }),
+    )
+    .catch((error: unknown) => console.error("Delegation could not be started", error)),
+]);
 setHostLanguage(loaded?.language ?? "ko");
-await import("./native/native-delegation-start")
-  .then(({ startNativeDelegation }) =>
-    startNativeDelegation({
-      bridge,
-      routed: routedBridge,
-      listAgents: () => terminalBridge.listAgents(),
-      host: { agentPreferences: async () => (await settingsBridge.getPreferences()).agents },
-      terminal: async ({ composerInput }) =>
-        (await import("./native/terminal-delegation")).createTerminalDelegationAdapter({
-          terminal: terminalBridge,
-          composerInput,
-        }),
-    }),
-  )
-  .catch((error: unknown) => console.error("Delegation could not be started", error));
 const desktop = createDesktopRuntime({
   desktopIntegration: loaded?.desktopIntegration ?? DEFAULT_DESKTOP_INTEGRATION,
   listSessions: () => routedBridge.listSessions(),
@@ -301,7 +334,7 @@ const remoteHandle = createLazyRemoteBridge(async () => {
 });
 remoteHandleRef = remoteHandle;
 const quickInputBridge = createTauriQuickInputBridge();
-await subscribeQuickInputHandoff((prefill) => {
+subscribeQuickInputHandoff((prefill) => {
   desktop.shortcuts.publish({ type: "new", prefill });
 });
 async function refreshQuickProjects(): Promise<void> {
@@ -380,17 +413,6 @@ if (loaded) {
 if (getLanguage() === "en") await ensureEnglishDictionary();
 initializeTheme();
 installMainWindowDrag(document, getCurrentWindow());
-await desktop.start().catch((error: unknown) => console.error("Desktop events failed to start", error));
-if (!(await nativeSmokeMode())) {
-  try {
-    if ((await invoke("native_app_packaged", {})) === true)
-      appUpdates.startAutomaticChecks(
-        async () => (await settingsBridge.getPreferences()).desktopIntegration.checkAppUpdates,
-      );
-  } catch (error) {
-    console.error("Automatic update checks could not be scheduled", error);
-  }
-}
 
 const mount = document.getElementById("root");
 if (!mount) throw new Error("Application mount is missing");
@@ -404,3 +426,18 @@ createRoot(mount).render(
     </AppErrorBoundary>
   </StrictMode>,
 );
+
+void desktop.start().catch((error: unknown) => console.error("Desktop events failed to start", error));
+void nativeSmokeMode()
+  .then(async (smoke) => {
+    if (smoke) return;
+    if ((await invoke("native_app_packaged", {})) === true) {
+      const updates = await getAppUpdates();
+      updates.startAutomaticChecks(
+        async () => (await settingsBridge.getPreferences()).desktopIntegration.checkAppUpdates,
+      );
+    }
+  })
+  .catch((error: unknown) => {
+    console.error("Automatic update checks could not be scheduled", error);
+  });

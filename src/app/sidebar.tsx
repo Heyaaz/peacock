@@ -32,7 +32,7 @@ import {
   SquareTerminal,
   Trash2,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   parallelStateLabel,
@@ -61,7 +61,7 @@ import type {
   SessionRowNode,
   SessionSectionKind,
 } from "./sidebar-model";
-import { t, useLanguage } from "../i18n";
+import { getLanguage, t, useLanguage } from "../i18n";
 
 const WIDE_MENU_WIDTH = 220;
 
@@ -89,6 +89,10 @@ function familySummaryLabel(
     summary?.working ? `Working ${summary.working}` : "",
   ].filter(Boolean);
   return [`${noun} ${hidden} hidden`, ...counts].join(" · ");
+}
+
+function reclaimWorkersLabel(): string {
+  return getLanguage() === "en" ? "Clean up finished workers" : "완료된 일꾼 정리";
 }
 
 export function ParallelGroupRow({
@@ -218,6 +222,8 @@ export interface SessionRowProps {
   familyNoun?: string;
   unreceived?: number;
   onToggleFamily?: () => void;
+  onReclaimWorkers?: () => void;
+  reclaiming?: boolean;
   onSelect: () => void;
   onContextMenu: (event: ReactMouseEvent) => void;
   onRenameChange: (value: string) => void;
@@ -242,6 +248,8 @@ export function SessionRow({
   familyNoun,
   unreceived = 0,
   onToggleFamily,
+  onReclaimWorkers,
+  reclaiming = false,
   onSelect,
   onContextMenu,
   onRenameChange,
@@ -370,6 +378,21 @@ export function SessionRow({
             {hidden > 0 && <em>{hidden}</em>}
           </button>
         )}
+        {onReclaimWorkers && (
+          <button
+            type="button"
+            className="session-family-toggle session-worker-cleanup"
+            aria-label={reclaimWorkersLabel()}
+            title={reclaimWorkersLabel()}
+            disabled={reclaiming}
+            onClick={(event) => {
+              event.stopPropagation();
+              onReclaimWorkers();
+            }}
+          >
+            {getLanguage() === "en" ? "Clean up" : "정리"}
+          </button>
+        )}
         {isRemote ? (
           <span
             className={`session-remote-dot session-remote-dot--${machineStatus ?? "disconnected"}`}
@@ -464,6 +487,9 @@ export interface SidebarProps {
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
   onToggleSidebar?: () => void;
   delegations?: SidebarDelegations;
+  restingWorkers?: ReadonlySet<string>;
+  cleanableByConductor?: ReadonlyMap<string, number>;
+  onReclaimWorkers?: (conductorSessionId: string) => Promise<unknown> | void;
 }
 
 function SidebarView({
@@ -511,6 +537,9 @@ function SidebarView({
   onOpenRemoteFiles,
   onToggleSidebar,
   delegations,
+  restingWorkers = delegations?.restingWorkers,
+  cleanableByConductor = delegations?.cleanableByConductor,
+  onReclaimWorkers,
 }: SidebarProps) {
   useLanguage();
   const compact = useCompactSidebarLayout();
@@ -527,6 +556,13 @@ function SidebarView({
   const [collapsedFamilies, setCollapsedFamilies] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [revealedFamilies, setRevealedFamilies] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [reclaimingIds, setReclaimingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const reclaimingRef = useRef(new Set<string>());
   const [remoteTerminalPicker, setRemoteTerminalPicker] = useState<{
     machineId: string;
     loading: boolean;
@@ -560,8 +596,10 @@ function SidebarView({
         projectOf,
         collapsedProjects,
         conductorOf: delegations?.conductorOf,
+        restingWorkers,
+        revealedFamilies,
       }),
-    [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects, delegations?.conductorOf],
+    [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects, delegations?.conductorOf, restingWorkers, revealedFamilies],
   );
 
   const shortcutNumbers = new Map(
@@ -594,13 +632,36 @@ function SidebarView({
     });
   }
 
-  function toggleFamily(headId: string): void {
+  function toggleFamily(headId: string, hidden: number): void {
+    const collapsed = collapsedFamilies.has(headId);
+    if (!collapsed && hidden > 0) {
+      setRevealedFamilies((current) => new Set(current).add(headId));
+      return;
+    }
     setCollapsedFamilies((current) => {
       const next = new Set(current);
-      if (next.has(headId)) next.delete(headId);
+      if (collapsed) next.delete(headId);
       else next.add(headId);
       return next;
     });
+    setRevealedFamilies((current) => {
+      if (!current.has(headId)) return current;
+      const next = new Set(current);
+      next.delete(headId);
+      return next;
+    });
+  }
+
+  async function reclaimWorkers(conductorSessionId: string): Promise<void> {
+    if (!onReclaimWorkers || reclaimingRef.current.has(conductorSessionId)) return;
+    reclaimingRef.current.add(conductorSessionId);
+    setReclaimingIds(new Set(reclaimingRef.current));
+    try {
+      await onReclaimWorkers(conductorSessionId);
+    } finally {
+      reclaimingRef.current.delete(conductorSessionId);
+      setReclaimingIds(new Set(reclaimingRef.current));
+    }
   }
 
   function toggleRemoteTerminalPicker(machineId: string): void {
@@ -708,8 +769,8 @@ function SidebarView({
           compact={compact}
           hidden={node.hidden}
           hiddenSummary={node.hiddenSummary}
-          familyOpen={!collapsedFamilies.has(session.id)}
-          onToggleFamily={() => toggleFamily(session.id)}
+          familyOpen={!collapsedFamilies.has(session.id) && node.hidden === 0}
+          onToggleFamily={() => toggleFamily(session.id, node.hidden)}
           onOpen={() => onOpenParallelGroup?.(parallelGroup.id)}
         />
       );
@@ -731,12 +792,18 @@ function SidebarView({
         branchEnd={node.branchEnd}
         hidden={node.hidden}
         hiddenSummary={node.hiddenSummary}
-        familyOpen={!collapsedFamilies.has(session.id)}
+        familyOpen={!collapsedFamilies.has(session.id) && node.hidden === 0}
         familyNoun={node.workerFamily ? "Worker" : undefined}
         unreceived={delegations?.unreceived.get(session.id)}
         onToggleFamily={
-          node.familyHead ? () => toggleFamily(session.id) : undefined
+          node.familyHead ? () => toggleFamily(session.id, node.hidden) : undefined
         }
+        onReclaimWorkers={
+          onReclaimWorkers && (cleanableByConductor?.get(session.id) ?? 0) > 0
+            ? () => void reclaimWorkers(session.id)
+            : undefined
+        }
+        reclaiming={reclaimingIds.has(session.id)}
         onSelect={() => onSelect(session.id)}
         onContextMenu={(event) => {
           if (!offersSessionMenu(session)) return;

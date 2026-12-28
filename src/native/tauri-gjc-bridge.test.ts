@@ -11,6 +11,7 @@ import { NativeAcpSessionStore, GJC_ACP_STORE_CONFIG } from "./tauri-acp-store";
 import { TODO_REMINDER_MESSAGE } from "../../shared/todo-reminder";
 import type { NativeEvent } from "./native-state";
 import { createNativeCommandRulesStore } from "./command-rules-store";
+import { OmpLiveRows } from "../../shared/omp-rpc/live-rows";
 import { TauriGjcBridge, type TauriGjcBridgeOptions } from "./tauri-gjc-bridge";
 import { forgetUndeliveredMessage, readStoredDraft, undeliveredMessage } from "../composer-draft-store";
 
@@ -2123,5 +2124,85 @@ describe("TauriGjcBridge Antigravity routing", () => {
     expect(mocks.nativeOmpSessionRead).not.toHaveBeenCalled();
     expect(mocks.nativeOmpSessionItems).not.toHaveBeenCalled();
     expect(bridge.sessionSource("cold-paged")?.loaded).toEqual([]);
+  });
+
+  it("tracks streaming activity without copying state.rows.items or calling JSON.stringify in updateSession", async () => {
+    const { bridge, events } = await setup();
+    await createSession(bridge);
+    await bridge.sendMessage("n1", input("stream test"));
+    frame("n1", { type: "agent_start" });
+
+    const itemsSpy = vi.spyOn(OmpLiveRows.prototype, "items");
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      const assistant = { role: "assistant", content: [] };
+      frame("n1", { type: "message_start", messageId: "m1", message: assistant });
+      frame("n1", {
+        type: "message_update",
+        messageId: "m1",
+        message: assistant,
+        assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+      });
+      frame("n1", {
+        type: "message_update",
+        messageId: "m1",
+        message: assistant,
+        assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "plan" },
+      });
+      expect((await bridge.listSessions())[0]?.liveStatus?.activity).toBe("생각하는 중");
+
+      frame("n1", {
+        type: "message_update",
+        messageId: "m1",
+        message: assistant,
+        assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "plan" },
+      });
+      frame("n1", {
+        type: "message_update",
+        messageId: "m1",
+        message: assistant,
+        assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+      });
+      frame("n1", {
+        type: "message_update",
+        messageId: "m1",
+        message: assistant,
+        assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "hello" },
+      });
+      expect((await bridge.listSessions())[0]?.liveStatus?.activity).toBe("답을 쓰는 중");
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      frame("n1", {
+        type: "tool_execution_start",
+        toolCallId: "t1",
+        toolName: "bash",
+        args: { command: "echo ok" },
+      });
+      expect((await bridge.listSessions())[0]?.liveStatus?.activity).toContain("bash");
+
+      stringifySpy.mockClear();
+      frame("n1", {
+        type: "tool_execution_end",
+        toolCallId: "t1",
+        toolName: "bash",
+        result: { content: [{ type: "text", text: "ok" }] },
+        isError: false,
+      });
+      expect((await bridge.listSessions())[0]?.liveStatus?.activity).toBe("답을 쓰는 중");
+
+      const updatedCountBefore = events.filter((event) => event.type === "session.updated").length;
+      frame("n1", {
+        type: "message_update",
+        messageId: "m1",
+        message: assistant,
+        assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: " world" },
+      });
+      expect(events.filter((event) => event.type === "session.updated").length).toBe(updatedCountBefore);
+      expect(itemsSpy).not.toHaveBeenCalled();
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      itemsSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
   });
 });

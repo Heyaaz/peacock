@@ -99,6 +99,8 @@ export interface SessionListOptions {
   projectOf?: (session: AgentSession) => SessionProjectRef | undefined;
   collapsedProjects?: ReadonlySet<string>;
   conductorOf?: ReadonlyMap<string, string>;
+  restingWorkers?: ReadonlySet<string>;
+  revealedFamilies?: ReadonlySet<string>;
 }
 
 export function projectSectionId(projectId: string): string {
@@ -319,6 +321,8 @@ function buildListModel(
     parallelGroups = [],
     projectOf,
     collapsedProjects,
+    restingWorkers,
+    revealedFamilies,
   }: SessionListOptions,
   links: ReadonlyMap<string, string>,
 ): SessionListModel {
@@ -362,6 +366,36 @@ function buildListModel(
     const branch = pinnedBranchOf(sessionId);
     return branch !== null && branch !== sessionId;
   };
+  const restingIn = (
+    root: AgentSession,
+    family: readonly AgentSession[],
+  ): ReadonlySet<string> => {
+    const resting = new Set<string>();
+    if (!restingWorkers?.size || revealedFamilies?.has(root.id)) return resting;
+    for (const member of family) {
+      if (
+        links.has(member.id) &&
+        restingWorkers.has(member.id) &&
+        member.id !== selectedId &&
+        member.status !== "failed" &&
+        sessionGroupOf(member) !== "working" &&
+        member.status !== "waiting" &&
+        !member.pinned
+      )
+        resting.add(member.id);
+    }
+    for (const member of family) {
+      if (resting.has(member.id)) continue;
+      const seen = new Set([member.id]);
+      let parent = parentOf.get(member.id);
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        resting.delete(parent);
+        parent = parentOf.get(parent);
+      }
+    }
+    return resting;
+  };
   const familyNodes = (
     root: AgentSession,
     family: readonly AgentSession[],
@@ -370,10 +404,9 @@ function buildListModel(
     const kept = family.filter(
       (member) => member.id === selectedId || member.status === "waiting",
     );
-    const visible = open ? family : kept;
-    const hidden = open
-      ? []
-      : family.filter((member) => !visible.includes(member));
+    const resting = open ? restingIn(root, family) : undefined;
+    const visible = resting ? family.filter((member) => !resting.has(member.id)) : kept;
+    const hidden = family.filter((member) => !visible.includes(member));
     const parallelGroup = parallelHeads.get(root.id);
     const workerFamily = family.length > 0 && family.every((member) => links.has(member.id));
     const listedSession = (session: AgentSession): AgentSession =>

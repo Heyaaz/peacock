@@ -812,6 +812,14 @@ export function createTauriTerminalBridge(
         return false;
       }
     },
+    resubmitTerminal: async (sessionId, expect) => {
+      try {
+        const result = await invokeNative("terminal_resubmit", { id: sessionId, expect });
+        return Boolean((result as { sent?: unknown } | null)?.sent);
+      } catch {
+        return false;
+      }
+    },
     sendTerminalIfUnchanged: async (sessionId, text, expect) => {
       try {
         const result = await invokeNative("terminal_send", { id: sessionId, text, expect });
@@ -854,10 +862,14 @@ export function createTauriTerminalBridge(
         throw parseNativeError(error);
       }
     },
-    syncTranscript: async (sessionId: string, location: TranscriptLocation) => {
+    syncTranscript: async (sessionId: string, location: TranscriptLocation, sinceRevision?: string) => {
       try {
         const raw = await invokeNative("native_terminal_transcript_sync", {
-          request: { sessionId, ...location },
+          request: {
+            sessionId,
+            ...location,
+            ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+          },
         });
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
         const record = raw as Record<string, unknown>;
@@ -866,7 +878,12 @@ export function createTauriTerminalBridge(
           changed: record.changed,
           ...(record.missing === true ? { missing: true } : {}),
           ...(typeof record.revision === "string" ? { revision: record.revision } : {}),
+          ...(record.delta === true ? { delta: true } : {}),
           ...(Array.isArray(record.items) ? { items: record.items as TranscriptItem[] } : {}),
+          ...(Array.isArray(record.upserts) ? { upserts: record.upserts as TranscriptItem[] } : {}),
+          ...(Array.isArray(record.removedIds)
+            ? { removedIds: record.removedIds.filter((id): id is string => typeof id === "string") }
+            : {}),
           ...(typeof record.cwd === "string" && record.cwd ? { cwd: record.cwd } : {}),
         };
       } catch {

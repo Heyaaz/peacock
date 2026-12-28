@@ -1,10 +1,10 @@
-import { inspectDelegationRow, type DelegationAdapter } from "./native-delegation-host";
+import { inspectRestoredRow, type DelegationAdapter } from "./native-delegation-host";
 import type { DelegationSignal } from "./native-delegation";
 import type { OmpTurnResult, TauriGjcBridge } from "./tauri-gjc-bridge";
 
 export type OmpDelegationBridge = Pick<
   TauriGjcBridge,
-  "createSession" | "cancelRun" | "isOmpSession" | "ompTurnActive" | "stopOmpProcess" | "onOmpTurn"
+  "createSession" | "cancelRun" | "isOmpSession" | "ompTurnActive" | "stopOmpProcess" | "onOmpTurn" | "getTranscript"
 >;
 
 export interface OmpDelegationAdapterOptions {
@@ -44,10 +44,19 @@ export function createOmpDelegationAdapter(options: OmpDelegationAdapterOptions)
       return false;
     },
     terminate: (sessionId) => bridge.stopOmpProcess(sessionId, options.stopTimeoutMs),
+    release: async (sessionId) => {
+      if (bridge.ompTurnActive(sessionId)) return false;
+      await bridge.stopOmpProcess(sessionId, options.stopTimeoutMs);
+      return true;
+    },
     inspect: async (sessionId, session) =>
       session && bridge.ompTurnActive(sessionId)
         ? { activity: session.status === "waiting" ? "waiting" : "working" }
-        : inspectDelegationRow(session, results.get(sessionId) === "completed"),
+        : inspectRestoredRow(
+            session,
+            () => results.get(sessionId),
+            () => bridge.getTranscript(sessionId),
+          ),
     planMode: () => false,
     interrupted: (sessionId) => results.get(sessionId) === "cancelled",
     inputState: async () => "unknown",

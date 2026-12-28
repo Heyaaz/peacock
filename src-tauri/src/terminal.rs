@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -806,6 +806,9 @@ impl Osc7501Scanner {
     }
 
     fn feed(&mut self, chunk: &str) -> Vec<Value> {
+        if self.tail.is_empty() && !chunk.contains('\x1b') {
+            return Vec::new();
+        }
         let combined = format!("{}{}", self.tail, chunk);
         self.tail.clear();
         let mut statuses = Vec::new();
@@ -1241,6 +1244,7 @@ struct SessionState {
     rows: u32,
     paused: bool,
     exit: Option<ExitInfo>,
+    reader_done: bool,
     replay: ReplayBuffer,
     seq: u64,
     reported: bool,
@@ -1266,11 +1270,28 @@ struct HostSession {
     send_lock: Mutex<()>,
     input: Mutex<InputState>,
     input_cv: Condvar,
+    screen_waiters: AtomicUsize,
+}
+
+const SUBSCRIBER_QUEUE_CAPACITY: usize = 512;
+const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(12);
+const OUTPUT_COALESCE_MAX_BYTES: usize = 32 * 1024;
+const OUTPUT_IDLE_THRESHOLD: Duration = Duration::from_millis(16);
+
+struct SubscriberHandle {
+    sender: std::sync::mpsc::SyncSender<Arc<str>>,
+    stream: UnixStream,
+}
+
+impl SubscriberHandle {
+    fn shutdown(&self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
 }
 
 struct HostState {
     sessions: Mutex<HashMap<String, Arc<HostSession>>>,
-    subscribers: Mutex<HashMap<u64, Arc<Mutex<UnixStream>>>>,
+    subscribers: Mutex<HashMap<u64, SubscriberHandle>>,
     next_subscriber: AtomicU64,
     next_generation: AtomicU64,
     open_lock: Mutex<()>,
@@ -1305,29 +1326,67 @@ impl HostState {
             && self.pending_terminations.load(Ordering::SeqCst) == 0
     }
 
+    fn add_subscriber(self: &Arc<Self>, id: u64, writer: UnixStream) -> Result<(), String> {
+        self.add_subscriber_with_capacity(id, writer, SUBSCRIBER_QUEUE_CAPACITY)
+    }
+
+    fn add_subscriber_with_capacity(
+        self: &Arc<Self>,
+        id: u64,
+        writer: UnixStream,
+        capacity: usize,
+    ) -> Result<(), String> {
+        let control = writer
+            .try_clone()
+            .map_err(|error| format!("terminal subscriber clone failed: {error}"))?;
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<Arc<str>>(capacity);
+        lock(&self.subscribers).insert(
+            id,
+            SubscriberHandle {
+                sender,
+                stream: control,
+            },
+        );
+        let state = Arc::clone(self);
+        thread::spawn(move || {
+            let mut writer = writer;
+            for line in receiver {
+                if writer.write_all(line.as_bytes()).is_err() {
+                    let _ = writer.shutdown(Shutdown::Both);
+                    lock(&state.subscribers).remove(&id);
+                    break;
+                }
+            }
+        });
+        Ok(())
+    }
+
     fn broadcast(&self, event: Value) {
+        if lock(&self.subscribers).is_empty() {
+            return;
+        }
         let Ok(mut line) = serde_json::to_string(&event) else {
             return;
         };
         line.push('\n');
-        let subscribers: Vec<(u64, Arc<Mutex<UnixStream>>)> = {
-            let map = lock(&self.subscribers);
-            map.iter().map(|(id, stream)| (*id, stream.clone())).collect()
-        };
-        let mut dead = Vec::new();
-        for (id, stream) in subscribers {
-            let mut stream = stream.lock().unwrap_or_else(|error| error.into_inner());
-            let result = stream.write_all(line.as_bytes());
-            if result.is_err() {
-                let _ = stream.shutdown(Shutdown::Both);
-                dead.push(id);
+        let line: Arc<str> = Arc::from(line);
+        let mut dropped = Vec::new();
+        {
+            let mut map = lock(&self.subscribers);
+            let mut dead = Vec::new();
+            for (&id, subscriber) in map.iter() {
+                if subscriber.sender.try_send(Arc::clone(&line)).is_err() {
+                    dead.push(id);
+                }
+            }
+            for id in dead {
+                if let Some(subscriber) = map.remove(&id) {
+                    dropped.push(subscriber);
+                }
             }
         }
-        if !dead.is_empty() {
-            let mut map = lock(&self.subscribers);
-            for id in dead {
-                map.remove(&id);
-            }
+        for subscriber in dropped {
+            subscriber.shutdown();
         }
     }
 
@@ -1367,6 +1426,9 @@ fn emit_output(state: &Arc<HostState>, session: &Arc<HostSession>, text: String)
         }
         session_state.seq
     };
+    if session.screen_waiters.load(Ordering::Acquire) > 0 {
+        session.input_cv.notify_all();
+    }
     state.broadcast(json!({
         "kind": "output",
         "id": session.id,
@@ -1376,49 +1438,183 @@ fn emit_output(state: &Arc<HostState>, session: &Arc<HostSession>, text: String)
     }));
 }
 
-fn flush_utf8<F: FnMut(String)>(pending: &mut Vec<u8>, mut emit: F) {
-    loop {
-        if pending.is_empty() {
-            break;
-        }
-        let parsed = std::str::from_utf8(pending.as_slice())
-            .map(|_| ())
-            .map_err(|error| (error.valid_up_to(), error.error_len()));
-        match parsed {
-            Ok(()) => {
-                let text = String::from_utf8_lossy(pending.as_slice()).into_owned();
-                pending.clear();
-                emit(text);
+fn drain_utf8_into(pending: &mut Vec<u8>, out: &mut String) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut cursor = 0;
+    while cursor < pending.len() {
+        match std::str::from_utf8(&pending[cursor..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                cursor = pending.len();
                 break;
             }
-            Err((valid, invalid)) => {
-                if valid > 0 {
-                    let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
-                    pending.drain(..valid);
-                    emit(text);
-                    continue;
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    let valid = unsafe {
+                        std::str::from_utf8_unchecked(&pending[cursor..cursor + valid_len])
+                    };
+                    out.push_str(valid);
+                    cursor += valid_len;
                 }
-                match invalid {
-                    Some(length) => {
-                        let take = length.max(1).min(pending.len());
-                        pending.drain(..take);
-                        emit("\u{FFFD}".to_string());
+                match error.error_len() {
+                    Some(invalid_len) => {
+                        let take = invalid_len.max(1).min(pending.len() - cursor);
+                        out.push('\u{FFFD}');
+                        cursor += take;
                     }
                     None => break,
                 }
             }
         }
     }
+    if cursor == pending.len() {
+        pending.clear();
+    } else if cursor > 0 {
+        pending.drain(..cursor);
+    }
+}
+
+#[cfg(test)]
+fn flush_utf8<F: FnMut(String)>(pending: &mut Vec<u8>, mut emit: F) {
+    let mut text = String::new();
+    drain_utf8_into(pending, &mut text);
+    if !text.is_empty() {
+        emit(text);
+    }
+}
+
+struct OutputCoalescer {
+    pending_utf8: Vec<u8>,
+    buffer: String,
+    buffered_since: Option<Instant>,
+    last_flush: Option<Instant>,
+    pending_osc7501: bool,
+}
+
+impl OutputCoalescer {
+    fn new() -> Self {
+        Self {
+            pending_utf8: Vec::new(),
+            buffer: String::new(),
+            buffered_since: None,
+            last_flush: None,
+            pending_osc7501: false,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8], now: Instant) -> Option<String> {
+        let was_empty = self.buffer.is_empty();
+        let prev_len = self.buffer.len();
+        self.pending_utf8.extend_from_slice(bytes);
+        drain_utf8_into(&mut self.pending_utf8, &mut self.buffer);
+        if self.buffer.len() == prev_len {
+            return None;
+        }
+        let mut scan_start = prev_len.saturating_sub(OSC7501_PREFIX.len());
+        while scan_start > 0 && !self.buffer.is_char_boundary(scan_start) {
+            scan_start -= 1;
+        }
+        let added = &self.buffer[scan_start..];
+        let mut flush_for_osc = false;
+        if let Some(first) = added.find(OSC7501_PREFIX) {
+            let last = added.rfind(OSC7501_PREFIX).unwrap_or(first);
+            let last_tail = &added[last + OSC7501_PREFIX.len()..];
+            let last_complete = last_tail.contains('\x07') || last_tail.contains("\x1b\\");
+            self.pending_osc7501 = !last_complete;
+            if last_complete || last > first {
+                flush_for_osc = true;
+            }
+        } else if self.pending_osc7501 && (added.contains('\x07') || added.contains("\x1b\\")) {
+            self.pending_osc7501 = false;
+            flush_for_osc = true;
+        }
+        if was_empty {
+            self.buffered_since = Some(now);
+        }
+        let idle = self
+            .last_flush
+            .map_or(true, |last| now.saturating_duration_since(last) >= OUTPUT_IDLE_THRESHOLD);
+        if (was_empty && idle)
+            || flush_for_osc
+            || self.buffer.len() >= OUTPUT_COALESCE_MAX_BYTES
+            || self
+                .buffered_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= OUTPUT_COALESCE_WINDOW)
+        {
+            return self.take_buffer(now);
+        }
+        None
+    }
+
+    fn poll_timeout_ms(&self, now: Instant, exited: bool) -> c_int {
+        if exited {
+            return 0;
+        }
+        if let Some(since) = self.buffered_since {
+            let elapsed = now.saturating_duration_since(since);
+            if elapsed >= OUTPUT_COALESCE_WINDOW {
+                return 0;
+            }
+            let remaining = OUTPUT_COALESCE_WINDOW - elapsed;
+            return remaining.as_millis().clamp(1, 50) as c_int;
+        }
+        50
+    }
+
+    fn flush_if_due(&mut self, now: Instant) -> Option<String> {
+        let due = self
+            .buffered_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= OUTPUT_COALESCE_WINDOW);
+        if due {
+            return self.take_buffer(now);
+        }
+        None
+    }
+
+    fn flush_now(&mut self, now: Instant) -> Option<String> {
+        self.take_buffer(now)
+    }
+
+    fn flush_all_lossy(&mut self, now: Instant) -> Option<String> {
+        if !self.pending_utf8.is_empty() {
+            let lossy = String::from_utf8_lossy(&self.pending_utf8);
+            self.buffer.push_str(&lossy);
+            self.pending_utf8.clear();
+        }
+        self.take_buffer(now)
+    }
+
+    fn take_buffer(&mut self, now: Instant) -> Option<String> {
+        self.buffered_since = None;
+        if self.buffer.is_empty() {
+            return None;
+        }
+        self.last_flush = Some(now);
+        Some(std::mem::take(&mut self.buffer))
+    }
 }
 
 fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) {
     thread::spawn(move || {
         let fd = master.as_raw_fd();
-        let mut pending: Vec<u8> = Vec::new();
-        let mut buffer = [0u8; 8192];
+        let mut coalescer = OutputCoalescer::new();
+        let mut buffer = [0u8; 16384];
         loop {
             let exited = {
                 let mut session_state = lock(&session.state);
+                if session_state.paused
+                    && session_state.exit.is_none()
+                    && !session.stop.load(Ordering::SeqCst)
+                {
+                    drop(session_state);
+                    if let Some(text) = coalescer.flush_now(Instant::now()) {
+                        emit_output(&state, &session, text);
+                    }
+                    session_state = lock(&session.state);
+                }
                 while session_state.paused
                     && session_state.exit.is_none()
                     && !session.stop.load(Ordering::SeqCst)
@@ -1433,12 +1629,17 @@ fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) 
                 }
                 session_state.exit.is_some()
             };
+            let now = Instant::now();
+            if let Some(text) = coalescer.flush_if_due(now) {
+                emit_output(&state, &session, text);
+            }
+            let timeout_ms = coalescer.poll_timeout_ms(now, exited);
             let mut poll_fd = PollFd {
                 fd,
                 events: POLLIN,
                 revents: 0,
             };
-            let ready = unsafe { poll(&mut poll_fd, 1, if exited { 0 } else { 50 }) };
+            let ready = unsafe { poll(&mut poll_fd, 1, timeout_ms) };
             if ready < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
@@ -1447,6 +1648,9 @@ fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) 
                 break;
             }
             if ready == 0 {
+                if let Some(text) = coalescer.flush_if_due(Instant::now()) {
+                    emit_output(&state, &session, text);
+                }
                 if exited || session.stop.load(Ordering::SeqCst) {
                     break;
                 }
@@ -1473,14 +1677,17 @@ fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) 
                 }
                 break;
             }
-            pending.extend_from_slice(&buffer[..count as usize]);
-            flush_utf8(&mut pending, |text| {
+            if let Some(text) = coalescer.push(&buffer[..count as usize], Instant::now()) {
                 emit_output(&state, &session, text);
-            });
+            }
         }
-        if !pending.is_empty() {
-            let text = String::from_utf8_lossy(&pending).into_owned();
+        if let Some(text) = coalescer.flush_all_lossy(Instant::now()) {
             emit_output(&state, &session, text);
+        }
+        {
+            let mut session_state = lock(&session.state);
+            session_state.reader_done = true;
+            session.pause_cv.notify_all();
         }
         drop(master);
     });
@@ -1524,6 +1731,23 @@ fn spawn_waiter(state: Arc<HostState>, session: Arc<HostSession>) {
         {
             let mut writer = lock(&session.writer);
             let _ = writer.take();
+        }
+        {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            let mut session_state = lock(&session.state);
+            while !session_state.reader_done {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                let (next, _) = session
+                    .pause_cv
+                    .wait_timeout(session_state, remaining)
+                    .unwrap_or_else(|error| error.into_inner());
+                session_state = next;
+            }
         }
         state.broadcast(json!({
             "kind": "exit",
@@ -1835,6 +2059,7 @@ fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
             rows,
             paused: false,
             exit: None,
+            reader_done: false,
             replay: ReplayBuffer::new(),
             seq: 0,
             reported: false,
@@ -1847,6 +2072,7 @@ fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
         send_lock: Mutex::new(()),
         input: Mutex::new(InputState::new()),
         input_cv: Condvar::new(),
+        screen_waiters: AtomicUsize::new(0),
     });
     state.seen_session.store(true, Ordering::SeqCst);
     lock(&state.sessions).insert(id, session.clone());
@@ -1868,6 +2094,123 @@ fn write_session_data(session: &HostSession, data: &[u8]) -> Result<(), String> 
     Ok(())
 }
 
+struct ScreenWaiterGuard<'a>(&'a AtomicUsize);
+
+impl Drop for ScreenWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+const PASTE_LARGE_BYTES: usize = 1024;
+const PASTE_SETTLE_SHORT_MS: u64 = if cfg!(test) { 10 } else { 40 };
+const PASTE_SETTLE_MULTI_MS: u64 = if cfg!(test) { 20 } else { 140 };
+const PASTE_SETTLE_STEP_MS: u64 = if cfg!(test) { 5 } else { 40 };
+
+fn paste_settle(head: &str) -> Duration {
+    if head.contains(['\r', '\n']) || head.len() >= PASTE_LARGE_BYTES {
+        let extra = ((head.len() / 8192).min(5) as u64) * PASTE_SETTLE_STEP_MS;
+        Duration::from_millis(PASTE_SETTLE_MULTI_MS + extra)
+    } else {
+        Duration::from_millis(PASTE_SETTLE_SHORT_MS)
+    }
+}
+
+fn paste_submit_split(data: &str) -> Option<usize> {
+    if data.starts_with(PASTE_START) && data.ends_with("\x1b[201~\r") {
+        Some(data.len() - 1)
+    } else {
+        None
+    }
+}
+
+fn release_held(session: &HostSession) {
+    loop {
+        let held = {
+            let mut input = lock(&session.input);
+            if input.held.is_empty() {
+                input.holding = false;
+                break;
+            }
+            std::mem::take(&mut input.held)
+        };
+        let mut failed = false;
+        for chunk in held {
+            if write_session_data(session, chunk.as_bytes()).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        if failed {
+            lock(&session.input).holding = false;
+            break;
+        }
+    }
+    session.input_cv.notify_all();
+}
+
+fn send_guarded(
+    session: &Arc<HostSession>,
+    data: &str,
+    quiet: Duration,
+    expect: Option<(u64, u64)>,
+    screen: Option<u64>,
+    settle: bool,
+) -> Result<Option<Option<(u64, InputKey)>>, String> {
+    let _send = lock(&session.send_lock);
+    let _screen_guard = screen.map(|_| {
+        session.screen_waiters.fetch_add(1, Ordering::AcqRel);
+        ScreenWaiterGuard(&session.screen_waiters)
+    });
+    let noted = loop {
+        let cols = {
+            let session_state = lock(&session.state);
+            if session_state.exit.is_some() {
+                return Err("terminal session has finished".into());
+            }
+            if screen.is_some_and(|seen| seen != session_state.seq) {
+                return Ok(None);
+            }
+            session_state.cols
+        };
+        let mut input = lock(&session.input);
+        if expect.is_some_and(|expected| expected != (session.generation, input.seq)) {
+            return Ok(None);
+        }
+        let Some(remaining) = quiet_remaining(Instant::now(), input.last_input, quiet) else {
+            input.holding = true;
+            input.cols = cols;
+            break input.note(data);
+        };
+        let _ = session
+            .input_cv
+            .wait_timeout(input, remaining)
+            .unwrap_or_else(|error| error.into_inner());
+    };
+    let outcome = if settle {
+        if let Some(split) = paste_submit_split(data) {
+            let head = &data[..split];
+            let tail = &data[split..];
+            match write_session_data(session, head.as_bytes()) {
+                Ok(()) => {
+                    let delay = paste_settle(head);
+                    if !delay.is_zero() {
+                        thread::sleep(delay);
+                    }
+                    write_session_data(session, tail.as_bytes())
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            write_session_data(session, data.as_bytes())
+        }
+    } else {
+        write_session_data(session, data.as_bytes())
+    };
+    release_held(session);
+    outcome.map(|_| Some(noted))
+}
+
 fn send_guarded_after(
     session: &Arc<HostSession>,
     data: &str,
@@ -1875,46 +2218,7 @@ fn send_guarded_after(
     expect: Option<(u64, u64)>,
     screen: Option<u64>,
 ) -> Result<bool, String> {
-    let _send = lock(&session.send_lock);
-    loop {
-        let cols = {
-            let session_state = lock(&session.state);
-            if session_state.exit.is_some() {
-                return Err("terminal session has finished".into());
-            }
-            if screen.is_some_and(|seen| seen != session_state.seq) {
-                return Ok(false);
-            }
-            session_state.cols
-        };
-        let mut input = lock(&session.input);
-        if expect.is_some_and(|expected| expected != (session.generation, input.seq)) {
-            return Ok(false);
-        }
-        let Some(remaining) = quiet_remaining(Instant::now(), input.last_input, quiet) else {
-            input.holding = true;
-            input.cols = cols;
-            input.note(data);
-            break;
-        };
-        let _ = session
-            .input_cv
-            .wait_timeout(input, remaining)
-            .unwrap_or_else(|error| error.into_inner());
-    }
-    let outcome = write_session_data(session, data.as_bytes());
-    let held = {
-        let mut input = lock(&session.input);
-        input.holding = false;
-        std::mem::take(&mut input.held)
-    };
-    session.input_cv.notify_all();
-    for chunk in held {
-        if write_session_data(session, chunk.as_bytes()).is_err() {
-            break;
-        }
-    }
-    outcome.map(|_| true)
+    send_guarded(session, data, quiet, expect, screen, false).map(|sent| sent.is_some())
 }
 
 fn announce_input(state: &HostState, session: &HostSession, noted: Option<(u64, InputKey)>) {
@@ -1935,14 +2239,13 @@ fn send_and_announce(
     data: &str,
     expect: Option<(u64, u64)>,
     screen: Option<u64>,
+    settle: bool,
 ) -> Result<bool, String> {
-    let sent = send_guarded_after(session, data, SEND_QUIET, expect, screen)?;
-    if sent {
-        let key = classify_input(data);
-        let seq = lock(&session.input).seq;
-        announce_input(state, session, (key != InputKey::Reply).then_some((seq, key)));
-    }
-    Ok(sent)
+    let Some(noted) = send_guarded(session, data, SEND_QUIET, expect, screen, settle)? else {
+        return Ok(false);
+    };
+    announce_input(state, session, noted);
+    Ok(true)
 }
 
 fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -2010,7 +2313,7 @@ fn handle_send(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
         .and_then(|expect| expect.get("output"))
         .filter(|value| !value.is_null())
         .map(|value| value.as_u64().unwrap_or(u64::MAX));
-    let sent = send_and_announce(state, &session, &bracketed_paste(text), expect, screen)?;
+    let sent = send_and_announce(state, &session, &bracketed_paste(text), expect, screen, true)?;
     Ok(json!({"sent": sent}))
 }
 
@@ -2031,8 +2334,39 @@ fn handle_confirm(state: &Arc<HostState>, request: &Value) -> Result<Value, Stri
             .ok_or_else(|| "terminal confirm needs the screen it was read from".to_string())
     };
     let expect = (number("generation")?, number("seq")?);
-    let sent = send_and_announce(state, &session, data, Some(expect), Some(number("output")?))?;
+    let sent = send_and_announce(state, &session, data, Some(expect), Some(number("output")?), false)?;
     Ok(json!({"sent": sent}))
+}
+
+fn handle_resubmit(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let session = session_for_command(state, request)?;
+    let number = |key: &str| {
+        request
+            .get("expect")
+            .and_then(|expect| expect.get(key))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "terminal resubmit needs generation and seq".to_string())
+    };
+    let expected = (number("generation")?, number("seq")?);
+    let _send = lock(&session.send_lock);
+    if lock(&session.state).exit.is_some() {
+        return Err("terminal session has finished".into());
+    }
+    {
+        let mut input = lock(&session.input);
+        let matches = expected == (session.generation, input.seq)
+            && input.submit_seq == input.seq
+            && input.submitted_pasted
+            && input.submitted.is_some();
+        if !matches {
+            return Ok(json!({"sent": false}));
+        }
+        input.holding = true;
+        input.submit_at = Some(Instant::now());
+    }
+    let outcome = write_session_data(&session, b"\r");
+    release_held(&session);
+    outcome.map(|_| json!({"sent": true}))
 }
 
 fn handle_keys(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -2045,7 +2379,7 @@ fn handle_keys(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
         return Err("terminal key data is too long".into());
     }
     if !data.is_empty() {
-        send_and_announce(state, &session, data, None, None)?;
+        send_and_announce(state, &session, data, None, None, false)?;
     }
     Ok(json!({"sent": true}))
 }
@@ -2147,78 +2481,88 @@ fn handle_connection(stream: UnixStream, state: Arc<HostState>) -> Result<(), St
         .map_err(|error| format!("terminal socket clone failed: {error}"))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|error| format!("terminal request read failed: {error}"))?;
-    let request: Value = serde_json::from_str(line.trim())
-        .map_err(|error| format!("terminal request parse failed: {error}"))?;
-    let command = request.get("cmd").and_then(Value::as_str).unwrap_or("");
-    if command == "subscribe" {
-        let _ = writer.set_write_timeout(Some(Duration::from_millis(500)));
-        let id = state.next_subscriber.fetch_add(1, Ordering::SeqCst);
-        let subscriber = Arc::new(Mutex::new(writer));
-        if let Err(error) = subscriber
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .write_all(b"{\"ok\":true,\"result\":{\"subscribed\":true}}\n")
-        {
-            return Err(format!("terminal subscribe failed: {error}"));
+    loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|error| format!("terminal request read failed: {error}"))?;
+        if read == 0 {
+            return Ok(());
         }
-        lock(&state.subscribers).insert(id, subscriber);
-        let mut sink = [0u8; 64];
-        loop {
-            match reader.read(&mut sink) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let request: Value = serde_json::from_str(trimmed)
+            .map_err(|error| format!("terminal request parse failed: {error}"))?;
+        let command = request.get("cmd").and_then(Value::as_str).unwrap_or("");
+        if command == "subscribe" {
+            let _ = writer.set_write_timeout(Some(Duration::from_millis(500)));
+            if let Err(error) = writer.write_all(b"{\"ok\":true,\"result\":{\"subscribed\":true}}\n")
+            {
+                return Err(format!("terminal subscribe failed: {error}"));
             }
+            let id = state.next_subscriber.fetch_add(1, Ordering::SeqCst);
+            state.add_subscriber(id, writer)?;
+            let mut sink = [0u8; 64];
+            loop {
+                match reader.read(&mut sink) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            if let Some(subscriber) = lock(&state.subscribers).remove(&id) {
+                subscriber.shutdown();
+            }
+            let subscribers_empty = lock(&state.subscribers).is_empty();
+            if subscribers_empty {
+                let ephemeral: Vec<Arc<HostSession>> = {
+                    let mut map = lock(&state.sessions);
+                    let ids: Vec<String> = map
+                        .iter()
+                        .filter(|(_, session)| !session.persistent)
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    ids.into_iter()
+                        .filter_map(|id| map.remove(&id))
+                        .collect()
+                };
+                for session in ephemeral {
+                    terminate_session(&state, &session);
+                }
+            }
+            return Ok(());
         }
-        lock(&state.subscribers).remove(&id);
-        let subscribers_empty = lock(&state.subscribers).is_empty();
-        if subscribers_empty {
-            let ephemeral: Vec<Arc<HostSession>> = {
-                let mut map = lock(&state.sessions);
-                let ids: Vec<String> = map
-                    .iter()
-                    .filter(|(_, session)| !session.persistent)
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                ids.into_iter()
-                    .filter_map(|id| map.remove(&id))
-                    .collect()
+        state.active_commands.fetch_add(1, Ordering::SeqCst);
+        let payload = {
+            let _active = ActiveGuard(&state);
+            let response = match command {
+                "open" => handle_open(&state, &request),
+                "write" => handle_write(&state, &request),
+                "send" => handle_send(&state, &request),
+                "keys" => handle_keys(&state, &request),
+                "confirm" => handle_confirm(&state, &request),
+                "resubmit" => handle_resubmit(&state, &request),
+                "resize" => handle_resize(&state, &request),
+                "pause" => handle_pause(&state, &request),
+                "kill" => handle_kill(&state, &request),
+                "kill_all" => handle_kill_all(&state),
+                "label" => handle_label(&state, &request),
+                "list" => handle_list(&state),
+                _ => Err("unknown terminal command".into()),
             };
-            for session in ephemeral {
-                terminate_session(&state, &session);
+            match response {
+                Ok(result) => json!({"ok": true, "result": result}),
+                Err(error) => json!({"ok": false, "error": error}),
             }
-        }
-        return Ok(());
+        };
+        let mut text = serde_json::to_string(&payload)
+            .map_err(|error| format!("terminal response encode failed: {error}"))?;
+        text.push('\n');
+        writer
+            .write_all(text.as_bytes())
+            .map_err(|error| format!("terminal response write failed: {error}"))?;
     }
-    state.active_commands.fetch_add(1, Ordering::SeqCst);
-    let _active = ActiveGuard(&state);
-    let response = match command {
-        "open" => handle_open(&state, &request),
-        "write" => handle_write(&state, &request),
-        "send" => handle_send(&state, &request),
-        "keys" => handle_keys(&state, &request),
-        "confirm" => handle_confirm(&state, &request),
-        "resize" => handle_resize(&state, &request),
-        "pause" => handle_pause(&state, &request),
-        "kill" => handle_kill(&state, &request),
-        "kill_all" => handle_kill_all(&state),
-        "label" => handle_label(&state, &request),
-        "list" => handle_list(&state),
-        _ => Err("unknown terminal command".into()),
-    };
-    let payload = match response {
-        Ok(result) => json!({"ok": true, "result": result}),
-        Err(error) => json!({"ok": false, "error": error}),
-    };
-    let mut text = serde_json::to_string(&payload)
-        .map_err(|error| format!("terminal response encode failed: {error}"))?;
-    text.push('\n');
-    writer
-        .write_all(text.as_bytes())
-        .map_err(|error| format!("terminal response write failed: {error}"))?;
-    Ok(())
 }
 
 struct ActiveGuard<'a>(&'a HostState);
@@ -2265,22 +2609,44 @@ fn run_host(socket: PathBuf) -> Result<(), String> {
         .set_nonblocking(true)
         .map_err(|error| format!("terminal host listener: {error}"))?;
     let state = Arc::new(HostState::new());
+    let listener_fd = listener.as_raw_fd();
     loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let state = state.clone();
-                thread::spawn(move || {
-                    let _ = handle_connection(stream, state);
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if state.idle() {
+        let mut accepted = false;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    accepted = true;
+                    let _ = stream.set_nonblocking(false);
+                    let state = state.clone();
+                    thread::spawn(move || {
+                        let _ = handle_connection(stream, state);
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(25));
                     break;
                 }
-                thread::sleep(Duration::from_millis(25));
             }
-            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+        if !accepted && state.idle() {
+            break;
+        }
+        let mut poll_fd = libc::pollfd {
+            fd: listener_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut poll_fd, 1, 250) };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            thread::sleep(Duration::from_millis(25));
+        } else if ready == 0 && state.idle() {
+            break;
         }
     }
     Ok(())
@@ -2380,8 +2746,9 @@ fn ensure_pump(app: &AppHandle, socket: &Path, force: bool) -> Result<(), String
     let app_handle = app.clone();
     thread::spawn(move || {
         let _writer = writer;
+        let mut line = String::new();
         loop {
-            let mut line = String::new();
+            line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
@@ -2390,6 +2757,9 @@ fn ensure_pump(app: &AppHandle, socket: &Path, force: bool) -> Result<(), String
                     };
                     if payload.get("kind").is_some() {
                         let _ = app_handle.emit_to("main", EVENT_NAME, payload);
+                    }
+                    if line.capacity() > 128 * 1024 {
+                        line.shrink_to(16 * 1024);
                     }
                 }
             }
@@ -2438,41 +2808,171 @@ async fn ensure_host(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
-async fn send_host_request(socket: PathBuf, payload: Value) -> Result<Value, String> {
+const HOST_POOL_CAPACITY: usize = 4;
+
+struct PooledHostConn {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+struct HostConnPool {
+    socket: Option<PathBuf>,
+    idle: Vec<PooledHostConn>,
+}
+
+static HOST_POOL: LazyLock<Mutex<HostConnPool>> = LazyLock::new(|| {
+    Mutex::new(HostConnPool {
+        socket: None,
+        idle: Vec::new(),
+    })
+});
+
+fn take_pooled_conn(socket: &Path) -> Option<PooledHostConn> {
+    let mut pool = lock(&HOST_POOL);
+    if pool.socket.as_deref() != Some(socket) {
+        pool.idle.clear();
+        pool.socket = Some(socket.to_path_buf());
+        return None;
+    }
+    pool.idle.pop()
+}
+
+fn return_pooled_conn(socket: &Path, conn: PooledHostConn) {
+    let mut pool = lock(&HOST_POOL);
+    if pool.socket.as_deref() != Some(socket) {
+        pool.idle.clear();
+        pool.socket = Some(socket.to_path_buf());
+    }
+    if pool.idle.len() < HOST_POOL_CAPACITY {
+        pool.idle.push(conn);
+    }
+}
+
+fn clear_pooled_conns(socket: &Path) {
+    let mut pool = lock(&HOST_POOL);
+    if pool.socket.as_deref() == Some(socket) {
+        pool.idle.clear();
+    }
+}
+
+fn connect_host_conn(socket: &Path) -> Result<PooledHostConn, std::io::Error> {
+    let stream = UnixStream::connect(socket)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let writer = stream.try_clone()?;
+    Ok(PooledHostConn {
+        writer,
+        reader: BufReader::new(stream),
+    })
+}
+
+fn roundtrip_host_conn(
+    conn: &mut PooledHostConn,
+    line: &[u8],
+) -> Result<String, std::io::Error> {
+    conn.writer.write_all(line)?;
+    let mut response = String::new();
+    let read = conn.reader.read_line(&mut response)?;
+    if read == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "terminal host closed connection",
+        ));
+    }
+    Ok(response)
+}
+
+fn retryable_conn_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::NotConnected
+    )
+}
+
+fn host_absent_error(socket: &Path, error: &std::io::Error) -> bool {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => true,
+        std::io::ErrorKind::ConnectionRefused => !host_lock_held(socket),
+        _ => false,
+    }
+}
+
+fn decode_host_response(response: &str) -> Result<Result<Value, String>, String> {
+    let mut value: Value = serde_json::from_str(response.trim())
+        .map_err(|error| format!("terminal response parse failed: {error}"))?;
+    if value.get("ok") == Some(&Value::Bool(true)) {
+        let result = value
+            .as_object_mut()
+            .and_then(|object| object.remove("result"))
+            .unwrap_or(Value::Null);
+        Ok(Ok(result))
+    } else {
+        let message = value
+            .as_object_mut()
+            .and_then(|object| object.remove("error"))
+            .and_then(|error| match error {
+                Value::String(text) => Some(text),
+                _ => None,
+            })
+            .unwrap_or_else(|| "terminal host error".to_string());
+        Ok(Err(message))
+    }
+}
+
+fn exchange_host_request(
+    socket: &Path,
+    line: &str,
+    allow_absent: bool,
+) -> Result<Option<Value>, String> {
+    if let Some(mut conn) = take_pooled_conn(socket) {
+        match roundtrip_host_conn(&mut conn, line.as_bytes()) {
+            Ok(response) => {
+                let parsed = decode_host_response(&response)?;
+                return_pooled_conn(socket, conn);
+                return parsed.map(Some);
+            }
+            Err(error) if retryable_conn_error(&error) => {
+                clear_pooled_conns(socket);
+            }
+            Err(error) => {
+                return Err(format!("terminal request failed: {error}"));
+            }
+        }
+    }
+    let mut conn = match connect_host_conn(socket) {
+        Ok(conn) => conn,
+        Err(error) if allow_absent && host_absent_error(socket, &error) => return Ok(None),
+        Err(error) => return Err(format!("terminal host unavailable: {error}")),
+    };
+    let response = roundtrip_host_conn(&mut conn, line.as_bytes())
+        .map_err(|error| format!("terminal request failed: {error}"))?;
+    let parsed = decode_host_response(&response)?;
+    return_pooled_conn(socket, conn);
+    parsed.map(Some)
+}
+
+async fn send_host_request_inner(
+    socket: PathBuf,
+    payload: Value,
+    allow_absent: bool,
+) -> Result<Option<Value>, String> {
     let line = format!(
         "{}\n",
         serde_json::to_string(&payload).map_err(|error| format!("terminal encode: {error}"))?
     );
-    tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let stream = UnixStream::connect(&socket)
-            .map_err(|error| format!("terminal host unavailable: {error}"))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        let mut writer = stream
-            .try_clone()
-            .map_err(|error| format!("terminal socket clone failed: {error}"))?;
-        writer
-            .write_all(line.as_bytes())
-            .map_err(|error| format!("terminal request write failed: {error}"))?;
-        let mut reader = BufReader::new(stream);
-        let mut response = String::new();
-        reader
-            .read_line(&mut response)
-            .map_err(|error| format!("terminal response read failed: {error}"))?;
-        let value: Value = serde_json::from_str(response.trim())
-            .map_err(|error| format!("terminal response parse failed: {error}"))?;
-        if value.get("ok") == Some(&Value::Bool(true)) {
-            Ok(value.get("result").cloned().unwrap_or(Value::Null))
-        } else {
-            Err(value
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("terminal host error")
-                .to_string())
-        }
-    })
-    .await
-    .map_err(|error| format!("terminal host task failed: {error}"))?
+    tokio::task::spawn_blocking(move || exchange_host_request(&socket, &line, allow_absent))
+        .await
+        .map_err(|error| format!("terminal host task failed: {error}"))?
+}
+
+async fn send_host_request(socket: PathBuf, payload: Value) -> Result<Value, String> {
+    send_host_request_inner(socket, payload, false)
+        .await?
+        .ok_or_else(|| "terminal host unavailable".to_string())
 }
 
 async fn host_request(app: &AppHandle, payload: Value) -> Result<Value, String> {
@@ -2517,23 +3017,21 @@ fn hold_host_lock(socket: &Path) -> Option<File> {
     None
 }
 
+#[cfg(test)]
 fn running_host(socket: &Path) -> Result<bool, String> {
     let Err(error) = UnixStream::connect(socket) else {
         return Ok(true);
     };
-    match error.kind() {
-        std::io::ErrorKind::NotFound => Ok(false),
-        std::io::ErrorKind::ConnectionRefused if !host_lock_held(socket) => Ok(false),
-        _ => Err(format!("terminal host unavailable: {error}")),
+    if host_absent_error(socket, &error) {
+        Ok(false)
+    } else {
+        Err(format!("terminal host unavailable: {error}"))
     }
 }
 
 async fn host_request_if_running(app: &AppHandle, payload: Value) -> Result<Option<Value>, String> {
     let socket = resolve_socket_path(app)?;
-    if !running_host(&socket)? {
-        return Ok(None);
-    }
-    Ok(Some(send_host_request(socket, payload).await?))
+    send_host_request_inner(socket, payload, true).await
 }
 
 #[tauri::command]
@@ -2605,6 +3103,16 @@ pub async fn terminal_keys(app: AppHandle, id: String, data: String, expect: Opt
         None => json!({"cmd": "keys", "id": id, "data": data}),
     };
     host_request_if_running(&app, request)
+        .await?
+        .ok_or_else(|| "terminal session not found".to_string())
+}
+
+#[tauri::command]
+pub async fn terminal_resubmit(app: AppHandle, id: String, expect: Value) -> Result<Value, String> {
+    if !valid_id(&id) {
+        return Err("terminal id is invalid".into());
+    }
+    host_request_if_running(&app, json!({"cmd": "resubmit", "id": id, "expect": expect}))
         .await?
         .ok_or_else(|| "terminal session not found".to_string())
 }
@@ -3657,7 +4165,44 @@ fn valid_omp_tty(tty: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
 }
 
-fn omp_tty_of_process(pid: u32) -> Option<String> {
+const OMP_TTY_CACHE_TTL: Duration = Duration::from_secs(30);
+const OMP_TTY_MISS_TTL: Duration = Duration::from_secs(5);
+const OMP_BREADCRUMB_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+const OMP_CACHE_MAX_ENTRIES: usize = 128;
+
+struct OmpTtyCacheEntry {
+    tty: Option<String>,
+    cached_at: Instant,
+}
+
+#[derive(Clone)]
+struct OmpKnownCacheEntry {
+    canonical: PathBuf,
+    session_id: Option<String>,
+    breadcrumb_path: Option<PathBuf>,
+    breadcrumb_stamp: Option<(i64, i64, u64)>,
+    checked_at: Instant,
+}
+
+type OmpKnownKey = (PathBuf, String, Option<u32>, String);
+
+static OMP_TTY_CACHE: LazyLock<Mutex<HashMap<u32, OmpTtyCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static OMP_KNOWN_CACHE: LazyLock<Mutex<HashMap<OmpKnownKey, OmpKnownCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn omp_pid_alive(pid: u32) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let result = unsafe { kill(pid as c_int, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn omp_tty_of_process_uncached(pid: u32) -> Option<String> {
     if pid <= 1 {
         return None;
     }
@@ -3674,42 +4219,134 @@ fn omp_tty_of_process(pid: u32) -> Option<String> {
     valid_omp_tty(&tty).then_some(tty)
 }
 
-fn omp_inside_jsonl(root: &Path, candidate: &Path) -> Option<PathBuf> {
+fn omp_tty_cached_in<F>(
+    cache: &Mutex<HashMap<u32, OmpTtyCacheEntry>>,
+    pid: u32,
+    alive: bool,
+    now: Instant,
+    resolve: F,
+) -> Option<String>
+where
+    F: FnOnce(u32) -> Option<String>,
+{
+    if pid <= 1 {
+        return None;
+    }
+    if !alive {
+        lock(cache).remove(&pid);
+        return None;
+    }
+    {
+        let map = lock(cache);
+        if let Some(entry) = map.get(&pid) {
+            let ttl = if entry.tty.is_some() {
+                OMP_TTY_CACHE_TTL
+            } else {
+                OMP_TTY_MISS_TTL
+            };
+            if now.saturating_duration_since(entry.cached_at) < ttl {
+                return entry.tty.clone();
+            }
+        }
+    }
+    let tty = resolve(pid);
+    let mut map = lock(cache);
+    if map.len() >= OMP_CACHE_MAX_ENTRIES {
+        map.retain(|_, entry| {
+            let ttl = if entry.tty.is_some() {
+                OMP_TTY_CACHE_TTL
+            } else {
+                OMP_TTY_MISS_TTL
+            };
+            now.saturating_duration_since(entry.cached_at) < ttl
+        });
+        if map.len() >= OMP_CACHE_MAX_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(
+        pid,
+        OmpTtyCacheEntry {
+            tty: tty.clone(),
+            cached_at: now,
+        },
+    );
+    tty
+}
+
+fn omp_tty_of_process(pid: u32) -> Option<String> {
+    omp_tty_cached_in(
+        &OMP_TTY_CACHE,
+        pid,
+        omp_pid_alive(pid),
+        Instant::now(),
+        omp_tty_of_process_uncached,
+    )
+}
+
+fn omp_inside_jsonl_with_root(
+    root: &Path,
+    candidate: &Path,
+) -> Option<(PathBuf, std::fs::Metadata)> {
     if !candidate.is_absolute() || !candidate.to_string_lossy().ends_with(".jsonl") {
         return None;
     }
-    let root = std::fs::canonicalize(root).ok()?;
     let resolved = std::fs::canonicalize(candidate).ok()?;
-    if resolved == root || !resolved.starts_with(&root) {
+    if resolved == root || !resolved.starts_with(root) {
         return None;
     }
     if resolved.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
         return None;
     }
-    if !std::fs::metadata(&resolved).ok()?.is_file() {
+    let metadata = std::fs::metadata(&resolved).ok()?;
+    if !metadata.is_file() {
         return None;
     }
-    Some(resolved)
+    Some((resolved, metadata))
 }
 
-fn omp_locate_result(path: &str, canonical: &Path) -> Value {
+fn omp_inside_jsonl(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
+    omp_inside_jsonl_with_root(&root, candidate).map(|(resolved, _)| resolved)
+}
+
+fn metadata_stamp(metadata: &std::fs::Metadata) -> (i64, i64, u64) {
+    (metadata.mtime(), metadata.mtime_nsec(), metadata.len())
+}
+
+fn omp_locate_value(path: &str, session_id: Option<&str>) -> Value {
     let mut result = json!({"path": path});
-    if let Some(header) = omp_session_header(canonical) {
-        result["id"] = json!(header.id);
+    if let Some(id) = session_id {
+        result["id"] = json!(id);
     }
     result
 }
 
-fn omp_known_session(home: &Path, known: &str) -> Option<Value> {
+fn omp_locate_result(path: &str, canonical: &Path) -> Value {
+    let header = omp_session_header(canonical);
+    omp_locate_value(path, header.as_ref().map(|item| item.id.as_str()))
+}
+
+fn omp_known_session_resolved(home: &Path, known: &str) -> Option<(Value, PathBuf)> {
     if known.is_empty() || known.len() > 4096 {
         return None;
     }
     let agent = home.join(".omp").join("agent");
     let canonical = omp_inside_jsonl(&agent.join("sessions"), Path::new(known))?;
-    Some(omp_locate_result(known, &canonical))
+    Some((omp_locate_result(known, &canonical), canonical))
 }
 
-fn omp_breadcrumb(home: &Path, workspace: &str, since_ms: f64, tty: &str) -> Option<Value> {
+#[cfg(test)]
+fn omp_known_session(home: &Path, known: &str) -> Option<Value> {
+    omp_known_session_resolved(home, known).map(|(value, _)| value)
+}
+
+fn omp_breadcrumb_meta(
+    home: &Path,
+    workspace: &str,
+    since_ms: f64,
+    tty: &str,
+) -> Option<(Value, PathBuf, PathBuf, (i64, i64, u64))> {
     if !valid_omp_tty(tty) {
         return None;
     }
@@ -3744,7 +4381,13 @@ fn omp_breadcrumb(home: &Path, workspace: &str, since_ms: f64, tty: &str) -> Opt
         return None;
     }
     let canonical = omp_inside_jsonl(&agent.join("sessions"), Path::new(transcript))?;
-    Some(omp_locate_result(transcript, &canonical))
+    let value = omp_locate_result(transcript, &canonical);
+    Some((value, canonical, file, metadata_stamp(&metadata)))
+}
+
+#[cfg(test)]
+fn omp_breadcrumb(home: &Path, workspace: &str, since_ms: f64, tty: &str) -> Option<Value> {
+    omp_breadcrumb_meta(home, workspace, since_ms, tty).map(|(value, _, _, _)| value)
 }
 
 fn omp_newest_session(
@@ -3778,20 +4421,18 @@ fn omp_newest_session(
                 continue;
             }
             let file = directory.join(&name);
-            let Some(canonical) = omp_inside_jsonl(&sessions, &file) else {
+            if excluded.contains(file.to_string_lossy().as_ref()) {
+                continue;
+            }
+            let Some((canonical, metadata)) = omp_inside_jsonl_with_root(&root, &file) else {
                 continue;
             };
-            if excluded.contains(&file.to_string_lossy().into_owned())
-                || excluded.contains(&canonical.to_string_lossy().into_owned())
-            {
+            if excluded.contains(canonical.to_string_lossy().as_ref()) {
                 continue;
             }
             if !seen.insert(canonical.clone()) {
                 continue;
             }
-            let Ok(metadata) = std::fs::metadata(&canonical) else {
-                continue;
-            };
             let mtime = metadata_mtime_ms(&metadata);
             let started = metadata_birth_ms(&metadata).map_or(mtime, |born| born.max(mtime));
             if started < since_ms - 2000.0 {
@@ -3825,6 +4466,72 @@ fn omp_newest_session(
     None
 }
 
+fn try_omp_known_fast_path(
+    home: &Path,
+    workspace: &str,
+    pid: Option<u32>,
+    known: &str,
+    now: Instant,
+) -> Option<Value> {
+    let key = (
+        home.to_path_buf(),
+        workspace.to_string(),
+        pid,
+        known.to_string(),
+    );
+    let entry = lock(&OMP_KNOWN_CACHE).get(&key).cloned()?;
+    if now.saturating_duration_since(entry.checked_at) >= OMP_BREADCRUMB_CHECK_INTERVAL {
+        return None;
+    }
+    let known_ok = std::fs::symlink_metadata(Path::new(known))
+        .map(|metadata| metadata.file_type().is_file())
+        .unwrap_or(false)
+        && std::fs::symlink_metadata(&entry.canonical)
+            .map(|metadata| metadata.file_type().is_file())
+            .unwrap_or(false);
+    if !known_ok {
+        lock(&OMP_KNOWN_CACHE).remove(&key);
+        return None;
+    }
+    if let Some(breadcrumb_path) = &entry.breadcrumb_path {
+        let current_stamp = std::fs::metadata(breadcrumb_path)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+            .map(|metadata| metadata_stamp(&metadata));
+        if current_stamp != entry.breadcrumb_stamp {
+            lock(&OMP_KNOWN_CACHE).remove(&key);
+            return None;
+        }
+    }
+    Some(omp_locate_value(known, entry.session_id.as_deref()))
+}
+
+fn store_omp_known_cache(
+    home: &Path,
+    workspace: &str,
+    pid: Option<u32>,
+    path: &str,
+    entry: OmpKnownCacheEntry,
+    now: Instant,
+) {
+    let key = (
+        home.to_path_buf(),
+        workspace.to_string(),
+        pid,
+        path.to_string(),
+    );
+    let mut map = lock(&OMP_KNOWN_CACHE);
+    if map.len() >= OMP_CACHE_MAX_ENTRIES {
+        map.retain(|_, item| {
+            now.saturating_duration_since(item.checked_at) < OMP_BREADCRUMB_CHECK_INTERVAL
+        });
+        if map.len() >= OMP_CACHE_MAX_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(key, entry);
+}
+
 fn locate_omp_transcript(
     home: &Path,
     workspace: &str,
@@ -3834,15 +4541,67 @@ fn locate_omp_transcript(
     exclude: &[String],
 ) -> Option<Value> {
     let since = if since_ms.is_finite() { since_ms } else { 0.0 };
+    let now = Instant::now();
+    if let Some(known) = known_path {
+        if let Some(found) = try_omp_known_fast_path(home, workspace, pid, known, now) {
+            return Some(found);
+        }
+    }
+    let mut breadcrumb_path = None;
+    let mut breadcrumb_stamp = None;
     if let Some(pid) = pid {
         if let Some(tty) = omp_tty_of_process(pid) {
-            if let Some(found) = omp_breadcrumb(home, workspace, since, &tty) {
+            if let Some((found, canonical, file, stamp)) =
+                omp_breadcrumb_meta(home, workspace, since, &tty)
+            {
+                if let Some(path) = found.get("path").and_then(Value::as_str) {
+                    let session_id = found.get("id").and_then(Value::as_str).map(str::to_string);
+                    store_omp_known_cache(
+                        home,
+                        workspace,
+                        Some(pid),
+                        path,
+                        OmpKnownCacheEntry {
+                            canonical,
+                            session_id,
+                            breadcrumb_path: Some(file),
+                            breadcrumb_stamp: Some(stamp),
+                            checked_at: now,
+                        },
+                        now,
+                    );
+                }
                 return Some(found);
             }
+            let candidate = home
+                .join(".omp")
+                .join("agent")
+                .join("terminal-sessions")
+                .join(&tty);
+            breadcrumb_stamp = std::fs::metadata(&candidate)
+                .ok()
+                .filter(|metadata| metadata.is_file())
+                .map(|metadata| metadata_stamp(&metadata));
+            breadcrumb_path = Some(candidate);
         }
     }
     if let Some(known) = known_path {
-        if let Some(found) = omp_known_session(home, known) {
+        if let Some((found, canonical)) = omp_known_session_resolved(home, known) {
+            let session_id = found.get("id").and_then(Value::as_str).map(str::to_string);
+            store_omp_known_cache(
+                home,
+                workspace,
+                pid,
+                known,
+                OmpKnownCacheEntry {
+                    canonical,
+                    session_id,
+                    breadcrumb_path,
+                    breadcrumb_stamp,
+                    checked_at: now,
+                },
+                now,
+            );
             return Some(found);
         }
     }
@@ -4153,6 +4912,7 @@ mod input_tracking_tests {
                 rows: 24,
                 paused: false,
                 exit: None,
+                reader_done: false,
                 replay: ReplayBuffer::new(),
                 seq: 0,
                 reported: false,
@@ -4165,6 +4925,7 @@ mod input_tracking_tests {
             send_lock: Mutex::new(()),
             input: Mutex::new(InputState::new()),
             input_cv: Condvar::new(),
+            screen_waiters: AtomicUsize::new(0),
         })
     }
 
@@ -4498,7 +5259,7 @@ mod input_tracking_tests {
     fn typing_is_announced_to_subscribers_but_replies_are_not() {
         let state = Arc::new(HostState::new());
         let (mut client, server) = UnixStream::pair().unwrap();
-        lock(&state.subscribers).insert(1, Arc::new(Mutex::new(server)));
+        state.add_subscriber(1, server).unwrap();
         let path = scratch_file("events");
         lock(&state.sessions).insert("t1".into(), tracked(Some(File::create(&path).unwrap())));
         handle_write(&state, &json!({"id": "t1", "data": "\x1b[1;1R"})).unwrap();
@@ -4759,6 +5520,7 @@ mod send_tests {
                 rows: 24,
                 paused: false,
                 exit: None,
+                reader_done: false,
                 replay: ReplayBuffer::new(),
                 seq: 0,
                 reported: false,
@@ -4771,6 +5533,7 @@ mod send_tests {
             send_lock: Mutex::new(()),
             input: Mutex::new(InputState::new()),
             input_cv: Condvar::new(),
+            screen_waiters: AtomicUsize::new(0),
         })
     }
 
@@ -4958,11 +5721,288 @@ mod send_tests {
         let mut probe = server.try_clone().unwrap();
         server.shutdown(Shutdown::Write).unwrap();
         probe.set_nonblocking(true).unwrap();
-        lock(&state.subscribers).insert(7, Arc::new(Mutex::new(server)));
+        state.add_subscriber(7, server).unwrap();
         state.broadcast(json!({"kind": "output", "id": "t1", "data": "x"}));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !lock(&state.subscribers).is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(lock(&state.subscribers).is_empty());
         let mut buffer = [0u8; 8];
         assert_eq!(probe.read(&mut buffer).unwrap(), 0);
+    }
+
+    #[test]
+    fn flush_utf8_preserves_incomplete_sequences_and_replaces_invalid_bytes_in_one_pass() {
+        let mut pending = Vec::new();
+        pending.extend_from_slice("hello ".as_bytes());
+        pending.push(0xFF);
+        pending.push(0xFE);
+        pending.extend_from_slice("한".as_bytes());
+        pending.extend_from_slice(&"글".as_bytes()[..2]);
+        let mut chunks = Vec::new();
+        flush_utf8(&mut pending, |text| chunks.push(text));
+        assert_eq!(chunks, vec!["hello \u{FFFD}\u{FFFD}한".to_string()]);
+        assert_eq!(pending, "글".as_bytes()[..2]);
+        pending.extend_from_slice(&"글".as_bytes()[2..]);
+        chunks.clear();
+        flush_utf8(&mut pending, |text| chunks.push(text));
+        assert_eq!(chunks, vec!["글".to_string()]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn output_coalescer_flushes_first_chunk_immediately_batches_bursts_and_flushes_osc_and_size() {
+        let mut coalescer = OutputCoalescer::new();
+        let start = Instant::now();
+        assert_eq!(coalescer.push(b"a", start), Some("a".to_string()));
+        assert_eq!(
+            coalescer.push(b"b", start + Duration::from_millis(2)),
+            None
+        );
+        assert_eq!(
+            coalescer.push(b"c", start + Duration::from_millis(5)),
+            None
+        );
+        assert_eq!(
+            coalescer.flush_if_due(start + Duration::from_millis(10)),
+            None
+        );
+        assert_eq!(
+            coalescer.flush_if_due(start + Duration::from_millis(14)),
+            Some("bc".to_string())
+        );
+        let t2 = start + Duration::from_millis(16);
+        assert_eq!(coalescer.push(b"x", t2), None);
+        assert_eq!(
+            coalescer.push(b"\x1b]7501;working\x07", t2 + Duration::from_millis(1)),
+            Some("x\x1b]7501;working\x07".to_string())
+        );
+        let big = vec![b'z'; OUTPUT_COALESCE_MAX_BYTES];
+        assert_eq!(
+            coalescer.push(&big, t2 + Duration::from_millis(2)),
+            Some("z".repeat(OUTPUT_COALESCE_MAX_BYTES))
+        );
+        assert_eq!(
+            coalescer.push(b"after-idle", t2 + Duration::from_millis(30)),
+            Some("after-idle".to_string())
+        );
+    }
+
+    #[test]
+    fn slow_subscriber_with_full_queue_is_dropped_without_blocking_other_subscribers() {
+        let state = Arc::new(HostState::new());
+        let (_slow_client, slow_server) = UnixStream::pair().unwrap();
+        let (mut fast_client, fast_server) = UnixStream::pair().unwrap();
+        let slow_probe = slow_server.try_clone().unwrap();
+        let (blocked_tx, _blocked_rx) = std::sync::mpsc::sync_channel::<Arc<str>>(2);
+        blocked_tx.try_send(Arc::from("1\n")).unwrap();
+        blocked_tx.try_send(Arc::from("2\n")).unwrap();
+        lock(&state.subscribers).insert(
+            1,
+            SubscriberHandle {
+                sender: blocked_tx,
+                stream: slow_server,
+            },
+        );
+        state.add_subscriber_with_capacity(2, fast_server, 16).unwrap();
+        let started = Instant::now();
+        state.broadcast(json!({"kind": "output", "id": "t1", "data": "hello"}));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(!lock(&state.subscribers).contains_key(&1));
+        assert!(lock(&state.subscribers).contains_key(&2));
+        let mut probe = slow_probe;
+        probe.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(probe.read(&mut buf).unwrap(), 0);
+        lock(&state.subscribers).clear();
+        let mut received = String::new();
+        fast_client.read_to_string(&mut received).unwrap();
+        let parsed: Value = serde_json::from_str(received.trim()).unwrap();
+        assert_eq!(parsed["data"], json!("hello"));
+    }
+
+    #[test]
+    fn persistent_connection_reuses_socket_and_reconnects_after_server_close() {
+        let folder = std::env::temp_dir().join(format!(
+            "pk-persist-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("host.sock");
+        let missing = exchange_host_request(&socket, "{\"cmd\":\"list\"}\n", true);
+        assert_eq!(missing, Ok(None));
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        let state = Arc::new(HostState::new());
+        let accepted = Arc::new(AtomicU64::new(0));
+        let first_server_stream: Arc<Mutex<Option<UnixStream>>> = Arc::new(Mutex::new(None));
+        let accept_count = Arc::clone(&accepted);
+        let server_state = Arc::clone(&state);
+        let first_control = Arc::clone(&first_server_stream);
+        let server = thread::spawn(move || {
+            let mut workers = Vec::new();
+            for stream in listener.incoming().take(3) {
+                let Ok(stream) = stream else {
+                    break;
+                };
+                let count = accept_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if count == 1 {
+                    *lock(&first_control) = stream.try_clone().ok();
+                }
+                let state = Arc::clone(&server_state);
+                workers.push(thread::spawn(move || {
+                    let _ = handle_connection(stream, state);
+                }));
+            }
+            for worker in workers {
+                let _ = worker.join();
+            }
+        });
+
+        let first = exchange_host_request(&socket, "{\"cmd\":\"list\"}\n", true).unwrap();
+        let second = exchange_host_request(&socket, "{\"cmd\":\"list\"}\n", true).unwrap();
+        assert_eq!(first, Some(json!([])));
+        assert_eq!(second, Some(json!([])));
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+        let mut oneshot = UnixStream::connect(&socket).unwrap();
+        oneshot.write_all(b"{\"cmd\":\"list\"}\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(&oneshot).read_line(&mut reply).unwrap();
+        let parsed: Value = serde_json::from_str(reply.trim()).unwrap();
+        assert_eq!(parsed, json!({"ok": true, "result": []}));
+        drop(oneshot);
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+        if let Some(stream) = lock(&first_server_stream).take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        thread::sleep(Duration::from_millis(20));
+        let reconnected = exchange_host_request(&socket, "{\"cmd\":\"list\"}\n", true).unwrap();
+        assert_eq!(reconnected, Some(json!([])));
+        assert_eq!(accepted.load(Ordering::SeqCst), 3);
+
+        clear_pooled_conns(&socket);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn omp_known_fast_path_reuses_valid_entry_and_invalidates_on_change() {
+        let unique = format!(
+            "peacock-omp-fast-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        );
+        let home = std::env::temp_dir().join(unique);
+        let workspace = home.join("work");
+        let sessions = home.join(".omp").join("agent").join("sessions").join("-work");
+        let terminal_dir = home.join(".omp").join("agent").join("terminal-sessions");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&terminal_dir).unwrap();
+        let file = sessions.join("s1.jsonl");
+        std::fs::write(
+            &file,
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "s1", "cwd": workspace.to_string_lossy()})
+            ),
+        )
+        .unwrap();
+        let breadcrumb = terminal_dir.join("ttys099");
+        std::fs::write(
+            &breadcrumb,
+            format!("{}\n{}\n", workspace.display(), file.display()),
+        )
+        .unwrap();
+        let workspace_text = workspace.to_string_lossy().to_string();
+        let known = file.to_string_lossy().to_string();
+        let now = Instant::now();
+        let stamp = metadata_stamp(&std::fs::metadata(&breadcrumb).unwrap());
+        store_omp_known_cache(
+            &home,
+            &workspace_text,
+            Some(99999),
+            &known,
+            OmpKnownCacheEntry {
+                canonical: std::fs::canonicalize(&file).unwrap(),
+                session_id: Some("s1".to_string()),
+                breadcrumb_path: Some(breadcrumb.clone()),
+                breadcrumb_stamp: Some(stamp),
+                checked_at: now,
+            },
+            now,
+        );
+        let hit = try_omp_known_fast_path(
+            &home,
+            &workspace_text,
+            Some(99999),
+            &known,
+            now + Duration::from_secs(5),
+        );
+        assert_eq!(hit, Some(json!({"path": known, "id": "s1"})));
+        let expired = try_omp_known_fast_path(
+            &home,
+            &workspace_text,
+            Some(99999),
+            &known,
+            now + OMP_BREADCRUMB_CHECK_INTERVAL,
+        );
+        assert_eq!(expired, None);
+        std::fs::write(
+            &breadcrumb,
+            format!("{}\n{}/other.jsonl\n", workspace.display(), sessions.display()),
+        )
+        .unwrap();
+        let stale = try_omp_known_fast_path(
+            &home,
+            &workspace_text,
+            Some(99999),
+            &known,
+            now + Duration::from_secs(5),
+        );
+        assert_eq!(stale, None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn omp_tty_cache_reuses_hits_and_invalidates_on_expiry_or_exit() {
+        let cache = Mutex::new(HashMap::new());
+        let t0 = Instant::now();
+        let calls = AtomicU64::new(0);
+        let first = omp_tty_cached_in(&cache, 4242, true, t0, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some("ttys009".to_string())
+        });
+        assert_eq!(first.as_deref(), Some("ttys009"));
+        let second = omp_tty_cached_in(&cache, 4242, true, t0 + Duration::from_secs(10), |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some("ttys010".to_string())
+        });
+        assert_eq!(second.as_deref(), Some("ttys009"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let expired = omp_tty_cached_in(&cache, 4242, true, t0 + OMP_TTY_CACHE_TTL, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some("ttys011".to_string())
+        });
+        assert_eq!(expired.as_deref(), Some("ttys011"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let dead = omp_tty_cached_in(&cache, 4242, false, t0 + OMP_TTY_CACHE_TTL, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some("ttys012".to_string())
+        });
+        assert_eq!(dead, None);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!lock(&cache).contains_key(&4242));
     }
 }
 
@@ -5348,5 +6388,139 @@ fn test_server(token: &str) -> Arc<HookServer> {
         assert!(read_transcript(&home, &json!({"claudeCwd": work, "claudeSession": "../x"})).is_err());
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&work);
+    }
+}
+
+#[cfg(test)]
+mod paste_resubmit_tests {
+    use super::*;
+
+    fn test_session(writer: Option<File>) -> Arc<HostSession> {
+        Arc::new(HostSession {
+            id: "pr1".into(),
+            cwd: "/tmp".into(),
+            argv: vec!["/bin/sh".into()],
+            title: "pr1".into(),
+            labels: Mutex::new(json!({})),
+            created_ms: 0,
+            persistent: true,
+            generation: 7,
+            pid: 0,
+            writer: Mutex::new(writer),
+            state: Mutex::new(SessionState {
+                cols: 80,
+                rows: 24,
+                paused: false,
+                exit: None,
+                reader_done: false,
+                replay: ReplayBuffer::new(),
+                seq: 0,
+                reported: false,
+                status: None,
+                turn: 0,
+                osc: Osc7501Scanner::new(),
+            }),
+            pause_cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+            send_lock: Mutex::new(()),
+            input: Mutex::new(InputState::new()),
+            input_cv: Condvar::new(),
+            screen_waiters: AtomicUsize::new(0),
+        })
+    }
+
+    fn temp_sink(tag: &str) -> (PathBuf, File) {
+        let path = std::env::temp_dir().join(format!(
+            "peacock-pr-{tag}-{}-{}.txt",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|v| v.as_nanos())
+                .unwrap_or(0)
+        ));
+        let file = File::create(&path).unwrap();
+        (path, file)
+    }
+
+    #[test]
+    fn paste_submit_split_and_settle_distinguish_single_and_multiline() {
+        let pasted = bracketed_paste("line1\nline2");
+        let split = paste_submit_split(&pasted).unwrap();
+        assert_eq!(&pasted[..split], "\x1b[200~line1\nline2\x1b[201~");
+        assert_eq!(&pasted[split..], "\r");
+        assert!(paste_submit_split("plain\r").is_none());
+        assert!(paste_settle("\x1b[200~line1\nline2\x1b[201~") > paste_settle("\x1b[200~hi\x1b[201~"));
+    }
+
+    #[test]
+    fn split_paste_buffers_user_typing_fifo_during_settle_and_preserves_seq() {
+        let (path, file) = temp_sink("fifo");
+        let state = Arc::new(HostState::new());
+        let session = test_session(Some(file));
+        lock(&state.sessions).insert("pr1".into(), session.clone());
+
+        let state_bg = state.clone();
+        let typing = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(5));
+            handle_write(&state_bg, &json!({"id": "pr1", "data": "xyz"})).unwrap();
+        });
+
+        let result = handle_send(&state, &json!({"id": "pr1", "text": "line1\nline2"})).unwrap();
+        typing.join().unwrap();
+        assert_eq!(result["sent"], json!(true));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, "\x1b[200~line1\nline2\x1b[201~\rxyz");
+        let input = lock(&session.input);
+        assert_eq!(input.submit_seq, 1);
+        assert_eq!(input.seq, 2);
+        assert!(input.submitted_pasted);
+        assert!(!input.holding);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn handle_resubmit_replays_enter_only_when_pasted_submit_is_unchanged() {
+        let (path, file) = temp_sink("resubmit");
+        let state = Arc::new(HostState::new());
+        let session = test_session(Some(file));
+        lock(&state.sessions).insert("pr1".into(), session.clone());
+
+        let before_send = handle_resubmit(
+            &state,
+            &json!({"id": "pr1", "expect": {"generation": 7, "seq": 0}}),
+        )
+        .unwrap();
+        assert_eq!(before_send["sent"], json!(false));
+
+        handle_send(&state, &json!({"id": "pr1", "text": "do task"})).unwrap();
+        let hash_before = lock(&session.input).submitted.clone();
+        let seq_before = lock(&session.input).seq;
+        let submit_seq_before = lock(&session.input).submit_seq;
+
+        let retried = handle_resubmit(
+            &state,
+            &json!({"id": "pr1", "expect": {"generation": 7, "seq": seq_before}}),
+        )
+        .unwrap();
+        assert_eq!(retried["sent"], json!(true));
+        {
+            let input = lock(&session.input);
+            assert_eq!(input.seq, seq_before);
+            assert_eq!(input.submit_seq, submit_seq_before);
+            assert_eq!(input.submitted, hash_before);
+            assert!(input.submitted_pasted);
+        }
+
+        handle_write(&state, &json!({"id": "pr1", "data": "k"})).unwrap();
+        let after_typing = handle_resubmit(
+            &state,
+            &json!({"id": "pr1", "expect": {"generation": 7, "seq": seq_before}}),
+        )
+        .unwrap();
+        assert_eq!(after_typing["sent"], json!(false));
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, "\x1b[200~do task\x1b[201~\r\rk");
+        let _ = std::fs::remove_file(&path);
     }
 }

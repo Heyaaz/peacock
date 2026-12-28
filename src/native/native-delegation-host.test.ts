@@ -5,6 +5,7 @@ import { draftSaver } from "../composer-draft-store";
 import { DELEGATION_AGY_AUTO_NOTE, DELEGATION_AGY_AUTO_READ_NOTE } from "../../shared/delegation";
 import { createDelegationCoordinator, type DelegationSignal } from "./native-delegation";
 import {
+  acpTurnAnswer,
   composerInputState,
   createNativeDelegationHost,
   type DelegationAdapter,
@@ -244,6 +245,27 @@ describe("native delegation host", () => {
     made.port.turnEnded({ sessionId: agy(1), outcome: "cancelled", answer: "" });
     await expect(made.host.conductorState(agy(1))).resolves.toEqual({ activity: "idle", interrupted: true });
     await expect(made.host.inspect(agy(1))).resolves.toEqual({ activity: "idle" });
+  });
+
+  it("recovers a completed ACP turn from the transcript after a restart", async () => {
+    const made = setup([row(agy(1)), row(agy(2)), row(agy(3), "running")]);
+    const asked = { kind: "message", role: "user", content: "task" } as TranscriptItem;
+    const answered = { kind: "message", role: "assistant", content: "done" } as TranscriptItem;
+    made.bridge.transcripts.set(agy(1), [asked, answered]);
+    made.bridge.transcripts.set(agy(2), [asked, { ...answered, streaming: true } as TranscriptItem]);
+    made.bridge.transcripts.set(agy(3), [asked, answered]);
+
+    await expect(made.host.inspect(agy(1))).resolves.toEqual({ activity: "idle", turnCompleted: true });
+    await expect(made.host.inspect(agy(2))).resolves.toEqual({ activity: "idle" });
+    await expect(made.host.inspect(agy(3))).resolves.toEqual({ activity: "working" });
+
+    made.port.turnEnded({ sessionId: agy(1), outcome: "cancelled", answer: "" });
+    await expect(made.host.inspect(agy(1))).resolves.toEqual({ activity: "idle" });
+  });
+
+  it("gives the trimmed answer of an ACP turn when there is one", () => {
+    expect(acpTurnAnswer({ sessionId: agy(1), outcome: "completed", answer: "  done \n" })).toBe("done");
+    expect(acpTurnAnswer({ sessionId: agy(1), outcome: "completed", answer: "  " })).toBeUndefined();
   });
 
   it("confirms a stop at once only when nothing is running", async () => {

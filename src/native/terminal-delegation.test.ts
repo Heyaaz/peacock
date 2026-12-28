@@ -3,11 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentControlPreferences, TranscriptItem } from "../../shared/agent-contract";
 import { delegationPermission } from "../../shared/delegation";
 import type { DelegationSignal } from "./native-delegation";
-import type { DelegationAdapter } from "./native-delegation-host";
 import { createTauriTerminalBridge } from "./tauri-terminal-bridge";
 import { createDelegationCoordinator } from "./native-delegation";
 import { createNativeDelegationHost } from "./native-delegation-host";
-import { createTerminalDelegationAdapter } from "./terminal-delegation";
+import { createTerminalDelegationAdapter, type TerminalDelegationTiming } from "./terminal-delegation";
 
 const ROLLOUT = "/Users/me/.codex/sessions/2026/12/28/rollout-t1.jsonl";
 const AT = () => new Date().toISOString();
@@ -51,6 +50,9 @@ function fixture(
     sending?: () => Promise<void>;
     loading?: () => Promise<void>;
     unreachable?: () => boolean;
+    timing?: Partial<TerminalDelegationTiming>;
+    swallowHash?: string;
+    resubmitting?: () => boolean;
   } = {},
 ) {
   let content: string | null = JSON.stringify({ sessions: options.initial ?? [] });
@@ -62,6 +64,7 @@ function fixture(
   const items = new Map<string, TranscriptItem[]>();
   const rows: Row[] = [];
   const sends: Array<{ id: string; text: string; expect?: { generation: number; seq: number } }> = [];
+  const resubmits: Array<{ id: string; expect: { generation: number; seq: number }; at: number }> = [];
   const invokeNative = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     switch (command) {
       case "terminal_hooks_start":
@@ -91,13 +94,20 @@ function fixture(
         await options.sending?.();
         sends.push(sent);
         const seq = row.input!.seq + 1;
-        row.input = { seq, submitSeq: seq, submitAgeMs: 1, submitHash: digest(sent.text), submitPasted: true };
+        row.input = { seq, submitSeq: seq, submitAgeMs: 1, submitHash: options.swallowHash ?? digest(sent.text), submitPasted: true };
         return { sent: true };
       }
       case "terminal_kill": {
         const row = rows.find((candidate) => candidate.id === args!.id);
         if (row) row.running = false;
         return { killed: true };
+      }
+      case "terminal_resubmit": {
+        const sent = args as { id: string; expect: { generation: number; seq: number } };
+        resubmits.push({ ...sent, at: Date.now() });
+        const row = rows.find((candidate) => candidate.id === sent.id);
+        const same = row?.running === true && row.generation === sent.expect.generation && row.input?.seq === sent.expect.seq;
+        return { sent: same && (options.resubmitting?.() ?? true) };
       }
       case "terminal_write":
         return null;
@@ -151,10 +161,10 @@ function fixture(
     newRef: () => "ref-1",
     readiness: { pollMs: 5 },
   });
-  const adapter: DelegationAdapter = createTerminalDelegationAdapter({
+  const adapter = createTerminalDelegationAdapter({
     terminal: bridge,
     composerInput: options.composer ?? (() => "empty"),
-    timing: { pollMs: 5, watchMs: 10, answerMs: 100, startupNoticeMs: 40, silentMs: 60, acceptMs: 500, deliveryTimeoutMs: 2_000, backgroundMs: 150, settleMs: 80 },
+    timing: { pollMs: 5, watchMs: 10, answerMs: 100, startupNoticeMs: 40, silentMs: 60, acceptMs: 500, deliveryTimeoutMs: 2_000, backgroundMs: 150, settleMs: 80, ...options.timing },
     log: () => undefined,
   });
   const signals: DelegationSignal[] = [];
@@ -167,7 +177,7 @@ function fixture(
     hookHandler?.({ kind: "hook", event, session, payload });
   const report = (id: string, payload: string) =>
     nativeHandler?.({ id, kind: "output", generation, data: `\x1b]7501;${payload}\x1b\\` });
-  return { bridge, adapter, invokeNative, signals, sends, rows, files, items, hook, report, native: (payload: unknown) => nativeHandler?.(payload) };
+  return { bridge, adapter, invokeNative, signals, sends, resubmits, rows, files, items, hook, report, native: (payload: unknown) => nativeHandler?.(payload) };
 }
 
 const workerRequest = (agent: "claude" | "codex", access: "read" | "write" = "read") => ({
@@ -221,7 +231,7 @@ describe("terminal delegation workers", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(turns(f.signals)).toEqual([]);
     f.items.set(sessionId, [user("task"), assistant("the answer")]);
-    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed" }]));
+    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed", answer: "the answer" }]));
     expect(f.signals.filter((signal) => signal.type === "user_message")).toEqual([]);
 
     f.hook("UserPromptSubmit", sessionId, { prompt: "also this" });
@@ -402,7 +412,7 @@ describe("terminal delegation workers", () => {
       "turn",
       "exited",
     ]);
-    expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed" }]);
+    expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed", answer: "the answer" }]);
   });
 
   it("reports an exit and never calls it a completion", async () => {
@@ -594,7 +604,7 @@ describe("terminal delegation recovery", () => {
     await expect(f.adapter.inspect("terminal-w", session)).resolves.toEqual({ activity: "working" });
     f.hook("Stop", "terminal-w", { last_assistant_message: "done" });
     f.items.set("terminal-w", [user("task"), assistant("done")]);
-    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId: "terminal-w", outcome: "completed" }]));
+    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId: "terminal-w", outcome: "completed", answer: "done" }]));
   });
 });
 
@@ -622,7 +632,7 @@ describe("terminal delegation background work", () => {
     f.items.set(sessionId, [user("task"), assistant("still running"), user("<task-notification>"), assistant("3 failed")]);
     f.hook("Stop", sessionId, { last_assistant_message: "3 failed", background_tasks: [], session_crons: [] });
 
-    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed" }]));
+    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed", answer: "3 failed" }]));
     expect(f.signals.filter((signal) => signal.type === "user_message")).toEqual([]);
   });
 
@@ -667,7 +677,7 @@ describe("terminal delegation background work", () => {
     await vi.waitFor(() => expect(notices(f.signals)).toEqual([{ type: "needs_user", sessionId: "terminal-w", summary: WAITING_ON_BACKGROUND }]));
     f.items.set("terminal-w", [user("task"), assistant("done")]);
     f.hook("Stop", "terminal-w", { last_assistant_message: "done", background_tasks: [] });
-    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId: "terminal-w", outcome: "completed" }]));
+    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId: "terminal-w", outcome: "completed", answer: "done" }]));
   });
 });
 
@@ -1301,5 +1311,208 @@ describe("terminal delegation conductor input evidence", () => {
     f.rows[0]!.input = entered(30, "one\ntwo");
     await submit(f, id, "  one\r\ntwo\n");
     await expect(f.adapter.wake(id, "third")).resolves.toBe("sent");
+  });
+});
+
+describe("terminal delegation reading and waiting", () => {
+  const contentReads = (f: ReturnType<typeof fixture>) =>
+    f.invokeNative.mock.calls.filter(
+      ([name, args]) => name === "terminal_transcript_read" && (args!.request as { limit: number }).limit > 0,
+    ).length;
+
+  it("does not read an unchanged transcript again between inspections", async () => {
+    const f = fixture();
+    const sessionId = await deliveredCodex(f);
+    await f.adapter.inspect(sessionId, undefined);
+    await pause(40);
+    const read = contentReads(f);
+
+    await f.adapter.inspect(sessionId, undefined);
+    await pause(40);
+
+    expect(contentReads(f)).toBe(read);
+  });
+
+  it("clears the acceptance timer once the task is submitted", async () => {
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    const f = fixture({ timing: { acceptMs: 45_678 } });
+
+    await deliveredClaude(f);
+
+    const timers = set.mock.calls.flatMap(([, ms], index) => (ms === 45_678 ? [set.mock.results[index]!.value] : []));
+    expect(timers).toHaveLength(1);
+    for (const timer of timers) expect(cleared.mock.calls.map(([handle]) => handle)).toContain(timer);
+    set.mockRestore();
+    cleared.mockRestore();
+  });
+
+  it("clears the acceptance timer when the worker is ended before it submits", async () => {
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    const f = fixture({ timing: { acceptMs: 45_678 } });
+    const { sessionId } = await f.adapter.createSession(workerRequest("claude"));
+    const delivery = f.bridge.agents.sendMessage(sessionId, message("task"));
+    await vi.waitFor(() => expect(f.rows.length).toBe(1));
+    f.hook("SessionStart", sessionId, { session_id: "ref-1", transcript_path: "/claude/work/ref-1.jsonl" });
+    await expect(delivery).resolves.toBe("prompt");
+
+    await f.adapter.terminate(sessionId);
+
+    const timers = set.mock.calls.flatMap(([, ms], index) => (ms === 45_678 ? [set.mock.results[index]!.value] : []));
+    expect(timers).toHaveLength(1);
+    expect(cleared.mock.calls.map(([handle]) => handle)).toContain(timers[0]);
+    set.mockRestore();
+    cleared.mockRestore();
+  });
+
+  it("hands over the task as soon as the worker reports ready, without waiting for a poll", async () => {
+    const f = fixture({ timing: { pollMs: 60_000, startupNoticeMs: 120_000, deliveryTimeoutMs: 600_000 } });
+    const { sessionId } = await f.adapter.createSession(workerRequest("claude"));
+    const delivery = f.bridge.agents.sendMessage(sessionId, message("task"));
+    await vi.waitFor(() => expect(f.rows.length).toBe(1));
+
+    f.hook("SessionStart", sessionId, { session_id: "ref-1", transcript_path: "/claude/work/ref-1.jsonl" });
+
+    await expect(delivery).resolves.toBe("prompt");
+  });
+
+  it("ends a waiting delivery at once when the worker is terminated", async () => {
+    const f = fixture({ timing: { pollMs: 60_000, deliveryTimeoutMs: 600_000 } });
+    const { sessionId } = await f.adapter.createSession(workerRequest("claude"));
+    const delivery = f.bridge.agents.sendMessage(sessionId, message("task"));
+    await vi.waitFor(() => expect(f.rows.length).toBe(1));
+
+    await f.adapter.terminate(sessionId);
+
+    await expect(delivery).resolves.toMatchObject({ kind: "not_executed" });
+  });
+
+  it("publishes a completion whose answer is already in the transcript without a retry wait", async () => {
+    const f = fixture({ timing: { pollMs: 60_000, answerMs: 600_000, deliveryTimeoutMs: 600_000 } });
+    const sessionId = await deliveredClaude(f);
+    f.items.set(sessionId, [user("task"), assistant("the answer")]);
+    f.files.set("/claude/work/ref-1.jsonl", "{}\n");
+
+    f.hook("Stop", sessionId, { last_assistant_message: "the answer" });
+
+    await vi.waitFor(() => expect(turns(f.signals)).toEqual([{ type: "turn", sessionId, outcome: "completed", answer: "the answer" }]));
+  });
+});
+
+describe("terminal delegation submit retry", () => {
+  const offsets = { resubmitMs: [60, 140], acceptMs: 2_000 };
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function unaccepted(f: ReturnType<typeof fixture>) {
+    const { sessionId } = await f.adapter.createSession(workerRequest("claude"));
+    const delivery = f.bridge.agents.sendMessage(sessionId, message("task"));
+    await vi.waitFor(() => expect(f.rows.length).toBe(1));
+    f.hook("SessionStart", sessionId, { session_id: "ref-1", transcript_path: "/claude/work/ref-1.jsonl" });
+    await expect(delivery).resolves.toBe("prompt");
+    return sessionId;
+  }
+
+  it("submits an unaccepted task again at each offset without sending the text twice", async () => {
+    const f = fixture({ timing: offsets });
+    const started = Date.now();
+    const sessionId = await unaccepted(f);
+    await vi.waitFor(() => expect(f.resubmits).toHaveLength(2));
+    expect(f.resubmits.map(({ id, expect: mark }) => ({ id, mark }))).toEqual([
+      { id: sessionId, mark: { generation: 1, seq: 1 } },
+      { id: sessionId, mark: { generation: 1, seq: 1 } },
+    ]);
+    expect(f.resubmits[1]!.at - started).toBeGreaterThanOrEqual(135);
+    await pause(100);
+    expect(f.resubmits).toHaveLength(2);
+    expect(f.sends).toHaveLength(1);
+    expect(turns(f.signals)).toEqual([]);
+  });
+
+  it("stops once the task is submitted and still treats that submit as its own", async () => {
+    const f = fixture({ timing: offsets });
+    const sessionId = await unaccepted(f);
+    f.hook("UserPromptSubmit", sessionId, { prompt: "task" });
+    await pause(220);
+    expect(f.resubmits).toEqual([]);
+    expect(f.signals.filter((signal) => signal.type === "user_message")).toEqual([]);
+  });
+
+  it("stops once the agent is seen working before the submit is reported", async () => {
+    const f = fixture({ timing: offsets });
+    const sessionId = await unaccepted(f);
+    f.hook("PreToolUse", sessionId, { tool_name: "Read", tool_input: {} });
+    await pause(220);
+    expect(f.resubmits).toEqual([]);
+    f.hook("UserPromptSubmit", sessionId, { prompt: "task" });
+    await pause(20);
+    expect(f.signals.filter((signal) => signal.type === "user_message")).toEqual([]);
+  });
+
+  it("gives up after a refused resubmit, as when the user has typed since", async () => {
+    const f = fixture({ timing: offsets });
+    await unaccepted(f);
+    await pause(20);
+    f.rows[0]!.input = { ...f.rows[0]!.input!, seq: 2 };
+    await pause(220);
+    expect(f.resubmits).toHaveLength(1);
+  });
+
+  it("gives up when the terminal declines the resubmit", async () => {
+    const f = fixture({ timing: offsets, resubmitting: () => false });
+    await unaccepted(f);
+    await pause(220);
+    expect(f.resubmits).toHaveLength(1);
+  });
+
+  it("does not submit while the agent is asking something", async () => {
+    const f = fixture({ timing: offsets });
+    const sessionId = await unaccepted(f);
+    f.report(sessionId, "state=blocked:kind=permission");
+    await pause(220);
+    expect(f.resubmits).toEqual([]);
+  });
+
+  it("does not submit when the last Enter carried something else", async () => {
+    const f = fixture({ timing: offsets, swallowHash: digest("something else") });
+    await unaccepted(f);
+    await pause(220);
+    expect(f.resubmits).toEqual([]);
+  });
+
+  it("releases an idle worker terminal and keeps its session", async () => {
+    const f = fixture();
+    const sessionId = await deliveredClaude(f);
+    await expect(f.adapter.release(sessionId)).resolves.toBe(false);
+    expect(f.rows[0]!.running).toBe(true);
+    f.files.set("/claude/work/ref-1.jsonl", lines({ type: "user" }));
+    f.items.set(sessionId, [user("task"), assistant("done")]);
+    f.hook("Stop", sessionId, { last_assistant_message: "done" });
+    await vi.waitFor(() => expect(turns(f.signals)).toHaveLength(1));
+    const size = await f.bridge.agents.transcriptSize(sessionId);
+    expect(size).toBeGreaterThan(0);
+    await expect(f.adapter.release(sessionId)).resolves.toBe(true);
+    expect(f.rows[0]!.running).toBe(false);
+    expect((await f.bridge.listSessions()).map((session) => session.id)).toContain(sessionId);
+    await expect(f.bridge.agents.transcriptSize(sessionId)).resolves.toBe(size);
+    await expect(f.adapter.release(sessionId)).resolves.toBe(true);
+  });
+
+  it("refuses to release a worker whose task is not accepted yet", async () => {
+    const f = fixture({ timing: offsets });
+    const sessionId = await unaccepted(f);
+    await expect(f.adapter.release(sessionId)).resolves.toBe(false);
+    expect(f.rows[0]!.running).toBe(true);
+  });
+
+  it("refuses to release a worker waiting for an approval", async () => {
+    const f = fixture();
+    const sessionId = await deliveredClaude(f);
+    const pending = vi.spyOn(f.bridge.agents, "hasPendingApproval").mockReturnValue(true);
+    f.hook("Stop", sessionId, { last_assistant_message: "done" });
+    await vi.waitFor(() => expect(f.adapter.turnOpen?.(sessionId)).toBe(false));
+    await expect(f.adapter.release(sessionId)).resolves.toBe(false);
+    expect(f.rows[0]!.running).toBe(true);
+    pending.mockRestore();
   });
 });

@@ -111,6 +111,45 @@ describe("native session worktree removal", () => {
     expect(changed).toEqual({ status: "kept", reason: "changed" });
   });
 
+  it("assesses without asking and hands back only what was accepted", async () => {
+    const { git } = fakeGit();
+    const confirm = vi.fn(async () => true);
+    let sessions: AgentSession[] = [session("s1", WORKTREE.path, WORKTREE)];
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm, git });
+    const accept = vi.fn(async () => true);
+    const decision = await removal.assessFor("s1", accept);
+    expect(decision).toMatchObject({ sessionId: "s1", worktree: WORKTREE, plan: { uncommittedFiles: 2 } });
+    expect(accept).toHaveBeenCalledWith(decision!.plan);
+    expect(await removal.assessFor("s1", () => false)).toBeUndefined();
+    expect(
+      await removal.assessFor("s1", () => {
+        throw new Error("no");
+      }),
+    ).toBeUndefined();
+    expect(await removal.assessFor("missing", () => true)).toBeUndefined();
+    sessions = [...sessions, session("s2", WORKTREE.path)];
+    expect(await removal.assessFor("s1", () => true)).toBeUndefined();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("uses a preset answer once, even a keep, without asking, and forgets it after the TTL", async () => {
+    const { git } = fakeGit();
+    const confirm = vi.fn(async () => false);
+    let clock = 0;
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm, git, now: () => clock });
+    const decision = await removal.assessFor("s1", () => true);
+    removal.preset("s1", decision);
+    expect(await removal.decide("s1")).toBe(decision);
+    removal.preset("s1", undefined);
+    expect(await removal.decide("s1")).toBeUndefined();
+    expect(confirm).not.toHaveBeenCalled();
+    removal.preset("s1", decision);
+    clock = 3 * 60_000;
+    expect(await removal.decide("s1")).toBeUndefined();
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a branch it could not delete after removing the worktree", async () => {
     const { git } = fakeGit({ "/repo branch -D peacock/a": new Error("not fully merged") });
     const sessions = [session("s1", WORKTREE.path, WORKTREE)];

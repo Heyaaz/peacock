@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, MessageDelivery, TranscriptItem } from "../../shared/agent-contract";
 import {
   DELEGATION_AGY_AUTO_NOTE,
@@ -52,10 +52,18 @@ function message(role: "user" | "assistant", content: string): TranscriptItem {
 const WAKE_DELAY = 20_000;
 const WAIT_LEASE = 60_000;
 
-function setup(options: { store?: Map<string, string> } = {}) {
+function setup(
+  options: {
+    store?: Map<string, string>;
+    defaultWakeDelay?: boolean;
+    reclaim?: { readGraceMs?: number; writeGraceMs?: number };
+  } = {},
+) {
   const store = options.store ?? new Map<string, string>();
   const transcripts = new Map<string, TranscriptItem[]>();
   const timers: { ms: number; fire: () => void }[] = [];
+  const sleeps: number[] = [];
+  const writes: string[] = [];
   const conductors: Record<string, { workspace: string; planMode: boolean }> = {
     boss: { workspace: "/repo", planMode: false },
     other: { workspace: "/other", planMode: false },
@@ -114,6 +122,7 @@ function setup(options: { store?: Map<string, string> } = {}) {
     host,
     readStore: async (name) => store.get(name) ?? null,
     writeStore: async (name, content) => {
+      writes.push(name);
       store.set(name, content);
     },
     dataDir: async () => "/data",
@@ -122,10 +131,12 @@ function setup(options: { store?: Map<string, string> } = {}) {
     },
     now: () => clock,
     newId: () => String((ids += 1)),
-    wakeDelayMs: WAKE_DELAY,
+    ...(options.defaultWakeDelay ? {} : { wakeDelayMs: WAKE_DELAY }),
     waitLeaseMs: WAIT_LEASE,
+    ...(options.reclaim ? { reclaim: options.reclaim } : {}),
     sleep: (ms) =>
       new Promise<void>((resolve) => {
+        sleeps.push(ms);
         if (ms < 10_000) setTimeout(resolve, 0);
         else timers.push({ ms, fire: resolve });
       }),
@@ -154,6 +165,8 @@ function setup(options: { store?: Map<string, string> } = {}) {
     store,
     transcripts,
     timers,
+    sleeps,
+    writes,
     call,
     delegate,
     signal: async (signal: DelegationSignal) => {
@@ -694,7 +707,11 @@ describe("delegation coordinator: wait status", () => {
     expect(second.results.map((entry: { id: string }) => entry.id)).toEqual(["dlg-2"]);
     const byId = (await test.call("boss", "status", { ids: ["dlg-1", "dlg-2"] })).result;
     expect(byId.ready).toBe(false);
-    expect(byId.results[0].answer).toBe("결과");
+    expect(byId.results[0].answer).toBeUndefined();
+    expect(byId.results[0]).toMatchObject({ state: "completed", alreadyReported: true });
+    const alone = (await test.call("boss", "status", { ids: ["dlg-1"] })).result;
+    expect(alone.results[0].answer).toBe("결과");
+    expect(alone.results[0].alreadyReported).toBeUndefined();
   });
 
   it("shows how long an unfinished worker has been quiet", async () => {
@@ -1840,5 +1857,366 @@ describe("delegation coordinator: codex read rules", () => {
     expect(write.result.note).not.toContain(note);
     const other = await test.delegate({ agent: "claude", access: "read" });
     expect(other.result.note).not.toContain(note);
+  });
+});
+
+describe("delegation coordinator: orchestrator optimizations", () => {
+  it("keeps activity ticks in memory without saving or publishing", async () => {
+    const test = setup();
+    await test.delegate();
+    await test.signal({ type: "working", sessionId: "w-1" });
+    const listener = vi.fn();
+    test.coordinator.onChanged(listener);
+    const written = test.writes.length;
+    test.advance(5_000);
+    await test.signal({ type: "working", sessionId: "w-1" });
+    expect(test.writes).toHaveLength(written);
+    expect(listener).not.toHaveBeenCalled();
+    expect(test.record().activityAt).toBe(6_000);
+  });
+
+  it("coalesces queued saves and keeps every awaited mutation", async () => {
+    const test = setup();
+    await test.delegate();
+    const written = test.writes.length;
+    await Promise.all([
+      test.coordinator.setAutoWake("boss", false),
+      test.coordinator.setAutoWake("other", false),
+      test.signal({ type: "user_message", sessionId: "w-1" }),
+    ]);
+    expect(test.writes.length - written).toBeLessThanOrEqual(2);
+    const stored = JSON.parse(test.store.get(DELEGATION_STORE_FILE)!);
+    expect(stored.wakeOff).toEqual(["boss", "other"]);
+    expect(stored.delegations[0].userIntervened).toBe(true);
+  });
+
+  it("is not ready for a worker that resumed after asking for the user", async () => {
+    const test = setup();
+    await test.delegate();
+    await test.signal({ type: "working", sessionId: "w-1" });
+    await test.signal({ type: "needs_user", sessionId: "w-1", summary: "승인" });
+    await test.signal({ type: "working", sessionId: "w-1" });
+    expect(test.record()).toMatchObject({ state: "running", seq: 1, reportedSeq: 0 });
+    expect((await test.call("boss", "status", {})).result.ready).toBe(false);
+  });
+
+  it("holds a status request until a result arrives", async () => {
+    const test = setup();
+    await test.delegate();
+    let settled = false;
+    const held = test.call("boss", "status", { holdMs: 15_000, waitId: "w" }).then((response) => {
+      settled = true;
+      return response;
+    });
+    await drain();
+    expect(settled).toBe(false);
+    await test.complete("w-1");
+    expect((await held).result).toMatchObject({ ready: true, results: [{ state: "completed", answer: "결과" }] });
+  });
+
+  it("returns an unready status when the hold runs out, after at most the clamped time", async () => {
+    const test = setup();
+    await test.delegate();
+    const held = test.call("boss", "status", { holdMs: 90_000 });
+    await drain();
+    expect(test.timers.filter((timer) => timer.ms === 20_000)).not.toHaveLength(0);
+    await test.fire(20_000);
+    expect((await held).result.ready).toBe(false);
+  });
+
+  it("releases held status requests on dispose", async () => {
+    const test = setup();
+    await test.delegate();
+    const held = test.call("boss", "status", { holdMs: 15_000 });
+    await drain();
+    test.coordinator.dispose();
+    expect((await held).result.ready).toBe(false);
+  });
+
+  it("wakes quickly only when nothing else is still running", async () => {
+    const test = setup({ defaultWakeDelay: true });
+    await test.delegate();
+    await test.delegate();
+    test.sleeps.length = 0;
+    await test.complete("w-1");
+    expect(test.sleeps).toContain(2_000);
+    expect(test.sleeps).not.toContain(150);
+    await test.complete("w-2");
+    expect(test.sleeps).toContain(150);
+  });
+
+  it("uses a closed longer transcript answer over the hint, else the hint, with one read", async () => {
+    for (const [recorded, hint, expected] of [
+      [[message("user", "q"), message("assistant", "앞 문장 힌트 답")], "힌트 답", "앞 문장 힌트 답"],
+      [[message("user", "q")], "힌트 답", "힌트 답"],
+    ] as const) {
+      const test = setup();
+      await test.delegate();
+      test.transcripts.set("w-1", [...recorded]);
+      test.host.transcript.mockClear();
+      await test.signal({ type: "turn", sessionId: "w-1", outcome: "completed", answer: hint });
+      expect(test.record()).toMatchObject({ state: "completed", answer: expected });
+      expect(test.host.transcript).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("keeps the hinted answer of a turn that ends before delivery is confirmed", async () => {
+    const test = setup();
+    const delivery = deferred<MessageDelivery>();
+    test.host.sendFirstMessage.mockReturnValueOnce(delivery.promise);
+    await test.delegate();
+    await test.signal({ type: "turn", sessionId: "w-1", outcome: "completed", answer: "먼저 온 답" });
+    delivery.resolve("prompt");
+    await drain();
+    expect(test.record()).toMatchObject({ state: "completed", answer: "먼저 온 답" });
+  });
+
+  it("keeps the error order of the parallel checks", async () => {
+    const test = setup();
+    test.host.agents.mockRejectedValueOnce(new Error("agents"));
+    expect((await test.delegate({}, "ghost")).error?.code).toBe("unknown_session");
+  });
+});
+
+function graceClock() {
+  const real = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const waiting = new Map<number, { ms: number; run: () => void }>();
+  let next = 1_000_000;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
+    if ((ms ?? 0) < 30_000 || ms === WAIT_LEASE) return real(run, ms);
+    next += 1;
+    waiting.set(next, { ms: ms!, run });
+    return next;
+  }) as typeof setTimeout);
+  vi.spyOn(globalThis, "clearTimeout").mockImplementation(((handle: number) => {
+    if (!waiting.delete(handle)) clear(handle);
+  }) as typeof clearTimeout);
+  return {
+    delays: () => [...waiting.values()].map((entry) => entry.ms),
+    elapse: async () => {
+      const due = [...waiting.values()];
+      waiting.clear();
+      for (const entry of due) entry.run();
+      await drain();
+    },
+  };
+}
+
+describe("delegation coordinator: worker reclamation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function reclaiming(options: { reclaim?: boolean; store?: Map<string, string> } = {}) {
+    const clock = graceClock();
+    const test = setup({
+      ...(options.store ? { store: options.store } : {}),
+      ...(options.reclaim === false ? {} : { reclaim: {} }),
+    });
+    test.host.inspect.mockResolvedValue({ activity: "idle" });
+    const hooks = {
+      release: vi.fn(async (_sessionId: string) => true),
+      viewedSession: vi.fn((): string | null => null),
+      removeSession: vi.fn(async (..._args: unknown[]): Promise<"removed" | "kept"> => "removed"),
+      removeWorktree: vi.fn(async (..._args: unknown[]): Promise<"removed" | "kept"> => "removed"),
+      confirmCleanup: vi.fn(async (_summary: unknown) => true),
+    };
+    Object.assign(test.host, hooks);
+    const finish = async (access: "read" | "write" = "read", args: Record<string, unknown> = {}) => {
+      const { result } = await test.delegate({ access, ...args });
+      const sessionId = test.record(result.id).sessionId!;
+      await test.complete(sessionId);
+      return { id: result.id as string, sessionId };
+    };
+    const receive = async (id: string) => {
+      await test.call("boss", "ack", { seen: { [id]: test.record(id).seq } });
+      await drain();
+    };
+    return { ...test, ...hooks, clock, finish, receive };
+  }
+
+  const proofOf = (id: string) => ({
+    id,
+    workspace: `/repo.gajae-worktrees/delegate-${id}`,
+    repository: "/repo",
+    branch: `peacock/delegate-${id}`,
+    baseCommit: "abc",
+    snapshot: `snap-${id}`,
+  });
+
+  it("does nothing on its own unless reclamation is configured", async () => {
+    const test = reclaiming({ reclaim: false });
+    const { id } = await test.finish();
+    await test.receive(id);
+    expect(test.clock.delays()).toEqual([]);
+  });
+
+  it("releases a received worker after the grace for its access", async () => {
+    const test = reclaiming();
+    const read = await test.finish();
+    expect(test.clock.delays()).toEqual([]);
+    await test.receive(read.id);
+    expect(test.clock.delays()).toEqual([45_000]);
+    await test.clock.elapse();
+    expect(test.release).toHaveBeenCalledWith(read.sessionId);
+    expect(test.record(read.id).releasedAt).toBeDefined();
+    expect(test.stored()[0]!.releasedAt).toBeDefined();
+    const write = await test.finish("write");
+    await test.receive(write.id);
+    expect(test.clock.delays()).toEqual([150_000]);
+  });
+
+  it("waits while the worker is being looked at or is busy, and ignores the exit it caused", async () => {
+    const test = reclaiming();
+    const { id, sessionId } = await test.finish();
+    await test.receive(id);
+    test.viewedSession.mockReturnValue(sessionId);
+    await test.clock.elapse();
+    expect(test.release).not.toHaveBeenCalled();
+    expect(test.clock.delays()).toEqual([45_000]);
+    test.viewedSession.mockReturnValue(null);
+    test.host.inspect.mockResolvedValue({ activity: "working" });
+    await test.clock.elapse();
+    expect(test.release).not.toHaveBeenCalled();
+    test.host.inspect.mockResolvedValue({ activity: "exited" });
+    test.release.mockImplementation(async () => {
+      await test.signal({ type: "exited", sessionId });
+      return true;
+    });
+    await test.clock.elapse();
+    await drain();
+    expect(test.record(id)).toMatchObject({ state: "completed", releasedAt: expect.any(Number) });
+  });
+
+  it("cancels the timer when the worker works again, is written to or the coordinator ends", async () => {
+    const test = reclaiming();
+    const first = await test.finish();
+    await test.receive(first.id);
+    await test.signal({ type: "working", sessionId: first.sessionId });
+    expect(test.clock.delays()).toEqual([]);
+    await test.signal({ type: "idle", sessionId: first.sessionId });
+    expect(test.clock.delays()).toEqual([45_000]);
+    await test.signal({ type: "user_message", sessionId: first.sessionId });
+    expect(test.clock.delays()).toEqual([]);
+    const second = await test.finish();
+    await test.receive(second.id);
+    test.coordinator.dispose();
+    expect(test.clock.delays()).toEqual([]);
+  });
+
+  it("schedules again after a restart", async () => {
+    const test = reclaiming({ reclaim: false });
+    const { id } = await test.finish();
+    await test.receive(id);
+    vi.restoreAllMocks();
+    const next = reclaiming({ store: test.store });
+    await next.coordinator.start();
+    await drain();
+    expect(next.clock.delays()).toEqual([45_000]);
+  });
+
+  it("removes an untouched write worktree after release and then refuses to read from it", async () => {
+    const test = reclaiming();
+    const { id, sessionId } = await test.finish("write");
+    await test.receive(id);
+    await test.clock.elapse();
+    expect(test.removeWorktree).toHaveBeenCalledWith(sessionId, proofOf(id));
+    expect(test.record(id).worktreeGone).toBe(true);
+    const response = await test.delegate({ base: id });
+    expect(response.error?.code).toBe("base_unavailable");
+  });
+
+  it("leaves a worktree another delegation is based on", async () => {
+    const test = reclaiming();
+    const { id } = await test.finish("write");
+    await test.finish("read", { base: id });
+    await test.receive(id);
+    await test.clock.elapse();
+    expect(test.record(id).releasedAt).toBeDefined();
+    expect(test.removeWorktree).not.toHaveBeenCalled();
+  });
+
+  it("marks a settled worker's session as gone when it is deleted", async () => {
+    const test = reclaiming();
+    const { id, sessionId } = await test.finish();
+    await test.signal({ type: "deleted", sessionId });
+    expect(test.record(id).sessionGone).toBe(true);
+    await test.receive(id);
+    expect(test.clock.delays()).toEqual([]);
+  });
+
+  it("cascades a deleted conductor to safe workers, readers first, keeping unmerged snapshots", async () => {
+    const test = reclaiming();
+    const write = await test.finish("write");
+    const read = await test.finish();
+    test.removeSession.mockImplementation(async (_sessionId, mode) => (mode === "untouched" ? "kept" : "removed"));
+    await test.signal({ type: "deleted", sessionId: "boss" });
+    expect(test.removeSession.mock.calls).toEqual([
+      [read.sessionId, "keep"],
+      [write.sessionId, "untouched", proofOf(write.id)],
+    ]);
+    expect(test.release).toHaveBeenCalledWith(write.sessionId);
+    expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
+    expect(test.coordinator.list()).toEqual([]);
+  });
+
+  it("discards the snapshot of a write worker the cascade could remove", async () => {
+    const test = reclaiming();
+    const { id } = await test.finish("write");
+    await test.signal({ type: "deleted", sessionId: "boss" });
+    expect(test.host.deleteSnapshot).toHaveBeenCalledWith("/repo", id);
+  });
+
+  it("does not cascade to a worker the user wrote to or is looking at", async () => {
+    const test = reclaiming();
+    const first = await test.finish();
+    const second = await test.finish();
+    await test.signal({ type: "user_message", sessionId: first.sessionId });
+    test.viewedSession.mockReturnValue(second.sessionId);
+    await test.signal({ type: "deleted", sessionId: "boss" });
+    expect(test.removeSession).not.toHaveBeenCalled();
+  });
+
+  it("cleans up a conductor's received workers at once and keeps their records and snapshots", async () => {
+    const test = reclaiming();
+    const write = await test.finish("write");
+    const read = await test.finish();
+    await test.receive(write.id);
+    await test.receive(read.id);
+    const unread = await test.finish();
+    const summary = await test.coordinator.reclaimWorkers("boss");
+    expect(summary).toEqual({ sessions: 2, worktrees: 1, kept: 1 });
+    expect(test.confirmCleanup).toHaveBeenCalledWith({ sessions: 2, worktrees: 1, kept: 1 });
+    expect(test.removeSession.mock.calls).toEqual([
+      [read.sessionId, "keep"],
+      [write.sessionId, "lossless", proofOf(write.id)],
+    ]);
+    expect(test.record(write.id)).toMatchObject({ sessionGone: true, worktreeGone: true, snapshot: `snap-${write.id}` });
+    expect(test.record(read.id)).toMatchObject({ sessionGone: true, releasedAt: expect.any(Number) });
+    expect(test.record(unread.id).sessionGone).toBeUndefined();
+    expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
+    await test.signal({ type: "deleted", sessionId: "boss" });
+    expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("keeps a write worker whose worktree could not be removed without loss", async () => {
+    const test = reclaiming();
+    const { id } = await test.finish("write");
+    await test.receive(id);
+    test.removeSession.mockResolvedValue("kept");
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 0, worktrees: 0, kept: 1 });
+    expect(test.record(id).sessionGone).toBeUndefined();
+    expect(test.record(id).worktreeGone).toBeUndefined();
+  });
+
+  it("changes nothing when the cleanup is declined", async () => {
+    const test = reclaiming();
+    const { id } = await test.finish();
+    await test.receive(id);
+    test.confirmCleanup.mockResolvedValue(false);
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 0, worktrees: 0, kept: 0 });
+    expect(test.release).not.toHaveBeenCalled();
+    expect(test.removeSession).not.toHaveBeenCalled();
   });
 });

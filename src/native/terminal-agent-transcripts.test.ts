@@ -192,3 +192,161 @@ describe("TerminalTranscripts codex rollouts", () => {
     ]);
   });
 });
+
+describe("TerminalTranscripts incremental IPC, batching, and per-session polling", () => {
+  it("passes sinceRevision, applies delta upserts and removals, and batches multi-item updates", async () => {
+    const events: unknown[] = [];
+    const seenRevisions: Array<string | undefined> = [];
+    let step = 0;
+    const msg = (id: string, role: "user" | "assistant", content: string) => ({
+      id,
+      kind: "message" as const,
+      sessionId: "s1",
+      role,
+      content,
+      createdAt: "10:00",
+      streaming: false,
+    });
+    const transcripts = new TerminalTranscripts({
+      locate: async () => ({ format: "claude", path: "/home/u/.claude/projects/w/s1.jsonl" }),
+      read: vi.fn(),
+      syncNative: async (_sessionId, _location, sinceRevision) => {
+        seenRevisions.push(sinceRevision);
+        step += 1;
+        if (step === 1) {
+          return { changed: true, revision: "r1", items: [msg("s1:u1", "user", "hi")] };
+        }
+        if (step === 2) {
+          return {
+            changed: true,
+            revision: "r2",
+            delta: true,
+            upserts: [msg("s1:a1", "assistant", "one"), msg("s1:a2", "assistant", "two")],
+            removedIds: [],
+          };
+        }
+        if (step === 3) {
+          return {
+            changed: true,
+            revision: "r3",
+            delta: true,
+            upserts: [msg("s1:a2", "assistant", "two-updated")],
+            removedIds: [],
+          };
+        }
+        return {
+          changed: true,
+          revision: "r4",
+          delta: true,
+          upserts: [],
+          removedIds: ["s1:a1"],
+        };
+      },
+      emit: (event) => events.push(event),
+    });
+
+    await transcripts.page("s1");
+    expect(seenRevisions).toEqual([undefined]);
+
+    const afterBatch = await transcripts.items("s1");
+    expect(seenRevisions).toEqual([undefined, "r1"]);
+    expect(afterBatch.map((item) => item.id)).toEqual(["s1:u1", "s1:a1", "s1:a2"]);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "transcript.synced",
+      sessionId: "s1",
+      revision: "r2#0",
+    });
+
+    events.length = 0;
+    const afterSingle = await transcripts.items("s1");
+    expect(seenRevisions).toEqual([undefined, "r1", "r2"]);
+    expect(afterSingle[2]).toMatchObject({ id: "s1:a2", content: "two-updated" });
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "transcript.appended",
+        item: expect.objectContaining({ id: "s1:a2", content: "two-updated" }),
+        revision: "r3#0",
+      }),
+    ]);
+
+    events.length = 0;
+    const afterRemoval = await transcripts.items("s1");
+    expect(afterRemoval.map((item) => item.id)).toEqual(["s1:u1", "s1:a2"]);
+    expect(events).toEqual([{ type: "transcript.invalidated", sessionId: "s1" }]);
+
+    transcripts.dispose();
+  });
+
+  it("backs off idle sessions independently from active sessions", async () => {
+    vi.useFakeTimers();
+    try {
+      const counts = new Map<string, number>([
+        ["active", 0],
+        ["idle", 0],
+      ]);
+      let activeSeq = 0;
+      const transcripts = new TerminalTranscripts({
+        locate: async (sessionId) => ({ format: "claude", path: `/home/u/.claude/projects/w/${sessionId}.jsonl` }),
+        read: vi.fn(),
+        syncNative: async (sessionId) => {
+          counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1);
+          if (sessionId === "active") {
+            activeSeq += 1;
+            return {
+              changed: true,
+              revision: `r-${activeSeq}`,
+              delta: activeSeq > 1,
+              ...(activeSeq === 1 ? { items: [] } : { upserts: [], removedIds: [] }),
+            };
+          }
+          return { changed: false, revision: "idle-r1" };
+        },
+        emit: () => undefined,
+        pollMs: 100,
+      });
+
+      transcripts.watch(["active", "idle"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(counts.get("active")).toBeGreaterThanOrEqual(8);
+      expect(counts.get("idle")).toBeLessThanOrEqual(4);
+      transcripts.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("syncs multiple due sessions with bounded concurrency", async () => {
+    vi.useFakeTimers();
+    try {
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const completed: string[] = [];
+      const transcripts = new TerminalTranscripts({
+        locate: async (sessionId) => ({ format: "claude", path: `/home/u/.claude/projects/w/${sessionId}.jsonl` }),
+        read: vi.fn(),
+        syncNative: async (sessionId) => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          inFlight -= 1;
+          completed.push(sessionId);
+          return { changed: false, revision: `${sessionId}:r1` };
+        },
+        emit: () => undefined,
+        pollMs: 50,
+        maxSyncConcurrency: 2,
+      });
+
+      transcripts.watch(["s1", "s2", "s3", "s4", "s5", "s6"]);
+      await vi.advanceTimersByTimeAsync(120);
+
+      expect(completed.sort()).toEqual(["s1", "s2", "s3", "s4", "s5", "s6"]);
+      expect(peakInFlight).toBe(2);
+      transcripts.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -728,6 +728,95 @@ describe("TerminalAgentController parity", () => {
     expect(locate).toHaveBeenCalledTimes(1);
   });
 
+  it("backs off failed OMP locate attempts and resets backoff on terminal activity or restart", async () => {
+    let clock = 10_000;
+    const record: TerminalSessionRecord = { id: "terminal-o", title: "omp", workspace: "/work", createdAt: AT, agentKind: "omp" };
+    const locate = vi.fn(async () => undefined);
+    const f = fixture([record], { locateOmpSession: locate, now: () => clock });
+    await expect(f.controller.transcriptLocation("terminal-o")).resolves.toBeUndefined();
+    expect(locate).toHaveBeenCalledTimes(1);
+
+    clock += 1_999;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(1);
+
+    clock += 1;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(2);
+
+    clock += 3_999;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(2);
+
+    clock += 1;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(3);
+
+    clock += 7_999;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(3);
+
+    clock += 1;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(4);
+
+    clock += 14_999;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(4);
+
+    clock += 1;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(5);
+
+    clock += 3_000;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(5);
+
+    f.controller.observeTerminalEvent({ kind: "output", id: "terminal-o", generation: 1, data: "ready" });
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(6);
+
+    clock += 1_000;
+    const plan = await f.controller.prepareLaunch(record);
+    f.controller.observeStart("terminal-o", { generation: 2, attached: false }, plan);
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(7);
+  });
+
+  it("extends OMP locate TTL when a valid transcript path is known and actively receiving updates", async () => {
+    let clock = 50_000;
+    const ompPath = "/home/.omp/agent/sessions/work/active.jsonl";
+    const record: TerminalSessionRecord = { id: "terminal-o", title: "omp", workspace: "/work", createdAt: AT, agentKind: "omp" };
+    const locate = vi.fn(async () => ({ path: ompPath, id: "ref-active" }));
+    const f = fixture([record], { locateOmpSession: locate, now: () => clock });
+    f.files.set(
+      ompPath,
+      line({ type: "session", id: "ref-active", cwd: "/work", timestamp: AT }) +
+        line({ type: "message", id: "m1", timestamp: AT, message: { role: "user", content: "hello" } }),
+    );
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(1);
+
+    clock += 9_000;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(1);
+
+    clock += 2_000;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(2);
+
+    await f.controller.getTranscript("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(2);
+
+    clock += 25_000;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(2);
+
+    clock += 6_000;
+    await f.controller.transcriptLocation("terminal-o");
+    expect(locate).toHaveBeenCalledTimes(3);
+  });
+
   it("recovers a Claude session id from the pid file on startup", async () => {
     const record = claudeRecord("terminal-a", {
       agentSessionRef: "stale",
@@ -1819,5 +1908,36 @@ describe("TerminalAgentController reattached turns", () => {
     await expect(f.controller.sendMessage("terminal-a", message)).resolves.toBe("prompt");
     expect(f.rowOf("terminal-a").status).toBe("idle");
     expect(f.readScreen).not.toHaveBeenCalled();
+  });
+});
+
+describe("TerminalAgentController resubmit", () => {
+  const mark = { generation: 1, seq: 1 };
+
+  it("delegates only for a live terminal and only when the host can resubmit", async () => {
+    const resubmitTerminal = vi.fn(async () => true);
+    const f = fixture([claudeRecord()], { resubmitTerminal });
+    await expect(f.controller.resubmitIfUnchanged("terminal-a", mark)).resolves.toBe(false);
+    await launched(f);
+    await expect(f.controller.resubmitIfUnchanged("terminal-a", mark)).resolves.toBe(true);
+    expect(resubmitTerminal.mock.calls).toEqual([["terminal-a", mark]]);
+
+    const without = fixture([claudeRecord()]);
+    await launched(without);
+    await expect(without.controller.resubmitIfUnchanged("terminal-a", mark)).resolves.toBe(false);
+  });
+
+  it("does not submit into a reattached terminal that is asking", async () => {
+    const resubmitTerminal = vi.fn(async () => true);
+    const f = fixture([claudeRecord("terminal-a", { agentStatus: "waiting" })], {
+      resubmitTerminal,
+      listTerminals: vi.fn(async () => [{ id: "terminal-a", running: true, generation: 3, argv: [] }]),
+      readScreen: async () => ({ lines: CLAUDE_ASKING, generation: 3, outputSeq: 1 }),
+      screenSettleMs: 1,
+    });
+    await f.controller.start();
+    await vi.waitFor(() => expect(f.rowOf("terminal-a").terminalStartup).toBe("needs-answer"));
+    await expect(f.controller.resubmitIfUnchanged("terminal-a", { generation: 3, seq: 0 })).resolves.toBe(false);
+    expect(resubmitTerminal).not.toHaveBeenCalled();
   });
 });

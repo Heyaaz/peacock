@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../backend/types";
 import { setLanguageMode } from "../i18n";
 import { ALL_PROJECTS_ID } from "./project-model";
-import { Sidebar } from "./sidebar";
+import { Sidebar, type SidebarProps } from "./sidebar";
 import type { SidebarDelegations } from "./use-delegations";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -58,7 +58,11 @@ function delegations(overrides: Partial<SidebarDelegations> = {}): SidebarDelega
 
 const noop = () => undefined;
 
-async function draw(sessions: AgentSession[], board: SidebarDelegations | undefined) {
+async function draw(
+  sessions: AgentSession[],
+  board: SidebarDelegations | undefined,
+  extra: Partial<SidebarProps> = {},
+) {
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -88,6 +92,7 @@ async function draw(sessions: AgentSession[], board: SidebarDelegations | undefi
         onRename: noop,
         onDelete: noop,
         ...(board ? { delegations: board } : {}),
+        ...extra,
       }),
     );
   });
@@ -247,5 +252,55 @@ describe("the sidebar with workers", () => {
     expect(container.textContent).toContain("Results not received: 1");
     await openMenu(container, "conductor");
     expect(wakeSwitch(container)!.closest("label")!.textContent).toContain("Resume automatically when a worker finishes");
+  });
+});
+
+describe("finished workers in the sidebar", () => {
+  const sessions = [session({ id: "conductor", orchestrator: true }), session({ id: "worker" })];
+  const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(".session-family-toggle")!;
+  const cleanup = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>('button[aria-label="완료된 일꾼 정리"]');
+  const press = (button: HTMLButtonElement) => act(async () => button.click());
+
+  it("folds them by default, then reveals, collapses and returns", async () => {
+    const container = await draw(sessions, delegations(), { restingWorkers: new Set(["worker"]) });
+    expect(titles(container)).toEqual(["conductor"]);
+    expect(toggle(container).getAttribute("aria-expanded")).toBe("false");
+    expect(toggle(container).textContent).toContain("1");
+    await press(toggle(container));
+    expect(titles(container)).toEqual(["conductor", "worker"]);
+    await press(toggle(container));
+    expect(titles(container)).toEqual(["conductor"]);
+    await press(toggle(container));
+    expect(titles(container)).toEqual(["conductor"]);
+    await press(toggle(container));
+    expect(titles(container)).toEqual(["conductor", "worker"]);
+  });
+
+  it("reclaims in one click and stays disabled until that is over", async () => {
+    let finish: () => void = noop;
+    const onReclaimWorkers = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const onSelect = vi.fn();
+    const container = await draw(sessions, delegations(), {
+      cleanableByConductor: new Map([["conductor", 1]]),
+      onReclaimWorkers,
+      onSelect,
+    });
+    await press(cleanup(container)!);
+    expect(onReclaimWorkers).toHaveBeenCalledExactlyOnceWith("conductor");
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(cleanup(container)!.disabled).toBe(true);
+    await act(async () => finish());
+    expect(cleanup(container)!.disabled).toBe(false);
+  });
+
+  it("offers no cleanup without a handler or anything to clean", async () => {
+    const container = await draw(sessions, delegations(), { onReclaimWorkers: vi.fn() });
+    expect(cleanup(container)).toBeNull();
   });
 });

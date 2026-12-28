@@ -52,7 +52,11 @@ export async function startNativeDelegation(
       ...(terminal ? { terminal } : {}),
     });
     host = made;
-    const active = createDelegationCoordinator({ ...options.coordinator, host: made });
+    const active = createDelegationCoordinator({
+      reclaim: { readGraceMs: 45_000, writeGraceMs: 150_000 },
+      ...options.coordinator,
+      host: made,
+    });
     coordinator = active;
     const detach = await attachDelegationChannel(active, options.channel);
     options.bridge.delegations = {
@@ -60,6 +64,7 @@ export async function startNativeDelegation(
       onChanged: (listener) => active.onChanged(listener),
       autoWake: (conductorSessionId) => active.autoWake(conductorSessionId),
       setAutoWake: (conductorSessionId, enabled) => active.setAutoWake(conductorSessionId, enabled),
+      reclaimWorkers: (conductorSessionId) => active.reclaimWorkers(conductorSessionId),
     };
     return () => {
       detach();

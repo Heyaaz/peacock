@@ -1,5 +1,5 @@
 import type { AgentSession, DelegationBoard } from "./agent-contract.js";
-import { DELEGATION_STATES, isDelegationAgent, type DelegationRecord } from "./delegation.js";
+import { DELEGATION_LIMITS, DELEGATION_STATES, isDelegationAgent, type DelegationRecord } from "./delegation.js";
 
 export interface RemoteDelegationSnapshot {
   records: DelegationRecord[];
@@ -28,7 +28,14 @@ export function toRemoteDelegation(record: DelegationRecord): DelegationRecord {
     ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
     ...(record.settledAt === undefined ? {} : { settledAt: record.settledAt }),
     ...(record.userIntervened ? { userIntervened: true } : {}),
+    ...remoteAttention(record.state, record.attention),
   };
+}
+
+function remoteAttention(state: DelegationRecord["state"], attention: unknown): Pick<DelegationRecord, "attention"> {
+  return state === "needs_user" && typeof attention === "string" && attention
+    ? { attention: attention.slice(0, DELEGATION_LIMITS.attentionLength) }
+    : {};
 }
 
 export function remoteDelegationSnapshot(
@@ -72,12 +79,16 @@ function isRemoteRecord(value: unknown): value is DelegationRecord {
   );
 }
 
+function withRemoteAttention({ attention, ...record }: DelegationRecord): DelegationRecord {
+  return { ...record, ...remoteAttention(record.state, attention) };
+}
+
 export function parseRemoteDelegations(value: unknown): RemoteDelegationSnapshot | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { records, autoWakeOff } = value as { records?: unknown; autoWakeOff?: unknown };
   if (!Array.isArray(records) || !Array.isArray(autoWakeOff)) return undefined;
   return {
-    records: records.filter(isRemoteRecord),
+    records: records.filter(isRemoteRecord).map(withRemoteAttention),
     autoWakeOff: autoWakeOff.filter((id): id is string => typeof id === "string"),
   };
 }

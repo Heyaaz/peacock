@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const TURN_GIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -59,6 +60,77 @@ fn git_error(output: &GitOutput) -> String {
 
 fn count_nul(bytes: &[u8]) -> usize {
     bytes.iter().filter(|byte| **byte == 0).count()
+}
+
+enum UntrackedCheck {
+    WithinLimit,
+    TooLarge,
+}
+
+async fn check_untracked_limit(workspace: &Path) -> Result<UntrackedCheck, String> {
+    let program = crate::native_ops::find_executable("git").ok_or_else(|| "git executable not found".to_string())?;
+    let mut command = Command::new(program);
+    command
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .arg("-C")
+        .arg(workspace)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|error| format!("failed to start git: {error}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "git stdout unavailable".to_string())?;
+    let mut stderr = child.stderr.take();
+    let deadline = tokio::time::Instant::now() + TURN_GIT_TIMEOUT;
+    let mut buffer = [0u8; 16 * 1024];
+    let mut total_bytes = 0usize;
+    let mut total_nuls = 0usize;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err("git timed out".into());
+        }
+        let read = tokio::time::timeout(remaining, stdout.read(&mut buffer))
+            .await
+            .map_err(|_| "git timed out".to_string())?
+            .map_err(|error| format!("git failed: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        total_bytes += read;
+        total_nuls += count_nul(&buffer[..read]);
+        if total_bytes > TURN_LIST_MAX_BYTES || total_nuls > TURN_UNTRACKED_LIMIT {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Ok(UntrackedCheck::TooLarge);
+        }
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let status = tokio::time::timeout(remaining, child.wait())
+        .await
+        .map_err(|_| "git timed out".to_string())?
+        .map_err(|error| format!("git failed: {error}"))?;
+    if !status.success() {
+        let mut err_buf = Vec::new();
+        if let Some(ref mut err) = stderr {
+            let _ = err.take(4096).read_to_end(&mut err_buf).await;
+        }
+        let detail = String::from_utf8_lossy(&err_buf).trim().to_string();
+        return Err(if detail.is_empty() {
+            format!("git exited with code {}", status.code().unwrap_or(-1))
+        } else {
+            detail
+        });
+    }
+    Ok(UntrackedCheck::WithinLimit)
 }
 
 fn valid_tree(value: &str) -> bool {
@@ -156,11 +228,7 @@ pub(crate) async fn turn_snapshot(workspace: &Path) -> Result<Value, String> {
             Some(format!("{}MB", (index_size as f64 / (1024.0 * 1024.0)).round() as u64)),
         ));
     }
-    let listed = git(workspace, &["ls-files", "--others", "--exclude-standard", "-z"], None).await?;
-    if listed.code != 0 {
-        return Err(git_error(&listed));
-    }
-    if listed.stdout.len() > TURN_LIST_MAX_BYTES || count_nul(&listed.stdout) > TURN_UNTRACKED_LIMIT {
+    if matches!(check_untracked_limit(workspace).await?, UntrackedCheck::TooLarge) {
         return Ok(unavailable("too-large", Some(format!("untracked > {TURN_UNTRACKED_LIMIT}"))));
     }
     let directory = turn_temp_dir()?;

@@ -6,8 +6,8 @@ mod tests;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use stores::{Outcome, Status};
 use tauri::{AppHandle, WebviewWindow};
 
@@ -23,6 +23,79 @@ const EARLIER_ITEMS: [&str; 4] = [
 const SESSION_ITEMS: &[&str] = &["ompSessions", "antigravitySessions", "terminalSessions"];
 
 static DEFERRED_BY: Mutex<Option<u32>> = Mutex::new(None);
+static STARTUP_GATE: LazyLock<Arc<StartupGate>> = LazyLock::new(|| Arc::new(StartupGate::new()));
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatePhase {
+    Idle,
+    Running,
+    Done,
+}
+
+struct StartupGate {
+    phase: Mutex<GatePhase>,
+    ready: Condvar,
+}
+
+impl StartupGate {
+    fn new() -> Self {
+        Self {
+            phase: Mutex::new(GatePhase::Idle),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn begin(&self) -> bool {
+        let mut phase = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        if *phase == GatePhase::Running {
+            return false;
+        }
+        *phase = GatePhase::Running;
+        true
+    }
+
+    fn finish(&self) {
+        let mut phase = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        *phase = GatePhase::Done;
+        self.ready.notify_all();
+    }
+
+    fn mark_ready(&self) {
+        let mut phase = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        if *phase != GatePhase::Running {
+            *phase = GatePhase::Done;
+            self.ready.notify_all();
+        }
+    }
+
+    fn wait(&self) {
+        let guard = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        drop(
+            self.ready
+                .wait_while(guard, |phase| *phase == GatePhase::Running)
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+    }
+
+    fn wait_timeout(&self, timeout: Duration) -> bool {
+        let guard = self.phase.lock().unwrap_or_else(|error| error.into_inner());
+        let (guard, _) = self
+            .ready
+            .wait_timeout_while(guard, timeout, |phase| *phase == GatePhase::Running)
+            .unwrap_or_else(|error| error.into_inner());
+        *guard != GatePhase::Running
+    }
+}
+
+struct GateGuard {
+    gate: Arc<StartupGate>,
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        self.gate.finish();
+    }
+}
 
 struct Item {
     name: &'static str,
@@ -365,6 +438,21 @@ pub fn electron_pid(_legacy: &Path) -> Option<u32> {
     None
 }
 
+fn pending_items(legacy: &Path, marker: &Marker) -> Vec<&'static Item> {
+    ITEMS
+        .iter()
+        .filter(|item| !marker.done(item.name) && item.has_source(legacy))
+        .collect()
+}
+
+fn needs_import(legacy: &Path, target: &Path) -> bool {
+    if !legacy.is_dir() || legacy == target {
+        return false;
+    }
+    let marker = Marker::load(target);
+    !pending_items(legacy, &marker).is_empty()
+}
+
 pub fn import(
     legacy: &Path,
     target: &Path,
@@ -375,10 +463,7 @@ pub fn import(
         return Ok(Run::Idle);
     }
     let mut marker = Marker::load(target);
-    let pending: Vec<&Item> = ITEMS
-        .iter()
-        .filter(|item| !marker.done(item.name) && item.has_source(legacy))
-        .collect();
+    let pending = pending_items(legacy, &marker);
     if pending.is_empty() {
         return Ok(Run::Idle);
     }
@@ -425,22 +510,13 @@ fn set_deferred_by(pid: Option<u32>) {
     }
 }
 
-pub fn run_on_startup(app: &AppHandle) {
-    if std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some() {
-        return;
-    }
-    let Some(legacy) = legacy_directory() else {
-        return;
-    };
-    let target = match crate::native_app_data(app) {
-        Ok(target) => target,
-        Err(error) => {
-            eprintln!("legacy data import skipped: {error}");
-            return;
-        }
-    };
+fn run_import_once(
+    legacy: &Path,
+    target: &Path,
+    running: &dyn Fn(&Path) -> Option<u32>,
+) {
     set_deferred_by(None);
-    match import(&legacy, &target, now_ms(), &electron_pid) {
+    match import(legacy, target, now_ms(), running) {
         Ok(Run::Idle) => {}
         Ok(Run::Deferred { pid }) => {
             set_deferred_by(Some(pid));
@@ -457,6 +533,59 @@ pub fn run_on_startup(app: &AppHandle) {
         ),
         Err(error) => eprintln!("legacy data import failed: {error}"),
     }
+}
+
+fn spawn_startup_import(
+    gate: Arc<StartupGate>,
+    legacy: PathBuf,
+    target: PathBuf,
+    running: fn(&Path) -> Option<u32>,
+) -> bool {
+    if !needs_import(&legacy, &target) {
+        set_deferred_by(None);
+        gate.mark_ready();
+        return false;
+    }
+    if !gate.begin() {
+        return false;
+    }
+    let worker_gate = Arc::clone(&gate);
+    let spawned = std::thread::Builder::new()
+        .name("peacock-legacy-import".into())
+        .spawn(move || {
+            let _guard = GateGuard { gate: worker_gate };
+            run_import_once(&legacy, &target, &running);
+        });
+    if let Err(error) = spawned {
+        eprintln!("legacy data import thread failed: {error}");
+        gate.finish();
+        return false;
+    }
+    true
+}
+
+pub fn wait_for_startup_timeout(timeout: Duration) -> bool {
+    STARTUP_GATE.wait_timeout(timeout)
+}
+
+pub fn run_on_startup(app: &AppHandle) {
+    if std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some() {
+        STARTUP_GATE.mark_ready();
+        return;
+    }
+    let Some(legacy) = legacy_directory() else {
+        STARTUP_GATE.mark_ready();
+        return;
+    };
+    let target = match crate::native_app_data(app) {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("legacy data import skipped: {error}");
+            STARTUP_GATE.mark_ready();
+            return;
+        }
+    };
+    spawn_startup_import(Arc::clone(&STARTUP_GATE), legacy, target, electron_pid);
 }
 
 pub fn info(legacy: Option<&Path>, target: &Path, deferred: Option<u32>) -> Value {
@@ -510,10 +639,124 @@ pub fn info(legacy: Option<&Path>, target: &Path, deferred: Option<u32>) -> Valu
 }
 
 #[tauri::command]
-pub fn native_legacy_info(window: WebviewWindow, app: AppHandle) -> Result<Value, String> {
+pub async fn native_legacy_info(window: WebviewWindow, app: AppHandle) -> Result<Value, String> {
     if window.label() != crate::lifecycle::MAIN_WINDOW {
         return Err("This command is only available from the main window".into());
     }
     let target = crate::native_app_data(&app)?;
-    Ok(info(legacy_directory().as_deref(), &target, deferred_by()))
+    let gate = Arc::clone(&STARTUP_GATE);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.wait();
+        info(legacy_directory().as_deref(), &target, deferred_by())
+    })
+    .await
+    .map_err(|error| format!("legacy info unavailable: {error}"))
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct Scratch {
+        root: PathBuf,
+        legacy: PathBuf,
+        target: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "peacock-legacy-async-{label}-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let legacy = root.join("Peacock");
+            let target = root.join("dev.peacock.native");
+            fs::create_dir_all(&legacy).unwrap();
+            fs::create_dir_all(&target).unwrap();
+            Self {
+                root,
+                legacy,
+                target,
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn no_electron(_: &Path) -> Option<u32> {
+        None
+    }
+
+    #[test]
+    fn fast_path_skips_background_thread_when_already_migrated_or_empty() {
+        let scratch = Scratch::new("fast");
+        let gate = Arc::new(StartupGate::new());
+        assert!(!spawn_startup_import(
+            Arc::clone(&gate),
+            scratch.legacy.clone(),
+            scratch.target.clone(),
+            no_electron,
+        ));
+        assert!(gate.wait_timeout(Duration::from_millis(50)));
+        assert!(!scratch.target.join(MARKER).exists());
+    }
+
+    #[test]
+    fn pending_migration_runs_in_background_and_suppresses_duplicates() {
+        let scratch = Scratch::new("bg");
+        fs::write(
+            scratch.legacy.join("agent-control-settings.json"),
+            "{\"language\":\"ko\"}",
+        )
+        .unwrap();
+        let gate = Arc::new(StartupGate::new());
+        assert!(spawn_startup_import(
+            Arc::clone(&gate),
+            scratch.legacy.clone(),
+            scratch.target.clone(),
+            no_electron,
+        ));
+        assert!(gate.wait_timeout(Duration::from_secs(5)));
+        assert_eq!(
+            fs::read_to_string(scratch.target.join("preferences.json")).unwrap(),
+            "{\"language\":\"ko\"}"
+        );
+        assert!(scratch.target.join(MARKER).exists());
+        assert!(!spawn_startup_import(
+            Arc::clone(&gate),
+            scratch.legacy.clone(),
+            scratch.target.clone(),
+            no_electron,
+        ));
+    }
+
+    #[test]
+    fn startup_gate_blocks_duplicate_launch_while_running() {
+        let scratch = Scratch::new("dup");
+        fs::write(
+            scratch.legacy.join("agent-control-settings.json"),
+            "{\"language\":\"en\"}",
+        )
+        .unwrap();
+        let gate = Arc::new(StartupGate::new());
+        assert!(gate.begin());
+        assert!(!spawn_startup_import(
+            Arc::clone(&gate),
+            scratch.legacy.clone(),
+            scratch.target.clone(),
+            no_electron,
+        ));
+        assert!(!gate.wait_timeout(Duration::from_millis(20)));
+        gate.finish();
+        assert!(gate.wait_timeout(Duration::from_millis(50)));
+    }
 }
