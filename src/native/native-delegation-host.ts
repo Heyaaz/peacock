@@ -22,7 +22,7 @@ import {
   type DelegationSignal,
 } from "./native-delegation";
 import { verifyDelegationWorktree, type WorktreeProof } from "./native-delegation-reclaim";
-import { nativeGit, type NativeGitRunner, type SessionWorktreeRemoval } from "./native-session-worktree";
+import { delegationWorktreeRemains, nativeGit, type NativeGitRunner, type SessionWorktreeRemoval } from "./native-session-worktree";
 import type { AcpAvailability } from "./tauri-acp-process";
 import { isAntigravityAcpSessionId, isGjcAcpSessionId } from "./tauri-acp-store";
 
@@ -42,6 +42,7 @@ export interface DelegationAdapter {
   interrupt(sessionId: string): Promise<boolean>;
   terminate(sessionId: string): Promise<void>;
   release?(sessionId: string): Promise<boolean>;
+  missing?(sessionId: string): Promise<boolean>;
   inspect(sessionId: string, session: AgentSession | undefined): Promise<DelegationSessionState>;
   planMode?(session: AgentSession): boolean;
   interrupted(sessionId: string): boolean;
@@ -366,6 +367,8 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
       if (!adapter?.release) return false;
       return adapter.release(sessionId);
     },
+    sessionMissing: async (sessionId) => (await owner(sessionId)?.missing?.(sessionId)) ?? false,
+    worktreeRemains: (proof) => delegationWorktreeRemains(options.gitRunner ?? nativeGit, proof),
     ...(options.viewedSession ? { viewedSession: options.viewedSession } : {}),
     ...(options.confirmCleanup ? { confirmCleanup: options.confirmCleanup } : {}),
     ...(bridge.deleteSession

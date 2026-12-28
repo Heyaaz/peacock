@@ -165,6 +165,17 @@ export async function planWorktreeRemoval(
   }
 }
 
+export async function delegationWorktreeRemains(
+  git: NativeGitRunner,
+  proof: { workspace: string; repository: string; branch: string },
+): Promise<boolean> {
+  const listed = parseWorktreeList(await git(proof.repository, ["worktree", "list", "--porcelain"]));
+  const target = resolvePosixPath(proof.workspace);
+  if (listed.some((entry) => !entry.prunable && resolvePosixPath(entry.path) === target)) return true;
+  const ref = `refs/heads/${proof.branch}`;
+  return (await git(proof.repository, ["for-each-ref", "--format=%(refname)", ref])).trim() !== "";
+}
+
 export async function removeSessionWorktree(
   git: NativeGitRunner,
   plan: WorktreeRemovalPlan,

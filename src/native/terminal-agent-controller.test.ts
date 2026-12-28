@@ -1386,6 +1386,14 @@ describe("TerminalAgentController delegation launch", () => {
     expect(f.options.killTerminal).not.toHaveBeenCalled();
   });
 
+  it("calls a session missing only once the sessions could be loaded", async () => {
+    const loaded = fixture([claudeRecord()], { ready: async () => undefined });
+    expect(await loaded.controller.sessionMissing("terminal-a")).toBe(false);
+    expect(await loaded.controller.sessionMissing("terminal-gone")).toBe(true);
+    const failed = fixture([], { ready: async () => Promise.reject(new Error("store failed")) });
+    await expect(failed.controller.sessionMissing("terminal-a")).rejects.toThrow("store failed");
+  });
+
   it("reports the conductor on its row", () => {
     const f = fixture([{ ...claudeRecord(), orchestrator: true } as TerminalAgentRecord, claudeRecord("terminal-b")]);
     expect(f.rowOf("terminal-a").orchestrator).toBe(true);

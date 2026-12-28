@@ -560,6 +560,32 @@ describe("native delegation host", () => {
       made.coordinator.dispose();
     });
 
+    it("asks the session's own adapter whether it is missing, and git what is left of its worktree", async () => {
+      const missing = vi.fn(async (sessionId: string) => sessionId === "terminal-gone");
+      const gitRunner = vi.fn(async (_cwd: string, args: readonly string[]) =>
+        args[0] === "for-each-ref" ? "refs/heads/peacock/delegate-dlg-1\n" : "",
+      );
+      const host = createNativeDelegationHost({
+        bridge: { onEvent: () => () => undefined } as never,
+        terminal: { owns: (sessionId: string) => sessionId.startsWith("terminal-"), missing } as never,
+        gitRunner,
+        invokeNative: async () => ({}),
+      });
+      expect(await host.sessionMissing!("terminal-gone")).toBe(true);
+      expect(await host.sessionMissing!("terminal-1")).toBe(false);
+      expect(await host.sessionMissing!("unowned")).toBe(false);
+      expect(missing).toHaveBeenCalledTimes(2);
+      const proof = {
+        id: "dlg-1",
+        workspace: "/repo.gajae-worktrees/delegate-dlg-1",
+        repository: "/repo",
+        branch: "peacock/delegate-dlg-1",
+        baseCommit: "aaa",
+      };
+      expect(await host.worktreeRemains!(proof)).toBe(true);
+      host.dispose();
+    });
+
     it("deletes an orphaned worker session when its worktree is already gone", async () => {
       const worktree = {
         sourceWorkspace: "/repo",

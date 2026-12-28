@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentSession, ManagedWorktree } from "../../shared/agent-contract";
 import {
   SessionWorktreeRemoval,
+  delegationWorktreeRemains,
   discardNativeSessionWorktree,
   isPeacockWorktree,
   planWorktreeRemoval,
@@ -69,6 +70,20 @@ describe("native session worktree removal", () => {
         "세션은 지우기로 했습니다. 남겨 두기를 고르면 worktree와 브랜치는 그대로 둡니다.",
       ].join("\n"),
     });
+  });
+
+  it("tells whether a delegation left a worktree or a branch behind", async () => {
+    const proof = { workspace: WORKTREE.path, repository: "/repo", branch: WORKTREE.branch };
+    const list = "/repo worktree list --porcelain";
+    const refs = "/repo for-each-ref --format=%(refname) refs/heads/peacock/a";
+    const remains = (overrides: Record<string, string | Error>) =>
+      delegationWorktreeRemains(fakeGit(overrides).git, proof);
+    const main = "worktree /repo\nHEAD 1111\nbranch refs/heads/main\n";
+    expect(await remains({})).toBe(true);
+    expect(await remains({ [list]: main })).toBe(false);
+    expect(await remains({ [list]: main, [refs]: "refs/heads/peacock/a\n" })).toBe(true);
+    expect(await remains({ [list]: `${LISTING.trimEnd()}\nprunable gitdir file points to non-existent location\n` })).toBe(false);
+    await expect(remains({ [list]: new Error("not a repository") })).rejects.toThrow("not a repository");
   });
 
   it("only treats folders beside the repository as Peacock worktrees", () => {

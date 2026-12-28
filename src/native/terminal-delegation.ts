@@ -730,6 +730,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
   return {
     reportsTurns: true,
     owns: (sessionId) => isTerminalSessionId(sessionId),
+    missing: (sessionId) => agents.sessionMissing(sessionId),
     available: async (agent: DelegationAgent) => {
       if (agent !== "claude" && agent !== "codex") return { available: false, reason: "터미널에서 지원하지 않는 에이전트입니다" };
       await agents.start();

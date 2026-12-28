@@ -572,6 +572,11 @@ export class TerminalAgentController {
     return rows;
   }
 
+  async sessionMissing(sessionId: string): Promise<boolean> {
+    await this.options.ready?.();
+    return this.options.get(sessionId) === undefined;
+  }
+
   hiddenFromRemote(sessionId: string): boolean {
     const record = this.options.get(sessionId);
     return record !== undefined && (record.agentKind ?? "shell") === "shell";

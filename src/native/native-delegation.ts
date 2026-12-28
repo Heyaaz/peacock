@@ -166,6 +166,8 @@ export interface DelegationHost extends DelegationGit {
     proof?: WorktreeProof,
   ): Promise<"removed" | "kept">;
   removeWorktree?(sessionId: string, proof: WorktreeProof): Promise<"removed" | "kept">;
+  sessionMissing?(sessionId: string): Promise<boolean>;
+  worktreeRemains?(proof: WorktreeProof): Promise<boolean>;
   confirmCleanup?(summary: WorkerCleanupSummary): Promise<boolean>;
 }
 
@@ -665,6 +667,36 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
   };
 
+  const worktreeLeft = async (record: DelegationRecord): Promise<boolean> => {
+    if (record.access !== "write" || record.worktreeGone) return false;
+    const proof = worktreeProof(record);
+    return !proof || !host.worktreeRemains || (await host.worktreeRemains(proof));
+  };
+
+  const settleMissingSessions = async (conductorSessionId?: string): Promise<Set<string>> => {
+    const stranded = new Set<string>();
+    if (!host.sessionMissing) return stranded;
+    for (const record of [...records.values()]) {
+      const { id, sessionId } = record;
+      if (!sessionId || record.sessionGone || record.unconfirmed || !isDelegationSettled(record.state)) continue;
+      if (conductorSessionId !== undefined && record.conductorSessionId !== conductorSessionId) continue;
+      let missing = false;
+      try {
+        missing = await host.sessionMissing(sessionId);
+        if (!missing) continue;
+        if (await worktreeLeft(record)) stranded.add(id);
+        else {
+          cancelReclaim(id);
+          amend(id, { sessionGone: true, ...(record.access === "write" ? { worktreeGone: true } : {}) });
+        }
+      } catch (error) {
+        if (missing) stranded.add(id);
+        console.error("Delegated worker session could not be checked", error);
+      }
+    }
+    return stranded;
+  };
+
   const autoReclaim = async (id: string, token: symbol): Promise<void> => {
     const current = (): (DelegationRecord & { sessionId: string }) | undefined => {
       const record = records.get(id);
@@ -1156,6 +1188,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
           scheduleWake(sessionId);
         schedulePrune();
         publish();
+        track(settleMissingSessions());
       })().catch((error: unknown) => {
         loaded = undefined;
         throw error;
@@ -1549,10 +1582,12 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     await load();
     const nothing = { sessions: 0, worktrees: 0, kept: 0 };
     if (!host.removeSession) return nothing;
+    const stranded = await settleMissingSessions(conductorSessionId);
     const remaining = list().filter(
       (record) => record.conductorSessionId === conductorSessionId && record.sessionId && !record.sessionGone,
     );
     const candidates = remaining
+      .filter((record) => !stranded.has(record.id))
       .filter(cleanable)
       .sort((left, right) => Number(left.access === "write") - Number(right.access === "write"));
     const excluded = remaining.length - candidates.length;
