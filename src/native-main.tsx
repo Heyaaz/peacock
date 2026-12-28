@@ -205,7 +205,7 @@ const [appVersion, nativePlatform, loaded] = await Promise.all([
       startNativeDelegation({
         bridge,
         routed: routedBridge,
-        listAgents: () => terminalBridge.listAgents(),
+        findAgent: (kind) => terminalBridge.findAgent(kind),
         host: {
           agentPreferences: async () => (await settingsBridge.getPreferences()).agents,
           viewedSession: () => viewedSessionId,

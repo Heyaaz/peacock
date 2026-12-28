@@ -445,7 +445,7 @@ describe("a delegated worker at the trust screen", () => {
         agents: f.controller,
         createSession: async () => f.row(),
         getTranscript: async () => [],
-        listAgents: async () => [],
+        findAgent: async (kind) => ({ id: kind, name: kind, installed: false }),
       },
       timing: { pollMs: 5, startupNoticeMs: 10, acceptMs: 60_000 },
       log: () => undefined,

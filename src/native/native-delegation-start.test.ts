@@ -129,7 +129,7 @@ async function setup(overrides: Partial<NativeDelegationStartOptions> = {}, star
   const stop = await startNativeDelegation({
     bridge,
     routed,
-    listAgents: async () => [{ id: "omp", name: "omp", installed: true }] as never,
+    findAgent: async (kind) => ({ id: kind, name: kind, installed: true }),
     host: { invokeNative },
     coordinator: { deleteStore: async () => undefined },
     channel: {

@@ -1,4 +1,4 @@
-import type { DelegationBoard } from "../../shared/agent-contract";
+import type { AgentKindId, DelegationBoard } from "../../shared/agent-contract";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import {
   attachDelegationChannel,
@@ -20,7 +20,7 @@ import { createOmpDelegationAdapter, type OmpDelegationBridge } from "./omp-dele
 export interface NativeDelegationStartOptions {
   bridge: OmpDelegationBridge & { delegations?: DelegationBoard };
   routed: DelegationBridge;
-  listAgents(): Promise<AgentAvailability[]>;
+  findAgent(kind: AgentKindId): Promise<AgentAvailability>;
   terminal?: (shared: Pick<Required<NativeDelegationHostOptions>, "composerInput">) => DelegationAdapter | Promise<DelegationAdapter>;
   host?: Omit<NativeDelegationHostOptions, "bridge" | "terminal" | "omp">;
   coordinator?: Omit<DelegationCoordinatorOptions, "host">;
@@ -41,8 +41,8 @@ export async function startNativeDelegation(
     const omp = createOmpDelegationAdapter({
       bridge: options.bridge,
       available: async () => {
-        const found = (await options.listAgents()).find((agent) => agent.id === "omp");
-        return found?.installed ? { available: true } : { available: false, ...(found?.reason ? { reason: found.reason } : {}) };
+        const found = await options.findAgent("omp");
+        return found.installed ? { available: true } : { available: false, ...(found.reason ? { reason: found.reason } : {}) };
       },
     });
     const made = createNativeDelegationHost({

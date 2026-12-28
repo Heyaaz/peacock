@@ -37,6 +37,71 @@ describe("createTauriTerminalBridge", () => {
     expect(agents.find((agent) => agent.id === "gjc")).toMatchObject({ installed: false });
   });
 
+  describe("looking for one agent", () => {
+    function setup() {
+      let clock = 0;
+      let executable: string | undefined;
+      const installed = new Set(["claude", "codex", "omp"]);
+      const programVersion = vi.fn(async (_program: string) => "2.1.400");
+      const bridge = createTauriTerminalBridge(async () => preferences(executable), {
+        findExecutable: async (name) => (installed.has(name) ? `/bin/${name}` : null),
+        programVersion,
+        now: () => new Date(clock),
+      });
+      return {
+        bridge,
+        installed,
+        programVersion,
+        pass: (ms: number) => {
+          clock += ms;
+        },
+        configure: (path: string) => {
+          executable = path;
+        },
+      };
+    }
+
+    it("runs each program once however many ask together", async () => {
+      const { bridge, programVersion } = setup();
+      const found = await Promise.all([
+        bridge.findAgent("claude"),
+        bridge.findAgent("codex"),
+        bridge.findAgent("omp"),
+        bridge.listAgents(),
+      ]);
+      expect(found[0]).toMatchObject({ id: "claude", installed: true, binary: "/bin/claude" });
+      expect(programVersion).toHaveBeenCalledTimes(3);
+    });
+
+    it("answers from the last look at once and looks again behind it", async () => {
+      const { bridge, programVersion, pass } = setup();
+      await bridge.findAgent("claude");
+      pass(60_000);
+      programVersion.mockReset();
+      const gate = Promise.withResolvers<string>();
+      programVersion.mockImplementation(() => gate.promise);
+      expect(await bridge.findAgent("claude")).toMatchObject({ version: "2.1.400" });
+      expect(await bridge.findAgent("claude")).toMatchObject({ version: "2.1.400" });
+      await vi.waitFor(() => expect(programVersion).toHaveBeenCalledTimes(3));
+      gate.resolve("2.2.0");
+      await vi.waitFor(async () => expect(await bridge.findAgent("claude")).toMatchObject({ version: "2.2.0" }));
+    });
+
+    it("looks first when the last look is old, missed the agent or used another program", async () => {
+      const { bridge, installed, programVersion, pass, configure } = setup();
+      expect(await bridge.findAgent("gjc")).toMatchObject({ installed: false });
+      installed.add("gjc");
+      pass(6_000);
+      expect(await bridge.findAgent("gjc")).toMatchObject({ installed: true });
+      configure("/custom/omp");
+      pass(6_000);
+      expect(await bridge.findAgent("omp")).toMatchObject({ binary: "/custom/omp" });
+      pass(10 * 60_000);
+      programVersion.mockImplementation(async () => "3.0.0");
+      expect(await bridge.findAgent("claude")).toMatchObject({ version: "3.0.0" });
+    });
+  });
+
   it("forwards sinceRevision and parses incremental transcript deltas from native sync", async () => {
     const syncCalls: Record<string, unknown>[] = [];
     const invokeNative = vi.fn(async (command: string, args?: Record<string, unknown>) => {

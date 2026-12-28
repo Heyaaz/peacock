@@ -138,6 +138,7 @@ export interface TauriTerminalOptions {
 export interface TauriTerminalBridge extends TerminalDesktopBridge {
   readonly agents: TerminalAgentController;
   createSession(input: TerminalSessionCreateRequest): Promise<AgentSession>;
+  findAgent(kind: AgentKindId): Promise<AgentAvailability>;
   getTranscript(sessionId: string): Promise<TranscriptItem[]>;
   sendFirstMessage(sessionId: string, input: MessageInput): Promise<MessageDelivery>;
   openRemoteTerminal(context: RemoteTerminalCreationContext): Promise<{ sessionId: string; machineId: string }>;
@@ -149,6 +150,7 @@ const HOOK_EVENT_NAME = "terminal:hook";
 const TERMINAL_HOST_SELECTOR = ".terminal-pane__host";
 const MACHINE_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const REPLAY_LIMIT = 512 * 1024;
+const RECENT_AGENTS_MS = 10 * 60_000;
 const BACKGROUND_COLS = 120;
 const BACKGROUND_ROWS = 30;
 const FIRST_MESSAGE_READY_MS = 15_000;
@@ -602,14 +604,25 @@ export function createTauriTerminalBridge(
       }
     : undefined;
 
-  let cached: { at: number; agents: AgentAvailability[] } | undefined;
+  let cached: { at: number; agents: AgentAvailability[]; executables: string } | undefined;
+  let detecting: Promise<AgentAvailability[]> | undefined;
+
+  async function configuredExecutables(): Promise<Map<AgentKindId, string>> {
+    const preferences = await getPreferences().catch(() => undefined);
+    return new Map(
+      AGENT_CATALOG.flatMap((entry) => {
+        const configured = preferences?.agents?.[entry.id]?.executable?.trim();
+        return configured ? [[entry.id, configured] as const] : [];
+      }),
+    );
+  }
 
   async function detect(): Promise<AgentAvailability[]> {
-    const preferences = await getPreferences().catch(() => undefined);
-    return Promise.all(
+    const executables = await configuredExecutables();
+    const agents = await Promise.all(
       AGENT_CATALOG.map(async (entry): Promise<AgentAvailability> => {
         if (entry.binaries.length === 0) return { id: entry.id, name: entry.name, installed: true };
-        const configured = preferences?.agents?.[entry.id]?.executable?.trim();
+        const configured = executables.get(entry.id);
         if (configured) {
           const output = await programVersion(configured, [...entry.versionArgs]);
           if (output === null) {
@@ -657,13 +670,30 @@ export function createTauriTerminalBridge(
         return { id: entry.id, name: entry.name, installed: false, reason: "설치되어 있지 않습니다" };
       }),
     );
+    cached = { at: now().getTime(), agents, executables: JSON.stringify([...executables]) };
+    return agents;
+  }
+
+  function refreshAgents(): Promise<AgentAvailability[]> {
+    detecting ??= detect().finally(() => {
+      detecting = undefined;
+    });
+    return detecting;
   }
 
   async function listAgentsCached(): Promise<AgentAvailability[]> {
     if (cached && now().getTime() - cached.at < cacheMs) return cached.agents;
-    const agents = await detect();
-    cached = { at: now().getTime(), agents };
-    return agents;
+    return refreshAgents();
+  }
+
+  async function recentAgent(kind: AgentKindId): Promise<AgentAvailability | undefined> {
+    const known = cached;
+    if (!known || now().getTime() - known.at >= RECENT_AGENTS_MS) return undefined;
+    const found = known.agents.find((agent) => agent.id === kind);
+    if (!found?.installed || JSON.stringify([...(await configuredExecutables())]) !== known.executables) return undefined;
+    if (now().getTime() - known.at >= cacheMs)
+      void refreshAgents().catch((error: unknown) => console.error("terminal sessions: could not look for agents", error));
+    return found;
   }
 
   let records: TerminalSessionRecord[] = [];
@@ -780,7 +810,9 @@ export function createTauriTerminalBridge(
     }).catch((error: unknown) => console.error("terminal sessions: could not save the agent status", error));
   }
 
-  async function detectAgent(kind: AgentKindId): Promise<AgentAvailability> {
+  async function findAgent(kind: AgentKindId): Promise<AgentAvailability> {
+    const recent = await recentAgent(kind);
+    if (recent) return recent;
     const agents = await listAgentsCached();
     return (
       agents.find((candidate) => candidate.id === kind) ?? {
@@ -797,7 +829,7 @@ export function createTauriTerminalBridge(
     list: () => records,
     reportAgentSession,
     reportStatus,
-    detect: detectAgent,
+    detect: findAgent,
     writeTerminal: async (sessionId, data) => {
       try {
         await invokeNative("terminal_write", { id: sessionId, data });
@@ -1703,7 +1735,7 @@ export function createTauriTerminalBridge(
         throw new Error("Session worktree must be the session workspace");
     }
     if (agentKind !== "shell") {
-      const agent = await detectAgent(agentKind);
+      const agent = await findAgent(agentKind);
       if (!agent.installed) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
     }
     const made =
@@ -2055,6 +2087,7 @@ export function createTauriTerminalBridge(
     deleteSession,
     killBackground,
     listAgents,
+    findAgent,
     pathForFile(file: File): string {
       const dropped = droppedFiles.get(file);
       if (dropped !== undefined) return dropped;

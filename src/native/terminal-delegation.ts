@@ -39,7 +39,7 @@ export interface TerminalDelegationTiming {
 }
 
 export interface TerminalDelegationOptions {
-  terminal: Pick<TauriTerminalBridge, "createSession" | "getTranscript" | "listAgents" | "agents">;
+  terminal: Pick<TauriTerminalBridge, "createSession" | "getTranscript" | "findAgent" | "agents">;
   composerInput?: (sessionId: string) => DelegationInputState;
   timing?: Partial<TerminalDelegationTiming>;
   now?: () => number;
@@ -772,8 +772,8 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     available: async (agent: DelegationAgent) => {
       if (agent !== "claude" && agent !== "codex") return { available: false, reason: "터미널에서 지원하지 않는 에이전트입니다" };
       await agents.start();
-      const found = (await terminal.listAgents()).find((entry) => entry.id === agent);
-      if (!found?.installed) return { available: false, reason: found?.reason ?? "설치되어 있지 않습니다" };
+      const found = await terminal.findAgent(agent);
+      if (!found.installed) return { available: false, reason: found.reason ?? "설치되어 있지 않습니다" };
       return agents.hooksListening() ? { available: true } : { available: false, reason: "에이전트 훅을 시작하지 못했습니다" };
     },
     createSession: async (request: DelegationSessionRequest) => {
