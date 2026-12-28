@@ -588,7 +588,33 @@ pub(super) async fn run_command_limited(
 
 
 pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
-    find_executable_for(name, std::env::var_os("HOME").map(PathBuf::from))
+    let found = find_executable_for(name, std::env::var_os("HOME").map(PathBuf::from));
+    if cfg!(target_os = "macos") && name == "git" && found.as_deref() == Some(Path::new("/usr/bin/git")) {
+        return developer_git().or(found);
+    }
+    found
+}
+
+fn developer_git() -> Option<PathBuf> {
+    static RESOLVED: std::sync::Mutex<Option<Option<PathBuf>>> = std::sync::Mutex::new(None);
+    let mut resolved = RESOLVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = resolved.as_ref() {
+        if known.as_deref().is_none_or(crate::is_executable_file) {
+            return known.clone();
+        }
+    }
+    let found = std::process::Command::new("/usr/bin/xcrun")
+        .args(["--find", "git"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| PathBuf::from(text.trim()))
+        .filter(|path| path.is_absolute() && crate::is_executable_file(path));
+    *resolved = Some(found.clone());
+    found
 }
 
 pub(super) fn find_executable_for(name: &str, home: Option<PathBuf>) -> Option<PathBuf> {

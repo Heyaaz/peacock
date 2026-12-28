@@ -978,6 +978,7 @@ impl Call {
                 self.config.reply_timeout.min(left.max(self.config.list_budget))
             };
             let request_id = format!("{}-{round}", self.request_id);
+            let asked = Instant::now();
             let sleep_for = match socket_call(
                 &mut self.client,
                 &self.config,
@@ -995,7 +996,9 @@ impl Call {
                     if ready {
                         break;
                     }
-                    if changed {
+                    if hold_ms > 0 && asked.elapsed() >= Duration::from_millis(hold_ms / 2) {
+                        Duration::ZERO
+                    } else if changed {
                         poll_delay = initial_poll
                             .saturating_mul(2)
                             .min(self.config.poll_interval);
@@ -1511,6 +1514,38 @@ mod tests {
         let status = first_of(&requests, "status");
         assert_eq!(status["args"]["ids"], json!(["dlg-1"]));
         assert_eq!(ack["args"], json!({"seen": {"dlg-1": 0}, "waitId": status["args"]["waitId"]}));
+    }
+
+    #[test]
+    fn a_wait_asks_again_at_once_after_a_held_answer() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let answered = Arc::new(Mutex::new(Vec::<(Instant, Instant)>::new()));
+        let seen = answered.clone();
+        fake_server(&socket, move |request, index| {
+            let asked = Instant::now();
+            if request["tool"] == "status" && index == 0 {
+                thread::sleep(Duration::from_millis(request["args"]["holdMs"].as_u64().unwrap()));
+            }
+            lock(&seen).push((asked, Instant::now()));
+            json!({"result": {"ready": index > 0, "results": [{"id": "dlg-1", "state": "running", "seq": 0}]}})
+        });
+        let mut call = Call {
+            config: ShimConfig { poll_interval: Duration::from_millis(800), ..quick_config(socket, token_file) },
+            cancelled: CancelFlag::new(),
+            request_id: "r".into(),
+            client: None,
+        };
+        call.config.reply_timeout = Duration::from_secs(20);
+        let mut calls = lock(&answered).len();
+        assert_eq!(calls, 0);
+        let waiting = thread::spawn(move || call.wait(&json!({"ids": ["dlg-1"], "timeoutSec": 16})));
+        let (value, _) = waiting.join().unwrap().unwrap();
+        assert!(value["content"][0]["text"].as_str().unwrap().contains("\"timedOut\":false"));
+        calls = lock(&answered).len();
+        assert_eq!(calls, 2);
+        let times = lock(&answered);
+        assert!(times[1].0.duration_since(times[0].1) < Duration::from_millis(60));
     }
 
     #[test]

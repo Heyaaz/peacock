@@ -24,6 +24,17 @@ use super::*;
     }
 
     #[test]
+    fn git_skips_the_developer_tool_stub() {
+        let found = find_executable("git").unwrap();
+        assert!(crate::is_executable_file(&found));
+        let real = std::process::Command::new("/usr/bin/xcrun").args(["--find", "git"]).output();
+        if found.starts_with("/usr/bin") {
+            assert!(!real.is_ok_and(|output| output.status.success()));
+        }
+        assert_eq!(find_executable("git"), Some(found));
+    }
+
+    #[test]
     fn tells_whether_a_folder_is_home_or_holds_it() {
         let dir = std::env::temp_dir().join(format!("peacock-covers-home-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
