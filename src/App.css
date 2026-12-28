@@ -8573,6 +8573,12 @@ button.diff-line-number:hover {
     justify-content: space-between;
   }
   .chat-header__actions button {
+@media (display-mode: standalone) and (max-width: 560px) {
+  html {
+    height: 100vh;
+  }
+}
+
     min-width: 44px;
     min-height: 44px;
     flex-shrink: 0;
@@ -8665,6 +8671,7 @@ button.diff-line-number:hover {
     bottom: calc(100% + 8px);
     width: auto;
     max-height: min(430px, 45dvh);
+    padding-bottom: max(0px, calc(13px - env(safe-area-inset-bottom, 0px)));
     overflow-y: auto;
   }
 }
