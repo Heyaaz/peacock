@@ -1369,6 +1369,28 @@ use super::*;
     }
 
     #[test]
+    fn only_git_commands_that_read_take_the_direct_path() {
+        for args in [
+            vec!["-C", "/repo", "status", "--porcelain"],
+            vec!["-c", "core.quotePath=false", "-C", "/repo", "diff"],
+            vec!["--no-optional-locks", "rev-parse", "HEAD"],
+        ] {
+            assert!(reads_repository(&args), "{args:?}");
+        }
+        for args in [vec!["-C", "/repo", "commit", "-m", "status"], vec!["-C", "/repo", "push"], vec!["add", "diff"], vec!["-C"], vec![]] {
+            assert!(!reads_repository(&args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_new_worktree_is_checked_out_in_parallel() {
+        let strings = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(adds_worktree(&strings(&["-C", "/repo", "worktree", "add", "-b", "x", "/w"])));
+        assert!(!adds_worktree(&strings(&["worktree", "list"])));
+        assert!(!adds_worktree(&strings(&["branch", "add"])));
+    }
+
+    #[test]
     fn repo_run_rejects_dangerous_git_and_gh_arguments() {
         let strings = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
         assert!(validate_repo_run_args("git", &strings(&["worktree", "list", "--porcelain"])).is_ok());

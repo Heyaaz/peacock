@@ -48,6 +48,7 @@ export interface NativeWorktreeCreation {
 
 export interface NativeWorktreeOptions {
   readProjectSettings?: (roots: readonly string[]) => Promise<ProjectSettings | undefined>;
+  freshBranch?: boolean;
 }
 
 interface NativeCopyReport {
@@ -333,7 +334,7 @@ export async function createNativeWorktree(
   const branch = requestedBranch ?? `peacock/${request.suffix}`;
   if (!safeBranchName(branch)) throw new Error("Session worktree branch is invalid");
   const worktreePath = `${worktreeHome(root)}/${request.suffix}`;
-  const branchExisted = await localBranchExists(root, branch, invokeNative);
+  const branchExisted = options.freshBranch ? false : await localBranchExists(root, branch, invokeNative);
   const pull = request.pull === undefined ? undefined : checkedWorktreePull(request.pull);
   if (!branchExisted && pull) {
     try {
@@ -349,6 +350,7 @@ export async function createNativeWorktree(
     }
   }
   const remoteBranch =
+    !options.freshBranch &&
     !branchExisted &&
     requestedBranch !== undefined &&
     !pull &&

@@ -818,6 +818,11 @@ pub(super) fn validate_repo_run_args(program: &str, args: &[String]) -> Result<(
     Err("Only git and gh can be run".into())
 }
 
+pub(super) fn adds_worktree(args: &[String]) -> bool {
+    std::env::var_os("GIT_CONFIG_COUNT").is_none()
+        && args.windows(2).any(|pair| pair[0] == "worktree" && pair[1] == "add")
+}
+
 #[tauri::command]
 pub async fn native_repo_run(
     window: WebviewWindow,
@@ -868,6 +873,12 @@ pub async fn native_repo_run(
     }
     if program == "git" {
         command.env("GIT_TERMINAL_PROMPT", "0");
+        if adds_worktree(&args) {
+            command
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "checkout.workers")
+                .env("GIT_CONFIG_VALUE_0", "0");
+        }
     } else {
         for (key, value) in [
             ("GH_PROMPT_DISABLED", "1"),

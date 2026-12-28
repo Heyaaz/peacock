@@ -290,7 +290,7 @@ export function createNativeDelegationGit(
       const created = await createWorktree(
         { workspace, branch, suffix: `delegate-${id}` },
         invokeNative,
-        { readProjectSettings: async () => undefined },
+        { readProjectSettings: async () => undefined, freshBranch: !baseRef },
       );
       const baseCommit = (await git(["rev-parse", "HEAD"], created.worktree.path)).trim();
       return { worktree: { ...created.worktree, createdBranch: true }, baseCommit };

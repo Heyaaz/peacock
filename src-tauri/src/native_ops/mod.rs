@@ -506,6 +506,20 @@ pub async fn native_save_attachment(
 }
 
 
+pub(super) fn reads_repository(args: &[&str]) -> bool {
+    let mut index = 0;
+    while matches!(args.get(index), Some(&"-C") | Some(&"-c")) {
+        index += 2;
+    }
+    while args.get(index).is_some_and(|argument| argument.starts_with("--")) {
+        index += 1;
+    }
+    matches!(
+        args.get(index),
+        Some(&"status" | &"diff" | &"rev-parse" | &"rev-list" | &"ls-files" | &"log" | &"show" | &"for-each-ref" | &"symbolic-ref" | &"merge-base" | &"cat-file")
+    )
+}
+
 pub(super) async fn run_command(
     program: &str,
     args: &[&str],
@@ -521,7 +535,11 @@ pub(super) async fn run_command_limited(
     cwd: Option<&Path>,
     timeout: Option<Duration>,
 ) -> Result<(String, String, i32), String> {
-    let mut command = Command::new(program);
+    let reader = if program == "git" && reads_repository(args) { find_executable("git") } else { None };
+    let mut command = match reader {
+        Some(path) => Command::new(path),
+        None => Command::new(program),
+    };
     command
         .args(args)
         .env(

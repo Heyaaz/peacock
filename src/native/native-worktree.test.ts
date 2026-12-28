@@ -67,6 +67,16 @@ describe("createNativeWorktree", () => {
     expect(calls.some((call) => call.command === "native_worktree_prepare")).toBe(false);
   });
 
+  it("asks git nothing about a branch the caller just named", async () => {
+    const { calls, invokeNative } = fakeInvoke({});
+    const created = await createNativeWorktree({ ...request, branch: "peacock/delegate-dlg-1" }, invokeNative, { freshBranch: true });
+    expect(calls.filter((call) => call.command === "native_repo_run").map((call) => call.args.args)).toEqual([
+      ["rev-parse", "--show-toplevel"],
+      ["worktree", "add", "-b", "peacock/delegate-dlg-1", "/work/repo.gajae-worktrees/abc-1"],
+    ]);
+    expect(created.worktree.createdBranch).toBe(true);
+  });
+
   it("copies files and runs the project's setup script for every new worktree", async () => {
     const store = JSON.stringify({
       "/work/repo": { newSessionWorktree: true, setupScript: "npm ci", copyFiles: [".env", "config/local.json"] },
