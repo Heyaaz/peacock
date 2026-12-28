@@ -96,6 +96,13 @@ describe("createTauriTerminalBridge", () => {
       configure("/custom/omp");
       pass(6_000);
       expect(await bridge.findAgent("omp")).toMatchObject({ binary: "/custom/omp" });
+      installed.delete("claude");
+      expect(await bridge.findAgent("claude")).toMatchObject({ installed: true });
+      pass(6_000);
+      expect(await bridge.findAgent("claude")).toMatchObject({ installed: false });
+      installed.add("claude");
+      pass(6_000);
+      expect(await bridge.findAgent("claude")).toMatchObject({ installed: true });
       pass(10 * 60_000);
       programVersion.mockImplementation(async () => "3.0.0");
       expect(await bridge.findAgent("claude")).toMatchObject({ version: "3.0.0" });
@@ -184,7 +191,8 @@ describe("createTauriTerminalBridge", () => {
 describe("createTauriTerminalBridge output", () => {
   const id = "terminal-11111111-1111-4111-8111-111111111111";
 
-  function host(during = 0) {
+  function host(during = 0, gate: Promise<void> = Promise.resolve()) {
+    let asked = false;
     let handler: (payload: unknown) => void = () => undefined;
     let seq = 0;
     let count = 0;
@@ -198,6 +206,8 @@ describe("createTauriTerminalBridge output", () => {
       invokeNative: async (command: string) => {
         if (command === "terminal_list") return [];
         if (command !== "terminal_start") return null;
+        asked = true;
+        await gate;
         for (let index = 0; index < during; index += 1) output();
         return { id, cwd: "/w", generation: 1, replay: "", replaySeq: 0, argv: [] };
       },
@@ -221,7 +231,7 @@ describe("createTauriTerminalBridge output", () => {
       });
       return shown;
     };
-    return { bridge, output, open, expected: () => Array.from({ length: count }, (_, index) => String(index)) };
+    return { bridge, output, open, asked: () => asked, expected: () => Array.from({ length: count }, (_, index) => String(index)) };
   }
   const numbers = (text: string) => [...text.matchAll(/<(\d+)>/gu)].map((match) => match[1]);
 
@@ -242,6 +252,31 @@ describe("createTauriTerminalBridge output", () => {
     const view = await test.open(1);
     test.output();
     await vi.waitFor(() => expect(numbers(view.text)).toEqual(test.expected()));
+  });
+
+  it("gives a view that came back before the terminal started everything it printed", async () => {
+    const gate = Promise.withResolvers<void>();
+    const test = host(3, gate.promise);
+    const first = test.bridge.start({ token: 1, session: id, cwd: "/w", cols: 80, rows: 24 });
+    await vi.waitFor(() => expect(test.asked()).toBe(true));
+    await test.bridge.dispose(1);
+    const second = test.open(2);
+    gate.resolve();
+    await first;
+    const view = await second;
+    test.output();
+    await vi.waitFor(() => expect(numbers(view.text)).toEqual(test.expected()));
+  });
+
+  it("tells a waiting view why the terminal did not start", async () => {
+    const gate = Promise.withResolvers<void>();
+    const test = host(0, gate.promise);
+    const first = test.bridge.start({ token: 1, session: id, cwd: "/w", cols: 80, rows: 24 });
+    await vi.waitFor(() => expect(test.asked()).toBe(true));
+    const second = test.bridge.start({ token: 2, session: id, cwd: "/w", cols: 80, rows: 24 });
+    gate.reject(new Error("no shell"));
+    await expect(first).rejects.toThrow("no shell");
+    await expect(second).rejects.toThrow("no shell");
   });
 
   it("does not hold output for a listener when nobody has the terminal open", async () => {

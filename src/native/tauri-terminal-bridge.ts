@@ -559,6 +559,7 @@ interface LiveTerminal {
   exitSignal?: number;
   lastOutputAt?: number;
   starting: boolean;
+  started: PromiseWithResolvers<void>;
   startEvents: PendingStartEvent[];
   pendingOutput: string[];
   pendingExit?: TerminalExitEvent;
@@ -691,8 +692,12 @@ export function createTauriTerminalBridge(
     if (!known || now().getTime() - known.at >= RECENT_AGENTS_MS) return undefined;
     const found = known.agents.find((agent) => agent.id === kind);
     if (!found?.installed || JSON.stringify([...(await configuredExecutables())]) !== known.executables) return undefined;
-    if (now().getTime() - known.at >= cacheMs)
-      void refreshAgents().catch((error: unknown) => console.error("terminal sessions: could not look for agents", error));
+    if (now().getTime() - known.at < cacheMs) return found;
+    if (found.configured) return undefined;
+    let binary: string | undefined;
+    for (const name of agentCatalogEntry(kind).binaries) binary ??= (await findExecutable(name)) ?? undefined;
+    if (binary !== found.binary) return undefined;
+    void refreshAgents().catch((error: unknown) => console.error("terminal sessions: could not look for agents", error));
     return found;
   }
 
@@ -1173,7 +1178,8 @@ export function createTauriTerminalBridge(
     }
   }
 
-  function forgetLive(live: LiveTerminal): void {
+  function forgetLive(live: LiveTerminal, reason: unknown = new Error("Terminal start was cancelled")): void {
+    if (live.starting) live.started.reject(reason);
     if (liveById.get(live.id) === live) liveById.delete(live.id);
     if (liveByKey.get(live.key) === live) liveByKey.delete(live.key);
   }
@@ -1205,6 +1211,8 @@ export function createTauriTerminalBridge(
     token: number,
     cwd: string,
   ): LiveTerminal {
+    const started = Promise.withResolvers<void>();
+    started.promise.catch(() => undefined);
     return {
       id,
       key,
@@ -1216,6 +1224,7 @@ export function createTauriTerminalBridge(
       cols: 80,
       rows: 24,
       starting: true,
+      started,
       startEvents: [],
       pendingOutput: [],
       scanner: new AttentionScanner(),
@@ -1261,6 +1270,7 @@ export function createTauriTerminalBridge(
     }
     live.startEvents = [];
     live.starting = false;
+    live.started.resolve();
     if (live.pendingOutput.length > 0 || live.pendingExit) {
       setTimeout(() => flushLivePending(live), 0);
     }
@@ -1273,6 +1283,7 @@ export function createTauriTerminalBridge(
     rows: number | undefined,
   ): Promise<TerminalSessionInfo> {
     live.views.add(request.token);
+    if (live.starting) await live.started.promise;
     const remote = remoteHandles.get(live.id);
     if (remote) {
       const nextCols = cols ?? remote.cols;
@@ -1449,8 +1460,9 @@ export function createTauriTerminalBridge(
       if (remoteHandles.get(stored.id) && !liveById.get(stored.id)?.exitCode) {
         closeRemoteHandle(stored.id, false);
       }
-      forgetLive(live);
-      throw parseNativeError(error);
+      const reason = parseNativeError(error);
+      forgetLive(live, reason);
+      throw reason;
     }
   }
 
@@ -1583,8 +1595,9 @@ export function createTauriTerminalBridge(
         backend: "pty",
       };
     } catch (error) {
-      if (liveById.get(id) === live) forgetLive(live);
-      throw error instanceof Error ? error : parseNativeError(error);
+      const reason = error instanceof Error ? error : parseNativeError(error);
+      if (liveById.get(id) === live) forgetLive(live, reason);
+      throw reason;
     }
   }
 
@@ -1946,8 +1959,9 @@ export function createTauriTerminalBridge(
       finalizeLive(live, raw as Record<string, unknown>);
       return live;
     } catch (error) {
-      if (liveById.get(record.id) === live) forgetLive(live);
-      throw error instanceof Error ? error : parseNativeError(error);
+      const reason = error instanceof Error ? error : parseNativeError(error);
+      if (liveById.get(record.id) === live) forgetLive(live, reason);
+      throw reason;
     }
   }
 
