@@ -1277,6 +1277,9 @@ const SUBSCRIBER_QUEUE_CAPACITY: usize = 512;
 const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(12);
 const OUTPUT_COALESCE_MAX_BYTES: usize = 32 * 1024;
 const OUTPUT_IDLE_THRESHOLD: Duration = Duration::from_millis(16);
+const PTY_BURST_MIN: usize = 512;
+const PTY_BURST_WAIT_MS: c_int = 1;
+const PTY_BURST_CAP: Duration = Duration::from_millis(4);
 
 struct SubscriberHandle {
     sender: std::sync::mpsc::SyncSender<Arc<str>>,
@@ -1597,11 +1600,41 @@ impl OutputCoalescer {
     }
 }
 
+fn read_burst(fd: c_int, buffer: &mut [u8], first: usize) -> usize {
+    let mut filled = first;
+    if filled < PTY_BURST_MIN {
+        return filled;
+    }
+    let deadline = Instant::now() + PTY_BURST_CAP;
+    while filled < buffer.len() && Instant::now() < deadline {
+        let mut poll_fd = PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        };
+        if unsafe { poll(&mut poll_fd, 1, PTY_BURST_WAIT_MS) } <= 0 {
+            break;
+        }
+        let count = unsafe {
+            read(
+                fd,
+                buffer.as_mut_ptr().add(filled) as *mut c_void,
+                buffer.len() - filled,
+            )
+        };
+        if count <= 0 {
+            break;
+        }
+        filled += count as usize;
+    }
+    filled
+}
+
 fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) {
     thread::spawn(move || {
         let fd = master.as_raw_fd();
         let mut coalescer = OutputCoalescer::new();
-        let mut buffer = [0u8; 16384];
+        let mut buffer = [0u8; 32768];
         loop {
             let exited = {
                 let mut session_state = lock(&session.state);
@@ -1677,7 +1710,8 @@ fn spawn_reader(state: Arc<HostState>, session: Arc<HostSession>, master: File) 
                 }
                 break;
             }
-            if let Some(text) = coalescer.push(&buffer[..count as usize], Instant::now()) {
+            let filled = read_burst(fd, &mut buffer, count as usize);
+            if let Some(text) = coalescer.push(&buffer[..filled], Instant::now()) {
                 emit_output(&state, &session, text);
             }
         }
@@ -3266,9 +3300,114 @@ fn pick_hook_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, Strin
     Err("No hook socket path is short enough on this machine".into())
 }
 
-fn relay_script(socket: &Path, token_file: &Path) -> String {
+const HOOK_TEXT_UNITS: usize = 12_001;
+
+fn clip_hook_text(text: &mut String) {
+    if text.len() <= HOOK_TEXT_UNITS {
+        return;
+    }
+    let mut units = 0;
+    let mut end = text.len();
+    for (at, character) in text.char_indices() {
+        units += character.len_utf16();
+        if units >= HOOK_TEXT_UNITS {
+            end = at + character.len_utf8();
+            break;
+        }
+    }
+    text.truncate(end);
+}
+
+fn slim_hook_response(response: &mut Value) {
+    match response {
+        Value::String(text) => clip_hook_text(text),
+        Value::Array(parts) => {
+            for part in parts {
+                if let Value::Object(fields) = part {
+                    fields.retain(|key, _| key == "type" || key == "text");
+                    if let Some(Value::String(text)) = fields.get_mut("text") {
+                        clip_hook_text(text);
+                    }
+                }
+            }
+        }
+        Value::Object(fields) => {
+            fields.retain(|key, _| matches!(key.as_str(), "stdout" | "stderr" | "content" | "backgroundTaskId"));
+            for (key, value) in fields.iter_mut() {
+                match (key.as_str(), value) {
+                    ("content", Value::Object(_)) => {}
+                    ("content", value) => slim_hook_response(value),
+                    ("stdout" | "stderr", Value::String(text)) => clip_hook_text(text),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn slim_hook_payload(event: &str, payload: &mut Value) {
+    if event != "PostToolUse" {
+        return;
+    }
+    if let Value::Object(fields) = payload {
+        fields.remove("tool_input");
+        if let Some(response) = fields.get_mut("tool_response") {
+            slim_hook_response(response);
+        }
+    }
+}
+
+const RELAY_ZSH: &str = r###"LC_ALL=C
+zmodload zsh/net/socket zsh/system 2>/dev/null || { export PEACOCK_RELAY_SH=1; exec /bin/sh __RELAY__ "$1" }
+trap '' PIPE
+drain() { while sysread -s 65536 chunk; do :; done; exit 0 }
+zsocket __SOCKET__ 2>/dev/null || drain
+integer fd=$REPLY
+IFS= read -r token 2>/dev/null < __TOKEN__
+[[ $GAJAE_SESSION_ID == *[^A-Za-z0-9_-]* ]] && GAJAE_SESSION_ID=
+head="{\"token\":\"$token\",\"event\":\"$1\",\"session\":\"$GAJAE_SESSION_ID\",\"payload\":"
+integer any=0
+while sysread -s 65536 chunk; do
+  chunk=${chunk//[$'\n\r']/}
+  [[ -n $chunk ]] || continue
+  any=1
+  syswrite -o $fd -- "$head$chunk" 2>/dev/null || drain
+  head=
+done
+(( any )) || head+='{}'
+syswrite -o $fd -- "$head}"$'\n' 2>/dev/null || exit 0
+if [[ $1 != PermissionRequest ]]; then
+  sysread -i $fd -t 2 chunk
+  exit 0
+fi
+answer=
+integer code
+while (( SECONDS < 620 )); do
+  sysread -i $fd -t 10 chunk
+  code=$?
+  if (( code == 0 )); then answer+=$chunk
+  elif (( code == 4 )); then syswrite -o $fd -- $'\n' 2>/dev/null || break
+  else break
+  fi
+done
+answer=${answer%$'\n'}
+[[ $answer == '{"hookSpecificOutput":'* ]] && print -r -- "$answer"
+exit 0
+"###;
+
+fn relay_zsh(socket: &Path, token_file: &Path, relay: &Path) -> String {
+    RELAY_ZSH
+        .replace("__RELAY__", &shell_quote(&relay.to_string_lossy()))
+        .replace("__SOCKET__", &shell_quote(&socket.to_string_lossy()))
+        .replace("__TOKEN__", &shell_quote(&token_file.to_string_lossy()))
+}
+
+fn relay_script(socket: &Path, token_file: &Path, direct: &Path) -> String {
+    let direct = shell_quote(&direct.to_string_lossy());
     [
         "#!/bin/sh".to_string(),
+        format!("if [ -z \"$PEACOCK_RELAY_SH\" ] && [ -x /bin/zsh ] && [ -r {direct} ]; then exec /bin/zsh -f {direct} \"$1\"; fi"),
         format!("SOCK={}", shell_quote(&socket.to_string_lossy())),
         format!("TOKEN=$(cat {} 2>/dev/null)", shell_quote(&token_file.to_string_lossy())),
         "PAYLOAD=$(tr -d '\\n\\r')".to_string(),
@@ -3719,12 +3858,13 @@ fn serve_hook_connection<E: Fn(Value)>(emit: E, server: Arc<HookServer>, stream:
     };
     let mut reader = BufReader::new(reader_stream);
     let message = read_hook_line(&mut reader).and_then(|line| parse_hook_line(&line, &server.token));
-    let Some(message) = message else {
+    let Some(mut message) = message else {
         let _ = stream.shutdown(Shutdown::Both);
         return;
     };
     if message.event != APPROVAL_HOOK_EVENT {
         let _ = stream.shutdown(Shutdown::Both);
+        slim_hook_payload(&message.event, &mut message.payload);
         emit(hook_event_payload(&message, None));
         return;
     }
@@ -3775,7 +3915,10 @@ fn start_hook_server(app: &AppHandle) -> Result<Arc<HookServer>, String> {
     let relay = directory.join("relay.sh");
     let claude_settings = directory.join("claude-settings.json");
     let omp_extension = directory.join("omp-approvals.js");
-    write_private(&relay, &relay_script(&socket, &directory.join("token")), 0o700)?;
+    let token_file = directory.join("token");
+    let direct = directory.join("relay.zsh");
+    write_private(&direct, &relay_zsh(&socket, &token_file, &relay), 0o600)?;
+    write_private(&relay, &relay_script(&socket, &token_file, &direct), 0o700)?;
     let settings = serde_json::to_string_pretty(&claude_hook_settings(&relay))
         .map_err(|error| format!("hook settings: {error}"))?;
     write_private(&claude_settings, &format!("{settings}\n"), 0o600)?;
@@ -6088,6 +6231,96 @@ fn test_server(token: &str) -> Arc<HookServer> {
     }
 
     #[test]
+    fn a_tool_result_reaches_the_window_without_the_parts_it_never_reads() {
+        let mut payload = json!({
+            "session_id": "s", "tool_use_id": "t",
+            "tool_input": {"content": "x".repeat(50_000)},
+            "tool_response": {"originalFile": "y".repeat(50_000), "backgroundTaskId": "b", "stdout": "가".repeat(20_000), "stderr": "e",
+                "content": [{"type": "text", "text": "z".repeat(20_000), "citations": [1]}, 3]},
+        });
+        slim_hook_payload("PostToolUse", &mut payload);
+        assert_eq!(payload["tool_response"]["stdout"], json!("가".repeat(12_001)));
+        assert_eq!(payload["tool_response"]["content"], json!([{"type": "text", "text": "z".repeat(12_001)}, 3]));
+        payload["tool_response"]["stdout"] = json!("");
+        payload["tool_response"]["content"] = json!([]);
+        assert_eq!(
+            payload,
+            json!({"session_id": "s", "tool_use_id": "t", "tool_response": {"backgroundTaskId": "b", "stdout": "", "stderr": "e", "content": []}})
+        );
+        for event in ["PreToolUse", "PermissionRequest", "Stop"] {
+            let request = json!({"tool_input": {"command": "ls"}, "tool_response": {"filePath": "/x"}});
+            let mut same = request.clone();
+            slim_hook_payload(event, &mut same);
+            assert_eq!(same, request);
+        }
+    }
+
+    #[test]
+    fn the_relay_carries_events_answers_and_never_fails_the_agent() {
+        use std::process::{Command, Stdio};
+        let directory = scratch("relay it's");
+        let socket = std::env::temp_dir().join(format!("pkr{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let token = "a".repeat(64);
+        let (relay, direct, token_file) = (directory.join("relay.sh"), directory.join("relay.zsh"), directory.join("token"));
+        std::fs::write(&token_file, format!("{token}\n")).unwrap();
+        std::fs::write(&relay, relay_script(&socket, &token_file, &direct)).unwrap();
+        std::fs::write(&direct, relay_zsh(&socket, &token_file, &relay)).unwrap();
+        let run = |event: &str, session: &str, payload: Vec<u8>, fallback: bool| {
+            let mut command = Command::new("/bin/sh");
+            command.arg(&relay).arg(event).env("GAJAE_SESSION_ID", session).env_remove("PEACOCK_RELAY_SH");
+            if fallback {
+                command.env("PEACOCK_RELAY_SH", "1");
+            }
+            let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let writing = thread::spawn(move || input.write_all(&payload).is_ok());
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{event} {output:?}");
+            assert!(output.stderr.is_empty(), "{event} {output:?}");
+            (String::from_utf8(output.stdout).unwrap(), writing.join().unwrap())
+        };
+        for event in ["PostToolUse", "PermissionRequest"] {
+            assert_eq!(run(event, "terminal-1", vec![b' '; 1024 * 1024], false), (String::new(), true));
+        }
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_server(&token);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let accepting = server.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (server, sender, answering) = (accepting.clone(), sender.clone(), accepting.clone());
+                thread::spawn(move || {
+                    let emit = move |payload: Value| {
+                        if let Some(channel) = payload["channel"].as_u64().filter(|_| payload["kind"] == "hook") {
+                            reply_hook(&answering, channel, "{\"hookSpecificOutput\":{\"x\":\"가\\\\n\"}}");
+                        }
+                        let _ = sender.send(payload);
+                    };
+                    serve_hook_connection(emit, server, stream)
+                });
+            }
+        });
+        let next = || receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        for fallback in [false, true] {
+            assert_eq!(run("Stop", "terminal-1", b"{\"a\":\r\n\"\\\\n \xea\xb0\x80\"}\n".to_vec(), fallback).0, "");
+            assert_eq!(next(), json!({"kind": "hook", "event": "Stop", "session": "terminal-1", "payload": {"a": "\\n 가"}}));
+            run("Stop", "bad id", Vec::new(), fallback);
+            assert_eq!(next(), json!({"kind": "hook", "event": "Stop", "payload": {}}));
+            let large = json!({"tool_name": "가".repeat(400_000)});
+            run("PreToolUse", "terminal-1", large.to_string().into_bytes(), fallback);
+            assert_eq!(next()["payload"], large);
+            let answer = run("PermissionRequest", "terminal-1", b"{\"tool_name\":\"Bash\"}".to_vec(), fallback).0;
+            assert_eq!(answer, "{\"hookSpecificOutput\":{\"x\":\"가\\\\n\"}}\n");
+            assert_eq!(next()["event"], json!("PermissionRequest"));
+            assert_eq!(next()["kind"], json!("hook-closed"));
+        }
+        assert!(run("PostToolUse", "terminal-1", vec![b'x'; 5 * 1024 * 1024], false).1);
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn a_hook_with_the_wrong_token_is_dropped() {
         let server = test_server(&"e".repeat(64));
         let (mut client, served) = UnixStream::pair().unwrap();
@@ -6209,8 +6442,13 @@ fn test_server(token: &str) -> Arc<HookServer> {
 
     #[test]
     fn the_relay_and_settings_name_the_socket_and_every_hook() {
-        let relay = relay_script(Path::new("/tmp/h it's.sock"), Path::new("/data/token"));
-        assert!(relay.starts_with("#!/bin/sh\n"));
+        let relay = relay_script(Path::new("/tmp/h it's.sock"), Path::new("/data/token"), Path::new("/data/it's/relay.zsh"));
+        assert!(relay.starts_with("#!/bin/sh\nif [ -z \"$PEACOCK_RELAY_SH\" ]"));
+        assert!(relay.contains("exec /bin/zsh -f '/data/it'\\''s/relay.zsh' \"$1\"; fi"));
+        let direct = relay_zsh(Path::new("/tmp/h it's.sock"), Path::new("/data/token"), Path::new("/data/relay.sh"));
+        assert!(direct.contains("zsocket '/tmp/h it'\\''s.sock' 2>/dev/null"));
+        assert!(direct.contains("exec /bin/sh '/data/relay.sh' \"$1\""));
+        assert!(!direct.contains("__"));
         assert!(relay.contains("SOCK='/tmp/h it'\\''s.sock'"));
         assert!(relay.contains("TOKEN=$(cat '/data/token' 2>/dev/null)"));
         assert!(relay.contains("while [ $i -lt 3100 ]"));
@@ -6522,5 +6760,123 @@ mod paste_resubmit_tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert_eq!(written, "\x1b[200~do task\x1b[201~\r\rk");
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod pty_burst_tests {
+    use super::*;
+
+    extern "C" {
+        fn openpty(
+            amaster: *mut c_int,
+            aslave: *mut c_int,
+            name: *mut c_char,
+            termp: *const c_void,
+            winp: *const c_void,
+        ) -> c_int;
+    }
+
+    fn events_for(frames: Vec<Vec<Vec<u8>>>, gap: Duration) -> Vec<String> {
+        let mut master: c_int = -1;
+        let mut slave: c_int = -1;
+        assert_eq!(
+            unsafe {
+                openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            },
+            0
+        );
+        let master = unsafe { File::from_raw_fd(master) };
+        let mut slave = unsafe { File::from_raw_fd(slave) };
+        let state = Arc::new(HostState::new());
+        let (mut client, server) = UnixStream::pair().unwrap();
+        state.add_subscriber(1, server).unwrap();
+        let session = Arc::new(HostSession {
+            id: "t1".into(),
+            cwd: "/tmp".into(),
+            argv: vec!["/bin/sh".into()],
+            title: "t1".into(),
+            labels: Mutex::new(json!({})),
+            created_ms: 0,
+            persistent: true,
+            generation: 1,
+            pid: 0,
+            writer: Mutex::new(None),
+            state: Mutex::new(SessionState {
+                cols: 80,
+                rows: 24,
+                paused: false,
+                exit: None,
+                reader_done: false,
+                replay: ReplayBuffer::new(),
+                seq: 0,
+                reported: false,
+                status: None,
+                turn: 0,
+                osc: Osc7501Scanner::new(),
+            }),
+            pause_cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+            send_lock: Mutex::new(()),
+            input: Mutex::new(InputState::new()),
+            input_cv: Condvar::new(),
+            screen_waiters: AtomicUsize::new(0),
+        });
+        spawn_reader(state.clone(), session.clone(), master);
+        for frame in frames {
+            thread::sleep(gap);
+            for part in frame {
+                slave.write_all(&part).unwrap();
+            }
+        }
+        thread::sleep(Duration::from_millis(60));
+        drop(slave);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !lock(&session.state).reader_done && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(lock(&session.state).reader_done);
+        lock(&state.subscribers).clear();
+        let mut received = String::new();
+        client.read_to_string(&mut received).unwrap();
+        received
+            .lines()
+            .map(|line| {
+                let value: Value = serde_json::from_str(line).unwrap();
+                value["data"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_written_in_one_call_reaches_subscribers_as_one_event() {
+        let frames = vec![vec!["가".repeat(2000).into_bytes()]; 5];
+        let events = events_for(frames, Duration::from_millis(50));
+        assert_eq!(events.concat(), "가".repeat(10_000));
+        assert_eq!(events.len(), 5);
+    }
+
+    #[test]
+    fn a_frame_flushed_just_under_the_pty_chunk_reaches_subscribers_as_one_event() {
+        let frames = vec![vec![vec![b'a'; 1021]; 6]; 5];
+        let events = events_for(frames, Duration::from_millis(50));
+        assert_eq!(events.concat().len(), 1021 * 30);
+        assert_eq!(events.len(), 5);
+    }
+
+    #[test]
+    fn a_steady_writer_cannot_hold_a_burst_past_its_cap() {
+        let mut part = vec![vec![b'a'; 1024]];
+        part.extend(vec![vec![b'b'; 1024]; 200]);
+        let events = events_for(vec![part], Duration::from_millis(30));
+        assert_eq!(events.concat().len(), 1024 * 201);
+        assert!(events.len() >= 6);
+        assert!(events.iter().all(|event| event.len() < 2 * OUTPUT_COALESCE_MAX_BYTES));
     }
 }
