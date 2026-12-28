@@ -1074,8 +1074,10 @@ export interface WorkerCleanupSummary {
   kept: number;
 }
 
+export type WorkerCleanupProgress = (done: number, total: number) => void;
+
 export interface DelegationBoard {
-  reclaimWorkers?(conductorSessionId: string): Promise<WorkerCleanupSummary>;
+  reclaimWorkers?(conductorSessionId: string, onProgress?: WorkerCleanupProgress): Promise<WorkerCleanupSummary>;
   list(): DelegationRecord[];
   onChanged(listener: (records: DelegationRecord[]) => void): () => void;
   autoWake(conductorSessionId: string): boolean;

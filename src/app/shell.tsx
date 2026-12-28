@@ -25,6 +25,7 @@ import {
 import { getLanguage, t, useLanguage } from "../i18n";
 import { Menu, Plus } from "lucide-react";
 import { TerminalView } from "./terminal-view";
+import { useWorkerCleanup } from "./use-worker-cleanup";
 import { TerminalSessionPane } from "./terminal-session-pane";
 import { TerminalApprovalDock } from "./terminal-approval-dock";
 import { TerminalChatComposer } from "./terminal-chat-composer";
@@ -614,21 +615,26 @@ export default function App() {
     });
   }, [installingAppUpdate]);
 
-  const forgetSession = useCallback((sessionId: string): void => {
+  const forgetSessions = useCallback((sessionIds: ReadonlySet<string>): void => {
     setSessions((current) => {
-      const remaining = current.filter((session) => session.id !== sessionId);
+      const remaining = current.filter((session) => !sessionIds.has(session.id));
       setSelectedId((selected) =>
-        selected === sessionId ? (remaining[0]?.id ?? null) : selected,
+        selected !== null && sessionIds.has(selected) ? (remaining[0]?.id ?? null) : selected,
       );
       return remaining;
     });
     setTranscripts((current) => {
       const next = { ...current };
-      delete next[sessionId];
+      for (const sessionId of sessionIds) delete next[sessionId];
       return next;
     });
-    transcriptRevisionsRef.current.delete(sessionId);
+    for (const sessionId of sessionIds) transcriptRevisionsRef.current.delete(sessionId);
   }, []);
+  const forgetSession = useCallback(
+    (sessionId: string): void => forgetSessions(new Set([sessionId])),
+    [forgetSessions],
+  );
+  const { forgetDeletedSession, reclaimWorkers } = useWorkerCleanup(backend, forgetSessions, setAppNotice, setAppError);
 
   const selectSession = useCallback((sessionId: string): void => {
     navigationGenerationRef.current += 1;
@@ -806,7 +812,7 @@ export default function App() {
     setConfigOptions,
     setMessageDeliveryRevision,
     setAppError,
-    forgetSession,
+    forgetSession: forgetDeletedSession,
     openLinkedSession,
     transcriptsRef,
     transcriptPageStatesRef,
@@ -2271,25 +2277,7 @@ export default function App() {
         onToggleSidebar={toggleSidebarByClick}
         {...(delegations ? { delegations } : {})}
         {...(delegationBoardOf(backend)?.reclaimWorkers && !viewOnlyDevice
-          ? {
-              onReclaimWorkers: async (conductorSessionId: string) => {
-                try {
-                  const summary = await delegationBoardOf(backend)?.reclaimWorkers?.(conductorSessionId);
-                  if (!summary) return;
-                  if (summary.sessions === 0 && summary.kept > 0) {
-                    setAppNotice(
-                      t`정리할 수 있는 워커가 없습니다. 확인이 필요한 워커 ${summary.kept}개는 남겨 두었습니다.`,
-                    );
-                  } else if (summary.sessions > 0 && summary.kept > 0) {
-                    setAppNotice(
-                      t`워커 ${summary.sessions}개를 정리했고, 확인이 필요한 워커 ${summary.kept}개는 남겨 두었습니다.`,
-                    );
-                  }
-                } catch (error) {
-                  setAppError(humanErrorMessage(error));
-                }
-              },
-            }
+          ? { onReclaimWorkers: reclaimWorkers }
           : {})}
       />
 

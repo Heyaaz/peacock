@@ -64,7 +64,7 @@ export async function startNativeDelegation(
       onChanged: (listener) => active.onChanged(listener),
       autoWake: (conductorSessionId) => active.autoWake(conductorSessionId),
       setAutoWake: (conductorSessionId, enabled) => active.setAutoWake(conductorSessionId, enabled),
-      reclaimWorkers: (conductorSessionId) => active.reclaimWorkers(conductorSessionId),
+      reclaimWorkers: (conductorSessionId, onProgress) => active.reclaimWorkers(conductorSessionId, onProgress),
     };
     return () => {
       detach();

@@ -66,6 +66,15 @@ async function draw(
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  await redraw(sessions, board, extra);
+  return container;
+}
+
+async function redraw(
+  sessions: AgentSession[],
+  board: SidebarDelegations | undefined,
+  extra: Partial<SidebarProps> = {},
+) {
   await act(async () => {
     root!.render(
       createElement(Sidebar, {
@@ -96,7 +105,6 @@ async function draw(
       }),
     );
   });
-  return container;
 }
 
 const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>(".session-row")];
@@ -292,11 +300,46 @@ describe("finished workers in the sidebar", () => {
       onSelect,
     });
     await press(cleanup(container)!);
-    expect(onReclaimWorkers).toHaveBeenCalledExactlyOnceWith("conductor");
+    expect(onReclaimWorkers).toHaveBeenCalledExactlyOnceWith("conductor", expect.any(Function));
     expect(onSelect).not.toHaveBeenCalled();
     expect(cleanup(container)!.disabled).toBe(true);
     await act(async () => finish());
     expect(cleanup(container)!.disabled).toBe(false);
+  });
+
+  it("shows how far the cleanup is and keeps the button and the folded workers until it ends", async () => {
+    let finish: () => void = noop;
+    let report: (done: number, total: number) => void = noop;
+    const onReclaimWorkers: NonNullable<SidebarProps["onReclaimWorkers"]> = (_id, onProgress) => {
+      report = onProgress;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    };
+    const cleanable = { cleanableByConductor: new Map([["conductor", 2]]), restingWorkers: new Set(["worker"]), onReclaimWorkers };
+    const container = await draw(sessions, delegations(), cleanable);
+    expect(cleanup(container)!.textContent).toBe("정리");
+    await press(cleanup(container)!);
+    expect(cleanup(container)!.textContent).toBe("확인 중…");
+    expect(cleanup(container)!.getAttribute("aria-busy")).toBe("true");
+    await act(async () => report(0, 2));
+    expect(cleanup(container)!.textContent).toBe("정리 중 1/2");
+    await redraw(sessions, delegations(), { ...cleanable, cleanableByConductor: new Map(), restingWorkers: new Set() });
+    await act(async () => report(1, 2));
+    expect(cleanup(container)!.textContent).toBe("정리 중 2/2");
+    expect(titles(container)).toEqual(["conductor"]);
+    await act(async () => finish());
+    expect(cleanup(container)).toBeNull();
+    expect(titles(container)).toEqual(["conductor", "worker"]);
+  });
+
+  it("keeps a worker whose terminal is still starting under its conductor", async () => {
+    const starting = [sessions[0]!, session({ id: "worker", status: "unknown", terminalStartup: "starting" })];
+    const container = await draw(starting, delegations());
+    expect(titles(container)).toEqual(["conductor", "worker"]);
+    expect(container.textContent).not.toContain("상태 확인 필요");
+    await redraw([sessions[0]!, session({ id: "worker", status: "unknown" })], delegations());
+    expect(container.textContent).toContain("상태 확인 필요");
   });
 
   it("offers no cleanup without a handler or anything to clean", async () => {

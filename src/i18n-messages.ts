@@ -2109,6 +2109,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "워커가 끝나면 자동으로 이어가기": "Resume automatically when a worker finishes",
   "정리할 수 있는 워커가 없습니다. 확인이 필요한 워커 {0}개는 남겨 두었습니다.":
     "No workers can be cleaned up. Kept {0} worker(s) that still need attention.",
+  "워커 {0}개를 정리했습니다.": "Cleaned up {0} worker(s).",
   "워커 {0}개를 정리했고, 확인이 필요한 워커 {1}개는 남겨 두었습니다.":
     "Cleaned up {0} worker(s) and kept {1} that still need attention.",
   "'{0}' 세션에만 적용되고 Mac에 저장됩니다.": "Applies to '{0}' only and is saved on the Mac.",

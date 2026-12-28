@@ -5,6 +5,7 @@ import type {
   ManagedWorktree,
   MessageDelivery,
   TranscriptItem,
+  WorkerCleanupProgress,
   WorkerCleanupSummary,
 } from "../../shared/agent-contract";
 import type { AgentLaunchOptions } from "../../shared/agent-launch";
@@ -201,7 +202,7 @@ export interface DelegationCoordinatorOptions {
 }
 
 export interface DelegationCoordinator {
-  reclaimWorkers(conductorSessionId: string): Promise<WorkerCleanupSummary>;
+  reclaimWorkers(conductorSessionId: string, onProgress?: WorkerCleanupProgress): Promise<WorkerCleanupSummary>;
   start(): Promise<void>;
   handle(request: DelegationRequest): Promise<DelegationResponse>;
   list(): DelegationRecord[];
@@ -1613,7 +1614,10 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
   };
 
-  const reclaimWorkers = async (conductorSessionId: string): Promise<WorkerCleanupSummary> => {
+  const reclaimWorkers = async (
+    conductorSessionId: string,
+    onProgress?: WorkerCleanupProgress,
+  ): Promise<WorkerCleanupSummary> => {
     await load();
     const nothing = { sessions: 0, worktrees: 0, kept: 0 };
     if (!host.removeSession) return nothing;
@@ -1633,9 +1637,11 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       kept: excluded,
     };
     if (host.confirmCleanup && !(await host.confirmCleanup(expected))) return nothing;
+    onProgress?.(0, candidates.length);
     const work = exclusively(async () => {
       const summary = { ...nothing, kept: excluded };
-      for (const { id } of candidates) {
+      for (const [done, { id }] of candidates.entries()) {
+        if (done > 0) onProgress?.(done, candidates.length);
         const removed = await removeWorker(id);
         if (removed.session) summary.sessions += 1;
         else summary.kept += 1;

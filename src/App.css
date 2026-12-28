@@ -825,6 +825,15 @@
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--overlay) 5%, transparent);
 }
+.session-worker-cleanup {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.session-worker-cleanup:disabled {
+  color: var(--text-tertiary);
+  background: transparent;
+  cursor: default;
+}
 
 .session-row:hover {
   background: color-mix(in srgb, var(--overlay) 3.5%, transparent);

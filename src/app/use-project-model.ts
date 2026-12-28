@@ -16,7 +16,7 @@ import {
   resolveProjectSelection,
   sessionsOfProject,
 } from "./project-model";
-import { LOCAL_MACHINE_SECTION_ID, sessionListModel } from "./sidebar-model";
+import { LOCAL_MACHINE_SECTION_ID, needsStatusCheck, sessionListModel } from "./sidebar-model";
 import type { SessionGrouping, SessionProjectRef } from "./sidebar-model";
 import type { ProjectGroup } from "./project-model";
 
@@ -117,7 +117,7 @@ export function useProjectModel(
   const shortcutSessions = useMemo(
     () =>
       sessionListModel(
-        filteredSessions.filter((session) => session.status !== "unknown"),
+        filteredSessions.filter((session) => !needsStatusCheck(session)),
         { parallelGroups, projectOf, collapsedProjects, conductorOf },
       ).shortcuts,
     [filteredSessions, parallelGroups, projectOf, collapsedProjects, conductorOf],

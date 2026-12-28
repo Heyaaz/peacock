@@ -2199,6 +2199,21 @@ describe("delegation coordinator: worker reclamation", () => {
     expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
   });
 
+  it("reports each worker as the cleanup reaches it, and nothing when it is declined", async () => {
+    const test = reclaiming({ reclaim: false });
+    for (let index = 0; index < 3; index += 1) await test.receive((await test.finish()).id);
+    const steps: string[] = [];
+    test.removeSession.mockImplementation(async () => {
+      steps.push("removed");
+    });
+    test.confirmCleanup.mockResolvedValueOnce(false);
+    const onProgress = (done: number, total: number) => steps.push(`${done}/${total}`);
+    await test.coordinator.reclaimWorkers("boss", onProgress);
+    expect(steps).toEqual([]);
+    await test.coordinator.reclaimWorkers("boss", onProgress);
+    expect(steps).toEqual(["0/3", "removed", "1/3", "removed", "2/3", "removed"]);
+  });
+
   it("keeps a write worker whose worktree could not be removed without loss", async () => {
     const test = reclaiming();
     const { id } = await test.finish("write");

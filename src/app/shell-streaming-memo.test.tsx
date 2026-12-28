@@ -12,6 +12,7 @@ import {
   type AgentControlPreferences,
 } from "../../shared/agent-contract";
 import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
+import type { DelegationBoard } from "../../shared/agent-contract";
 import type { SessionShortcut } from "../../shared/settings-ipc";
 import { selectTranscriptPage } from "../../shared/transcript-page";
 import type { AgentEvent, AgentSession, TranscriptItem } from "../backend/types";
@@ -28,6 +29,7 @@ const probe = vi.hoisted(() => ({
   initialSession: null as AgentSession | null,
   newSessionDialog: null as null | Record<string, unknown>,
   parallelView: null as null | Record<string, unknown>,
+  delegations: undefined as DelegationBoard | undefined,
   createSession: vi.fn(),
   deleteSession: vi.fn(),
   prefillComposerDraft: vi.fn(),
@@ -76,6 +78,9 @@ vi.mock("../backend/use-agent-backend", () => {
       remoteAccess: undefined,
       usage: undefined,
       unsupportedActions: undefined,
+      get delegations() {
+        return probe.delegations;
+      },
       getConnection: async () => ({
         state: "connected" as const,
         backend: "gjc" as const,
@@ -191,6 +196,7 @@ describe("streaming does not rebuild sidebar or composer props", () => {
     probe.composer = null;
     probe.transcript = null;
     probe.renders = 0;
+    probe.delegations = undefined;
     probe.listeners.clear();
     probe.sessions = probe.initialSession ? [probe.initialSession] : [];
   });
@@ -242,6 +248,30 @@ describe("streaming does not rebuild sidebar or composer props", () => {
     expect(probe.transcript!.onRetryLastRequest).toBe(transcript.onRetryLastRequest);
     expect(probe.transcript!.autoDenyHint).toBe(transcript.autoDenyHint);
     expect(probe.transcript!.onResolveTool).toBe(transcript.onResolveTool);
+  });
+
+  it("hands the sidebar nothing new on a message delta while workers can be cleaned up", async () => {
+    probe.delegations = {
+      list: () => [],
+      onChanged: () => () => undefined,
+      autoWake: () => true,
+      setAutoWake: async () => undefined,
+      reclaimWorkers: async () => ({ sessions: 0, worktrees: 0, kept: 0 }),
+    };
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(App)));
+    await vi.waitFor(() => expect(probe.transcript?.autoDenyHint).toBeTruthy());
+    const before = probe.sidebar!;
+    const renders = probe.renders;
+    await act(async () => {
+      for (const listener of probe.listeners)
+        listener({ type: "message.delta", sessionId: "s-1", messageId: "m-1", delta: " 더", streaming: true });
+    });
+    await vi.waitFor(() => expect(probe.renders).toBeGreaterThan(renders));
+    expect(probe.sidebar!.onReclaimWorkers).toBeTypeOf("function");
+    expect(Object.keys(probe.sidebar!).filter((name) => probe.sidebar![name] !== before[name])).toEqual([]);
   });
 
   it("rejects stale session updates but accepts equal and newer revisions", async () => {

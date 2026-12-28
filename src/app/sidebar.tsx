@@ -1,4 +1,4 @@
-import { capabilitiesOf, runsInTerminal } from "../../shared/agent-contract";
+import { capabilitiesOf, runsInTerminal, type WorkerCleanupProgress } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type {
@@ -51,7 +51,7 @@ import "./compact-sidebar.css";
 import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
 import { sidebarToggleLabel } from "./sidebar-layout";
-import { sessionListModel } from "./sidebar-model";
+import { needsStatusCheck, sessionListModel } from "./sidebar-model";
 import { AutoWakeMenuItem } from "./auto-wake-switch";
 import type { SidebarDelegations } from "./use-delegations";
 import type {
@@ -65,10 +65,22 @@ import { getLanguage, t, useLanguage } from "../i18n";
 
 const WIDE_MENU_WIDTH = 220;
 
-function stateDotKind(session: Pick<AgentSession, "status" | "phase">): string {
+type ReclaimProgress = "checking" | { done: number; total: number };
+
+function stateDotKind(session: Pick<AgentSession, "status" | "phase" | "terminalStartup">): string {
   if (session.phase === "compacting") return "compacting";
   if (session.phase === "background" && session.status === "idle") return "running";
-  return session.status;
+  return shownStatus(session);
+}
+
+function shownStatus(session: Pick<AgentSession, "status" | "terminalStartup">): AgentSession["status"] {
+  return session.status === "unknown" && !needsStatusCheck(session) ? "starting" : session.status;
+}
+
+function reclaimingText(progress: ReclaimProgress | undefined): string {
+  if (!progress) return getLanguage() === "en" ? "Clean up" : "정리";
+  if (progress === "checking") return t("확인 중…");
+  return getLanguage() === "en" ? `Cleaning ${progress.done + 1}/${progress.total}` : `정리 중 ${progress.done + 1}/${progress.total}`;
 }
 
 function machineStatusLabel(status: MachineConnectionStatus): string {
@@ -223,7 +235,7 @@ export interface SessionRowProps {
   unreceived?: number;
   onToggleFamily?: () => void;
   onReclaimWorkers?: () => void;
-  reclaiming?: boolean;
+  reclaiming?: ReclaimProgress;
   onSelect: () => void;
   onContextMenu: (event: ReactMouseEvent) => void;
   onRenameChange: (value: string) => void;
@@ -249,14 +261,14 @@ export function SessionRow({
   unreceived = 0,
   onToggleFamily,
   onReclaimWorkers,
-  reclaiming = false,
+  reclaiming,
   onSelect,
   onContextMenu,
   onRenameChange,
   onRenameCommit,
   onRenameCancel,
 }: SessionRowProps) {
-  const stateLabel = statusLabel(session.status, session.phase);
+  const stateLabel = statusLabel(shownStatus(session), session.phase);
   const unreadMark = session.unread && !selected;
   const isRemote = Boolean(session.machineId);
   const subtitleText = hideSubtitle ? "" : session.subtitle;
@@ -384,13 +396,14 @@ export function SessionRow({
             className="session-family-toggle session-worker-cleanup"
             aria-label={reclaimWorkersLabel()}
             title={reclaimWorkersLabel()}
-            disabled={reclaiming}
+            disabled={reclaiming !== undefined}
+            aria-busy={reclaiming !== undefined}
             onClick={(event) => {
               event.stopPropagation();
               onReclaimWorkers();
             }}
           >
-            {getLanguage() === "en" ? "Clean up" : "정리"}
+            {reclaimingText(reclaiming)}
           </button>
         )}
         {isRemote ? (
@@ -489,7 +502,7 @@ export interface SidebarProps {
   delegations?: SidebarDelegations;
   restingWorkers?: ReadonlySet<string>;
   cleanableByConductor?: ReadonlyMap<string, number>;
-  onReclaimWorkers?: (conductorSessionId: string) => Promise<unknown> | void;
+  onReclaimWorkers?: (conductorSessionId: string, onProgress: WorkerCleanupProgress) => Promise<unknown> | void;
 }
 
 function SidebarView({
@@ -559,10 +572,11 @@ function SidebarView({
   const [revealedFamilies, setRevealedFamilies] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [reclaimingIds, setReclaimingIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const reclaimingRef = useRef(new Set<string>());
+  const [reclaiming, setReclaiming] = useState<ReadonlyMap<string, ReclaimProgress>>(() => new Map());
+  const reclaimingRef = useRef(new Map<string, ReclaimProgress>());
+  const restingRef = useRef(restingWorkers);
+  if (reclaiming.size === 0) restingRef.current = restingWorkers;
+  const shownResting = restingRef.current;
   const [remoteTerminalPicker, setRemoteTerminalPicker] = useState<{
     machineId: string;
     loading: boolean;
@@ -588,7 +602,7 @@ function SidebarView({
 
   const model = useMemo(
     () =>
-      sessionListModel(sessions.filter((session) => session.status !== "unknown"), {
+      sessionListModel(sessions.filter((session) => !needsStatusCheck(session)), {
         expanded: expandedGroups,
         collapsedFamilies,
         selectedId,
@@ -596,10 +610,10 @@ function SidebarView({
         projectOf,
         collapsedProjects,
         conductorOf: delegations?.conductorOf,
-        restingWorkers,
+        restingWorkers: shownResting,
         revealedFamilies,
       }),
-    [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects, delegations?.conductorOf, restingWorkers, revealedFamilies],
+    [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects, delegations?.conductorOf, shownResting, revealedFamilies],
   );
 
   const shortcutNumbers = new Map(
@@ -654,13 +668,16 @@ function SidebarView({
 
   async function reclaimWorkers(conductorSessionId: string): Promise<void> {
     if (!onReclaimWorkers || reclaimingRef.current.has(conductorSessionId)) return;
-    reclaimingRef.current.add(conductorSessionId);
-    setReclaimingIds(new Set(reclaimingRef.current));
+    const show = (progress: ReclaimProgress): void => {
+      reclaimingRef.current.set(conductorSessionId, progress);
+      setReclaiming(new Map(reclaimingRef.current));
+    };
+    show("checking");
     try {
-      await onReclaimWorkers(conductorSessionId);
+      await onReclaimWorkers(conductorSessionId, (done, total) => show({ done, total }));
     } finally {
       reclaimingRef.current.delete(conductorSessionId);
-      setReclaimingIds(new Set(reclaimingRef.current));
+      setReclaiming(new Map(reclaimingRef.current));
     }
   }
 
@@ -799,11 +816,11 @@ function SidebarView({
           node.familyHead ? () => toggleFamily(session.id, node.hidden) : undefined
         }
         onReclaimWorkers={
-          onReclaimWorkers && (cleanableByConductor?.get(session.id) ?? 0) > 0
+          onReclaimWorkers && (reclaiming.has(session.id) || (cleanableByConductor?.get(session.id) ?? 0) > 0)
             ? () => void reclaimWorkers(session.id)
             : undefined
         }
-        reclaiming={reclaimingIds.has(session.id)}
+        reclaiming={reclaiming.get(session.id)}
         onSelect={() => onSelect(session.id)}
         onContextMenu={(event) => {
           if (!offersSessionMenu(session)) return;
@@ -1200,13 +1217,13 @@ function SidebarView({
           </section>
         )}
 
-        {sessions.some((session) => session.status === "unknown") && (
+        {sessions.some(needsStatusCheck) && (
           <section className="session-section">
             <header>
               <span>{t("상태 확인 필요")}</span>
             </header>
             {sessions
-              .filter((session) => session.status === "unknown")
+              .filter(needsStatusCheck)
               .map((session) =>
                 renderNode({
                   session,

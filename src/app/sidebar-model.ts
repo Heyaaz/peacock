@@ -28,6 +28,10 @@ export function sessionGroupOf(
   return sessionAttentionGroup(session);
 }
 
+export function needsStatusCheck(session: Pick<AgentSession, "status" | "terminalStartup">): boolean {
+  return session.status === "unknown" && session.terminalStartup !== "starting";
+}
+
 export function byRecency(left: AgentSession, right: AgentSession): number {
   const one = left.updatedAtMs;
   const other = right.updatedAtMs;
