@@ -964,6 +964,12 @@ export function createTauriTerminalBridge(
     return text ? text : undefined;
   }
 
+  function takeReplay(live: LiveTerminal): { replay?: string } {
+    live.pendingOutput = [];
+    const replay = replayText(live);
+    return replay !== undefined ? { replay } : {};
+  }
+
   function recordAttention(live: LiveTerminal, data: string): void {
     if (!live.key) return;
     for (const report of live.scanner.feed(data)) {
@@ -992,7 +998,7 @@ export function createTauriTerminalBridge(
 
   function deliverOutput(live: LiveTerminal, data: string): void {
     if (outputListeners.size === 0) {
-      live.pendingOutput.push(data);
+      if (live.views.size > 0) live.pendingOutput.push(data);
       return;
     }
     flushLivePending(live);
@@ -1237,7 +1243,7 @@ export function createTauriTerminalBridge(
       return {
         id: live.id,
         cwd: live.cwd,
-        ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
+        ...takeReplay(live),
         ...(live.exitCode !== undefined ? { exitCode: live.exitCode } : {}),
         backend: "hc",
         remote: true,
@@ -1252,7 +1258,7 @@ export function createTauriTerminalBridge(
     return {
       id: live.id,
       cwd: live.cwd,
-      ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
+      ...takeReplay(live),
       ...(live.exitCode !== undefined ? { exitCode: live.exitCode } : {}),
       backend: "pty",
     };
@@ -1386,7 +1392,7 @@ export function createTauriTerminalBridge(
       return {
         id: live.id,
         cwd: live.cwd,
-        ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
+        ...takeReplay(live),
         backend: "hc",
         remote: true,
       };
@@ -1523,7 +1529,7 @@ export function createTauriTerminalBridge(
       return {
         id: live.id,
         cwd: live.cwd,
-        ...(replayText(live) !== undefined ? { replay: replayText(live) } : {}),
+        ...takeReplay(live),
         ...(live.exitCode !== undefined ? { exitCode: live.exitCode } : {}),
         backend: "pty",
       };

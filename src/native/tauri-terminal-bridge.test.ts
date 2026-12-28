@@ -116,6 +116,83 @@ describe("createTauriTerminalBridge", () => {
   });
 });
 
+describe("createTauriTerminalBridge output", () => {
+  const id = "terminal-11111111-1111-4111-8111-111111111111";
+
+  function host(during = 0) {
+    let handler: (payload: unknown) => void = () => undefined;
+    let seq = 0;
+    let count = 0;
+    const output = (size = 4) => {
+      const data = `<${count}>${"x".repeat(size)}`;
+      count += 1;
+      seq += data.length;
+      handler({ kind: "output", id, generation: 1, data, seq });
+    };
+    const bridge = createTauriTerminalBridge(async () => preferences(), {
+      invokeNative: async (command: string) => {
+        if (command === "terminal_list") return [];
+        if (command !== "terminal_start") return null;
+        for (let index = 0; index < during; index += 1) output();
+        return { id, cwd: "/w", generation: 1, replay: "", replaySeq: 0, argv: [] };
+      },
+      listenEvents: async (listener) => {
+        handler = listener;
+        return () => undefined;
+      },
+      listenHooks: async () => () => undefined,
+      listenDragDrop: async () => () => undefined,
+      readStore: async () =>
+        JSON.stringify({ sessions: [{ id, title: "w", workspace: "/w", createdAt: "2026-12-28T00:00:00.000Z", agentKind: "shell" }] }),
+      writeStore: async () => undefined,
+      findExecutable: async () => "/x/zsh",
+      programVersion: async () => "1",
+    });
+    const open = async (token: number) => {
+      const started = await bridge.start({ token, session: id, cwd: "/w", cols: 80, rows: 24 });
+      const shown = { text: started.replay ?? "", stop: () => undefined as void };
+      shown.stop = bridge.onOutput((event) => {
+        shown.text += event.data;
+      });
+      return shown;
+    };
+    return { bridge, output, open, expected: () => Array.from({ length: count }, (_, index) => String(index)) };
+  }
+  const numbers = (text: string) => [...text.matchAll(/<(\d+)>/gu)].map((match) => match[1]);
+
+  it("shows output that arrived while no view was open once, in order", async () => {
+    const test = host();
+    const first = await test.open(1);
+    test.output();
+    first.stop();
+    await test.bridge.dispose(1);
+    for (let index = 0; index < 50; index += 1) test.output();
+    const again = await test.open(2);
+    test.output();
+    await vi.waitFor(() => expect(numbers(again.text)).toEqual(test.expected()));
+  });
+
+  it("shows output that arrived while the terminal was starting once", async () => {
+    const test = host(5);
+    const view = await test.open(1);
+    test.output();
+    await vi.waitFor(() => expect(numbers(view.text)).toEqual(test.expected()));
+  });
+
+  it("does not hold output for a listener when nobody has the terminal open", async () => {
+    const test = host();
+    const view = await test.open(1);
+    view.stop();
+    await test.bridge.dispose(1);
+    for (let index = 0; index < 200; index += 1) test.output(500);
+    let heard = 0;
+    test.bridge.onOutput(() => {
+      heard += 1;
+    });
+    expect(heard).toBe(0);
+  });
+});
+
 describe("createTauriTerminalBridge resubmit", () => {
   const mark = { generation: 2, seq: 5 };
 
