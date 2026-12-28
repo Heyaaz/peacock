@@ -638,22 +638,29 @@ export class TerminalTranscripts {
     const previous = this.published.get(sessionId);
     if (!previous) return;
     this.published.set(sessionId, items);
+    let kept: readonly TranscriptItem[] = previous;
     let changed: readonly number[];
     if (deltaChangedIndices !== undefined) {
       changed = deltaChangedIndices;
     } else {
-      if (previous.length > items.length || previous.some((item, index) => items[index]?.id !== item.id)) {
+      const headId = items[0]?.id;
+      const trimmed = headId === undefined ? 0 : previous.findIndex((row) => row.id === headId);
+      if (trimmed > 0) kept = previous.slice(trimmed);
+      if (kept.length > items.length || kept.some((item, index) => items[index]?.id !== item.id)) {
         this.baselines.delete(sessionId);
         this.options.emit({ type: "transcript.invalidated", sessionId });
         return;
       }
+      const baseline = trimmed > 0 ? this.baselines.get(sessionId) : undefined;
+      const from = baseline?.findIndex((row) => row.id === headId) ?? -1;
+      if (from > 0) this.baselines.set(sessionId, baseline!.slice(from));
       const detected: number[] = [];
-      for (let index = 0; index < previous.length; index += 1) {
-        if (previous[index] !== items[index] && !transcriptItemEqual(previous[index]!, items[index]!)) {
+      for (let index = 0; index < kept.length; index += 1) {
+        if (kept[index] !== items[index] && !transcriptItemEqual(kept[index]!, items[index]!)) {
           detected.push(index);
         }
       }
-      for (let index = previous.length; index < items.length; index += 1) detected.push(index);
+      for (let index = kept.length; index < items.length; index += 1) detected.push(index);
       changed = detected;
     }
     if (changed.length === 0) return;
@@ -664,7 +671,7 @@ export class TerminalTranscripts {
       );
       return;
     }
-    const from = previous.length === 0 ? 0 : Math.max(0, Math.min(changed[0]!, previous.length - 1));
+    const from = kept.length === 0 ? 0 : Math.min(changed[0]!, kept.length - 1);
     this.options.emit(
       withTranscriptRevision({ type: "transcript.synced", sessionId, items: items.slice(from) }, revision),
     );

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentEvent, TranscriptItem } from "../../shared/agent-contract";
+import { mergeTranscriptTail } from "../transcript-pages";
 import { TerminalTranscripts, lastTranscriptCwd, type TranscriptChunk, type TranscriptLocation } from "./terminal-agent-transcripts";
 
 function claudeLine(uuid: string, text: string): string {
@@ -275,6 +277,43 @@ describe("TerminalTranscripts incremental IPC, batching, and per-session polling
     expect(afterRemoval.map((item) => item.id)).toEqual(["s1:u1", "s1:a2"]);
     expect(events).toEqual([{ type: "transcript.invalidated", sessionId: "s1" }]);
 
+    transcripts.dispose();
+  });
+
+  it("keeps an already shown row at the head of every multi-row sync, also when old rows were trimmed", async () => {
+    const msg = (id: number) => ({
+      id: `s1:a${id}`,
+      kind: "message" as const,
+      sessionId: "s1",
+      role: "assistant" as const,
+      content: `row ${id}`,
+      createdAt: "10:00",
+      streaming: false,
+    });
+    const steps = [
+      { changed: true, revision: "r1", items: [msg(1), msg(2), msg(3)] },
+      { changed: true, revision: "r2", delta: true, upserts: [msg(4), msg(5)], removedIds: [] },
+      { changed: true, revision: "r3", delta: true, upserts: [msg(6), msg(7)], removedIds: ["s1:a1", "s1:a2"] },
+      { changed: true, revision: "r4", delta: true, upserts: [msg(8)], removedIds: ["s1:a3"] },
+      { changed: true, revision: "r5", delta: true, upserts: [], removedIds: ["s1:a6"] },
+    ];
+    const events: AgentEvent[] = [];
+    const transcripts = new TerminalTranscripts({
+      locate: async () => ({ format: "claude", path: "/home/u/.claude/projects/w/s1.jsonl" }),
+      read: vi.fn(),
+      syncNative: async () => steps.shift(),
+      emit: (event) => events.push(event),
+    });
+    let shown: TranscriptItem[] = (await transcripts.page("s1")).items;
+    for (const expected of ["transcript.synced", "transcript.synced", "transcript.appended", "transcript.invalidated"]) {
+      events.length = 0;
+      await transcripts.items("s1");
+      expect(events.map((event) => event.type)).toEqual([expected]);
+      const event = events[0]!;
+      if (event.type === "transcript.synced") shown = mergeTranscriptTail(shown, event.items);
+      if (event.type === "transcript.appended") shown = [...shown, event.item];
+    }
+    expect(shown.map((item) => item.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map((id) => `s1:a${id}`));
     transcripts.dispose();
   });
 
