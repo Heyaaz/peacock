@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::AppHandle;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -11,6 +11,8 @@ const TURN_GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const TURN_INDEX_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 const TURN_UNTRACKED_LIMIT: usize = 5000;
 const TURN_LIST_MAX_BYTES: usize = 2 * 1024 * 1024;
+const TURN_SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const GIT_LINK_MODE: &[u8] = b"160000 ";
 const TRANSCRIPT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const DISCARD_MAX_PATHS: usize = 200;
 
@@ -184,8 +186,40 @@ fn cleanup_stale_turn_dirs() {
     }
 }
 
+fn sweep_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|at| now.duration_since(at) < TURN_SWEEP_INTERVAL) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+fn sweep_stale_turn_dirs() {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let due = LAST.lock().map(|mut last| sweep_due(&mut last, Instant::now())).unwrap_or(false);
+    if due {
+        std::thread::spawn(cleanup_stale_turn_dirs);
+    }
+}
+
+fn linked_repositories(listing: &[u8]) -> Vec<String> {
+    listing
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.starts_with(GIT_LINK_MODE))
+        .filter_map(|entry| entry.iter().position(|byte| *byte == b'\t').map(|at| &entry[at + 1..]))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect()
+}
+
+fn holds_files(folder: &Path) -> bool {
+    match fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 fn turn_temp_dir() -> Result<TempDir, String> {
-    cleanup_stale_turn_dirs();
+    sweep_stale_turn_dirs();
     let mut random = [0u8; 16];
     getrandom::getrandom(&mut random).map_err(|error| format!("create snapshot nonce: {error}"))?;
     let nonce = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
@@ -201,21 +235,22 @@ fn turn_temp_dir() -> Result<TempDir, String> {
 }
 
 pub(crate) async fn turn_snapshot(workspace: &Path) -> Result<Value, String> {
+    take_snapshot(workspace, false).await
+}
+
+async fn take_snapshot(workspace: &Path, whole: bool) -> Result<Value, String> {
     if !workspace.is_absolute() || !workspace.is_dir() {
         return Err("Turn snapshot workspace must be an existing absolute folder".into());
     }
-    let inside_tree = git(workspace, &["rev-parse", "--is-inside-work-tree"], None)
+    let located = git(workspace, &["rev-parse", "--is-inside-work-tree", "--git-path", "index"], None)
         .await
-        .map(|output| output.code == 0 && String::from_utf8_lossy(&output.stdout).trim() == "true")
-        .unwrap_or(false);
-    if !inside_tree {
+        .ok()
+        .filter(|output| output.code == 0)
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let Some(index_text) = located.strip_prefix("true\n").map(|path| path.trim().to_string()) else {
         return Ok(unavailable("not-git", None));
-    }
-    let index = git(workspace, &["rev-parse", "--git-path", "index"], None).await?;
-    if index.code != 0 {
-        return Err(git_error(&index));
-    }
-    let index_text = String::from_utf8_lossy(&index.stdout).trim().to_string();
+    };
     let index_path = if Path::new(&index_text).is_absolute() {
         PathBuf::from(&index_text)
     } else {
@@ -240,6 +275,15 @@ pub(crate) async fn turn_snapshot(workspace: &Path) -> Result<Value, String> {
     if added.code != 0 {
         return Err(git_error(&added));
     }
+    if whole {
+        let listed = git(workspace, &["ls-files", "--stage", "-z"], Some(&temporary)).await?;
+        if listed.code != 0 {
+            return Err(git_error(&listed));
+        }
+        if let Some(path) = linked_repositories(&listed.stdout).into_iter().find(|path| holds_files(&workspace.join(path))) {
+            return Ok(unavailable("nested-repository", Some(path)));
+        }
+    }
     let written = git(workspace, &["write-tree"], Some(&temporary)).await?;
     if written.code != 0 {
         return Err(git_error(&written));
@@ -252,8 +296,8 @@ pub(crate) async fn turn_snapshot(workspace: &Path) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn native_turn_snapshot(workspace: String) -> Result<Value, String> {
-    turn_snapshot(Path::new(&workspace)).await
+pub async fn native_turn_snapshot(workspace: String, whole: Option<bool>) -> Result<Value, String> {
+    take_snapshot(Path::new(&workspace), whole.unwrap_or(false)).await
 }
 
 pub(crate) fn discard_attachments(root: &Path, paths: &[String]) -> Result<usize, String> {
@@ -666,6 +710,59 @@ mod tests {
         assert_eq!(turn_snapshot(&plain).await.unwrap()["reason"], "not-git");
         let _ = fs::remove_dir_all(repo);
         let _ = fs::remove_dir_all(plain);
+    }
+
+    #[tokio::test]
+    async fn a_whole_snapshot_refuses_folders_that_are_repositories_of_their_own() {
+        let repo = scratch("turn-nested");
+        let run = |folder: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "protocol.file.allow=always"])
+                .arg("-C")
+                .arg(folder)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        run(&repo, &["init", "-q"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run(&repo, &["add", "a.txt"]);
+        run(&repo, &["commit", "-qm", "init"]);
+        assert_eq!(take_snapshot(&repo, true).await.unwrap()["kind"], "tree");
+
+        let library = scratch("turn-library");
+        run(&library, &["init", "-q"]);
+        fs::write(library.join("l.txt"), "l\n").unwrap();
+        run(&library, &["add", "l.txt"]);
+        run(&library, &["commit", "-qm", "library"]);
+        run(&repo, &["submodule", "--quiet", "add", library.to_str().unwrap(), "libs/한 글"]);
+        run(&repo, &["commit", "-qm", "submodule"]);
+        let refused = take_snapshot(&repo, true).await.unwrap();
+        assert_eq!(refused["reason"], "nested-repository");
+        assert_eq!(refused["detail"], "libs/한 글");
+        assert_eq!(take_snapshot(&repo, false).await.unwrap()["kind"], "tree");
+
+        run(&repo, &["submodule", "--quiet", "deinit", "-f", "libs/한 글"]);
+        assert_eq!(take_snapshot(&repo, true).await.unwrap()["kind"], "tree");
+
+        run(&repo, &["init", "-q", "made-here"]);
+        fs::write(repo.join("made-here/work.txt"), "work\n").unwrap();
+        run(&repo.join("made-here"), &["add", "work.txt"]);
+        run(&repo.join("made-here"), &["commit", "-qm", "work"]);
+        assert_eq!(take_snapshot(&repo, true).await.unwrap()["reason"], "nested-repository");
+        let _ = fs::remove_dir_all(repo);
+        let _ = fs::remove_dir_all(library);
+    }
+
+    #[test]
+    fn stale_snapshot_folders_are_looked_for_once_a_day() {
+        let start = Instant::now();
+        let mut last = None;
+        assert!(sweep_due(&mut last, start));
+        assert!(!sweep_due(&mut last, start + Duration::from_secs(60)));
+        assert!(sweep_due(&mut last, start + TURN_SWEEP_INTERVAL));
+        assert!(!sweep_due(&mut last, start + TURN_SWEEP_INTERVAL + Duration::from_secs(1)));
     }
 
     #[cfg(unix)]

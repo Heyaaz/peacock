@@ -35,6 +35,12 @@ export async function verifyDelegationWorktree(
   const preserved = async (): Promise<boolean> => {
     if (!proof.snapshot || !turnSnapshotTree) return false;
     if ((await resolve(`refs/peacock/delegations/${proof.id}`)) !== proof.snapshot) return false;
+    const branch = `refs/heads/${proof.branch}`;
+    const outside = plan.worktreeMissing
+      ? await git(proof.repository, ["rev-list", "--count", branch, "--not", proof.snapshot])
+      : await git(proof.workspace, ["rev-list", "--count", branch, "HEAD", "--not", proof.snapshot]);
+    if (outside.trim() !== "0") return false;
+    if (plan.worktreeMissing) return true;
     const tree = await turnSnapshotTree(proof.workspace);
     return !!tree && tree === (await resolve(`${proof.snapshot}^{tree}`));
   };

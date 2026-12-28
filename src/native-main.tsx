@@ -211,7 +211,7 @@ const [appVersion, nativePlatform, loaded] = await Promise.all([
           viewedSession: () => viewedSessionId,
           worktrees: worktreeRemoval,
           turnSnapshotTree: async (workspace) => {
-            const raw = await invoke<{ kind?: unknown; tree?: unknown }>("native_turn_snapshot", { workspace });
+            const raw = await invoke<{ kind?: unknown; tree?: unknown }>("native_turn_snapshot", { workspace, whole: true });
             return raw?.kind === "tree" && typeof raw.tree === "string" ? raw.tree : undefined;
           },
           confirmCleanup: async (summary) => {

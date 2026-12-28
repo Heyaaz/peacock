@@ -35,6 +35,8 @@ async function verify(
     "/repo rev-parse --verify refs/heads/peacock/delegate-dlg-1": "base\n",
     "/repo rev-parse --verify refs/peacock/delegations/dlg-1": "snap\n",
     "/repo rev-parse --verify snap^{tree}": "tree\n",
+    "/repo rev-list --count refs/heads/peacock/delegate-dlg-1 --not snap": "0\n",
+    [`${PROOF.workspace} rev-list --count refs/heads/peacock/delegate-dlg-1 HEAD --not snap`]: "0\n",
     [`${PROOF.workspace} ls-files --others --ignored --exclude-standard -z`]: "",
     ...options.answers,
   };
@@ -88,6 +90,24 @@ describe("delegation worktree verification", () => {
       await verify("lossless", {
         plan: DIRTY,
         answers: { "/repo rev-parse --verify refs/peacock/delegations/dlg-1": "newer\n" },
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps commits made after the snapshot, such as an amended message", async () => {
+    const newer = { [`${PROOF.workspace} rev-list --count refs/heads/peacock/delegate-dlg-1 HEAD --not snap`]: "1\n" };
+    expect(await verify("lossless", { plan: DIRTY, answers: { ...MOVED, ...newer } })).toBe(false);
+    expect(await verify("lossless", { plan: DIRTY, answers: MOVED })).toBe(true);
+  });
+
+  it("lets a committed worktree go once its folder is already missing and the snapshot holds the commits", async () => {
+    const missing = { ...CLEAN, worktreeMissing: true };
+    expect(await verify("lossless", { plan: missing, answers: MOVED, tree: new Error("missing directory") })).toBe(true);
+    expect(await verify("untouched", { plan: missing, answers: MOVED })).toBe(false);
+    expect(
+      await verify("lossless", {
+        plan: missing,
+        answers: { ...MOVED, "/repo rev-list --count refs/heads/peacock/delegate-dlg-1 --not snap": "1\n" },
       }),
     ).toBe(false);
   });
