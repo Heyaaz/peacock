@@ -108,6 +108,8 @@ function backend(
       });
     }
     const response = respond(call);
+    if (!response && call.url === REMOTE_API.delegations)
+      return new Response(JSON.stringify({ error: { code: "not-found", message: "Unknown endpoint" } }), { status: 404 });
     if (!response) throw new Error(`unexpected request: ${call.method} ${call.url}`);
     return response;
   }) as typeof fetch;
@@ -583,6 +585,225 @@ describe("files and search from a phone (design M6)", () => {
       `${REMOTE_API.search}?q=%EB%B0%B0%ED%8F%AC&scope=transcripts&limit=40`,
       `${REMOTE_API.search}?q=%EB%B0%B0%ED%8F%AC&scope=sessions&limit=20`,
     ]);
+    instance.dispose();
+  });
+});
+
+const delegationRow = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  requestId: id,
+  conductorSessionId: "s-1",
+  agent: "claude",
+  access: "read",
+  title: id,
+  state: "running",
+  createdAt: 1,
+  updatedAt: 1,
+  activityAt: 1,
+  seq: 1,
+  reportedSeq: 0,
+  ...extra,
+});
+
+const status = (code: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
+
+const boardAnswer = (records: unknown[], autoWakeOff: string[] = []) => json({ result: { records, autoWakeOff } });
+
+const emptyTerminals = () => json({ sessions: [] });
+
+function delegationBackend(delegations: () => Response | Promise<Response>, extra: (call: Call) => Response | undefined = () => undefined) {
+  const stream = liveEventStream();
+  let streams = 0;
+  const made = backend((call) => {
+    if (call.url.includes(REMOTE_API.events)) return streams++ === 0 ? stream.response : undefined;
+    if (call.url === REMOTE_API.delegations) return delegations() as Response;
+    if (call.url === REMOTE_API.terminals) return emptyTerminals();
+    return extra(call);
+  });
+  let seq = 0;
+  const emit = (event: unknown) => {
+    seq += 1;
+    stream.push(`event: agent\ndata: ${JSON.stringify({ seq, event })}\n\n`);
+  };
+  return { ...made, emit };
+}
+
+describe("the agents a phone can start", () => {
+  it("hands the host's list to the new session window", async () => {
+    const claude = { id: "claude", name: "Claude Code", installed: true, runtime: "herdr", surface: "terminal" };
+    const { instance } = backend((call) => (call.url === REMOTE_API.agents ? json({ result: [claude] }) : undefined));
+    await expect(instance.listStartableAgents()).resolves.toEqual([claude]);
+    instance.dispose();
+  });
+});
+
+describe("remote delegations", () => {
+  it("offers the board once the first session list is in", async () => {
+    const { instance } = delegationBackend(() => boardAnswer([delegationRow("dlg-1")], ["s-2"]));
+    expect(instance.delegations).toBeUndefined();
+    await instance.listSessions();
+    const board = instance.delegations!;
+    expect(board.list().map((row) => row.id)).toEqual(["dlg-1"]);
+    expect(board.autoWake("s-1")).toBe(true);
+    expect(board.autoWake("s-2")).toBe(false);
+    expect(instance.delegations).toBe(board);
+    instance.dispose();
+  });
+
+  it("stays without a board on a Mac that does not have the feature", async () => {
+    const { instance } = delegationBackend(() => status(404, { error: { code: "not-found", message: "Unknown endpoint" } }));
+    await expect(instance.listSessions()).resolves.toHaveLength(1);
+    expect(instance.delegations).toBeUndefined();
+    instance.dispose();
+  });
+
+  it("follows changes from the event stream without passing them on as agent events", async () => {
+    const { instance, emit } = delegationBackend(() => boardAnswer([delegationRow("dlg-1")]));
+    const events: unknown[] = [];
+    instance.subscribe((event) => events.push(event));
+    await instance.listSessions();
+    const seen: string[] = [];
+    instance.delegations!.onChanged((records) => seen.push(records.map((row) => row.state).join(",")));
+    emit({
+      type: "delegations.updated",
+      delegations: { records: [delegationRow("dlg-1", { state: "completed", seq: 2 })], autoWakeOff: [] },
+    });
+    await vi.waitFor(() => expect(seen).toEqual(["completed"]));
+    expect(instance.delegations!.list()[0]!.state).toBe("completed");
+    expect(events).toEqual([]);
+    instance.dispose();
+  });
+
+  it("does not let a slow snapshot overwrite a newer update", async () => {
+    let release!: (response: Response) => void;
+    let asked = 0;
+    const { instance, emit } = delegationBackend(() => {
+      asked += 1;
+      if (asked === 1) return boardAnswer([delegationRow("dlg-1")]);
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      }) as unknown as Response;
+    });
+    await instance.listSessions();
+    await instance.listSessions();
+    await vi.waitFor(() => expect(asked).toBe(2));
+    emit({
+      type: "delegations.updated",
+      delegations: { records: [delegationRow("dlg-1", { state: "failed", seq: 2 })], autoWakeOff: [] },
+    });
+    await vi.waitFor(() => expect(instance.delegations!.list()[0]!.state).toBe("failed"));
+    release(boardAnswer([delegationRow("dlg-1")]));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(instance.delegations!.list()[0]!.state).toBe("failed");
+    instance.dispose();
+  });
+
+  it("reads the board again when the app reconnects or the screen lists sessions again", async () => {
+    let state = "running";
+    let asked = 0;
+    const { instance } = delegationBackend(() => {
+      asked += 1;
+      return boardAnswer([delegationRow("dlg-1", { state })]);
+    });
+    await instance.listSessions();
+    const seen: string[] = [];
+    instance.delegations!.onChanged((records) => seen.push(records[0]!.state));
+    state = "completed";
+    await instance.reconnect();
+    await vi.waitFor(() => expect(seen).toEqual(["completed"]));
+    state = "failed";
+    await instance.listSessions();
+    await vi.waitFor(() => expect(seen).toEqual(["completed", "failed"]));
+    expect(asked).toBe(3);
+    await instance.listSessions();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(seen).toEqual(["completed", "failed"]);
+    instance.dispose();
+  });
+
+  it("saves the auto wake switch, and keeps it as it was when the host refuses", async () => {
+    let refuse = false;
+    const { instance, calls } = delegationBackend(
+      () => boardAnswer([delegationRow("dlg-1")]),
+      (call) => {
+        if (!call.url.endsWith("/auto-wake")) return undefined;
+        if (!refuse) return completed(null);
+        return json({ operationId: "op-test000001", state: "failed", message: "This device is view-only", at: "" });
+      },
+    );
+    await instance.listSessions();
+    const board = instance.delegations!;
+    await board.setAutoWake("s-1", false);
+    expect(board.autoWake("s-1")).toBe(false);
+    refuse = true;
+    await expect(board.setAutoWake("s-1", true)).rejects.toThrow("view-only");
+    expect(board.autoWake("s-1")).toBe(false);
+    expect(calls.filter((call) => call.url.endsWith("/auto-wake")).map((call) => call.body)).toMatchObject([
+      { enabled: false },
+      { enabled: true },
+    ]);
+    instance.dispose();
+  });
+
+  it("does not ask for the board while the device is not paired", async () => {
+    const calls: string[] = [];
+    const unpaired = new RemoteAgentBackend({
+      baseUrl: "",
+      storage: { read: () => null, write: () => undefined, clear: () => undefined },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        calls.push(String(input));
+        return status(401, { error: { code: "unauthorized", message: "no" } });
+      }) as typeof fetch,
+    });
+    await expect(unpaired.listSessions()).rejects.toThrow();
+    await expect(unpaired.reconnect()).rejects.toThrow();
+    await unpaired.remoteAccess.refresh();
+    expect(calls.filter((url) => url.includes(REMOTE_API.delegations))).toEqual([]);
+    unpaired.dispose();
+  });
+
+  it("drops the board when the device is forgotten", async () => {
+    const { instance } = delegationBackend(() => boardAnswer([delegationRow("dlg-1")]));
+    await instance.listSessions();
+    expect(instance.delegations).toBeDefined();
+    instance.remoteAccess.forget();
+    expect(instance.delegations).toBeUndefined();
+    instance.dispose();
+  });
+
+  it("asks for a conductor session only when told to, and never sends a delegation", async () => {
+    const { instance, calls } = delegationBackend(
+      () => boardAnswer([]),
+      () => completed({ id: "new" }),
+    );
+    await instance.createSession({
+      workspace: "/tmp/ws",
+      runtime: "gjc",
+      isolation: "workspace",
+      orchestrator: true,
+      delegation: { access: "write" },
+    });
+    await instance.createSession({ workspace: "/tmp/ws", runtime: "gjc", isolation: "workspace", orchestrator: false });
+    const sent = calls.filter((call) => call.url === REMOTE_API.sessions).map((call) => (call.body as { input: unknown }).input);
+    expect(sent).toEqual([
+      { workspace: "/tmp/ws", runtime: "gjc", orchestrator: true },
+      { workspace: "/tmp/ws", runtime: "gjc" },
+    ]);
+    instance.dispose();
+  });
+});
+
+describe("folder trust from a phone", () => {
+  it("answers the card through the host", async () => {
+    const { instance, calls } = backend((call) =>
+      call.url === REMOTE_API.trust("s-1") ? completed("cancelled") : undefined,
+    );
+    await expect(instance.answerTrust("s-1", "card-1", "cancel")).resolves.toBe("cancelled");
+    expect(calls.find((call) => call.url === REMOTE_API.trust("s-1"))!.body).toMatchObject({
+      promptId: "card-1",
+      decision: "cancel",
+    });
     instance.dispose();
   });
 });

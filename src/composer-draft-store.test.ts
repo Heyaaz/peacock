@@ -423,6 +423,32 @@ describe("the draft saver", () => {
     expect(readStoredDraft("s1", storage, NOW)?.text).toBe("keep me");
   });
 
+  it("says a write is waiting only for the session it belongs to", () => {
+    const draftSaver = saver();
+    draftSaver.save("s1", content());
+    expect(draftSaver.hasPending("s1")).toBe(true);
+    expect(draftSaver.hasPending("s2")).toBe(false);
+    expect(draftSaver.hasPending()).toBe(true);
+  });
+
+  it("tells listeners about a session once its draft has been stored or forgotten", () => {
+    const draftSaver = saver();
+    const seen: string[] = [];
+    const leave = draftSaver.subscribe((sessionId) => {
+      seen.push(`${sessionId}:${draftSaver.hasPending(sessionId)}:${readStoredDraft(sessionId, storage, NOW)?.text ?? ""}`);
+    });
+    draftSaver.save("s1", content({ text: "one" }));
+    expect(seen).toEqual([]);
+    vi.advanceTimersByTime(DRAFT_SAVE_DELAY_MS);
+    draftSaver.save("s1", content({ text: "" }));
+    draftSaver.save("s2", content({ text: "two" }));
+    draftSaver.discard("s2");
+    expect(seen).toEqual(["s1:false:one", "s1:false:", "s2:false:"]);
+    leave();
+    draftSaver.discard("s1");
+    expect(seen).toHaveLength(3);
+  });
+
   it("does not throw without storage", () => {
     const draftSaver = createDraftSaver({ storage: () => null });
     draftSaver.save("s1", content());

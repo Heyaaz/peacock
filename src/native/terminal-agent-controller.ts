@@ -13,8 +13,12 @@ import type {
   SessionDirectory,
   SessionRemovalResult,
   SessionStatus,
+  TerminalStartup,
+  TrustAnswer,
+  TrustDecision,
   ToolActivity,
   ToolDecision,
+  ToolDecisionOrigin,
   TranscriptChange,
   TranscriptItem,
   TranscriptPage,
@@ -23,6 +27,29 @@ import type {
 } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchArgs } from "../../shared/agent-launch";
+import {
+  DELEGATION_ISSUE_TIMEOUT_MS,
+  canConduct,
+  claudeConductorArgs,
+  claudeMcpConfig,
+  codexConductorArgs,
+  delegatedLaunchArgs,
+  delegationOf,
+  orchestratorOf,
+  parseDelegationServer,
+  type TerminalSessionDelegationFields,
+} from "./terminal-agent-delegation";
+import { parseTerminalRow, type TerminalRow } from "./terminal-agent-input";
+import {
+  readStartupScreen,
+  readTurnScreen,
+  screenQuestion,
+  trustRootFromGit,
+  trustTarget,
+  type StartupScreen,
+  type TrustScreen,
+  type TrustTarget,
+} from "./terminal-trust-screen";
 import { parseDiffScope, type DiffScope } from "../../shared/turn-diff";
 import { resolveTranscriptBodyArtifact } from "../../shared/transcript-body-preview";
 import {
@@ -49,10 +76,30 @@ import { confirmed, type NativeConfirm } from "./native-confirm";
 import { resolvePosixPath } from "./native-session-worktree";
 import { NativeTurnBaselines } from "./native-turn-diff";
 import {
+  DEFER_TO_TERMINAL_OPTION,
   TerminalApprovals,
   type HookChannel,
   type TerminalCommandRules,
 } from "./terminal-agent-approvals";
+import {
+  claudeCompletedAnswer,
+  claudeMayLeaveWork,
+  claudeStartsBackground,
+  transcriptTurnState,
+  type TurnState,
+  codexCompletedAnswer,
+  readTranscriptTail,
+  TurnLedger,
+  type CompletedAnswer,
+} from "./terminal-agent-answers";
+import {
+  CODEX_SILENT_DETAIL,
+  codexHookedArgv,
+  codexLaunchHooks,
+  codexStartupDetail,
+  judgeCodexHook,
+  type CodexHookLister,
+} from "./terminal-agent-codex";
 import {
   TerminalTranscripts,
   type NativeTranscriptSyncer,
@@ -64,6 +111,17 @@ export const CLAUDE_APPROVAL_MIN_VERSION = "2.1.331";
 export const OMP_APPROVAL_MIN_VERSION = "19.1.1";
 const READY_TIMEOUT_MS = 10 * 60_000;
 const READY_POLL_MS = 500;
+const LIST_RETRY_MAX_MS = 10_000;
+const CODEX_SILENT_MS = 60_000;
+const STARTUP_WINDOW_MS = 60_000;
+const ARROW_UP = "\x1b[A";
+const ARROW_DOWN = "\x1b[B";
+const TRUST_ATTEMPTS = 3;
+const TRUST_CONFIRM_MS = 3_000;
+const TRUST_DECLINED_DETAIL = "폴더를 신뢰하지 않아 세션을 시작하지 않았습니다.";
+const ASKING_DETAIL = "터미널에서 확인 창에 먼저 답해 주세요.";
+const SCREEN_SETTLE_MS = 200;
+const DIALOG_STEADY_MS = 1_500;
 const INTERRUPT_KEY = "\x1b";
 const INTERRUPT_CTRL_C = "\x03";
 const OMP_LOCATE_MS = 2000;
@@ -108,6 +166,14 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }
 
+function backgroundedCommand(response: unknown): boolean {
+  return typeof response === "object" && response !== null && "backgroundTaskId" in response;
+}
+
+function pendingWork(payload: Record<string, unknown>): boolean {
+  return [payload.background_tasks, payload.session_crons].some((list) => Array.isArray(list) && list.length > 0);
+}
+
 export function sessionOfToolId(toolId: string): string | undefined {
   return /^(terminal-[A-Za-z0-9-]+)[:/]/u.exec(toolId)?.[1];
 }
@@ -150,6 +216,7 @@ export interface HookMessage {
 export interface TerminalHookPaths {
   claudeSettingsPath: string;
   ompExtensionPath: string;
+  relayPath?: string;
 }
 
 export interface TerminalLaunchPlan {
@@ -167,6 +234,7 @@ export interface TerminalAgentGit {
   commit(workspace: string, message: string): Promise<GitStatusSnapshot>;
   push(workspace: string): Promise<GitStatusSnapshot>;
   toplevel(workspace: string): Promise<string>;
+  commonDir?(workspace: string): Promise<string>;
   findPull(workspace: string): Promise<unknown>;
   createPull(workspace: string, title: string, body: string, confirmed?: unknown): Promise<unknown>;
 }
@@ -189,7 +257,41 @@ export interface ClaudeRecoveredSession {
   transcriptPath?: string;
 }
 
+export interface TerminalScreen {
+  lines: string[];
+  generation: number;
+  outputSeq: number;
+}
+
+type DialogCard = { kind: "dialog"; pinned?: string; steady?: boolean };
+
+interface Reattached {
+  cols?: number;
+  rows?: number;
+  screen: "unread" | "asking" | "clear";
+  attachTried?: true;
+  asked: number;
+  applied: number;
+}
+
+type StartupCard = { kind: "trust"; id: string; target: TrustTarget; question: string } | DialogCard;
+
+type TrustLook =
+  | { screen: TrustScreen; expect: { generation: number; seq: number; output: number } }
+  | "gone"
+  | "unsure";
+
+function sameTarget(one: TrustTarget, other: TrustTarget): boolean {
+  return one.path === other.path && one.repository === other.repository && one.workspace === other.workspace;
+}
+
 export interface TerminalAgentControllerOptions {
+  readScreen?(sessionId: string): Promise<TerminalScreen | undefined>;
+  confirmTerminal?(sessionId: string, data: string, expect: { generation: number; seq: number; output: number }): Promise<boolean>;
+  coversHome?(path: string): Promise<boolean | undefined>;
+  screenSettleMs?: number;
+  dialogSteadyMs?: number;
+  startupWindowMs?: number;
   get(sessionId: string): TerminalSessionRecord | undefined;
   list(): readonly TerminalSessionRecord[];
   reportAgentSession(sessionId: string, patch: { agentSessionRef?: string; transcriptPath?: string }): void;
@@ -198,6 +300,7 @@ export interface TerminalAgentControllerOptions {
   writeTerminal(sessionId: string, data: string): Promise<void>;
   sendTerminal(sessionId: string, text: string): Promise<void>;
   startTerminal?(record: TerminalSessionRecord): Promise<void>;
+  attachTerminal?(record: TerminalSessionRecord, size: { cols?: number; rows?: number }): Promise<void>;
   killTerminal(sessionId: string): Promise<void>;
   listTerminals(): Promise<unknown>;
   startHooks(): Promise<TerminalHookPaths>;
@@ -208,7 +311,12 @@ export interface TerminalAgentControllerOptions {
   forgetTranscript?(sessionId: string): void;
   git: TerminalAgentGit;
   confirm: NativeConfirm;
-  createSession?(input: TerminalSessionCreateInput): Promise<AgentSession>;
+  createSession?(input: TerminalSessionCreateInput & TerminalSessionDelegationFields): Promise<AgentSession>;
+  sendTerminalIfUnchanged?(sessionId: string, text: string, expect: { generation: number; seq: number }): Promise<boolean>;
+  issueDelegationServer?(sessionId: string): Promise<unknown>;
+  ready?(): Promise<void>;
+  saveDelegationConfig?(sessionId: string, content: string): Promise<unknown>;
+  saveReadWorkerSettings?(sessionId: string, workspace: string): Promise<unknown>;
   renameSession?(sessionId: string, title: string): Promise<void>;
   deleteSession?(sessionId: string): Promise<SessionRemovalResult | void>;
   confirmSessionRemoval?(sessionId: string): Promise<boolean>;
@@ -216,14 +324,33 @@ export interface TerminalAgentControllerOptions {
   listWorkspaceFiles?(workspace: string): Promise<WorkspaceFileIndex>;
   locateOmpSession?(request: OmpLocateRequest): Promise<OmpLocateResult | undefined>;
   recoverClaudeSession?(pid: number, workspace: string): Promise<ClaudeRecoveredSession | undefined>;
+  listCodexHooks?: CodexHookLister;
   turnBaselines?: NativeTurnBaselines;
   commandRules?: TerminalCommandRules;
-  readiness?: { timeoutMs?: number; pollMs?: number };
+  readiness?: { timeoutMs?: number; pollMs?: number; silentMs?: number };
   transcripts?: { pollMs?: number; initialBytes?: number };
   now?: () => number;
   newRef?: () => string;
   log?(message: string, error?: unknown): void;
 }
+
+export type TerminalAgentSignal =
+  | { type: "submitted"; sessionId: string; turnId?: string; prompt?: string }
+  | { type: "completed"; sessionId: string; turnId?: string; answer?: string; background?: boolean }
+  | { type: "interrupted"; sessionId: string; turnId?: string }
+  | { type: "error"; sessionId: string }
+  | { type: "working"; sessionId: string }
+  | { type: "input"; sessionId: string; key: "submit" | "escape" | "text" }
+  | { type: "exited"; sessionId: string; exitCode: number; killed: boolean };
+
+export type TerminalLaunchState =
+  | { state: "missing" }
+  | { state: "stopped" }
+  | { state: "exited"; exitCode: number }
+  | { state: "live"; reported: boolean; ready: boolean; hooked: boolean; blocked?: string; startup: boolean };
+
+const STOP_CONFIRM_MS = 5_000;
+const SCANNED_BYTES = 4 * 1024 * 1024;
 
 class NativeHookChannel implements HookChannel {
   private done = false;
@@ -260,11 +387,18 @@ class NativeHookChannel implements HookChannel {
 function statusOfReport(report: Osc7501Report): NonNullable<TerminalFacts["status"]> {
   switch (report.state) {
     case "needs_you":
-      return { state: "blocked", kind: "permission", ...(report.msg ? { msg: report.msg } : {}) };
+      return {
+        state: "blocked",
+        kind: report.kind ?? "permission",
+        ...(report.msg ? { msg: report.msg } : {}),
+        ...(report.id ? { id: report.id } : {}),
+      };
     case "working":
       return { state: "working" };
     case "done":
       return { state: "done" };
+    case "error":
+      return { state: "error" };
     default:
       return { state: "idle" };
   }
@@ -279,6 +413,7 @@ function statusObject(value: unknown): NonNullable<TerminalFacts["status"]> | un
     state,
     ...(typeof raw.kind === "string" || raw.kind === null ? { kind: raw.kind } : {}),
     ...(typeof raw.msg === "string" ? { msg: raw.msg } : {}),
+    ...(typeof raw.id === "string" ? { id: raw.id } : {}),
   };
 }
 
@@ -293,7 +428,39 @@ function sendable(facts: TerminalFacts | undefined): boolean {
   return facts?.state === "live" && facts.reported;
 }
 
+function codexLocation(record: TerminalSessionRecord): TranscriptLocation | undefined {
+  const { agentSessionRef: ref, transcriptPath: path } = record;
+  if (!path || (ref && !baseName(path).endsWith(`${ref}.jsonl`))) return undefined;
+  return { format: "codex", path };
+}
+
+interface CodexState {
+  ref?: string;
+  cwd?: string;
+  live: boolean;
+  terminal?: NonNullable<TerminalFacts["status"]>;
+  held: boolean;
+  holding: number;
+  completing?: boolean;
+}
+
 export class TerminalAgentController {
+  private readonly codex = new Map<string, CodexState>();
+  private readonly signalListeners = new Set<(signal: TerminalAgentSignal) => void>();
+  private readonly firstMessages = new Map<string, (text: string) => Promise<MessageDelivery>>();
+  private readonly startups = new Map<string, "launching" | "failed" | "cancelled">();
+  private readonly screens = new Map<string, StartupCard>();
+  private readonly carded = new Set<string>();
+  private readonly answering = new Set<string>();
+  private readonly inspections = new Map<string, { asked: number; applied: number }>();
+  private readonly worked = new Set<string>();
+  private readonly startupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly screenTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly dialogTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly announcedDialogs = new Map<string, Set<string>>();
+  private readonly permissionModes = new Map<string, string>();
+  private readonly turns = new TurnLedger();
+  private readonly backgroundWork = new Set<string>();
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private readonly facts = new Map<string, TerminalFacts>();
   private readonly statuses = new Map<string, SessionStatus>();
@@ -320,6 +487,14 @@ export class TerminalAgentController {
   private starting: Promise<void> | undefined;
   private unlisten: (() => void) | undefined;
   private disposed = false;
+  private terminalsKnown = false;
+  private readonly reattached = new Map<string, Reattached>();
+  private readonly reattachTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private markListed: () => void = () => undefined;
+  private readonly listed = new Promise<void>((resolve) => {
+    this.markListed = resolve;
+  });
+  private listRetry?: ReturnType<typeof setTimeout>;
   private readonly options: TerminalAgentControllerOptions;
 
   constructor(options: TerminalAgentControllerOptions) {
@@ -329,9 +504,15 @@ export class TerminalAgentController {
     this.turnBaselines = options.turnBaselines ?? new NativeTurnBaselines();
     this.approvals = new TerminalApprovals({
       ...(options.commandRules ? { commandRules: options.commandRules } : {}),
-      workspaceOf: (sessionId) => this.options.get(sessionId)?.workspace,
+      workspaceOf: (sessionId) => {
+        const record = this.options.get(sessionId);
+        return record && delegationOf(record)?.access !== "read" ? record.workspace : undefined;
+      },
       lastRowId: (sessionId) => this.transcripts.lastRowId(sessionId),
-      changed: (sessionId) => this.transcripts.refresh(sessionId),
+      changed: (sessionId) => {
+        this.transcripts.refresh(sessionId);
+        this.settleCodexHold(sessionId);
+      },
       now: this.now,
     });
     this.transcripts = new TerminalTranscripts({
@@ -341,6 +522,7 @@ export class TerminalAgentController {
       ...(options.forgetTranscript ? { forgetNative: options.forgetTranscript } : {}),
       emit: (event) => this.emit(event),
       overlay: (sessionId) => this.approvals.overlay(sessionId),
+      ended: (sessionId) => this.terminalEnded(sessionId),
       onRows: (sessionId, rows) => this.approvals.noteRows(sessionId, rows),
       onDirectory: (sessionId, cwd) => this.noteDirectory(sessionId, cwd),
       ...(options.transcripts?.pollMs !== undefined ? { pollMs: options.transcripts.pollMs } : {}),
@@ -358,6 +540,7 @@ export class TerminalAgentController {
 
   start(): Promise<void> {
     this.starting ??= (async () => {
+      await this.options.ready?.();
       this.turnBaselines.seed(this.options.list().map((record) => this.row(record)));
       await this.ensureHooks();
       await this.reconcile();
@@ -365,7 +548,13 @@ export class TerminalAgentController {
     return this.starting;
   }
 
+  async terminalsListed(): Promise<void> {
+    await this.start();
+    await this.listed;
+  }
+
   async listSessions(): Promise<AgentSession[]> {
+    await this.options.ready?.().catch((error: unknown) => this.log("could not load the sessions", error));
     const rows = this.options.list().map((record) => this.row(record));
     this.turnBaselines.seed(rows);
     return rows;
@@ -385,6 +574,8 @@ export class TerminalAgentController {
       ...(input.agentKind ? { agentKind: input.agentKind } : {}),
       ...(input.launch ? { launch: input.launch } : {}),
       ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
+      ...(input.delegation ? { delegation: input.delegation } : {}),
+      ...(input.orchestrator ? { orchestrator: true } : {}),
     });
   }
 
@@ -412,6 +603,8 @@ export class TerminalAgentController {
 
   row(record: TerminalSessionRecord): AgentSession {
     const agentKind = record.agentKind ?? "shell";
+    const startup = this.startupOf(record);
+    const card = startup === "needs-answer" ? this.screens.get(record.id) : undefined;
     const agent = agentCatalogEntry(agentKind);
     const folder = baseName(record.workspace) || record.workspace;
     const revision = this.revisions.get(record.id);
@@ -421,7 +614,16 @@ export class TerminalAgentController {
       subtitle: agentKind === "shell" ? folder : `${agent.name} · ${folder}`,
       workspace: record.workspace,
       runtime: "herdr",
-      status: agentKind === "shell" ? "idle" : (this.statuses.get(record.id) ?? "idle"),
+      status:
+        agentKind === "shell" || startup === "cancelled"
+          ? "idle"
+          : startup === "failed"
+            ? "failed"
+            : card?.kind === "trust" || card?.steady
+              ? "waiting"
+              : (this.statuses.get(record.id) ?? "idle"),
+      ...(startup ? { terminalStartup: startup } : {}),
+      ...(card?.kind === "trust" ? { trustPrompt: { id: card.id, ...card.target } } : {}),
       ...(revision !== undefined ? { runRevision: revision } : {}),
       updatedAt: recentLabel(record.createdAt, this.now()),
       updatedAtMs: timestampMs(record.createdAt),
@@ -431,6 +633,7 @@ export class TerminalAgentController {
       ownership: "gajae",
       attachment: "attached",
       agentKind,
+      ...(orchestratorOf(record) ? { orchestrator: true } : {}),
       surfaces: agent.chatRuntime ? ["terminal"] : [...agent.surfaces],
       capabilities: this.capabilities(record),
       ...(record.worktree ? { worktree: { ...record.worktree } } : {}),
@@ -480,6 +683,20 @@ export class TerminalAgentController {
     this.ompLocations.delete(sessionId);
     this.approvals.forget(sessionId);
     this.transcripts.forget(sessionId);
+    this.codex.delete(sessionId);
+    this.turns.forget(sessionId);
+    this.backgroundWork.delete(sessionId);
+    this.firstMessages.delete(sessionId);
+    this.permissionModes.delete(sessionId);
+    this.startups.delete(sessionId);
+    this.screens.delete(sessionId);
+    this.carded.delete(sessionId);
+    this.announcedDialogs.delete(sessionId);
+    this.dropReattached(sessionId);
+    this.answering.delete(sessionId);
+    this.inspections.delete(sessionId);
+    this.worked.delete(sessionId);
+    this.clearStartupTimers(sessionId);
   }
 
   async prepareLaunch(record: TerminalSessionRecord): Promise<TerminalLaunchPlan> {
@@ -489,7 +706,11 @@ export class TerminalAgentController {
     const agent = await this.options.detect(agentKind);
     if (!agent.installed || !agent.binary) throw new Error(`${agent.name}: ${agent.reason ?? "not installed"}`);
     const env = { GAJAE_SESSION_ID: record.id };
-    const options = launchArgs(agentKind, record.launch);
+    const delegation = delegationOf(record);
+    const options =
+      delegation && (agentKind === "claude" || agentKind === "codex")
+        ? delegatedLaunchArgs(agentKind, record.launch, delegation.access)
+        : launchArgs(agentKind, record.launch);
     if (agentKind === "omp") {
       const hooks = await this.ensureHooks();
       const extension =
@@ -508,6 +729,7 @@ export class TerminalAgentController {
         hooked: Boolean(extension),
       };
     }
+    if (agentKind === "codex") return this.prepareCodex(record, agent.binary, options, env);
     if (agentKind !== "claude") return { argv: [agent.binary, ...options], env, hooked: false };
     const hooks = await this.ensureHooks();
     const known = record.agentSessionRef;
@@ -521,18 +743,663 @@ export class TerminalAgentController {
       location !== undefined &&
       (await this.transcriptExists(location, record.transcriptPath !== undefined));
     const agentSessionRef = known ?? (this.options.newRef ?? (() => crypto.randomUUID()))();
-    const settings = hooks?.claudeSettingsPath;
+    const settings = delegation?.access === "read" ? await this.readWorkerSettings(record) : hooks?.claudeSettingsPath;
+    const conductor = await this.conductorArgs(record, "claude");
     return {
       argv: [
         agent.binary,
         ...(resume ? ["--resume", agentSessionRef] : ["--session-id", agentSessionRef]),
         ...(settings ? ["--settings", settings] : []),
+        ...conductor,
         ...options,
       ],
       env,
       agentSessionRef,
-      hooked: Boolean(settings) && versionAtLeast(agent.version, CLAUDE_APPROVAL_MIN_VERSION),
+      hooked: Boolean(hooks?.claudeSettingsPath) && versionAtLeast(agent.version, CLAUDE_APPROVAL_MIN_VERSION),
     };
+  }
+
+  private async prepareCodex(
+    record: TerminalSessionRecord,
+    binary: string,
+    options: string[],
+    env: Record<string, string>,
+  ): Promise<TerminalLaunchPlan> {
+    const relay = (await this.ensureHooks())?.relayPath;
+    const flags =
+      relay && this.options.listCodexHooks
+        ? await codexLaunchHooks(
+            this.options.listCodexHooks,
+            binary,
+            record.id,
+            relay,
+            record.workspace,
+            (message, error) => this.log(message, error),
+          )
+        : undefined;
+    const ref = record.agentSessionRef;
+    const location = ref ? codexLocation(record) : undefined;
+    const resume = location && (await this.transcriptExists(location, false)) ? ref : undefined;
+    const conductor = await this.conductorArgs(record, "codex");
+    return {
+      argv: [binary, ...(resume ? ["resume", resume] : []), ...(flags?.args ?? []), ...conductor, ...options],
+      env,
+      hooked: Boolean(flags),
+      ...(resume ? { agentSessionRef: resume } : {}),
+    };
+  }
+
+  private async readWorkerSettings(record: TerminalSessionRecord): Promise<string> {
+    const saved = await this.options.saveReadWorkerSettings?.(record.id, record.workspace);
+    const path = saved && typeof saved === "object" ? (saved as { path?: unknown }).path : undefined;
+    if (typeof path !== "string" || !path.startsWith("/")) throw new Error("읽기 전용 일꾼 설정을 저장하지 못했습니다");
+    return path;
+  }
+
+  private async conductorArgs(record: TerminalSessionRecord, kind: "claude" | "codex"): Promise<string[]> {
+    const issue = this.options.issueDelegationServer;
+    if (!orchestratorOf(record) || !canConduct(record.agentKind) || !issue) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The delegation server took too long")), DELEGATION_ISSUE_TIMEOUT_MS);
+    });
+    const prepare = async (): Promise<string[]> => {
+      const server = parseDelegationServer(await issue(record.id));
+      if (!server) throw new Error("The delegation server description is invalid");
+      if (kind === "codex") return codexConductorArgs(server);
+      const saved = await this.options.saveDelegationConfig?.(record.id, claudeMcpConfig(server));
+      const path = saved && typeof saved === "object" ? (saved as { path?: unknown }).path : undefined;
+      if (typeof path !== "string" || !path.startsWith("/")) throw new Error("The delegation config could not be saved");
+      return claudeConductorArgs(path);
+    };
+    try {
+      return await Promise.race([prepare(), late]);
+    } catch (error) {
+      this.log(`could not give ${record.id} its delegation tools`, error);
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  onSignal(listener: (signal: TerminalAgentSignal) => void): () => void {
+    this.signalListeners.add(listener);
+    return () => {
+      this.signalListeners.delete(listener);
+    };
+  }
+
+  private signal(signal: TerminalAgentSignal): void {
+    for (const listener of [...this.signalListeners]) {
+      try {
+        listener(signal);
+      } catch (error) {
+        this.log("delegation listener failed", error);
+      }
+    }
+  }
+
+  holdFirstMessage(sessionId: string, deliver: (text: string) => Promise<MessageDelivery>): () => void {
+    this.firstMessages.set(sessionId, deliver);
+    return () => {
+      if (this.firstMessages.get(sessionId) === deliver) this.firstMessages.delete(sessionId);
+    };
+  }
+
+  launchState(sessionId: string): TerminalLaunchState {
+    const record = this.options.get(sessionId);
+    if (!record) return { state: "missing" };
+    const facts = this.facts.get(sessionId);
+    if (facts?.state === "finished") return { state: "exited", exitCode: facts.exitCode ?? 0 };
+    if (facts?.state !== "live") return { state: "stopped" };
+    const codex = record.agentKind === "codex";
+    const status = facts.status;
+    const startup = codex && status?.state === "blocked" ? codexStartupDetail(status.id) : undefined;
+    const blocked = status?.state === "blocked" ? startup || status.msg || status.kind || "blocked" : undefined;
+    const idle = this.statuses.get(sessionId) === "idle" || (codex && status?.state === "error");
+    return {
+      state: "live",
+      reported: facts.reported,
+      ready: blocked === undefined && idle && this.capabilities(record).send,
+      hooked: this.approvalHooked.has(sessionId),
+      startup: Boolean(startup),
+      ...(blocked !== undefined ? { blocked } : {}),
+    };
+  }
+
+  async ensureTerminal(sessionId: string): Promise<void> {
+    const record = this.options.get(sessionId);
+    if (!record || this.facts.get(sessionId)?.state === "live") return;
+    if (!this.options.startTerminal) throw new Error("The agent's terminal is not running: open its terminal first");
+    await this.options.startTerminal(record);
+  }
+
+  async startInBackground(sessionId: string): Promise<void> {
+    const record = this.options.get(sessionId);
+    if (!record || (record.agentKind ?? "shell") === "shell") return;
+    this.startups.set(sessionId, "launching");
+    this.publishStartup(sessionId);
+    try {
+      await this.ensureTerminal(sessionId);
+      this.startups.delete(sessionId);
+      this.publishStartup(sessionId);
+    } catch (error) {
+      this.startups.set(sessionId, "failed");
+      this.publishStartup(sessionId);
+      this.announceActivity(sessionId, "failed");
+      throw error;
+    }
+  }
+
+  async answerTrust(sessionId: string, promptId: string, decision: TrustDecision): Promise<TrustAnswer> {
+    const card = this.screens.get(sessionId);
+    if (card?.kind !== "trust" || card.id !== promptId || this.answering.has(sessionId)) return "stale";
+    this.answering.add(sessionId);
+    try {
+      return decision === "trust" ? await this.acceptTrust(sessionId) : await this.declineTrust(sessionId);
+    } finally {
+      this.answering.delete(sessionId);
+      this.watchScreen(sessionId);
+    }
+  }
+
+  private async acceptTrust(sessionId: string): Promise<TrustAnswer> {
+    let pressed = await this.pressOnTrust(sessionId, (screen) =>
+      screen.selected === "trust" ? "\r" : screen.toward === "up" ? ARROW_UP : ARROW_DOWN,
+    );
+    if (typeof pressed === "object" && pressed.key !== "\r") {
+      const moved = await this.seeWithin(
+        sessionId,
+        pressed.output,
+        (found) => found?.kind === "trust" && found.selected === "trust",
+      );
+      if (!moved) return this.leaveTrustToHost(sessionId);
+      pressed = await this.pressOnTrust(sessionId, (screen) => (screen.selected === "trust" ? "\r" : undefined));
+    }
+    if (pressed === "gone") return this.dropTrustCard(sessionId);
+    if (pressed === "unsure") return this.leaveTrustToHost(sessionId);
+    if (!(await this.seeWithin(sessionId, pressed.output, (found) => found?.kind !== "trust")))
+      return this.leaveTrustToHost(sessionId);
+    this.closeCard(sessionId);
+    return "trusted";
+  }
+
+  private async declineTrust(sessionId: string): Promise<TrustAnswer> {
+    const look = await this.lookForTrust(sessionId);
+    if (look === "gone") return this.dropTrustCard(sessionId);
+    if (look === "unsure") return this.leaveTrustToHost(sessionId);
+    const row = await this.terminalRow(sessionId);
+    if (row?.generation !== look.expect.generation || row.input?.seq !== look.expect.seq) return "stale";
+    this.startups.set(sessionId, "cancelled");
+    this.firstMessages.delete(sessionId);
+    this.screens.delete(sessionId);
+    this.publishStartup(sessionId);
+    try {
+      await this.stopTerminal(sessionId);
+    } catch (error) {
+      this.startups.delete(sessionId);
+      this.publishStartup(sessionId);
+      throw error;
+    }
+    return "cancelled";
+  }
+
+  private async pressOnTrust(
+    sessionId: string,
+    keyFor: (screen: TrustScreen) => string | undefined,
+  ): Promise<{ key: string; output: number } | "gone" | "unsure"> {
+    for (let attempt = 0; attempt < TRUST_ATTEMPTS; attempt += 1) {
+      const look = await this.lookForTrust(sessionId);
+      if (typeof look === "string") return look;
+      const key = keyFor(look.screen);
+      if (!key || !this.options.confirmTerminal) return "unsure";
+      if (await this.options.confirmTerminal(sessionId, key, look.expect)) return { key, output: look.expect.output };
+    }
+    return "unsure";
+  }
+
+  private async seeWithin(
+    sessionId: string,
+    after: number,
+    expected: (found: StartupScreen | undefined) => boolean,
+  ): Promise<boolean> {
+    const kind = this.options.get(sessionId)?.agentKind;
+    if (kind !== "claude" && kind !== "codex") return false;
+    const deadline = this.now() + TRUST_CONFIRM_MS;
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, this.options.screenSettleMs ?? SCREEN_SETTLE_MS));
+      const screen = await this.options.readScreen?.(sessionId);
+      if (screen && screen.outputSeq !== after && expected(readStartupScreen(kind, screen.lines))) return true;
+      if (this.disposed || this.now() >= deadline) return false;
+    }
+  }
+
+  private async lookForTrust(sessionId: string): Promise<TrustLook> {
+    const record = this.options.get(sessionId);
+    const kind = record?.agentKind;
+    if (!record || (kind !== "claude" && kind !== "codex") || !this.asksAtStartup(sessionId)) return "gone";
+    const row = await this.terminalRow(sessionId);
+    if (!row?.running) return "gone";
+    const screen = await this.options.readScreen?.(sessionId);
+    if (!screen || !row.input || screen.generation !== row.generation) return "unsure";
+    const found = readStartupScreen(kind, screen.lines);
+    if (!found) return "gone";
+    if (found.kind !== "trust") return "unsure";
+    const target = await this.trustTargetOf(sessionId, found);
+    const card = this.screens.get(sessionId);
+    if (!target || card?.kind !== "trust" || !sameTarget(card.target, target) || !this.codexAsksTrust(sessionId))
+      return "unsure";
+    return { screen: found, expect: { generation: row.generation, seq: row.input.seq, output: screen.outputSeq } };
+  }
+
+  private async trustTargetOf(sessionId: string, screen: TrustScreen): Promise<TrustTarget | undefined> {
+    const record = this.options.get(sessionId);
+    if (!record) return undefined;
+    const repositoryRoot = screen.repository ? await this.repositoryRootOf(record.workspace) : undefined;
+    const target = trustTarget(screen, { workspace: record.workspace, ...(repositoryRoot ? { repositoryRoot } : {}) });
+    return target && (await this.sparesHome(target.path)) ? target : undefined;
+  }
+
+  private async sparesHome(path: string): Promise<boolean> {
+    try {
+      return (await this.options.coversHome?.(path)) === false;
+    } catch {
+      return false;
+    }
+  }
+
+  private async repositoryRootOf(workspace: string): Promise<string | undefined> {
+    try {
+      const commonDir = await this.options.git.commonDir?.(workspace);
+      return commonDir === undefined ? undefined : trustRootFromGit(commonDir);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private codexAsksTrust(sessionId: string): boolean {
+    if (this.options.get(sessionId)?.agentKind !== "codex") return true;
+    const facts = this.facts.get(sessionId);
+    return !facts?.reported || facts.status?.id === "startup/trust";
+  }
+
+  private leaveTrustToHost(sessionId: string): TrustAnswer {
+    const card = this.screens.get(sessionId);
+    this.screens.set(sessionId, { kind: "dialog", steady: true, ...(card?.kind === "trust" ? { pinned: card.question } : {}) });
+    this.publishStartup(sessionId);
+    return "answer-on-host";
+  }
+
+  private dropTrustCard(sessionId: string): TrustAnswer {
+    this.closeCard(sessionId);
+    return "stale";
+  }
+
+  private removeCard(sessionId: string): boolean {
+    this.disarmDialog(sessionId);
+    return this.screens.delete(sessionId);
+  }
+
+  private closeCard(sessionId: string): void {
+    const card = this.screens.get(sessionId);
+    if (!card) return;
+    this.removeCard(sessionId);
+    if (card.kind === "trust") {
+      this.launchedAt.set(sessionId, this.now());
+      this.armStartupWindow(sessionId);
+    }
+    this.publishStartup(sessionId);
+  }
+
+  private startupOf(record: TerminalSessionRecord): TerminalStartup | undefined {
+    if ((record.agentKind ?? "shell") === "shell") return undefined;
+    const started = this.startups.get(record.id);
+    if (started === "failed" || started === "cancelled") return started;
+    const facts = this.facts.get(record.id);
+    if (!facts) return started === "launching" ? "starting" : undefined;
+    if (facts.state === "finished")
+      return this.launchedAt.has(record.id) && !facts.reported && sessionStatusOf(facts) === "failed" ? "failed" : undefined;
+    if (facts.state !== "live") return undefined;
+    if (this.reattached.get(record.id)?.screen === "asking") return "needs-answer";
+    if (!this.worked.has(record.id) && this.screens.has(record.id)) return "needs-answer";
+    if (facts.reported) {
+      if (facts.status?.state !== "blocked" || !codexStartupDetail(facts.status.id)) return undefined;
+      const answered = facts.status.id === "startup/trust" && this.carded.has(record.id);
+      return answered && this.withinStartupWindow(record.id) ? "starting" : "needs-answer";
+    }
+    return started === "launching" || this.withinStartupWindow(record.id) ? "starting" : undefined;
+  }
+
+  private withinStartupWindow(sessionId: string): boolean {
+    const since = this.launchedAt.get(sessionId);
+    return since !== undefined && this.now() - since < (this.options.startupWindowMs ?? STARTUP_WINDOW_MS);
+  }
+
+  private publishStartup(sessionId: string): void {
+    this.revisions.set(sessionId, (this.revisions.get(sessionId) ?? 0) + 1);
+    this.emitUpdated(sessionId);
+  }
+
+  private announceActivity(sessionId: string, category: ActivityCategory): void {
+    const record = this.options.get(sessionId);
+    if (!record) return;
+    this.unread.add(sessionId);
+    this.emitUpdated(sessionId);
+    this.emit({ type: "session.activity", sessionId, title: record.title, unread: true, category });
+  }
+
+  private asksAtStartup(sessionId: string): boolean {
+    const kind = this.options.get(sessionId)?.agentKind;
+    const facts = this.facts.get(sessionId);
+    return (
+      (kind === "claude" || kind === "codex") &&
+      facts?.state === "live" &&
+      this.startups.get(sessionId) !== "cancelled" &&
+      !this.worked.has(sessionId) &&
+      (!facts.reported || facts.status?.state === "blocked")
+    );
+  }
+
+  private watchScreen(sessionId: string): void {
+    if (!this.options.readScreen) return;
+    if (!this.asksAtStartup(sessionId)) {
+      if (this.removeCard(sessionId)) this.publishStartup(sessionId);
+      return;
+    }
+    if (this.screenTimers.has(sessionId)) return;
+    this.screenTimers.set(
+      sessionId,
+      setTimeout(() => {
+        this.screenTimers.delete(sessionId);
+        void this.inspectScreen(sessionId).catch((error: unknown) => this.log("could not read the startup screen", error));
+      }, this.options.screenSettleMs ?? SCREEN_SETTLE_MS),
+    );
+  }
+
+  private async inspectScreen(sessionId: string): Promise<void> {
+    const kind = this.options.get(sessionId)?.agentKind;
+    const turns = this.inspections.get(sessionId) ?? { asked: 0, applied: 0 };
+    this.inspections.set(sessionId, turns);
+    const turn = (turns.asked += 1);
+    const screen = await this.options.readScreen?.(sessionId);
+    if (!kind || !screen) return;
+    const found = readStartupScreen(kind, screen.lines);
+    const target = found?.kind === "trust" ? await this.trustTargetOf(sessionId, found) : undefined;
+    if (turn < turns.applied || this.disposed || this.answering.has(sessionId) || !this.asksAtStartup(sessionId)) return;
+    turns.applied = turn;
+    this.noteScreen(sessionId, found, target, screenQuestion(screen.lines));
+  }
+
+  private noteScreen(
+    sessionId: string,
+    found: StartupScreen | undefined,
+    target: TrustTarget | undefined,
+    question: string,
+  ): void {
+    if (!found) {
+      this.closeCard(sessionId);
+      return;
+    }
+    const current = this.screens.get(sessionId);
+    if (current?.kind === "dialog" && current.pinned === question) return;
+    const trust =
+      this.options.confirmTerminal !== undefined && target !== undefined && this.codexAsksTrust(sessionId)
+        ? target
+        : undefined;
+    if (!trust) {
+      const card: DialogCard = current?.kind === "dialog" ? current : { kind: "dialog" };
+      delete card.pinned;
+      if (card !== current) {
+        this.screens.set(sessionId, card);
+        this.publishStartup(sessionId);
+      }
+      if (!card.steady || !this.announcedDialogs.get(sessionId)?.has(question)) this.armDialog(sessionId);
+      return;
+    }
+    if (current?.kind === "trust" && sameTarget(current.target, trust)) return;
+    this.removeCard(sessionId);
+    this.screens.set(sessionId, { kind: "trust", id: crypto.randomUUID(), target: trust, question });
+    this.publishStartup(sessionId);
+    this.carded.add(sessionId);
+    if (this.markAnnounced(sessionId, question)) this.announceAnswerNeeded(sessionId);
+  }
+
+  private armDialog(sessionId: string): void {
+    if (this.dialogTimers.has(sessionId)) return;
+    this.dialogTimers.set(
+      sessionId,
+      setTimeout(() => {
+        this.dialogTimers.delete(sessionId);
+        void this.settleDialog(sessionId).catch((error: unknown) => this.log("could not read the startup screen", error));
+      }, this.options.dialogSteadyMs ?? DIALOG_STEADY_MS),
+    );
+  }
+
+  private disarmDialog(sessionId: string): void {
+    clearTimeout(this.dialogTimers.get(sessionId));
+    this.dialogTimers.delete(sessionId);
+  }
+
+  private async settleDialog(sessionId: string): Promise<void> {
+    const kind = this.options.get(sessionId)?.agentKind;
+    const card = this.screens.get(sessionId);
+    const screen = await this.options.readScreen?.(sessionId);
+    if (card?.kind !== "dialog" || !kind || !screen || !readStartupScreen(kind, screen.lines)) return;
+    if (this.disposed || this.screens.get(sessionId) !== card || !this.asksAtStartup(sessionId)) return;
+    if (!card.steady) {
+      card.steady = true;
+      this.publishStartup(sessionId);
+    }
+    if (this.markAnnounced(sessionId, screenQuestion(screen.lines))) this.announceAnswerNeeded(sessionId);
+  }
+
+  private markAnnounced(sessionId: string, question: string): boolean {
+    const announced = this.announcedDialogs.get(sessionId) ?? new Set<string>();
+    this.announcedDialogs.set(sessionId, announced);
+    if (announced.has(question)) return false;
+    announced.add(question);
+    return true;
+  }
+
+  private announceAnswerNeeded(sessionId: string): void {
+    if (this.statuses.get(sessionId) === "waiting" || this.approvals.hasPending(sessionId)) return;
+    this.announceActivity(sessionId, "permission");
+  }
+
+  private armStartupWindow(sessionId: string): void {
+    clearTimeout(this.startupTimers.get(sessionId));
+    this.startupTimers.set(
+      sessionId,
+      setTimeout(() => {
+        this.startupTimers.delete(sessionId);
+        const facts = this.facts.get(sessionId);
+        if (facts?.state === "live" && (!facts.reported || facts.status?.state === "blocked")) this.publishStartup(sessionId);
+      }, this.options.startupWindowMs ?? STARTUP_WINDOW_MS),
+    );
+  }
+
+  private clearStartupTimers(sessionId: string): void {
+    clearTimeout(this.startupTimers.get(sessionId));
+    this.startupTimers.delete(sessionId);
+    clearTimeout(this.screenTimers.get(sessionId));
+    this.screenTimers.delete(sessionId);
+    this.disarmDialog(sessionId);
+  }
+
+  private terminalEnded(sessionId: string): boolean {
+    const facts = this.facts.get(sessionId);
+    return facts ? facts.state === "finished" : this.terminalsKnown;
+  }
+
+  private holdsChat(sessionId: string): boolean {
+    const held = this.reattached.get(sessionId);
+    return held !== undefined && held.screen !== "clear";
+  }
+
+  private async mayBeAsking(record: TerminalSessionRecord): Promise<boolean> {
+    if (record.agentKind !== "claude" && record.agentKind !== "codex") return false;
+    if (record.agentStatus === "waiting" || record.agentStatus === "running") return true;
+    const turn = await this.turnState(record.id).catch((error: unknown) => {
+      this.log(`could not read the transcript of ${record.id}`, error);
+      return "none";
+    });
+    return turn === "open";
+  }
+
+  private watchReattached(sessionId: string): void {
+    if (!this.reattached.has(sessionId) || this.reattachTimers.has(sessionId) || this.disposed) return;
+    this.reattachTimers.set(
+      sessionId,
+      setTimeout(() => {
+        this.reattachTimers.delete(sessionId);
+        void this.inspectReattached(sessionId).catch((error: unknown) =>
+          this.log(`could not read the screen of ${sessionId}`, error),
+        );
+      }, this.options.screenSettleMs ?? SCREEN_SETTLE_MS),
+    );
+  }
+
+  private dropReattached(sessionId: string): void {
+    this.reattached.delete(sessionId);
+    clearTimeout(this.reattachTimers.get(sessionId));
+    this.reattachTimers.delete(sessionId);
+  }
+
+  private async inspectReattached(sessionId: string): Promise<void> {
+    const held = this.reattached.get(sessionId);
+    const record = this.options.get(sessionId);
+    const kind = record?.agentKind;
+    if (!held || !record || (kind !== "claude" && kind !== "codex")) return;
+    const look = (held.asked += 1);
+    const stale = () => this.disposed || this.reattached.get(sessionId) !== held || look < held.applied;
+    let screen = await this.options.readScreen?.(sessionId);
+    if (!screen && this.options.attachTerminal && !held.attachTried && !stale()) {
+      held.attachTried = true;
+      await this.options.attachTerminal(record, {
+        ...(held.cols !== undefined ? { cols: held.cols } : {}),
+        ...(held.rows !== undefined ? { rows: held.rows } : {}),
+      });
+      screen = await this.options.readScreen?.(sessionId);
+    }
+    if (stale()) return;
+    const found = screen ? readTurnScreen(kind, screen.lines) : "unclear";
+    if (found !== "clear") held.applied = look;
+    if (found === "unclear") {
+      if (held.screen === "clear") held.screen = "unread";
+      return;
+    }
+    if (found === "asking") {
+      if (held.screen === "asking") return;
+      held.screen = "asking";
+      const waitingBefore = this.statuses.get(sessionId) === "waiting";
+      this.update(sessionId, {
+        state: "live",
+        reported: true,
+        status: { state: "blocked", kind: "permission", msg: ASKING_DETAIL },
+      });
+      if (waitingBefore) this.announceActivity(sessionId, "permission");
+      return;
+    }
+    const turn = await this.turnState(sessionId);
+    if (stale()) return;
+    held.applied = look;
+    held.screen = "clear";
+    if (turn !== "open") this.dropReattached(sessionId);
+    this.update(sessionId, { state: "live", reported: true, status: { state: turn === "open" ? "working" : "idle" } });
+  }
+
+  async terminalRow(sessionId: string): Promise<TerminalRow | undefined> {
+    const rows = await this.options.listTerminals();
+    if (!Array.isArray(rows)) throw new Error("The terminals could not be listed");
+    return parseTerminalRow(rows, sessionId);
+  }
+
+  async stopTerminal(sessionId: string): Promise<void> {
+    const generation = this.generations.get(sessionId);
+    let row = await this.terminalRow(sessionId);
+    if (row?.running) {
+      this.noteKilling([sessionId]);
+      await this.options.killTerminal(sessionId);
+      const deadline = this.now() + STOP_CONFIRM_MS;
+      while ((row = await this.terminalRow(sessionId))?.running) {
+        if (this.now() >= deadline) throw new Error("The agent's process could not be ended");
+        await new Promise((resolve) => setTimeout(resolve, this.options.readiness?.pollMs ?? READY_POLL_MS));
+      }
+    }
+    this.noteEnded(sessionId, generation, row);
+  }
+
+  private noteEnded(sessionId: string, generation: number | undefined, row: TerminalRow | undefined): void {
+    const facts = this.facts.get(sessionId);
+    if (facts?.state !== "live" || this.generations.get(sessionId) !== generation) return;
+    if (this.options.get(sessionId)?.machineId) return;
+    this.update(
+      sessionId,
+      { ...facts, state: "finished", exitCode: row?.exitCode ?? 0, signal: null, reason: row ? null : "killed" },
+      false,
+    );
+  }
+
+  sessionRecord(sessionId: string): TerminalSessionRecord | undefined {
+    return this.options.get(sessionId);
+  }
+
+  async transcriptSize(sessionId: string): Promise<number | undefined> {
+    const location = await this.transcriptLocation(sessionId);
+    return location ? (await this.options.readTranscript(location, 0, 0))?.size : undefined;
+  }
+
+  async transcriptTail(sessionId: string, bytes?: number): Promise<string | undefined> {
+    const location = await this.transcriptLocation(sessionId);
+    return location ? readTranscriptTail(this.options.readTranscript, location, bytes) : undefined;
+  }
+
+  async mayLeaveWork(sessionId: string): Promise<boolean> {
+    if (this.options.get(sessionId)?.agentKind !== "claude") return false;
+    if (this.backgroundWork.has(sessionId)) return true;
+    try {
+      const size = await this.transcriptSize(sessionId);
+      if (size === undefined || size > SCANNED_BYTES) return true;
+      const tail = await this.transcriptTail(sessionId, SCANNED_BYTES);
+      return tail === undefined || claudeMayLeaveWork(tail) || this.backgroundWork.has(sessionId);
+    } catch (error) {
+      this.log(`could not tell what ${sessionId} left running`, error);
+      return true;
+    }
+  }
+
+  async turnState(sessionId: string): Promise<TurnState> {
+    const kind = this.options.get(sessionId)?.agentKind;
+    if (kind !== "claude" && kind !== "codex") return "none";
+    const tail = await this.transcriptTail(sessionId);
+    return tail === undefined ? "none" : transcriptTurnState(kind, tail);
+  }
+
+  reportsStatus(sessionId: string): boolean {
+    return this.reportedByTerminal.has(sessionId);
+  }
+
+  guessesStatus(sessionId: string): boolean {
+    return this.reattached.has(sessionId);
+  }
+
+  permissionMode(sessionId: string): string | undefined {
+    return this.permissionModes.get(sessionId) ?? this.options.get(sessionId)?.launch?.permissionMode;
+  }
+
+  hasPendingApproval(sessionId: string): boolean {
+    return this.approvals.hasPending(sessionId);
+  }
+
+  noteTurnStopped(sessionId: string, outcome: "idle" | "error"): void {
+    if (this.statuses.get(sessionId) !== "running") return;
+    this.approvals.releaseSession(sessionId, "stopped");
+    this.hookStatus(sessionId, { state: outcome });
+  }
+
+  async sendIfUnchanged(sessionId: string, text: string, expect: { generation: number; seq: number }): Promise<boolean> {
+    if (!this.options.sendTerminalIfUnchanged || this.holdsChat(sessionId)) return false;
+    return this.options.sendTerminalIfUnchanged(sessionId, text.replaceAll("\x1b", ""), expect);
   }
 
   observeStart(sessionId: string, response: Record<string, unknown>, plan?: TerminalLaunchPlan): void {
@@ -548,14 +1415,18 @@ export class TerminalAgentController {
     if (generation !== undefined) this.generations.set(sessionId, generation);
     if (attached && this.hookPaths && Array.isArray(response.argv)) {
       const argv = response.argv.filter((item): item is string => typeof item === "string");
-      if (
-        argv.includes(this.hookPaths.claudeSettingsPath) ||
-        argv.includes(this.hookPaths.ompExtensionPath)
-      )
-        this.approvalHooked.add(sessionId);
+      if (this.hookedArgv(argv)) this.approvalHooked.add(sessionId);
     }
     if (spawned && plan) {
+      this.dropReattached(sessionId);
       this.launchedAt.set(sessionId, this.now());
+      this.worked.delete(sessionId);
+      this.removeCard(sessionId);
+      this.carded.delete(sessionId);
+      this.announcedDialogs.delete(sessionId);
+      const earlier = this.startups.get(sessionId);
+      if (earlier === "failed" || earlier === "cancelled") this.startups.delete(sessionId);
+      this.armStartupWindow(sessionId);
       this.ompLocations.delete(sessionId);
       if (plan.hooked) this.approvalHooked.add(sessionId);
       else this.approvalHooked.delete(sessionId);
@@ -566,6 +1437,18 @@ export class TerminalAgentController {
       this.killing.delete(sessionId);
       this.reportedByTerminal.delete(sessionId);
       this.scanners.delete(sessionId);
+      this.codex.delete(sessionId);
+      if (record.agentKind === "codex") {
+        this.codex.set(sessionId, {
+          ...(plan.agentSessionRef ? { ref: plan.agentSessionRef } : {}),
+          live: false,
+          held: false,
+          holding: 0,
+        });
+        if (!plan.agentSessionRef) this.turns.reset(sessionId);
+      }
+      const turn = this.turns.get(sessionId);
+      if (turn?.state === "running") this.turns.interrupt(sessionId, turn.turnId);
     }
     const exitCode = numeric(response.exitCode);
     if (exitCode !== undefined) {
@@ -576,6 +1459,10 @@ export class TerminalAgentController {
         false,
       );
       return;
+    }
+    if (this.startups.get(sessionId) === "failed") {
+      this.startups.delete(sessionId);
+      this.publishStartup(sessionId);
     }
     const replay = typeof response.replay === "string" ? response.replay : "";
     let replayedStatus: NonNullable<TerminalFacts["status"]> | undefined;
@@ -594,7 +1481,9 @@ export class TerminalAgentController {
     const previous = this.facts.get(sessionId);
     const restoredStatus = observedStatus ?? (previous?.reported ? undefined : replayedStatus);
     if (restoredStatus) {
+      this.dropReattached(sessionId);
       this.reportedByTerminal.add(sessionId);
+      if (record.agentKind === "codex") this.codexState(record).terminal = restoredStatus;
       this.update(sessionId, { state: "live", reported: true, status: restoredStatus }, false);
       return;
     }
@@ -619,6 +1508,15 @@ export class TerminalAgentController {
         this.scanners.set(sessionId, scanner);
       }
       for (const report of scanner.feed(value.data)) this.applyReport(sessionId, report);
+      this.watchScreen(sessionId);
+      this.watchReattached(sessionId);
+      return;
+    }
+    if (value.kind === "input") {
+      const key = value.key === "submit" || value.key === "escape" ? value.key : "text";
+      this.signal({ type: "input", sessionId, key });
+      this.watchScreen(sessionId);
+      this.watchReattached(sessionId);
       return;
     }
     if (value.kind === "exit") {
@@ -631,6 +1529,8 @@ export class TerminalAgentController {
         signal: numeric(value.signal) ?? null,
         reason: killed ? "killed" : null,
       });
+      this.backgroundWork.delete(sessionId);
+      this.signal({ type: "exited", sessionId, exitCode: numeric(value.exitCode) ?? 0, killed });
     }
   }
 
@@ -640,26 +1540,56 @@ export class TerminalAgentController {
       channel?.reply("");
       return;
     }
+    if (record.agentKind === "codex") {
+      this.onCodexHook(record, message, channel);
+      return;
+    }
     const payload = message.payload;
+    const mode = text(payload.permission_mode);
+    if (mode) this.permissionModes.set(record.id, mode);
     if (message.event === "PreToolUse" || message.event === "PermissionRequest") this.noteApprovalHook(record.id);
+    if (message.event === "UserPromptSubmit") {
+      this.turns.begin(record.id);
+      const prompt = text(payload.prompt);
+      this.signal({ type: "submitted", sessionId: record.id, ...(prompt ? { prompt } : {}) });
+    }
+    if (message.event === "Stop") {
+      const answer = text(payload.last_assistant_message);
+      const background = pendingWork(payload);
+      if (background) this.backgroundWork.add(record.id);
+      else if (Array.isArray(payload.background_tasks)) this.backgroundWork.delete(record.id);
+      if (!background || !delegationOf(record)) this.turns.complete(record.id, answer);
+      this.signal({
+        type: "completed",
+        sessionId: record.id,
+        ...(answer ? { answer } : {}),
+        ...(background ? { background } : {}),
+      });
+    }
     if (message.event === "PermissionRequest") {
       const tool = text(payload.tool_name);
-      this.hookStatus(record.id, { state: "blocked", kind: "permission", ...(tool ? { msg: `approve ${tool}` } : {}) });
+      const block = () =>
+        this.hookStatus(record.id, { state: "blocked", kind: "permission", ...(tool ? { msg: `approve ${tool}` } : {}) });
       if (channel)
-        void this.approvals.request(record.id, payload, channel).catch((error: unknown) => {
+        void this.approvals.request(record.id, payload, channel, "claude", block).catch((error: unknown) => {
           this.log(`could not hold the approval of ${record.id}`, error);
           channel.reply("");
         });
+      else block();
       return;
     }
     if (message.event === "PreToolUse") {
+      if (claudeStartsBackground(payload.tool_name, payload.tool_input)) this.backgroundWork.add(record.id);
       this.approvals.notePreToolUse(record.id, payload);
       this.hookStatus(record.id, { state: "working" });
+      this.signal({ type: "working", sessionId: record.id });
       return;
     }
     if (message.event === "PostToolUse") {
+      if (backgroundedCommand(payload.tool_response)) this.backgroundWork.add(record.id);
       this.approvals.notePostToolUse(record.id, payload);
       this.hookStatus(record.id, { state: "working" });
+      this.signal({ type: "working", sessionId: record.id });
       return;
     }
     if (message.event === "Stop") this.approvals.releaseSession(record.id, "stopped");
@@ -667,6 +1597,7 @@ export class TerminalAgentController {
     if (message.event === "SessionStart") {
       const ref = text(payload.session_id);
       const transcriptPath = text(payload.transcript_path);
+      if (ref && ref !== record.agentSessionRef) this.turns.reset(record.id);
       if (ref || transcriptPath)
         this.options.reportAgentSession(record.id, {
           ...(ref ? { agentSessionRef: ref } : {}),
@@ -681,6 +1612,156 @@ export class TerminalAgentController {
       const detail = text(payload.message);
       this.hookStatus(record.id, { state: "blocked", kind: "permission", ...(detail ? { msg: detail } : {}) });
     }
+  }
+
+  private codexState(record: TerminalSessionRecord): CodexState {
+    let state = this.codex.get(record.id);
+    if (!state) {
+      state = {
+        ...(record.agentSessionRef ? { ref: record.agentSessionRef } : {}),
+        live: false,
+        held: false,
+        holding: 0,
+      };
+      this.codex.set(record.id, state);
+    }
+    return state;
+  }
+
+  private onCodexHook(record: TerminalSessionRecord, message: HookMessage, channel?: HookChannel): void {
+    const { event, payload } = message;
+    const state = this.codexState(record);
+    const verdict = judgeCodexHook(event, payload, state, record.workspace);
+    if (verdict === "ignore") {
+      channel?.reply("");
+      return;
+    }
+    const ref = text(payload.session_id);
+    const transcriptPath = text(payload.transcript_path);
+    const main = verdict !== "subagent";
+    if (main && ref && transcriptPath && (verdict === "adopt" || state.ref === ref)) {
+      if (state.ref !== undefined && state.ref !== ref) this.turns.reset(record.id);
+      state.ref = ref;
+      state.live = true;
+      const cwd = text(payload.cwd);
+      if (cwd) state.cwd = cwd;
+      if (ref !== record.agentSessionRef || transcriptPath !== record.transcriptPath)
+        this.options.reportAgentSession(record.id, { agentSessionRef: ref, transcriptPath });
+    }
+    if (event === "PermissionRequest") {
+      this.holdCodexApproval(record.id, state, payload, channel);
+      return;
+    }
+    if (event === "PreToolUse" || event === "PostToolUse") {
+      if (event === "PreToolUse") {
+        this.noteApprovalHook(record.id);
+        this.approvals.notePreToolUse(record.id, payload);
+      } else this.approvals.notePostToolUse(record.id, payload);
+      if (main) this.hookStatus(record.id, { state: "working" });
+      return;
+    }
+    channel?.reply("");
+    if (!main) return;
+    const turnId = text(payload.turn_id);
+    const named = { sessionId: record.id, ...(turnId ? { turnId } : {}) };
+    const mode = text(payload.permission_mode);
+    if (mode) this.permissionModes.set(record.id, mode);
+    if (event === "UserPromptSubmit") {
+      state.completing = false;
+      this.turns.begin(record.id, turnId);
+      this.hookStatus(record.id, { state: "working" });
+      const prompt = text(payload.prompt);
+      this.signal({ type: "submitted", ...named, ...(prompt ? { prompt } : {}) });
+    } else if (event === "Stop") {
+      state.completing = true;
+      this.approvals.releaseSession(record.id, "stopped");
+      const answer = text(payload.last_assistant_message);
+      this.turns.complete(record.id, answer, turnId);
+      this.hookStatus(record.id, { state: "done" });
+      this.signal({ type: "completed", ...named, ...(answer ? { answer } : {}) });
+    } else if (event === "Interrupt") {
+      state.completing = false;
+      this.approvals.releaseSession(record.id, "stopped");
+      this.turns.interrupt(record.id, turnId);
+      this.hookStatus(record.id, { state: "idle" });
+      this.signal({ type: "interrupted", ...named });
+    }
+  }
+
+  private holdCodexApproval(
+    sessionId: string,
+    state: CodexState,
+    payload: Record<string, unknown>,
+    channel?: HookChannel,
+  ): void {
+    this.noteApprovalHook(sessionId);
+    if (!channel) return;
+    const tool = text(payload.tool_name);
+    state.holding += 1;
+    const block = () => {
+      state.held = true;
+      const facts = this.facts.get(sessionId);
+      if (!facts || facts.state === "live")
+        this.update(sessionId, {
+          state: "live",
+          reported: true,
+          status: { state: "blocked", kind: "permission", ...(tool ? { msg: `approve ${tool}` } : {}) },
+        });
+    };
+    void this.approvals
+      .request(sessionId, payload, channel, "codex", block)
+      .catch((error: unknown) => {
+        this.log(`could not hold the approval of ${sessionId}`, error);
+        channel.reply("");
+      })
+      .finally(() => {
+        state.holding -= 1;
+        this.settleCodexHold(sessionId);
+      });
+  }
+
+  private settleCodexHold(sessionId: string): void {
+    const state = this.codex.get(sessionId);
+    if (!state?.held || state.holding > 0 || this.approvals.hasPending(sessionId)) return;
+    state.held = false;
+    const facts = this.facts.get(sessionId);
+    if (facts?.state !== "live" || facts.status?.state !== "blocked") return;
+    this.update(sessionId, { ...facts, status: state.terminal ?? { state: "working" } });
+  }
+
+  private heldBack(sessionId: string, status: NonNullable<TerminalFacts["status"]>): boolean {
+    const state = this.codex.get(sessionId);
+    if (!state || (status.state !== "working" && status.state !== "blocked")) return false;
+    return (state.held && state.holding > 0) || this.approvals.hasPending(sessionId);
+  }
+
+  turnSequence(sessionId: string): number {
+    return this.turns.sequence(sessionId);
+  }
+
+  async lastCompletedAnswer(sessionId: string, options?: { after?: number }): Promise<CompletedAnswer | undefined> {
+    const kind = this.options.get(sessionId)?.agentKind;
+    if (kind !== "claude" && kind !== "codex") return undefined;
+    const turn = this.turns.get(sessionId);
+    const sequence = turn?.sequence ?? 0;
+    if (options?.after !== undefined && sequence <= options.after) return undefined;
+    if (turn?.state === "interrupted") return undefined;
+    if (turn?.state === "completed" && turn.answer)
+      return { text: turn.answer, ...(turn.turnId ? { turnId: turn.turnId } : {}), sequence, source: "hook" };
+    if (turn?.state === "running" && !turn.turnId) return undefined;
+    const location = await this.transcriptLocation(sessionId);
+    if (!location) return undefined;
+    const tail = await readTranscriptTail(this.options.readTranscript, location);
+    if (tail === undefined || this.turns.get(sessionId) !== turn) return undefined;
+    const found: { text: string; turnId?: string } | undefined =
+      kind === "codex" ? codexCompletedAnswer(tail) : claudeCompletedAnswer(tail);
+    if (!found || (turn?.turnId && found.turnId !== turn.turnId)) return undefined;
+    return {
+      text: found.text,
+      ...(found.turnId ? { turnId: found.turnId } : {}),
+      sequence,
+      source: "transcript",
+    };
   }
 
   async getTranscript(sessionId: string): Promise<TranscriptItem[]> {
@@ -749,12 +1830,20 @@ export class TerminalAgentController {
       throw new Error("A terminal agent takes text only: attach files in its terminal");
     const message = typeof input?.text === "string" ? input.text.trim() : "";
     if (!message) throw new Error("The message is empty");
+    const held = this.firstMessages.get(sessionId);
+    if (held) {
+      this.firstMessages.delete(sessionId);
+      return held(message);
+    }
     if (!this.capabilities(record).send)
       throw new TerminalSessionUnsupportedError("sending messages until the agent reports its state", sessionId);
     const facts = this.facts.get(sessionId);
     if (facts?.state !== "live") throw new Error("The agent's terminal is not running: open its terminal first");
-    if (facts.status?.state === "blocked")
-      return { kind: "not_executed", detail: facts.status.msg || facts.status.kind || "blocked" };
+    if (this.holdsChat(sessionId)) return { kind: "not_executed", detail: ASKING_DETAIL };
+    if (facts.status?.state === "blocked") {
+      const startup = record.agentKind === "codex" ? codexStartupDetail(facts.status.id) : undefined;
+      return { kind: "not_executed", detail: startup || facts.status.msg || facts.status.kind || "blocked" };
+    }
     await this.options.sendTerminal(sessionId, message.replaceAll("\x1b", ""));
     return "prompt";
   }
@@ -768,13 +1857,37 @@ export class TerminalAgentController {
     }
     const deadline = this.now() + (options?.timeoutMs ?? this.options.readiness?.timeoutMs ?? READY_TIMEOUT_MS);
     const pollMs = this.options.readiness?.pollMs ?? READY_POLL_MS;
+    const codex = record.agentKind === "codex";
+    const silentMs = this.options.readiness?.silentMs ?? CODEX_SILENT_MS;
+    let silentAt = this.now() + silentMs;
+    let unreadTrust = 0;
     let refused: MessageDelivery | undefined;
     for (;;) {
       const current = this.options.get(sessionId);
       if (this.disposed || !current) throw new Error("The session ended before its request was sent");
+      if (this.startups.get(sessionId) === "cancelled") return { kind: "not_executed", detail: TRUST_DECLINED_DETAIL };
       const facts = this.facts.get(sessionId);
-      if (this.statuses.get(sessionId) === "idle" && this.capabilities(current).send && facts?.state === "live") {
-        const delivery = await this.sendMessage(sessionId, { text: message, images: [], files: [] });
+      if (this.screens.get(sessionId)?.kind === "trust") silentAt = this.now() + silentMs;
+      if (codex && facts?.state === "live") {
+        const startup = facts.status?.state === "blocked" ? codexStartupDetail(facts.status.id) : undefined;
+        if (startup) {
+          if (facts.status?.id !== "startup/trust" || !this.options.readScreen)
+            return { kind: "not_executed", detail: startup };
+          if (!this.carded.has(sessionId)) {
+            await this.inspectScreen(sessionId);
+            if (!this.carded.has(sessionId) && (unreadTrust += 1) > 1) return { kind: "not_executed", detail: startup };
+          }
+        }
+        if (!facts.reported && this.now() >= silentAt) return { kind: "not_executed", detail: CODEX_SILENT_DETAIL };
+      }
+      const ready = this.statuses.get(sessionId) === "idle" || (codex && facts?.status?.state === "error");
+      if (ready && this.capabilities(current).send && facts?.state === "live") {
+        let delivery: MessageDelivery;
+        try {
+          delivery = await this.sendMessage(sessionId, { text: message, images: [], files: [] });
+        } catch (error) {
+          return { kind: "not_executed", detail: error instanceof Error ? error.message : String(error), uncertain: true };
+        }
         if (delivery === "prompt") return delivery;
         refused = delivery;
       }
@@ -794,7 +1907,8 @@ export class TerminalAgentController {
   async cancelRun(sessionId: string): Promise<void> {
     const facts = this.facts.get(sessionId);
     if (facts?.state !== "live") return;
-    const key = facts.reported ? INTERRUPT_KEY : INTERRUPT_CTRL_C;
+    const codex = this.options.get(sessionId)?.agentKind === "codex";
+    const key = facts.reported || codex ? INTERRUPT_KEY : INTERRUPT_CTRL_C;
     await this.options.writeTerminal(sessionId, key);
   }
 
@@ -808,12 +1922,19 @@ export class TerminalAgentController {
   }
 
   toolDecisionInfo(toolId: string, decision: ToolDecision): { name: string; requiresConfirmation: boolean } {
+    if (decision.optionId === DEFER_TO_TERMINAL_OPTION)
+      return { name: "터미널에서 답하기", requiresConfirmation: false };
     return this.approvals.decisionInfo(toolId, decision);
   }
 
-  async resolveToolCall(toolId: string, decision: ToolDecision): Promise<void> {
+  async resolveToolCall(toolId: string, decision: ToolDecision, origin?: ToolDecisionOrigin): Promise<void> {
+    if (decision.optionId === DEFER_TO_TERMINAL_OPTION) {
+      this.approvals.defer(toolId);
+      return;
+    }
     const info = this.approvals.decisionInfo(toolId, decision);
-    if (info.requiresConfirmation && !(await confirmed(this.options.confirm, "이 도구 실행을 허용할까요?", info.name)))
+    const asks = info.requiresConfirmation && !(origin === "remote" && info.once);
+    if (asks && !(await confirmed(this.options.confirm, "이 도구 실행을 허용할까요?", info.name)))
       throw new Error("Operation cancelled");
     await this.approvals.resolve(toolId, decision);
   }
@@ -905,6 +2026,10 @@ export class TerminalAgentController {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.listRetry);
+    for (const sessionId of [...this.reattached.keys()]) this.dropReattached(sessionId);
+    for (const sessionId of [...this.startupTimers.keys(), ...this.screenTimers.keys(), ...this.dialogTimers.keys()])
+      this.clearStartupTimers(sessionId);
     this.approvals.dispose();
     this.transcripts.dispose();
     this.unlisten?.();
@@ -974,17 +2099,18 @@ export class TerminalAgentController {
     }
   }
 
-  private async reconcile(): Promise<void> {
+  private async reconcile(attempt = 0): Promise<void> {
     let rows: unknown;
     try {
       rows = await this.options.listTerminals();
+      if (!Array.isArray(rows)) throw new Error("The terminals could not be listed");
     } catch (error) {
       this.log("could not list terminals", error);
+      this.retryReconcile(attempt);
       return;
     }
-    if (!Array.isArray(rows)) return;
     let orphans = 0;
-    for (const raw of rows) {
+    for (const raw of rows as unknown[]) {
       if (!raw || typeof raw !== "object") continue;
       const row = raw as Record<string, unknown>;
       const id = typeof row.id === "string" ? row.id : undefined;
@@ -996,11 +2122,7 @@ export class TerminalAgentController {
         continue;
       }
       const argv = Array.isArray(row.argv) ? row.argv.filter((item): item is string => typeof item === "string") : [];
-      if (
-        this.hookPaths &&
-        (argv.includes(this.hookPaths.claudeSettingsPath) || argv.includes(this.hookPaths.ompExtensionPath))
-      )
-        this.approvalHooked.add(id);
+      if (this.hookedArgv(argv)) this.approvalHooked.add(id);
       const generation = numeric(row.generation);
       if (generation !== undefined && !this.generations.has(id)) this.generations.set(id, generation);
       const pid = numeric(row.pid);
@@ -1028,10 +2150,11 @@ export class TerminalAgentController {
           this.log(`could not recover the Claude session of ${id}`, error);
         }
       }
-      const existing = this.facts.get(id);
-      if (existing && (existing.state !== "live" || existing.reported)) continue;
       const reportedStatus =
         row.reported === true ? statusObject(row.status) : undefined;
+      const unknown = row.running === true && !reportedStatus && (await this.mayBeAsking(record));
+      const existing = this.facts.get(id);
+      if (existing && (existing.state !== "live" || existing.reported)) continue;
       if (row.running === false)
         this.update(
           id,
@@ -1047,7 +2170,23 @@ export class TerminalAgentController {
         );
       else if (reportedStatus) {
         this.reportedByTerminal.add(id);
+        if (record.agentKind === "codex") this.codexState(record).terminal = reportedStatus;
         this.update(id, { state: "live", reported: true, status: reportedStatus }, false);
+      } else if (unknown) {
+        const cols = numeric(row.cols);
+        const rows = numeric(row.rows);
+        this.reattached.set(id, {
+          ...(cols !== undefined ? { cols } : {}),
+          ...(rows !== undefined ? { rows } : {}),
+          screen: "unread",
+          asked: 0,
+          applied: 0,
+        });
+        const status =
+          record.agentStatus === "waiting"
+            ? { state: "blocked", kind: "permission", msg: ASKING_DETAIL }
+            : { state: "working" };
+        this.update(id, { state: "live", reported: true, status }, false);
       } else if (recoveredStatus(record.agentStatus)) {
         this.update(id, { state: "live", reported: true, status: recoveredStatus(record.agentStatus)! }, false);
       } else if (row.running === true && record.agentKind === "claude" && this.approvalHooked.has(id)) {
@@ -1056,6 +2195,30 @@ export class TerminalAgentController {
       } else this.update(id, { state: "live", reported: false, status: null }, false);
     }
     if (orphans > 0) console.info(`terminal agents: ended ${orphans} orphan terminal(s)`);
+    this.terminalsKnown = true;
+    this.markListed();
+    for (const id of this.reattached.keys()) this.watchReattached(id);
+  }
+
+  private retryReconcile(attempt: number): void {
+    if (this.disposed) return;
+    const base = this.options.readiness?.pollMs ?? READY_POLL_MS;
+    this.listRetry = setTimeout(
+      () => void this.reconcile(attempt + 1).catch((error: unknown) => this.log("could not reconcile", error)),
+      Math.min(base * 2 ** attempt, LIST_RETRY_MAX_MS),
+    );
+  }
+
+  private hookedArgv(argv: readonly string[]): boolean {
+    const paths = this.hookPaths;
+    if (!paths) return false;
+    const readSettings = `${paths.claudeSettingsPath.slice(0, paths.claudeSettingsPath.lastIndexOf("/") + 1)}claude-read-`;
+    return (
+      argv.some((arg) => arg.startsWith(readSettings)) ||
+      argv.includes(paths.claudeSettingsPath) ||
+      argv.includes(paths.ompExtensionPath) ||
+      codexHookedArgv(argv, paths.relayPath)
+    );
   }
 
   private async transcriptExists(location: TranscriptLocation, fallback: boolean): Promise<boolean> {
@@ -1080,31 +2243,56 @@ export class TerminalAgentController {
     const previous = this.facts.get(sessionId);
     if (previous && previous.state !== "live") return;
     this.reportedByTerminal.add(sessionId);
+    let status = statusOfReport(report);
+    const record = this.options.get(sessionId);
+    if (record?.agentKind === "codex") {
+      const state = this.codexState(record);
+      if (state.completing && status.state === "idle" && previous?.status?.state === "working") status = { state: "done" };
+      if (status.state !== "working" && status.state !== "blocked") state.completing = false;
+      state.terminal = status;
+      if (this.heldBack(sessionId, status)) return;
+    }
+    this.dropReattached(sessionId);
     this.update(sessionId, {
       ...(previous ?? { state: "live", reported: false, status: null }),
       state: "live",
       reported: true,
-      status: statusOfReport(report),
+      status,
     });
+    if (status.state === "error" && previous?.status?.state !== "error") this.signal({ type: "error", sessionId });
   }
 
   private hookStatus(sessionId: string, status: NonNullable<TerminalFacts["status"]>): void {
-    if (this.reportedByTerminal.has(sessionId)) return;
+    if (this.reportedByTerminal.has(sessionId) || this.heldBack(sessionId, status)) return;
     const previous = this.facts.get(sessionId);
     if (previous && previous.state !== "live") return;
+    this.dropReattached(sessionId);
     this.update(sessionId, { state: "live", reported: true, status });
   }
 
   private update(sessionId: string, next: TerminalFacts, announce = true): void {
     const previous = this.facts.get(sessionId);
+    const record = this.options.get(sessionId);
+    const startup = record ? this.startupOf(record) : undefined;
     this.facts.set(sessionId, next);
+    if (next.state !== "live") this.dropReattached(sessionId);
+    if (previous && previous.state !== next.state && this.transcripts.lastRowId(sessionId) !== undefined)
+      this.transcripts.refresh(sessionId);
+    if (next.state === "live" && next.reported && this.startups.get(sessionId) === "failed") this.startups.delete(sessionId);
+    if (next.status?.state === "working" || next.status?.state === "done") this.worked.add(sessionId);
     const wasBlocked = previous?.state === "live" && previous.status?.state === "blocked";
     if (next.state !== "live") this.approvals.releaseSession(sessionId, "ended");
     else if (wasBlocked && next.status?.state !== "blocked")
       this.approvals.releaseSession(sessionId, "answered", this.now());
     const status = sessionStatusOf(next, this.statuses.get(sessionId) ?? "idle");
-    const activity = announce && !this.ending.has(sessionId) ? activityOf(previous, next) : undefined;
-    this.applyStatus(sessionId, status, activity, sendable(previous) !== sendable(next));
+    const told = announce && !this.ending.has(sessionId);
+    let activity = told ? activityOf(previous, next) : undefined;
+    const dialogId = next.status?.state === "blocked" && codexStartupDetail(next.status.id) ? next.status.id : undefined;
+    if (dialogId !== undefined && this.markAnnounced(sessionId, dialogId) && told && wasBlocked && previous?.status?.id !== dialogId)
+      activity = "permission";
+    const restarted = record !== undefined && startup !== this.startupOf(record);
+    this.applyStatus(sessionId, status, activity, sendable(previous) !== sendable(next) || restarted);
+    this.watchScreen(sessionId);
   }
 
   private hasChat(sessionId: string): boolean {
@@ -1116,7 +2304,11 @@ export class TerminalAgentController {
     const ceiling = agentCatalogEntry(record.agentKind ?? "shell").capabilities;
     return {
       ...ceiling,
-      send: ceiling.send && sendable(this.facts.get(record.id)),
+      send:
+        ceiling.send &&
+        sendable(this.facts.get(record.id)) &&
+        this.screens.get(record.id)?.kind !== "trust" &&
+        this.startups.get(record.id) !== "cancelled",
       approvals: ceiling.approvals && this.approvalHooked.has(record.id) && this.hooksListening(),
     };
   }
@@ -1139,6 +2331,7 @@ export class TerminalAgentController {
       if (reported) return { format: "claude", path: reported };
       return ref ? { format: "claude", claudeCwd: record.workspace, claudeSession: ref } : undefined;
     }
+    if (record?.agentKind === "codex") return codexLocation(record);
     if (record?.agentKind === "omp") return this.locateOmp(record);
     return undefined;
   }

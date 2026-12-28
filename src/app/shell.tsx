@@ -25,7 +25,9 @@ import { getLanguage, t, useLanguage } from "../i18n";
 import { Menu, Plus } from "lucide-react";
 import { TerminalView } from "./terminal-view";
 import { TerminalSessionPane } from "./terminal-session-pane";
+import { TerminalApprovalDock } from "./terminal-approval-dock";
 import { TerminalChatComposer } from "./terminal-chat-composer";
+import { TrustPromptCard } from "./trust-prompt-card";
 import { ComposerLimitNote } from "./composer-limit-note";
 import { capabilitiesOf, runsInTerminal, type AgentKindId, type MessageDelivery, type SessionAllowance, type SessionCapabilities, type SessionSurface } from "../../shared/agent-contract";
 import { AGENT_CATALOG, agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog";
@@ -94,6 +96,7 @@ import type { OnboardingStep } from "../../shared/onboarding";
 import { useComposerCallbacks } from "./use-composer-callbacks";
 import { usePreferenceToggles } from "./use-preference-toggles";
 import { readPhoneToolViewMode } from "./phone-settings";
+import { delegationBoardOf, useDelegations } from "./use-delegations";
 import { useComposerModel } from "./use-composer-model";
 import { defaultSessionInput } from "./default-new-session";
 import { useCreateSession } from "./use-create-session";
@@ -128,6 +131,7 @@ import { SidebarGrip, SidebarReveal, useCompactSidebarLayout } from "./sidebar-c
 import { useSidebarToggles } from "./sidebar-focus";
 import { sidebarShellClasses, sidebarShellStyle } from "./sidebar-layout";
 import { useNoticeLifetime } from "./use-notice-lifetime";
+import { useUndeliveredAlert } from "./use-undelivered-alert";
 import { useSidebarLayout } from "./use-sidebar-layout";
 import type { ParallelDesktopBridge } from "../../shared/parallel-ipc";
 import {
@@ -313,6 +317,7 @@ export default function App() {
   const dismissAppError = useCallback(() => setAppError(""), []);
   const dismissAppNotice = useCallback(() => setAppNotice(""), []);
   useNoticeLifetime(appNotice, dismissAppNotice);
+  useUndeliveredAlert(setAppError);
   const shownNotices = routeAppMessages(appError, appNotice);
   useNoticeLifetime(shownNotices.error || (shownNotices.noticeIsError ? appError : ""), dismissAppError);
   const exportSessionHtml = useCallback(
@@ -971,6 +976,7 @@ export default function App() {
     window.agentControlDesktop?.parallel ?? null;
   const parallelGroups = useParallelGroups(parallelBridge);
   const sessionGrouping = useSessionGrouping();
+  const delegations = useDelegations(delegationBoardOf(backend), setAppError, { readOnly: viewOnlyDevice });
   const {
     projectGroups,
     activeProjectId,
@@ -986,6 +992,7 @@ export default function App() {
     sessionGrouping.grouping,
     sessionGrouping.collapsedProjects,
     meshMachines,
+    delegations?.conductorOf,
   );
 
   const selectedTranscript = selectedId
@@ -1146,6 +1153,10 @@ export default function App() {
 
   const listSessionRoots = useMemo(
     () => (backend.listSessionRoots ? () => backend.listSessionRoots!() : undefined),
+    [backend],
+  );
+  const listStartableAgents = useMemo(
+    () => (backend.listStartableAgents ? () => backend.listStartableAgents!() : undefined),
     [backend],
   );
 
@@ -1978,6 +1989,19 @@ export default function App() {
             session={session}
             visible={active}
             toasts={active ? renderToasts("pane") : undefined}
+            footer={
+              active && session.agentKind === "codex" && !remoteViewOnly ? (
+                <TerminalApprovalDock
+                  sessionId={session.id}
+                  waiting={session.status === "waiting"}
+                  read={loadHandoffTranscript}
+                  onResolveTool={resolveToolCall}
+                  agentName={sessionAgentName(session)}
+                  projectLabel={directoryName(session.workspace)}
+                  sessionTitle={session.title}
+                />
+              ) : undefined
+            }
             git={active ? selectedGit : null}
             changedFiles={active && Boolean(selectedCapabilities?.git)}
             diffOpen={active && diffOpen}
@@ -2125,6 +2149,7 @@ export default function App() {
         onDisconnectMachine={meshBridge ? handleDisconnectMachine : undefined}
         onOpenRemoteFiles={meshBridge ? openRemoteFiles : undefined}
         onToggleSidebar={toggleSidebarByClick}
+        {...(delegations ? { delegations } : {})}
       />
 
       {connectionNotice && (
@@ -2357,6 +2382,13 @@ export default function App() {
                     }}
                     onFocusChange={setFocusedApprovalId}
                   />
+                  {backend.answerTrust && agentChat.trustPrompt && !remoteViewOnly && (
+                    <TrustPromptCard
+                      key={agentChat.trustPrompt.id}
+                      prompt={agentChat.trustPrompt}
+                      onAnswer={(decision) => backend.answerTrust!(agentChat.id, agentChat.trustPrompt!.id, decision)}
+                    />
+                  )}
                   <TerminalChatComposer
                     key={agentChat.id}
                     session={agentChat}
@@ -2367,6 +2399,8 @@ export default function App() {
                     onOpenTerminal={() => setViewSurface("terminal")}
                     approvalPending={pendingApprovals.length > 0}
                     terminalReachable={agentTerminalReachable}
+                    remote={backend.remoteAccess !== undefined}
+                    trustAsked={Boolean(backend.answerTrust && agentChat.trustPrompt && !remoteViewOnly)}
                   />
                   </>
                 ) : (
@@ -2734,7 +2768,9 @@ export default function App() {
           {...((newSessionRequest.choice ?? preferences.newSession) ? { choice: newSessionRequest.choice ?? preferences.newSession } : {})}
           agentDefaults={preferences.agents}
           terminalSessions={backend.terminalSessions === true}
+          offersOrchestrator={delegations !== undefined && !viewOnlyDevice}
           {...(listSessionRoots ? { loadWorkspaceChoices: listSessionRoots } : {})}
+          {...(listStartableAgents ? { loadAgentChoices: listStartableAgents } : {})}
           onCancel={() => setNewSessionRequest(null)}
           onCreate={createSession}
         />
@@ -2796,6 +2832,17 @@ export default function App() {
           toolViewMode={preferences.toolViewMode}
           onToolViewModeChange={changeToolViewMode}
           onClose={closePhoneSettings}
+          {...(delegations?.setAutoWake &&
+          selectedSession &&
+          (selectedSession.orchestrator === true || delegations.conductors.has(selectedSession.id))
+            ? {
+                autoWake: {
+                  sessionId: selectedSession.id,
+                  title: sessionTitleText(selectedSession.title),
+                  delegations,
+                },
+              }
+            : {})}
         />
       )}
       {(onboardingStep || loginOpen) && onboardingBridge && (

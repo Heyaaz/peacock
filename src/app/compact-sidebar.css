@@ -68,7 +68,7 @@
   }
   :root[data-layout="compact"] .session-row--nested {
     min-height: 34px;
-    padding-left: 20px;
+    padding-left: 5px;
   }
   :root[data-layout="compact"] .session-row--parallel {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -113,6 +113,10 @@
   }
   :root[data-layout="compact"] .session-row__subtitle:empty {
     display: none;
+  }
+  :root[data-layout="compact"] .session-row__subtitle:has(.session-row__unreceived) {
+    max-width: 55%;
+    flex-shrink: 0;
   }
   :root[data-layout="compact"] .session-row__subtitle-text {
     min-width: 0;

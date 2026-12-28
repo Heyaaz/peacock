@@ -3,6 +3,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -25,8 +26,10 @@ pub async fn native_inspect_workspace(
         return Ok(json!({"broad": false, "git": false}));
     }
     let resolved = fs::canonicalize(&path).unwrap_or(path);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let covers = covers_home(&resolved, home.as_deref());
     let mut broad_paths = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = home {
         broad_paths.push(home.clone());
         for name in ["Documents", "Desktop", "Downloads"] {
             broad_paths.push(home.join(name));
@@ -50,7 +53,22 @@ pub async fn native_inspect_workspace(
     .await
     .map(|(stdout, _, code)| code == 0 && !stdout.trim().is_empty())
     .unwrap_or(false);
-    Ok(json!({"broad": broad, "git": git}))
+    Ok(json!({"broad": broad, "git": git, "coversHome": covers}))
+}
+
+pub(super) fn covers_home(resolved: &Path, home: Option<&Path>) -> Option<bool> {
+    let home = fs::canonicalize(home.filter(|path| path.is_absolute())?).ok()?;
+    let target = fs::metadata(resolved).ok()?;
+    let same = |path: &Path| {
+        fs::metadata(path).map(|found| found.dev() == target.dev() && found.ino() == target.ino())
+    };
+    for ancestor in home.ancestors() {
+        if same(ancestor).ok()? {
+            return Some(true);
+        }
+    }
+    let data_volume = Path::new("/System/Volumes/Data").join(home.strip_prefix("/").ok()?);
+    Some(data_volume.ancestors().any(|ancestor| same(ancestor).unwrap_or(false)))
 }
 
 

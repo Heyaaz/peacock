@@ -6,6 +6,8 @@ import type { AcpProcess } from "./tauri-acp-client";
 import { AntigravityAcpController, GJC_ACP_PROFILE, type AntigravityAcpControllerOptions } from "./tauri-acp-controller";
 import { projectTranscriptItemForDelivery } from "../../shared/transcript-body-preview";
 import { GJC_ACP_STORE_CONFIG, NativeAcpSessionStore } from "./tauri-acp-store";
+import { registerAcpDelegationPort, type AcpDelegationPort, type AcpTurnReport } from "./acp-delegation";
+import type { NativeCommandRulesStore } from "./command-rules-store";
 
 const worktreeMocks = vi.hoisted(() => ({
   createNativeWorktree: vi.fn(),
@@ -79,6 +81,10 @@ class FakeProcess implements AcpProcess {
   failLoad = false;
   configAfterSet: unknown[] = CONFIG;
   abandonPermission = false;
+  failSetMode = false;
+  holdSetMode = false;
+  private heldSetMode: string | number | undefined;
+  cancelAnswer: string | Error = "cancelled";
   lastSessionId = "acp-session-1";
   private nextSession = 1;
   private promptSessionId = "acp-session-1";
@@ -119,6 +125,46 @@ class FakeProcess implements AcpProcess {
     const pending = this.pendingPrompts.shift();
     if (!pending) return;
     this.send({ jsonrpc: "2.0", id: pending.id, result: { stopReason } });
+  }
+
+  releaseSetMode(): void {
+    this.send({ jsonrpc: "2.0", id: this.heldSetMode, result: {} });
+  }
+
+  failPrompt(message: string): void {
+    const pending = this.pendingPrompts.shift();
+    if (!pending) return;
+    this.send({ jsonrpc: "2.0", id: pending.id, error: { code: -32603, message } });
+  }
+
+  update(update: Record<string, unknown>): void {
+    this.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: this.lastSessionId, update } });
+  }
+
+  askPermission(
+    id: number,
+    toolCall: Record<string, unknown>,
+    kinds = ["allow_once", "allow_always", "reject_once", "reject_always"],
+    names = kinds,
+  ): void {
+    this.send({
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId: this.lastSessionId,
+        toolCall,
+        options: kinds.map((kind, index) => ({
+          optionId: `${kind.replace("_", "-")}${kinds.indexOf(kind) === index ? "" : `-${index}`}`,
+          name: names[index],
+          kind,
+        })),
+      },
+    });
+  }
+
+  sent(method: string): Record<string, unknown>[] {
+    return this.writes.filter((message) => message.method === method).map((message) => message.params as Record<string, unknown>);
   }
 
   responseFor(id: string | number): Promise<unknown> {
@@ -217,12 +263,18 @@ class FakeProcess implements AcpProcess {
       return;
     }
     if (method === "session/set_mode") {
-      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: {} });
+      if (id === undefined) return;
+      if (this.holdSetMode) this.heldSetMode = id;
+      else if (this.failSetMode) this.send({ jsonrpc: "2.0", id, error: { code: -32602, message: "unknown mode" } });
+      else this.send({ jsonrpc: "2.0", id, result: {} });
       return;
     }
     if (method === "session/cancel") {
       this.cancels.push(params);
-      while (this.pendingPrompts.length > 0) this.finishPrompt("cancelled");
+      while (this.pendingPrompts.length > 0) {
+        if (typeof this.cancelAnswer === "string") this.finishPrompt(this.cancelAnswer);
+        else this.failPrompt(this.cancelAnswer.message);
+      }
       return;
     }
     if (method === "session/prompt") {
@@ -469,7 +521,8 @@ describe("AntigravityAcpController", () => {
       command: "npm test",
       permissionOptions: expect.arrayContaining([expect.objectContaining({ optionId: "allow-once" })]),
     });
-    expect(controller.toolDecisionInfo(tool.id, { optionId: "allow-once" })).toMatchObject({ requiresConfirmation: true });
+    expect(controller.toolDecisionInfo(tool.id, { optionId: "allow-once" })).toMatchObject({ requiresConfirmation: true, once: true });
+    expect(controller.toolDecisionInfo(tool.id, { optionId: "allow-once", rule: { prefix: "npm" } })).toMatchObject({ once: false });
 
     await controller.resolveToolCall(tool.id, { optionId: "allow-once" });
     await processes[0]!.permissionAnswered;
@@ -1311,5 +1364,706 @@ describe("AntigravityAcpController", () => {
     );
     expect(saved.has("gjc-acp-sessions.json")).toBe(true);
     controller.dispose();
+  });
+});
+
+describe("AntigravityAcpController delegation", () => {
+  const server = {
+    name: "peacock",
+    command: "/app/peacock",
+    args: ["--delegate-mcp"],
+    env: [{ name: "PEACOCK_DELEGATE_SOCKET", value: "/tmp/delegate.sock" }],
+  };
+
+  function recordingPort() {
+    const asked: string[] = [];
+    const reports: AcpTurnReport[] = [];
+    const port: AcpDelegationPort = {
+      mcpServers: async (sessionId) => {
+        asked.push(sessionId);
+        return [server];
+      },
+      turnEnded: (report) => {
+        reports.push(report);
+      },
+    };
+    return { port, asked, reports };
+  }
+
+  const chat = {
+    runtime: "antigravity-acp" as const,
+    workspace: "/work/agy",
+    isolation: "workspace" as const,
+    agentKind: "antigravity" as const,
+    title: "chat",
+  };
+  const conductor = { ...chat, orchestrator: true };
+  const prompt = (body: string) => ({ text: body, images: [], files: [] });
+  const rules = {
+    rulesForWorkspace: async () => [{ tool: "bash", prefix: "npm", decision: "allow", createdAt: "2026-12-28T00:00:00Z" }],
+  } as unknown as NativeCommandRulesStore;
+
+  async function reloadedStore(saved: Map<string, string>) {
+    const store = new NativeAcpSessionStore({
+      read: async (name) => saved.get(name) ?? null,
+      write: async (name, content) => {
+        saved.set(name, content);
+      },
+    });
+    await store.load();
+    return store;
+  }
+
+  async function opened(
+    delegation?: { access: "read" | "write" },
+    options: Partial<AntigravityAcpControllerOptions> = {},
+    configure?: (process: FakeProcess) => void,
+  ) {
+    const recording = recordingPort();
+    const made = await fixture(configure, { delegationPort: recording.port, commandRules: rules, ...options });
+    const created = await made.controller.createSession(delegation ? { ...chat, delegation } : conductor);
+    await made.controller.refreshSessionContext(created.id);
+    const process = made.processes[0]!;
+    process.holdPrompts = true;
+    return { ...made, ...recording, created, process };
+  }
+
+  it("gives a conductor chat the delegation server on new, load and the load after a fork", async () => {
+    const first = await opened();
+    expect(first.process.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [server] }]);
+    expect(first.asked).toEqual([first.created.id]);
+    expect(first.process.sent("session/set_mode")).toEqual([]);
+
+    const fork = await first.controller.forkSession({ sourceSessionId: first.created.id });
+    expect(first.process.sent("session/load")).toEqual([
+      { sessionId: "acp-session-2", cwd: "/work/agy", mcpServers: [server] },
+    ]);
+    expect(first.asked).toEqual([first.created.id, fork.id]);
+
+    await first.store.flushed();
+    const second = await fixture(undefined, { delegationPort: first.port, store: await reloadedStore(first.saved) });
+    await second.controller.refreshSessionContext(first.created.id);
+    expect(second.processes[0]!.sent("session/load")).toEqual([
+      { sessionId: "acp-session-1", cwd: "/work/agy", mcpServers: [server] },
+    ]);
+  });
+
+  it("gives no delegation server to a chat that was not started as an orchestrator", async () => {
+    const recording = recordingPort();
+    const made = await fixture(undefined, { delegationPort: recording.port });
+    const created = await made.controller.createSession(chat);
+    await made.controller.refreshSessionContext(created.id);
+    const fork = await made.controller.forkSession({ sourceSessionId: created.id });
+    expect(made.processes[0]!.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
+    expect(made.processes[0]!.sent("session/load")).toEqual([{ sessionId: "acp-session-2", cwd: "/work/agy", mcpServers: [] }]);
+    expect(recording.asked).toEqual([]);
+    expect(created.orchestrator).toBeUndefined();
+    expect(fork.orchestrator).toBeUndefined();
+    expect(made.store.get(created.id)!.orchestrator).toBeUndefined();
+  });
+
+  it("keeps the orchestrator mark on the record, its row, a fork and a reload", async () => {
+    const first = await opened();
+    expect(first.created.orchestrator).toBe(true);
+    const fork = await first.controller.forkSession({ sourceSessionId: first.created.id });
+    expect(fork.orchestrator).toBe(true);
+    await first.store.flushed();
+    const reloaded = await reloadedStore(first.saved);
+    expect(reloaded.get(first.created.id)!.orchestrator).toBe(true);
+    const second = await fixture(undefined, { delegationPort: first.port, store: reloaded });
+    expect(second.controller.rows().filter((row) => row.orchestrator).map((row) => row.id).sort()).toEqual(
+      [first.created.id, fork.id].sort(),
+    );
+  });
+
+  it("never marks a worker as an orchestrator", async () => {
+    const recording = recordingPort();
+    const made = await fixture(undefined, { delegationPort: recording.port });
+    const created = await made.controller.createSession({ ...conductor, delegation: { access: "write" } });
+    await made.controller.refreshSessionContext(created.id);
+    expect(created.orchestrator).toBeUndefined();
+    expect(made.processes[0]!.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
+    expect(recording.asked).toEqual([]);
+  });
+
+  it("says when a turn starts, before it says how it ended", async () => {
+    const order: string[] = [];
+    const made = await opened(undefined, {
+      delegationPort: {
+        mcpServers: async () => [],
+        turnStarted: (sessionId) => order.push(`start:${sessionId}`),
+        turnEnded: (report) => order.push(`end:${report.sessionId}`),
+      },
+    });
+    await made.controller.sendMessage(made.created.id, prompt("first"));
+    await made.controller.queueFollowUp(made.created.id, prompt("second"));
+    expect(order).toEqual([`start:${made.created.id}`]);
+    made.process.finishPrompt("end_turn");
+    await vi.waitFor(() => expect(order).toHaveLength(2));
+    made.process.finishPrompt("end_turn");
+    await vi.waitFor(() => expect(order).toHaveLength(3));
+    expect(order).toEqual([`start:${made.created.id}`, `start:${made.created.id}`, `end:${made.created.id}`]);
+  });
+
+  it("opens the chat without delegation tools when they cannot be issued", async () => {
+    const log = vi.fn();
+    const made = await opened(undefined, {
+      log,
+      delegationPort: {
+        mcpServers: async () => {
+          throw new Error("no socket");
+        },
+        turnEnded: () => undefined,
+      },
+    });
+    expect(made.process.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
+    expect(log).toHaveBeenCalled();
+  });
+
+  it("waits for the delegation server only as long as a start step", async () => {
+    const answerAfter = async (delay: number) => {
+      const made = await fixture(undefined, {
+        startStepTimeoutMs: 200,
+        log: () => undefined,
+        delegationPort: {
+          mcpServers: () => new Promise((resolve) => setTimeout(() => resolve([server]), delay)),
+          turnEnded: () => undefined,
+        },
+      });
+      const created = await made.controller.createSession(conductor);
+      await made.controller.refreshSessionContext(created.id);
+      return made.processes[0]!.sent("session/new")[0]!.mcpServers;
+    };
+    expect(await answerAfter(10)).toEqual([server]);
+    expect(await answerAfter(600)).toEqual([]);
+  });
+
+  it("uses a registered port when no port is passed in", async () => {
+    const recording = recordingPort();
+    const unregister = registerAcpDelegationPort(recording.port);
+    try {
+      const made = await fixture();
+      const created = await made.controller.createSession(conductor);
+      await made.controller.refreshSessionContext(created.id);
+      expect(made.processes[0]!.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [server] }]);
+    } finally {
+      unregister();
+    }
+    const after = await fixture();
+    const created = await after.controller.createSession(conductor);
+    await after.controller.refreshSessionContext(created.id);
+    expect(after.processes[0]!.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
+  });
+
+  it.each([
+    ["read", "default"],
+    ["write", "accept-edits"],
+  ] as const)("gives a %s worker no tools and pins the %s mode, also after a restart", async (access, mode) => {
+    const first = await opened({ access });
+    expect(first.process.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
+    expect(first.process.sent("session/set_mode").at(-1)).toEqual({ sessionId: "acp-session-1", modeId: mode });
+    expect(first.asked).toEqual([]);
+
+    await first.store.flushed();
+    const second = await fixture(undefined, { delegationPort: first.port, store: await reloadedStore(first.saved) });
+    await second.controller.refreshSessionContext(first.created.id);
+    expect(second.processes[0]!.sent("session/load")).toEqual([
+      { sessionId: "acp-session-1", cwd: "/work/agy", mcpServers: [] },
+    ]);
+    expect(second.processes[0]!.sent("session/set_mode")).toEqual([{ sessionId: "acp-session-1", modeId: mode }]);
+    expect(first.asked).toEqual([]);
+  });
+
+  it("applies the worker mode after the launch options it was created with", async () => {
+    const made = await fixture();
+    const created = await made.controller.createSession({
+      ...chat,
+      launch: { permissionMode: "auto" },
+      delegation: { access: "read" },
+    });
+    await made.controller.refreshSessionContext(created.id);
+    expect(made.processes[0]!.sent("session/set_mode").map((params) => params.modeId)).toEqual(["auto", "default"]);
+  });
+
+  it("keeps the worker limits on a forked worker", async () => {
+    const made = await opened({ access: "read" });
+    const fork = await made.controller.forkSession({ sourceSessionId: made.created.id });
+    expect(made.store.get(fork.id)).toMatchObject({ delegationAccess: "read" });
+    const forked = made.processes[1]!;
+    expect(made.process.sent("session/load")).toEqual([]);
+    expect(forked.sent("session/load")).toEqual([{ sessionId: "acp-session-2", cwd: "/work/agy", mcpServers: [] }]);
+    expect(forked.sent("session/set_mode").at(-1)).toEqual({ sessionId: "acp-session-2", modeId: "default" });
+  });
+
+  it("sends nothing to a worker whose mode cannot be set", async () => {
+    const made = await fixture((process) => {
+      process.failSetMode = true;
+    });
+    const created = await made.controller.createSession({ ...chat, delegation: { access: "read" } });
+    await expect(made.controller.sendMessage(created.id, prompt("go"))).rejects.toThrow("unknown mode");
+    await expect(made.controller.sendMessage(created.id, prompt("go"))).rejects.toThrow("unknown mode");
+    expect(made.processes.flatMap((process) => process.sent("session/prompt"))).toEqual([]);
+  });
+
+  it("holds a worker's first message until its mode is set, also while the chat is already opening", async () => {
+    const made = await fixture((process) => {
+      process.holdSetMode = true;
+    });
+    const created = await made.controller.createSession({ ...chat, delegation: { access: "read" } });
+    const opening = made.controller.refreshSessionContext(created.id);
+    await vi.waitFor(() => expect(made.processes[0]?.sent("session/set_mode")).toHaveLength(1));
+    const sending = made.controller.sendMessage(created.id, prompt("go"));
+    await flushTasks();
+    await flushTasks();
+    expect(made.processes[0]!.sent("session/prompt")).toEqual([]);
+    made.processes[0]!.releaseSetMode();
+    await Promise.all([opening, sending]);
+    await vi.waitFor(() => expect(made.processes[0]!.sent("session/prompt")).toHaveLength(1));
+  });
+
+  it.each(["edit", "delete", "move"])("rejects a read worker's %s request without asking", async (kind) => {
+    const made = await opened({ access: "read" });
+    await made.controller.sendMessage(made.created.id, prompt("look"));
+    made.process.askPermission(501, { toolCallId: "change-1", title: "Change a.ts", kind });
+    expect(await made.process.responseFor(501)).toEqual({ outcome: { outcome: "selected", optionId: "reject-once" } });
+    const tool = (await made.controller.getTranscript(made.created.id)).find((item) => item.kind === "tool");
+    expect(tool).toMatchObject({ status: "denied" });
+    const row = (await made.controller.listSessions()).find((session) => session.id === made.created.id)!;
+    expect(row.status).toBe("running");
+  });
+
+  async function singleUse(kinds: string[], names: string[]) {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("work"));
+    made.process.askPermission(501, { toolCallId: "run-1", title: "Build", kind: "execute", rawInput: { command: "make" } }, kinds, names);
+    await flushTasks();
+    const tool = (await made.controller.getTranscript(made.created.id)).find((item) => item.kind === "tool")!;
+    return made.controller.toolDecisionInfo(tool.id, { optionId: "allow-once" });
+  }
+
+  it.each([
+    ["Allow once", true],
+    ["allow", true],
+    ["Yes", true],
+    ["Yes, allow once", true],
+    ["Approve Once", true],
+    ["Yes, and don't ask again", false],
+    ["Allow for this session", false],
+    ["Always Allow", false],
+    ["Allow once and remember", false],
+    ["", false],
+  ])("treats an allow_once option named %j as a single use: %s", async (name, once) => {
+    await expect(singleUse(["allow_once", "reject_once"], [name, "Reject"])).resolves.toMatchObject({
+      requiresConfirmation: true,
+      once,
+    });
+  });
+
+  it("does not trust the kind when two options claim a single use", async () => {
+    await expect(
+      singleUse(["allow_once", "allow_once", "reject_once"], ["Allow once", "Allow", "Reject"]),
+    ).resolves.toMatchObject({ once: false });
+  });
+
+  it("remembers the tool kind from an earlier update when the request does not say it", async () => {
+    const made = await opened({ access: "read" });
+    await made.controller.sendMessage(made.created.id, prompt("look"));
+    made.process.update({ sessionUpdate: "tool_call", toolCallId: "change-1", title: "Move a.ts", kind: "move", status: "pending" });
+    made.process.askPermission(501, { toolCallId: "change-1" });
+    expect(await made.process.responseFor(501)).toEqual({ outcome: { outcome: "selected", optionId: "reject-once" } });
+  });
+
+  it("cancels the request instead of storing a lasting rejection when only that is offered", async () => {
+    const made = await opened({ access: "read" });
+    await made.controller.sendMessage(made.created.id, prompt("look"));
+    made.process.askPermission(501, { toolCallId: "change-1", kind: "edit" }, ["allow_once", "reject_always"]);
+    expect(await made.process.responseFor(501)).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  it("asks the user instead of applying an allow rule for a read worker", async () => {
+    const made = await opened({ access: "read" });
+    await made.controller.sendMessage(made.created.id, prompt("look"));
+    made.process.askPermission(501, { toolCallId: "run-1", title: "Test", kind: "execute", rawInput: { command: "npm test" } });
+    await flushTasks();
+    expect(made.process.responses.has(501)).toBe(false);
+    const tool = (await made.controller.getTranscript(made.created.id)).find((item) => item.kind === "tool");
+    expect(tool).toMatchObject({ status: "approval-required" });
+  });
+
+  it.each([{ access: "write" as const }, undefined])("still applies the allow rule for %o", async (delegation) => {
+    const made = await opened(delegation);
+    await made.controller.sendMessage(made.created.id, prompt("work"));
+    made.process.askPermission(501, { toolCallId: "run-1", title: "Test", kind: "execute", rawInput: { command: "npm test" } });
+    expect(await made.process.responseFor(501)).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
+  });
+
+  it("asks the user about a write worker's edit", async () => {
+    const made = await opened({ access: "write" });
+    await made.controller.sendMessage(made.created.id, prompt("work"));
+    made.process.askPermission(501, { toolCallId: "change-1", kind: "edit" });
+    await flushTasks();
+    expect(made.process.responses.has(501)).toBe(false);
+  });
+
+  it.each([
+    ["read", 0],
+    ["write", 1],
+  ] as const)("lets a %s worker write through the client %i times", async (access, times) => {
+    const fs = { readTextFile: vi.fn(async () => ""), writeTextFile: vi.fn(async () => undefined) };
+    const made = await opened({ access }, { fs });
+    made.process.send({
+      jsonrpc: "2.0",
+      id: 600,
+      method: "fs/write_text_file",
+      params: { sessionId: "acp-session-1", path: "/work/agy/a.ts", content: "x" },
+    });
+    await made.process.responseFor(600);
+    expect(fs.writeTextFile).toHaveBeenCalledTimes(times);
+    const answer = made.process.writes.find((message) => message.id === 600)!;
+    expect("error" in answer).toBe(times === 0);
+  });
+
+  it("refuses a delegated worker where the agent has no worker permissions", async () => {
+    const saved = new Map<string, string>();
+    const store = new NativeAcpSessionStore(
+      { read: async () => null, write: async (name, content) => void saved.set(name, content) },
+      undefined,
+      GJC_ACP_STORE_CONFIG,
+    );
+    await store.load();
+    const made = await fixture(undefined, { store, profile: GJC_ACP_PROFILE });
+    await expect(
+      made.controller.createSession({ runtime: "gjc", agentKind: "gjc", workspace: "/work/gjc", isolation: "workspace", delegation: { access: "read" } }),
+    ).rejects.toThrow("delegated worker");
+    expect(store.list()).toEqual([]);
+  });
+
+  it("records the worktree made for a worker and refuses one that is not its workspace", async () => {
+    const made = await fixture();
+    const worktree = { path: "/work/agy-wt", branch: "peacock/dlg", sourceWorkspace: "/work/agy", managed: true as const };
+    const created = await made.controller.createSession({ ...chat, workspace: "/work/agy-wt", delegation: { access: "write", worktree } });
+    expect(created.worktree).toEqual(worktree);
+    await expect(
+      made.controller.createSession({ ...chat, delegation: { access: "write", worktree } }),
+    ).rejects.toThrow("worktree");
+    expect(made.store.list()).toHaveLength(1);
+  });
+
+  it("reports a finished turn with that turn's answer only", async () => {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("first"));
+    made.process.background("m1", "first answer");
+    made.process.finishPrompt("end_turn");
+    await vi.waitFor(() => expect(made.reports).toHaveLength(1));
+    await made.controller.sendMessage(made.created.id, prompt("second"));
+    made.process.background("m2", "second answer");
+    made.process.finishPrompt("end_turn");
+    await vi.waitFor(() => expect(made.reports).toHaveLength(2));
+    expect(made.reports).toEqual([
+      { sessionId: made.created.id, outcome: "completed", answer: "first answer" },
+      { sessionId: made.created.id, outcome: "completed", answer: "second answer" },
+    ]);
+  });
+
+  it.each([
+    ["max_tokens", "max_tokens", undefined],
+    ["max_turn_requests", "max_turn_requests", undefined],
+    ["refusal", "refusal", undefined],
+    ["cancelled", "cancelled", undefined],
+    ["paused", "failed", "paused"],
+  ] as const)("reports the stop reason %s as %s", async (reason, outcome, detail) => {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("go"));
+    made.process.finishPrompt(reason);
+    await vi.waitFor(() => expect(made.reports).toHaveLength(1));
+    expect(made.reports[0]).toEqual({ sessionId: made.created.id, outcome, answer: "", ...(detail ? { detail } : {}) });
+  });
+
+  it.each([
+    ["answers cancelled", "cancelled" as string | Error],
+    ["still answers end_turn", "end_turn" as string | Error],
+    ["errors", new Error("aborted") as string | Error],
+  ])("reports a stopped turn as cancelled when the agent %s", async (_label, answer) => {
+    const made = await opened(undefined, {}, (process) => {
+      process.cancelAnswer = answer;
+    });
+    await made.controller.sendMessage(made.created.id, prompt("go"));
+    await made.controller.cancelRun(made.created.id);
+    await vi.waitFor(() => expect(made.reports).toHaveLength(1));
+    expect(made.reports[0]!.outcome).toBe("cancelled");
+  });
+
+  it("reports a failed prompt with its reason", async () => {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("go"));
+    made.process.failPrompt("quota exceeded");
+    await vi.waitFor(() => expect(made.reports).toHaveLength(1));
+    expect(made.reports[0]).toMatchObject({ outcome: "failed", detail: "quota exceeded" });
+  });
+
+  it("reports a process that ends mid-turn once, with its exit code", async () => {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("go"));
+    made.process.background("m1", "half an");
+    made.process.exit(1);
+    await flushTasks();
+    await flushTasks();
+    expect(made.reports).toEqual([{ sessionId: made.created.id, outcome: "exited", answer: "half an", exitCode: 1 }]);
+  });
+
+  it("reports queued follow-ups as one turn that ends with the last one", async () => {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("first"));
+    await made.controller.queueFollowUp(made.created.id, prompt("second"));
+    made.process.finishPrompt("end_turn");
+    await vi.waitFor(() => expect(made.process.sent("session/prompt")).toHaveLength(2));
+    expect(made.reports).toEqual([]);
+    made.process.background("m2", "after both");
+    made.process.finishPrompt("end_turn");
+    await vi.waitFor(() => expect(made.reports).toHaveLength(1));
+    expect(made.reports[0]).toMatchObject({ outcome: "completed", answer: "after both" });
+  });
+
+  it("reports nothing for a chat that is deleted mid-turn", async () => {
+    const made = await opened();
+    await made.controller.sendMessage(made.created.id, prompt("go"));
+    await made.controller.deleteSession(made.created.id);
+    await flushTasks();
+    await flushTasks();
+    expect(made.reports).toEqual([]);
+  });
+});
+
+describe("AntigravityAcpController read worker process", () => {
+  const chat = {
+    runtime: "antigravity-acp" as const,
+    workspace: "/work/agy",
+    isolation: "workspace" as const,
+    agentKind: "antigravity" as const,
+    title: "chat",
+  };
+  const conductor = { ...chat, orchestrator: true };
+  const read = { ...chat, delegation: { access: "read" as const } };
+  const write = { ...chat, delegation: { access: "write" as const } };
+  const message = (body: string) => ({ text: body, images: [], files: [] });
+
+  async function setup(
+    options: Partial<AntigravityAcpControllerOptions> = {},
+    configure?: (process: FakeProcess) => void,
+  ) {
+    const spawned: { sessionId: string; cwd: string; readOnly?: string; process: FakeProcess }[] = [];
+    const fs = { readTextFile: vi.fn(async () => "text"), writeTextFile: vi.fn(async () => undefined) };
+    const kill = vi.fn();
+    const terminal = {
+      create: vi.fn(async () => ({
+        output: async () => ({ output: "", truncated: false }),
+        waitForExit: async () => ({ exitCode: 0, signal: null }),
+        kill,
+        release: async () => undefined,
+      })),
+    };
+    const reports: AcpTurnReport[] = [];
+    const made = await fixture(undefined, {
+      fs,
+      terminal: terminal as unknown as AntigravityAcpControllerOptions["terminal"],
+      delegationPort: { mcpServers: async () => [], turnEnded: (report) => reports.push(report) },
+      spawn: async (sessionId, cwd, readOnly) => {
+        const process = new FakeProcess({ user: "earlier", assistant: "answer" });
+        configure?.(process);
+        spawned.push({ sessionId, cwd, ...(readOnly ? { readOnly } : {}), process });
+        return process;
+      },
+      ...options,
+    });
+    const open = async (input: typeof chat | typeof read) => {
+      const created = await made.controller.createSession(input);
+      await made.controller.refreshSessionContext(created.id);
+      return created.id;
+    };
+    const readers = () => spawned.filter((entry) => entry.readOnly);
+    return { ...made, spawned, readers, fs, terminal, kill, reports, open };
+  }
+
+  const request = async (process: FakeProcess, id: number, method: string, params: Record<string, unknown>) => {
+    process.send({ jsonrpc: "2.0", id, method, params: { sessionId: process.lastSessionId, ...params } });
+    await vi.waitFor(() => expect(process.writes.some((written) => written.id === id)).toBe(true));
+    return process.writes.find((written) => written.id === id) as { result?: unknown; error?: { message: string } };
+  };
+
+  it("gives each read worker its own sandboxed process and keeps the others shared", async () => {
+    const made = await setup();
+    await made.open(conductor);
+    await made.open(write);
+    const first = await made.open(read);
+    const second = await made.open(read);
+    expect(made.spawned.map((entry) => entry.readOnly)).toEqual([undefined, "/work/agy", "/work/agy"]);
+    expect(made.readers().map((entry) => entry.sessionId)).toEqual([first, second]);
+    expect(made.spawned[0]!.process.sent("session/new")).toHaveLength(2);
+    for (const reader of made.readers()) expect(reader.process.sent("session/new")).toHaveLength(1);
+    expect(made.spawned[0]!.process.sent("initialize")[0]).toMatchObject({
+      clientCapabilities: { fs: { writeTextFile: true }, terminal: true },
+    });
+    expect(made.readers()[0]!.process.sent("initialize")[0]).toMatchObject({
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+  });
+
+  it("does not read files for a read worker, which would reach past what its sandbox hides", async () => {
+    const made = await setup();
+    await made.open(read);
+    const process = made.readers()[0]!.process;
+    const answered = await request(process, 700, "fs/read_text_file", { path: "/Users/someone/delegate/x.token" });
+    expect(answered.error?.message).toContain("own tools");
+    expect(answered.result).toBeUndefined();
+    expect(made.fs.readTextFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses a read worker's file writes and terminals, which would run outside its sandbox", async () => {
+    const made = await setup();
+    await made.open(read);
+    const process = made.readers()[0]!.process;
+    const written = await request(process, 701, "fs/write_text_file", { path: "/work/agy/x", content: "x" });
+    const ran = await request(process, 702, "terminal/create", { command: "touch", args: ["x"] });
+    expect(written.error?.message).toContain("read");
+    expect(ran.error?.message).toContain("read");
+    expect(made.fs.writeTextFile).not.toHaveBeenCalled();
+    expect(made.terminal.create).not.toHaveBeenCalled();
+  });
+
+  it("ends the process to stop a read worker and leaves the shared one alone", async () => {
+    const made = await setup({}, (process) => {
+      process.holdPrompts = true;
+    });
+    const boss = await made.open(conductor);
+    const worker = await made.open(read);
+    await made.controller.sendMessage(worker, message("look"));
+    await flushTasks();
+    const shared = vi.spyOn(made.spawned[0]!.process, "kill");
+    const own = vi.spyOn(made.readers()[0]!.process, "kill");
+
+    await expect(made.controller.stopReader(boss)).resolves.toBe(false);
+    await expect(made.controller.stopReader(worker)).resolves.toBe(true);
+
+    expect(own).toHaveBeenCalled();
+    expect(shared).not.toHaveBeenCalled();
+    expect(made.reports.map((report) => [report.sessionId, report.outcome])).toEqual([[worker, "exited"]]);
+    await flushTasks();
+    await flushTasks();
+    expect(JSON.stringify(await made.controller.getTranscript(worker))).not.toContain("마무리 메시지 없이");
+    await expect(made.controller.stopReader(worker)).resolves.toBe(true);
+
+    await made.controller.sendMessage(worker, message("again"));
+    await flushTasks();
+    expect(made.readers()).toHaveLength(2);
+    expect(made.readers()[1]!.process.sent("session/load")).toHaveLength(1);
+  });
+
+  it("does not call a stop confirmed while the process is still there", async () => {
+    const made = await setup({ readerStopMs: 20 });
+    const worker = await made.open(read);
+    const process = made.readers()[0]!.process;
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    await expect(made.controller.stopReader(worker)).rejects.toThrow("종료를 확인하지 못했습니다");
+    await expect(made.controller.stopReader(worker)).rejects.toThrow("종료를 확인하지 못했습니다");
+    process.exit(0);
+    await expect(made.controller.stopReader(worker)).resolves.toBe(true);
+  });
+
+  it("stops a process that is still starting", async () => {
+    let release = () => {};
+    const made = await setup();
+    const slow = await setup({
+      spawn: (_sessionId, _cwd, readOnly) =>
+        new Promise((resolve) => {
+          release = () => {
+            const process = new FakeProcess();
+            made.spawned.push({ sessionId: "slow", cwd: "", ...(readOnly ? { readOnly } : {}), process });
+            resolve(process);
+          };
+        }),
+    });
+    const created = await slow.controller.createSession(read);
+    const opening = slow.controller.refreshSessionContext(created.id).catch((error: unknown) => error);
+    await flushTasks();
+    const stopping = slow.controller.stopReader(created.id);
+    release();
+    await expect(stopping).resolves.toBe(true);
+    await expect(opening).resolves.toBeInstanceOf(Error);
+    expect(made.spawned[0]!.process.sent("session/new")).toEqual([]);
+  });
+
+  it("ends an idle read worker's process and opens the next one in the sandbox again", async () => {
+    const made = await setup({ readerIdleMs: 15 });
+    const worker = await made.open(read);
+    const own = vi.spyOn(made.readers()[0]!.process, "kill");
+    await vi.waitFor(() => expect(own).toHaveBeenCalled());
+    await made.controller.sendMessage(worker, message("again"));
+    await flushTasks();
+    expect(made.readers()).toHaveLength(2);
+    expect(made.readers()[1]!.readOnly).toBe("/work/agy");
+    expect(made.readers()[1]!.process.sent("session/load")).toHaveLength(1);
+  });
+
+  it("keeps a working read worker's process past the idle time", async () => {
+    const made = await setup({ readerIdleMs: 15 }, (process) => {
+      process.holdPrompts = true;
+    });
+    const worker = await made.open(read);
+    const own = vi.spyOn(made.readers()[0]!.process, "kill");
+    await made.controller.sendMessage(worker, message("look"));
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    expect(own).not.toHaveBeenCalled();
+    made.readers()[0]!.process.finishPrompt();
+    await vi.waitFor(() => expect(own).toHaveBeenCalled());
+  });
+
+  it("ends the process when the chat is deleted and when the app closes", async () => {
+    const made = await setup();
+    const first = await made.open(read);
+    await made.open(read);
+    const [deleted, closed] = made.readers().map((entry) => vi.spyOn(entry.process, "kill"));
+    await made.controller.deleteSession(first);
+    expect(deleted).toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+    made.controller.dispose();
+    expect(closed).toHaveBeenCalled();
+  });
+
+  it("gives a fork of a read worker its own sandboxed process", async () => {
+    const made = await setup();
+    const worker = await made.open(read);
+    const fork = await made.controller.forkSession({ sourceSessionId: worker });
+    expect(made.readers().map((entry) => entry.sessionId)).toEqual([worker, fork.id]);
+    expect(made.spawned).toHaveLength(2);
+  });
+
+  it("does not start a read worker's process just to warm up", async () => {
+    const made = await setup();
+    await made.controller.createSession(read);
+    await made.controller.prewarm();
+    expect(made.spawned).toEqual([]);
+  });
+
+  it("starts nothing else when the sandbox cannot be set up", async () => {
+    const spawn = vi.fn(async (): Promise<AcpProcess> => {
+      throw new Error("sandbox-exec를 찾지 못해 읽기 전용 일꾼을 열 수 없습니다");
+    });
+    const made = await setup({ spawn });
+    const created = await made.controller.createSession(read);
+    await expect(made.controller.sendMessage(created.id, message("look"))).rejects.toThrow("sandbox-exec");
+    expect(spawn.mock.calls).toEqual([[created.id, "/work/agy", "/work/agy"]]);
+  });
+
+  it("leaves another chat's terminal running when a read worker's process ends", async () => {
+    const made = await setup();
+    const boss = await made.open(conductor);
+    await made.open(read);
+    const shared = made.spawned[0]!.process;
+    await request(shared, 703, "terminal/create", { command: "sleep", args: ["60"] });
+    expect(made.terminal.create).toHaveBeenCalledTimes(1);
+    made.readers()[0]!.process.exit(1);
+    await flushTasks();
+    expect(made.kill).not.toHaveBeenCalled();
+    expect(boss).toBeTruthy();
   });
 });

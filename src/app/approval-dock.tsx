@@ -22,7 +22,7 @@ export interface ApprovalDockResolve {
 export interface ApprovalDockProps {
   pending: PendingTool[];
   focusedId?: string;
-  onReveal: (toolId: string) => void;
+  onReveal?: (toolId: string) => void;
   onFocusChange: (toolId: string) => void;
   onResolveTool?: ApprovalDockResolve;
   autoDenyHint?: { message: string; onOpenSettings?: () => void };
@@ -49,7 +49,7 @@ export function ApprovalDock({
       <ApprovalBanner
         pending={pending}
         focusedId={focusedId}
-        onReveal={onReveal}
+        onReveal={onReveal ?? onFocusChange}
         onFocusChange={onFocusChange}
       />
     );
@@ -77,22 +77,24 @@ export function ApprovalDock({
                 const index = pending.findIndex((tool) => tool.id === focused.id);
                 const next = pending[(index + 1) % pending.length]!;
                 onFocusChange(next.id);
-                onReveal(next.id);
+                onReveal?.(next.id);
               }}
             >
               {t("다음 대기 (")}{pending.length})
             </button>
           )}
-          <button
-            type="button"
-            className="approval-dock-jump"
-            onClick={() => {
-              onFocusChange(focused.id);
-              onReveal(focused.id);
-            }}
-          >
-            {t("해당 위치로 이동")}
-          </button>
+          {onReveal && (
+            <button
+              type="button"
+              className="approval-dock-jump"
+              onClick={() => {
+                onFocusChange(focused.id);
+                onReveal(focused.id);
+              }}
+            >
+              {t("해당 위치로 이동")}
+            </button>
+          )}
         </div>
       </header>
       <div className="approval-dock-body">

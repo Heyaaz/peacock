@@ -1,0 +1,64 @@
+import { inspectDelegationRow, type DelegationAdapter } from "./native-delegation-host";
+import type { DelegationSignal } from "./native-delegation";
+import type { OmpTurnResult, TauriGjcBridge } from "./tauri-gjc-bridge";
+
+export type OmpDelegationBridge = Pick<
+  TauriGjcBridge,
+  "createSession" | "cancelRun" | "isOmpSession" | "ompTurnActive" | "stopOmpProcess" | "onOmpTurn"
+>;
+
+export interface OmpDelegationAdapterOptions {
+  bridge: OmpDelegationBridge;
+  available?: () => Promise<{ available: boolean; reason?: string }>;
+  stopTimeoutMs?: number;
+}
+
+export function signalOfOmpTurn({ sessionId, outcome, detail, exitCode }: OmpTurnResult): DelegationSignal {
+  if (outcome === "exited") return { type: "exited", sessionId, exitCode };
+  return { type: "turn", sessionId, outcome, ...(detail ? { detail } : {}) };
+}
+
+export function createOmpDelegationAdapter(options: OmpDelegationAdapterOptions): DelegationAdapter {
+  const { bridge } = options;
+  const results = new Map<string, OmpTurnResult["outcome"]>();
+
+  return {
+    reportsTurns: true,
+    owns: (sessionId) => bridge.isOmpSession(sessionId),
+    available: async () => (options.available ? options.available() : { available: true }),
+    createSession: async (request) => {
+      const session = await bridge.createSession({
+        runtime: "omp-rpc",
+        agentKind: "omp",
+        workspace: request.workspace,
+        isolation: "workspace",
+        title: request.title,
+        launch: {
+          ...(request.model ? { model: request.model } : {}),
+          ...(request.permission.permissionMode ? { permissionMode: request.permission.permissionMode } : {}),
+        },
+        delegation: { access: request.access, ...(request.worktree ? { worktree: request.worktree } : {}) },
+      });
+      return { sessionId: session.id };
+    },
+    interrupt: async (sessionId) => {
+      if (!bridge.ompTurnActive(sessionId)) return true;
+      await bridge.cancelRun(sessionId);
+      return false;
+    },
+    terminate: (sessionId) => bridge.stopOmpProcess(sessionId, options.stopTimeoutMs),
+    inspect: async (sessionId, session) =>
+      session && bridge.ompTurnActive(sessionId)
+        ? { activity: session.status === "waiting" ? "waiting" : "working" }
+        : inspectDelegationRow(session, results.get(sessionId) === "completed"),
+    planMode: () => false,
+    interrupted: (sessionId) => results.get(sessionId) === "cancelled",
+    inputState: async () => "unknown",
+    wake: async () => "deferred",
+    onSignal: (listener) =>
+      bridge.onOmpTurn((result) => {
+        results.set(result.sessionId, result.outcome);
+        listener(signalOfOmpTurn(result));
+      }),
+  };
+}

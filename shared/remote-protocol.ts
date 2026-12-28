@@ -1,4 +1,5 @@
 import type { AgentEvent, AgentSession, BackendConnection } from "./agent-contract.js";
+import type { RemoteDelegationsEvent } from "./remote-delegation.js";
 
 
 export type RemotePermission = "view" | "control";
@@ -128,7 +129,7 @@ export interface RemoteOperationOutcome {
 
 export interface RemoteEventFrame {
   seq: number;
-  event: AgentEvent;
+  event: AgentEvent | RemoteDelegationsEvent;
 }
 
 export interface RemoteResyncFrame {
@@ -167,6 +168,7 @@ export type RemoteOperationName =
   | "resolve-tool-call"
   | "pending-questions"
   | "answer-question"
+  | "answer-trust"
   | "mark-read"
   | "session-roots"
   | "create-session"
@@ -176,7 +178,10 @@ export type RemoteOperationName =
   | "workspace-files"
   | "session-files"
   | "session-file"
-  | "search";
+  | "search"
+  | "delegations"
+  | "set-auto-wake"
+  | "agents";
 
 export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermission> = {
   state: "view",
@@ -202,6 +207,7 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "resolve-tool-call": "control",
   "pending-questions": "view",
   "answer-question": "control",
+  "answer-trust": "control",
   "mark-read": "control",
   "session-roots": "control",
   "create-session": "control",
@@ -212,6 +218,9 @@ export const REMOTE_OPERATION_ACCESS: Record<RemoteOperationName, RemotePermissi
   "session-files": "view",
   "session-file": "control",
   search: "view",
+  delegations: "view",
+  "set-auto-wake": "control",
+  agents: "view",
 };
 
 export function remoteOperationRequiresControl(operation: RemoteOperationName): boolean {
@@ -272,6 +281,10 @@ export const REMOTE_API = {
   sessionFiles: (sessionId: string) => `${REMOTE_API.session(sessionId)}/files`,
   sessionFile: (sessionId: string) => `${REMOTE_API.session(sessionId)}/file`,
   search: "/api/search",
+  delegations: "/api/delegations",
+  agents: "/api/agents",
+  autoWake: (sessionId: string) => `${REMOTE_API.session(sessionId)}/auto-wake`,
+  trust: (sessionId: string) => `${REMOTE_API.session(sessionId)}/trust`,
   terminals: "/api/terminals",
   terminal: (sessionId: string) => `/api/terminals/${encodeURIComponent(sessionId)}`,
   terminalScreen: (sessionId: string) => `${REMOTE_API.terminal(sessionId)}/screen`,

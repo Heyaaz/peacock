@@ -27,6 +27,6 @@ export const TURN_DIFF_UNTRACKED_LIMIT = 5000;
 export function supportsTurnDiff(
   session: Pick<AgentSession, "agentKind" | "runtime" | "capabilities" | "workspace">,
 ): boolean {
-  if (session.agentKind === "codex" || session.agentKind === "antigravity" || session.agentKind === "shell") return false;
+  if (session.agentKind === "antigravity" || session.agentKind === "shell") return false;
   return capabilitiesOf(session).git && session.workspace.trim() !== "";
 }

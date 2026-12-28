@@ -4,6 +4,7 @@ import { confirmed, nativeConfirm, type NativeConfirm } from "./native-confirm";
 import {
   SessionWorktreeRemoval,
   discardNativeSessionWorktree,
+  resolvePosixPath,
 } from "./native-session-worktree";
 import { NativeTurnBaselines } from "./native-turn-diff";
 import type { AntigravityAcpController, ResolvedMessageInput } from "./tauri-acp-controller";
@@ -27,6 +28,7 @@ import {
   type NativeAttachmentLedger,
 } from "./native-guards";
 import { nativeAttachWorkspaceFiles } from "./native-workspace-ops";
+import { returnUndeliveredMessage } from "../composer-draft-store";
 import { createOmpTranscriptParser } from "../../core/herdr-core/transcript/omp-transcript";
 import type {
   AgentCommand,
@@ -70,6 +72,7 @@ import type {
   TodoSnapshotPhase,
   ToolActivity,
   ToolDecision,
+  ToolDecisionOrigin,
   TranscriptChange,
   TranscriptItem,
   TranscriptPage,
@@ -81,10 +84,12 @@ import { agentCatalogEntry, sessionAgentKind } from "../../shared/agent-catalog"
 import {
   isAgentKindId,
   parseManagedWorktree,
+  type DelegationBoard,
   parseSessionWorkLink,
   withTranscriptRevision,
 } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
+import { delegationPermission, type DelegationAccess } from "../../shared/delegation";
 import {
   buildHandoffPrompt,
   handoffRuntimeFor,
@@ -217,6 +222,7 @@ const EARLY_FRAME_TTL_MS = 30_000;
 const EARLY_FRAME_LIMIT = 200;
 const SETTINGS_RESTART_POLL_MS = 1000;
 const HISTORY_READ_TIMEOUT_MS = 30_000;
+const OMP_STOP_TIMEOUT_MS = 4_000;
 export const MAX_COLD_TRANSCRIPTS = 6;
 const RECAP_PROMPT =
   "The user stepped away from this session. Summarize where things stand for someone coming back: what was being worked on, what finished, and the next step. 3-5 short bullets, no preamble, no tool calls, in the language the user writes in.";
@@ -274,6 +280,14 @@ interface StoredSession {
   worktree?: ManagedWorktree;
   workLink?: SessionWorkLink;
   modelPreset?: string;
+  delegationAccess?: DelegationAccess;
+}
+
+export interface OmpTurnResult {
+  sessionId: string;
+  outcome: "completed" | "cancelled" | "failed" | "limit" | "exited";
+  detail?: string;
+  exitCode?: number | null;
 }
 
 interface QueueState {
@@ -328,6 +342,8 @@ interface SessionState {
   suspendTimer?: NodeJS.Timeout;
   suspending?: boolean;
   restartPending?: boolean;
+  delegationAccess?: DelegationAccess;
+  stopping?: boolean;
   historyLoaded?: boolean;
   historyLoading?: Promise<void>;
 }
@@ -660,11 +676,29 @@ function parseStoredSessions(raw: string | null): StoredSession[] {
       if (worktree) item.worktree = worktree;
       if (workLink) item.workLink = workLink;
       if (modelPreset) item.modelPreset = modelPreset;
+      if (entry.delegationAccess !== undefined)
+        item.delegationAccess = entry.delegationAccess === "write" ? "write" : "read";
       return [item];
     });
   } catch {
     return [];
   }
+}
+
+function workerLaunch(access: DelegationAccess, launch: AgentLaunchOptions | undefined): AgentLaunchOptions {
+  return { ...launch, permissionMode: delegationPermission("omp", access)!.permissionMode! };
+}
+
+function ompTurnOf(
+  frame: Record<string, unknown>,
+): Pick<OmpTurnResult, "outcome" | "detail"> | undefined {
+  const status = string(frame.status);
+  const error = record(frame.error);
+  if (status === "completed") return frame.agentInvoked === true ? { outcome: "completed" } : undefined;
+  if (status === "aborted") return { outcome: "cancelled" };
+  if (status === "error" && string(error.code) === "cost_cap") return { outcome: "limit" };
+  const detail = status === "error" ? string(error.message) : (status ?? "no status");
+  return { outcome: "failed", ...(detail ? { detail } : {}) };
 }
 
 function handoffRequest(value: unknown): HandoffSessionInput {
@@ -744,6 +778,8 @@ export interface TauriGjcBridgeOptions {
 }
 
 export class TauriGjcBridge {
+  delegations?: DelegationBoard;
+  private readonly ompTurnListeners = new Set<(result: OmpTurnResult) => void>();
   private readonly sessions = new Map<string, SessionState>();
   private readonly coldTranscriptOrder = new Set<string>();
   private readonly options: TauriGjcBridgeOptions;
@@ -802,7 +838,7 @@ export class TauriGjcBridge {
             this.acp = new AntigravityAcpController({
               store: this.acpStore,
               detect: () => acpAvailability(),
-              spawn: (sessionId, cwd) => spawnTauriAcp(sessionId, cwd),
+              spawn: (sessionId, cwd, readOnly) => spawnTauriAcp(sessionId, cwd, readOnly ? { readOnly } : {}),
               emit: (event) => this.emit(event),
               commandRules: this.commandRules,
               fs: nativeAcpFsProvider,
@@ -842,7 +878,8 @@ export class TauriGjcBridge {
                 defaultModelPreset: async () => (await this.preferencesSnapshot())?.modelPreset?.trim() || undefined,
               },
               detect: () => acpAvailability(undefined, "gjc"),
-              spawn: (sessionId, cwd) => spawnTauriAcp(sessionId, cwd, { agent: "gjc" }),
+              spawn: (sessionId, cwd, readOnly) =>
+                spawnTauriAcp(sessionId, cwd, { agent: "gjc", ...(readOnly ? { readOnly } : {}) }),
               emit: (event) => this.emit(event),
               commandRules: this.commandRules,
               fs: nativeAcpFsProvider,
@@ -954,6 +991,7 @@ export class TauriGjcBridge {
     launch: AgentLaunchOptions | undefined,
     explicitPreset: string | undefined,
     globalPreset: boolean,
+    readOnly: string | undefined,
   ): Promise<NativeSession> {
     const preferences = await this.preferencesSnapshot();
     const executable = preferences?.agents?.omp?.executable?.trim() || undefined;
@@ -961,7 +999,15 @@ export class TauriGjcBridge {
     const configured = preferences?.modelPreset?.trim();
     if (!preset && globalPreset && !launch?.model && configured && (await this.knownOmpPreset(configured, cwd)))
       preset = configured;
-    const args: Parameters<typeof startNativeSession> = [cwd, resumeFile, sessionId, launch, preset, executable];
+    const args: Parameters<typeof startNativeSession> = [
+      cwd,
+      resumeFile,
+      sessionId,
+      launch,
+      preset,
+      executable,
+      readOnly,
+    ];
     while (args.length > 4 && args[args.length - 1] === undefined) args.pop();
     this.launching += 1;
     try {
@@ -1116,6 +1162,12 @@ export class TauriGjcBridge {
         ...(stored.worktree ? { worktree: stored.worktree } : {}),
         ...(stored.workLink ? { workLink: stored.workLink } : {}),
         ...(stored.modelPreset ? { modelPreset: stored.modelPreset } : {}),
+        ...(stored.delegationAccess
+          ? {
+              delegationAccess: stored.delegationAccess,
+              launch: workerLaunch(stored.delegationAccess, stored.launch),
+            }
+          : {}),
         queue: { steering: [], followUp: [] },
         compacting: false,
         goal: NO_GOAL,
@@ -1150,6 +1202,7 @@ export class TauriGjcBridge {
       ...(state.worktree ? { worktree: state.worktree } : {}),
       ...(state.workLink ? { workLink: state.workLink } : {}),
       ...(state.modelPreset ? { modelPreset: state.modelPreset } : {}),
+      ...(state.delegationAccess ? { delegationAccess: state.delegationAccess } : {}),
     }));
     const snapshot = JSON.stringify(records);
     const write = this.persistChain.then(() => nativeStoreWrite(SESSION_STORE, snapshot));
@@ -1242,8 +1295,16 @@ export class TauriGjcBridge {
       if (!safeModelPreset(rawPreset)) throw new Error("Session model preset is invalid");
       modelPreset = rawPreset.trim();
     }
-    const launch = launchOptions("omp", input.launch);
-    let worktree: ManagedWorktree | undefined;
+    const access = input.delegation?.access;
+    if (access !== undefined && access !== "read" && access !== "write")
+      throw new Error("Session delegation access must be read or write");
+    if (access && isolation !== "workspace") throw new Error("A delegated worker takes a prepared workspace");
+    const given = input.delegation?.worktree;
+    let worktree: ManagedWorktree | undefined = given === undefined ? undefined : parseManagedWorktree(given);
+    if (given !== undefined && (!worktree || resolvePosixPath(worktree.path) !== resolvePosixPath(workspace)))
+      throw new Error("A delegated worktree must be the session workspace");
+    const requested = launchOptions("omp", input.launch);
+    const launch = access ? workerLaunch(access, requested) : requested;
     let createdWorktree: NativeWorktreeCreation | undefined;
     let sessionWorkspace = workspace;
     if (isolation === "worktree") {
@@ -1259,7 +1320,15 @@ export class TauriGjcBridge {
     }
     let native: NativeSession;
     try {
-      native = await this.launchOmp(sessionWorkspace, null, null, launch, modelPreset, true);
+      native = await this.launchOmp(
+        sessionWorkspace,
+        null,
+        null,
+        launch,
+        modelPreset,
+        true,
+        access === "read" ? sessionWorkspace : undefined,
+      );
     } catch (error) {
       if (createdWorktree) await discardNativeSessionWorktree(createdWorktree).catch(() => undefined);
       throw error;
@@ -1321,6 +1390,7 @@ export class TauriGjcBridge {
       ...(worktree ? { worktree } : {}),
       ...(workLink ? { workLink } : {}),
       ...(modelPreset ? { modelPreset } : {}),
+      ...(access ? { delegationAccess: access } : {}),
     };
     this.registerSession(state);
     try {
@@ -1792,6 +1862,7 @@ export class TauriGjcBridge {
       source.launch,
       source.modelPreset,
       false,
+      source.delegationAccess === "read" ? source.session.workspace : undefined,
     );
     const now = Date.now();
     const title = input.title?.trim() || `${source.session.title} (포크)`;
@@ -1849,6 +1920,7 @@ export class TauriGjcBridge {
       ...(source.worktree ? { worktree: source.worktree } : {}),
       ...(source.workLink ? { workLink: source.workLink } : {}),
       ...(source.modelPreset ? { modelPreset: source.modelPreset } : {}),
+      ...(source.delegationAccess ? { delegationAccess: source.delegationAccess } : {}),
     };
     this.registerSession(state);
     try {
@@ -1946,6 +2018,21 @@ export class TauriGjcBridge {
     const title = `${sourceTitle} · ${target.name}`.slice(0, 200);
     const message: MessageInput = { text: prompt, images: [], files: [] };
     const runtime = handoffRuntimeFor(request.targetAgentKind);
+    if (request.targetAgentKind === "codex") {
+      const terminal = this.options.terminal;
+      if (!terminal?.sendFirstMessage) throw new Error("Codex로 이어가려면 터미널 전송 경로가 필요합니다.");
+      const created = await terminal.createSession({
+        title,
+        workspace: source.workspace,
+        agentKind: "codex",
+        isolation: "workspace",
+      });
+      const delivery = await terminal.sendFirstMessage(created.id, message);
+      if (delivery === "prompt" || delivery === "steer") return { session: created, delivery: { kind: "sent" } };
+      throw new Error(
+        `Codex 세션은 열었지만 이어받을 내용을 보내지 않았습니다: ${delivery.detail} 처리한 뒤 다시 전환해 주세요.`,
+      );
+    }
     if (request.targetAgentKind === "claude") {
       const terminal = this.options.terminal;
       const sendFirst = terminal?.sendFirstMessage;
@@ -1959,13 +2046,16 @@ export class TauriGjcBridge {
         isolation: "workspace",
       });
       if (sendFirst) {
-        void sendFirst
-          .call(terminal, created.id, message)
-          .then((delivery) => {
-            if (delivery === "prompt" || delivery === "steer") return;
-            console.error(`Handoff to ${created.id} was not delivered: ${delivery.detail}`);
-          })
-          .catch((error: unknown) => console.error(`Handoff to ${created.id} failed`, error));
+        const keep = (detail: string, uncertain: boolean): void => {
+          console.error(`Handoff to ${created.id} was not delivered: ${detail}`);
+          returnUndeliveredMessage(created.id, { text: prompt, detail, uncertain });
+        };
+        void sendFirst.call(terminal, created.id, message).then(
+          (delivery) => {
+            if (typeof delivery === "object") keep(delivery.detail, delivery.uncertain === true);
+          },
+          (error: unknown) => keep(error instanceof Error ? error.message : String(error), true),
+        );
         return {
           session: created,
           delivery: {
@@ -2239,6 +2329,10 @@ export class TauriGjcBridge {
     return "prompt";
   }
 
+  async stopSessionProcess(sessionId: string): Promise<boolean> {
+    return (await this.acpController(sessionId)?.stopReader(sessionId)) ?? false;
+  }
+
   async cancelRun(sessionId: string): Promise<void> {
     if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).cancelRun(sessionId);
     const state = this.sessions.get(sessionId);
@@ -2246,7 +2340,7 @@ export class TauriGjcBridge {
     await abortNativeSession(sessionId);
   }
 
-  async resolveToolCall(toolId: string, decision: ToolDecision): Promise<void> {
+  async resolveToolCall(toolId: string, decision: ToolDecision, origin?: ToolDecisionOrigin): Promise<void> {
     const acpOwner = this.acp?.sessionOfTool(toolId)
       ? this.acp
       : this.gjcAcp?.sessionOfTool(toolId)
@@ -2254,7 +2348,8 @@ export class TauriGjcBridge {
         : undefined;
     if (acpOwner) {
       const info = acpOwner.toolDecisionInfo(toolId, decision);
-      if (info.requiresConfirmation) await this.authorize("이 도구 실행을 허용할까요?", info.name);
+      if (info.requiresConfirmation && !(origin === "remote" && info.once))
+        await this.authorize("이 도구 실행을 허용할까요?", info.name);
       return acpOwner.resolveToolCall(toolId, decision);
     }
     let pending: PendingApproval | undefined;
@@ -2271,7 +2366,8 @@ export class TauriGjcBridge {
     const choice = pending.choices.find((entry) => entry.option.optionId === decision.optionId);
     if (!choice) throw new Error(`Unknown permission option ${decision.optionId}`);
     const allows = choice.option.kind.startsWith("allow");
-    const gate = toolAllowConfirmation(choice.option, decision, pending.toolName);
+    const singleUse = choice.label === "Approve" || choice.label === "Approve Once";
+    const gate = toolAllowConfirmation(choice.option, decision, pending.toolName, singleUse ? origin : undefined);
     if (gate.requiresConfirmation) {
       await this.authorize("이 도구 실행을 허용할까요?", gate.detail);
       if (state.pendingApprovals.get(toolId) !== pending)
@@ -3007,6 +3103,7 @@ export class TauriGjcBridge {
       state.launch,
       state.modelPreset,
       false,
+      state.delegationAccess === "read" ? state.session.workspace : undefined,
     );
     state.running = true;
     if (native.model && !state.session.model) {
@@ -3535,13 +3632,15 @@ export class TauriGjcBridge {
     state.restartPending = false;
     this.clearSuspend(state);
     state.running = false;
+    const stopped = state.stopping === true;
+    state.stopping = false;
     if (state.jobsTimer) clearTimeout(state.jobsTimer);
     state.jobsTimer = undefined;
     if (state.refreshTimer) clearTimeout(state.refreshTimer);
     state.refreshTimer = undefined;
     if (state.subagentTimer) clearTimeout(state.subagentTimer);
     state.subagentTimer = undefined;
-    const wasWorking = state.working;
+    const wasWorking = state.working && !stopped;
     state.working = false;
     state.compacting = false;
     state.retry = undefined;
@@ -3575,6 +3674,7 @@ export class TauriGjcBridge {
     });
     if (wasWorking) {
       this.emitSessionActivity(state, "failed");
+      this.reportOmpTurn({ sessionId: event.sessionId, outcome: "exited", exitCode: event.code });
     }
     this.releaseExitWaiters(event.sessionId);
   }
@@ -3792,6 +3892,56 @@ export class TauriGjcBridge {
     if (status === "completed" && frame.agentInvoked === true) this.scheduleRecap(state);
     this.scheduleSuspend(state);
     void this.refreshState(state).catch(() => undefined);
+    const turn = ompTurnOf(frame);
+    if (turn) this.reportOmpTurn({ sessionId: state.session.id, ...turn });
+  }
+
+  onOmpTurn(listener: (result: OmpTurnResult) => void): () => void {
+    this.ompTurnListeners.add(listener);
+    return () => {
+      this.ompTurnListeners.delete(listener);
+    };
+  }
+
+  isOmpSession(sessionId: string): boolean {
+    return this.sessions.has(sessionId);
+  }
+
+  ompTurnActive(sessionId: string): boolean {
+    const state = this.sessions.get(sessionId);
+    return state !== undefined && (state.working || state.starting !== undefined);
+  }
+
+  async stopOmpProcess(sessionId: string, timeoutMs = OMP_STOP_TIMEOUT_MS): Promise<void> {
+    const state = this.sessions.get(sessionId);
+    if (!state) return;
+    if (state.starting) await state.starting.catch(() => undefined);
+    if (!state.running) return;
+    this.clearSuspend(state);
+    state.suspending = true;
+    state.stopping = true;
+    const exited = this.waitForExit(state);
+    try {
+      await stopNativeSession(sessionId);
+    } catch (error) {
+      state.suspending = false;
+      state.stopping = false;
+      this.releaseExitWaiters(sessionId);
+      throw error;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      exited,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (state.running) throw new Error("omp 프로세스의 중단을 확인하지 못했습니다");
+  }
+
+  private reportOmpTurn(result: OmpTurnResult): void {
+    for (const listener of [...this.ompTurnListeners]) listener(result);
   }
 
   private addNotice(
@@ -4052,7 +4202,7 @@ export class TauriGjcBridge {
         { option: { optionId: "reject_once", kind: "reject_once", name: "Reject" }, label: "Deny" },
       ];
     }
-    if (command !== undefined && toolName === "bash") {
+    if (command !== undefined && toolName === "bash" && state.delegationAccess !== "read") {
       const rules = await this.commandRules.rulesForWorkspace(state.session.workspace).catch(() => []);
       const match = matchCommandRule(rules, "bash", command);
       const choice = match

@@ -24,6 +24,34 @@ use super::*;
     }
 
     #[test]
+    fn tells_whether_a_folder_is_home_or_holds_it() {
+        let dir = std::env::temp_dir().join(format!("peacock-covers-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let users = dir.join("users");
+        let home = users.join("me");
+        let project = home.join("project");
+        let sibling = users.join("other");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let asked = |path: &std::path::Path| covers_home(path, Some(home.as_path()));
+        assert_eq!(asked(&home), Some(true));
+        assert_eq!(asked(&users), Some(true));
+        assert_eq!(asked(&dir), Some(true));
+        assert_eq!(asked(std::path::Path::new("/")), Some(true));
+        assert_eq!(asked(&link), Some(true));
+        assert_eq!(asked(&project), Some(false));
+        assert_eq!(asked(&sibling), Some(false));
+        assert_eq!(covers_home(&project, Some(link.as_path())), Some(false));
+        assert_eq!(covers_home(&home, Some(link.as_path())), Some(true));
+        assert_eq!(covers_home(&home, None), None);
+        assert_eq!(covers_home(&home, Some(std::path::Path::new(""))), None);
+        assert_eq!(covers_home(&home, Some(dir.join("missing").as_path())), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parses_status_header_with_ahead_and_behind() {
         let parsed = parse_status_header("main...origin/main [ahead 2, behind 1]");
         assert_eq!(parsed.0, "main");

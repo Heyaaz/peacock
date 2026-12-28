@@ -46,10 +46,10 @@ const source = {
 };
 
 describe("handoff targets", () => {
-  it("offers chat agents and Claude's terminal, never the source or Codex", () => {
-    expect(handoffTargetKinds("claude")).toEqual(["omp", "antigravity", "gjc"]);
-    expect(handoffTargetKinds("omp")).toEqual(["claude", "antigravity", "gjc"]);
-    expect(handoffTargetKinds("gjc")).toEqual(["claude", "omp", "antigravity"]);
+  it("offers chat agents and the Claude and Codex terminals, never the source", () => {
+    expect(handoffTargetKinds("claude")).toEqual(["omp", "codex", "antigravity", "gjc"]);
+    expect(handoffTargetKinds("omp")).toEqual(["claude", "codex", "antigravity", "gjc"]);
+    expect(handoffTargetKinds("gjc")).toEqual(["claude", "omp", "codex", "antigravity"]);
     expect(handoffTargetKinds("codex")).not.toContain("codex");
   });
 
@@ -58,7 +58,8 @@ describe("handoff targets", () => {
     expect(handoffRuntimeFor("antigravity")).toBe("antigravity-acp");
     expect(handoffRuntimeFor("gjc")).toBe("gjc");
     expect(handoffRuntimeFor("claude")).toBe("herdr");
-    expect(() => handoffRuntimeFor("codex")).toThrow();
+    expect(handoffRuntimeFor("codex")).toBe("herdr");
+    expect(() => handoffRuntimeFor("shell")).toThrow();
   });
 
   it("knows which sessions have a conversation to hand over", () => {
@@ -66,7 +67,7 @@ describe("handoff targets", () => {
     expect(canHandoffFrom({ runtime: "omp-rpc" })).toBe(true);
     expect(canHandoffFrom({ runtime: "antigravity-acp" })).toBe(true);
     expect(canHandoffFrom({ runtime: "herdr", agentKind: "claude" })).toBe(true);
-    expect(canHandoffFrom({ runtime: "herdr", agentKind: "codex" })).toBe(false);
+    expect(canHandoffFrom({ runtime: "herdr", agentKind: "codex" })).toBe(true);
     expect(canHandoffFrom({ runtime: "herdr", agentKind: "shell" })).toBe(false);
   });
 });

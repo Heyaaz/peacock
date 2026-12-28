@@ -10,10 +10,11 @@ import { selectTranscriptPage, transcriptSyncWindow } from "../../shared/transcr
 import { transcriptDelivery, transcriptItemEqual } from "../../shared/transcript-item-equal";
 import type { TranscriptParser } from "../../shared/omp-rpc/transcript-records";
 import { createClaudeTranscriptParser } from "../../core/herdr-core/transcript/claude-transcript";
+import { createCodexTranscriptParser } from "../../core/herdr-core/transcript/codex-transcript";
 import { createOmpTranscriptParser } from "../../core/herdr-core/transcript/omp-transcript";
 import type { ApprovalOverlay } from "./terminal-agent-approvals";
 
-export type TranscriptFormat = "claude" | "omp";
+export type TranscriptFormat = "claude" | "omp" | "codex";
 
 export type TranscriptLocation =
   | { format: TranscriptFormat; path: string }
@@ -43,6 +44,7 @@ const APPEND_EVENT_LIMIT = 16;
 const PARSERS: Record<TranscriptFormat, (sessionId: string) => TranscriptParser> = {
   claude: createClaudeTranscriptParser,
   omp: createOmpTranscriptParser,
+  codex: createCodexTranscriptParser,
 };
 
 const CWD_FIELD = /"cwd":"((?:[^"\\]|\\.)*)"/u;
@@ -183,6 +185,7 @@ export interface TerminalTranscriptsOptions {
   forgetNative?(sessionId: string): void;
   emit(event: AgentEvent): void;
   overlay?(sessionId: string): ApprovalOverlay[];
+  ended?(sessionId: string): boolean;
   onRows?(sessionId: string, rows: readonly TranscriptItem[]): void;
   onDirectory?(sessionId: string, cwd: string): void;
   pollMs?: number;
@@ -204,7 +207,7 @@ export class TerminalTranscripts {
   private idleTicks = 0;
   private visibilityListening = false;
   private readonly syncing = new Map<string, Promise<{ changed: boolean }>>();
-  private readonly composed = new Map<string, { version: number; items: TranscriptItem[] }>();
+  private readonly composed = new Map<string, { version: number; ended: boolean; items: TranscriptItem[] }>();
   private readonly overlayVersions = new Map<string, number>();
   private readonly options: TerminalTranscriptsOptions;
 
@@ -443,10 +446,12 @@ export class TerminalTranscripts {
       if (readChanged) this.options.onRows?.(sessionId, rawItems);
       const version = this.overlayVersions.get(sessionId) ?? 0;
       const held = this.composed.get(sessionId);
-      const changed = readChanged || held?.version !== version;
+      const ended = this.options.ended?.(sessionId) ?? false;
+      const changed = readChanged || held?.version !== version || held.ended !== ended;
       if (changed) {
-        const items = composeRows(rawItems, this.options.overlay?.(sessionId) ?? []);
-        this.composed.set(sessionId, { version, items });
+        const composed = composeRows(rawItems, this.options.overlay?.(sessionId) ?? []);
+        const items = ended ? settleRows(composed) : composed;
+        this.composed.set(sessionId, { version, ended, items });
         this.publish(sessionId, items);
       }
       return { changed };
@@ -509,6 +514,14 @@ export class TerminalTranscripts {
 }
 
 const FINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "denied", "cancelled"]);
+
+function settleRows(items: readonly TranscriptItem[]): TranscriptItem[] {
+  return items.map((item) => {
+    if (item.kind !== "tool" || FINAL_STATUSES.has(item.status)) return item;
+    const { permissionOptions: _options, ...row } = item;
+    return { ...row, status: "cancelled" };
+  });
+}
 
 export function composeRows(items: readonly TranscriptItem[], overlays: readonly ApprovalOverlay[]): TranscriptItem[] {
   if (overlays.length === 0) return items.slice();

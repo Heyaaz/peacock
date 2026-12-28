@@ -98,6 +98,14 @@ describe("native bridge", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("native_stop", { sessionId: "n1" });
   });
 
+  it("asks for the sandbox only when the session may only read", async () => {
+    invokeMock.mockResolvedValue({ id: "n4", cwd: "/tmp", model: null });
+    await startNativeSession("/tmp", null, null, undefined, undefined, undefined, "/tmp");
+    expect(invokeMock.mock.calls.at(-1)?.[1]).toMatchObject({ readOnly: "/tmp" });
+    await startNativeSession("/tmp");
+    expect(invokeMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("readOnly");
+  });
+
   it("rejects invalid native_start responses", async () => {
     invokeMock.mockResolvedValueOnce({ id: 123 });
     await expect(startNativeSession("/tmp")).rejects.toThrow("native_start returned an invalid session");

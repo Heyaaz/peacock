@@ -1,0 +1,1678 @@
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, LazyLock, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+const REQUEST_EVENT: &str = "delegate:request";
+const SHIM_FLAG: &str = "--delegate-mcp";
+const SOCKET_ENV: &str = "PEACOCK_DELEGATE_SOCKET";
+const TOKEN_FILE_ENV: &str = "PEACOCK_DELEGATE_TOKEN_FILE";
+const SOCKET_PATH_LIMIT: usize = 100;
+const REQUEST_LIMIT: usize = 256 * 1024;
+const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
+const MCP_LINE_LIMIT: usize = 1024 * 1024;
+const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const SHIM_REPLY_TIMEOUT: Duration = Duration::from_secs(25);
+const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const REQUEST_TOOLS: [&str; 5] = ["agents", "delegate", "status", "ack", "cancel"];
+const ALL_AGENTS: [&str; 4] = ["claude", "codex", "antigravity", "omp"];
+const WAIT_DEFAULT_SECONDS: u64 = 50;
+const WAIT_MAX_SECONDS: u64 = 300;
+const SNAPSHOT_GIT_TIMEOUT: Duration = Duration::from_secs(60);
+const SNAPSHOT_REF_PREFIX: &str = "refs/peacock/delegations/";
+
+const INSTRUCTIONS: &str = "Peacock delegation hands a task to another coding agent and collects its answer.
+- After delegate, call wait to collect the result before you end your turn.
+- A worker knows nothing about this conversation: put all the context it needs into task.
+- A write delegation works in a new git worktree without your uncommitted changes. Its result is not merged for you: check it yourself and merge it.
+- Do not delegate small things you can do yourself.
+- If the user named an agent, use that agent and do not swap in another on your own.
+- A needs_user worker is waiting for the user to answer in Peacock: tell the user, then wait again.
+- When a result is unknown, do not delegate the same task again on your own.";
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn digest(value: &str) -> String {
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn random_hex(bytes: usize) -> Result<String, String> {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::getrandom(&mut buffer).map_err(|error| format!("random source unavailable: {error}"))?;
+    Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn private_directory(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|error| format!("create {}: {error}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("chmod {}: {error}", path.display()))
+}
+
+fn write_private(path: &Path, content: &str) -> Result<(), String> {
+    let temporary = path.with_extension(format!("tmp-{}", random_hex(6)?));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|_| std::fs::rename(&temporary, path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("save {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+fn pick_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, String> {
+    let local = directory.join("d.sock");
+    if local.as_os_str().len() <= SOCKET_PATH_LIMIT {
+        return Ok(local);
+    }
+    let hex = &digest(&directory.to_string_lossy())[..10];
+    let fallback = temporary.join(format!("peacock-delegate-{hex}")).join("d.sock");
+    if fallback.as_os_str().len() <= SOCKET_PATH_LIMIT {
+        return Ok(fallback);
+    }
+    Err("No delegation socket path is short enough on this machine".into())
+}
+
+fn session_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | ':'))
+}
+
+struct Tokens {
+    directory: PathBuf,
+    sessions: HashMap<String, String>,
+}
+
+impl Tokens {
+    fn open(directory: PathBuf) -> Tokens {
+        let sessions = std::fs::read_to_string(directory.join("tokens.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| {
+                value.get("tokens").and_then(Value::as_object).map(|map| {
+                    map.iter()
+                        .filter_map(|(hash, session)| Some((hash.clone(), session.as_str()?.to_string())))
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        Tokens { directory, sessions }
+    }
+
+    fn token_file(&self, session: &str) -> PathBuf {
+        self.directory.join(format!("{}.token", &digest(session)[..32]))
+    }
+
+    fn store(&mut self, next: HashMap<String, String>) -> Result<(), String> {
+        let text = json!({ "tokens": next }).to_string();
+        write_private(&self.directory.join("tokens.json"), &text)?;
+        self.sessions = next;
+        Ok(())
+    }
+
+    fn issue(&mut self, session: &str) -> Result<PathBuf, String> {
+        if !session_name(session) {
+            return Err("invalid session id".into());
+        }
+        let path = self.token_file(session);
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            if self.session_of(existing.trim()).as_deref() == Some(session) {
+                return Ok(path);
+            }
+        }
+        let token = random_hex(32)?;
+        let mut next = self.sessions.clone();
+        next.retain(|_, owner| owner != session);
+        next.insert(digest(&token), session.to_string());
+        self.store(next)?;
+        write_private(&path, &format!("{token}\n"))?;
+        Ok(path)
+    }
+
+    fn revoke(&mut self, session: &str) -> Result<(), String> {
+        if !session_name(session) {
+            return Err("invalid session id".into());
+        }
+        let _ = std::fs::remove_file(self.token_file(session));
+        if !self.sessions.values().any(|owner| owner == session) {
+            return Ok(());
+        }
+        let mut next = self.sessions.clone();
+        next.retain(|_, owner| owner != session);
+        self.store(next)
+    }
+
+    fn session_of(&self, token: &str) -> Option<String> {
+        if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.sessions.get(&digest(token)).cloned()
+    }
+}
+
+type Emit = Arc<dyn Fn(Value) -> bool + Send + Sync>;
+
+struct Server {
+    socket: PathBuf,
+    tokens: Mutex<Tokens>,
+    pending: Mutex<HashMap<u64, mpsc::SyncSender<Value>>>,
+    next_channel: AtomicU64,
+    reply_timeout: Duration,
+    emit: Emit,
+}
+
+fn failure(code: &str, message: &str, retryable: bool) -> Value {
+    json!({"error": {"code": code, "message": message, "retryable": retryable}})
+}
+
+impl Server {
+    fn start(directory: PathBuf, temporary: &Path, reply_timeout: Duration, emit: Emit) -> Result<Arc<Server>, String> {
+        private_directory(&directory)?;
+        let socket = pick_socket(&directory, temporary)?;
+        if let Some(parent) = socket.parent() {
+            private_directory(parent)?;
+        }
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("chmod {}: {error}", socket.display()))?;
+        let server = Arc::new(Server {
+            socket,
+            tokens: Mutex::new(Tokens::open(directory)),
+            pending: Mutex::new(HashMap::new()),
+            next_channel: AtomicU64::new(1),
+            reply_timeout,
+            emit,
+        });
+        let accepting = server.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
+                let server = accepting.clone();
+                thread::spawn(move || server.serve(stream));
+            }
+        });
+        Ok(server)
+    }
+
+    fn serve(&self, mut stream: UnixStream) {
+        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+        let mut line = Vec::new();
+        let read = BufReader::new(&stream)
+            .take(REQUEST_LIMIT as u64 + 1)
+            .read_until(b'\n', &mut line);
+        if read.is_err() {
+            return;
+        }
+        let response = if line.len() > REQUEST_LIMIT {
+            failure("too_large", "the request is too large", false)
+        } else if line.last() != Some(&b'\n') {
+            return;
+        } else {
+            self.respond(&line)
+        };
+        let mut text = response.to_string();
+        if text.len() + 1 > RESPONSE_LIMIT {
+            text = failure("too_large", "the response is too large", false).to_string();
+        }
+        text.push('\n');
+        let _ = stream.write_all(text.as_bytes());
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+
+    fn respond(&self, line: &[u8]) -> Value {
+        let Ok(request) = serde_json::from_slice::<Value>(line) else {
+            return failure("invalid_request", "the request is not JSON", false);
+        };
+        let field = |name: &str| request.get(name).and_then(Value::as_str);
+        let session = field("token").and_then(|token| lock(&self.tokens).session_of(token));
+        let Some(session) = session else {
+            return failure("unauthorized", "this session may not delegate", false);
+        };
+        let Some(request_id) = field("requestId").filter(|id| !id.is_empty() && id.len() <= 128) else {
+            return failure("invalid_request", "requestId is missing", false);
+        };
+        let Some(tool) = field("tool").filter(|tool| REQUEST_TOOLS.contains(tool)) else {
+            return failure("unknown_tool", "unknown request", false);
+        };
+        let channel = self.next_channel.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        lock(&self.pending).insert(channel, sender);
+        let delivered = (self.emit)(json!({
+            "channel": channel,
+            "sessionId": session,
+            "requestId": request_id,
+            "tool": tool,
+            "args": request.get("args").cloned().unwrap_or_else(|| json!({})),
+        }));
+        let reply = if delivered {
+            receiver.recv_timeout(self.reply_timeout).ok()
+        } else {
+            None
+        };
+        lock(&self.pending).remove(&channel);
+        reply.unwrap_or_else(|| failure("unavailable", "Peacock did not answer", true))
+    }
+
+    fn reply(&self, channel: u64, response: Value) -> Result<(), String> {
+        if response.get("result").is_none() && response.get("error").is_none() {
+            return Err("delegation reply needs a result or an error".into());
+        }
+        if let Some(sender) = lock(&self.pending).remove(&channel) {
+            let _ = sender.try_send(response);
+        }
+        Ok(())
+    }
+}
+
+static SERVER: LazyLock<Mutex<Option<Arc<Server>>>> = LazyLock::new(|| Mutex::new(None));
+
+fn server(app: &AppHandle) -> Result<Arc<Server>, String> {
+    let mut slot = lock(&SERVER);
+    if let Some(server) = slot.as_ref() {
+        return Ok(server.clone());
+    }
+    let directory = crate::native_app_data(app)?.join("delegate");
+    let target = app.clone();
+    let started = Server::start(
+        directory,
+        &std::env::temp_dir(),
+        REPLY_TIMEOUT,
+        Arc::new(move |payload| target.emit_to("main", REQUEST_EVENT, payload).is_ok()),
+    )?;
+    *slot = Some(started.clone());
+    Ok(started)
+}
+
+fn main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("delegation commands are only available to the main window".into())
+    }
+}
+
+#[tauri::command]
+pub async fn delegate_start(window: tauri::WebviewWindow, app: AppHandle) -> Result<Value, String> {
+    main_only(&window)?;
+    let server = server(&app)?;
+    Ok(json!({"socketPath": server.socket.to_string_lossy()}))
+}
+
+#[tauri::command]
+pub async fn delegate_issue(window: tauri::WebviewWindow, app: AppHandle, session_id: String) -> Result<Value, String> {
+    main_only(&window)?;
+    let server = server(&app)?;
+    let token_file = lock(&server.tokens).issue(&session_id)?;
+    let command = std::env::current_exe().map_err(|error| format!("executable path: {error}"))?;
+    Ok(json!({
+        "command": command.to_string_lossy(),
+        "args": [SHIM_FLAG],
+        "env": {
+            SOCKET_ENV: server.socket.to_string_lossy(),
+            TOKEN_FILE_ENV: token_file.to_string_lossy(),
+        },
+    }))
+}
+
+#[tauri::command]
+pub async fn delegate_revoke(window: tauri::WebviewWindow, app: AppHandle, session_id: String) -> Result<(), String> {
+    main_only(&window)?;
+    let server = server(&app)?;
+    let revoked = lock(&server.tokens).revoke(&session_id);
+    revoked
+}
+
+fn antigravity_tool_permission(settings: &Path) -> Result<Option<String>, String> {
+    let bytes = match std::fs::read(settings) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read {}: {error}", settings.display())),
+    };
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|error| format!("read {}: {error}", settings.display()))?;
+    Ok(value.get("toolPermission").and_then(Value::as_str).map(str::to_string))
+}
+
+#[tauri::command]
+pub async fn delegate_antigravity_tool_permission(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    main_only(&window)?;
+    match std::env::var_os("HOME") {
+        Some(home) => antigravity_tool_permission(&Path::new(&home).join(".gemini/antigravity-cli/settings.json")),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn delegate_reply(window: tauri::WebviewWindow, channel: u64, response: Value) -> Result<(), String> {
+    main_only(&window)?;
+    let server = lock(&SERVER).clone();
+    match server {
+        Some(server) => server.reply(channel, response),
+        None => Err("the delegation channel is not running".into()),
+    }
+}
+
+fn delegation_id(value: &str) -> bool {
+    value.len() <= 68
+        && value
+            .strip_prefix("dlg-")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+async fn snapshot_git(folder: &Path, args: &[&str]) -> Result<String, String> {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("the snapshot folder does not exist".into());
+    }
+    let program = crate::native_ops::find_executable("git").ok_or_else(|| "git executable not found".to_string())?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "Peacock")
+        .env("GIT_AUTHOR_EMAIL", "peacock@localhost")
+        .env("GIT_COMMITTER_NAME", "Peacock")
+        .env("GIT_COMMITTER_EMAIL", "peacock@localhost")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(SNAPSHOT_GIT_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "git timed out".to_string())?
+        .map_err(|error| format!("git failed: {error}"))?;
+    if !output.status.success() {
+        let detail: String = String::from_utf8_lossy(&output.stderr).trim().chars().take(500).collect();
+        return Err(if detail.is_empty() { "git failed".into() } else { detail });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+async fn snapshot_commit(workspace: &Path, id: &str) -> Result<String, String> {
+    if !delegation_id(id) {
+        return Err("invalid delegation id".into());
+    }
+    let taken = crate::agent_core::turn_snapshot(workspace).await?;
+    let Some(tree) = taken.get("tree").and_then(Value::as_str) else {
+        let reason = taken.get("reason").and_then(Value::as_str).unwrap_or("unavailable");
+        let detail = taken.get("detail").and_then(Value::as_str).unwrap_or_default();
+        return Err(format!("{reason} {detail}").trim().to_string());
+    };
+    let head = snapshot_git(workspace, &["rev-parse", "--verify", "HEAD"]).await?;
+    let message = format!("peacock delegation snapshot {id}");
+    let commit = snapshot_git(
+        workspace,
+        &["commit-tree", "--no-gpg-sign", "-p", &head, "-m", &message, tree],
+    )
+    .await?;
+    snapshot_git(workspace, &["update-ref", &format!("{SNAPSHOT_REF_PREFIX}{id}"), &commit]).await?;
+    Ok(commit)
+}
+
+async fn drop_snapshot(repository: &Path, id: &str) -> Result<(), String> {
+    if !delegation_id(id) {
+        return Err("invalid delegation id".into());
+    }
+    snapshot_git(repository, &["update-ref", "-d", &format!("{SNAPSHOT_REF_PREFIX}{id}")])
+        .await
+        .map(|_| ())
+}
+
+fn discard_answer(data: &Path, name: &str) -> Result<(), String> {
+    name.strip_prefix("delegation-answer-")
+        .and_then(|rest| rest.strip_suffix(".md"))
+        .filter(|id| delegation_id(id))
+        .ok_or_else(|| "invalid answer file name".to_string())?;
+    match std::fs::remove_file(data.join(name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("remove {name}: {error}")),
+        _ => Ok(()),
+    }
+}
+
+#[tauri::command]
+pub async fn delegate_snapshot(window: tauri::WebviewWindow, workspace: String, id: String) -> Result<Value, String> {
+    main_only(&window)?;
+    let commit = snapshot_commit(Path::new(&workspace), &id).await?;
+    Ok(json!({ "commit": commit }))
+}
+
+#[tauri::command]
+pub async fn delegate_snapshot_delete(window: tauri::WebviewWindow, repository: String, id: String) -> Result<(), String> {
+    main_only(&window)?;
+    drop_snapshot(Path::new(&repository), &id).await
+}
+
+#[tauri::command]
+pub async fn delegate_discard_answer(window: tauri::WebviewWindow, app: AppHandle, name: String) -> Result<(), String> {
+    main_only(&window)?;
+    discard_answer(&crate::native_app_data(&app)?, &name)
+}
+
+#[derive(Clone)]
+struct ShimConfig {
+    socket: Option<PathBuf>,
+    token_file: Option<PathBuf>,
+    retry_budget: Duration,
+    retry_pause: Duration,
+    poll_interval: Duration,
+    list_budget: Duration,
+    reply_timeout: Duration,
+}
+
+impl ShimConfig {
+    fn new(socket: Option<PathBuf>, token_file: Option<PathBuf>) -> ShimConfig {
+        ShimConfig {
+            socket,
+            token_file,
+            retry_budget: Duration::from_secs(30),
+            retry_pause: Duration::from_millis(500),
+            poll_interval: Duration::from_secs(2),
+            list_budget: Duration::from_secs(3),
+            reply_timeout: SHIM_REPLY_TIMEOUT,
+        }
+    }
+
+    fn from_env() -> ShimConfig {
+        let path = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        ShimConfig::new(path(SOCKET_ENV), path(TOKEN_FILE_ENV))
+    }
+}
+
+struct CallError {
+    code: String,
+    message: String,
+    retryable: bool,
+}
+
+impl CallError {
+    fn new(code: &str, message: impl Into<String>, retryable: bool) -> CallError {
+        CallError {
+            code: code.to_string(),
+            message: message.into(),
+            retryable,
+        }
+    }
+
+    fn unavailable(message: impl Into<String>) -> CallError {
+        CallError::new("unavailable", message, true)
+    }
+}
+
+fn socket_call(
+    config: &ShimConfig,
+    request_id: &str,
+    tool: &str,
+    args: &Value,
+    reply_timeout: Duration,
+) -> Result<Value, CallError> {
+    let (Some(socket), Some(token_file)) = (&config.socket, &config.token_file) else {
+        return Err(CallError::new("unconfigured", "this session was not set up to delegate", false));
+    };
+    let token = std::fs::read_to_string(token_file)
+        .map_err(|_| CallError::unavailable("the delegation token is not available"))?;
+    let mut line = json!({"token": token.trim(), "requestId": request_id, "tool": tool, "args": args}).to_string();
+    line.push('\n');
+    if line.len() > REQUEST_LIMIT {
+        return Err(CallError::new("too_large", "the request is too large", false));
+    }
+    let mut stream = UnixStream::connect(socket).map_err(|_| CallError::unavailable("Peacock is not running"))?;
+    let _ = stream.set_read_timeout(Some(reply_timeout.max(Duration::from_millis(10))));
+    let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|_| CallError::unavailable("Peacock closed the connection"))?;
+    let mut reply = Vec::new();
+    BufReader::new(&stream)
+        .take(RESPONSE_LIMIT as u64 + 1)
+        .read_until(b'\n', &mut reply)
+        .map_err(|_| CallError::unavailable("Peacock did not answer"))?;
+    if reply.len() > RESPONSE_LIMIT {
+        return Err(CallError::new("too_large", "the response is too large", false));
+    }
+    if reply.last() != Some(&b'\n') {
+        return Err(CallError::unavailable("Peacock closed the connection"));
+    }
+    let reply: Value = serde_json::from_slice(&reply)
+        .map_err(|_| CallError::new("invalid_response", "Peacock sent an unreadable answer", false))?;
+    if let Some(error) = reply.get("error") {
+        return Err(CallError::new(
+            error.get("code").and_then(Value::as_str).unwrap_or("internal"),
+            error.get("message").and_then(Value::as_str).unwrap_or("unknown error"),
+            error.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+        ));
+    }
+    reply
+        .get("result")
+        .cloned()
+        .ok_or_else(|| CallError::new("invalid_response", "Peacock sent no result", false))
+}
+
+fn pause(duration: Duration, cancelled: &AtomicBool) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
+fn call_with_retry(
+    config: &ShimConfig,
+    cancelled: &AtomicBool,
+    request_id: &str,
+    tool: &str,
+    args: &Value,
+    budget: Duration,
+) -> Option<Result<Value, CallError>> {
+    let deadline = Instant::now() + budget;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let reply_timeout = config.reply_timeout.min(left.max(config.list_budget));
+        match socket_call(config, request_id, tool, args, reply_timeout) {
+            Err(error) if error.retryable && Instant::now() < deadline => {
+                if !pause(config.retry_pause.min(left), cancelled) {
+                    return None;
+                }
+            }
+            outcome => return Some(outcome),
+        }
+    }
+}
+
+fn tool_text(text: String, is_error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+fn tool_failure(error: CallError) -> Value {
+    tool_text(format!("{}: {}", error.code, error.message), true)
+}
+
+fn tool_list(agents: Option<Vec<Value>>) -> Value {
+    let mut available: Vec<&str> = Vec::new();
+    let mut unavailable = Vec::new();
+    for agent in agents.iter().flatten() {
+        let Some(id) = agent.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if agent.get("available").and_then(Value::as_bool) == Some(true) {
+            available.push(id);
+        } else {
+            let reason = agent.get("reason").and_then(Value::as_str).unwrap_or("not available");
+            unavailable.push(format!("{id}: {reason}"));
+        }
+    }
+    let mut description = String::from("Which coding agent does the work.");
+    if !unavailable.is_empty() {
+        description.push_str(&format!(" Not available now - {}.", unavailable.join("; ")));
+    }
+    if available.is_empty() {
+        available = ALL_AGENTS.to_vec();
+    }
+    json!({"tools": [
+        {
+            "name": "delegate",
+            "description": "Hand a task to another coding agent. Returns an id at once; collect the answer with wait. At most 3 delegations run at a time, and a worker cannot delegate again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent": {"type": "string", "enum": available, "description": description},
+                    "task": {"type": "string", "description": "Complete, self-contained instructions. The worker has not seen this conversation."},
+                    "access": {"type": "string", "enum": ["read", "write"], "description": "read: the worker reads your working folder and may not edit it. write: the worker edits a new git worktree."},
+                    "title": {"type": "string", "description": "Short name shown in Peacock."},
+                    "model": {"type": "string", "description": "Model name the chosen agent accepts. Omit for its default."},
+                    "base": {"type": "string", "description": "Id of one of your finished delegations. read runs in its worktree; write starts a new worktree from its result snapshot."}
+                },
+                "required": ["agent", "task", "access"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "wait",
+            "description": "Wait until a delegation newly finishes or newly needs the user, or until the timeout. Finished results can be read again by id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 12, "description": "Omit to wait on everything unfinished or not yet reported."},
+                    "timeoutSec": {"type": "integer", "minimum": 0, "maximum": WAIT_MAX_SECONDS, "default": WAIT_DEFAULT_SECONDS}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cancel",
+            "description": "Stop a delegation. Its session and worktree are kept.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"],
+                "additionalProperties": false
+            }
+        }
+    ]})
+}
+
+struct Call {
+    config: ShimConfig,
+    cancelled: Arc<AtomicBool>,
+    request_id: String,
+}
+
+impl Call {
+    fn list(&self) -> Option<Value> {
+        let agents = call_with_retry(
+            &self.config,
+            &self.cancelled,
+            &self.request_id,
+            "agents",
+            &json!({}),
+            self.config.list_budget,
+        )?;
+        Some(tool_list(
+            agents.ok().and_then(|value| value.get("agents").and_then(Value::as_array).cloned()),
+        ))
+    }
+
+    fn forward(&self, tool: &str, args: &Value) -> Option<(Value, Delivery)> {
+        let outcome = call_with_retry(
+            &self.config,
+            &self.cancelled,
+            &self.request_id,
+            tool,
+            args,
+            self.config.retry_budget,
+        )?;
+        let mut delivery = Delivery::default();
+        let result = match outcome {
+            Ok(mut value) => {
+                let settled = matches!(
+                    value.get("state").and_then(Value::as_str),
+                    Some("completed" | "failed" | "cancelled" | "unknown")
+                );
+                if matches!(tool, "cancel" | "delegate") && settled {
+                    delivery.note(&mut value);
+                } else if let Some(object) = value.as_object_mut() {
+                    object.remove("seq");
+                }
+                tool_text(value.to_string(), false)
+            }
+            Err(error) => tool_failure(error),
+        };
+        Some((result, delivery))
+    }
+
+    fn acknowledge(&self, delivery: Delivery, delivered: bool) {
+        let seen = if delivered { delivery.seen } else { serde_json::Map::new() };
+        let mut args = json!({ "seen": seen });
+        if delivery.waited {
+            args["waitId"] = json!(self.request_id);
+        } else if args["seen"].as_object().is_some_and(serde_json::Map::is_empty) {
+            return;
+        }
+        let _ = call_with_retry(
+            &self.config,
+            &AtomicBool::new(false),
+            &format!("{}-ack", self.request_id),
+            "ack",
+            &args,
+            self.config.retry_budget,
+        );
+    }
+
+    fn wait(&self, args: &Value) -> Option<(Value, Delivery)> {
+        let seconds = args
+            .get("timeoutSec")
+            .and_then(Value::as_f64)
+            .map(|value| value.clamp(0.0, WAIT_MAX_SECONDS as f64) as u64)
+            .unwrap_or(WAIT_DEFAULT_SECONDS);
+        let mut query = json!({"waitId": self.request_id});
+        if let Some(ids) = args.get("ids").filter(|ids| !ids.is_null()) {
+            query["ids"] = ids.clone();
+        }
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let mut latest: Option<Value> = None;
+        let mut failed: Option<CallError> = None;
+        let mut round = 0u32;
+        loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                return None;
+            }
+            round += 1;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let reply_timeout = self.config.reply_timeout.min(left.max(self.config.list_budget));
+            let request_id = format!("{}-{round}", self.request_id);
+            match socket_call(&self.config, &request_id, "status", &query, reply_timeout) {
+                Ok(status) => {
+                    let ready = status.get("ready").and_then(Value::as_bool) == Some(true);
+                    latest = Some(status);
+                    if ready {
+                        break;
+                    }
+                }
+                Err(error) if error.retryable => failed = Some(error),
+                Err(error) => return Some((tool_failure(error), Delivery::waiting())),
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            if !pause(self.config.poll_interval.min(left), &self.cancelled) {
+                return None;
+            }
+        }
+        let Some(status) = latest else {
+            let error = failed.unwrap_or_else(|| CallError::unavailable("Peacock did not answer"));
+            return Some((tool_failure(error), Delivery::waiting()));
+        };
+        let ready = status.get("ready").and_then(Value::as_bool) == Some(true);
+        let mut results = status.get("results").cloned().unwrap_or_else(|| json!([]));
+        let mut delivery = Delivery::waiting();
+        for result in results.as_array_mut().into_iter().flatten() {
+            delivery.note(result);
+        }
+        let result = tool_text(json!({"results": results, "timedOut": !ready}).to_string(), false);
+        Some((result, delivery))
+    }
+}
+
+#[derive(Default)]
+struct Delivery {
+    seen: serde_json::Map<String, Value>,
+    waited: bool,
+}
+
+impl Delivery {
+    fn waiting() -> Delivery {
+        Delivery {
+            waited: true,
+            ..Delivery::default()
+        }
+    }
+
+    fn note(&mut self, result: &mut Value) {
+        let Some(object) = result.as_object_mut() else {
+            return;
+        };
+        let seq = object.remove("seq");
+        if let (Some(id), Some(seq)) = (object.get("id").and_then(Value::as_str), seq) {
+            self.seen.insert(id.to_string(), seq);
+        }
+    }
+}
+
+fn send<W: Write>(output: &Mutex<W>, message: Value, cancelled: Option<&AtomicBool>) -> bool {
+    let mut output = lock(output);
+    if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return false;
+    }
+    writeln!(output, "{message}").and_then(|_| output.flush()).is_ok()
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn rpc_result(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn read_message<R: BufRead>(input: &mut R) -> Option<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    let read = input.by_ref().take(MCP_LINE_LIMIT as u64 + 1).read_until(b'\n', &mut line).ok()?;
+    if read == 0 {
+        return None;
+    }
+    if line.len() <= MCP_LINE_LIMIT {
+        return Some(Some(line));
+    }
+    while line.last() != Some(&b'\n') {
+        line.clear();
+        if input.by_ref().take(64 * 1024).read_until(b'\n', &mut line).ok()? == 0 {
+            break;
+        }
+    }
+    Some(None)
+}
+
+fn initialize_result(params: &Value) -> Value {
+    let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
+    let version = PROTOCOL_VERSIONS
+        .iter()
+        .find(|version| **version == requested)
+        .copied()
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "peacock", "version": env!("CARGO_PKG_VERSION")},
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+fn serve_mcp<R: BufRead, W: Write + Send + 'static>(mut input: R, output: W, config: ShimConfig) {
+    let output = Arc::new(Mutex::new(output));
+    let active: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let nonce = random_hex(8).unwrap_or_else(|_| std::process::id().to_string());
+    while let Some(line) = read_message(&mut input) {
+        let Some(line) = line else {
+            send(&output, rpc_error(&Value::Null, -32600, "message is too large"), None);
+            continue;
+        };
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+            send(&output, rpc_error(&Value::Null, -32700, "parse error"), None);
+            continue;
+        };
+        if !message.is_object() {
+            send(&output, rpc_error(&Value::Null, -32600, "invalid request"), None);
+            continue;
+        }
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+        let Some(id) = message.get("id").cloned() else {
+            if method == "notifications/cancelled" {
+                if let Some(target) = params.get("requestId") {
+                    if let Some(flag) = lock(&active).get(&target.to_string()) {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            continue;
+        };
+        let tool = params.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        match method {
+            "initialize" => {
+                send(&output, rpc_result(&id, initialize_result(&params)), None);
+            }
+            "ping" => {
+                send(&output, rpc_result(&id, json!({})), None);
+            }
+            "tools/call" if !matches!(tool.as_str(), "delegate" | "wait" | "cancel") => {
+                send(&output, rpc_error(&id, -32602, "unknown tool"), None);
+            }
+            "tools/list" | "tools/call" => {
+                let key = id.to_string();
+                let call = Call {
+                    config: config.clone(),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    request_id: format!("{nonce}-{}", &digest(&key)[..16]),
+                };
+                lock(&active).insert(key.clone(), call.cancelled.clone());
+                let output = output.clone();
+                let active = active.clone();
+                let listing = method == "tools/list";
+                thread::spawn(move || {
+                    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    let outcome = if listing {
+                        call.list().map(|result| (result, Delivery::default()))
+                    } else if tool == "wait" {
+                        call.wait(&args)
+                    } else {
+                        call.forward(&tool, &args)
+                    };
+                    match outcome {
+                        Some((result, delivery)) => {
+                            let delivered = send(&output, rpc_result(&id, result), Some(&call.cancelled));
+                            call.acknowledge(delivery, delivered);
+                        }
+                        None if tool == "wait" => call.acknowledge(Delivery::waiting(), false),
+                        None => {}
+                    }
+                    lock(&active).remove(&key);
+                });
+            }
+            _ => {
+                send(&output, rpc_error(&id, -32601, "method not found"), None);
+            }
+        }
+    }
+    for flag in lock(&active).values() {
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
+pub fn run_mcp_if_requested() -> bool {
+    if std::env::args().nth(1).as_deref() != Some(SHIM_FLAG) {
+        return false;
+    }
+    serve_mcp(std::io::stdin().lock(), std::io::stdout(), ShimConfig::from_env());
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Scratch {
+            let path = std::env::temp_dir().join(format!("pd-{}", random_hex(4).unwrap()));
+            std::fs::create_dir_all(&path).unwrap();
+            Scratch(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn quick_config(socket: PathBuf, token_file: PathBuf) -> ShimConfig {
+        ShimConfig {
+            retry_budget: Duration::from_millis(600),
+            retry_pause: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(20),
+            list_budget: Duration::from_millis(200),
+            reply_timeout: Duration::from_secs(2),
+            ..ShimConfig::new(Some(socket), Some(token_file))
+        }
+    }
+
+    type Requests = Arc<Mutex<Vec<Value>>>;
+
+    fn fake_server(socket: &Path, handler: impl Fn(&Value, usize) -> Value + Send + 'static) -> Requests {
+        let listener = UnixListener::bind(socket).unwrap();
+        let requests: Requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let index = lock(&recorded).iter().filter(|seen| seen["tool"] == request["tool"]).count();
+                lock(&recorded).push(request.clone());
+                let _ = writeln!(stream, "{}", handler(&request, index));
+            }
+        });
+        requests
+    }
+
+    fn count(requests: &Requests, tool: &str) -> usize {
+        lock(requests).iter().filter(|request| request["tool"] == tool).count()
+    }
+
+    fn first_of(requests: &Requests, tool: &str) -> Value {
+        let started = Instant::now();
+        loop {
+            if let Some(found) = lock(requests).iter().find(|request| request["tool"] == tool) {
+                return found.clone();
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "no {tool} request");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    struct Client {
+        input: UnixStream,
+        output: BufReader<UnixStream>,
+    }
+
+    impl Client {
+        fn start(config: ShimConfig) -> Client {
+            let (input, server_input) = UnixStream::pair().unwrap();
+            let (server_output, output) = UnixStream::pair().unwrap();
+            thread::spawn(move || serve_mcp(BufReader::new(server_input), server_output, config));
+            output.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+            Client {
+                input,
+                output: BufReader::new(output),
+            }
+        }
+
+        fn line(&mut self, text: &str) {
+            writeln!(self.input, "{text}").unwrap();
+        }
+
+        fn send(&mut self, message: Value) {
+            self.line(&message.to_string());
+        }
+
+        fn receive(&mut self) -> Value {
+            let mut line = String::new();
+            self.output.read_line(&mut line).expect("a response");
+            serde_json::from_str(&line).expect("JSON-RPC line")
+        }
+
+        fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+            self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+            let response = self.receive();
+            assert_eq!(response["id"], json!(id));
+            response
+        }
+
+        fn call(&mut self, id: u64, name: &str, arguments: Value) -> (bool, String) {
+            let response = self.request(id, "tools/call", json!({"name": name, "arguments": arguments}));
+            let result = &response["result"];
+            (
+                result["isError"].as_bool().unwrap(),
+                result["content"][0]["text"].as_str().unwrap().to_string(),
+            )
+        }
+
+        fn silent_for(&mut self, duration: Duration) -> bool {
+            self.output.get_ref().set_read_timeout(Some(duration)).unwrap();
+            let mut line = String::new();
+            let quiet = self.output.read_line(&mut line).is_err();
+            self.output.get_ref().set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+            quiet
+        }
+    }
+
+    fn fixture(scratch: &Scratch) -> (PathBuf, PathBuf) {
+        let token_file = scratch.0.join("token");
+        std::fs::write(&token_file, "secret\n").unwrap();
+        (scratch.0.join("s.sock"), token_file)
+    }
+
+    #[test]
+    fn mcp_negotiates_versions_and_answers_framing_errors() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let mut client = Client::start(quick_config(socket, token_file));
+
+        client.send(json!({"jsonrpc": "2.0", "id": "server-discover-probe-1", "method": "server/discover", "params": {}}));
+        let discover = client.receive();
+        assert_eq!(discover["id"], "server-discover-probe-1");
+        assert_eq!(discover["error"]["code"], -32601);
+
+        for (id, asked, answered) in [
+            (1, "2025-06-18", "2025-06-18"),
+            (2, "2025-11-25", "2025-11-25"),
+            (3, "2026-07-28", "2025-11-25"),
+        ] {
+            let response = client.request(id, "initialize", json!({"protocolVersion": asked}));
+            assert_eq!(response["result"]["protocolVersion"], answered);
+            assert_eq!(response["result"]["capabilities"], json!({"tools": {}}));
+            assert!(response["result"]["instructions"].as_str().unwrap().contains("wait"));
+        }
+        client.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        client.send(json!({"jsonrpc": "2.0", "id": 9, "result": {}}));
+        assert_eq!(client.request(4, "ping", json!({}))["result"], json!({}));
+        assert_eq!(client.request(5, "resources/list", json!({}))["error"]["code"], -32601);
+        assert_eq!(client.request(6, "tools/call", json!({"name": "other"}))["error"]["code"], -32602);
+        client.line("{not json");
+        assert_eq!(client.receive()["error"]["code"], -32700);
+        client.line("[]");
+        assert_eq!(client.receive()["error"]["code"], -32600);
+        client.line(&"x".repeat(MCP_LINE_LIMIT + 10));
+        assert_eq!(client.receive()["error"]["code"], -32600);
+        assert_eq!(client.request(7, "ping", json!({}))["result"], json!({}));
+    }
+
+    #[test]
+    fn mcp_lists_available_agents_and_every_agent_without_peacock() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let mut offline = Client::start(quick_config(socket.clone(), token_file.clone()));
+        let tools = offline.request(1, "tools/list", json!({}));
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["delegate", "wait", "cancel"]);
+        assert_eq!(
+            tools["result"]["tools"][0]["inputSchema"]["properties"]["agent"]["enum"],
+            json!(ALL_AGENTS)
+        );
+
+        fake_server(&socket, |_, _| {
+            json!({"result": {"agents": [
+                {"id": "claude", "available": true},
+                {"id": "codex", "available": false, "reason": "not installed"},
+            ]}})
+        });
+        let mut online = Client::start(quick_config(socket, token_file));
+        let tools = online.request(1, "tools/list", json!({}));
+        let agent = &tools["result"]["tools"][0]["inputSchema"]["properties"]["agent"];
+        assert_eq!(agent["enum"], json!(["claude"]));
+        assert!(agent["description"].as_str().unwrap().contains("codex: not installed"));
+    }
+
+    #[test]
+    fn mcp_retries_one_request_id_until_peacock_appears() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let mut client = Client::start(quick_config(socket.clone(), token_file));
+        let late = socket.clone();
+        let server = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            fake_server(&late, |_, index| {
+                if index < 2 {
+                    failure("unavailable", "starting", true)
+                } else {
+                    json!({"result": {"id": "dlg-1", "state": "starting"}})
+                }
+            })
+        });
+        let (is_error, text) = client.call(1, "delegate", json!({"agent": "claude", "task": "t", "access": "read"}));
+        assert!(!is_error, "{text}");
+        assert!(text.contains("dlg-1"));
+        let requests = server.join().unwrap();
+        let requests = lock(&requests);
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|request| request["requestId"] == requests[0]["requestId"]));
+        assert_eq!(requests[0]["token"], "secret");
+        assert_eq!(requests[0]["args"]["task"], "t");
+    }
+
+    #[test]
+    fn mcp_gives_up_when_peacock_is_not_running() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let mut client = Client::start(quick_config(socket, token_file));
+        let started = Instant::now();
+        let (is_error, text) = client.call(1, "delegate", json!({}));
+        assert!(is_error);
+        assert!(text.starts_with("unavailable:"), "{text}");
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        let started = Instant::now();
+        let (is_error, text) = client.call(2, "wait", json!({"timeoutSec": 1}));
+        assert!(is_error);
+        assert!(text.starts_with("unavailable:"), "{text}");
+        assert!(started.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn mcp_does_not_retry_a_refusal() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |_, _| failure("plan_mode", "no writes", false));
+        let mut client = Client::start(quick_config(socket, token_file));
+        assert_eq!(client.call(1, "delegate", json!({})), (true, "plan_mode: no writes".to_string()));
+        assert_eq!(client.call(2, "wait", json!({})), (true, "plan_mode: no writes".to_string()));
+        assert_eq!((count(&requests, "delegate"), count(&requests, "status")), (1, 1));
+    }
+
+    #[test]
+    fn mcp_wait_returns_the_current_state_on_timeout() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |_, _| {
+            json!({"result": {"ready": false, "results": [{"id": "dlg-1", "state": "running", "seq": 0}]}})
+        });
+        let mut client = Client::start(quick_config(socket, token_file));
+        let (is_error, text) = client.call(1, "wait", json!({"timeoutSec": 1, "ids": ["dlg-1"]}));
+        assert!(!is_error);
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(answer, json!({"results": [{"id": "dlg-1", "state": "running"}], "timedOut": true}));
+        assert!(count(&requests, "status") > 5);
+        let ack = first_of(&requests, "ack");
+        let status = first_of(&requests, "status");
+        assert_eq!(status["args"]["ids"], json!(["dlg-1"]));
+        assert_eq!(ack["args"], json!({"seen": {"dlg-1": 0}, "waitId": status["args"]["waitId"]}));
+    }
+
+    #[test]
+    fn mcp_cancelled_wait_stops_polling_and_stays_silent() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |_, _| json!({"result": {"ready": false, "results": []}}));
+        let mut client = Client::start(quick_config(socket, token_file));
+        client.send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "wait", "arguments": {"timeoutSec": 300}}}));
+        let started = Instant::now();
+        while count(&requests, "status") < 2 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        client.send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 5}}));
+        assert!(client.silent_for(Duration::from_millis(300)));
+        let polled = count(&requests, "status");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(count(&requests, "status"), polled);
+        let released = first_of(&requests, "ack");
+        assert_eq!(released["args"]["seen"], json!({}));
+        assert_eq!(released["args"]["waitId"], first_of(&requests, "status")["args"]["waitId"]);
+        assert_eq!(client.request(6, "ping", json!({}))["result"], json!({}));
+    }
+
+    #[test]
+    fn mcp_stops_polling_when_stdin_closes() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |_, _| json!({"result": {"ready": false, "results": []}}));
+        let mut client = Client::start(quick_config(socket, token_file));
+        client.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "wait", "arguments": {}}}));
+        let started = Instant::now();
+        while count(&requests, "status") < 1 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        client.input.shutdown(Shutdown::Write).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let polled = count(&requests, "status");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(count(&requests, "status"), polled);
+    }
+
+    fn scratch_server(scratch: &Scratch, reply_timeout: Duration) -> (Arc<Server>, mpsc::Receiver<Value>) {
+        let (sender, receiver) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        let server = Server::start(
+            scratch.0.join("d"),
+            &scratch.0,
+            reply_timeout,
+            Arc::new(move |payload| lock(&sender).send(payload).is_ok()),
+        )
+        .unwrap();
+        (server, receiver)
+    }
+
+    fn answer_all(server: Arc<Server>, requests: mpsc::Receiver<Value>, reply: fn(&Value) -> Value) {
+        thread::spawn(move || {
+            for request in requests {
+                let channel = request["channel"].as_u64().unwrap();
+                server.reply(channel, reply(&request)).unwrap();
+            }
+        });
+    }
+
+    fn exchange(socket: &Path, line: &[u8]) -> Value {
+        let mut stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        let _ = stream.write_all(line);
+        let mut reply = String::new();
+        BufReader::new(&stream).read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    fn request_line(token: &str, filler: usize) -> Vec<u8> {
+        let mut line = json!({"token": token, "requestId": "r", "tool": "agents", "args": {"filler": "x".repeat(filler)}}).to_string();
+        line.push('\n');
+        line.into_bytes()
+    }
+
+    fn token_of(server: &Server, session: &str) -> String {
+        let path = lock(&server.tokens).issue(session).unwrap();
+        std::fs::read_to_string(path).unwrap().trim().to_string()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn tokens_are_private_checked_revocable_and_survive_a_restart() {
+        let scratch = Scratch::new();
+        let (server, requests) = scratch_server(&scratch, Duration::from_secs(2));
+        answer_all(server.clone(), requests, |request| json!({"result": request["sessionId"]}));
+        let path = lock(&server.tokens).issue("terminal-boss").unwrap();
+        let token = token_of(&server, "terminal-boss");
+        assert_eq!(lock(&server.tokens).issue("terminal-boss").unwrap(), path);
+        assert_eq!(token_of(&server, "terminal-boss"), token);
+        let other = token_of(&server, "terminal-other");
+        assert_ne!(other, token);
+        assert!(lock(&server.tokens).issue("../escape/x").is_err());
+
+        let directory = scratch.0.join("d");
+        assert_eq!(mode(&directory), 0o700);
+        assert_eq!(mode(&server.socket), 0o600);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&directory.join("tokens.json")), 0o600);
+        let stored = std::fs::read_to_string(directory.join("tokens.json")).unwrap();
+        assert!(!stored.contains(&token));
+        assert!(stored.contains(&digest(&token)));
+
+        assert_eq!(exchange(&server.socket, &request_line(&token, 0))["result"], "terminal-boss");
+        for wrong in [digest("nope"), digest(&token), String::new()] {
+            assert_eq!(exchange(&server.socket, &request_line(&wrong, 0))["error"]["code"], "unauthorized");
+        }
+
+        let (restarted, requests) = scratch_server(&scratch, Duration::from_secs(2));
+        answer_all(restarted.clone(), requests, |request| json!({"result": request["sessionId"]}));
+        assert_eq!(exchange(&restarted.socket, &request_line(&token, 0))["result"], "terminal-boss");
+        lock(&restarted.tokens).revoke("terminal-boss").unwrap();
+        assert_eq!(exchange(&restarted.socket, &request_line(&token, 0))["error"]["code"], "unauthorized");
+        assert!(!path.exists());
+        assert_eq!(exchange(&restarted.socket, &request_line(&other, 0))["result"], "terminal-other");
+        let (again, _requests) = scratch_server(&scratch, Duration::from_secs(2));
+        assert_eq!(lock(&again.tokens).session_of(&token), None);
+    }
+
+    #[test]
+    fn a_silent_or_absent_webview_is_retryable_unavailable() {
+        let scratch = Scratch::new();
+        let (server, requests) = scratch_server(&scratch, Duration::from_millis(100));
+        let token = token_of(&server, "boss");
+        let response = exchange(&server.socket, &request_line(&token, 0));
+        assert_eq!(response["error"]["code"], "unavailable");
+        assert_eq!(response["error"]["retryable"], true);
+        let request = requests.recv().unwrap();
+        server.reply(request["channel"].as_u64().unwrap(), json!({"result": 1})).unwrap();
+        assert!(server.reply(1, json!({"nothing": 1})).is_err());
+        drop(requests);
+        let started = Instant::now();
+        assert_eq!(exchange(&server.socket, &request_line(&token, 0))["error"]["code"], "unavailable");
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(lock(&server.pending).is_empty());
+    }
+
+    #[test]
+    fn request_size_is_accepted_up_to_the_limit_only() {
+        let scratch = Scratch::new();
+        let (server, requests) = scratch_server(&scratch, Duration::from_secs(5));
+        answer_all(server.clone(), requests, |_| json!({"result": "ok"}));
+        let token = token_of(&server, "boss");
+        let base = request_line(&token, 0).len();
+        for filler in [REQUEST_LIMIT - base - 1, REQUEST_LIMIT - base] {
+            let line = request_line(&token, filler);
+            assert!(line.len() <= REQUEST_LIMIT);
+            assert_eq!(exchange(&server.socket, &line)["result"], "ok");
+        }
+        let line = request_line(&token, REQUEST_LIMIT - base + 1);
+        assert_eq!(line.len(), REQUEST_LIMIT + 1);
+        assert_eq!(exchange(&server.socket, &line)["error"]["code"], "too_large");
+    }
+
+    #[test]
+    fn response_size_is_sent_up_to_the_limit_only() {
+        let scratch = Scratch::new();
+        let (server, requests) = scratch_server(&scratch, Duration::from_secs(5));
+        let token = token_of(&server, "boss");
+        let replier = server.clone();
+        thread::spawn(move || {
+            let overhead = json!({"result": ""}).to_string().len() + 1;
+            for (request, extra) in requests.into_iter().zip([-1i64, 0, 1]) {
+                let size = (RESPONSE_LIMIT as i64 - overhead as i64 + extra) as usize;
+                let channel = request["channel"].as_u64().unwrap();
+                replier.reply(channel, json!({"result": "x".repeat(size)})).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            assert!(exchange(&server.socket, &request_line(&token, 0))["result"].is_string());
+        }
+        assert_eq!(exchange(&server.socket, &request_line(&token, 0))["error"]["code"], "too_large");
+    }
+
+    #[test]
+    fn the_socket_moves_to_a_short_path_when_the_data_path_is_long() {
+        let short = Path::new("/tmp/a");
+        assert_eq!(pick_socket(short, Path::new("/tmp")).unwrap(), short.join("d.sock"));
+        let at_limit = PathBuf::from(format!("/{}", "a".repeat(SOCKET_PATH_LIMIT - "/d.sock".len() - 1)));
+        assert_eq!(pick_socket(&at_limit, Path::new("/tmp")).unwrap().as_os_str().len(), SOCKET_PATH_LIMIT);
+        let above = PathBuf::from(format!("{}a", at_limit.display()));
+        assert!(pick_socket(&above, Path::new("/tmp")).unwrap().starts_with("/tmp"));
+        assert!(pick_socket(&above, &above).is_err());
+    }
+
+    #[test]
+    fn delegate_mcp_runs_a_delegation_from_initialize_to_the_finished_answer() {
+        let scratch = Scratch::new();
+        let (server, requests) = scratch_server(&scratch, Duration::from_secs(2));
+        let token_file = lock(&server.tokens).issue("boss").unwrap();
+        let seen: Requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let replier = server.clone();
+        thread::spawn(move || {
+            let mut polls = 0;
+            for request in requests {
+                lock(&recorded).push(request.clone());
+                let result = match request["tool"].as_str().unwrap() {
+                    "agents" => json!({"agents": [{"id": "codex", "available": true}]}),
+                    "delegate" => json!({"id": "dlg-1", "agent": "codex", "access": "read", "state": "starting"}),
+                    "status" => {
+                        polls += 1;
+                        if polls < 3 {
+                            json!({"ready": false, "results": [{"id": "dlg-1", "state": "running", "seq": 0}]})
+                        } else {
+                            json!({"ready": true, "results": [{"id": "dlg-1", "state": "completed", "answer": "KIWI", "seq": 1}]})
+                        }
+                    }
+                    _ => json!({}),
+                };
+                let channel = request["channel"].as_u64().unwrap();
+                replier.reply(channel, json!({"result": result})).unwrap();
+            }
+        });
+        let mut client = Client::start(quick_config(server.socket.clone(), token_file));
+        let init = client.request(0, "initialize", json!({"protocolVersion": "2025-06-18"}));
+        assert_eq!(init["result"]["serverInfo"]["name"], "peacock");
+        client.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let tools = client.request(1, "tools/list", json!({}));
+        assert_eq!(
+            tools["result"]["tools"][0]["inputSchema"]["properties"]["agent"]["enum"],
+            json!(["codex"])
+        );
+        let (is_error, text) = client.call(2, "delegate", json!({"agent": "codex", "task": "secret word?", "access": "read"}));
+        assert!(!is_error, "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["id"], "dlg-1");
+        let (is_error, text) = client.call(3, "wait", json!({"ids": ["dlg-1"]}));
+        assert!(!is_error, "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            answer,
+            json!({"results": [{"id": "dlg-1", "state": "completed", "answer": "KIWI"}], "timedOut": false})
+        );
+        let ack = first_of(&seen, "ack");
+        let seen = lock(&seen);
+        assert!(seen.iter().all(|request| request["sessionId"] == "boss"));
+        let tools: Vec<&str> = seen.iter().map(|request| request["tool"].as_str().unwrap()).collect();
+        assert_eq!(tools, ["agents", "delegate", "status", "status", "status", "ack"]);
+        assert_eq!(ack["args"]["seen"], json!({"dlg-1": 1}));
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_written_to_the_client_is_not_acknowledged_as_seen() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |_, _| {
+            json!({"result": {"ready": true, "results": [{"id": "dlg-1", "state": "completed", "seq": 1}]}})
+        });
+        let (mut input, server_input) = UnixStream::pair().unwrap();
+        let (server_output, output) = UnixStream::pair().unwrap();
+        drop(output);
+        let config = quick_config(socket, token_file);
+        thread::spawn(move || serve_mcp(BufReader::new(server_input), server_output, config));
+        writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "wait", "arguments": {}}})).unwrap();
+        assert_eq!(first_of(&requests, "ack")["args"]["seen"], json!({}));
+    }
+
+    fn git_in(folder: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git").arg("-C").arg(folder).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_keeps_the_working_state_without_touching_index_branch_or_hooks() {
+        let scratch = Scratch::new();
+        let repo = scratch.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        git_in(&repo, &["config", "user.email", "t@example.com"]);
+        git_in(&repo, &["config", "user.name", "t"]);
+        git_in(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join(".gitignore"), "secret.env\n").unwrap();
+        std::fs::write(repo.join("kept.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("gone.txt"), "bye\n").unwrap();
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-qm", "init"]);
+        let worktree = scratch.0.join("work");
+        git_in(&repo, &["worktree", "add", "-q", "-b", "peacock/delegate-dlg-1", worktree.to_str().unwrap()]);
+        let base = git_in(&worktree, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let hooks = repo.join(".git").join("hooks");
+        let marker = scratch.0.join("hook-ran");
+        for name in ["pre-commit", "commit-msg", "reference-transaction"] {
+            let hook = hooks.join(name);
+            std::fs::write(&hook, format!("#!/bin/sh\necho {name} >> '{}'\n", marker.display())).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git_in(&repo, &["config", "commit.gpgsign", "true"]);
+        git_in(&repo, &["config", "gpg.program", "/usr/bin/false"]);
+
+        std::fs::write(worktree.join("kept.txt"), "staged\n").unwrap();
+        git_in(&worktree, &["add", "kept.txt"]);
+        std::fs::write(worktree.join("kept.txt"), "unstaged\n").unwrap();
+        std::fs::remove_file(worktree.join("gone.txt")).unwrap();
+        std::fs::write(worktree.join("new.txt"), "new\n").unwrap();
+        std::fs::write(worktree.join("secret.env"), "TOKEN=1\n").unwrap();
+        let index = PathBuf::from(git_in(&worktree, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).trim());
+        let status = git_in(&worktree, &["status", "--porcelain"]);
+        let index_before = std::fs::read(&index).unwrap();
+        let _ = std::fs::remove_file(&marker);
+
+        let commit = snapshot_commit(&worktree, "dlg-1").await.unwrap();
+
+        assert!(!marker.exists(), "a hook ran: {}", std::fs::read_to_string(&marker).unwrap_or_default());
+        assert_eq!(std::fs::read(&index).unwrap(), index_before);
+        assert_eq!(git_in(&worktree, &["status", "--porcelain"]), status);
+        assert_eq!(git_in(&worktree, &["rev-parse", "HEAD"]).trim(), base);
+        assert_eq!(std::fs::read_to_string(worktree.join("kept.txt")).unwrap(), "unstaged\n");
+        assert_eq!(git_in(&repo, &["rev-parse", "refs/peacock/delegations/dlg-1"]).trim(), commit);
+        assert_eq!(
+            git_in(&repo, &["diff", "--name-status", &format!("{base}..{commit}")]),
+            "D\tgone.txt\nM\tkept.txt\nA\tnew.txt\n"
+        );
+        assert_eq!(git_in(&repo, &["show", &format!("{commit}:kept.txt")]), "unstaged\n");
+        let raw = git_in(&repo, &["cat-file", "commit", &commit]);
+        assert!(!raw.contains("gpgsig"));
+        assert!(raw.contains(&format!("parent {base}")));
+
+        drop_snapshot(&repo, "dlg-1").await.unwrap();
+        assert!(git_in(&repo, &["for-each-ref", "refs/peacock"]).is_empty());
+        drop_snapshot(&repo, "dlg-1").await.unwrap();
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_reports_why_it_cannot_be_taken() {
+        let scratch = Scratch::new();
+        assert_eq!(snapshot_commit(&scratch.0, "dlg-1").await.unwrap_err(), "not-git");
+        for id in ["../x", "dlg-", "dlg-a/b", "x-1"] {
+            assert_eq!(snapshot_commit(&scratch.0, id).await.unwrap_err(), "invalid delegation id");
+            assert!(drop_snapshot(&scratch.0, id).await.is_err());
+        }
+        assert!(delegation_id(&format!("dlg-{}", "a".repeat(64))));
+        assert!(!delegation_id(&format!("dlg-{}", "a".repeat(65))));
+    }
+
+    #[test]
+    fn only_delegation_answer_files_can_be_discarded() {
+        let scratch = Scratch::new();
+        let answer = scratch.0.join("delegation-answer-dlg-1.md");
+        let other = scratch.0.join("delegations.json");
+        std::fs::write(&answer, "a").unwrap();
+        std::fs::write(&other, "{}").unwrap();
+        for name in ["delegations.json", "delegation-answer-../x.md", "delegation-answer-dlg-1.txt", "/etc/hosts"] {
+            assert!(discard_answer(&scratch.0, name).is_err(), "{name}");
+        }
+        discard_answer(&scratch.0, "delegation-answer-dlg-1.md").unwrap();
+        discard_answer(&scratch.0, "delegation-answer-dlg-1.md").unwrap();
+        assert!(!answer.exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn a_delegate_answer_that_already_settled_is_acknowledged() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |request, _| match request["tool"].as_str() {
+            Some("delegate") => json!({"result": {"id": "dlg-1", "state": request["args"]["task"], "seq": 1}}),
+            _ => json!({"result": {}}),
+        });
+        let mut client = Client::start(quick_config(socket, token_file));
+        let (_, text) = client.call(1, "delegate", json!({"task": "starting"}));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"id": "dlg-1", "state": "starting"}));
+        let (_, text) = client.call(2, "delegate", json!({"task": "failed"}));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"id": "dlg-1", "state": "failed"}));
+        assert_eq!(first_of(&requests, "ack")["args"], json!({"seen": {"dlg-1": 1}}));
+        assert_eq!(count(&requests, "ack"), 1);
+    }
+
+    #[test]
+    fn a_lost_acknowledgement_is_sent_again_so_the_result_does_not_come_twice() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |request, index| match request["tool"].as_str() {
+            Some("delegate") => json!({"result": {"id": "dlg-1", "state": "completed", "seq": 2}}),
+            Some("ack") if index == 0 => json!({"error": {"code": "unavailable", "message": "busy", "retryable": true}}),
+            _ => json!({"result": {}}),
+        });
+        let mut client = Client::start(quick_config(socket, token_file));
+        client.call(1, "delegate", json!({"task": "x"}));
+        let started = Instant::now();
+        while count(&requests, "ack") < 2 && started.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let acks: Vec<Value> = lock(&requests).iter().filter(|request| request["tool"] == "ack").cloned().collect();
+        assert_eq!(acks.len(), 2, "{acks:?}");
+        assert_eq!(acks[0], acks[1]);
+    }
+
+    #[test]
+    fn a_cancel_answer_is_acknowledged_only_once_the_delegation_settled() {
+        let scratch = Scratch::new();
+        let (socket, token_file) = fixture(&scratch);
+        let requests = fake_server(&socket, |request, _| match request["tool"].as_str() {
+            Some("cancel") => json!({"result": {"id": "dlg-1", "state": request["args"]["id"], "seq": 3}}),
+            _ => json!({"result": {}}),
+        });
+        let mut client = Client::start(quick_config(socket, token_file));
+        let (_, text) = client.call(1, "cancel", json!({"id": "cancelling"}));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"id": "dlg-1", "state": "cancelling"}));
+        let (_, text) = client.call(2, "cancel", json!({"id": "completed"}));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"id": "dlg-1", "state": "completed"}));
+        assert_eq!(first_of(&requests, "ack")["args"], json!({"seen": {"dlg-1": 3}}));
+        assert_eq!(count(&requests, "ack"), 1);
+    }
+
+    #[test]
+    fn reads_only_the_tool_permission_from_the_antigravity_settings() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("settings.json");
+        assert_eq!(antigravity_tool_permission(&path), Ok(None));
+        std::fs::write(&path, r#"{"toolPermission":"always-proceed","apiKey":"secret"}"#).unwrap();
+        assert_eq!(antigravity_tool_permission(&path), Ok(Some("always-proceed".to_string())));
+        std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(antigravity_tool_permission(&path), Ok(None));
+        std::fs::write(&path, "{").unwrap();
+        assert!(antigravity_tool_permission(&path).is_err());
+    }
+}

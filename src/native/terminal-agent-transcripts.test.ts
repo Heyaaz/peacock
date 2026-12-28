@@ -159,3 +159,36 @@ describe("lastTranscriptCwd", () => {
     expect(lastTranscriptCwd(JSON.stringify({ type: "user" }))).toBeUndefined();
   });
 });
+
+describe("TerminalTranscripts codex rollouts", () => {
+  it("reads a rollout with the codex parser", async () => {
+    const line = (type: string, payload: unknown) =>
+      JSON.stringify({ timestamp: "2026-12-16T00:00:00.000Z", type, payload }) + "\n";
+    const content =
+      line("event_msg", {
+        type: "item_completed",
+        item: { type: "UserMessage", id: "u1", content: [{ type: "text", text: "do it", text_elements: [] }] },
+      }) +
+      line("response_item", {
+        type: "message",
+        id: "m1",
+        role: "assistant",
+        content: [{ type: "output_text", text: "done" }],
+      });
+    const transcripts = new TerminalTranscripts({
+      locate: async () => ({ format: "codex", path: "/rollout.jsonl" }),
+      read: async (_location, offset, limit) => {
+        const text = content.slice(offset, offset + limit);
+        return { path: "/rollout.jsonl", size: content.length, identity: "1", text, consumed: text.length, read: text.length };
+      },
+      emit: () => undefined,
+    });
+
+    const items = await transcripts.items("s1");
+
+    expect(items.map((item) => (item.kind === "message" ? [item.role, item.content] : [item.kind]))).toEqual([
+      ["user", "do it"],
+      ["assistant", "done"],
+    ]);
+  });
+});

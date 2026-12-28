@@ -1,10 +1,10 @@
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::CString;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_int, c_short, c_uint, c_ulong, c_ushort, c_void};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -23,6 +23,7 @@ const MAX_DIMENSION: u32 = 1000;
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARGV: usize = 256;
 const SEND_QUIET: Duration = Duration::from_secs(3);
+const DELEGATION_CONFIG_LIMIT: usize = 64 * 1024;
 const OSC7501_PREFIX: &str = "\x1b]7501;";
 
 const TIOCSWINSZ: c_ulong = libc::TIOCSWINSZ as c_ulong;
@@ -111,7 +112,7 @@ fn default_shell() -> (String, Vec<String>) {
     ("/bin/sh".to_string(), vec!["-l".to_string()])
 }
 
-fn resolve_program(program: &str) -> Result<String, String> {
+pub(crate) fn resolve_program(program: &str) -> Result<String, String> {
     if program.is_empty() || program.len() > 4096 || program.contains('\0') {
         return Err("invalid terminal program".into());
     }
@@ -149,6 +150,7 @@ fn allowed_env_name(name: &str) -> bool {
             | "TMPDIR"
             | "SSH_AUTH_SOCK"
             | "__CF_USER_TEXT_ENCODING"
+            | "CODEX_HOME"
     ) || name
         .strip_prefix("LC_")
         .is_some_and(|suffix| suffix.chars().all(|ch| ch == '_' || ch.is_ascii_uppercase()))
@@ -652,74 +654,155 @@ struct ExitInfo {
 fn normalize_osc_state(raw: &str) -> Option<&'static str> {
     let normalized = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
     match normalized.as_str() {
-        "needs_you" | "need_you" | "waiting" | "attention" | "prompt" => Some("needs_you"),
+        "needs_you" | "need_you" | "waiting" | "attention" | "prompt" | "blocked" => {
+            Some("needs_you")
+        }
         "working" | "running" | "busy" | "thinking" => Some("working"),
         "done" | "completed" | "finished" | "success" => Some("done"),
         "idle" | "clear" | "ready" => Some("idle"),
+        "error" | "failed" => Some("error"),
         _ => None,
     }
 }
 
-fn parse_osc7501_status(payload: &str) -> Option<Value> {
+struct Osc7501Record {
+    status: Value,
+    id: Option<String>,
+    clear: bool,
+}
+
+fn is_colon_record(payload: &str) -> bool {
+    payload
+        .get(..6)
+        .is_some_and(|head| head.eq_ignore_ascii_case("state="))
+        && !payload.contains([';', ','])
+        && payload.contains(':')
+        && payload.split(':').all(|part| {
+            part.split_once('=').is_some_and(|(key, value)| {
+                !key.is_empty()
+                    && key.chars().all(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                    && !value.contains('=')
+            })
+        })
+}
+
+fn osc_text(value: Option<&str>, limit: usize) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.chars().take(limit).collect())
+}
+
+fn parse_osc7501_record(payload: &str) -> Option<Osc7501Record> {
     let trimmed = payload.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let (state, msg) = if trimmed.starts_with('{') {
+    let (raw_state, msg, kind, id) = if trimmed.starts_with('{') {
         let value: Value = serde_json::from_str(trimmed).ok()?;
-        let state = normalize_osc_state(value.get("state").and_then(Value::as_str)?)?;
-        let msg = value
-            .get("msg")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(|text| text.chars().take(200).collect::<String>());
-        (state, msg)
+        let field = |key: &str| value.get(key).and_then(Value::as_str);
+        (
+            field("state")?.to_string(),
+            osc_text(field("msg"), 200),
+            osc_text(field("kind"), 32),
+            osc_text(field("id"), 128),
+        )
     } else if !trimmed.contains(['=', ';', ',']) {
-        (normalize_osc_state(trimmed)?, None)
+        (trimmed.to_string(), None, None, None)
     } else {
-        let mut state = None;
-        let mut msg = None;
-        for part in trimmed.split([';', ',']) {
+        let separators: &[char] = if is_colon_record(trimmed) {
+            &[':']
+        } else {
+            &[';', ',']
+        };
+        let (mut state, mut msg, mut kind, mut id) = (None, None, None, None);
+        for part in trimmed.split(separators) {
             let Some((key, value)) = part.split_once('=') else {
                 continue;
             };
             match key.trim().to_ascii_lowercase().as_str() {
-                "state" => state = normalize_osc_state(value.trim()),
-                "msg" => {
-                    let text = value.trim();
-                    if !text.is_empty() {
-                        msg = Some(text.chars().take(200).collect::<String>());
-                    }
-                }
+                "state" => state = Some(value.trim().to_string()),
+                "msg" => msg = osc_text(Some(value), 200),
+                "kind" => kind = osc_text(Some(value), 32),
+                "id" => id = osc_text(Some(value), 128),
                 _ => {}
             }
         }
-        (state?, msg)
+        (state?, msg, kind, id)
     };
-    Some(match state {
+    let status = match normalize_osc_state(&raw_state)? {
         "needs_you" => {
             let mut object = serde_json::Map::new();
             object.insert("state".into(), json!("blocked"));
-            object.insert("kind".into(), json!("permission"));
+            object.insert(
+                "kind".into(),
+                json!(kind.unwrap_or_else(|| "permission".to_string())),
+            );
             if let Some(msg) = msg {
                 object.insert("msg".into(), json!(msg));
             }
+            if let Some(id) = &id {
+                object.insert("id".into(), json!(id));
+            }
             Value::Object(object)
         }
-        "working" => json!({"state": "working"}),
-        "done" => json!({"state": "done"}),
-        _ => json!({"state": "idle"}),
+        state => json!({"state": state}),
+    };
+    Some(Osc7501Record {
+        status,
+        id,
+        clear: raw_state.trim().eq_ignore_ascii_case("clear"),
     })
+}
+
+#[cfg(test)]
+fn parse_osc7501_status(payload: &str) -> Option<Value> {
+    parse_osc7501_record(payload).map(|record| record.status)
 }
 
 struct Osc7501Scanner {
     tail: String,
+    chat: Option<Value>,
+    dialogs: Vec<(String, Value)>,
 }
 
 impl Osc7501Scanner {
     fn new() -> Self {
-        Self { tail: String::new() }
+        Self {
+            tail: String::new(),
+            chat: None,
+            dialogs: Vec::new(),
+        }
+    }
+
+    fn settle(&mut self, record: Osc7501Record) -> Option<Value> {
+        let Osc7501Record { status, id, clear } = record;
+        let blocked = status.get("state").and_then(Value::as_str) == Some("blocked");
+        if let Some(id) = id.filter(|_| clear || blocked) {
+            let open = self.dialogs.len();
+            self.dialogs.retain(|(known, _)| *known != id);
+            if !clear {
+                self.dialogs.push((id, status.clone()));
+                return Some(status);
+            }
+            if self.dialogs.len() == open {
+                return None;
+            }
+            return Some(
+                self.dialogs
+                    .last()
+                    .map(|(_, dialog)| dialog.clone())
+                    .or_else(|| self.chat.clone())
+                    .unwrap_or_else(|| json!({"state": "working"})),
+            );
+        }
+        if clear {
+            self.dialogs.clear();
+            self.chat = None;
+            return Some(status);
+        }
+        self.chat = Some(status.clone());
+        self.dialogs.is_empty().then_some(status)
     }
 
     fn feed(&mut self, chunk: &str) -> Vec<Value> {
@@ -756,7 +839,9 @@ impl Osc7501Scanner {
                 }
                 return statuses;
             };
-            if let Some(status) = parse_osc7501_status(&combined[body_start..payload_end]) {
+            if let Some(status) = parse_osc7501_record(&combined[body_start..payload_end])
+                .and_then(|record| self.settle(record))
+            {
                 statuses.push(status);
             }
             cursor = after;
@@ -786,6 +871,369 @@ struct InputState {
     holding: bool,
     held: Vec<String>,
     last_input: Option<Instant>,
+    seq: u64,
+    submit_seq: u64,
+    submit_at: Option<Instant>,
+    typed: Option<usize>,
+    line: Option<String>,
+    submitted: Option<String>,
+    cols: u32,
+    pasted: bool,
+    submitted_pasted: bool,
+    recent: VecDeque<(u64, String)>,
+    blind_seq: Option<u64>,
+    stash_seq: Option<u64>,
+}
+
+impl InputState {
+    fn new() -> Self {
+        Self {
+            holding: false,
+            held: Vec::new(),
+            last_input: None,
+            seq: 0,
+            submit_seq: 0,
+            submit_at: None,
+            typed: Some(0),
+            line: Some(String::new()),
+            submitted: None,
+            cols: 80,
+            pasted: false,
+            submitted_pasted: false,
+            recent: VecDeque::new(),
+            blind_seq: None,
+            stash_seq: None,
+        }
+    }
+
+    fn note(&mut self, data: &str) -> Option<(u64, InputKey)> {
+        let key = classify_input(data);
+        if key == InputKey::Submit {
+            self.typed = Some(0);
+        } else {
+            self.typed = self.typed.and_then(|typed| count_typed(typed, data));
+        }
+        if let Some(mut line) = self.line.take() {
+            if let Some(followed) = follow_line(&mut line, data, self.cols) {
+                self.pasted |= followed.pasted;
+                if followed.deleted && key != InputKey::Submit {
+                    self.typed = countable(&line);
+                }
+                self.line = Some(line).filter(|line| line.len() <= MAX_INPUT_BYTES);
+            }
+        }
+        if key == InputKey::Reply {
+            return None;
+        }
+        self.seq += 1;
+        if stashes(data) {
+            self.stash_seq = Some(self.seq);
+        }
+        if key == InputKey::Submit {
+            self.submit_seq = self.seq;
+            self.submit_at = Some(Instant::now());
+            self.note_submit();
+        }
+        Some((self.seq, key))
+    }
+
+    fn note_submit(&mut self) {
+        let line = self.line.take();
+        if line.is_none() {
+            self.blind_seq = Some(self.seq);
+        }
+        self.submitted = line.as_deref().and_then(submit_hash);
+        self.submitted_pasted = self.pasted;
+        if let Some(hash) = &self.submitted {
+            self.recent.push_back((self.seq, hash.clone()));
+            if self.recent.len() > RECENT_SUBMITS {
+                self.recent.pop_front();
+            }
+        }
+        let continued = line.and_then(|line| line.strip_suffix('\\').map(|kept| format!("{kept}\n")));
+        self.pasted &= continued.is_some();
+        self.line = Some(continued.unwrap_or_default());
+    }
+
+    fn row(&self) -> Value {
+        let mut row = json!({"seq": self.seq, "submitSeq": self.submit_seq});
+        if let Some(at) = self.submit_at {
+            row["submitAgeMs"] = json!(at.elapsed().as_millis() as u64);
+        }
+        if let Some(typed) = self.typed {
+            row["typed"] = json!(typed);
+        }
+        if let Some(hash) = &self.submitted {
+            row["submitHash"] = json!(hash);
+            let same: Vec<u64> = self.recent.iter().filter(|(_, seen)| seen == hash).map(|(seq, _)| *seq).collect();
+            row["submitSame"] = json!(same);
+            if self.submitted_pasted {
+                row["submitPasted"] = json!(true);
+            }
+        }
+        if let Some(seq) = self.blind_seq {
+            row["blindSeq"] = json!(seq);
+        }
+        if let Some(seq) = self.stash_seq {
+            row["stashSeq"] = json!(seq);
+        }
+        row
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InputKey {
+    Reply,
+    Submit,
+    Escape,
+    Text,
+}
+
+impl InputKey {
+    fn name(self) -> &'static str {
+        match self {
+            InputKey::Reply => "reply",
+            InputKey::Submit => "submit",
+            InputKey::Escape => "escape",
+            InputKey::Text => "text",
+        }
+    }
+}
+
+fn string_reply_length(bytes: &[u8], bell: bool) -> Option<usize> {
+    let mut index = 2;
+    while index < bytes.len() {
+        if bell && bytes[index] == 0x07 {
+            return Some(index + 1);
+        }
+        if bytes[index] == 0x1b {
+            return (bytes.get(index + 1) == Some(&b'\\')).then_some(index + 2);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn csi_reply_length(bytes: &[u8]) -> Option<usize> {
+    let mut index = 2;
+    let prefix = bytes.get(index).copied().filter(|byte| matches!(byte, b'<'..=b'?'));
+    if prefix.is_some() {
+        index += 1;
+    }
+    let params = index;
+    while bytes.get(index).is_some_and(|byte| matches!(byte, b'0'..=b'9' | b';' | b':')) {
+        index += 1;
+    }
+    let digits = index > params;
+    let separated = bytes[params..index].contains(&b';');
+    let released = prefix.is_none()
+        && bytes[params..index]
+            .split(|byte| *byte == b';')
+            .nth(1)
+            .is_some_and(|field| field.ends_with(b":3"));
+    let dollar = bytes.get(index) == Some(&b'$');
+    while bytes.get(index).is_some_and(|byte| (0x20..=0x2f).contains(byte)) {
+        index += 1;
+    }
+    let end = *bytes.get(index)?;
+    let length = index + 1;
+    let reply = match (prefix, end) {
+        (Some(b'<'), b'M' | b'm') => true,
+        (None, b'M') if !digits => return (bytes.len() >= length + 3).then_some(length + 3),
+        (None, b'M') => true,
+        (None, b'I' | b'O') => !digits,
+        (None | Some(b'?'), b'R') => separated,
+        (Some(b'?' | b'>' | b'='), b'c') => true,
+        (None | Some(b'?'), b'n') => digits,
+        (None, b't') => digits,
+        (None | Some(b'?'), b'y') => dollar,
+        (Some(b'?'), b'u') => true,
+        (None, b'u' | b'~' | b'A'..=b'F' | b'H' | b'P' | b'Q' | b'S') => released,
+        _ => false,
+    };
+    reply.then_some(length)
+}
+
+fn reply_length(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&0x1b) {
+        return None;
+    }
+    match bytes.get(1)? {
+        b'[' => csi_reply_length(bytes),
+        b']' => string_reply_length(bytes, true),
+        b'P' | b'_' | b'^' => string_reply_length(bytes, false),
+        _ => None,
+    }
+}
+
+fn mouse_press(report: &[u8]) -> bool {
+    let number = |digits: &[u8]| -> Option<u32> {
+        std::str::from_utf8(digits).ok()?.split(';').next()?.parse().ok()
+    };
+    let button = match report {
+        [0x1b, b'[', b'M', button, ..] => u32::from(*button).checked_sub(32),
+        [0x1b, b'[', b'<', rest @ .., b'M'] => number(rest),
+        [0x1b, b'[', rest @ .., b'M'] => number(rest).and_then(|code| code.checked_sub(32)),
+        _ => None,
+    };
+    button.is_some_and(|button| button & 96 == 0)
+}
+
+fn count_typed(mut typed: usize, data: &str) -> Option<usize> {
+    let bytes = data.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(length) = reply_length(&bytes[index..]) {
+            if typed > 0 && mouse_press(&bytes[index..index + length]) {
+                return None;
+            }
+            index += length;
+            continue;
+        }
+        let key = data.get(index..)?.chars().next()?;
+        match key {
+            '\x7f' => typed = typed.saturating_sub(1),
+            '/' | '!' | '@' | '#' | '$' | '?' if typed == 0 => return None,
+            ' '..='~' | '\u{ac00}'..='\u{d7a3}' => typed += 1,
+            _ => return None,
+        }
+        index += key.len_utf8();
+    }
+    Some(typed)
+}
+
+const NEWLINE_KEYS: [&str; 5] = ["\n", "\x1b\r", "\x1b[13;2u", "\x1b[13;3u", "\x1b[27;2;13~"];
+const ENTER_KEYS: [&str; 3] = ["\r", "\x1b[13u", "\x1b[13;1u"];
+const BACKSPACE_KEYS: [&str; 4] = ["\x7f", "\x1b[127u", "\x1b[127;1:1u", "\x1b[127;1:2u"];
+const CLEAR_KEYS: [&str; 2] = ["\x15", "\x1b[117;5u"];
+const WORD_KEYS: [&str; 4] = ["\x17", "\x1b[119;5u", "\x1b\x7f", "\x1b[127;3u"];
+const STASH_KEYS: [&str; 2] = ["\x13", "\x1b[115;5u"];
+const MODE_KEYS: [char; 6] = ['/', '!', '#', '@', '$', '?'];
+const PASTE_START: &str = "\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
+const WRAP_MARGIN: usize = 10;
+const RECENT_SUBMITS: usize = 64;
+
+struct Followed {
+    deleted: bool,
+    pasted: bool,
+}
+
+fn hangul(ch: char) -> bool {
+    ('\u{ac00}'..='\u{d7a3}').contains(&ch)
+}
+
+fn countable(line: &str) -> Option<usize> {
+    let plain = !line.starts_with(MODE_KEYS) && line.chars().all(|ch| matches!(ch, ' '..='~') || hangul(ch));
+    plain.then(|| line.chars().count())
+}
+
+fn clear_line(line: &mut String, cols: u32) -> Option<()> {
+    let width: usize = line.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum();
+    if line.starts_with(MODE_KEYS) || line.contains('\n') || width + WRAP_MARGIN >= cols as usize {
+        return None;
+    }
+    line.clear();
+    Some(())
+}
+
+fn delete_word(line: &mut String) -> Option<()> {
+    if line.starts_with(MODE_KEYS) {
+        return None;
+    }
+    let Some(last) = line.chars().next_back() else {
+        return Some(());
+    };
+    let start = if last.is_ascii_alphanumeric() {
+        line.trim_end_matches(|ch: char| ch.is_ascii_alphanumeric()).len()
+    } else if hangul(last) {
+        line.trim_end_matches(hangul).len()
+    } else {
+        return None;
+    };
+    if line[..start].chars().next_back().is_some_and(|ch| ch != ' ') {
+        return None;
+    }
+    line.truncate(start);
+    Some(())
+}
+
+fn stashes(data: &str) -> bool {
+    let mut parts = data.split(PASTE_START);
+    let typed = parts.next().into_iter().chain(parts.filter_map(|part| part.split_once(PASTE_END).map(|(_, after)| after)));
+    typed.into_iter().any(|text| STASH_KEYS.iter().any(|key| text.contains(key)))
+}
+
+fn follow_line(line: &mut String, data: &str, cols: u32) -> Option<Followed> {
+    let mut followed = Followed { deleted: false, pasted: false };
+    let mut rest = data;
+    let known = |keys: &[&'static str], rest: &str| keys.iter().find(|key| rest.starts_with(**key)).map(|key| key.len());
+    while let Some(key) = rest.chars().next() {
+        let length = if let Some(pasted) = rest.strip_prefix(PASTE_START) {
+            let (pasted, after) = pasted.split_once(PASTE_END)?;
+            line.push_str(&pasted.replace("\r\n", "\n").replace('\r', "\n"));
+            followed.pasted = true;
+            rest.len() - after.len()
+        } else if let Some(length) = known(&NEWLINE_KEYS, rest) {
+            line.push('\n');
+            length
+        } else if let Some(length) = known(&BACKSPACE_KEYS, rest) {
+            line.pop();
+            length
+        } else if let Some(length) = known(&CLEAR_KEYS, rest) {
+            clear_line(line, cols)?;
+            followed.deleted = true;
+            length
+        } else if let Some(length) = known(&WORD_KEYS, rest) {
+            delete_word(line)?;
+            followed.deleted = true;
+            length
+        } else if let Some(length) = known(&ENTER_KEYS, rest) {
+            if classify_input(&rest[length..]) != InputKey::Reply {
+                return None;
+            }
+            length
+        } else if let Some(length) = reply_length(rest.as_bytes()) {
+            if !line.is_empty() && mouse_press(&rest.as_bytes()[..length]) {
+                return None;
+            }
+            length
+        } else if key.is_control() {
+            return None;
+        } else {
+            line.push(key);
+            key.len_utf8()
+        };
+        rest = rest.get(length..).unwrap_or_default();
+    }
+    Some(followed)
+}
+
+fn submit_hash(line: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let text = line.trim();
+    (!text.is_empty()).then(|| Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn classify_input(data: &str) -> InputKey {
+    let mut rest = data.as_bytes();
+    let mut typed = Vec::new();
+    while !rest.is_empty() {
+        let length = reply_length(rest);
+        if let Some(length) = length {
+            rest = &rest[length..];
+            continue;
+        }
+        typed.push(rest[0]);
+        rest = &rest[1..];
+    }
+    match typed.as_slice() {
+        [] => InputKey::Reply,
+        b"\x1b" | b"\x03" | b"\x1b[27u" | b"\x1b[27;1u" => InputKey::Escape,
+        b"\x1b[13u" | b"\x1b[13;1u" => InputKey::Submit,
+        keys if keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r") => InputKey::Submit,
+        _ => InputKey::Text,
+    }
 }
 
 struct SessionState {
@@ -1118,6 +1566,7 @@ fn session_info(session: &HostSession) -> Value {
 }
 
 fn session_row(session: &HostSession) -> Value {
+    let input = lock(&session.input).row();
     let session_state = lock(&session.state);
     let mut row = json!({
         "id": session.id,
@@ -1134,6 +1583,7 @@ fn session_row(session: &HostSession) -> Value {
         "reported": session_state.reported,
         "status": session_state.status.clone(),
         "turn": session_state.turn,
+        "input": input,
     });
     if let Some(exit) = session_state.exit {
         row["exitCode"] = json!(exit.code);
@@ -1207,6 +1657,36 @@ fn descendant_pids(root: i32) -> Vec<i32> {
     found
 }
 
+#[cfg(target_os = "macos")]
+fn process_start(pid: i32) -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as c_int;
+    let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    (read == size).then(|| {
+        let info = unsafe { info.assume_init() };
+        (info.pbi_start_tvsec, info.pbi_start_tvusec)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_start(_pid: i32) -> Option<(u64, u64)> {
+    None
+}
+
+fn may_signal(pid: i32) -> bool {
+    pid > 1 && pid != std::process::id() as i32 && unsafe { libc::getpgid(pid) != libc::getpgrp() }
+}
+
+fn kill_unchanged(descendants: &[(i32, Option<(u64, u64)>)]) {
+    for &(pid, started) in descendants {
+        if started.is_some() && may_signal(pid) && process_start(pid) == started {
+            unsafe {
+                kill(pid, SIGKILL);
+            }
+        }
+    }
+}
+
 fn terminate_session(state: &Arc<HostState>, session: &Arc<HostSession>) {
     session.stop.store(true, Ordering::SeqCst);
     {
@@ -1220,15 +1700,23 @@ fn terminate_session(state: &Arc<HostState>, session: &Arc<HostSession>) {
         let _ = writer.take();
         return;
     }
-    let pids = descendant_pids(session.pid);
+    if session.pid <= 1 || session.pid == unsafe { libc::getpgrp() } {
+        return;
+    }
+    let descendants: Vec<(i32, Option<(u64, u64)>)> = descendant_pids(session.pid)
+        .into_iter()
+        .map(|pid| (pid, process_start(pid)))
+        .collect();
     unsafe {
         kill(-session.pid, SIGHUP);
         kill(session.pid, SIGHUP);
     }
-    for pid in &pids {
-        unsafe {
-            kill(*pid, SIGHUP);
-            kill(*pid, SIGTERM);
+    for &(pid, _) in &descendants {
+        if may_signal(pid) {
+            unsafe {
+                kill(pid, SIGHUP);
+                kill(pid, SIGTERM);
+            }
         }
     }
     let session = session.clone();
@@ -1249,13 +1737,7 @@ fn terminate_session(state: &Arc<HostState>, session: &Arc<HostSession>) {
                 kill(-session.pid, SIGKILL);
                 kill(session.pid, SIGKILL);
             }
-            for pid in pids {
-                if unsafe { kill(pid, 0) } == 0 {
-                    unsafe {
-                        kill(pid, SIGKILL);
-                    }
-                }
-            }
+            kill_unchanged(&descendants);
         }
         state.pending_terminations.fetch_sub(1, Ordering::SeqCst);
     });
@@ -1363,11 +1845,7 @@ fn handle_open(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
         pause_cv: Condvar::new(),
         stop: AtomicBool::new(false),
         send_lock: Mutex::new(()),
-        input: Mutex::new(InputState {
-            holding: false,
-            held: Vec::new(),
-            last_input: None,
-        }),
+        input: Mutex::new(InputState::new()),
         input_cv: Condvar::new(),
     });
     state.seen_session.store(true, Ordering::SeqCst);
@@ -1390,19 +1868,33 @@ fn write_session_data(session: &HostSession, data: &[u8]) -> Result<(), String> 
     Ok(())
 }
 
-fn send_when_quiet_after(
+fn send_guarded_after(
     session: &Arc<HostSession>,
     data: &str,
     quiet: Duration,
-) -> Result<(), String> {
+    expect: Option<(u64, u64)>,
+    screen: Option<u64>,
+) -> Result<bool, String> {
     let _send = lock(&session.send_lock);
     loop {
-        if lock(&session.state).exit.is_some() {
-            return Err("terminal session has finished".into());
-        }
+        let cols = {
+            let session_state = lock(&session.state);
+            if session_state.exit.is_some() {
+                return Err("terminal session has finished".into());
+            }
+            if screen.is_some_and(|seen| seen != session_state.seq) {
+                return Ok(false);
+            }
+            session_state.cols
+        };
         let mut input = lock(&session.input);
+        if expect.is_some_and(|expected| expected != (session.generation, input.seq)) {
+            return Ok(false);
+        }
         let Some(remaining) = quiet_remaining(Instant::now(), input.last_input, quiet) else {
             input.holding = true;
+            input.cols = cols;
+            input.note(data);
             break;
         };
         let _ = session
@@ -1422,11 +1914,35 @@ fn send_when_quiet_after(
             break;
         }
     }
-    outcome
+    outcome.map(|_| true)
 }
 
-fn send_when_quiet(session: &Arc<HostSession>, data: &str) -> Result<(), String> {
-    send_when_quiet_after(session, data, SEND_QUIET)
+fn announce_input(state: &HostState, session: &HostSession, noted: Option<(u64, InputKey)>) {
+    if let Some((seq, key)) = noted {
+        state.broadcast(json!({
+            "kind": "input",
+            "id": session.id,
+            "generation": session.generation,
+            "seq": seq,
+            "key": key.name(),
+        }));
+    }
+}
+
+fn send_and_announce(
+    state: &HostState,
+    session: &Arc<HostSession>,
+    data: &str,
+    expect: Option<(u64, u64)>,
+    screen: Option<u64>,
+) -> Result<bool, String> {
+    let sent = send_guarded_after(session, data, SEND_QUIET, expect, screen)?;
+    if sent {
+        let key = classify_input(data);
+        let seq = lock(&session.input).seq;
+        announce_input(state, session, (key != InputKey::Reply).then_some((seq, key)));
+    }
+    Ok(sent)
 }
 
 fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -1442,17 +1958,22 @@ fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String
     let Some(session) = lock(&state.sessions).get(id).cloned() else {
         return Ok(Value::Null);
     };
-    {
+    let cols = lock(&session.state).cols;
+    let (noted, held) = {
         let mut input = lock(&session.input);
         input.last_input = Some(Instant::now());
+        input.cols = cols;
+        let noted = input.note(data);
         if input.holding {
             input.held.push(data.to_string());
-            session.input_cv.notify_all();
-            return Ok(Value::Null);
         }
-    }
+        (noted, input.holding)
+    };
     session.input_cv.notify_all();
-    let _ = write_session_data(&session, data.as_bytes());
+    if !held {
+        let _ = write_session_data(&session, data.as_bytes());
+    }
+    announce_input(state, &session, noted);
     Ok(Value::Null)
 }
 
@@ -1480,8 +2001,38 @@ fn handle_send(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
     if text.len() > MAX_INPUT_BYTES {
         return Err("terminal send text is too long".into());
     }
-    send_when_quiet(&session, &bracketed_paste(text))?;
-    Ok(json!({"sent": true}))
+    let expect = request.get("expect").filter(|value| !value.is_null()).map(|value| {
+        let number = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(u64::MAX);
+        (number("generation"), number("seq"))
+    });
+    let screen = request
+        .get("expect")
+        .and_then(|expect| expect.get("output"))
+        .filter(|value| !value.is_null())
+        .map(|value| value.as_u64().unwrap_or(u64::MAX));
+    let sent = send_and_announce(state, &session, &bracketed_paste(text), expect, screen)?;
+    Ok(json!({"sent": sent}))
+}
+
+const CONFIRM_KEYS: [&str; 3] = ["\r", "\x1b[A", "\x1b[B"];
+
+fn handle_confirm(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
+    let session = session_for_command(state, request)?;
+    let data = request
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|data| CONFIRM_KEYS.contains(data))
+        .ok_or_else(|| "terminal confirm key is not allowed".to_string())?;
+    let number = |key: &str| {
+        request
+            .get("expect")
+            .and_then(|expect| expect.get(key))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "terminal confirm needs the screen it was read from".to_string())
+    };
+    let expect = (number("generation")?, number("seq")?);
+    let sent = send_and_announce(state, &session, data, Some(expect), Some(number("output")?))?;
+    Ok(json!({"sent": sent}))
 }
 
 fn handle_keys(state: &Arc<HostState>, request: &Value) -> Result<Value, String> {
@@ -1494,7 +2045,7 @@ fn handle_keys(state: &Arc<HostState>, request: &Value) -> Result<Value, String>
         return Err("terminal key data is too long".into());
     }
     if !data.is_empty() {
-        send_when_quiet(&session, data)?;
+        send_and_announce(state, &session, data, None, None)?;
     }
     Ok(json!({"sent": true}))
 }
@@ -1648,6 +2199,7 @@ fn handle_connection(stream: UnixStream, state: Arc<HostState>) -> Result<(), St
         "write" => handle_write(&state, &request),
         "send" => handle_send(&state, &request),
         "keys" => handle_keys(&state, &request),
+        "confirm" => handle_confirm(&state, &request),
         "resize" => handle_resize(&state, &request),
         "pause" => handle_pause(&state, &request),
         "kill" => handle_kill(&state, &request),
@@ -1708,6 +2260,7 @@ fn run_host(socket: PathBuf) -> Result<(), String> {
     let Some(listener) = bind_host(&socket)? else {
         return Ok(());
     };
+    let _lock = hold_host_lock(&socket);
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("terminal host listener: {error}"))?;
@@ -1936,9 +2489,48 @@ async fn host_request(app: &AppHandle, payload: Value) -> Result<Value, String> 
     Err(last_error)
 }
 
+fn host_lock_held(socket: &Path) -> bool {
+    let Ok(lock) = File::open(socket.with_extension("lock")) else {
+        return false;
+    };
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+    }
+    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+    false
+}
+
+fn hold_host_lock(socket: &Path) -> Option<File> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(socket.with_extension("lock"))
+        .ok()?;
+    for _ in 0..40 {
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Some(lock);
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    None
+}
+
+fn running_host(socket: &Path) -> Result<bool, String> {
+    let Err(error) = UnixStream::connect(socket) else {
+        return Ok(true);
+    };
+    match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(false),
+        std::io::ErrorKind::ConnectionRefused if !host_lock_held(socket) => Ok(false),
+        _ => Err(format!("terminal host unavailable: {error}")),
+    }
+}
+
 async fn host_request_if_running(app: &AppHandle, payload: Value) -> Result<Option<Value>, String> {
     let socket = resolve_socket_path(app)?;
-    if UnixStream::connect(&socket).is_err() {
+    if !running_host(&socket)? {
         return Ok(None);
     }
     Ok(Some(send_host_request(socket, payload).await?))
@@ -1988,27 +2580,31 @@ pub async fn terminal_write(app: AppHandle, id: String, data: String) -> Result<
 }
 
 #[tauri::command]
-pub async fn terminal_send(app: AppHandle, id: String, text: String) -> Result<Value, String> {
+pub async fn terminal_send(app: AppHandle, id: String, text: String, expect: Option<Value>) -> Result<Value, String> {
     if !valid_id(&id) {
         return Err("terminal id is invalid".into());
     }
     if text.len() > MAX_INPUT_BYTES {
         return Err("terminal input is too long".into());
     }
-    host_request_if_running(&app, json!({"cmd": "send", "id": id, "text": text}))
+    host_request_if_running(&app, json!({"cmd": "send", "id": id, "text": text, "expect": expect}))
         .await?
         .ok_or_else(|| "terminal session not found".to_string())
 }
 
 #[tauri::command]
-pub async fn terminal_keys(app: AppHandle, id: String, data: String) -> Result<Value, String> {
+pub async fn terminal_keys(app: AppHandle, id: String, data: String, expect: Option<Value>) -> Result<Value, String> {
     if !valid_id(&id) {
         return Err("terminal id is invalid".into());
     }
     if data.len() > MAX_INPUT_BYTES {
         return Err("terminal input is too long".into());
     }
-    host_request_if_running(&app, json!({"cmd": "keys", "id": id, "data": data}))
+    let request = match expect {
+        Some(expect) => json!({"cmd": "confirm", "id": id, "data": data, "expect": expect}),
+        None => json!({"cmd": "keys", "id": id, "data": data}),
+    };
+    host_request_if_running(&app, request)
         .await?
         .ok_or_else(|| "terminal session not found".to_string())
 }
@@ -2347,6 +2943,220 @@ fn write_private(file: &Path, content: &str, mode: u32) -> Result<(), String> {
     std::fs::rename(&temporary, file).map_err(|error| format!("rename {}: {error}", file.display()))
 }
 
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("remove {}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn claude_read_settings_path(data: &Path, session: &str) -> Result<PathBuf, String> {
+    if !valid_id(session) {
+        return Err("terminal id is invalid".into());
+    }
+    Ok(data.join("agent-hooks").join(format!("claude-read-{session}.json")))
+}
+
+const CLAUDE_APP_DATA_SECRETS: [&str; 7] =
+    ["delegate", "delegate-mcp", "agent-hooks", "browser-profile", "automations", "*.json", "*.sock"];
+const CLAUDE_REOPENING_SETTINGS: [&str; 2] = ["/sandbox/network/allowUnixSockets", "/sandbox/network/allowMachLookup"];
+
+fn literal_path(path: PathBuf) -> Result<String, String> {
+    path.into_os_string()
+        .into_string()
+        .ok()
+        .filter(|path| !path.contains(['*', '?', '[', ']']))
+        .ok_or_else(|| "경로에 *, ?, [, ] 문자가 있어 읽기 전용을 보장할 수 없습니다".to_string())
+}
+
+fn literal_paths(paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    paths.iter().cloned().map(literal_path).collect()
+}
+
+fn claude_read_denials(concealed: &crate::read_only::Concealed) -> Result<Vec<String>, String> {
+    let mut rules = Vec::new();
+    for folder in &concealed.unreadable {
+        let base = literal_path(folder.clone())?;
+        let open: Vec<&std::ffi::OsStr> = concealed
+            .readable
+            .iter()
+            .filter(|path| path.parent() == Some(folder.as_path()))
+            .filter_map(|path| path.file_name())
+            .collect();
+        if open.is_empty() {
+            rules.push(format!("Read(/{base}/**)"));
+            continue;
+        }
+        let mut names: std::collections::BTreeSet<String> =
+            CLAUDE_APP_DATA_SECRETS.iter().map(|name| name.to_string()).collect();
+        let unlisted = |error: std::io::Error| format!("read {}: {error}", folder.display());
+        match std::fs::read_dir(folder) {
+            Ok(entries) => {
+                for entry in entries {
+                    let name = entry.map_err(unlisted)?.file_name();
+                    if !open.contains(&name.as_os_str()) {
+                        names.insert(literal_path(PathBuf::from(name))?);
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unlisted(error)),
+        }
+        for name in names {
+            rules.push(format!("Read(/{base}/{name})"));
+            rules.push(format!("Read(/{base}/{name}/**)"));
+        }
+    }
+    Ok(rules)
+}
+
+fn refuse_reopening_settings(workspace: &Path, roots: &[String], homes: &[PathBuf]) -> Result<(), String> {
+    let workspace =
+        std::fs::canonicalize(workspace).map_err(|error| format!("resolve {}: {error}", workspace.display()))?;
+    let folders: std::collections::BTreeSet<&Path> = workspace
+        .ancestors()
+        .take_while(|folder| folder.parent().is_some() && !homes.iter().any(|home| home == folder))
+        .chain(roots.iter().map(Path::new))
+        .collect();
+    for folder in folders {
+        for name in ["settings.json", "settings.local.json"] {
+            let path = folder.join(".claude").join(name);
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) if text.trim().is_empty() => continue,
+                Ok(text) => text,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ENOTDIR) =>
+                {
+                    continue
+                }
+                Err(error) => return Err(format!("read {}: {error}", path.display())),
+            };
+            let settings: Value = serde_json::from_str(&text).map_err(|error| {
+                format!("{}: 설정을 읽지 못해 읽기 전용 일꾼을 열지 않습니다 ({error})", path.display())
+            })?;
+            let reopening = CLAUDE_REOPENING_SETTINGS.iter().find(|key| {
+                settings
+                    .pointer(key)
+                    .is_some_and(|value| !value.is_null() && !matches!(value.as_array(), Some(list) if list.is_empty()))
+            });
+            if let Some(key) = reopening {
+                return Err(format!(
+                    "{}: {} 설정이 있으면 격리가 다시 열려 읽기 전용 일꾼을 열지 않습니다",
+                    path.display(),
+                    key.trim_start_matches('/').replace('/', ".")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_only_roots(workspace: &Path) -> Result<Vec<String>, String> {
+    crate::read_only::protected_roots(workspace)?
+        .into_iter()
+        .map(literal_path)
+        .collect()
+}
+
+fn write_claude_read_settings(
+    surroundings: &crate::read_only::Surroundings,
+    data: &Path,
+    session: &str,
+    workspace: &Path,
+) -> Result<PathBuf, String> {
+    let path = claude_read_settings_path(data, session)?;
+    let directory = data.join("agent-hooks");
+    let roots = read_only_roots(workspace)?;
+    let concealed = crate::read_only::concealed(surroundings, data);
+    refuse_reopening_settings(workspace, &roots, &concealed.homes)?;
+    let mut settings = claude_hook_settings(&directory.join("relay.sh"));
+    settings["permissions"] = json!({"ask": ["Bash", "mcp__*"], "deny": claude_read_denials(&concealed)?});
+    settings["sandbox"] = json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "autoAllowBashIfSandboxed": true,
+        "allowUnsandboxedCommands": false,
+        "allowAppleEvents": false,
+        "enableWeakerNetworkIsolation": false,
+        "enableWeakerNestedSandbox": false,
+        "network": {"allowAllUnixSockets": false, "allowUnixSockets": [], "allowLocalBinding": false},
+        "filesystem": {
+            "disabled": false,
+            "denyWrite": ([roots, literal_paths(&concealed.unwritable)?].concat()),
+            "denyRead": literal_paths(&concealed.unreadable)?,
+            "allowRead": literal_paths(&concealed.readable)?,
+        },
+    });
+    let settings = serde_json::to_string_pretty(&settings).map_err(|error| format!("read settings: {error}"))?;
+    std::fs::create_dir_all(&directory).map_err(|error| format!("create {}: {error}", directory.display()))?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("chmod {}: {error}", directory.display()))?;
+    write_private(&path, &format!("{settings}\n"), 0o600)?;
+    Ok(path)
+}
+
+fn write_delegation_config(data: &Path, session: &str, content: Option<&str>) -> Result<Option<PathBuf>, String> {
+    if !valid_id(session) {
+        return Err("terminal id is invalid".into());
+    }
+    let directory = data.join("delegate-mcp");
+    let path = directory.join(format!("{session}.json"));
+    let Some(content) = content else {
+        remove_if_present(&claude_read_settings_path(data, session)?)?;
+        remove_if_present(&path)?;
+        return Ok(None);
+    };
+    let described = content.len() <= DELEGATION_CONFIG_LIMIT
+        && serde_json::from_str::<Value>(content)
+            .is_ok_and(|value| value.get("mcpServers").is_some_and(Value::is_object));
+    if !described {
+        return Err("delegation config is invalid".into());
+    }
+    std::fs::create_dir_all(&directory).map_err(|error| format!("create {}: {error}", directory.display()))?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("chmod {}: {error}", directory.display()))?;
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|_| std::fs::rename(&temporary, &path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("save {}: {error}", path.display()));
+    }
+    Ok(Some(path))
+}
+
+#[tauri::command]
+pub async fn terminal_delegation_config(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    session_id: String,
+    content: Option<String>,
+    read_workspace: Option<String>,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("delegation config is only available to the main window".into());
+    }
+    let data = crate::native_app_data(&app)?;
+    let path = match read_workspace {
+        Some(workspace) => Some(write_claude_read_settings(
+            &crate::read_only::Surroundings::current(),
+            &data,
+            &session_id,
+            Path::new(&workspace),
+        )?),
+        None => write_delegation_config(&data, &session_id, content.as_deref())?,
+    };
+    Ok(json!({"path": path.map(|path| path.to_string_lossy().into_owned())}))
+}
+
 fn hook_token(path: &Path) -> Result<String, String> {
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let existing = existing.trim();
@@ -2536,11 +3346,27 @@ fn claude_project_directory(home: &Path, cwd: &str) -> PathBuf {
     home.join(".claude").join("projects").join(encoded)
 }
 
-fn agent_transcript_roots(home: &Path) -> Vec<PathBuf> {
-    vec![
+fn agent_transcript_roots_with(home: &Path, codex_home: Option<OsString>) -> Vec<PathBuf> {
+    let mut roots = vec![
         home.join(".claude").join("projects"),
         home.join(".omp").join("agent"),
-    ]
+    ];
+    let codex = codex_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".codex"));
+    let real = std::fs::canonicalize(&codex)
+        .ok()
+        .filter(|path| *path != codex);
+    for base in std::iter::once(codex).chain(real) {
+        roots.push(base.join("sessions"));
+        roots.push(base.join("archived_sessions"));
+    }
+    roots
+}
+
+fn agent_transcript_roots(home: &Path) -> Vec<PathBuf> {
+    agent_transcript_roots_with(home, std::env::var_os("CODEX_HOME"))
 }
 
 fn transcript_path_allowed_in(path: &Path, roots: &[PathBuf]) -> bool {
@@ -3307,6 +4133,598 @@ mod omp_locate_tests {
 }
 
 #[cfg(test)]
+mod input_tracking_tests {
+    use super::*;
+
+    fn tracked(writer: Option<File>) -> Arc<HostSession> {
+        Arc::new(HostSession {
+            id: "t1".into(),
+            cwd: "/tmp".into(),
+            argv: vec!["/bin/sh".into()],
+            title: "t1".into(),
+            labels: Mutex::new(json!({})),
+            created_ms: 0,
+            persistent: true,
+            generation: 4,
+            pid: 0,
+            writer: Mutex::new(writer),
+            state: Mutex::new(SessionState {
+                cols: 80,
+                rows: 24,
+                paused: false,
+                exit: None,
+                replay: ReplayBuffer::new(),
+                seq: 0,
+                reported: false,
+                status: None,
+                turn: 0,
+                osc: Osc7501Scanner::new(),
+            }),
+            pause_cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+            send_lock: Mutex::new(()),
+            input: Mutex::new(InputState::new()),
+            input_cv: Condvar::new(),
+        })
+    }
+
+    fn scratch_file(name: &str) -> PathBuf {
+        let unique = format!(
+            "peacock-input-{name}-{}-{}.txt",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        );
+        std::env::temp_dir().join(unique)
+    }
+
+    #[test]
+    fn terminal_replies_and_mouse_reports_are_not_typing() {
+        for reply in [
+            "\x1b[12;40R",
+            "\x1b[?62;22c",
+            "\x1b[>1;10;0c",
+            "\x1b[0n",
+            "\x1b[?997;1n",
+            "\x1b[I",
+            "\x1b[O",
+            "\x1b[?2026;2$y",
+            "\x1b[?1u",
+            "\x1b[8;24;80t",
+            "\x1b[<0;10;5M",
+            "\x1b[<0;10;5m",
+            "\x1b[M !!",
+            "\x1b]11;rgb:0000/0000/0000\x07",
+            "\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
+            "\x1bP>|ghostty 1.0\x1b\\",
+            "\x1b[?62c\x1b[1;1R",
+        ] {
+            assert_eq!(classify_input(reply), InputKey::Reply, "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn keys_are_typing_and_enter_or_escape_are_named() {
+        for typed in ["a", "\x1b[A", "\x7f", "\x1b\r", "\n", "\x1b[13;2u", "\x1b]", "\x1bP", "\x1b[200~x\x1b[201~", "\x1b[?1u a"] {
+            assert_eq!(classify_input(typed), InputKey::Text, "{typed:?}");
+        }
+        for submit in ["\r", "\x1b[13u", "\x1b[13;1u", "\x1b[200~hi\x1b[201~\r", "go\r"] {
+            assert_eq!(classify_input(submit), InputKey::Submit, "{submit:?}");
+        }
+        for escape in ["\x1b", "\x03", "\x1b[27u"] {
+            assert_eq!(classify_input(escape), InputKey::Escape, "{escape:?}");
+        }
+    }
+
+    #[test]
+    fn the_session_row_counts_typing_and_remembers_the_last_submit() {
+        let state = Arc::new(HostState::new());
+        let path = scratch_file("row");
+        let session = tracked(Some(File::create(&path).unwrap()));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        assert_eq!(session_row(&session)["input"], json!({"seq": 0, "submitSeq": 0, "typed": 0}));
+        handle_write(&state, &json!({"id": "t1", "data": "\x1b[1;1R"})).unwrap();
+        handle_write(&state, &json!({"id": "t1", "data": "a"})).unwrap();
+        handle_write(&state, &json!({"id": "t1", "data": "\r"})).unwrap();
+        handle_write(&state, &json!({"id": "t1", "data": "b"})).unwrap();
+        let row = session_row(&session);
+        assert_eq!(row["input"]["seq"], 3);
+        assert_eq!(row["input"]["submitSeq"], 2);
+        assert!(row["input"]["submitAgeMs"].as_u64().unwrap() < 5_000);
+        handle_send(&state, &json!({"id": "t1", "text": "from the phone"})).unwrap();
+        handle_keys(&state, &json!({"id": "t1", "data": "\x1b"})).unwrap();
+        let row = session_row(&session);
+        assert_eq!(row["input"]["seq"], 5);
+        assert_eq!(row["input"]["submitSeq"], 4);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn submitted_after(chunks: &[&str]) -> Value {
+        let mut input = InputState::new();
+        for chunk in chunks {
+            input.note(chunk);
+        }
+        input.row().get("submitHash").cloned().unwrap_or(Value::Null)
+    }
+
+    fn digest(text: &str) -> Value {
+        use sha2::{Digest, Sha256};
+        json!(Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+    }
+
+    #[test]
+    fn an_enter_names_what_it_submitted_only_when_every_key_was_followed() {
+        assert_eq!(
+            submitted_after(&["fix the 한x", "\x7f", "글", "\x1b[13;2u", "bug", "\r"]),
+            json!("aba15ee17edb62020b395e3caa30e97d1aef557ef5995f7162d21701cd6f59b5")
+        );
+        assert_eq!(submitted_after(&["status?", "\r"]), digest("status?"));
+        assert_eq!(submitted_after(&["\x1b[I", "ㅋㅋ 👍\r"]), digest("ㅋㅋ 👍"));
+        assert_eq!(submitted_after(&["see ", "\x1b[200~line one\rline two\x1b[201~", "\r"]), digest("see line one\nline two"));
+        assert_eq!(submitted_after(&[&bracketed_paste("wake  ")]), digest("wake"));
+        for newline in ["\x1b\r", "\n", "\x1b[13;2u"] {
+            assert_eq!(submitted_after(&["one", newline, "two", "\r"]), digest("one\ntwo"), "{newline:?}");
+        }
+        assert_eq!(submitted_after(&["one\\", "\r"]), digest("one\\"));
+        assert_eq!(submitted_after(&["one\\", "\r", "two", "\x1b[13u"]), digest("one\ntwo"));
+        assert_eq!(submitted_after(&["\r"]), Value::Null);
+        assert_eq!(submitted_after(&["first", "\r", "\r"]), Value::Null);
+        assert_eq!(submitted_after(&["first", "\r", "half"]), digest("first"));
+    }
+
+    #[test]
+    fn a_send_that_names_the_screen_it_saw_is_dropped_once_the_screen_moved_on() {
+        let state = Arc::new(HostState::new());
+        let path = scratch_file("send-screen");
+        let session = tracked(Some(File::create(&path).unwrap()));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        lock(&session.state).seq = 7;
+        let send = |expect: Value| handle_send(&state, &json!({"id": "t1", "text": "hi", "expect": expect})).unwrap();
+        assert_eq!(send(json!({"generation": 4, "seq": 0, "output": 6})), json!({"sent": false}));
+        assert_eq!(send(json!({"generation": 4, "seq": 0, "output": "7"})), json!({"sent": false}));
+        lock(&session.input).last_input = Instant::now().checked_sub(SEND_QUIET - Duration::from_millis(300));
+        let sending = {
+            let state = state.clone();
+            thread::spawn(move || {
+                handle_send(&state, &json!({"id": "t1", "text": "hi", "expect": {"generation": 4, "seq": 0, "output": 7}}))
+            })
+        };
+        thread::sleep(Duration::from_millis(60));
+        lock(&session.state).seq = 8;
+        assert_eq!(sending.join().unwrap().unwrap(), json!({"sent": false}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        assert_eq!(send(json!({"generation": 4, "seq": 0, "output": 8})), json!({"sent": true}));
+        lock(&session.state).seq = 20;
+        assert_eq!(send(json!({"generation": 4, "seq": 1})), json!({"sent": true}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\x1b[200~hi\x1b[201~\r\x1b[200~hi\x1b[201~\r");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_confirm_key_is_dropped_when_the_screen_changes_while_it_waits() {
+        let state = Arc::new(HostState::new());
+        let path = scratch_file("confirm-wait");
+        let session = tracked(Some(File::create(&path).unwrap()));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        lock(&session.state).seq = 7;
+        lock(&session.input).last_input = Instant::now().checked_sub(SEND_QUIET - Duration::from_millis(300));
+        let confirming = {
+            let state = state.clone();
+            thread::spawn(move || {
+                handle_confirm(&state, &json!({"id": "t1", "data": "\r", "expect": {"generation": 4, "seq": 0, "output": 7}}))
+            })
+        };
+        thread::sleep(Duration::from_millis(60));
+        lock(&session.state).seq = 8;
+        assert_eq!(confirming.join().unwrap().unwrap(), json!({"sent": false}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn row_after(chunks: &[&str]) -> Value {
+        let mut input = InputState::new();
+        for chunk in chunks {
+            input.note(chunk);
+        }
+        input.row()
+    }
+
+    #[test]
+    fn a_key_it_cannot_follow_leaves_the_submit_unnamed() {
+        for unknown in [
+            vec!["\x1b[A", "\x13", "ok", "\r"],
+            vec!["draft", "\x13", "ok", "\r"],
+            vec!["abc", "\x1b[D", "\r"],
+            vec!["abc", "\x1b[D", "X", "\r"],
+            vec!["ab", "\t", "\r"],
+            vec!["abc", "\x1b", "\r"],
+            vec!["abc", "\x01", "\r"],
+            vec!["abc", "\x1b[3~", "\r"],
+            vec!["abc", "\x1b[Z", "\r"],
+            vec!["abc", "\x1bb", "\r"],
+            vec!["abc", "\x1b[<0;10;5M", "\r"],
+            vec!["abc", "\x08", "\r"],
+        ] {
+            assert_eq!(submitted_after(&unknown), Value::Null, "{unknown:?}");
+        }
+        for silent in ["\x1b[I", "\x1b[<64;10;5M", "\x1b[<0;10;5m", "\x1b[97;1:3u", "\x1b[57441;2:3u", "\x1b[1;1:3A"] {
+            assert_eq!(submitted_after(&["ab", silent, "c", "\r"]), digest("abc"), "{silent:?}");
+        }
+        assert_eq!(submitted_after(&["ab", "\x1b[127u", "c", "\r"]), digest("ac"));
+        assert_eq!(submitted_after(&["\x1b[A", "\r", "next", "\r"]), digest("next"));
+        assert_eq!(row_after(&["ab", "\x1b[97;1:3u"])["seq"], 1);
+    }
+
+    #[test]
+    fn line_and_word_deletion_are_followed_only_when_the_result_is_certain() {
+        assert_eq!(submitted_after(&["hello world", "\x15", "hi", "\r"]), digest("hi"));
+        assert_eq!(submitted_after(&["abc", "\x1b[117;5u", "x", "\r"]), digest("x"));
+        assert_eq!(submitted_after(&["fix the bug", "\x17", "test", "\r"]), digest("fix the test"));
+        assert_eq!(submitted_after(&["one two", "\x1b[119;5u", "\r"]), digest("one"));
+        assert_eq!(submitted_after(&["안녕 세상", "\x1b\x7f", "\r"]), digest("안녕"));
+        assert_eq!(submitted_after(&["ab cd", "\x1b[127;3u", "\r"]), digest("ab"));
+        assert_eq!(typed_after(&["abc", "\x15"]), 0);
+        assert_eq!(typed_after(&["fix it", "\x17"]), 4);
+        assert_eq!(typed_after(&["word", "\x1b\x7f"]), 0);
+        let long = "x ".repeat(60);
+        for unsure in [
+            vec!["a.b", "\x17", "\r"],
+            vec!["foo ", "\x17", "\r"],
+            vec!["one\x1b\rtwo", "\x15", "x", "\r"],
+            vec![long.as_str(), "\x15", "hi", "\r"],
+            vec!["!ls", "\x15", "hi", "\r"],
+        ] {
+            assert_eq!(submitted_after(&unsure), Value::Null, "{unsure:?}");
+        }
+    }
+
+    #[test]
+    fn the_row_tells_what_is_needed_to_match_a_submit_with_its_hook() {
+        let row = row_after(&["go", "\r", "other", "\r", "go", "\r"]);
+        assert_eq!(row["submitSame"], json!([2, 6]));
+        assert!(row.get("submitPasted").is_none() && row.get("blindSeq").is_none() && row.get("stashSeq").is_none());
+        assert_eq!(row_after(&[&bracketed_paste("long text")])["submitPasted"], true);
+        assert!(row_after(&[&bracketed_paste("long text"), "typed", "\r"]).get("submitPasted").is_none());
+        assert_eq!(row_after(&["\x1b[A", "\r", "go", "\r"])["blindSeq"], 2);
+        assert_eq!(row_after(&["abc", "\x13", "ok", "\r"])["stashSeq"], 2);
+        assert_eq!(row_after(&["abc", "\x1b[115;5u"])["stashSeq"], 2);
+    }
+
+    fn typed_after(chunks: &[&str]) -> Value {
+        let mut input = InputState::new();
+        for chunk in chunks {
+            input.note(chunk);
+        }
+        input.row().get("typed").cloned().unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn backspacing_plain_text_leaves_the_box_empty_again() {
+        assert_eq!(typed_after(&[]), 0);
+        assert_eq!(typed_after(&["a", "b"]), 2);
+        assert_eq!(typed_after(&["ab", "\x7f", "\x7f"]), 0);
+        assert_eq!(typed_after(&["a\x7f\x7f\x7f"]), 0);
+        assert_eq!(typed_after(&["a", "\x7f", "\x7f", "b"]), 1);
+        let hangul = "아직 쓰는 중인 글";
+        let mut chunks: Vec<String> = hangul.chars().map(String::from).collect();
+        assert_eq!(typed_after(&chunks.iter().map(String::as_str).collect::<Vec<_>>()), hangul.chars().count());
+        chunks.extend(hangul.chars().map(|_| "\x7f".to_string()));
+        assert_eq!(typed_after(&chunks.iter().map(String::as_str).collect::<Vec<_>>()), 0);
+        assert_eq!(typed_after(&["see a/b @x #1 ?"]), 15);
+        assert_eq!(typed_after(&["a", "\x1b[1;1R", "\x1b[I", "\x7f"]), 0);
+    }
+
+    #[test]
+    fn anything_that_cannot_be_counted_stays_uncertain_until_the_next_enter() {
+        for uncountable in [
+            "\t", "\n", "\x01", "\x08", "\x1b", "\x03", "\x1b[A", "\x1b[D", "\x1b[3~", "\x1b\r",
+            "\x1b[13;2u", "\x1b[200~x\x1b[201~", "😀", "ㅎ", "\u{1112}", "é", "a\rb",
+        ] {
+            assert_eq!(typed_after(&["a", uncountable]), Value::Null, "{uncountable:?}");
+            assert_eq!(typed_after(&["a", uncountable, "\x7f", "\x7f", "\x7f"]), Value::Null, "{uncountable:?}");
+            assert_eq!(typed_after(&["a", uncountable, "\r"]), 0, "{uncountable:?}");
+        }
+        for first in ["/", "!", "@", "#", "$", "?", "/help", "?x"] {
+            assert_eq!(typed_after(&[first]), Value::Null, "{first:?}");
+            assert_eq!(typed_after(&["a\x7f", first]), Value::Null, "{first:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_into_typed_text_makes_it_uncountable() {
+        for click in ["\x1b[<0;10;5M", "\x1b[<2;10;5M", "\x1b[<16;10;5M", "\x1b[M !!", "\x1b[32;10;5M"] {
+            assert_eq!(typed_after(&["ab", click, "\x7f\x7f"]), Value::Null, "{click:?}");
+            assert_eq!(typed_after(&[click]), 0, "{click:?}");
+        }
+        for other in ["\x1b[<0;10;5m", "\x1b[<64;10;5M", "\x1b[<65;10;5M", "\x1b[<35;10;5M", "\x1b[M`!!"] {
+            assert_eq!(typed_after(&["ab", other]), 2, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_guarded_send_is_dropped_when_anything_was_typed_after_the_check() {
+        let state = Arc::new(HostState::new());
+        let path = scratch_file("guard");
+        let session = tracked(Some(File::create(&path).unwrap()));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        let send = |expect: Value| handle_send(&state, &json!({"id": "t1", "text": "wake", "expect": expect})).unwrap();
+        assert_eq!(send(json!({"generation": 3, "seq": 0})), json!({"sent": false}));
+        assert_eq!(send(json!({"generation": 4, "seq": 1})), json!({"sent": false}));
+        assert_eq!(send(json!({"generation": "4", "seq": 0})), json!({"sent": false}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        lock(&session.input).last_input = Some(Instant::now());
+        let sender = {
+            let session = session.clone();
+            thread::spawn(move || send_guarded_after(&session, "SEND", Duration::from_millis(150), Some((4, 0)), None))
+        };
+        thread::sleep(Duration::from_millis(40));
+        handle_write(&state, &json!({"id": "t1", "data": "h"})).unwrap();
+        assert_eq!(sender.join().unwrap(), Ok(false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "h");
+        assert_eq!(send(json!({"generation": 4, "seq": 1})), json!({"sent": true}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "h\x1b[200~wake\x1b[201~\r");
+        assert!(!lock(&session.input).holding);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_confirm_key_reaches_only_the_screen_it_was_read_from() {
+        let state = Arc::new(HostState::new());
+        let path = scratch_file("confirm");
+        let session = tracked(Some(File::create(&path).unwrap()));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        lock(&session.state).seq = 7;
+        let confirm = |data: &str, expect: Value| handle_confirm(&state, &json!({"id": "t1", "data": data, "expect": expect}));
+        let now = json!({"generation": 4, "seq": 0, "output": 7});
+        for stale in [
+            json!({"generation": 3, "seq": 0, "output": 7}),
+            json!({"generation": 4, "seq": 1, "output": 7}),
+            json!({"generation": 4, "seq": 0, "output": 6}),
+        ] {
+            assert_eq!(confirm("\r", stale).unwrap(), json!({"sent": false}));
+        }
+        for refused in ["y", "1", "\x1b", "\x03", "\r\r", "rm -rf /\r", ""] {
+            assert!(confirm(refused, now.clone()).is_err(), "{refused:?}");
+        }
+        assert!(confirm("\r", Value::Null).is_err());
+        assert!(confirm("\r", json!({"generation": 4, "seq": 0})).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        assert_eq!(confirm("\x1b[B", now.clone()).unwrap(), json!({"sent": true}));
+        assert_eq!(confirm("\r", now).unwrap(), json!({"sent": false}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\x1b[B");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn typing_is_announced_to_subscribers_but_replies_are_not() {
+        let state = Arc::new(HostState::new());
+        let (mut client, server) = UnixStream::pair().unwrap();
+        lock(&state.subscribers).insert(1, Arc::new(Mutex::new(server)));
+        let path = scratch_file("events");
+        lock(&state.sessions).insert("t1".into(), tracked(Some(File::create(&path).unwrap())));
+        handle_write(&state, &json!({"id": "t1", "data": "\x1b[1;1R"})).unwrap();
+        handle_write(&state, &json!({"id": "t1", "data": "\x1b"})).unwrap();
+        state.subscribers.lock().unwrap().clear();
+        let mut received = String::new();
+        client.read_to_string(&mut received).unwrap();
+        let events: Vec<Value> = received.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(events, vec![json!({"kind": "input", "id": "t1", "generation": 4, "seq": 1, "key": "escape"})]);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod delegation_config_tests {
+    use super::*;
+
+    #[test]
+    fn the_conductor_config_is_private_and_removable() {
+        let data = std::env::temp_dir().join(format!(
+            "peacock-delegation-config-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&data).unwrap();
+        let content = r#"{"mcpServers":{"peacock":{"type":"stdio","command":"/bin/x","args":[],"env":{}}}}"#;
+        let path = write_delegation_config(&data, "terminal-a", Some(content)).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(write_delegation_config(&data, "../escape", Some(content)).is_err());
+        assert!(write_delegation_config(&data, "terminal-a", Some("[1]")).is_err());
+        assert!(write_delegation_config(&data, "terminal-a", Some("{}")).is_err());
+        assert_eq!(write_delegation_config(&data, "terminal-a", None).unwrap(), None);
+        assert!(!path.exists());
+        assert_eq!(write_delegation_config(&data, "terminal-a", None).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_read_worker_cannot_write_into_its_folder_or_repository() {
+        let base = std::env::temp_dir().join(format!(
+            "peacock-read-settings-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        ));
+        let (data, repo, plain) = (base.join("data"), base.join("repo"), base.join("plain"));
+        for folder in [repo.join(".git/worktrees/wt"), repo.join("packages/app"), base.join("wt"), plain.clone(), base.join("a[1]")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(repo.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        std::fs::write(base.join("wt/.git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+        std::os::unix::fs::symlink(repo.join("packages/app"), base.join("link")).unwrap();
+        let real = |path: PathBuf| std::fs::canonicalize(path).unwrap().to_string_lossy().into_owned();
+        let surroundings = crate::read_only::Surroundings::of_home(&base.join("home"));
+        let denied = |workspace: PathBuf| {
+            let path = write_claude_read_settings(&surroundings, &data, "terminal-a", &workspace).unwrap();
+            let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(settings["permissions"]["ask"], json!(["Bash", "mcp__*"]));
+            assert!(settings["permissions"].get("allow").is_none());
+            assert_eq!(settings["sandbox"]["enabled"], true);
+            assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+            assert_eq!(settings["sandbox"]["autoAllowBashIfSandboxed"], true);
+            assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+            assert_eq!(settings["hooks"], claude_hook_settings(&data.join("agent-hooks/relay.sh"))["hooks"]);
+            let beyond = crate::read_only::concealed(&surroundings, &data).unwritable;
+            let mut roots = settings["sandbox"]["filesystem"]["denyWrite"].as_array().unwrap().clone();
+            let concealed = roots.split_off(roots.len() - beyond.len());
+            assert_eq!(Value::Array(concealed), json!(beyond));
+            Value::Array(roots)
+        };
+
+        let mut inside = vec![real(repo.join("packages/app")), real(repo.clone()), real(repo.join(".git"))];
+        inside.sort();
+        assert_eq!(denied(base.join("link")), json!(inside));
+        let mut worktree = vec![real(base.join("wt")), real(repo.clone()), real(repo.join(".git")), real(repo.join(".git/worktrees/wt"))];
+        worktree.sort();
+        assert_eq!(denied(base.join("wt")), json!(worktree));
+        assert_eq!(denied(plain.clone()), json!([real(plain)]));
+
+        let write = |session: &str, workspace: &Path| write_claude_read_settings(&surroundings, &data, session, workspace);
+        assert!(write("terminal-b", &base.join("a[1]")).is_err());
+        assert!(write("terminal-b", &base.join("missing")).is_err());
+        assert!(write("../escape", &repo).is_err());
+        std::fs::create_dir_all(base.join("broken")).unwrap();
+        std::fs::write(base.join("broken/.git"), "gitdir: ../gone\n").unwrap();
+        assert!(write("terminal-b", &base.join("broken")).is_err());
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(write("terminal-b", &home).is_err());
+        assert!(!claude_read_settings_path(&data, "terminal-b").unwrap().exists());
+
+        assert_eq!(write_delegation_config(&data, "terminal-a", None).unwrap(), None);
+        assert!(!claude_read_settings_path(&data, "terminal-a").unwrap().exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn read_base(label: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "peacock-read-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
+        ));
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(base.join("home")).unwrap();
+        std::fs::canonicalize(base).unwrap()
+    }
+
+    #[test]
+    fn a_read_worker_cannot_read_app_data_but_its_attachments() {
+        let base = read_base("data");
+        let (home, data) = (base.join("home"), base.join("app data"));
+        for folder in ["delegate", "attachments", "browser-profile", "something-new"] {
+            std::fs::create_dir_all(data.join(folder)).unwrap();
+        }
+        std::fs::write(data.join("remote-devices.json"), "{}").unwrap();
+        let surroundings = crate::read_only::Surroundings::of_home(&home);
+        let path = write_claude_read_settings(&surroundings, &data, "terminal-a", &base.join("repo")).unwrap();
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let listed = |pointer: &str| -> Vec<String> {
+            settings.pointer(pointer).and_then(Value::as_array).map_or_else(Vec::new, |entries| {
+                entries.iter().filter_map(|entry| entry.as_str().map(str::to_string)).collect()
+            })
+        };
+        let denied = listed("/permissions/deny");
+        let installed = home.join("Library/Application Support/dev.peacock.native");
+        for name in ["delegate", "delegate-mcp", "agent-hooks", "browser-profile", "something-new", "remote-devices.json", "*.json"] {
+            let rule = format!("Read(/{}/{name})", data.display());
+            assert!(denied.contains(&rule), "{rule} not in {denied:?}");
+        }
+        for name in ["delegate", "agent-hooks"] {
+            let rule = format!("Read(/{}/{name}/**)", installed.display());
+            assert!(denied.contains(&rule), "{rule} not in {denied:?}");
+        }
+        assert!(denied.contains(&format!("Read(/{}/**)", home.join(".omp/run/daemon").display())));
+        assert!(denied.iter().all(|rule| !rule.contains("attachments")), "{denied:?}");
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        assert!(listed("/sandbox/filesystem/denyRead").contains(&text(data.clone())));
+        assert!(listed("/sandbox/filesystem/denyRead").contains(&text(installed.clone())));
+        assert!(listed("/sandbox/filesystem/allowRead").contains(&text(data.join("attachments"))));
+        for kept in [data.clone(), home.join(".zshrc"), home.join("Library/LaunchAgents")] {
+            assert!(listed("/sandbox/filesystem/denyWrite").contains(&text(kept.clone())), "{}", kept.display());
+        }
+        assert_eq!(
+            settings["sandbox"]["network"],
+            json!({"allowAllUnixSockets": false, "allowUnixSockets": [], "allowLocalBinding": false})
+        );
+        assert_eq!(settings["sandbox"]["filesystem"]["disabled"], false);
+        assert_eq!(settings["sandbox"]["allowAppleEvents"], false);
+        assert_eq!(settings["sandbox"]["enableWeakerNetworkIsolation"], false);
+        assert_eq!(settings["sandbox"]["enableWeakerNestedSandbox"], false);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_read_worker_does_not_open_where_project_settings_would_reopen_sockets() {
+        let base = read_base("reopen");
+        let (home, data) = (base.join("home"), base.join("data"));
+        let repo = home.join("repo");
+        let workspace = repo.join("packages/app");
+        for folder in [repo.join(".git"), workspace.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let surroundings = crate::read_only::Surroundings::of_home(&home);
+        let write = || write_claude_read_settings(&surroundings, &data, "terminal-a", &workspace);
+        let put = |folder: &Path, name: &str, content: &str| {
+            std::fs::create_dir_all(folder.join(".claude")).unwrap();
+            std::fs::write(folder.join(".claude").join(name), content).unwrap();
+        };
+        let sockets = r#"{"sandbox":{"network":{"allowUnixSockets":["/tmp/x.sock"]}}}"#;
+        let harmless = r#"{"permissions":{"allow":["Bash(ls:*)"]},"sandbox":{"network":{"allowUnixSockets":[],"allowAllUnixSockets":true}}}"#;
+        put(&workspace, "settings.json", harmless);
+        put(&home, "settings.json", sockets);
+        assert!(write().is_ok());
+        for (folder, name, content) in [
+            (workspace.clone(), "settings.json", sockets),
+            (workspace.clone(), "settings.local.json", sockets),
+            (repo.clone(), "settings.local.json", sockets),
+            (repo.join("packages"), "settings.json", r#"{"sandbox":{"network":{"allowMachLookup":["com.apple.x"]}}}"#),
+            (repo.clone(), "settings.json", "{ not json"),
+        ] {
+            put(&folder, name, content);
+            let refused = write();
+            assert!(refused.as_ref().is_err_and(|error| error.contains(name)), "{}/{name}: {refused:?}", folder.display());
+            put(&folder, name, "{}");
+        }
+        assert!(write().is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod termination_tests {
+    use super::*;
+
+    struct Sleeper(std::process::Child);
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_descendant_is_killed_only_while_it_is_still_the_process_that_was_collected() {
+        let mut child = Sleeper(ProcessCommand::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap());
+        let pid = child.0.id() as i32;
+        let (seconds, micros) = process_start(pid).unwrap();
+        kill_unchanged(&[(pid, Some((seconds, micros + 1))), (pid, None)]);
+        thread::sleep(Duration::from_millis(100));
+        assert!(child.0.try_wait().unwrap().is_none());
+        kill_unchanged(&[(pid, Some((seconds, micros)))]);
+        let status = child.0.wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(SIGKILL));
+    }
+
+    #[test]
+    fn the_host_itself_and_pids_below_two_are_never_signalled() {
+        for pid in [-1, 0, 1, std::process::id() as i32] {
+            assert!(!may_signal(pid), "{pid}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod label_tests {
     use super::*;
 
@@ -3351,11 +4769,7 @@ mod send_tests {
             pause_cv: Condvar::new(),
             stop: AtomicBool::new(false),
             send_lock: Mutex::new(()),
-            input: Mutex::new(InputState {
-                holding: false,
-                held: Vec::new(),
-                last_input: None,
-            }),
+            input: Mutex::new(InputState::new()),
             input_cv: Condvar::new(),
         })
     }
@@ -3394,6 +4808,47 @@ mod send_tests {
             scanner.feed("noise\x1b]7501;state=needs_you;msg=approve\x07"),
             vec![json!({"state": "blocked", "kind": "permission", "msg": "approve"})]
         );
+    }
+
+    #[test]
+    fn codex_colon_records_and_dialogs_keep_the_session_blocked() {
+        let osc = |payload: &str| format!("\x1b]7501;{payload}\x1b\\");
+        let trust = "state=blocked:app=codex:kind=permission:id=startup/trust";
+        assert_eq!(
+            parse_osc7501_status("state=blocked:app=codex:kind=question"),
+            Some(json!({"state": "blocked", "kind": "question"}))
+        );
+        assert_eq!(
+            parse_osc7501_status("state=error:app=codex"),
+            Some(json!({"state": "error"}))
+        );
+        assert_eq!(
+            parse_osc7501_status("state=needs_you;msg=Run: npm test"),
+            Some(json!({"state": "blocked", "kind": "permission", "msg": "Run: npm test"}))
+        );
+
+        let blocked = json!({"state": "blocked", "kind": "permission", "id": "startup/trust"});
+        let mut scanner = Osc7501Scanner::new();
+        assert_eq!(scanner.feed(&osc(trust)), vec![blocked.clone()]);
+        assert_eq!(
+            scanner.feed(&osc("state=clear:id=startup/trust")),
+            vec![json!({"state": "working"})]
+        );
+        assert_eq!(
+            scanner.feed(&osc("state=idle:app=codex")),
+            vec![json!({"state": "idle"})]
+        );
+        assert_eq!(scanner.feed(&osc(trust)), vec![blocked]);
+        assert!(scanner.feed(&osc("state=working:app=codex")).is_empty());
+        assert_eq!(
+            scanner.feed(&osc("state=clear:id=startup/trust")),
+            vec![json!({"state": "working"})]
+        );
+        assert_eq!(
+            scanner.feed(&osc("state=clear")),
+            vec![json!({"state": "idle"})]
+        );
+        assert!(scanner.feed(&osc("state=clear:id=startup/trust")).is_empty());
     }
 
     #[test]
@@ -3483,13 +4938,13 @@ mod send_tests {
         let sender = {
             let session = session.clone();
             thread::spawn(move || {
-                send_when_quiet_after(&session, "SEND", Duration::from_millis(120))
+                send_guarded_after(&session, "SEND", Duration::from_millis(120), None, None)
             })
         };
         thread::sleep(Duration::from_millis(30));
         handle_write(&state, &json!({"id": "t1", "data": "x"})).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
-        sender.join().unwrap().unwrap();
+        assert!(sender.join().unwrap().unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "xSEND");
         lock(&state.sessions).remove("t1");
         drop(state);
@@ -3802,6 +5257,30 @@ fn test_server(token: &str) -> Arc<HookServer> {
     }
 
     #[test]
+    fn only_a_host_that_is_really_gone_counts_as_none() {
+        let folder = std::env::temp_dir().join(format!("pk-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("h.sock");
+        assert_eq!(running_host(&socket), Ok(false));
+        let listener = UnixListener::bind(&socket).unwrap();
+        assert_eq!(running_host(&socket), Ok(true));
+        drop(listener);
+        assert_eq!(running_host(&socket), Ok(false));
+        let held = File::create(socket.with_extension("lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) }, 0);
+        assert!(running_host(&socket).is_err());
+        drop(held);
+        assert_eq!(running_host(&socket), Ok(false));
+        let closed = folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = running_host(&closed.join("h.sock"));
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err(), "{refused:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn a_long_terminal_data_folder_puts_its_socket_in_the_temporary_folder() {
         let short = pick_terminal_socket(Path::new("/data"), Path::new("/tmp")).unwrap();
         assert_eq!(short, PathBuf::from("/data/terminal-host.sock"));
@@ -3815,6 +5294,35 @@ fn test_server(token: &str) -> Arc<HookServer> {
             fallback,
             pick_terminal_socket(Path::new(&long), Path::new("/tmp")).unwrap()
         );
+    }
+
+    #[test]
+    fn codex_transcripts_are_limited_to_its_session_folders() {
+        let home = scratch("codex-home");
+        let real = home.join("real-codex");
+        std::fs::create_dir_all(real.join("sessions")).unwrap();
+        let linked = home.join("linked-codex");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+
+        let default_roots = agent_transcript_roots_with(&home, None);
+        let allowed = |path: PathBuf, roots: &[PathBuf]| transcript_path_allowed_in(&path, roots);
+        let codex = home.join(".codex");
+        assert!(allowed(codex.join("sessions/2026/12/28/rollout-a.jsonl"), &default_roots));
+        assert!(allowed(codex.join("archived_sessions/rollout-a.jsonl"), &default_roots));
+        assert!(!allowed(codex.join("history.jsonl"), &default_roots));
+        assert!(!allowed(codex.join("log/a.jsonl"), &default_roots));
+
+        let moved = agent_transcript_roots_with(&home, Some(linked.clone().into_os_string()));
+        assert!(allowed(linked.join("sessions/rollout-a.jsonl"), &moved));
+        assert!(allowed(canonical.join("sessions/rollout-a.jsonl"), &moved));
+        assert!(!allowed(canonical.join("auth.jsonl"), &moved));
+        assert!(!allowed(codex.join("sessions/rollout-a.jsonl"), &moved));
+
+        let ignored = agent_transcript_roots_with(&home, Some("relative/codex".into()));
+        assert!(allowed(codex.join("sessions/rollout-a.jsonl"), &ignored));
+        assert!(allowed_env_name("CODEX_HOME"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

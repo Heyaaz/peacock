@@ -155,15 +155,19 @@ export function useSessionSync(context: SessionSyncContext): void {
     });
 
     let listing = false;
+    let listedOnce = false;
+    let listAgain = false;
     const loadSessions = (initial: boolean): void => {
       if (listing || !active) return;
       listing = true;
+      let failed = false;
       const listedSince = Date.now();
       let listed: readonly AgentSession[] = [];
       void backend
         .listSessions()
         .then((loadedSessions) => {
           if (!active) return;
+          listedOnce = true;
           listed = loadedSessions.filter(
             (session) => !removingSessionIdsRef.current.has(session.id),
           );
@@ -176,18 +180,34 @@ export function useSessionSync(context: SessionSyncContext): void {
               selectionAfterFirstList(listed, selected, sessionsRef.current),
             );
         })
-        .catch(() => undefined)
+        .catch(() => {
+          failed = true;
+        })
         .finally(() => {
           listing = false;
-          if (!initial || !active) return;
-          const link = sessionLinkRef.current;
-          link.listed = true;
-          if (link.waiting === undefined) return;
-          const sessionId = link.waiting;
-          link.waiting = undefined;
-          openListedSession(sessionId, [...sessionsRef.current, ...listed]);
+          if (initial && active) openWaitingLink(listed);
+          const again = listAgain && failed;
+          listAgain = false;
+          if (again) loadSessions(!listedOnce);
         });
     };
+    const openWaitingLink = (listed: readonly AgentSession[]): void => {
+      const link = sessionLinkRef.current;
+      link.listed = true;
+      if (link.waiting === undefined) return;
+      const sessionId = link.waiting;
+      link.waiting = undefined;
+      openListedSession(sessionId, [...sessionsRef.current, ...listed]);
+    };
+    let reachable = false;
+    const unsubscribeAccess = backend.remoteAccess?.subscribe((status) => {
+      const next = status.state === "connected";
+      const became = next && !reachable;
+      reachable = next;
+      if (!became) return;
+      if (listing) listAgain = true;
+      else loadSessions(!listedOnce);
+    });
     const refreshingTranscripts = new Set<string>();
     const queuedTranscriptRefreshes = new Set<string>();
     const refreshTranscript = (id: string): void => {
@@ -245,6 +265,7 @@ export function useSessionSync(context: SessionSyncContext): void {
       window.removeEventListener("focus", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnVisible);
       unsubscribeReleaseRetry();
+      unsubscribeAccess?.();
       unsubscribe();
     };
   }, [backend]);

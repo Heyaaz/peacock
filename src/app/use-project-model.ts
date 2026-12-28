@@ -37,6 +37,7 @@ export function useProjectModel(
   grouping: SessionGrouping,
   collapsedProjects: ReadonlySet<string>,
   remoteMachines: readonly RemoteMachineSummary[] = [],
+  conductorOf?: ReadonlyMap<string, string>,
 ): ProjectModel {
   const language = useLanguage();
   const [projectResolutions, setProjectResolutions] = useState<
@@ -117,9 +118,9 @@ export function useProjectModel(
     () =>
       sessionListModel(
         filteredSessions.filter((session) => session.status !== "unknown"),
-        { parallelGroups, projectOf, collapsedProjects },
+        { parallelGroups, projectOf, collapsedProjects, conductorOf },
       ).shortcuts,
-    [filteredSessions, parallelGroups, projectOf, collapsedProjects],
+    [filteredSessions, parallelGroups, projectOf, collapsedProjects, conductorOf],
   );
 
   return {

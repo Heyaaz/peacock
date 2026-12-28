@@ -161,6 +161,8 @@ function hcStatusOfReport(report: Osc7501Report): string {
       return "working";
     case "done":
       return "done";
+    case "error":
+      return "error";
     default:
       return "idle";
   }

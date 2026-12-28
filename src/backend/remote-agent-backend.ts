@@ -14,7 +14,7 @@ import {
   type TranscriptPage,
   type TranscriptPageRequest,
 } from "../../shared/agent-contract";
-import type { ForkSessionInput, WorkspaceFileIndex } from "../../shared/agent-contract";
+import type { DelegationBoard, ForkSessionInput, TrustAnswer, TrustDecision, WorkspaceFileIndex } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
 import type { RemoteAccessBridge, RemoteClientStatus, RemoteTerminalBridge } from "../../shared/remote-protocol";
@@ -26,6 +26,7 @@ import {
 } from "../../shared/remote-mobile";
 import type { GlobalSearchResult } from "../../shared/productivity-ipc";
 import type { SessionSearchHit } from "../../shared/session-search";
+import type { RemoteStartableAgent } from "../../shared/remote-agents";
 import type { AgentBackend } from "./agent-backend";
 import type { BackendAction } from "./backend-actions";
 import type {
@@ -41,6 +42,7 @@ import type {
 import { RemoteClient, type RemoteClientOptions } from "../remote/client";
 import { openRemoteTerminal } from "../remote/terminal-connection";
 import { StreamDeltaCoalescer } from "./stream-delta-coalescer";
+import { RemoteDelegations } from "./remote-delegations";
 import { t } from "../i18n";
 
 
@@ -68,6 +70,12 @@ export class RemoteAgentBackend implements AgentBackend {
   private terminalRows = new Map<string, AgentSession>();
   private terminalRefresh?: Promise<void>;
   private terminalRefreshAgain = false;
+  private readonly delegationBoard = new RemoteDelegations((sessionId, enabled) =>
+    this.client.setAutoWake(sessionId, enabled),
+  );
+  private delegationSupport?: boolean;
+  private delegationRefresh?: Promise<void>;
+  private delegationRefreshAgain = false;
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private readonly coalescer = new StreamDeltaCoalescer((event) => {
     this.publish(event);
@@ -86,6 +94,15 @@ export class RemoteAgentBackend implements AgentBackend {
       onEvent: (event) => this.ingest(event),
       onResync: () => this.requestReplayRepair(),
       onTerminalsChanged: () => this.refreshTerminalRows(),
+      onDelegations: (snapshot) => {
+        this.delegationSupport = true;
+        this.delegationBoard.apply(snapshot);
+      },
+    });
+    this.client.subscribe((status) => {
+      if (status.state !== "pairing" && status.state !== "revoked") return;
+      this.delegationSupport = undefined;
+      this.delegationBoard.clear();
     });
     this.remoteTerminals = {
       readScreen: (sessionId, lines) => this.client.terminalScreen(sessionId, lines),
@@ -125,10 +142,34 @@ export class RemoteAgentBackend implements AgentBackend {
   }
 
   private async refreshSnapshot(): Promise<void> {
-    await this.client.snapshot().catch(() => undefined);
+    const snapshot = await this.client.snapshot().catch(() => undefined);
+    if (snapshot) await this.refreshDelegations();
+  }
+
+  get delegations(): DelegationBoard | undefined {
+    return this.delegationSupport ? this.delegationBoard : undefined;
+  }
+
+  private refreshDelegations(): Promise<void> {
+    this.delegationRefreshAgain = true;
+    this.delegationRefresh ??= (async () => {
+      while (this.delegationRefreshAgain) {
+        this.delegationRefreshAgain = false;
+        const revision = this.delegationBoard.revision;
+        const snapshot = await this.client.delegations();
+        if (snapshot === undefined || revision !== this.delegationBoard.revision) continue;
+        this.delegationSupport = snapshot !== null;
+        if (snapshot) this.delegationBoard.apply(snapshot);
+        else this.delegationBoard.clear();
+      }
+    })().finally(() => {
+      this.delegationRefresh = undefined;
+    });
+    return this.delegationRefresh;
   }
 
   private requestReplayRepair(): void {
+    void this.refreshDelegations();
     this.repairRequested = true;
     if (this.replayRepair) return;
     this.replayRepair = this.reconcileReplayGap().finally(() => {
@@ -194,6 +235,8 @@ export class RemoteAgentBackend implements AgentBackend {
 
   async listSessions(): Promise<AgentSession[]> {
     const [snapshot, terminals] = await Promise.all([this.client.snapshot(), this.client.terminals()]);
+    const delegations = this.refreshDelegations();
+    if (this.delegationSupport === undefined) await delegations;
     this.lastConnection = snapshot.connection;
     if (terminals) this.terminalRows = new Map(terminals.map((row) => [row.id, row]));
     const listed = new Set(snapshot.sessions.map((session) => session.id));
@@ -327,13 +370,19 @@ export class RemoteAgentBackend implements AgentBackend {
     await this.client.answerQuestion(sessionId, gateId, submission, idempotencyKey);
   }
 
+  answerTrust(sessionId: string, promptId: string, decision: TrustDecision): Promise<TrustAnswer> {
+    return this.client.answerTrust(sessionId, promptId, decision);
+  }
+
   async markSessionRead(sessionId: string): Promise<void> {
     await this.client.markRead(sessionId);
   }
 
   async reconnect(): Promise<BackendConnection> {
     await this.client.resume();
-    return this.getConnection();
+    const connection = await this.getConnection();
+    void this.refreshDelegations();
+    return connection;
   }
 
   subscribe(listener: (event: AgentEvent) => void): () => void {
@@ -356,6 +405,10 @@ export class RemoteAgentBackend implements AgentBackend {
     return this.client.sessionRoots();
   }
 
+  listStartableAgents(): Promise<RemoteStartableAgent[] | null> {
+    return this.client.agents();
+  }
+
   createSession(input: CreateSessionInput): Promise<AgentSession> {
     return this.client.createSession({
       workspace: input.workspace,
@@ -363,6 +416,7 @@ export class RemoteAgentBackend implements AgentBackend {
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.agentKind !== undefined ? { agentKind: input.agentKind } : {}),
       ...(input.modelPreset !== undefined ? { modelPreset: input.modelPreset } : {}),
+      ...(input.orchestrator === true ? { orchestrator: true } : {}),
     });
   }
 

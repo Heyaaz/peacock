@@ -166,6 +166,11 @@ export function HandoffDialog({
             {t("Claude Code는 터미널에서 시작합니다. 처음 여는 폴더는 터미널에서 신뢰를 승인해야 하며, 승인하면 첫 메시지가 자동으로 전송됩니다.")}
           </p>
         )}
+        {target === "codex" && (
+          <p className="handoff-note">
+            {t("Codex는 터미널에서 시작합니다. 처음 여는 폴더라 신뢰 확인창이 뜨면 터미널에서 답한 뒤 다시 전환해 주세요.")}
+          </p>
+        )}
         {hasConversation ? (
           <details className="handoff-preview">
             <summary>{t`보낼 내용 미리보기 (${prompt.length.toLocaleString()}자)`}</summary>

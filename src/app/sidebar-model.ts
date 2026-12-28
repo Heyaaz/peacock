@@ -54,6 +54,8 @@ export interface SessionRowNode {
   hidden: number;
   hiddenSummary: SessionFamilySummary | null;
   parallelGroup?: ParallelGroup;
+  workerFamily?: boolean;
+  branchEnd?: boolean;
 }
 
 export type SessionGrouping = "status" | "project" | "machine";
@@ -96,6 +98,7 @@ export interface SessionListOptions {
   parallelGroups?: readonly ParallelGroup[];
   projectOf?: (session: AgentSession) => SessionProjectRef | undefined;
   collapsedProjects?: ReadonlySet<string>;
+  conductorOf?: ReadonlyMap<string, string>;
 }
 
 export function projectSectionId(projectId: string): string {
@@ -256,7 +259,57 @@ function summarize(members: readonly AgentSession[]): SessionFamilySummary {
   };
 }
 
+function workerLinks(
+  listed: readonly AgentSession[],
+  { conductorOf, projectOf }: SessionListOptions,
+): Map<string, string> {
+  const links = new Map<string, string>();
+  if (!conductorOf || conductorOf.size === 0) return links;
+  const byId = new Map(listed.map((session) => [session.id, session]));
+  const placeOf = (session: AgentSession): string => projectOf?.(session)?.id ?? session.workspace;
+  for (const session of listed) {
+    const conductorId = conductorOf.get(session.id);
+    if (conductorId === undefined || conductorId === session.id) continue;
+    if (session.parentId && byId.has(session.parentId)) continue;
+    const conductor = byId.get(conductorId);
+    if (!conductor) continue;
+    if (projectOf && !conductor.pinned && placeOf(session) !== placeOf(conductor)) continue;
+    links.set(session.id, conductorId);
+  }
+  return links;
+}
+
+function settledLinks(
+  listed: readonly AgentSession[],
+  view: SessionListOptions,
+): Map<string, string> {
+  const links = workerLinks(listed, view);
+  while (links.size > 0) {
+    const model = buildListModel(listed, view, links);
+    const shown = new Set(
+      [...model.pinned, ...model.groups.flatMap((group) => group.rows)].map((node) => node.session.id),
+    );
+    const stranded = [...links].filter(([, conductorId]) => !shown.has(conductorId));
+    if (stranded.length === 0) break;
+    for (const [workerId] of stranded) links.delete(workerId);
+  }
+  return links;
+}
+
 export function sessionListModel(
+  listed: readonly AgentSession[],
+  options: SessionListOptions = {},
+): SessionListModel {
+  const resting = { ...options, expanded: undefined, collapsedFamilies: undefined, selectedId: undefined };
+  const restingLinks = settledLinks(listed, resting);
+  if (!options.expanded?.size || !options.conductorOf?.size) return buildListModel(listed, options, restingLinks);
+  return {
+    ...buildListModel(listed, options, settledLinks(listed, { ...resting, expanded: options.expanded })),
+    shortcuts: buildListModel(listed, resting, restingLinks).shortcuts,
+  };
+}
+
+function buildListModel(
   listed: readonly AgentSession[],
   {
     expanded,
@@ -266,12 +319,20 @@ export function sessionListModel(
     parallelGroups = [],
     projectOf,
     collapsedProjects,
-  }: SessionListOptions = {},
+  }: SessionListOptions,
+  links: ReadonlyMap<string, string>,
 ): SessionListModel {
-  const { rows: sessions, heads: parallelHeads } = withParallelHeads(
+  const { rows: headed, heads: parallelHeads } = withParallelHeads(
     listed,
     parallelGroups,
   );
+  const sessions = links.size === 0
+    ? headed
+    : headed.map((session) => {
+        const conductorId = links.get(session.id);
+        return conductorId === undefined ? session : { ...session, parentId: conductorId };
+      });
+  const headedById = new Map(headed.map((session) => [session.id, session]));
   const pinnedSessions = sessions
     .filter((session) => session.pinned)
     .slice()
@@ -314,23 +375,28 @@ export function sessionListModel(
       ? []
       : family.filter((member) => !visible.includes(member));
     const parallelGroup = parallelHeads.get(root.id);
+    const workerFamily = family.length > 0 && family.every((member) => links.has(member.id));
+    const listedSession = (session: AgentSession): AgentSession =>
+      links.has(session.id) ? headedById.get(session.id)! : session;
     const nodes: SessionRowNode[] = [
       {
-        session: root,
+        session: listedSession(root),
         depth: 0,
         familyHead: family.length > 0,
         hidden: hidden.length,
         hiddenSummary: hidden.length > 0 ? summarize(hidden) : null,
         ...(parallelGroup ? { parallelGroup } : {}),
+        ...(workerFamily ? { workerFamily } : {}),
       },
     ];
-    for (const member of visible)
+    for (const [index, member] of visible.entries())
       nodes.push({
-        session: member,
+        session: listedSession(member),
         depth: depthOf(member, root.id, byId),
         familyHead: false,
         hidden: 0,
         hiddenSummary: null,
+        ...(index === visible.length - 1 ? { branchEnd: true } : {}),
       });
     return nodes;
   };
@@ -372,6 +438,16 @@ export function sessionListModel(
     (members.get(root.id) ?? []).filter(
       (member) => !member.pinned && !claimedByPinnedBranch(member.id),
     );
+  const activity = (root: AgentSession): AgentSession => {
+    const times = familyOf(root)
+      .filter((member) => links.has(member.id))
+      .map((member) => member.updatedAtMs ?? 0);
+    return times.length === 0
+      ? root
+      : { ...root, updatedAtMs: Math.max(root.updatedAtMs ?? 0, ...times) };
+  };
+  const byActivity = (left: AgentSession, right: AgentSession): number =>
+    byRecency(activity(left), activity(right));
   const groups: SessionGroupBlock[] = [];
   const pushBlock = (
     id: string,
@@ -416,7 +492,7 @@ export function sessionListModel(
       !headOf.has(session.id),
   );
   const rootsIn = (id: SessionGroupId): AgentSession[] =>
-    unpinnedRoots.filter((session) => groupOf(session) === id).sort(byRecency);
+    unpinnedRoots.filter((session) => groupOf(session) === id).sort(byActivity);
 
   if (!projectOf) {
     for (const id of SESSION_GROUP_ORDER) {
@@ -453,7 +529,7 @@ export function sessionListModel(
       roots.sort(
         (left, right) =>
           SESSION_GROUP_ORDER.indexOf(groupOf(left)) -
-            SESSION_GROUP_ORDER.indexOf(groupOf(right)) || byRecency(left, right),
+            SESSION_GROUP_ORDER.indexOf(groupOf(right)) || byActivity(left, right),
       );
       pushBlock(projectSectionId(ref.id), ref.name, roots, {
         collapsed: collapsedProjects?.has(ref.id) ?? false,

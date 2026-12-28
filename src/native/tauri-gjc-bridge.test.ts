@@ -4,8 +4,7 @@ import type {
   AgentEvent,
   AgentSession,
   CreateSessionInput,
-  MessageInput,
-} from "../../shared/agent-contract";
+  MessageInput, TranscriptItem } from "../../shared/agent-contract";
 import { NativeTurnBaselines } from "./native-turn-diff";
 import { NativeAttachmentLedger } from "./native-guards";
 import { NativeAcpSessionStore, GJC_ACP_STORE_CONFIG } from "./tauri-acp-store";
@@ -13,6 +12,7 @@ import { TODO_REMINDER_MESSAGE } from "../../shared/todo-reminder";
 import type { NativeEvent } from "./native-state";
 import { createNativeCommandRulesStore } from "./command-rules-store";
 import { TauriGjcBridge, type TauriGjcBridgeOptions } from "./tauri-gjc-bridge";
+import { forgetUndeliveredMessage, readStoredDraft, undeliveredMessage } from "../composer-draft-store";
 
 const mocks = vi.hoisted(() => ({
   listener: null as ((event: NativeEvent) => void) | null,
@@ -1286,6 +1286,67 @@ describe("TauriGjcBridge parity", () => {
     expect(mocks.respondNativeExtension).toHaveBeenCalledWith("n1", "req-1", { kind: "value", value: "Deny" });
   });
 
+  it("lets a paired phone allow once without the Mac prompt, but not for the session or with a rule", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    const ask = async (id: string, call: string) => {
+      frame("n1", { type: "tool_execution_start", toolCallId: call, toolName: "bash", args: { command: "rm -rf build" } });
+      frame("n1", {
+        type: "extension_ui_request",
+        id,
+        method: "select",
+        title: "Allow tool: bash\nCommand: rm -rf build",
+        options: ["Approve Once", "Approve rm for this session", "Deny"],
+      });
+      await settle();
+    };
+    await ask("req-1", "call-1");
+    const row = (await bridge.getTranscript("n1")).find((item) => item.kind === "tool") as Extract<TranscriptItem, { kind: "tool" }>;
+    const lasting = row.permissionOptions!.find((option) => option.kind === "allow_session")!;
+    mocks.confirm.mockClear();
+    mocks.confirm.mockResolvedValue(false);
+    await expect(bridge.resolveToolCall("n1:call-1", { optionId: lasting.optionId }, "remote")).rejects.toThrow("Operation cancelled");
+    await expect(
+      bridge.resolveToolCall("n1:call-1", { optionId: "allow_once", rule: { prefix: "rm" } }, "remote"),
+    ).rejects.toThrow("Operation cancelled");
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(mocks.respondNativeExtension).not.toHaveBeenCalled();
+    await bridge.resolveToolCall("n1:call-1", { optionId: "allow_once" }, "remote");
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(mocks.respondNativeExtension).toHaveBeenCalledWith("n1", "req-1", { kind: "value", value: "Approve Once" });
+    mocks.confirm.mockResolvedValue(true);
+  });
+
+  const askOmp = async (options: string[]) => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    frame("n1", { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "rm -rf build" } });
+    frame("n1", { type: "extension_ui_request", id: "req-1", method: "select", title: "Allow tool: bash\nCommand: rm -rf build", options });
+    await settle();
+    mocks.confirm.mockClear();
+    mocks.confirm.mockResolvedValue(false);
+    return bridge;
+  };
+
+  it.each(["Approve Everything", "Approve Always", "Approve Directory: build"])(
+    "asks on the Mac before a phone allows %j as if it were once",
+    async (label) => {
+      const bridge = await askOmp([label, "Deny"]);
+      await expect(bridge.resolveToolCall("n1:call-1", { optionId: "allow_once" }, "remote")).rejects.toThrow("Operation cancelled");
+      expect(mocks.confirm).toHaveBeenCalledTimes(1);
+      expect(mocks.respondNativeExtension).not.toHaveBeenCalled();
+      mocks.confirm.mockResolvedValue(true);
+    },
+  );
+
+  it.each(["Approve", "Approve Once"])("lets a phone allow %j without the Mac prompt", async (label) => {
+    const bridge = await askOmp([label, "Deny"]);
+    await bridge.resolveToolCall("n1:call-1", { optionId: "allow_once" }, "remote");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.respondNativeExtension).toHaveBeenCalledWith("n1", "req-1", { kind: "value", value: label });
+    mocks.confirm.mockResolvedValue(true);
+  });
+
   it("offers worktree cleanup on delete and returns what happened to the worktree", async () => {
     storeSessions([worktreeRecord()]);
     const order: string[] = [];
@@ -1535,6 +1596,103 @@ describe("TauriGjcBridge parity", () => {
     );
   });
 
+  it("hands a session to codex through its terminal and says why nothing was sent", async () => {
+    const claude = {
+      id: "terminal-1",
+      title: "claude work",
+      workspace: "/work",
+      agentKind: "claude",
+      runtime: "herdr",
+      status: "idle",
+      surfaces: ["terminal"],
+    } as unknown as AgentSession;
+    const created = { ...claude, id: "terminal-2", agentKind: "codex" } as AgentSession;
+    let refusal: string | undefined;
+    const terminal = {
+      createSession: vi.fn(async () => created),
+      deleteSession: vi.fn(async () => undefined),
+      listSessions: vi.fn(async () => [claude]),
+      getTranscript: vi.fn(async () => [
+        { id: "m1", kind: "message", sessionId: "terminal-1", role: "user", content: "fix the parser", createdAt: "" },
+      ]),
+      sendFirstMessage: vi.fn(async (_sessionId: string, _input: { text: string }) =>
+        refusal ? { kind: "not_executed" as const, detail: refusal } : ("prompt" as const),
+      ),
+    };
+    const { bridge } = await setup({ terminal: terminal as never });
+
+    const result = await bridge.handoffSession({ sourceSessionId: "terminal-1", targetAgentKind: "codex" });
+
+    expect(result).toEqual({ session: created, delivery: { kind: "sent" } });
+    expect(terminal.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ agentKind: "codex", workspace: "/work" }),
+    );
+    expect(terminal.sendFirstMessage.mock.calls[0]![1].text).toContain("fix the parser");
+
+    refusal = "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.";
+    await expect(
+      bridge.handoffSession({ sourceSessionId: "terminal-1", targetAgentKind: "codex" }),
+    ).rejects.toThrow("터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.");
+    expect(terminal.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["refused", { kind: "not_executed", detail: "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요." }, "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.", false],
+    ["cut off while typing", { kind: "not_executed", detail: "broken pipe", uncertain: true }, "broken pipe", true],
+    ["rejected", new Error("the session ended"), "the session ended", true],
+  ] as const)("keeps the first message for Claude when it is %s", async (_why, outcome, detail, uncertain) => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => void stored.set(key, value),
+        removeItem: (key: string) => void stored.delete(key),
+        key: (index: number) => [...stored.keys()][index] ?? null,
+        get length() {
+          return stored.size;
+        },
+      },
+    });
+    const codex = {
+      id: "terminal-1",
+      title: "codex work",
+      workspace: "/work",
+      agentKind: "codex",
+      runtime: "herdr",
+      status: "idle",
+      surfaces: ["terminal"],
+    } as unknown as AgentSession;
+    const created = { ...codex, id: "terminal-9", agentKind: "claude" } as AgentSession;
+    const terminal = {
+      createSession: vi.fn(async () => created),
+      deleteSession: vi.fn(async () => undefined),
+      listSessions: vi.fn(async () => [codex]),
+      getTranscript: vi.fn(async () => [
+        { id: "m1", kind: "message", sessionId: "terminal-1", role: "user", content: "fix the parser", createdAt: "" },
+      ]),
+      sendFirstMessage: vi.fn(async (_sessionId: string, _input: { text: string }) => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      }),
+    };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { bridge } = await setup({ terminal: terminal as never });
+    try {
+      const result = await bridge.handoffSession({ sourceSessionId: "terminal-1", targetAgentKind: "claude" });
+      expect(result.delivery.kind).toBe("pending");
+      await vi.waitFor(() => expect(undeliveredMessage("terminal-9")).toBeDefined());
+      const sent = terminal.sendFirstMessage.mock.calls[0]![1].text;
+      expect(undeliveredMessage("terminal-9")).toEqual({ text: sent, detail, uncertain, inDraft: true });
+      expect(readStoredDraft("terminal-9")?.text).toBe(sent);
+      expect(terminal.sendFirstMessage).toHaveBeenCalledTimes(1);
+      expect(terminal.deleteSession).not.toHaveBeenCalled();
+    } finally {
+      forgetUndeliveredMessage("terminal-9");
+      logged.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("explains that omp cannot retry at once and reports the capability as off", async () => {
     const { bridge } = await setup();
     const session = await createSession(bridge);
@@ -1672,6 +1830,37 @@ describe("TauriGjcBridge parity", () => {
   });
 });
 
+describe("TauriGjcBridge read worker sandbox", () => {
+  const worker = (access: "read" | "write") =>
+    ({ title: "w", workspace: "/work", runtime: "omp-rpc", agentKind: "omp", delegation: { access } }) as CreateSessionInput;
+  const sandboxed = () => mocks.startNativeSession.mock.calls.map((call) => call[6]);
+  const started = (id: string) => mocks.startNativeSession.mockResolvedValueOnce({ id, cwd: "/work", model: "m" });
+
+  it("starts only a read worker's omp in the sandbox, also on a fork and on the next start", async () => {
+    mocks.callNativeRpc.mockImplementation(async (sessionId: string, value: { type: string }) =>
+      value.type === "get_state" ? { success: true, data: { sessionFile: `/s/${sessionId}.jsonl` } } : { success: true, data: {} },
+    );
+    const { bridge } = await setup();
+    started("r1");
+    await bridge.createSession(worker("read"));
+    started("w1");
+    await bridge.createSession(worker("write"));
+    started("p1");
+    await createSession(bridge);
+    expect(sandboxed()).toEqual(["/work", undefined, undefined]);
+
+    started("f1");
+    await bridge.forkSession({ sourceSessionId: "r1" });
+    expect(sandboxed().at(-1)).toBe("/work");
+
+    nativeEvent({ kind: "exited", sessionId: "r1", code: null });
+    started("r1");
+    await bridge.sendMessage("r1", input("again"));
+    expect(sandboxed()).toHaveLength(5);
+    expect(sandboxed().at(-1)).toBe("/work");
+  });
+});
+
 describe("TauriGjcBridge Antigravity routing", () => {
   const AGY = "agy-00000000-0000-4000-8000-000000000001";
   const agyRow = { id: AGY, title: "agy chat", workspace: "/work", runtime: "antigravity-acp", agentKind: "antigravity", status: "idle", updatedAtMs: 5 } as unknown as AgentSession;
@@ -1696,10 +1885,20 @@ describe("TauriGjcBridge Antigravity routing", () => {
       refreshSessionContext: vi.fn(async () => undefined),
       prewarm: vi.fn(async () => undefined),
       dispose: vi.fn(),
+      stopReader: vi.fn(async () => true),
     };
     const { bridge } = await setup({ acpStore, acp: acp as never });
     return { bridge, acp };
   }
+
+  it("ends an ACP session's own process and leaves omp sessions to their adapter", async () => {
+    const { bridge, acp } = await acpSetup();
+    await createSession(bridge);
+    await expect(bridge.stopSessionProcess(AGY)).resolves.toBe(true);
+    expect(acp.stopReader).toHaveBeenCalledWith(AGY);
+    await expect(bridge.stopSessionProcess("n1")).resolves.toBe(false);
+    expect(acp.stopReader).toHaveBeenCalledTimes(1);
+  });
 
   it("creates, lists, messages and deletes Antigravity chats through the ACP runtime", async () => {
     const { bridge, acp } = await acpSetup();
@@ -1739,6 +1938,19 @@ describe("TauriGjcBridge Antigravity routing", () => {
     await bridge.resolveToolCall(`${AGY}:call-1`, { optionId: "allow-once" });
     expect(mocks.confirm).toHaveBeenLastCalledWith("이 도구 실행을 허용할까요?", "Allow once");
     expect(acp.resolveToolCall).toHaveBeenCalledWith(`${AGY}:call-1`, { optionId: "allow-once" });
+  });
+
+  it("lets a paired phone allow one Antigravity call without the Mac prompt", async () => {
+    const { bridge, acp } = await acpSetup();
+    mocks.confirm.mockClear();
+    acp.toolDecisionInfo.mockReturnValueOnce({ name: "Allow once", requiresConfirmation: true, once: true } as never);
+    await bridge.resolveToolCall(`${AGY}:call-1`, { optionId: "allow-once" }, "remote");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(acp.resolveToolCall).toHaveBeenCalledTimes(1);
+    acp.toolDecisionInfo.mockReturnValueOnce({ name: "Always allow", requiresConfirmation: true, once: false } as never);
+    mocks.confirm.mockResolvedValueOnce(false);
+    await expect(bridge.resolveToolCall(`${AGY}:call-1`, { optionId: "allow-always" }, "remote")).rejects.toThrow("Operation cancelled");
+    expect(acp.resolveToolCall).toHaveBeenCalledTimes(1);
   });
 
   it("hands an omp chat over to a new Antigravity chat", async () => {

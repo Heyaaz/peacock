@@ -205,6 +205,20 @@
   color: var(--danger);
   font-size: 11px;
 }
+.approval-dock .approval-dock-path {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.approval-dock-note {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.approval-dock--trust .approval-dock-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 @media (max-width: 560px) {
   .approval-dock-head {
     flex-wrap: wrap;
@@ -241,4 +255,14 @@
   .approval-dock {
     box-shadow: none;
   }
+}
+.terminal-approval-dock {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 6px 12px 8px;
+}
+.terminal-approval-dock > .approval-dock {
+  align-self: stretch;
 }

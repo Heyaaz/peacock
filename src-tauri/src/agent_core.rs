@@ -23,6 +23,7 @@ async fn git(workspace: &Path, args: &[&str], index_file: Option<&Path>) -> Resu
     let program = crate::native_ops::find_executable("git").ok_or_else(|| "git executable not found".to_string())?;
     let mut command = Command::new(program);
     command
+        .args(["-c", "core.hooksPath=/dev/null"])
         .arg("-C")
         .arg(workspace)
         .args(args)
@@ -597,6 +598,33 @@ mod tests {
         assert_eq!(turn_snapshot(&plain).await.unwrap()["reason"], "not-git");
         let _ = fs::remove_dir_all(repo);
         let _ = fs::remove_dir_all(plain);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn snapshot_git_runs_no_repository_hooks() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = scratch("turn-hooks");
+        let run = |args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap()
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "t"]);
+        let hooks = repo.join(".git").join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        run(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-qm", "init"]);
+        let marker = repo.join(".git").join("hook-ran");
+        let hook = hooks.join("post-index-change");
+        fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(repo.join("b.txt"), "new\n").unwrap();
+        assert_eq!(turn_snapshot(&repo).await.unwrap()["kind"], "tree");
+        assert!(!marker.exists());
+        let _ = fs::remove_dir_all(repo);
     }
 
     #[test]

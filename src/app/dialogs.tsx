@@ -22,6 +22,7 @@ import { ANTIGRAVITY_MODES, CLAUDE_PERMISSION_MODES, OMP_APPROVAL_MODES, type Ag
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
 import type { RemoteSessionRoot } from "../../shared/remote-mobile";
+import type { RemoteStartableAgent } from "../../shared/remote-agents";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import {
   FileSearch,
@@ -60,6 +61,7 @@ export interface NewSessionInput {
   workLink?: SessionWorkLink;
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
+  orchestrator?: boolean;
 }
 
 export interface NewSessionDialogProps {
@@ -68,7 +70,9 @@ export interface NewSessionDialogProps {
   choice?: NewSessionChoice;
   agentDefaults?: AgentPreferencesMap;
   terminalSessions?: boolean;
+  offersOrchestrator?: boolean;
   loadWorkspaceChoices?: () => Promise<RemoteSessionRoot[]>;
+  loadAgentChoices?: () => Promise<RemoteStartableAgent[] | null>;
   onCancel: () => void;
   onCreate: (input: NewSessionInput) => void | Promise<void>;
 }
@@ -86,7 +90,9 @@ export function NewSessionDialog({
   choice,
   agentDefaults = {},
   terminalSessions = false,
+  offersOrchestrator = false,
   loadWorkspaceChoices,
+  loadAgentChoices,
   onCancel,
   onCreate,
 }: NewSessionDialogProps) {
@@ -101,9 +107,14 @@ export function NewSessionDialog({
         prefill.workLink ||
         prefill.mainCheckout),
   );
-  const canPick = !gjcOnly && terminalSessions && typeof terminalBridge?.listAgents === "function";
+  const fromHost = loadAgentChoices !== undefined;
+  const [hostAgents, setHostAgents] = useState<RemoteStartableAgent[] | null | undefined>(undefined);
+  const canPick =
+    !gjcOnly &&
+    (fromHost ? hostAgents !== null : terminalSessions && typeof terminalBridge?.listAgents === "function");
+  const awaitingAgents = fromHost && canPick && hostAgents === undefined;
   const [agents, setAgents] = useState<AgentAvailability[]>([]);
-  const [agentKind, setAgentKind] = useState<AgentKindId>(!canPick ? "gjc" : (choice?.agentKind ?? "gjc"));
+  const [agentKind, setAgentKind] = useState<AgentKindId>(!canPick || fromHost ? "gjc" : (choice?.agentKind ?? "gjc"));
   const [surface, setSurface] = useState<SessionSurface>(choice?.surface ?? "chat");
   const [permissionMode, setPermissionMode] = useState<string>(
     choice ? (agentDefaults[choice.agentKind]?.launch?.permissionMode ?? "") : "",
@@ -127,6 +138,7 @@ export function NewSessionDialog({
   const [workspaceError, setWorkspaceError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [orchestrator, setOrchestrator] = useState(false);
   const [inspection, setInspection] = useState<
     { workspace: string; info: WorkspaceInspection } | undefined
   >(undefined);
@@ -174,7 +186,32 @@ export function NewSessionDialog({
   }, [workspace, settingsBridge]);
 
   useEffect(() => {
-    if (!canPick) return;
+    if (!loadAgentChoices || gjcOnly) return;
+    let current = true;
+    loadAgentChoices().then(
+      (found) => {
+        if (!current) return;
+        if (!found?.length) {
+          setHostAgents(null);
+          return;
+        }
+        setHostAgents(found);
+        setAgents(found);
+        const next = initialAgent(found, choice);
+        chooseAgent(next, choice, found.find((agent) => agent.id === next)?.surface);
+      },
+      () => {
+        if (current) setHostAgents(null);
+      },
+    );
+    return () => {
+      current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadAgentChoices, gjcOnly]);
+
+  useEffect(() => {
+    if (!canPick || fromHost) return;
     let current = true;
     terminalBridge!.listAgents().then(
       (found) => {
@@ -190,10 +227,15 @@ export function NewSessionDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canPick, terminalBridge]);
 
-  function chooseAgent(next: AgentKindId, remembered?: NewSessionChoice): void {
+  function chooseAgent(next: AgentKindId, remembered?: NewSessionChoice, fixed?: SessionSurface): void {
     setAgentKind(next);
     const entry = agentCatalogEntry(next);
-    setSurface(remembered?.agentKind === next && entry.surfaces.includes(remembered.surface) ? remembered.surface : entry.defaultSurface);
+    setSurface(
+      fixed ??
+        (remembered?.agentKind === next && entry.surfaces.includes(remembered.surface)
+          ? remembered.surface
+          : entry.defaultSurface),
+    );
     setPermissionMode(agentDefaults[next]?.launch?.permissionMode ?? "");
   }
 
@@ -207,6 +249,13 @@ export function NewSessionDialog({
     (info?.git === true || isolation === "worktree" || prefill?.mainCheckout === true);
   const agentEntry = agentCatalogEntry(agentKind);
   const modes = permissionModes(agentKind);
+  const orchestratorShown =
+    offersOrchestrator &&
+    (agentKind === "claude" ||
+      agentKind === "codex" ||
+      agentKind === "gjc" ||
+      (agentKind === "antigravity" && surface === "chat"));
+  const orchestratorChoice = orchestratorShown && orchestrator ? { orchestrator: true } : {};
 
   function cancel(): void {
     const tokens = images.flatMap((image) => (image.token ? [image.token] : []));
@@ -238,7 +287,7 @@ export function NewSessionDialog({
   }
 
   function create(): void {
-    if (!workspace) return;
+    if (!workspace || awaitingAgents) return;
     const trimmedTitle = title.trim();
     const branch = worktreeBranch.trim() || undefined;
     if (terminal) {
@@ -246,7 +295,9 @@ export function NewSessionDialog({
       setSubmitError("");
       setSubmitting(true);
       const { permissionMode: _default, ...defaults } = agentDefaults[agentKind]?.launch ?? {};
-      const launch: AgentLaunchOptions = { ...defaults, ...(permissionMode ? { permissionMode } : {}) };
+      const launch: AgentLaunchOptions = fromHost
+        ? {}
+        : { ...defaults, ...(permissionMode ? { permissionMode } : {}) };
       void Promise.resolve(
         onCreate({
           title:
@@ -259,6 +310,7 @@ export function NewSessionDialog({
           surface,
           ...(Object.keys(launch).length > 0 ? { launch } : {}),
           ...(isolation === "worktree" ? { isolation, ...(branch ? { worktreeBranch: branch } : {}) } : {}),
+          ...orchestratorChoice,
           remember: true,
         }),
       )
@@ -287,6 +339,7 @@ export function NewSessionDialog({
       ...(prefill?.workLink ? { workLink: prefill.workLink } : {}),
       initialPrompt: prefill?.prompt?.trim() || undefined,
       initialImages: images.length > 0 ? images : undefined,
+      ...orchestratorChoice,
       ...(canPick && !prefill ? { remember: true } : {}),
     });
   }
@@ -332,7 +385,9 @@ export function NewSessionDialog({
                   value={agent.id}
                   checked={agentKind === agent.id}
                   disabled={!agent.installed}
-                  onChange={() => chooseAgent(agent.id)}
+                  onChange={() =>
+                    chooseAgent(agent.id, undefined, hostAgents?.find((entry) => entry.id === agent.id)?.surface)
+                  }
                 />{" "}
                 <AgentMark agentKind={agent.id} size={15} />
                 {agent.id === "shell" ? t("셸") : agent.name}
@@ -345,7 +400,7 @@ export function NewSessionDialog({
             ))}
           </fieldset>
         )}
-        {terminal && agentEntry.surfaces.length > 1 && (
+        {terminal && !fromHost && agentEntry.surfaces.length > 1 && (
           <div className="session-kind-switch" role="group" aria-label={t("처음 열 화면")}>
             {agentEntry.surfaces.map((option) => (
               <button
@@ -367,7 +422,7 @@ export function NewSessionDialog({
             onChange={(event) => setTitle(event.target.value)}
           />
         </label>
-        {terminal && modes.length > 0 && (
+        {terminal && !fromHost && modes.length > 0 && (
           <div className="new-session-field">
             <span>{t("승인 방식")}</span>
             <Dropdown
@@ -414,6 +469,21 @@ export function NewSessionDialog({
                   {t("이 폴더는 저장소의 기본 작업 폴더입니다. 커밋하지 않은 변경이 있으면 세션의 수정과 섞입니다. 따로 두려면 별도 복사본을 고르세요.")}
                 </p>
               )}
+          </fieldset>
+        )}
+        {orchestratorShown && (
+          <fieldset className="isolation-options">
+            <label>
+              <input
+                type="checkbox"
+                checked={orchestrator}
+                aria-describedby="new-session-orchestrator-note"
+                onChange={(event) => setOrchestrator(event.target.checked)}
+              />{" "}
+              {t("오케스트레이터")} </label>
+            <small id="new-session-orchestrator-note" className="new-session-field__note">
+              {t("다른 에이전트에게 작업을 맡길 수 있음")}
+            </small>
           </fieldset>
         )}
         {hostChoosesFolder ? (
@@ -504,7 +574,7 @@ export function NewSessionDialog({
             <button
               type="submit"
               className="button-primary"
-              disabled={!workspace || submitting}
+              disabled={!workspace || submitting || awaitingAgents}
             >
               <Plus size={15} /> {t("세션 시작")}{" "}
             </button>

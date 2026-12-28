@@ -65,6 +65,7 @@ export async function startNativeSession(
   launch?: AgentLaunchOptions,
   modelPreset?: string | null,
   executable?: string | null,
+  readOnly?: string,
 ): Promise<NativeSession> {
   const raw = await invoke<unknown>("native_start", {
     cwd,
@@ -74,6 +75,7 @@ export async function startNativeSession(
     model: launch?.model ?? null,
     ...(modelPreset ? { modelPreset } : {}),
     ...(executable ? { executable } : {}),
+    ...(readOnly ? { readOnly } : {}),
   });
   const session = parseNativeSession(raw);
   if (!session) throw new Error("native_start returned an invalid session");

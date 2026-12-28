@@ -7,6 +7,8 @@ import type {
   TranscriptPage,
   TranscriptPageRequest,
   ToolDecision,
+  TrustAnswer,
+  TrustDecision,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract.js";
 import type { ModelUsageReport } from "../../shared/model-usage.js";
@@ -24,6 +26,8 @@ import {
   type RemoteStreamFrame,
   type RemoteTerminalScreen,
 } from "../../shared/remote-protocol.js";
+import { parseRemoteDelegations, type RemoteDelegationSnapshot } from "../../shared/remote-delegation.js";
+import { parseRemoteStartableAgents, type RemoteStartableAgent } from "../../shared/remote-agents.js";
 import type {
   RemoteSessionRoot,
   SessionDirectoryListing,
@@ -156,6 +160,7 @@ export interface RemoteClientOptions {
   onResync?: () => void;
   onEvent?: (event: AgentEvent) => void;
   onTerminalsChanged?: () => void;
+  onDelegations?: (snapshot: RemoteDelegationSnapshot) => void;
   now?: () => number;
   reconnect?: ReconnectOptions;
   requestTimeoutMs?: number;
@@ -172,6 +177,7 @@ export interface RemoteCreateSessionRequest {
   runtime: AgentSession["runtime"];
   agentKind?: AgentSession["agentKind"];
   modelPreset?: string;
+  orchestrator?: boolean;
 }
 
 const STABLE_STREAM_MS = 30_000;
@@ -672,8 +678,34 @@ export class RemoteClient {
   }
 
 
+  async delegations(): Promise<RemoteDelegationSnapshot | null | undefined> {
+    try {
+      const result = await this.readResult<unknown>(REMOTE_API.delegations);
+      return result === null ? null : parseRemoteDelegations(result);
+    } catch (error) {
+      return error instanceof RemoteRequestError && error.status === 404 ? null : undefined;
+    }
+  }
+
+  setAutoWake(sessionId: string, enabled: boolean) {
+    return this.control<void>(REMOTE_API.autoWake(sessionId), { enabled });
+  }
+
+  answerTrust(sessionId: string, promptId: string, decision: TrustDecision) {
+    return this.control<TrustAnswer>(REMOTE_API.trust(sessionId), { promptId, decision });
+  }
+
   sessionRoots() {
     return this.readResult<RemoteSessionRoot[]>(REMOTE_API.sessionRoots);
+  }
+
+  async agents(): Promise<RemoteStartableAgent[] | null> {
+    try {
+      return parseRemoteStartableAgents(await this.readResult<unknown>(REMOTE_API.agents));
+    } catch (error) {
+      if (error instanceof RemoteRequestError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   createSession(input: RemoteCreateSessionRequest) {
@@ -928,7 +960,14 @@ export class RemoteClient {
           this.lastSeq === undefined
             ? payload.seq
             : Math.max(this.lastSeq, payload.seq);
-      if (payload?.event) this.options.onEvent?.(payload.event);
+      const event = payload?.event;
+      if (!event) return;
+      if (event.type === "delegations.updated") {
+        const snapshot = parseRemoteDelegations(event.delegations);
+        if (snapshot) this.options.onDelegations?.(snapshot);
+        return;
+      }
+      this.options.onEvent?.(event);
     }
   }
 

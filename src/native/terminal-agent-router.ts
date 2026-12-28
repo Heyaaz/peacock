@@ -5,6 +5,7 @@ import type {
   DiffSnapshot,
   MessageInput,
   ToolDecision,
+  ToolDecisionOrigin,
 } from "../../shared/agent-contract";
 import type { DiffScope } from "../../shared/turn-diff";
 import type { PullRequestInput } from "../../shared/pull-request";
@@ -15,7 +16,7 @@ type Method = (...args: never[]) => unknown;
 
 export interface TerminalAgentRoutable {
   watchTranscripts(sessionIds: readonly string[]): void;
-  resolveToolCall(toolId: string, decision: ToolDecision): Promise<void>;
+  resolveToolCall(toolId: string, decision: ToolDecision, origin?: ToolDecisionOrigin): Promise<void>;
   onEvent(listener: (event: AgentEvent) => void): () => void;
 }
 
@@ -61,10 +62,12 @@ export function routeTerminalAgents<T extends TerminalAgentRoutable>(bridge: T, 
     agents.watchTranscripts(ids.filter((sessionId) => isTerminalSessionId(sessionId)));
     bridge.watchTranscripts(ids.filter((sessionId) => !isTerminalSessionId(sessionId)));
   };
-  const resolveToolCall = (toolId: string, decision: ToolDecision): Promise<void> =>
-    agents.sessionOfTool(toolId) !== undefined
-      ? agents.resolveToolCall(toolId, decision)
-      : bridge.resolveToolCall(toolId, decision);
+  const resolveToolCall = (toolId: string, decision: ToolDecision, origin?: ToolDecisionOrigin): Promise<void> => {
+    const from: [ToolDecisionOrigin?] = origin ? [origin] : [];
+    return agents.sessionOfTool(toolId) !== undefined
+      ? agents.resolveToolCall(toolId, decision, ...from)
+      : bridge.resolveToolCall(toolId, decision, ...from);
+  };
   const sessionOfTool = (toolId: string): string | undefined => {
     const terminal = agents.sessionOfTool(toolId);
     if (terminal !== undefined) return terminal;

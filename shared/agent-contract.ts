@@ -13,6 +13,7 @@ import type { DiffScope, TurnDiffState } from "./turn-diff.js";
 import type { GithubPullSummary } from "./repo-ipc.js";
 import type { HandoffResult, HandoffSessionInput } from "./provider-handoff.js";
 import type { ModelSettingsChange, ModelSettingsSnapshot } from "./model-settings.js";
+import type { DelegationRecord } from "./delegation.js";
 
 export type RuntimeKind = "gjc" | "hermes" | "herdr" | "omp-rpc" | "antigravity-acp";
 
@@ -137,6 +138,19 @@ export function capabilitiesOf(
 
 export type SessionStatus =
   "starting" | "idle" | "running" | "waiting" | "failed" | "unknown";
+
+export type TerminalStartup = "starting" | "needs-answer" | "failed" | "cancelled";
+
+export interface TrustPrompt {
+  id: string;
+  path: string;
+  repository?: true;
+  workspace?: string;
+}
+
+export type TrustDecision = "trust" | "cancel";
+
+export type TrustAnswer = "trusted" | "cancelled" | "stale" | "answer-on-host";
 
 export type ConnectionState =
   "connecting" | "connected" | "disconnected" | "error";
@@ -431,6 +445,9 @@ export interface AgentSession {
   surfaces?: SessionSurface[];
   capabilities?: Partial<SessionCapabilities>;
   liveStatus?: SessionLiveStatus;
+  orchestrator?: boolean;
+  terminalStartup?: TerminalStartup;
+  trustPrompt?: TrustPrompt;
 }
 
 export interface BackgroundJobSnapshot {
@@ -1047,6 +1064,20 @@ export interface CreateSessionInput {
   agentKind?: AgentKindId;
   surface?: SessionSurface;
   launch?: AgentLaunchOptions;
+  delegation?: SessionDelegation;
+  orchestrator?: boolean;
+}
+
+export interface DelegationBoard {
+  list(): DelegationRecord[];
+  onChanged(listener: (records: DelegationRecord[]) => void): () => void;
+  autoWake(conductorSessionId: string): boolean;
+  setAutoWake(conductorSessionId: string, enabled: boolean): Promise<void>;
+}
+
+export interface SessionDelegation {
+  access: "read" | "write";
+  worktree?: ManagedWorktree;
 }
 
 export interface WorktreePull {
@@ -1072,6 +1103,8 @@ export interface SessionTreeEntry {
   leafId?: string;
 }
 
+export type ToolDecisionOrigin = "remote";
+
 export interface ToolDecision {
   optionId: string;
   comment?: string;
@@ -1088,7 +1121,7 @@ export interface QueuedMessage {
 export type MessageDelivery =
   | "prompt"
   | "steer"
-  | { kind: "not_executed"; detail: string };
+  | { kind: "not_executed"; detail: string; uncertain?: true };
 
 export interface GoalSnapshot {
   enabled: boolean;
@@ -1167,6 +1200,7 @@ export interface SubagentSnapshot {
 export type GoalOperation = "pause" | "resume" | "complete" | "drop";
 
 export interface GjcDesktopBridge {
+  readonly delegations?: DelegationBoard;
   getConnection(): Promise<BackendConnection>;
   listSessions(): Promise<AgentSession[]>;
   createSession(input: CreateSessionInput): Promise<AgentSession>;
@@ -1218,7 +1252,7 @@ export interface GjcDesktopBridge {
   steerSession(sessionId: string, input: MessageInput): Promise<MessageDelivery>;
   sendMessage(sessionId: string, input: MessageInput): Promise<MessageDelivery>;
   cancelRun(sessionId: string): Promise<void>;
-  resolveToolCall(toolId: string, decision: ToolDecision): Promise<void>;
+  resolveToolCall(toolId: string, decision: ToolDecision, origin?: ToolDecisionOrigin): Promise<void>;
   answerQuestion(
     sessionId: string,
     gateId: string,

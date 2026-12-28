@@ -56,6 +56,7 @@ function TerminalSessionPaneView({
   onOpenUrl,
   onOpenFilePath,
   extraPanel,
+  footer,
   splitEnabled = false,
 }: {
   session: AgentSession;
@@ -69,6 +70,7 @@ function TerminalSessionPaneView({
   onOpenUrl?: (url: string) => void;
   onOpenFilePath?: (filePath: string) => void;
   extraPanel?: ReactNode;
+  footer?: ReactNode;
   splitEnabled?: boolean;
   visible?: boolean;
 }) {
@@ -287,6 +289,7 @@ function TerminalSessionPaneView({
         {showPanel && panel}
         {extraPanel}
       </div>
+      {footer}
     </main>
   );
 }

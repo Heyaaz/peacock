@@ -90,7 +90,7 @@ export function handoffRuntimeFor(
   if (kind === "gjc") return "gjc";
   if (kind === "omp") return "omp-rpc";
   if (kind === "antigravity") return "antigravity-acp";
-  if (kind === "claude") return "herdr";
+  if (kind === "claude" || kind === "codex") return "herdr";
   throw new Error(`${agentCatalogEntry(kind).name} cannot receive a handoff`);
 }
 

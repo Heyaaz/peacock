@@ -96,17 +96,29 @@ async function submit(container: HTMLElement) {
 }
 
 describe("HandoffDialog", () => {
-  it("offers chat agents and Claude's terminal, never the source or Codex", async () => {
+  it("offers chat agents and Claude's terminal, never the source", async () => {
     const { container } = await open();
     const values = [...container.querySelectorAll<HTMLInputElement>('input[name="handoff-agent"]')].map(
       (input) => input.value,
     );
-    expect(values).toEqual(["claude", "omp", "antigravity"]);
+    expect(values).toEqual(["claude", "omp", "codex", "antigravity"]);
     expect(container.querySelector<HTMLInputElement>('input[name="handoff-agent"]:checked')?.value).toBe(
       "claude",
     );
     expect(container.textContent).toContain("재시도를 고쳐 주세요.");
     expect(container.textContent).toContain("터미널에서 시작합니다");
+  });
+
+  it("offers Codex's terminal and says how it starts", async () => {
+    const { container, handed } = await open({
+      agents: [...AGENTS, { id: "codex", name: "Codex", installed: true, binary: "/bin/codex" }],
+    });
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('input[value="codex"]')!.click();
+    });
+    expect(container.textContent).toContain("Codex는 터미널에서 시작합니다");
+    await submit(container);
+    expect(handed).toEqual(["codex"]);
   });
 
   it("hands over to the chosen agent", async () => {

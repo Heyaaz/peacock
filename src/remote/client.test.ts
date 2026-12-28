@@ -101,6 +101,119 @@ const snapshotBody = {
   server: { version: "0.1.0", time: new Date(0).toISOString(), workspace: "/tmp/ws", protocol: 1 },
 };
 
+const delegationRow = {
+  id: "dlg-1",
+  requestId: "dlg-1",
+  conductorSessionId: "c-1",
+  agent: "claude",
+  access: "read",
+  title: "작업",
+  state: "running",
+  createdAt: 1,
+  updatedAt: 1,
+  activityAt: 1,
+  seq: 1,
+  reportedSeq: 0,
+};
+
+describe("startable agents over the remote channel", () => {
+  const client = (routes: (call: Call) => Response | undefined) => {
+    const { calls, fetchImpl } = recorder(routes);
+    return { calls, instance: new RemoteClient({ baseUrl: "", storage: memoryStorage(TOKEN), fetchImpl }) };
+  };
+  const claude = { id: "claude", name: "Claude Code", installed: true, runtime: "herdr", surface: "terminal" };
+
+  it("reads the list from the host", async () => {
+    const { instance, calls } = client(() => jsonResponse(200, { result: [claude] }));
+    await expect(instance.agents()).resolves.toEqual([claude]);
+    expect(calls[0]!.url).toBe("/api/agents");
+    instance.dispose();
+  });
+
+  it("answers no list for an older Mac, and fails when a current one could not answer", async () => {
+    const missing = client(() => jsonResponse(404, { error: { code: "not-found", message: "Unknown endpoint" } }));
+    await expect(missing.instance.agents()).resolves.toBeNull();
+    const none = client(() => jsonResponse(200, { result: null }));
+    await expect(none.instance.agents()).resolves.toBeNull();
+    const failing = client(() => jsonResponse(502, { error: { code: "unavailable", message: "no" } }));
+    await expect(failing.instance.agents()).rejects.toThrow();
+    for (const each of [missing, none, failing]) each.instance.dispose();
+  });
+});
+
+describe("delegations over the remote channel", () => {
+  const client = (routes: (call: Call) => Response | undefined, extra: Record<string, unknown> = {}) => {
+    const { calls, fetchImpl } = recorder(routes);
+    return { calls, instance: new RemoteClient({ baseUrl: "", storage: memoryStorage(TOKEN), fetchImpl, ...extra }) };
+  };
+
+  it("reads the board from the host", async () => {
+    const { instance, calls } = client(() =>
+      jsonResponse(200, { result: { records: [delegationRow], autoWakeOff: ["c-1"] } }),
+    );
+    await expect(instance.delegations()).resolves.toEqual({ records: [delegationRow], autoWakeOff: ["c-1"] });
+    expect(calls[0]!.url).toBe("/api/delegations");
+    instance.dispose();
+  });
+
+  it("tells a host without the feature apart from a host that could not answer", async () => {
+    const missing = client(() => jsonResponse(404, { error: { code: "not-found", message: "Unknown endpoint" } }));
+    await expect(missing.instance.delegations()).resolves.toBeNull();
+    const none = client(() => jsonResponse(200, { result: null }));
+    await expect(none.instance.delegations()).resolves.toBeNull();
+    const failing = client(() => jsonResponse(502, { error: { code: "unavailable", message: "no" } }));
+    await expect(failing.instance.delegations()).resolves.toBeUndefined();
+    const nonsense = client(() => jsonResponse(200, { result: "?" }));
+    await expect(nonsense.instance.delegations()).resolves.toBeUndefined();
+    for (const each of [missing, none, failing, nonsense]) each.instance.dispose();
+  });
+
+  it("sends the auto wake switch as one deduplicated operation", async () => {
+    const { instance, calls } = client(() =>
+      jsonResponse(200, { operationId: "op-1", state: "completed", result: null, at: new Date(0).toISOString() }),
+    );
+    await instance.setAutoWake("c/1", false);
+    expect(calls[0]!.url).toBe("/api/sessions/c%2F1/auto-wake");
+    expect(calls[0]!.method).toBe("POST");
+    expect(calls[0]!.body).toMatchObject({ enabled: false, operationId: expect.stringMatching(/^op-/u) });
+    instance.dispose();
+  });
+
+  it("hands board updates from the stream to their own listener, not to the event listener", async () => {
+    const events: unknown[] = [];
+    const boards: unknown[] = [];
+    const frame = (seq: number, event: unknown) => `id: ${seq}\nevent: agent\ndata: ${JSON.stringify({ seq, event })}\n\n`;
+    const { instance } = client(
+      (call) => {
+        if (call.url.startsWith(REMOTE_API.events))
+          return streamResponse(
+            [
+              frame(1, { type: "delegations.updated", delegations: { records: [delegationRow], autoWakeOff: [] } }),
+              frame(2, { type: "session.deleted", sessionId: "s-9" }),
+            ],
+            { keepOpen: true },
+          );
+        return jsonResponse(200, snapshotBody);
+      },
+      { onEvent: (event: unknown) => events.push(event), onDelegations: (value: unknown) => boards.push(value) },
+    );
+    instance.startRealtime();
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events).toEqual([{ type: "session.deleted", sessionId: "s-9" }]);
+    expect(boards).toEqual([{ records: [delegationRow], autoWakeOff: [] }]);
+    instance.dispose();
+  });
+
+  it("asks for a conductor session only when told to", async () => {
+    const { instance, calls } = client(() =>
+      jsonResponse(200, { operationId: "op-1", state: "completed", result: {}, at: new Date(0).toISOString() }),
+    );
+    await instance.createSession({ workspace: "/w", runtime: "gjc", orchestrator: true });
+    expect(calls[0]!.body).toMatchObject({ input: { workspace: "/w", runtime: "gjc", orchestrator: true } });
+    instance.dispose();
+  });
+});
+
 describe("pairing code fragments", () => {
   it("accepts a scanned code and rejects anything else", () => {
     expect(readPairingCodeFromHash("#pair=abcd2345")).toBe("ABCD2345");
@@ -1157,5 +1270,19 @@ describe("files and search from a phone (design M6)", () => {
     expect(Object.fromEntries(queries[0]!)).toEqual({ q: "배포 로그", scope: "transcripts", limit: "40" });
     expect(Object.fromEntries(queries[1]!)).toEqual({ q: "배포", scope: "sessions" });
     client.dispose();
+  });
+});
+
+describe("folder trust over the remote channel", () => {
+  it("sends the card and the decision, and nothing else, as one deduplicated operation", async () => {
+    const { calls, fetchImpl } = recorder(() =>
+      jsonResponse(200, { operationId: "op-1", state: "completed", result: "trusted", at: new Date(0).toISOString() }),
+    );
+    const instance = new RemoteClient({ baseUrl: "", storage: memoryStorage(TOKEN), fetchImpl });
+    await expect(instance.answerTrust("a/1", "card-1", "trust")).resolves.toBe("trusted");
+    expect(calls[0]!.url).toBe("/api/sessions/a%2F1/trust");
+    expect(calls[0]!.method).toBe("POST");
+    expect(calls[0]!.body).toEqual({ promptId: "card-1", decision: "trust", operationId: expect.stringMatching(/^op-/u) });
+    instance.dispose();
   });
 });

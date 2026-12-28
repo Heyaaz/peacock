@@ -52,6 +52,8 @@ import { ALL_PROJECTS_ID } from "./project-model";
 import type { ProjectGroup } from "./project-model";
 import { sidebarToggleLabel } from "./sidebar-layout";
 import { sessionListModel } from "./sidebar-model";
+import { AutoWakeMenuItem } from "./auto-wake-switch";
+import type { SidebarDelegations } from "./use-delegations";
 import type {
   SessionFamilySummary,
   SessionGrouping,
@@ -60,6 +62,8 @@ import type {
   SessionSectionKind,
 } from "./sidebar-model";
 import { t, useLanguage } from "../i18n";
+
+const WIDE_MENU_WIDTH = 220;
 
 function stateDotKind(session: Pick<AgentSession, "status" | "phase">): string {
   if (session.phase === "compacting") return "compacting";
@@ -207,9 +211,12 @@ export interface SessionRowProps {
   compact?: boolean;
   hideSubtitle?: boolean;
   depth?: number;
+  branchEnd?: boolean;
   hidden?: number;
   hiddenSummary?: SessionFamilySummary | null;
   familyOpen?: boolean;
+  familyNoun?: string;
+  unreceived?: number;
   onToggleFamily?: () => void;
   onSelect: () => void;
   onContextMenu: (event: ReactMouseEvent) => void;
@@ -228,9 +235,12 @@ export function SessionRow({
   compact = false,
   hideSubtitle = false,
   depth = 0,
+  branchEnd = false,
   hidden = 0,
   hiddenSummary = null,
   familyOpen,
+  familyNoun,
+  unreceived = 0,
   onToggleFamily,
   onSelect,
   onContextMenu,
@@ -249,7 +259,7 @@ export function SessionRow({
     <div
       className={`session-row ${selected ? "is-selected" : ""} ${
         depth > 0 ? "session-row--nested" : ""
-      } ${isRemote ? "session-row--remote" : ""} ${
+      } ${branchEnd ? "session-row--branch-end" : ""} ${isRemote ? "session-row--remote" : ""} ${
         remoteOffline ? "is-remote-offline" : ""
       }`}
       role="button"
@@ -332,6 +342,12 @@ export function SessionRow({
               <span>{remoteLabel}</span>
             </span>
           )}
+          {unreceived > 0 && (
+            <>
+              <span className="session-row__unreceived">{t`받지 않은 결과 ${unreceived}`}</span>
+              {subtitleText && <span aria-hidden="true">·</span>}
+            </>
+          )}
           {subtitleText && (
             <span className="session-row__subtitle-text">{subtitleText}</span>
           )}
@@ -343,8 +359,8 @@ export function SessionRow({
             type="button"
             className="session-family-toggle"
             aria-expanded={familyOpen}
-            aria-label={familySummaryLabel(hidden, hiddenSummary)}
-            title={familySummaryLabel(hidden, hiddenSummary)}
+            aria-label={familySummaryLabel(hidden, hiddenSummary, familyNoun)}
+            title={familySummaryLabel(hidden, hiddenSummary, familyNoun)}
             onClick={(event) => {
               event.stopPropagation();
               onToggleFamily();
@@ -447,6 +463,7 @@ export interface SidebarProps {
   onDisconnectMachine?: (machineId: string) => void;
   onOpenRemoteFiles?: (machineId: string, machineName: string) => void;
   onToggleSidebar?: () => void;
+  delegations?: SidebarDelegations;
 }
 
 function SidebarView({
@@ -493,6 +510,7 @@ function SidebarView({
   onDisconnectMachine,
   onOpenRemoteFiles,
   onToggleSidebar,
+  delegations,
 }: SidebarProps) {
   useLanguage();
   const compact = useCompactSidebarLayout();
@@ -541,8 +559,9 @@ function SidebarView({
         parallelGroups,
         projectOf,
         collapsedProjects,
+        conductorOf: delegations?.conductorOf,
       }),
-    [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects],
+    [sessions, expandedGroups, collapsedFamilies, selectedId, parallelGroups, projectOf, collapsedProjects, delegations?.conductorOf],
   );
 
   const shortcutNumbers = new Map(
@@ -654,7 +673,11 @@ function SidebarView({
         onOpenRemoteFiles ||
         (machinesById.get(session.machineId!)?.status === "connected" ? onDisconnectMachine : onConnectMachine),
     );
+  const offersAutoWake = (session: AgentSession): boolean =>
+    Boolean(delegations?.setAutoWake) &&
+    (session.orchestrator === true || delegations!.conductors.has(session.id));
   const offersSessionMenu = (session: AgentSession): boolean =>
+    offersAutoWake(session) ||
     offersMachineActions(session) ||
     offersFork(session) ||
     offersResume(session) ||
@@ -705,9 +728,12 @@ function SidebarView({
         compact={compact}
         hideSubtitle={hideSubtitle}
         depth={node.depth}
+        branchEnd={node.branchEnd}
         hidden={node.hidden}
         hiddenSummary={node.hiddenSummary}
         familyOpen={!collapsedFamilies.has(session.id)}
+        familyNoun={node.workerFamily ? "Worker" : undefined}
+        unreceived={delegations?.unreceived.get(session.id)}
         onToggleFamily={
           node.familyHead ? () => toggleFamily(session.id) : undefined
         }
@@ -1184,8 +1210,16 @@ function SidebarView({
       </div>
       {contextMenu && (
         <div
-          className="session-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className={`session-context-menu${
+            contextMenu.kind === "session" && offersAutoWake(contextMenu.session) ? " session-context-menu--wide" : ""
+          }`}
+          style={{
+            left:
+              contextMenu.kind === "session" && offersAutoWake(contextMenu.session)
+                ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - WIDE_MENU_WIDTH - 8))
+                : contextMenu.x,
+            top: contextMenu.y,
+          }}
           onPointerDown={(event) => event.stopPropagation()}
         >
           {contextMenu.kind === "project" ? (
@@ -1211,6 +1245,13 @@ function SidebarView({
             </>
           ) : (
             <>
+              {offersAutoWake(contextMenu.session) && (
+                <AutoWakeMenuItem
+                  key={contextMenu.session.id}
+                  sessionId={contextMenu.session.id}
+                  delegations={delegations!}
+                />
+              )}
               {contextMenu.session.machineId && (
                 <>
                   {onOpenRemoteTerminal && (

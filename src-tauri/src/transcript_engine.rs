@@ -1829,6 +1829,596 @@ impl OmpTranscriptParser {
     }
 }
 
+const CODEX_SHELL_TOOLS: [&str; 6] = [
+    "exec_command",
+    "shell",
+    "shell_command",
+    "local_shell",
+    "container.exec",
+    "unified_exec",
+];
+
+fn codex_line_may_hold_row(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("{\"timestamp\":\"") else {
+        return true;
+    };
+    let Some(end) = rest.find('"') else {
+        return true;
+    };
+    let Some(mut rest) = rest[end + 1..].strip_prefix(',') else {
+        return true;
+    };
+    if let Some(ordinal) = rest.strip_prefix("\"ordinal\":") {
+        let digits = ordinal.bytes().take_while(u8::is_ascii_digit).count();
+        match ordinal[digits..].strip_prefix(',') {
+            Some(after) if digits > 0 => rest = after,
+            _ => return true,
+        }
+    }
+    let Some(kind) = rest.strip_prefix("\"type\":\"") else {
+        return true;
+    };
+    match kind.find('"') {
+        Some(end) => matches!(&kind[..end], "response_item" | "event_msg" | "compacted"),
+        None => true,
+    }
+}
+
+fn codex_shell_script(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => {
+            let parts: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            let flag = parts.get(1).is_some_and(|flag| {
+                flag.strip_prefix('-')
+                    .and_then(|rest| rest.strip_suffix('c'))
+                    .is_some_and(|middle| middle.bytes().all(|byte| byte.is_ascii_lowercase()))
+            });
+            if parts.len() >= 3 && flag {
+                parts[2].to_string()
+            } else {
+                parts.join(" ")
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn codex_patch_files(patch: &str) -> Vec<String> {
+    let mut files: Vec<String> = patch
+        .lines()
+        .filter_map(|line| {
+            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+                .iter()
+                .find_map(|prefix| line.strip_prefix(prefix))
+        })
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .collect();
+    files.sort();
+    files
+}
+
+fn codex_files_input(mut input: Map<String, Value>, files: Vec<String>) -> Map<String, Value> {
+    if let Some(first) = files.first() {
+        input.insert("file_path".into(), Value::String(first.clone()));
+        input.insert("files".into(), json!(files));
+    }
+    input
+}
+
+fn codex_input(key: &str, value: String) -> Map<String, Value> {
+    let mut input = Map::new();
+    input.insert(key.to_string(), Value::String(value));
+    input
+}
+
+fn codex_output_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(_)) => result_text(value),
+        Some(Value::Object(body)) => match body.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            content => result_text(content.or_else(|| body.get("body"))),
+        },
+        _ => String::new(),
+    }
+}
+
+fn codex_item_status(value: Option<&Value>) -> &'static str {
+    match value.and_then(Value::as_str) {
+        Some("failed") => "failed",
+        Some("declined") => "denied",
+        Some("in_progress") | Some("inProgress") => "running",
+        _ => "completed",
+    }
+}
+
+fn codex_refused(text: &str) -> bool {
+    let lowered = take_chars(text, 500).to_lowercase();
+    ["rejected by ", "denied by ", "declined by "].iter().any(|verb| {
+        lowered.contains(&format!("{verb}user")) || lowered.contains(&format!("{verb}the user"))
+    }) || lowered.contains("the user declined this tool call")
+}
+
+fn codex_pictures(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "[image]".to_string(),
+        many => format!("[{many} images]"),
+    }
+}
+
+fn codex_stamp(timestamp: Option<&Value>) -> &str {
+    timestamp.and_then(Value::as_str).unwrap_or("undefined")
+}
+
+struct CodexWrapper {
+    call_id: String,
+    input: String,
+    timestamp: Option<Value>,
+    nested: bool,
+}
+
+pub(crate) struct CodexTranscriptParser {
+    session_id: String,
+    rows: TranscriptRows,
+    pending: Vec<String>,
+    wrappers: Vec<CodexWrapper>,
+    prompts: Vec<String>,
+    saw_items: bool,
+    context_tokens: u64,
+}
+
+impl CodexTranscriptParser {
+    pub(crate) fn new(session_id: String) -> Self {
+        Self {
+            rows: TranscriptRows::new(session_id.clone()),
+            session_id,
+            pending: Vec::new(),
+            wrappers: Vec::new(),
+            prompts: Vec::new(),
+            saw_items: false,
+            context_tokens: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write(&mut self, text: &str) {
+        for line in text.split('\n') {
+            self.feed_line(line);
+        }
+    }
+
+    pub(crate) fn feed_line(&mut self, line: &str) {
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() || !codex_line_may_hold_row(line) {
+            return;
+        }
+        let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        self.fold(&entry);
+    }
+
+    pub(crate) fn items(&self) -> Vec<Value> {
+        self.rows.items()
+    }
+
+    fn fold(&mut self, entry: &Map<String, Value>) {
+        let empty = Map::new();
+        let payload = as_object(entry.get("payload")).unwrap_or(&empty);
+        let timestamp = entry.get("timestamp");
+        match entry.get("type").and_then(Value::as_str) {
+            Some("event_msg") => self.event(payload, timestamp),
+            Some("response_item") => self.response(payload, timestamp),
+            Some("compacted") => {
+                let id = self.rows.id(&format!("compact-{}", codex_stamp(timestamp)));
+                self.rows.put(json!({
+                    "id": id,
+                    "kind": "compaction",
+                    "sessionId": self.session_id,
+                    "tokensBefore": self.context_tokens,
+                    "summary": payload.get("message").and_then(Value::as_str).unwrap_or(""),
+                    "createdAt": clock_label(timestamp),
+                }));
+                self.context_tokens = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn put_tool(
+        &mut self,
+        id: String,
+        name: &str,
+        input: &Map<String, Value>,
+        timestamp: Option<&Value>,
+        status: &str,
+        output: &str,
+    ) {
+        let description = match input.get("files").and_then(Value::as_array) {
+            Some(files) => take_chars(&files.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "), 120),
+            None => tool_summary(name, input),
+        };
+        let mut row = tool_row(&self.session_id, id, name, input, description, timestamp);
+        row["status"] = json!(status);
+        if !output.is_empty() {
+            row["output"] = json!(bounded(output, MAX_TOOL_TEXT));
+        }
+        self.rows.put(row);
+    }
+
+    fn add_wrapper(&mut self, wrapper: CodexWrapper, status: &str, output: &str) {
+        let id = self.rows.id(&call_id_part(&wrapper.call_id));
+        let input = codex_input("code", wrapper.input);
+        self.put_tool(id.clone(), "exec", &input, wrapper.timestamp.as_ref(), status, output);
+        self.rows.update(&id, |row| {
+            row.insert("description".into(), json!("exec"));
+        });
+    }
+
+    fn settle(&mut self) {
+        for call_id in std::mem::take(&mut self.pending) {
+            let id = self.rows.id(&call_id_part(&call_id));
+            self.rows.update(&id, |row| {
+                if row.get("status").and_then(Value::as_str) == Some("running") {
+                    row.insert("status".into(), json!("cancelled"));
+                }
+            });
+        }
+        for wrapper in std::mem::take(&mut self.wrappers) {
+            if !wrapper.nested {
+                self.add_wrapper(wrapper, "cancelled", "");
+            }
+        }
+    }
+
+    fn push_prompt(&mut self, key: &str, text: String, timestamp: Option<&Value>) {
+        if text.is_empty() {
+            return;
+        }
+        let id = self.rows.id(key);
+        if !self.rows.has(&id) {
+            self.prompts.push(id.clone());
+        }
+        self.rows.put(message_row(&self.session_id, id, "user", text, timestamp));
+    }
+
+    fn put_item(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        input: Map<String, Value>,
+        status: &str,
+        output: &str,
+        timestamp: Option<&Value>,
+    ) {
+        let id = self.rows.id(&call_id_part(call_id));
+        if self.rows.has(&id) {
+            self.rows.update(&id, |row| {
+                row.insert("status".into(), json!(status));
+                if !output.is_empty() {
+                    row.insert("output".into(), json!(bounded(output, MAX_TOOL_TEXT)));
+                }
+            });
+            return;
+        }
+        for wrapper in &mut self.wrappers {
+            wrapper.nested = true;
+        }
+        self.put_tool(id, name, &input, timestamp, status, output);
+    }
+
+    fn roll_back(&mut self, turns: u64) {
+        if turns == 0 || self.prompts.is_empty() {
+            return;
+        }
+        let from = self.prompts[self.prompts.len().saturating_sub(turns as usize)].clone();
+        let items = self.rows.items();
+        let Some(at) = items
+            .iter()
+            .position(|item| item.get("id").and_then(Value::as_str) == Some(from.as_str()))
+        else {
+            return;
+        };
+        self.rows.clear();
+        for item in items.into_iter().take(at) {
+            self.rows.put(item);
+        }
+        let rows = &self.rows;
+        self.prompts.retain(|id| rows.has(id));
+        self.pending.clear();
+        self.wrappers.clear();
+    }
+
+    fn completed(&mut self, item: &Map<String, Value>, timestamp: Option<&Value>) {
+        self.saw_items = true;
+        let id = item.get("id").and_then(Value::as_str);
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "UserMessage" {
+            let content: &[Value] = item.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            let part_type = |part: &Value| part.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+            let text = content
+                .iter()
+                .filter(|part| part_type(part) == "text")
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let pictures = content
+                .iter()
+                .filter(|part| matches!(part_type(part).as_str(), "image" | "local_image"))
+                .count();
+            let shown = if text.trim().is_empty() { codex_pictures(pictures) } else { text };
+            let key = id.map(str::to_string).unwrap_or_else(|| format!("user-{}", codex_stamp(timestamp)));
+            self.push_prompt(&key, shown, timestamp);
+            return;
+        }
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
+        let status = codex_item_status(item.get("status"));
+        match kind {
+            "CommandExecution" => {
+                let input = codex_input("command", codex_shell_script(item.get("command")));
+                self.put_item(id, "Bash", input, status, text("aggregated_output"), timestamp);
+            }
+            "FileChange" => {
+                let mut files: Vec<String> = as_object(item.get("changes"))
+                    .map(|changes| changes.keys().cloned().collect())
+                    .unwrap_or_default();
+                files.sort();
+                self.put_item(id, "Edit", codex_files_input(Map::new(), files), status, text("stderr"), timestamp);
+            }
+            "McpToolCall" => {
+                let output = as_object(item.get("error"))
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| codex_output_text(item.get("result")));
+                let name = format!("mcp__{}__{}", text("server"), text("tool"));
+                let input = as_object(item.get("arguments")).cloned().unwrap_or_default();
+                self.put_item(id, &name, input, status, &output, timestamp);
+            }
+            "ImageView" => {
+                let input = codex_input("path", text("path").to_string());
+                self.put_item(id, "view_image", input, "completed", "", timestamp);
+            }
+            "WebSearch" => {
+                let input = codex_input("description", text("query").to_string());
+                self.put_item(id, "web_search", input, "completed", "", timestamp);
+            }
+            _ => {}
+        }
+    }
+
+    fn event(&mut self, payload: &Map<String, Value>, timestamp: Option<&Value>) {
+        match payload.get("type").and_then(Value::as_str) {
+            Some("item_completed") => {
+                if let Some(item) = as_object(payload.get("item")) {
+                    self.completed(item, timestamp);
+                }
+            }
+            Some("user_message") => {
+                if self.saw_items {
+                    return;
+                }
+                let count = |key: &str| payload.get(key).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+                let pictures = count("images") + count("local_images");
+                let text = payload.get("message").and_then(Value::as_str).unwrap_or("").to_string();
+                let shown = if text.trim().is_empty() { codex_pictures(pictures) } else { text };
+                let mut key = format!("user-{}", codex_stamp(timestamp));
+                let mut index = 2;
+                while self.rows.has(&self.rows.id(&key)) {
+                    key = format!("user-{}-{index}", codex_stamp(timestamp));
+                    index += 1;
+                }
+                self.push_prompt(&key, shown, timestamp);
+            }
+            Some("task_started") | Some("task_complete") => self.settle(),
+            Some("turn_aborted") => {
+                self.settle();
+                let reason = payload.get("reason").and_then(Value::as_str).unwrap_or("interrupted");
+                let content = if reason == "interrupted" {
+                    "[Request interrupted by user]"
+                } else {
+                    reason
+                };
+                let turn = payload.get("turn_id").and_then(Value::as_str).unwrap_or(codex_stamp(timestamp));
+                let id = self.rows.id(&format!("abort-{turn}"));
+                self.rows.put(notice_row(&self.session_id, id, "작업 취소됨", content.to_string(), "warning", timestamp));
+            }
+            Some("error") => {
+                let message = payload.get("message").and_then(Value::as_str).unwrap_or("").trim();
+                if !message.is_empty() {
+                    let id = self.rows.id(&format!("error-{}", codex_stamp(timestamp)));
+                    let content = bounded(message, MAX_TOOL_TEXT);
+                    self.rows.put(notice_row(&self.session_id, id, "Codex 오류", content, "warning", timestamp));
+                }
+            }
+            Some("token_count") => {
+                if let Some(total) = payload
+                    .get("info")
+                    .and_then(|info| info.get("last_token_usage"))
+                    .and_then(|usage| usage.get("total_tokens"))
+                    .and_then(Value::as_u64)
+                {
+                    self.context_tokens = total;
+                }
+            }
+            Some("thread_rolled_back") => {
+                self.roll_back(payload.get("num_turns").and_then(Value::as_u64).unwrap_or(0));
+            }
+            _ => {}
+        }
+    }
+
+    fn function_call(&mut self, payload: &Map<String, Value>, timestamp: Option<&Value>) {
+        let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
+        let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+        if call_id.is_empty() || name.is_empty() {
+            return;
+        }
+        let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
+        let custom = kind == "custom_tool_call";
+        let raw = first_str(&[payload.get("arguments"), payload.get("input")]).unwrap_or("");
+        if custom && name == "exec" {
+            self.wrappers.retain(|wrapper| wrapper.call_id != call_id);
+            self.wrappers.push(CodexWrapper {
+                call_id: call_id.to_string(),
+                input: raw.to_string(),
+                timestamp: timestamp.cloned(),
+                nested: false,
+            });
+            return;
+        }
+        let args = if custom {
+            Map::new()
+        } else {
+            serde_json::from_str::<Value>(raw)
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default()
+        };
+        let id = self.rows.id(&call_id_part(call_id));
+        if self.rows.has(&id) {
+            return;
+        }
+        if CODEX_SHELL_TOOLS.contains(&name) {
+            let command = args.get("cmd").filter(|value| !value.is_null()).or_else(|| args.get("command"));
+            let mut input = codex_input("command", codex_shell_script(command));
+            if let Some(justification) = args.get("justification").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                input.insert("description".into(), json!(justification));
+            }
+            self.put_tool(id, "Bash", &input, timestamp, "running", "");
+        } else if name == "apply_patch" {
+            let patch = first_str(&[args.get("input"), args.get("patch")])
+                .unwrap_or(if custom { raw } else { "" })
+                .to_string();
+            let files = codex_patch_files(&patch);
+            let input = codex_files_input(codex_input("command", patch), files);
+            self.put_tool(id, "Edit", &input, timestamp, "running", "");
+        } else {
+            let namespace = payload.get("namespace").and_then(Value::as_str).unwrap_or("");
+            let shown = if !namespace.is_empty() && !name.starts_with("mcp__") {
+                format!("{}__{name}", namespace.strip_suffix("__").unwrap_or(namespace))
+            } else {
+                name.to_string()
+            };
+            let input = if custom { codex_input("input", raw.to_string()) } else { args };
+            self.put_tool(id, &shown, &input, timestamp, "running", "");
+        }
+        self.pending.push(call_id.to_string());
+    }
+
+    fn call_output(&mut self, payload: &Map<String, Value>) {
+        let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
+        if call_id.is_empty() {
+            return;
+        }
+        let text = codex_output_text(payload.get("output"));
+        if let Some(at) = self.wrappers.iter().position(|wrapper| wrapper.call_id == call_id) {
+            let wrapper = self.wrappers.remove(at);
+            if !wrapper.nested {
+                let status = if text.starts_with("Script failed") { "failed" } else { "completed" };
+                self.add_wrapper(wrapper, status, &text);
+            }
+            return;
+        }
+        let id = self.rows.id(&call_id_part(call_id));
+        if !self.rows.has(&id) {
+            return;
+        }
+        self.pending.retain(|pending| pending != call_id);
+        let refused = codex_refused(&text);
+        let unsuccessful = payload
+            .get("output")
+            .and_then(|output| output.get("success"))
+            .and_then(Value::as_bool)
+            == Some(false);
+        self.rows.update(&id, |row| {
+            if row.get("status").and_then(Value::as_str) == Some("running") {
+                let status = if refused {
+                    "denied"
+                } else if unsuccessful {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                row.insert("status".into(), json!(status));
+            }
+            let held = row.get("output").and_then(Value::as_str).is_some_and(|output| !output.is_empty());
+            if !held && !text.is_empty() {
+                row.insert("output".into(), json!(bounded(&text, MAX_TOOL_TEXT)));
+            }
+        });
+    }
+
+    fn response(&mut self, payload: &Map<String, Value>, timestamp: Option<&Value>) {
+        let id = payload.get("id").and_then(Value::as_str);
+        match payload.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                if payload.get("role").and_then(Value::as_str) != Some("assistant") {
+                    return;
+                }
+                let Some(content) = payload.get("content").and_then(Value::as_array) else {
+                    return;
+                };
+                let text = content
+                    .iter()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("output_text"))
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect::<String>();
+                if !text.is_empty() {
+                    let key = id.map(str::to_string).unwrap_or_else(|| format!("assistant-{}", codex_stamp(timestamp)));
+                    let row_id = self.rows.id(&key);
+                    self.rows.put(message_row(&self.session_id, row_id, "assistant", text, timestamp));
+                }
+            }
+            Some("reasoning") => {
+                let text = payload
+                    .get("summary")
+                    .and_then(Value::as_array)
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(|part| part.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    })
+                    .unwrap_or_default();
+                if !text.trim().is_empty() {
+                    let key = id.map(str::to_string).unwrap_or_else(|| format!("reasoning-{}", codex_stamp(timestamp)));
+                    let row_id = self.rows.id(&key);
+                    self.rows.put(thought_row(&self.session_id, row_id, text, timestamp));
+                }
+            }
+            Some("function_call") | Some("custom_tool_call") => self.function_call(payload, timestamp),
+            Some("function_call_output") | Some("custom_tool_call_output") => self.call_output(payload),
+            Some("local_shell_call") => {
+                if let Some(call_id) = first_str(&[payload.get("call_id"), payload.get("id")]).filter(|value| !value.is_empty()) {
+                    let command = payload.get("action").and_then(|action| action.get("command"));
+                    let input = codex_input("command", codex_shell_script(command));
+                    let status = codex_item_status(payload.get("status"));
+                    self.put_item(call_id, "Bash", input, status, "", timestamp);
+                }
+            }
+            Some("web_search_call") => {
+                let query = payload
+                    .get("action")
+                    .and_then(|action| action.get("query"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let input = codex_input("description", query.to_string());
+                let key = id.map(str::to_string).unwrap_or_else(|| format!("search-{}", codex_stamp(timestamp)));
+                self.put_item(&key, "web_search", input, "completed", "", timestamp);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn inside(root: &Path, candidate: &Path) -> bool {
     candidate != root && candidate.starts_with(root)
 }
@@ -1889,14 +2479,15 @@ pub(crate) fn parse_claude_transcript_file(projects: &Path, path: &Path, session
 enum AnyParser {
     Claude(ClaudeTranscriptParser),
     Omp(OmpTranscriptParser),
+    Codex(CodexTranscriptParser),
 }
 
 impl AnyParser {
     fn new(format: &str, session_id: String) -> Self {
-        if format == "omp" {
-            Self::Omp(OmpTranscriptParser::new(session_id))
-        } else {
-            Self::Claude(ClaudeTranscriptParser::new(session_id))
+        match format {
+            "omp" => Self::Omp(OmpTranscriptParser::new(session_id)),
+            "codex" => Self::Codex(CodexTranscriptParser::new(session_id)),
+            _ => Self::Claude(ClaudeTranscriptParser::new(session_id)),
         }
     }
 
@@ -1904,13 +2495,14 @@ impl AnyParser {
         match self {
             Self::Claude(parser) => parser.feed_line(line),
             Self::Omp(parser) => parser.feed_line(line),
+            Self::Codex(parser) => parser.feed_line(line),
         }
     }
 
     fn cwd(&self) -> Option<&str> {
         match self {
             Self::Claude(parser) => parser.cwd(),
-            Self::Omp(_) => None,
+            Self::Omp(_) | Self::Codex(_) => None,
         }
     }
 
@@ -1918,6 +2510,7 @@ impl AnyParser {
         match self {
             Self::Claude(parser) => parser.items(),
             Self::Omp(parser) => parser.items(),
+            Self::Codex(parser) => parser.items(),
         }
     }
 }
@@ -2778,5 +3371,182 @@ mod tests {
         assert_eq!(around["lastId"], json!("s1:a20:0"));
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn codex(kind: &str, payload: Value) -> String {
+        line(json!({"timestamp": AT, "type": kind, "payload": payload}))
+    }
+
+    fn codex_event(payload: Value) -> String {
+        codex("event_msg", payload)
+    }
+
+    fn codex_response(payload: Value) -> String {
+        codex("response_item", payload)
+    }
+
+    fn codex_item(item: Value) -> String {
+        codex_event(json!({"type": "item_completed", "item": item}))
+    }
+
+    fn codex_line(kind: &str, payload: &str) -> String {
+        format!("{{\"timestamp\":\"{AT}\",\"type\":\"{kind}\",\"payload\":{payload}}}\n")
+    }
+
+    fn codex_said(role: &str, text: &str, id: Option<&str>) -> String {
+        let part = if role == "assistant" { "output_text" } else { "input_text" };
+        let mut payload = json!({"type": "message", "role": role, "content": [{"type": part, "text": text}]});
+        if let Some(id) = id {
+            payload["id"] = json!(id);
+        }
+        codex_response(payload)
+    }
+
+    fn codex_user(id: &str, text: &str) -> String {
+        codex_item(json!({"type": "UserMessage", "id": id, "content": [{"type": "text", "text": text, "text_elements": []}]}))
+    }
+
+    fn codex_call(call_id: &str, name: &str, args: Value) -> String {
+        codex_response(json!({"type": "function_call", "call_id": call_id, "name": name, "arguments": args.to_string()}))
+    }
+
+    fn codex_output(call_id: &str, value: &str) -> String {
+        codex_response(json!({"type": "function_call_output", "call_id": call_id, "output": value}))
+    }
+
+    fn codex_custom(call_id: &str, input: &str) -> String {
+        codex_response(json!({"type": "custom_tool_call", "call_id": call_id, "name": "exec", "input": input}))
+    }
+
+    fn codex_custom_output(call_id: &str, text: &str) -> String {
+        codex_response(json!({"type": "custom_tool_call_output", "call_id": call_id, "output": [{"type": "input_text", "text": text}]}))
+    }
+
+    fn codex_command(id: &str, script: &str, status: &str, output: &str) -> String {
+        let exit = if status == "completed" { 0 } else { 1 };
+        codex_item(json!({"type": "CommandExecution", "id": id, "command": ["/bin/zsh", "-lc", script], "aggregated_output": output, "exit_code": exit, "status": status}))
+    }
+
+    fn codex_turns() -> String {
+        [
+            codex_line("session_meta", &json!({"id": "thread-1", "cwd": "/work/demo", "base_instructions": {"text": "SYSTEM-SECRET"}}).to_string()),
+            codex_line("event_msg", &json!({"type": "task_started", "turn_id": "turn-1"}).to_string()),
+            codex_said("developer", "DEVELOPER-SECRET", None),
+            codex_said("user", "# AGENTS.md instructions for /work/demo\nAGENTS-SECRET", None),
+            codex_said("user", "<environment_context>ENV-SECRET</environment_context>", None),
+            codex("turn_context", json!({"turn_id": "turn-1", "cwd": "/work/demo"})),
+            codex("world_state", json!({"full": true, "state": {"note": "STATE-SECRET"}})),
+            codex_said("user", "List the files", None),
+            codex_user("u1", "List the files"),
+            codex_response(json!({"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "Plan the listing."}], "encrypted_content": "CIPHER-SECRET"})),
+            codex_item(json!({"type": "Reasoning", "id": "rs_1", "summary_text": ["Plan the listing."], "raw_content": []})),
+            codex_said("assistant", "Running ls.", Some("msg_1")),
+            codex_item(json!({"type": "AgentMessage", "id": "msg_1", "content": [{"type": "Text", "text": "Running ls."}]})),
+            codex_custom("call_1", "const r = await tools.exec_command({ cmd: \"ls\" })"),
+            codex_command("exec-1", "ls", "completed", "a.txt\n"),
+            codex_custom_output("call_1", "Script completed\nOutput:\na.txt"),
+            codex_custom("call_2", "text(1 + 1)"),
+            codex_custom_output("call_2", "2"),
+            codex_call("call_3", "exec_command", json!({"cmd": "cat a.txt"})),
+            codex_output("call_3", "hello"),
+            codex_item(json!({"type": "FileChange", "id": "exec-2", "changes": {"/work/demo/a.txt": {"type": "update"}}, "status": "completed"})),
+            codex_item(json!({"type": "McpToolCall", "id": "exec-3", "server": "docs", "tool": "search", "arguments": {"q": "x"}, "result": {"content": [{"type": "text", "text": "found"}]}, "status": "completed"})),
+            codex_said("assistant", "Two files.", Some("msg_2")),
+            codex_event(json!({"type": "token_count", "info": {"last_token_usage": {"total_tokens": 41234}}})),
+            codex_event(json!({"type": "task_complete", "turn_id": "turn-1", "last_agent_message": "Two files."})),
+            codex("compacted", json!({"message": "Summary of work", "replacement_history": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "HISTORY-SECRET"}]}]})),
+            codex_event(json!({"type": "task_started", "turn_id": "turn-2"})),
+            codex_user("u2", "Delete it"),
+            codex_call("call_4", "exec_command", json!({"cmd": "rm a.txt"})),
+            codex_event(json!({"type": "turn_aborted", "turn_id": "turn-2", "reason": "interrupted"})),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn codex_parser_matches_the_typescript_rows() {
+        let mut parser = CodexTranscriptParser::new("terminal-test".into());
+        parser.write(&codex_turns());
+        let items = parser.items();
+        let pairs: Vec<(String, String)> = items
+            .iter()
+            .map(|item| (item["id"].as_str().unwrap().to_string(), item["kind"].as_str().unwrap().to_string()))
+            .collect();
+        let expected: Vec<(String, String)> = [
+            ("u1", "message"),
+            ("rs_1", "thought"),
+            ("msg_1", "message"),
+            ("exec-1", "tool"),
+            ("call_2", "tool"),
+            ("call_3", "tool"),
+            ("exec-2", "tool"),
+            ("exec-3", "tool"),
+            ("msg_2", "message"),
+            ("compact-2026-11-24T06:23:32.153Z", "compaction"),
+            ("u2", "message"),
+            ("call_4", "tool"),
+            ("abort-turn-2", "notice"),
+        ]
+        .iter()
+        .map(|(id, kind)| (format!("terminal-test:{id}"), kind.to_string()))
+        .collect();
+        assert_eq!(pairs, expected);
+        assert_eq!(items[0]["content"], json!("List the files"));
+        assert_eq!(items[1]["content"], json!("Plan the listing."));
+        assert_eq!(items[2]["content"], json!("Running ls."));
+        assert_eq!(items[3]["name"], json!("bash"));
+        assert_eq!(items[3]["description"], json!("ls"));
+        assert_eq!(items[3]["status"], json!("completed"));
+        assert_eq!(items[3]["output"], json!("a.txt\n"));
+        assert_eq!(items[3]["command"], json!("{\n  \"command\": \"ls\"\n}"));
+        assert_eq!(items[4]["name"], json!("exec"));
+        assert_eq!(items[4]["output"], json!("2"));
+        assert_eq!(items[5]["description"], json!("cat a.txt"));
+        assert_eq!(items[5]["status"], json!("completed"));
+        assert_eq!(items[5]["output"], json!("hello"));
+        assert_eq!(items[6]["name"], json!("edit"));
+        assert_eq!(items[6]["targetPath"], json!("/work/demo/a.txt"));
+        assert_eq!(items[7]["name"], json!("mcp__docs__search"));
+        assert_eq!(items[7]["output"], json!("found"));
+        assert_eq!(items[9]["tokensBefore"], json!(41234));
+        assert_eq!(items[9]["summary"], json!("Summary of work"));
+        assert_eq!(items[11]["status"], json!("cancelled"));
+        assert_eq!(items[12]["title"], json!("작업 취소됨"));
+        assert_eq!(items[12]["content"], json!("[Request interrupted by user]"));
+        assert!(!serde_json::to_string(&items).unwrap().contains("SECRET"));
+    }
+
+    #[test]
+    fn codex_parser_reads_plain_user_events_rollbacks_and_declines() {
+        let mut parser = CodexTranscriptParser::new("s".into());
+        parser.write(&[
+            codex_said("user", "<environment_context>ENV-SECRET</environment_context>", None),
+            codex_event(json!({"type": "user_message", "message": "first"})),
+            codex_said("assistant", "one", Some("m1")),
+            codex_event(json!({"type": "user_message", "message": "second"})),
+            codex_said("assistant", "two", Some("m2")),
+            codex_event(json!({"type": "thread_rolled_back", "num_turns": 1})),
+            codex_event(json!({"type": "error", "message": "usage limit reached"})),
+        ]
+        .concat());
+        let items = parser.items();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["content"], json!("first"));
+        assert_eq!(items[1]["id"], json!("s:m1"));
+        assert_eq!(items[2]["title"], json!("Codex 오류"));
+        assert_eq!(items[2]["content"], json!("usage limit reached"));
+
+        let mut commands = CodexTranscriptParser::new("s".into());
+        commands.write(&[
+            codex_command("exec-9", "rm x", "declined", ""),
+            codex_command("exec-10", "false", "failed", "boom"),
+            codex_item(json!({"type": "UserMessage", "id": "p1", "content": [{"type": "local_image", "path": "/tmp/a.png"}]})),
+        ]
+        .concat());
+        let items = commands.items();
+        assert_eq!(items[0]["status"], json!("denied"));
+        assert_eq!(items[1]["status"], json!("failed"));
+        assert_eq!(items[1]["output"], json!("boom"));
+        assert_eq!(items[2]["content"], json!("[image]"));
     }
 }

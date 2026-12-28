@@ -111,9 +111,9 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     installDirs: ["~/.local/bin"],
     versionArgs: ["--version"],
     surfaces: ["terminal"],
-    transcript: false,
+    transcript: true,
     defaultSurface: "terminal",
-    capabilities: { ...none, git: true },
+    capabilities: terminalChat,
   },
   {
     id: "antigravity",

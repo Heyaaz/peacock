@@ -38,6 +38,16 @@ describe("NativeTurnBaselines", () => {
     expect((await baselines.diff("s1")).turn).toEqual({ state: "unavailable", reason: "too-large", detail: "untracked > 5000" });
   });
 
+  it("takes a baseline when a codex turn starts", async () => {
+    const snapshot = vi.fn().mockResolvedValue({ kind: "tree", tree: "a".repeat(40) });
+    const baselines = new NativeTurnBaselines({ snapshot, git: vi.fn(async () => "") });
+    const codex = session("idle", { agentKind: "codex", runtime: "herdr" });
+    baselines.seed([codex]);
+    baselines.observe(updated({ ...codex, status: "running" }));
+    await baselines.idle();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+  });
+
   it("does not track agents that cannot report a turn and forgets deleted sessions", async () => {
     const snapshot = vi.fn();
     const baselines = new NativeTurnBaselines({ snapshot, git: vi.fn() });

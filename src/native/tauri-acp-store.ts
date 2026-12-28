@@ -60,6 +60,8 @@ export interface AntigravityAcpSessionRecord {
   worktree?: ManagedWorktree;
   workLink?: SessionWorkLink;
   modelPreset?: string;
+  delegationAccess?: "read" | "write";
+  orchestrator?: boolean;
 }
 
 export interface NativeAcpStoreIo {
@@ -134,6 +136,8 @@ export class NativeAcpSessionStore {
     worktree?: ManagedWorktree;
     workLink?: SessionWorkLink;
     modelPreset?: string;
+    delegationAccess?: "read" | "write";
+    orchestrator?: boolean;
   }): AntigravityAcpSessionRecord {
     if (!this.loaded || this.readFailed)
       throw new Error(`${this.config.label} chats have not been loaded; refusing to overwrite them`);
@@ -161,6 +165,8 @@ export class NativeAcpSessionStore {
       ...(input.worktree ? { worktree: { ...input.worktree } } : {}),
       ...(input.workLink ? { workLink: { ...input.workLink } } : {}),
       ...(modelPreset ? { modelPreset } : {}),
+      ...(input.delegationAccess ? { delegationAccess: input.delegationAccess } : {}),
+      ...(input.orchestrator === true && !input.delegationAccess ? { orchestrator: true } : {}),
     };
     this.sessions = [session, ...this.sessions];
     this.write();
@@ -240,6 +246,8 @@ function parseRecord(
   const worktree = parseManagedWorktree(value.worktree);
   const workLink = parseSessionWorkLink(value.workLink);
   const modelPreset = safeModelPreset(value.modelPreset) ? value.modelPreset.trim() : undefined;
+  const delegationAccess =
+    value.delegationAccess === undefined ? undefined : value.delegationAccess === "write" ? "write" : "read";
   return [
     {
       id: value.id,
@@ -257,6 +265,8 @@ function parseRecord(
       ...(worktree ? { worktree } : {}),
       ...(workLink ? { workLink } : {}),
       ...(modelPreset ? { modelPreset } : {}),
+      ...(delegationAccess ? { delegationAccess } : {}),
+      ...(value.orchestrator === true && !delegationAccess ? { orchestrator: true } : {}),
     },
   ];
 }

@@ -52,6 +52,12 @@ describe("spawnTauriAcp", () => {
     expect(child.stdin?.write("late")).toBe(false);
   });
 
+  it("asks for the sandbox when the process may only read", async () => {
+    const h = harness();
+    await spawnTauriAcp("agy-r", "/work", { readOnly: "/work", invokeNative: h.invokeNative as never, listenEvents: h.listenEvents });
+    expect(h.calls[0]![1]).toMatchObject({ cwd: "/work", readOnly: "/work" });
+  });
+
   it("stops listening when agy cannot start", async () => {
     const h = harness(async () => {
       throw "agy missing";

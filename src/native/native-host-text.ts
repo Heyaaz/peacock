@@ -128,6 +128,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   [END_WORKFLOW_DETAIL]: "Its progress is cleared, and any response still running stops with it.",
   "끝내기": "End",
   "중계 서버 주소를 먼저 입력해 주세요.": "Enter a relay server address first.",
+  "[Peacock] 맡긴 위임이 끝났습니다: {0}. wait 도구로 결과를 받으세요.":
+    "[Peacock] Delegations finished: {0}. Collect the results with the wait tool.",
   ...Object.fromEntries(
     ENDABLE_WORKFLOWS.map((skill) => [
       endWorkflowMessage(skill),

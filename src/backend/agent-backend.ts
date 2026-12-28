@@ -27,11 +27,14 @@ import type {
 } from "../../shared/agent-contract";
 import type {
   ContextBreakdown,
+  DelegationBoard,
   ForkSessionInput,
   RuntimeModeId,
   SessionTreeEntry,
   SessionUsageStats,
   SubagentMessage,
+  TrustAnswer,
+  TrustDecision,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
@@ -53,6 +56,7 @@ import type {
 } from "../../shared/remote-mobile";
 import type { GlobalSearchResult } from "../../shared/productivity-ipc";
 import type { SessionSearchHit } from "../../shared/session-search";
+import type { RemoteStartableAgent } from "../../shared/remote-agents";
 
 export interface AgentBackend {
   readonly remoteAccess?: RemoteAccessBridge;
@@ -60,7 +64,9 @@ export interface AgentBackend {
   readonly unsupportedActions?: ReadonlySet<BackendAction>;
   readonly terminalSessions?: boolean;
   readonly handoffSessions?: boolean;
+  readonly delegations?: DelegationBoard;
   listSessionRoots?(): Promise<RemoteSessionRoot[]>;
+  listStartableAgents?(): Promise<RemoteStartableAgent[] | null>;
   listSessionFiles?(sessionId: string, directory: string): Promise<SessionDirectoryListing>;
   readSessionFile?(sessionId: string, path: string): Promise<SessionFileContent>;
   listMentionFiles?(sessionId: string): Promise<WorkspaceFileIndex>;
@@ -122,6 +128,7 @@ export interface AgentBackend {
     submission: QuestionSubmission,
     idempotencyKey: string,
   ): Promise<void>;
+  answerTrust?(sessionId: string, promptId: string, decision: TrustDecision): Promise<TrustAnswer>;
   markSessionRead(sessionId: string): Promise<void>;
   getDiff(sessionId: string, options?: { scope: DiffScope }): Promise<DiffSnapshot>;
   readArtifact(sessionId: string, artifactId: string): Promise<ArtifactContent>;

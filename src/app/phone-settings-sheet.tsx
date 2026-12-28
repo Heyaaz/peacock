@@ -1,9 +1,11 @@
 import { X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ToolViewMode } from "../../shared/agent-contract";
 import { setLanguageMode, t, useLanguageMode, type LanguageMode } from "../i18n";
 import { readStoredTheme, setThemeMode, type ThemeMode } from "../theme";
 import { PhonePushSetting } from "./phone-push-toggle";
+import { useAutoWake, type AutoWakeTarget } from "./use-auto-wake";
+import { ConnectionSwitch } from "./remote-access-panel";
 import "./phone-sheets.css";
 
 interface ChoiceOption<T extends string> {
@@ -43,16 +45,45 @@ function PhoneChoice<T extends string>({
   );
 }
 
+function SessionWakeRow({ title, ...target }: AutoWakeTarget & { title: string }) {
+  const { enabled, saving, error, change } = useAutoWake(target);
+  const labelId = useId();
+  return (
+    <div className="phone-settings-row phone-push">
+      <div className="phone-push__head">
+        <span className="phone-settings-row__label" id={labelId}>
+          {t("일꾼이 끝나면 자동으로 이어가기")}
+        </span>
+        <ConnectionSwitch
+          checked={enabled}
+          disabled={saving}
+          labelledBy={labelId}
+          onToggle={() => void change(!enabled)}
+          name="auto-wake"
+        />
+      </div>
+      <p className="phone-push__hint">{t`'${title}' 세션에만 적용되고 Mac에 저장됩니다.`}</p>
+      {error && (
+        <p className="phone-push__error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export interface PhoneSettingsSheetProps {
   toolViewMode: ToolViewMode;
   onToolViewModeChange: (mode: ToolViewMode) => void;
   onClose: () => void;
+  autoWake?: AutoWakeTarget & { title: string };
 }
 
 export function PhoneSettingsSheet({
   toolViewMode,
   onToolViewModeChange,
   onClose,
+  autoWake,
 }: PhoneSettingsSheetProps) {
   const languageMode = useLanguageMode();
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredTheme());
@@ -79,7 +110,11 @@ export function PhoneSettingsSheet({
         <header>
           <div>
             <h2>{t("이 기기 설정")}</h2>
-            <p>{t("이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.")}</p>
+            <p>
+              {autoWake
+                ? t("세션 설정을 뺀 나머지는 이 휴대폰에만 저장됩니다.")
+                : t("이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.")}
+            </p>
           </div>
           <button className="icon-button" type="button" aria-label={t("닫기")} onClick={onClose}>
             <X size={18} aria-hidden="true" />
@@ -124,6 +159,7 @@ export function PhoneSettingsSheet({
           onChange={onToolViewModeChange}
         />
         <PhonePushSetting />
+        {autoWake && <SessionWakeRow key={autoWake.sessionId} {...autoWake} />}
       </section>
     </div>
   );

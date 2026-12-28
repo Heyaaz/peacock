@@ -33,6 +33,7 @@ import {
 } from "./terminal-flow";
 import { TERMINAL_FONTS, TERMINAL_OPTIONS, terminalKeyAction } from "./terminal-ghostty";
 import { createCompositionAwareSender } from "./terminal-composition";
+import { followTerminalComposition } from "../native/terminal-agent-composer";
 import { attachTerminalFileInput } from "./terminal-paste";
 import { activateTerminalUrl } from "./terminal-links";
 import {
@@ -383,7 +384,11 @@ function XtermTerminalView({
       const keySender = createCompositionAwareSender(host, (data) => {
         if (!disposed) term.input(data);
       });
-      removeKeySender = () => keySender.dispose();
+      const stopFollowingComposition = followTerminalComposition(host, () => liveId);
+      removeKeySender = () => {
+        stopFollowingComposition();
+        keySender.dispose();
+      };
       term.attachCustomKeyEventHandler((event) => {
         const action = terminalKeyAction(event);
         if (!action) return true;

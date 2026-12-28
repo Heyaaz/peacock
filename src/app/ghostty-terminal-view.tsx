@@ -16,6 +16,7 @@ import { wideGlyphScaler } from "../doriterm/terminal/face-scales";
 import { GlyphWarmup } from "../doriterm/terminal/glyph-warmup";
 import { inputOrder } from "../doriterm/terminal/input-order";
 import { attachPreedit } from "../doriterm/terminal/preedit-overlay";
+import { followTerminalComposition } from "../native/terminal-agent-composer";
 import { attachTerminalFont, type TerminalFont } from "../doriterm/terminal/terminal-font";
 import {
   cellText,
@@ -429,7 +430,9 @@ export function GhosttyTerminalView({
 
       host.addEventListener("keydown", onKeyDown, true);
       host.addEventListener("click", onClick);
+      const stopFollowingComposition = followTerminalComposition(host, () => liveId);
       removeDomListeners = () => {
+        stopFollowingComposition();
         inputRef.current = null;
         fontRef.current = null;
         font.dispose();

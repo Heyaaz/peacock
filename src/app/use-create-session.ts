@@ -41,6 +41,7 @@ export function useCreateSession(
           ...(worktree && input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
           ...(input.agentKind ? { agentKind: input.agentKind } : {}),
           ...(input.launch ? { launch: input.launch } : {}),
+          ...(input.orchestrator ? { orchestrator: true } : {}),
           surface: choice.surface,
         };
         if (!worktree)
@@ -140,6 +141,7 @@ export function useCreateSession(
         ...(input.worktreeBranchExisting ? { worktreeBranchExisting: true } : {}),
         ...(input.worktreePull ? { worktreePull: input.worktreePull } : {}),
         ...(input.workLink ? { workLink: input.workLink } : {}),
+        ...(input.orchestrator ? { orchestrator: true } : {}),
       });
       pendingSessions.current.set(draftId, creation);
       void creation

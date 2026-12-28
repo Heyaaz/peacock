@@ -44,6 +44,7 @@ export interface AcpAvailability {
 
 export interface TauriAcpDeps {
   agent?: AcpAgentId;
+  readOnly?: string;
   invokeNative?: typeof invoke;
   listenEvents?: (handler: (payload: unknown) => void) => Promise<UnlistenFn>;
 }
@@ -211,10 +212,12 @@ export async function spawnTauriAcp(
   });
   child.attach(unlisten);
   try {
-    const payload =
-      deps.agent && deps.agent !== "antigravity"
-        ? { id, cwd, agent: deps.agent }
-        : { id, cwd };
+    const payload = {
+      id,
+      cwd,
+      ...(deps.agent && deps.agent !== "antigravity" ? { agent: deps.agent } : {}),
+      ...(deps.readOnly ? { readOnly: deps.readOnly } : {}),
+    };
     const started = await invokeNative<unknown>("native_acp_start", payload);
     const pid = started && typeof started === "object" ? (started as Record<string, unknown>).pid : undefined;
     child.pid = typeof pid === "number" ? pid : undefined;

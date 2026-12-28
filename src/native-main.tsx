@@ -181,6 +181,20 @@ const loaded = await settingsBridge.getPreferences().catch((error: unknown) => {
   return undefined;
 });
 setHostLanguage(loaded?.language ?? "ko");
+await import("./native/native-delegation-start")
+  .then(({ startNativeDelegation }) =>
+    startNativeDelegation({
+      bridge,
+      routed: routedBridge,
+      listAgents: () => terminalBridge.listAgents(),
+      terminal: async ({ composerInput }) =>
+        (await import("./native/terminal-delegation")).createTerminalDelegationAdapter({
+          terminal: terminalBridge,
+          composerInput,
+        }),
+    }),
+  )
+  .catch((error: unknown) => console.error("Delegation could not be started", error));
 const desktop = createDesktopRuntime({
   desktopIntegration: loaded?.desktopIntegration ?? DEFAULT_DESKTOP_INTEGRATION,
   listSessions: () => routedBridge.listSessions(),

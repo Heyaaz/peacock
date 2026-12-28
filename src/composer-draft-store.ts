@@ -244,13 +244,20 @@ export function createDraftSaver(
   const now = options.now ?? Date.now;
   let pending: { sessionId: string; content: DraftContent } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const listeners = new Set<(sessionId: string) => void>();
+
+  function changed(sessionId: string): void {
+    for (const listener of [...listeners]) listener(sessionId);
+  }
 
   function flush(): void {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     const write = pending;
     pending = undefined;
-    if (write) writeStoredDraft(write.sessionId, write.content, storage(), now());
+    if (!write) return;
+    writeStoredDraft(write.sessionId, write.content, storage(), now());
+    changed(write.sessionId);
   }
 
   return {
@@ -268,8 +275,16 @@ export function createDraftSaver(
         timer = undefined;
       }
       removeStoredDraft(sessionId, storage());
+      changed(sessionId);
     },
-    hasPending: (): boolean => pending !== undefined,
+    hasPending: (sessionId?: string): boolean =>
+      pending !== undefined && (sessionId === undefined || pending.sessionId === sessionId),
+    subscribe(listener: (sessionId: string) => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
 }
 
@@ -313,6 +328,50 @@ export function releaseUnrestoredAttachments(sessionId: string): boolean {
 export function discardDraft(sessionId: string): void {
   unrestored.delete(sessionId);
   draftSaver.discard(sessionId);
+}
+
+export interface UndeliveredMessage {
+  text: string;
+  detail: string;
+  uncertain: boolean;
+}
+
+const undelivered = new Map<string, UndeliveredMessage & { inDraft: boolean }>();
+const undeliveredListeners = new Set<(sessionId: string) => void>();
+
+function undeliveredChanged(sessionId: string): void {
+  for (const listener of [...undeliveredListeners]) listener(sessionId);
+}
+
+export function keepUndeliveredInDraft(sessionId: string): boolean {
+  const message = undelivered.get(sessionId);
+  if (!message || draftSaver.hasPending(sessionId) || readStoredDraft(sessionId)) return false;
+  draftSaver.save(sessionId, { text: message.text, pastes: [], attachments: [] });
+  draftSaver.flush();
+  message.inDraft = true;
+  return true;
+}
+
+export function returnUndeliveredMessage(sessionId: string, message: UndeliveredMessage): void {
+  undelivered.set(sessionId, { ...message, inDraft: false });
+  keepUndeliveredInDraft(sessionId);
+  undeliveredChanged(sessionId);
+}
+
+export function undeliveredMessage(sessionId: string): (UndeliveredMessage & { inDraft: boolean }) | undefined {
+  const message = undelivered.get(sessionId);
+  return message ? { ...message } : undefined;
+}
+
+export function forgetUndeliveredMessage(sessionId: string): void {
+  if (undelivered.delete(sessionId)) undeliveredChanged(sessionId);
+}
+
+export function subscribeUndeliveredMessages(listener: (sessionId: string) => void): () => void {
+  undeliveredListeners.add(listener);
+  return () => {
+    undeliveredListeners.delete(listener);
+  };
 }
 
 const claimed = new Set<string>();

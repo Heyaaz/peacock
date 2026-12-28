@@ -59,6 +59,7 @@ async function model(
   sessions: AgentSession[],
   machines: RemoteMachineSummary[],
   selectedProjectId: string = ALL_PROJECTS_ID,
+  conductorOf?: ReadonlyMap<string, string>,
 ): Promise<ProjectModel> {
   let latest: ProjectModel | undefined;
   function Probe() {
@@ -70,6 +71,7 @@ async function model(
       "project",
       new Set<string>(),
       machines,
+      conductorOf,
     );
     useEffect(() => {
       latest = current;
@@ -133,6 +135,16 @@ describe("useProjectModel remote session visibility", () => {
       "local-1",
       "rem-air",
     ]);
+  });
+
+  it("numbers the shortcuts the way the rows are drawn with a worker under its conductor", async () => {
+    const result = await model(
+      [session({ id: "worker", updatedAtMs: 3_000 }), session({ id: "other", updatedAtMs: 2_000 }), session({ id: "conductor" })],
+      [],
+      ALL_PROJECTS_ID,
+      new Map([["worker", "conductor"]]),
+    );
+    expect(result.shortcutSessions.map((entry) => entry.id)).toEqual(["conductor", "other"]);
   });
 
   it("falls back to all projects when the chosen remote project is hidden", async () => {

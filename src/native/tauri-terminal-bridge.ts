@@ -58,6 +58,15 @@ import {
 } from "./native-worktree";
 import { SessionWorktreeRemoval, discardNativeSessionWorktree } from "./native-session-worktree";
 import { readClaudeTerminalTranscript } from "./native-claude-transcript";
+import type { CodexHookListing } from "./terminal-agent-codex";
+import {
+  canConduct,
+  delegationOf,
+  orchestratorOf,
+  parseSessionDelegation,
+  type TerminalAgentRecord,
+  type TerminalSessionDelegationFields,
+} from "./terminal-agent-delegation";
 import { nativeSavePastedImage } from "./native-workspace-ops";
 import {
   TerminalAgentController,
@@ -65,9 +74,12 @@ import {
   type TerminalAgentGit,
   type TerminalHookPaths,
   type TerminalLaunchPlan,
+  type TerminalScreen,
 } from "./terminal-agent-controller";
 import type { TerminalCommandRules } from "./terminal-agent-approvals";
 import type { TranscriptChunk, TranscriptLocation } from "./terminal-agent-transcripts";
+import { renderScreenLines } from "./terminal-screen";
+import { typingBlocker } from "./terminal-trust-screen";
 import type { Channel, HcConnection } from "../../core/herdr-core/connection";
 import type { RemoteTerminalCreationContext } from "./tauri-mesh-bridge";
 
@@ -92,7 +104,7 @@ export interface TerminalDragDrop {
 
 export type TerminalWorktreeRemoval = Pick<SessionWorktreeRemoval, "remember" | "decide" | "run">;
 
-export interface TerminalSessionCreateRequest extends TerminalSessionCreateInput {
+export interface TerminalSessionCreateRequest extends TerminalSessionCreateInput, TerminalSessionDelegationFields {
   worktree?: ManagedWorktree;
 }
 
@@ -137,6 +149,16 @@ const HOOK_EVENT_NAME = "terminal:hook";
 const TERMINAL_HOST_SELECTOR = ".terminal-pane__host";
 const MACHINE_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const REPLAY_LIMIT = 512 * 1024;
+const BACKGROUND_COLS = 120;
+const BACKGROUND_ROWS = 30;
+const FIRST_MESSAGE_READY_MS = 15_000;
+const FIRST_MESSAGE_RETRY_MS = 100;
+const TYPING_CHANGED_DETAIL = "터미널 화면이 계속 바뀌어 보내지 않았습니다. 터미널에서 직접 입력해 주세요.";
+const TYPING_BLOCKED_DETAIL = {
+  trust: "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.",
+  dialog: "터미널에서 확인 창에 먼저 답해 주세요.",
+  unreadable: "터미널 화면을 확인하지 못해 보내지 않았습니다. 터미널에서 직접 입력해 주세요.",
+};
 const TITLE_LIMIT = 200;
 const MAX_DIMENSION = 1000;
 const TERMINAL_ADDRESS = /^[A-Za-z0-9_./-]{1,128}$/u;
@@ -178,7 +200,24 @@ function parseHookPaths(raw: unknown): TerminalHookPaths {
   const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   if (typeof value.claudeSettingsPath !== "string" || typeof value.ompExtensionPath !== "string")
     throw new Error("terminal_hooks_start returned an invalid response");
-  return { claudeSettingsPath: value.claudeSettingsPath, ompExtensionPath: value.ompExtensionPath };
+  return {
+    claudeSettingsPath: value.claudeSettingsPath,
+    ompExtensionPath: value.ompExtensionPath,
+    ...(typeof value.relayPath === "string" ? { relayPath: value.relayPath } : {}),
+  };
+}
+
+function parseCodexHooks(raw: unknown): CodexHookListing | undefined {
+  const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (!Array.isArray(value.hooks)) return undefined;
+  const hooks = value.hooks.flatMap((entry: unknown) => {
+    const { key, currentHash, command, source } =
+      entry && typeof entry === "object" ? (entry as Record<string, unknown>) : ({} as Record<string, unknown>);
+    return typeof key === "string" && typeof currentHash === "string" && typeof command === "string" && typeof source === "string"
+      ? [{ key, currentHash, command, source }]
+      : [];
+  });
+  return { hooks, ...(typeof value.codexHome === "string" ? { codexHome: value.codexHome } : {}) };
 }
 
 function parseTranscriptChunk(raw: unknown): TranscriptChunk | undefined {
@@ -215,6 +254,11 @@ const nativeTerminalGit: TerminalAgentGit = {
   push: (workspace) => nativeCall(() => nativeGitPush(workspace)),
   toplevel: async (workspace) => {
     const result = await nativeRepoRun("git", ["rev-parse", "--show-toplevel"], workspace);
+    if (result.code !== 0) throw new Error(result.stderr.trim() || "git rev-parse failed");
+    return result.stdout;
+  },
+  commonDir: async (workspace) => {
+    const result = await nativeRepoRun("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], workspace);
     if (result.code !== 0) throw new Error(result.stderr.trim() || "git rev-parse failed");
     return result.stdout;
   },
@@ -367,6 +411,12 @@ function parseRecord(raw: unknown): TerminalSessionRecord[] {
       ...(machineId ? { machineId } : {}),
       ...(machineName ? { machineName } : {}),
       ...(remoteArgv && remoteArgv.length > 0 ? { remoteArgv } : {}),
+      ...(canConduct(agentKind) && value.delegation !== undefined
+        ? { delegation: parseSessionDelegation(value.delegation) ?? { access: "read" as const } }
+        : {}),
+      ...(canConduct(agentKind) && value.delegation === undefined && value.orchestrator === true
+        ? { orchestrator: true }
+        : {}),
     },
   ];
 }
@@ -484,6 +534,8 @@ interface LiveTerminal {
   views: Set<number>;
   replay: ReplayBuffer;
   lastSeq: number;
+  cols: number;
+  rows: number;
   exitCode?: number;
   exitSignal?: number;
   lastOutputAt?: number;
@@ -746,11 +798,47 @@ export function createTauriTerminalBridge(
     startTerminal: async (record) => {
       await openBackgroundLive(record);
     },
+    readScreen: (sessionId) => readLiveScreen(sessionId),
+    coversHome: async (path) => {
+      const found = await invokeNative("native_inspect_workspace", { workspace: path });
+      const covers = (found as { coversHome?: unknown } | null)?.coversHome;
+      return typeof covers === "boolean" ? covers : undefined;
+    },
+    confirmTerminal: async (sessionId, data, expect) => {
+      try {
+        const result = await invokeNative("terminal_keys", { id: sessionId, data, expect });
+        return (result as { sent?: unknown } | null)?.sent === true;
+      } catch {
+        return false;
+      }
+    },
+    sendTerminalIfUnchanged: async (sessionId, text, expect) => {
+      try {
+        const result = await invokeNative("terminal_send", { id: sessionId, text, expect });
+        return (result as { sent?: unknown } | null)?.sent === true;
+      } catch (error) {
+        throw parseNativeError(error);
+      }
+    },
+    ready: async () => {
+      await ensureLoaded();
+      await ensureListening().catch((error: unknown) => console.error("terminal sessions: could not listen", error));
+    },
+    attachTerminal: async (record, size) => {
+      await openBackgroundLive(record, size);
+    },
+    issueDelegationServer: (sessionId) => invokeNative("delegate_issue", { sessionId }),
+    saveDelegationConfig: (sessionId, content) =>
+      invokeNative("terminal_delegation_config", { sessionId, content }),
+    saveReadWorkerSettings: (sessionId, readWorkspace) =>
+      invokeNative("terminal_delegation_config", { sessionId, content: null, readWorkspace }),
     killTerminal: async (sessionId) => {
       await invokeNative("terminal_kill", { id: sessionId });
     },
     listTerminals: () => invokeNative("terminal_list"),
     startHooks: async () => parseHookPaths(await invokeNative("terminal_hooks_start")),
+    listCodexHooks: async (binary, args, cwd) =>
+      parseCodexHooks(await invokeNative("terminal_codex_hooks", { binary, args, cwd })),
     replyHook: async (channel, answer) => {
       await invokeNative("terminal_hook_reply", { channel, answer });
     },
@@ -1053,6 +1141,8 @@ export function createTauriTerminalBridge(
       views: new Set([token]),
       replay: new ReplayBuffer(REPLAY_LIMIT),
       lastSeq: 0,
+      cols: 80,
+      rows: 24,
       starting: true,
       startEvents: [],
       pendingOutput: [],
@@ -1138,6 +1228,8 @@ export function createTauriTerminalBridge(
     }
     void invokeNative("terminal_pause", { id: live.id, paused: false }).catch(() => undefined);
     if (cols !== undefined && rows !== undefined) {
+      live.cols = cols;
+      live.rows = rows;
       void invokeNative("terminal_resize", { id: live.id, cols, rows }).catch(() => undefined);
     }
     return {
@@ -1380,6 +1472,8 @@ export function createTauriTerminalBridge(
     if (stored) await agents.start();
     const plan = stored ? await agents.prepareLaunch(stored) : undefined;
     const live = newLive(id, key, token, cwd);
+    if (cols !== undefined) live.cols = cols;
+    if (rows !== undefined) live.rows = rows;
     liveById.set(id, live);
     liveByKey.set(key, live);
     try {
@@ -1443,6 +1537,11 @@ export function createTauriTerminalBridge(
       remote.rows = nextRows;
       remote.channel?.resize(nextCols, nextRows);
       return;
+    }
+    const live = liveById.get(id);
+    if (live) {
+      live.cols = nextCols;
+      live.rows = nextRows;
     }
     void invokeNative("terminal_resize", { id, cols: nextCols, rows: nextRows }).catch(
       () => undefined,
@@ -1542,6 +1641,9 @@ export function createTauriTerminalBridge(
       typeof input.title === "string" && input.title.trim() ? input.title : agentKind,
     );
     const launch = launchOptions(agentKind, typeof input.launch === "string" ? undefined : input.launch);
+    const delegation = parseSessionDelegation(input.delegation);
+    if (input.delegation !== undefined && (!delegation || !canConduct(agentKind)))
+      throw new Error("Delegated terminal session is invalid");
     if (input.isolation !== undefined && input.isolation !== "workspace" && input.isolation !== "worktree")
       throw new Error("Session isolation must be workspace or worktree");
     if (input.worktreeBranch !== undefined && input.isolation !== "worktree")
@@ -1568,7 +1670,7 @@ export function createTauriTerminalBridge(
       input.isolation === "worktree"
         ? await createWorktree({ workspace, ...(branch ? { branch } : {}), suffix: worktreeSuffix() })
         : undefined;
-    const record: TerminalSessionRecord = {
+    const record: TerminalAgentRecord = {
       id: `${TERMINAL_SESSION_PREFIX}${newId()}`,
       title,
       workspace: made?.worktree.path ?? workspace,
@@ -1577,6 +1679,8 @@ export function createTauriTerminalBridge(
       ...(launch ? { launch } : {}),
       ...(agentKind === "claude" ? { agentSessionRef: (options.newRef ?? (() => crypto.randomUUID()))() } : {}),
       ...(made ? { worktree: made.worktree } : given ? { worktree: given } : {}),
+      ...(delegation ? { delegation } : {}),
+      ...(!delegation && input.orchestrator && canConduct(agentKind) ? { orchestrator: true } : {}),
     };
     try {
       await enqueue(async () => {
@@ -1597,9 +1701,9 @@ export function createTauriTerminalBridge(
     const record = records.find((candidate) => candidate.id === sessionId);
     if (!record) throw new Error("Terminal session not found");
     const kind = record.agentKind ?? "shell";
-    if (record.machineId || (kind !== "claude" && kind !== "omp"))
+    if (record.machineId || (kind !== "claude" && kind !== "omp" && kind !== "codex"))
       throw new Error(`${agentCatalogEntry(kind).name} 터미널 세션은 대화 기록을 읽을 수 없습니다.`);
-    if (kind === "omp") return agents.getTranscript(sessionId);
+    if (kind === "omp" || kind === "codex") return agents.getTranscript(sessionId);
     const location = await agents.transcriptLocation(sessionId);
     if (!location) return [];
     let located: unknown;
@@ -1678,6 +1782,8 @@ export function createTauriTerminalBridge(
     const live = liveByKey.get(sessionId);
     if (live) forgetLive(live);
     remoteContexts.delete(sessionId);
+    if (record && (orchestratorOf(record) || delegationOf(record)?.access === "read"))
+      void invokeNative("terminal_delegation_config", { sessionId, content: null }).catch(() => undefined);
     await enqueue(async () => {
       await ensureLoaded();
       const next = records.filter((record) => record.id !== sessionId);
@@ -1736,13 +1842,18 @@ export function createTauriTerminalBridge(
     };
   }
 
-  async function openBackgroundLive(record: TerminalSessionRecord): Promise<LiveTerminal> {
+  async function openBackgroundLive(
+    record: TerminalSessionRecord,
+    size: { cols?: number; rows?: number } = {},
+  ): Promise<LiveTerminal> {
     const existing = liveByKey.get(record.id);
     if (existing) return existing;
     await agents.start();
     const plan = await agents.prepareLaunch(record);
     const live = newLive(record.id, record.id, 0, record.workspace);
     live.views.clear();
+    live.cols = size.cols ?? BACKGROUND_COLS;
+    live.rows = size.rows ?? BACKGROUND_ROWS;
     liveById.set(record.id, live);
     liveByKey.set(record.id, live);
     try {
@@ -1751,8 +1862,8 @@ export function createTauriTerminalBridge(
         request: {
           id: record.id,
           cwd: record.workspace,
-          cols: 120,
-          rows: 30,
+          cols: live.cols,
+          rows: live.rows,
           persistent: true,
           ...launchPayload(plan),
         },
@@ -1765,6 +1876,19 @@ export function createTauriTerminalBridge(
     } catch (error) {
       if (liveById.get(record.id) === live) forgetLive(live);
       throw error instanceof Error ? error : parseNativeError(error);
+    }
+  }
+
+  async function readLiveScreen(sessionId: string): Promise<TerminalScreen | undefined> {
+    const live = liveById.get(sessionId);
+    if (!live || live.starting || live.exitCode !== undefined || live.generation === undefined || remoteHandles.has(sessionId))
+      return undefined;
+    const { generation, lastSeq: outputSeq, cols, rows } = live;
+    const output = live.replay.read();
+    try {
+      return { lines: await renderScreenLines(output, cols, rows), generation, outputSeq };
+    } catch {
+      return undefined;
     }
   }
 
@@ -1791,7 +1915,10 @@ export function createTauriTerminalBridge(
     if (!record)
       return { kind: "not_executed", detail: "터미널 세션을 찾지 못했습니다." };
     await agents.start();
-    if (agents.hooksListening() && agentCatalogEntry(record.agentKind ?? "shell").capabilities.send) {
+    if (
+      record.agentKind === "codex" ||
+      (agents.hooksListening() && agentCatalogEntry(record.agentKind ?? "shell").capabilities.send)
+    ) {
       try {
         return await agents.sendWhenReady(sessionId, text);
       } catch (error) {
@@ -1805,30 +1932,33 @@ export function createTauriTerminalBridge(
       const detail = error instanceof Error ? error.message : String(error);
       return { kind: "not_executed", detail };
     }
-    const ready = await waitUntilReady(live, 15_000);
-    if (live.exitCode !== undefined) {
-      return {
-        kind: "not_executed",
-        detail: `터미널이 종료되었습니다 (${live.exitCode}).`,
-      };
+    return typeFirstMessage(live, record.agentKind ?? "shell", text.replaceAll("\x1b", ""));
+  }
+
+  async function typeFirstMessage(live: LiveTerminal, agentKind: AgentKindId, text: string): Promise<MessageDelivery> {
+    const deadline = Date.now() + (options.readiness?.timeoutMs ?? FIRST_MESSAGE_READY_MS);
+    let detail = "터미널이 준비되지 않았습니다.";
+    for (;;) {
+      const ready = await waitUntilReady(live, deadline - Date.now());
+      if (live.exitCode !== undefined) return { kind: "not_executed", detail: `터미널이 종료되었습니다 (${live.exitCode}).` };
+      if (!ready) return { kind: "not_executed", detail };
+      const input = (await agents.terminalRow(live.id).catch(() => undefined))?.input;
+      const screen = await readLiveScreen(live.id);
+      const blocker = typingBlocker(agentKind, screen?.lines);
+      if (blocker && blocker !== "unreadable") return { kind: "not_executed", detail: TYPING_BLOCKED_DETAIL[blocker] };
+      if (screen && !blocker && screen.outputSeq === live.lastSeq && screen.generation === live.generation) {
+        const expect = input ? { expect: { generation: screen.generation, seq: input.seq, output: screen.outputSeq } } : {};
+        try {
+          const result = await invokeNative("terminal_send", { id: live.id, text, ...expect });
+          if ((result as { sent?: unknown } | null)?.sent !== false) return "prompt";
+        } catch (error) {
+          return { kind: "not_executed", detail: error instanceof Error ? error.message : String(error), uncertain: true };
+        }
+      }
+      detail = blocker ? TYPING_BLOCKED_DETAIL[blocker] : TYPING_CHANGED_DETAIL;
+      if (Date.now() >= deadline) return { kind: "not_executed", detail };
+      await new Promise((resolve) => setTimeout(resolve, FIRST_MESSAGE_RETRY_MS));
     }
-    if (!ready) {
-      return { kind: "not_executed", detail: "터미널이 준비되지 않았습니다." };
-    }
-    if (/Do you trust|trust this folder|trust the files/iu.test(live.replay.read())) {
-      return {
-        kind: "not_executed",
-        detail: "터미널에서 이 폴더의 신뢰를 먼저 승인해 주세요.",
-      };
-    }
-    const safe = text.replaceAll("\x1b", "");
-    try {
-      await invokeNative("terminal_send", { id: live.id, text: safe });
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return { kind: "not_executed", detail };
-    }
-    return "prompt";
   }
 
   const droppedFiles = new WeakMap<File, string>();

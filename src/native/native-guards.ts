@@ -1,4 +1,4 @@
-import type { MessageInput, PermissionOption, ToolDecision } from "../../shared/agent-contract";
+import type { MessageInput, PermissionOption, ToolDecision, ToolDecisionOrigin } from "../../shared/agent-contract";
 import { permissionOptionLabel } from "../../shared/permission-options";
 import { nativeDiscardAttachments } from "./native-bridge";
 
@@ -65,10 +65,15 @@ export function pushDestination(git: { branch: string; upstream?: string }): {
   return { destination: `origin/${git.branch}`, firstPush: true };
 }
 
+export function allowsOnce(option: Pick<PermissionOption, "kind"> | undefined, decision: ToolDecision): boolean {
+  return option?.kind === "allow_once" && decision.rule === undefined;
+}
+
 export function toolAllowConfirmation(
   option: PermissionOption,
   decision: ToolDecision,
   toolName: string,
+  origin?: ToolDecisionOrigin,
 ): { requiresConfirmation: boolean; detail: string } {
   const allows = option.kind.startsWith("allow");
   const label = permissionOptionLabel(option);
@@ -78,7 +83,7 @@ export function toolAllowConfirmation(
       : option.kind === "allow_session" && !option.grant
         ? `이 세션에서 ${toolName}는 다시 묻지 않습니다.`
         : undefined;
-  return { requiresConfirmation: allows, detail: note ? `${label}\n${note}` : label };
+  return { requiresConfirmation: allows && !(origin === "remote" && allowsOnce(option, decision)), detail: note ? `${label}\n${note}` : label };
 }
 
 export const MAX_IMAGES_PER_MESSAGE = 6;

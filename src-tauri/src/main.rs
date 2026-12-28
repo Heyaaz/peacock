@@ -11,11 +11,14 @@ mod notify;
 mod protocol;
 mod browser;
 mod browser_cdp;
+mod codex_hooks;
 mod confirm_dialog;
+mod delegate;
 mod terminal;
 mod mesh;
 mod onboarding;
 mod quick;
+mod read_only;
 mod remote;
 mod resources;
 mod transcript_engine;
@@ -720,6 +723,7 @@ async fn native_start(
     model_preset: Option<String>,
     no_session: Option<bool>,
     executable: Option<String>,
+    read_only: Option<String>,
 ) -> Result<NativeSession, String> {
     let program = match executable.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
         Some(configured) => {
@@ -756,14 +760,21 @@ async fn native_start(
             .unwrap_or_else(|| state.next_session_id());
         (id, state.next_request_id())
     };
-    let mut child = Command::new(&program)
-        .args(&args)
+    let launch = read_only::launch(&program, &args, read_only.as_deref(), || native_app_data(&app))
+        .map_err(|error| error_json("sandbox_unavailable", error, ""))?;
+    let mut command = Command::new(&launch.program);
+    command
+        .args(&launch.args)
         .env_clear()
         .envs(omp_child_environment())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    if let Some(sandbox) = &launch.sandbox {
+        sandbox.prepare(command.as_std_mut());
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| {
             error_json(
@@ -785,6 +796,7 @@ async fn native_start(
         .stderr
         .take()
         .ok_or_else(|| error_json("spawn_failed", "omp stderr unavailable", ""))?;
+    let sandbox = launch.sandbox.clone();
     let (kill_tx, mut kill_rx) = watch::channel(false);
     let (ready_tx, ready_rx) = oneshot::channel();
     let handshake = Arc::new(Handshake::default());
@@ -893,6 +905,15 @@ async fn native_start(
     let wait_id = id.clone();
     tokio::spawn(async move {
         let exited = loop {
+            if sandbox.is_some() {
+                let stop = async {
+                    let _ = kill_rx.wait_for(|kill| *kill).await;
+                    if let Ok(mut writer) = wait_session.writer.try_lock() {
+                        writer.take();
+                    }
+                };
+                break Some(read_only::wait_and_end_group(&mut child, stop, STOP_GRACE).await);
+            }
             if *kill_rx.borrow() {
                 break None;
             }
@@ -909,9 +930,9 @@ async fn native_start(
             Some(result) => Some(result),
             None => {
                 #[cfg(unix)]
-                if let Some(pid) = child.id() {
+                if let Some(pid) = child.id().and_then(read_only::signal_target) {
                     unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                        libc::kill(pid, libc::SIGTERM);
                     }
                 }
                 if let Ok(mut writer) = wait_session.writer.try_lock() {
@@ -930,6 +951,7 @@ async fn native_start(
             Some(Ok(status)) => status.code(),
             _ => None,
         };
+        drop(sandbox);
         drain_reader(stdout_handle).await;
         drain_reader(stderr_handle).await;
         let _ = wait_app.emit_to("main",
@@ -1219,22 +1241,14 @@ fn cleanup_background(app: &AppHandle) {
     while Instant::now() < deadline && !acp::process_pids().is_empty() {
         std::thread::sleep(Duration::from_millis(25));
     }
-    #[cfg(unix)]
-    {
-        let remaining = acp::process_pids();
-        for (_, pid) in &remaining {
-            unsafe {
-                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
-            }
-        }
-        if !remaining.is_empty() {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    read_only::remove_all_scratch();
 }
 
 fn main() {
     if terminal::run_host_if_requested() {
+        return;
+    }
+    if delegate::run_mcp_if_requested() {
         return;
     }
     let args: Vec<String> = std::env::args().collect();
@@ -1456,6 +1470,7 @@ fn main() {
             lifecycle::native_desktop_set_tray,
             lifecycle::native_desktop_set_badge,
             lifecycle::native_desktop_prevent_sleep,
+            lifecycle::native_desktop_presence,
             notify::native_notify_send,
             notify::native_notify_withdraw,
             host_exec::native_gjc_run,
@@ -1470,7 +1485,6 @@ fn main() {
             updates::native_gjc_update_check,
             updates::native_gjc_update_install,
             remote::native_remote_state,
-            lifecycle::native_desktop_presence,
             remote::native_remote_configure,
             remote::native_remote_set_enabled,
             remote::native_remote_set_port,
@@ -1523,10 +1537,12 @@ fn main() {
             terminal::terminal_kill_all,
             terminal::terminal_list,
             terminal::terminal_hooks_start,
+            codex_hooks::terminal_codex_hooks,
             terminal::terminal_hook_reply,
             terminal::terminal_transcript_read,
             terminal::terminal_omp_locate,
             terminal::terminal_claude_session,
+            terminal::terminal_delegation_config,
             browser::native_browser_show,
             browser::native_browser_hide,
             browser::native_browser_close,
@@ -1537,6 +1553,14 @@ fn main() {
             browser_cdp::native_browser_cdp_revoke,
             browser_cdp::native_browser_cdp_write,
             browser_cdp::native_browser_cdp_command,
+            delegate::delegate_start,
+            delegate::delegate_issue,
+            delegate::delegate_revoke,
+            delegate::delegate_antigravity_tool_permission,
+            delegate::delegate_reply,
+            delegate::delegate_snapshot,
+            delegate::delegate_snapshot_delete,
+            delegate::delegate_discard_answer,
             native_focus_main
             ];
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {

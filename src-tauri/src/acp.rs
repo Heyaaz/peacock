@@ -38,6 +38,7 @@ pub(crate) fn process_pids() -> Vec<(String, u32)> {
 }
 
 static PROCESSES: LazyLock<StdMutex<HashMap<String, AcpProcess>>> = LazyLock::new(|| StdMutex::new(HashMap::new()));
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 struct AcpTerminalExit {
@@ -110,9 +111,9 @@ fn terminal_id() -> String {
 
 fn terminate_terminal_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
-    if let Some(pid) = child.id() {
+    if let Some(pid) = child.id().and_then(crate::read_only::signal_target) {
         unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            libc::kill(pid, libc::SIGTERM);
         }
     }
     #[cfg(not(unix))]
@@ -260,6 +261,59 @@ pub async fn native_acp_available(
     })
 }
 
+async fn drain(mut task: tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(ACP_STOP_GRACE, &mut task).await.is_err() {
+        task.abort();
+    }
+}
+
+async fn wait_for_end(
+    mut child: tokio::process::Child,
+    stdin: Arc<AsyncMutex<Option<tokio::process::ChildStdin>>>,
+    mut stop_rx: watch::Receiver<bool>,
+    sandbox: Option<Arc<crate::read_only::Sandbox>>,
+    reaped: impl FnOnce(),
+    stdout_task: tokio::task::JoinHandle<()>,
+    stderr_task: tokio::task::JoinHandle<()>,
+) -> Option<std::process::ExitStatus> {
+    let stop = async {
+        let _ = stop_rx.wait_for(|stop| *stop).await;
+        if let Ok(mut writer) = stdin.try_lock() {
+            writer.take();
+        }
+    };
+    let status = if sandbox.is_some() {
+        crate::read_only::wait_and_end_group(&mut child, stop, ACP_STOP_GRACE).await.ok()
+    } else {
+        let finished = tokio::select! {
+            result = child.wait() => Some(result.ok()),
+            () = stop => None,
+        };
+        match finished {
+            Some(status) => status,
+            None => {
+                if let Some(pid) = child.id().and_then(crate::read_only::signal_target) {
+                    unsafe {
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                }
+                match tokio::time::timeout(ACP_STOP_GRACE, child.wait()).await {
+                    Ok(result) => result.ok(),
+                    Err(_) => {
+                        let _ = child.start_kill();
+                        child.wait().await.ok()
+                    }
+                }
+            }
+        }
+    };
+    reaped();
+    drop(sandbox);
+    drain(stdout_task).await;
+    drain(stderr_task).await;
+    status
+}
+
 #[tauri::command]
 pub async fn native_acp_start(
     window: WebviewWindow,
@@ -267,6 +321,7 @@ pub async fn native_acp_start(
     id: String,
     cwd: String,
     agent: Option<String>,
+    read_only: Option<String>,
 ) -> Result<Value, String> {
     crate::native_ops::ensure_main(&window)?;
     let kind = AcpAgent::parse(agent.as_deref())?;
@@ -282,8 +337,14 @@ pub async fn native_acp_start(
         return Err(format!("{label} process id is already running"));
     }
     let program = kind.resolve_program(&app)?;
-    let mut child = Command::new(&program)
-        .args(kind.args())
+    let launch = crate::read_only::launch(&program, kind.args(), read_only.as_deref(), || crate::native_app_data(&app))?;
+    let sandbox = launch.sandbox.clone();
+    let mut command = Command::new(&launch.program);
+    if let Some(sandbox) = &launch.sandbox {
+        sandbox.prepare(command.as_std_mut());
+    }
+    let mut child = command
+        .args(&launch.args)
         .current_dir(directory)
         .env(
             "PATH",
@@ -303,8 +364,11 @@ pub async fn native_acp_start(
     let bin = kind.binary_label();
     let mut stdout = child.stdout.take().ok_or_else(|| format!("{bin} stdout unavailable"))?;
     let mut stderr = child.stderr.take().ok_or_else(|| format!("{bin} stderr unavailable"))?;
-    let (stop, mut stop_rx) = watch::channel(false);
+    let (stop, stop_rx) = watch::channel(false);
     if let Ok(mut map) = PROCESSES.lock() {
+        if CLOSING.load(Ordering::SeqCst) {
+            return Err(format!("{label} cannot start while Peacock is closing"));
+        }
         map.insert(id.clone(), AcpProcess { stdin: stdin.clone(), stop, pid });
     }
     let out_app = app.clone();
@@ -370,39 +434,12 @@ pub async fn native_acp_start(
     let wait_app = app.clone();
     let wait_id = id.clone();
     tokio::spawn(async move {
-        let finished = loop {
-            if *stop_rx.borrow() {
-                break None;
-            }
-            tokio::select! {
-                result = child.wait() => break Some(result),
-                changed = stop_rx.changed() => {
-                    if changed.is_err() {
-                        break None;
-                    }
-                }
+        let reaped = || {
+            if let Some(process) = PROCESSES.lock().ok().as_mut().and_then(|map| map.get_mut(&wait_id)) {
+                process.pid = None;
             }
         };
-        let status = match finished {
-            Some(result) => result.ok(),
-            None => {
-                stdin.lock().await.take();
-                if let Some(pid) = child.id() {
-                    unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                    }
-                }
-                match tokio::time::timeout(ACP_STOP_GRACE, child.wait()).await {
-                    Ok(result) => result.ok(),
-                    Err(_) => {
-                        let _ = child.start_kill();
-                        child.wait().await.ok()
-                    }
-                }
-            }
-        };
-        let _ = stdout_task.await;
-        let _ = stderr_task.await;
+        let status = wait_for_end(child, stdin, stop_rx, sandbox, reaped, stdout_task, stderr_task).await;
         if let Ok(mut map) = PROCESSES.lock() {
             map.remove(&wait_id);
         }
@@ -690,6 +727,7 @@ pub(crate) fn stop_all_terminals() {
 
 pub(crate) fn stop_all() {
     if let Ok(map) = PROCESSES.lock() {
+        CLOSING.store(true, Ordering::SeqCst);
         for process in map.values() {
             let _ = process.stop.send(true);
         }
@@ -700,6 +738,62 @@ pub(crate) fn stop_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reports_the_end_although_a_grandchild_still_holds_the_output() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 8 & exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = Arc::new(AsyncMutex::new(child.stdin.take()));
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let drain_stdout = tokio::spawn(async move {
+            let _ = stdout.read_to_end(&mut Vec::new()).await;
+        });
+        let drain_stderr = tokio::spawn(async move {
+            let _ = stderr.read_to_end(&mut Vec::new()).await;
+        });
+        let (_stop, stop_rx) = watch::channel(false);
+        let ended = tokio::time::timeout(
+            Duration::from_secs(6),
+            wait_for_end(child, stdin, stop_rx, None, || (), drain_stdout, drain_stderr),
+        )
+        .await;
+        assert_eq!(ended.map(|status| status.and_then(|status| status.code())), Ok(Some(0)));
+    }
+
+    #[tokio::test]
+    async fn stops_a_process_that_no_longer_reads_what_is_written_to_it() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 20"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = Arc::new(AsyncMutex::new(child.stdin.take()));
+        let writer = stdin.clone();
+        let writing = tokio::spawn(async move {
+            if let Some(pipe) = writer.lock().await.as_mut() {
+                let _ = pipe.write_all(&vec![b'x'; 8 * 1024 * 1024]).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (stop, stop_rx) = watch::channel(false);
+        stop.send(true).unwrap();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(6),
+            wait_for_end(child, stdin, stop_rx, None, || (), tokio::spawn(async {}), tokio::spawn(async {})),
+        )
+        .await;
+        assert!(ended.is_ok());
+        let _ = writing.await;
+    }
 
     #[test]
     fn batches_multiple_lines_into_one_event() {

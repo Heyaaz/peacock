@@ -583,3 +583,57 @@ describe("GjcAgentBackend", () => {
     backend.dispose();
   });
 });
+
+describe("desktop delegations", () => {
+  it("offers the bridge's board once it has one", () => {
+    const bridge = new FakeGjcBridge();
+    const backend = new GjcAgentBackend(bridge);
+    expect(backend.delegations).toBeUndefined();
+    const board = { list: () => [], onChanged: () => () => undefined, autoWake: () => true, setAutoWake: async () => undefined };
+    Object.assign(bridge, { delegations: board });
+    expect(backend.delegations).toBe(board);
+    backend.dispose();
+  });
+});
+
+describe("desktop orchestrator sessions", () => {
+  const terminalFake = () => {
+    const createSession = vi.fn().mockResolvedValue({ id: "terminal-1" });
+    return { createSession, terminal: { createSession } as unknown as TerminalDesktopBridge };
+  };
+  const conductor: CreateSessionInput = {
+    runtime: "herdr",
+    title: "지휘자",
+    workspace: "/tmp/project",
+    isolation: "workspace",
+    agentKind: "claude",
+  };
+
+  it("asks the terminal for a conductor only when chosen, and never hands it a delegation", async () => {
+    const { terminal, createSession } = terminalFake();
+    const backend = new GjcAgentBackend(new FakeGjcBridge(), terminal);
+    await backend.createSession({ ...conductor, orchestrator: true, delegation: { access: "write" } });
+    expect(createSession).toHaveBeenLastCalledWith({
+      title: "지휘자",
+      workspace: "/tmp/project",
+      agentKind: "claude",
+      orchestrator: true,
+    });
+    await backend.createSession({ ...conductor, agentKind: "codex", orchestrator: false });
+    expect(createSession.mock.lastCall![0]).not.toHaveProperty("orchestrator");
+    backend.dispose();
+  });
+
+  it.each([
+    ["gjc", "gjc"],
+    ["antigravity-acp", "antigravity"],
+    ["omp-rpc", "omp"],
+  ] as const)("hands the %s chat runtime the choice as it was made", async (runtime, agentKind) => {
+    const bridge = new FakeGjcBridge();
+    const created = vi.spyOn(bridge, "createSession");
+    const backend = new GjcAgentBackend(bridge, terminalFake().terminal);
+    await backend.createSession({ runtime, agentKind, workspace: "/tmp/project", isolation: "workspace", orchestrator: true });
+    expect(created).toHaveBeenLastCalledWith(expect.objectContaining({ runtime, orchestrator: true }));
+    backend.dispose();
+  });
+});

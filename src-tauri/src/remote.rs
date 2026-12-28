@@ -1293,11 +1293,12 @@ fn permission_for(operation: &str) -> Option<&'static str> {
         "state" | "history-sessions" | "transcript" | "transcript-page"
         | "transcript-changes" | "transcript-revision" | "context" | "queued" | "goal"
         | "subagents" | "git-status" | "diff" | "artifact" | "usage" | "pending-questions"
-        | "session-config" | "workspace-files" | "session-files" | "search" => Some("view"),
+        | "session-config" | "workspace-files" | "session-files" | "search" | "delegations"
+        | "agents" => Some("view"),
         "send-message" | "steer" | "queue-follow-up" | "flush-follow-ups"
         | "suggest-next-input" | "cancel-run" | "resolve-tool-call" | "answer-question"
         | "mark-read" | "session-roots" | "create-session" | "rename-session"
-        | "set-session-config" | "session-file" => Some("control"),
+        | "set-session-config" | "session-file" | "set-auto-wake" | "answer-trust" => Some("control"),
         _ => None,
     }
 }
@@ -1326,6 +1327,8 @@ fn is_read_operation(operation: &str) -> bool {
             | "session-files"
             | "session-file"
             | "search"
+            | "delegations"
+            | "agents"
     )
 }
 
@@ -1393,6 +1396,8 @@ fn session_route(leaf: &str) -> Option<&'static str> {
         "workspace-files" => Some("workspace-files"),
         "files" => Some("session-files"),
         "file" => Some("session-file"),
+        "auto-wake" => Some("set-auto-wake"),
+        "trust" => Some("answer-trust"),
         _ => None,
     }
 }
@@ -1438,6 +1443,8 @@ fn match_operation_route(pathname: &str) -> Option<MatchedRoute> {
         "/api/sessions" => Some("create-session"),
         "/api/session-roots" => Some("session-roots"),
         "/api/search" => Some("search"),
+        "/api/delegations" => Some("delegations"),
+        "/api/agents" => Some("agents"),
         _ => None,
     };
     if let Some(operation) = exact {
@@ -1595,7 +1602,7 @@ fn apply_query_params(
         params.insert("limit".into(), Value::Number(Number::from(asked.min(most))));
         return Ok(());
     }
-    if operation == "workspace-files" {
+    if matches!(operation, "workspace-files" | "delegations" | "agents") {
         single_query(&values, &[])?;
     }
     Ok(())
@@ -4295,6 +4302,57 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(serving_port(&entries, 8791).is_some());
         assert!(serving_port(&entries, 8792).is_none());
+    }
+
+    #[test]
+    fn delegation_routes_are_read_by_viewers_and_switched_by_control_operations() {
+        assert_eq!(permission_for("delegations"), Some("view"));
+        assert_eq!(permission_for("set-auto-wake"), Some("control"));
+        assert!(permission_allows("view", "delegations"));
+        assert!(!permission_allows("view", "set-auto-wake"));
+        assert!(is_read_operation("delegations"));
+        assert!(!is_read_operation("set-auto-wake"));
+        let listed = match_operation_route("/api/delegations").unwrap();
+        assert_eq!(listed.operation, "delegations");
+        let mut params = listed.params;
+        assert!(apply_query_params(listed.operation, &mut params, "").is_ok());
+        assert!(apply_query_params(listed.operation, &mut params, "x=1").is_err());
+        let switched = match_operation_route("/api/sessions/terminal-a%2D1/auto-wake").unwrap();
+        assert_eq!(switched.operation, "set-auto-wake");
+        assert_eq!(switched.params.get("sessionId").and_then(Value::as_str), Some("terminal-a-1"));
+    }
+
+    #[test]
+    fn viewers_may_read_the_agents_a_phone_can_start() {
+        assert_eq!(permission_for("agents"), Some("view"));
+        assert!(permission_allows("view", "agents"));
+        assert!(!permission_allows("view", "create-session"));
+        assert!(is_read_operation("agents"));
+        let listed = match_operation_route("/api/agents").unwrap();
+        assert_eq!(listed.operation, "agents");
+        let mut params = listed.params;
+        assert!(apply_query_params(listed.operation, &mut params, "").is_ok());
+        assert!(apply_query_params(listed.operation, &mut params, "x=1").is_err());
+    }
+
+    #[test]
+    fn only_a_controlling_device_may_answer_the_folder_trust_card() {
+        assert_eq!(permission_for("answer-trust"), Some("control"));
+        assert!(!permission_allows("view", "answer-trust"));
+        assert!(permission_allows("control", "answer-trust"));
+        assert!(!is_read_operation("answer-trust"));
+        let route = match_operation_route("/api/sessions/terminal-a-1/trust").unwrap();
+        assert_eq!(route.operation, "answer-trust");
+        assert_eq!(route.params.get("sessionId").and_then(Value::as_str), Some("terminal-a-1"));
+    }
+
+    #[test]
+    fn a_terminal_approval_id_survives_the_decision_route() {
+        let route = match_operation_route("/api/tool-calls/terminal-a%3Acall_1/decision").unwrap();
+        assert_eq!(route.operation, "resolve-tool-call");
+        let tool_id = route.params.get("toolId").and_then(Value::as_str);
+        assert_eq!(tool_id, Some("terminal-a:call_1"));
+        assert!(validate_route_params(&route.params).is_ok());
     }
 
     #[test]

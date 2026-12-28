@@ -9,6 +9,7 @@ import {
   type AgentSession,
   type CliQuestionAnswer,
   type CreateSessionInput,
+  type DelegationBoard,
   type FileAttachment,
   type ImageAttachment,
   type MessageInput,
@@ -17,6 +18,8 @@ import {
   type TranscriptChange,
   type TranscriptItem,
   type TranscriptPageRequest,
+  type TrustAnswer,
+  type TrustDecision,
   type WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import { normalizeRulePrefix } from "../../shared/command-rules";
@@ -30,6 +33,11 @@ import {
   type RemoteSearchScope,
   type RemoteSessionRoot,
 } from "../../shared/remote-mobile";
+import {
+  remoteDelegationSignature,
+  remoteDelegationSnapshot,
+  type RemoteDelegationSnapshot,
+} from "../../shared/remote-delegation";
 import {
   isRemotePermission,
   parseRemotePort,
@@ -45,7 +53,9 @@ import { transcriptDelivery } from "../../shared/transcript-item-equal";
 import { transcriptSyncWindow } from "../../shared/transcript-page";
 import { projectTranscriptItemForDelivery } from "../../shared/transcript-body-preview";
 import { remotePushKind } from "../../shared/remote-push";
-import { TERMINAL_SESSION_PREFIX } from "../../shared/terminal-ipc";
+import { agentCatalogEntry, sessionRuntimeFor } from "../../shared/agent-catalog";
+import type { RemoteStartableAgent } from "../../shared/remote-agents";
+import { TERMINAL_SESSION_PREFIX, type AgentAvailability } from "../../shared/terminal-ipc";
 import { nativeStoreRead, nativeStoreWrite, parseNativeError } from "./native-bridge";
 import { NativeRemotePush } from "./native-remote-push";
 import {
@@ -54,6 +64,9 @@ import {
   type NativeRemoteTerminalsOptions,
 } from "./native-remote-terminals";
 import { bytesToBase64 } from "./tauri-mesh-native";
+
+const TRUST_PROMPT_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
+const TRUST_ANSWER_FAILED = "Mac에서 답하지 못했습니다. Mac에서 확인해 주세요.";
 
 const OPERATION_NAMES = new Set<string>([
   "state",
@@ -89,6 +102,10 @@ const OPERATION_NAMES = new Set<string>([
   "session-files",
   "session-file",
   "search",
+  "delegations",
+  "set-auto-wake",
+  "answer-trust",
+  "agents",
 ]);
 
 const INTERNAL_OPERATION_NAMES = new Set<string>([
@@ -194,6 +211,9 @@ export interface TauriRemoteBridgeOptions {
   search?: () => RemoteSearchSource;
   terminals?: Pick<NativeRemoteTerminalsOptions, "listSessions" | "connect">;
   push?: NativeRemotePush;
+  listAgents?: () => Promise<readonly AgentAvailability[]>;
+  startAgentTerminal?: (sessionId: string) => Promise<void>;
+  answerTrust?: (sessionId: string, promptId: string, decision: TrustDecision) => Promise<TrustAnswer>;
   invokeNative?: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
   listenNative?: <T>(
     event: string,
@@ -349,6 +369,15 @@ function questionBody(body: unknown): { submission: unknown; idempotencyKey: unk
   const input = body as { submission?: unknown; idempotencyKey?: unknown };
   if (input.submission === undefined) fail("Question answer is required");
   return { submission: input.submission, idempotencyKey: input.idempotencyKey };
+}
+
+function trustBody(body: unknown): { promptId: string; decision: TrustDecision } {
+  const input = body && typeof body === "object" ? (body as { promptId?: unknown; decision?: unknown }) : {};
+  const { promptId, decision } = input;
+  if (typeof promptId !== "string" || !TRUST_PROMPT_ID_PATTERN.test(promptId) || (decision !== "trust" && decision !== "cancel")) {
+    fail("Trust answer is invalid");
+  }
+  return { promptId, decision };
 }
 
 function decisionBody(body: unknown): unknown {
@@ -664,6 +693,15 @@ function hostHidden(host: object, sessionId: string): boolean {
   return typeof method === "function" ? Boolean(method.call(host, sessionId)) : false;
 }
 
+function delegationBoard(host: object): DelegationBoard | undefined {
+  return (host as { delegations?: DelegationBoard }).delegations;
+}
+
+async function currentDelegations(host: object, board: DelegationBoard): Promise<RemoteDelegationSnapshot> {
+  const sessions = await callHost<AgentSession[]>(host, "listSessions");
+  return remoteDelegationSnapshot(board, sessions, (id) => hostHidden(host, id));
+}
+
 async function resolveRemoteSessionRoot(
   callNative: OperationContext["callNative"],
   workspace: string,
@@ -733,6 +771,10 @@ function remoteCreateSessionInput(
   ) {
     fail("Model profile is invalid");
   }
+  const orchestrator = input.orchestrator;
+  if (orchestrator !== undefined && typeof orchestrator !== "boolean") {
+    fail("Orchestrator flag is invalid");
+  }
   return {
     runtime: runtime as CreateSessionInput["runtime"],
     workspace: root.root,
@@ -740,7 +782,28 @@ function remoteCreateSessionInput(
     ...(title ? { title } : {}),
     ...(agentKind !== "gjc" ? { agentKind } : {}),
     ...(runtime === "gjc" && typeof modelPreset === "string" ? { modelPreset } : {}),
+    ...(orchestrator ? { orchestrator: true } : {}),
   };
+}
+
+function startableAgents(detected: readonly AgentAvailability[]): RemoteStartableAgent[] {
+  return detected.flatMap((agent) => {
+    if (!agent.installed || agent.id === "shell") return [];
+    const entry = agentCatalogEntry(agent.id);
+    const surface = entry.chatRuntime ? "chat" : entry.defaultSurface;
+    const runtime = sessionRuntimeFor(agent.id, surface);
+    if (!RUNTIME_AGENTS[runtime]?.includes(agent.id)) return [];
+    return [
+      {
+        id: agent.id,
+        name: entry.name,
+        ...(agent.version ? { version: agent.version } : {}),
+        installed: true,
+        runtime,
+        surface,
+      },
+    ];
+  });
 }
 
 function remoteRenameTitle(body: unknown): string {
@@ -939,7 +1002,7 @@ async function runOperation(
       if (owner !== undefined && hostHidden(host, owner)) {
         fail("This session is not available on remote devices");
       }
-      return callHost(host, "resolveToolCall", toolId, toolDecision(decisionBody(body)));
+      return callHost(host, "resolveToolCall", toolId, toolDecision(decisionBody(body)), "remote");
     }
     case "pending-questions":
       return callHost(host, "listPendingQuestions", sessionId);
@@ -953,6 +1016,16 @@ async function runOperation(
         questionSubmission(answer.submission),
         questionIdempotencyKey(answer.idempotencyKey),
       );
+    }
+    case "answer-trust": {
+      const answer = trustBody(body);
+      if (!options.answerTrust) fail("Folder trust cannot be answered on this host");
+      try {
+        return await options.answerTrust(requiredId(params.sessionId, "Session ID"), answer.promptId, answer.decision);
+      } catch (error) {
+        console.warn("Failed to answer a folder trust card", errorMessage(error));
+        return fail(TRUST_ANSWER_FAILED);
+      }
     }
     case "mark-read":
       return callHost(host, "markSessionRead", sessionId);
@@ -976,7 +1049,16 @@ async function runOperation(
       if (hostHidden(host, created.id)) {
         fail("This session is not available on remote devices");
       }
-      return toRemoteSession(created);
+      if (input.runtime !== "herdr") return toRemoteSession(created);
+      void options.startAgentTerminal?.(created.id).catch((error: unknown) => {
+        console.warn("Failed to start the terminal of a session made on a remote device", errorMessage(error));
+      });
+      const current = (await callHost<AgentSession[]>(host, "listSessions")).find((session) => session.id === created.id);
+      return toRemoteSession(current ?? created);
+    }
+    case "agents": {
+      const detected = await options.listAgents?.();
+      return detected?.length ? startableAgents(detected) : null;
     }
     case "rename-session":
       return callHost(host, "renameSession", sessionId, remoteRenameTitle(body));
@@ -1021,6 +1103,21 @@ async function runOperation(
         params.scope,
         Math.min(params.limit, most),
       );
+    }
+    case "delegations": {
+      const board = delegationBoard(host);
+      return board ? currentDelegations(host, board) : null;
+    }
+    case "set-auto-wake": {
+      const enabled = record(body)?.enabled;
+      if (typeof enabled !== "boolean") fail("Auto wake setting is invalid");
+      const board = delegationBoard(host);
+      if (!board) fail("This host does not support delegation");
+      const sessions = await callHost<AgentSession[]>(host, "listSessions");
+      const conductor = sessions.find((session) => session.id === sessionId);
+      if (!conductor) fail("Session not found");
+      await board.setAutoWake(conductor.id, enabled);
+      return null;
     }
     default: {
       const exhaustive: never = operation;
@@ -1181,9 +1278,23 @@ export function createTauriRemoteBridge(
   const host = options.host;
   const invokeNative = options.invokeNative ?? invoke;
   const listenNative = options.listenNative ?? listen;
-  const operationOptions: TauriRemoteBridgeOptions = options.readModelUsage
-    ? { ...options, readModelUsage: cachedRemoteUsage(options.readModelUsage) }
-    : options;
+  const operationOptions: TauriRemoteBridgeOptions = {
+    ...options,
+    listAgents: options.listAgents ?? (async () => (await desktop()?.terminal?.listAgents?.()) ?? []),
+    startAgentTerminal:
+      options.startAgentTerminal ??
+      (async (sessionId) => {
+        await desktop()?.terminal?.agents?.startInBackground(sessionId);
+      }),
+    answerTrust:
+      options.answerTrust ??
+      (async (sessionId, promptId, decision) => {
+        const agents = desktop()?.terminal?.agents;
+        if (!agents) fail("Folder trust cannot be answered on this host");
+        return agents.answerTrust(sessionId, promptId, decision);
+      }),
+    ...(options.readModelUsage ? { readModelUsage: cachedRemoteUsage(options.readModelUsage) } : {}),
+  };
   let disposed = false;
   const inFlight = new Set<string>();
   const generation = `remote-host-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
@@ -1209,7 +1320,14 @@ export function createTauriRemoteBridge(
   };
 
   const desktop = (): {
-    terminal?: { listSessions(): Promise<AgentSession[]> };
+    terminal?: {
+      listSessions(): Promise<AgentSession[]>;
+      listAgents?(): Promise<AgentAvailability[]>;
+      agents?: {
+        startInBackground(sessionId: string): Promise<void>;
+        answerTrust(sessionId: string, promptId: string, decision: TrustDecision): Promise<TrustAnswer>;
+      };
+    };
     mesh?: { connectRemoteTerminal?(machineId: string): Promise<{ hc: unknown }> };
   } | undefined =>
     typeof window === "undefined"
@@ -1263,6 +1381,44 @@ export function createTauriRemoteBridge(
     syncTerminals();
   };
   const unsubscribeTerminalChanges = subscribeRemoteTerminalsChanged(syncTerminals);
+
+  let watchedBoard: DelegationBoard | undefined;
+  let unwatchBoard: (() => void) | undefined;
+  let publishedDelegations: string | undefined;
+  let delegationsPublishing = false;
+  let delegationsDirty = false;
+  const publishDelegations = (): void => {
+    delegationsDirty = true;
+    if (delegationsPublishing || disposed) return;
+    delegationsPublishing = true;
+    void (async () => {
+      while (delegationsDirty && !disposed) {
+        delegationsDirty = false;
+        const board = watchedBoard;
+        if (!board) continue;
+        try {
+          const snapshot = await currentDelegations(host, board);
+          const signature = remoteDelegationSignature(snapshot);
+          if (disposed || signature === publishedDelegations) continue;
+          await call("native_remote_publish_event", {
+            event: { type: "delegations.updated", delegations: snapshot },
+          });
+          publishedDelegations = signature;
+        } catch (error) {
+          console.warn("Failed to share delegations with remote devices", errorMessage(error));
+        }
+      }
+      delegationsPublishing = false;
+    })();
+  };
+  const watchDelegations = (): void => {
+    const board = disposed ? undefined : delegationBoard(host);
+    if (board === watchedBoard) return;
+    unwatchBoard?.();
+    watchedBoard = board;
+    publishedDelegations = undefined;
+    unwatchBoard = board?.onChanged(publishDelegations);
+  };
 
   const push =
     options.push ??
@@ -1363,6 +1519,7 @@ export function createTauriRemoteBridge(
   const active = { remember, notifyActivity };
   activeBridges.add(active);
   scheduleInitialTerminalSync();
+  watchDelegations();
 
   const reply = async (
     requestId: string,
@@ -1433,6 +1590,8 @@ export function createTauriRemoteBridge(
         callNative: call,
       };
       if (request.operation === "state") syncTerminals();
+      watchDelegations();
+      if (request.operation === "delegations") publishedDelegations = undefined;
       const result = INTERNAL_OPERATION_NAMES.has(request.operation)
         ? await runInternal(request)
         : await runOperation(host, operationOptions, request as RemoteOperationRequest & { operation: RemoteOperationName }, context);
@@ -1571,6 +1730,7 @@ export function createTauriRemoteBridge(
       abandonInFlight();
       activeBridges.delete(active);
       unsubscribeTerminalChanges();
+      watchDelegations();
       terminals.dispose();
       if (typeof window !== "undefined") window.removeEventListener("pagehide", pageHide);
       stopListening();

@@ -1,4 +1,5 @@
 import type { PermissionOption, ToolActivity, ToolDecision, TranscriptItem } from "../../shared/agent-contract";
+import { allowsOnce } from "./native-guards";
 import {
   normalizeRulePrefix,
   type CommandRuleDecision,
@@ -18,6 +19,7 @@ import {
 } from "../../shared/omp-rpc/transcript-records";
 
 export const APPROVAL_WAIT_SECONDS = 600;
+export const DEFER_TO_TERMINAL_OPTION = "defer";
 
 export const APPROVAL_OPTIONS: readonly PermissionOption[] = [
   { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
@@ -43,12 +45,15 @@ export interface TerminalCommandRules {
   add(projectPath: string, prefix: string, decision: CommandRuleDecision): Promise<void>;
 }
 
+export type ApprovalDialect = "claude" | "codex";
+
 interface Pending {
   toolId: string;
   sessionId: string;
   toolName: string;
   input: Row;
   channel: HookChannel;
+  dialect: ApprovalDialect;
   at: number;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -95,18 +100,20 @@ export function stableKey(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-export function approvalAnswer(decision: "allow" | "deny", comment?: string): string {
+export function approvalAnswer(
+  decision: "allow" | "deny",
+  comment?: string,
+  dialect: ApprovalDialect = "claude",
+): string {
+  const declined = "The user declined this tool call in Peacock.";
+  const deny =
+    dialect === "codex"
+      ? { behavior: "deny", message: comment || `${declined} Do not retry it; stop and wait for further instructions.` }
+      : { behavior: "deny", message: comment || declined, interrupt: !comment };
   return JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "PermissionRequest",
-      decision:
-        decision === "allow"
-          ? { behavior: "allow" }
-          : {
-              behavior: "deny",
-              message: comment || "The user declined this tool call in Peacock.",
-              interrupt: !comment,
-            },
+      decision: decision === "allow" ? { behavior: "allow" } : deny,
     },
   });
 }
@@ -152,16 +159,24 @@ export class TerminalApprovals {
     });
   }
 
-  async request(sessionId: string, payload: Row, channel: HookChannel): Promise<void> {
+  async request(
+    sessionId: string,
+    payload: Row,
+    channel: HookChannel,
+    dialect: ApprovalDialect = "claude",
+    onHeld?: () => void,
+  ): Promise<void> {
     const toolName = string(payload.tool_name);
     if (!toolName) {
       channel.reply("");
       return;
     }
     const input = record(payload.tool_input);
+    const { description: _reason, ...call } = input;
     const callId =
       string(payload.tool_use_id) ??
       this.pairedCall(sessionId, toolName, input) ??
+      (dialect === "codex" ? this.pairedCall(sessionId, toolName, call) : undefined) ??
       `approval-${++this.sequence}`;
     const toolId = `${sessionId}:${callIdPart(callId)}`;
     this.release(toolId, "answered");
@@ -177,7 +192,7 @@ export class TerminalApprovals {
         match = undefined;
       }
       if (match) {
-        channel.reply(approvalAnswer(match.decision === "allow" ? "allow" : "deny"));
+        channel.reply(approvalAnswer(match.decision === "allow" ? "allow" : "deny", undefined, dialect));
         this.lay(sessionId, {
           row: { ...row, status: match.decision === "allow" ? "approved" : "denied", autoDecision: match },
           ...(afterId ? { afterId } : {}),
@@ -192,6 +207,7 @@ export class TerminalApprovals {
       toolName,
       input,
       channel,
+      dialect,
       at: this.now(),
       timer: setTimeout(
         () => this.release(toolId, "timeout"),
@@ -200,6 +216,7 @@ export class TerminalApprovals {
     };
     this.pending.set(toolId, pending);
     channel.onClose(() => this.release(toolId, "closed"));
+    onHeld?.();
     this.lay(sessionId, {
       row: { ...row, status: "approval-required", permissionOptions: [...APPROVAL_OPTIONS] },
       ...(afterId ? { afterId } : {}),
@@ -210,7 +227,10 @@ export class TerminalApprovals {
     return this.pending.has(toolId);
   }
 
-  decisionInfo(toolId: string, decision: ToolDecision): { name: string; requiresConfirmation: boolean } {
+  decisionInfo(
+    toolId: string,
+    decision: ToolDecision,
+  ): { name: string; requiresConfirmation: boolean; once: boolean } {
     const { option } = this.choice(toolId, decision);
     const allows = option.kind.startsWith("allow");
     const label = permissionOptionLabel(option);
@@ -220,6 +240,7 @@ export class TerminalApprovals {
           ? `${label}\n"${decision.rule.prefix}"로 시작하는 명령은 이 프로젝트에서 앞으로 묻지 않고 허용합니다.`
           : label,
       requiresConfirmation: allows,
+      once: allowsOnce(option, decision),
     };
   }
 
@@ -244,7 +265,7 @@ export class TerminalApprovals {
     if (this.pending.get(toolId) !== pending) throw new Error(`No pending permission for tool call ${toolId}`);
     this.pending.delete(toolId);
     clearTimeout(pending.timer);
-    pending.channel.reply(approvalAnswer(allows ? "allow" : "deny", decision.comment));
+    pending.channel.reply(approvalAnswer(allows ? "allow" : "deny", decision.comment, pending.dialect));
     const overlay = this.overlays.get(pending.sessionId)?.get(toolId);
     if (overlay) {
       const { permissionOptions: _options, ...row } = overlay.row;
@@ -267,6 +288,16 @@ export class TerminalApprovals {
       released: true,
       row: { ...row, status: reason === "ran" ? "completed" : "cancelled" },
     });
+  }
+
+  defer(toolId: string): void {
+    const pending = this.pending.get(toolId);
+    if (!pending) throw new Error(`No pending permission for tool call ${toolId}`);
+    this.pending.delete(toolId);
+    clearTimeout(pending.timer);
+    pending.channel.reply("");
+    this.overlays.get(pending.sessionId)?.delete(toolId);
+    this.options.changed(pending.sessionId);
   }
 
   releaseSession(sessionId: string, reason: ReleaseReason, before = Number.POSITIVE_INFINITY): void {

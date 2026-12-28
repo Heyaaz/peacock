@@ -169,6 +169,29 @@ describe("useCreateSession", () => {
       expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ runtime: "antigravity-acp", agentKind: "antigravity", surface: "chat" }));
     });
 
+    it.each([
+      ["in the folder as it is", {}],
+      ["in a new worktree", { isolation: "worktree" as const }],
+    ])("asks for an orchestrator %s only when it was chosen", async (_label, place) => {
+      const chosen = harness(real());
+      await chosen.start(terminal({ ...place, orchestrator: true }));
+      expect(chosen.createSession.mock.calls[0]![0]).toMatchObject({ orchestrator: true });
+      act(() => root?.unmount());
+      const plain = harness(real());
+      await plain.start(terminal(place));
+      expect(plain.createSession.mock.calls[0]![0]).not.toHaveProperty("orchestrator");
+    });
+
+    it("asks for a GJC orchestrator only when it was chosen", async () => {
+      const chosen = harness(created());
+      await chosen.start({ title: "t", workspace: "/work/repo", orchestrator: true });
+      expect(chosen.createSession.mock.calls[0]![0]).toMatchObject({ runtime: "gjc", orchestrator: true });
+      act(() => root?.unmount());
+      const plain = harness(created());
+      await plain.start({ title: "t", workspace: "/work/repo" });
+      expect(plain.createSession.mock.calls[0]![0]).not.toHaveProperty("orchestrator");
+    });
+
     it("shows a session that is starting while its worktree is made, then swaps in the real one", async () => {
       let finish!: (session: AgentSession) => void;
       const slow = new Promise<AgentSession>((resolve) => {

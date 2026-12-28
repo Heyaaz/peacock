@@ -3,7 +3,7 @@ import type { SessionStatus } from "../../shared/agent-contract.js";
 export interface TerminalFacts {
   state: string;
   reported: boolean;
-  status: { state: string; kind?: string | null; msg?: string } | null;
+  status: { state: string; kind?: string | null; msg?: string; id?: string } | null;
   exitCode?: number | null;
   reason?: string | null;
   signal?: number | null;
@@ -54,7 +54,7 @@ export function activityOf(previous: TerminalFacts | undefined, next: TerminalFa
 export function factsOfTerminal(terminal: {
   state?: string;
   reported?: boolean;
-  status?: { state: string; kind?: string | null; msg?: string } | null;
+  status?: { state: string; kind?: string | null; msg?: string; id?: string } | null;
   exit_code?: number | null;
   reason?: string | null;
   signal?: number | null;

@@ -61,8 +61,13 @@ describe("agent catalog", () => {
     for (const entry of AGENT_CATALOG) {
       if (entry.surfaces.includes("chat") || entry.transcript) continue;
       const offered = Object.entries(entry.capabilities).filter(([, value]) => value).map(([key]) => key);
-      expect(offered).toEqual(entry.id === "codex" || entry.id === "antigravity" ? ["git"] : []);
+      expect(offered).toEqual(entry.id === "antigravity" ? ["git"] : []);
     }
+  });
+
+  it("offers for a Codex terminal what it offers for a Claude Code terminal", () => {
+    expect(agentCatalogEntry("codex")).toMatchObject({ transcript: true, surfaces: ["terminal"] });
+    expect(agentCatalogEntry("codex").capabilities).toEqual(agentCatalogEntry("claude").capabilities);
   });
 
   it("offers the git panel to every agent whose session works in a folder it can read, and not to a shell", () => {

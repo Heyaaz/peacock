@@ -29,6 +29,7 @@ import type {
 } from "../../shared/agent-contract";
 import type {
   ContextBreakdown,
+  DelegationBoard,
   ForkSessionInput,
   RuntimeModeId,
   SessionTreeEntry,
@@ -76,6 +77,10 @@ export class GjcAgentBackend implements AgentBackend {
     return typeof this.bridge.handoffSession === "function";
   }
 
+  get delegations(): DelegationBoard | undefined {
+    return this.bridge.delegations;
+  }
+
   private emit(event: AgentEvent): void {
     for (const listener of this.listeners) listener(event);
   }
@@ -103,6 +108,7 @@ export class GjcAgentBackend implements AgentBackend {
         ...(input.launch ? { launch: input.launch } : {}),
         ...(input.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
         ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
+        ...(input.orchestrator ? { orchestrator: true } : {}),
       });
     }
     if (input.runtime !== "gjc" && input.runtime !== "omp-rpc" && input.runtime !== "antigravity-acp")

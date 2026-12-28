@@ -310,6 +310,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "This session has no conversation to continue yet.",
   "Claude Code는 터미널에서 시작합니다. 처음 여는 폴더는 터미널에서 신뢰를 승인해야 하며, 승인하면 첫 메시지가 자동으로 전송됩니다.":
     "Claude Code starts in a terminal. A folder opened for the first time needs trust approval in that terminal; the first message is sent automatically once it is approved.",
+  "Codex는 터미널에서 시작합니다. 처음 여는 폴더라 신뢰 확인창이 뜨면 터미널에서 답한 뒤 다시 전환해 주세요.":
+    "Codex starts in a terminal. If it asks to trust a folder opened for the first time, answer in that terminal and switch again.",
+  "터미널에서 답하기": "Answer in the terminal",
   "전환 중…": "Switching…",
   전환: "Switch",
   "세션 정보": "Session info",
@@ -383,6 +386,17 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "Open terminal",
   "{0}에 지금은 채팅으로 보낼 수 없습니다. 터미널에서 입력하세요.":
     "{0} can't take messages from the chat right now. Type in its terminal.",
+  "{0} 준비 중입니다.": "{0} is getting ready.",
+  "Mac의 터미널에서 {0} 확인 창에 답해 주세요.": "Answer {0}'s prompt in its terminal on your Mac.",
+  "Mac에서 {0}을(를) 시작하지 못했습니다. Mac에서 확인해 주세요.": "{0} could not start on your Mac. Check it there.",
+  "폴더를 신뢰하지 않아 세션을 시작하지 않았습니다.": "The folder was not trusted, so the session did not start.",
+  "이 폴더를 신뢰할까요?": "Trust this folder?",
+  "이 저장소를 신뢰할까요?": "Trust this repository?",
+  "저장소 전체를 신뢰하며, 신뢰는 계속 저장됩니다.": "This trusts the whole repository, and the trust stays saved.",
+  "신뢰하고 시작": "Trust and start",
+  "신뢰는 이 폴더에 계속 저장됩니다.": "Trust stays saved for this folder.",
+  "Mac에서 답해 주세요.": "Answer on your Mac.",
+  "Mac에서 답하지 못했습니다. Mac에서 확인해 주세요.": "Your Mac could not apply that answer. Check it on your Mac.",
   "{0}이(가) 터미널에서 응답을 기다리고 있습니다.":
     "{0} is waiting for an answer in its terminal.",
   "{0}에게 보낼 메시지 (터미널로 입력됩니다)":
@@ -2086,4 +2100,18 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "백그라운드 작업": "Background jobs",
   "백그라운드 작업 {0}개": "{0} background jobs",
   "백그라운드 실행 중": "Running in background",
+  "오케스트레이터": "Orchestrator",
+  "다른 에이전트에게 작업을 맡길 수 있음": "Can hand work to other agents",
+  "받지 않은 결과 {0}": "Results not received: {0}",
+  "일꾼이 끝나면 자동으로 이어가기": "Resume automatically when a worker finishes",
+  "'{0}' 세션에만 적용되고 Mac에 저장됩니다.": "Applies to '{0}' only and is saved on the Mac.",
+  "세션 설정을 뺀 나머지는 이 휴대폰에만 저장됩니다.":
+    "Everything except the session setting is saved only on this phone.",
+  "연결이 끊겨 저장하지 못했습니다.": "Not saved because the connection was lost.",
+  "첫 메시지를 보내지 못했습니다: {0}": "The first message was not sent: {0}",
+  "첫 메시지가 전송됐는지 확인할 수 없습니다. 터미널에서 확인한 뒤 필요할 때만 다시 보내 주세요: {0}":
+    "It is unclear whether the first message was sent. Check the terminal and send it again only if needed: {0}",
+  "첫 메시지를 보내지 못했습니다. 채팅 입력창에 남겨 두었습니다.": "The first message was not sent. It is kept in the chat input.",
+  "첫 메시지가 전송됐는지 확인할 수 없습니다. 터미널과 채팅 입력창을 확인해 주세요.":
+    "It is unclear whether the first message was sent. Check the terminal and the chat input.",
 };
