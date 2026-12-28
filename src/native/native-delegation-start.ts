@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { AgentKindId, DelegationBoard } from "../../shared/agent-contract";
 import type { AgentAvailability } from "../../shared/terminal-ipc";
 import {
@@ -59,6 +60,11 @@ export async function startNativeDelegation(
     });
     coordinator = active;
     const detach = await attachDelegationChannel(active, options.channel);
+    const repositories = [...new Set(active.list().flatMap((record) => record.repository ?? []))];
+    if (repositories.length > 0)
+      void (options.channel?.invokeNative ?? invoke)("delegate_worktree_trash_empty", { repositories }).catch((error: unknown) =>
+        console.error("Leftover worktree folders could not be removed", error),
+      );
     options.bridge.delegations = {
       list: () => active.list(),
       onChanged: (listener) => active.onChanged(listener),

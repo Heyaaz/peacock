@@ -152,6 +152,18 @@ describe("native session worktree removal", () => {
     expect(await run("preserved", refused)).toEqual(["aside /repo.gajae-worktrees/a", remove, branch]);
   });
 
+  it("keeps a clean worktree that someone wrote to after it was verified", async () => {
+    let writes = 0;
+    const { git } = fakeGit();
+    const late: NativeGitRunner = async (cwd, args) =>
+      args[0] === "status" ? ((writes += 1) > 1 ? "?? late.txt\n" : "") : git(cwd, args);
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const discardFolder = vi.fn(async () => undefined);
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, git: late, confirm: async () => false, discardFolder });
+    expect(await removal.removeDelegation("s1", () => "preserved")).toBe("kept");
+    expect(discardFolder).not.toHaveBeenCalled();
+  });
+
   it("falls back to pruning when git will not drop the record of a missing worktree", async () => {
     const { git, calls } = fakeGit({
       "/repo worktree list --porcelain": `${LISTING.trimEnd()}\nprunable gitdir file points to non-existent location\n`,

@@ -308,6 +308,7 @@ export class SessionWorktreeRemoval {
       if (sessions.some((session) => session.id !== sessionId && usesWorktree(session, path))) return "kept";
       const { plan } = assessed.decision;
       const discard = assessed.preserved && !plan.worktreeMissing ? this.options.discardFolder : undefined;
+      if (discard && plan.uncommittedFiles === 0 && (await uncommittedFiles(this.git, plan.worktreePath)) > 0) return "kept";
       const aside = discard ? await discard(plan.worktreePath).then(() => true, () => false) : false;
       await removeSessionWorktree(this.git, aside ? { ...plan, worktreeMissing: true } : plan);
       return "removed";

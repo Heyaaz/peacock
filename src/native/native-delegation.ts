@@ -56,7 +56,6 @@ export const DELEGATION_REQUEST_EVENT = "delegate:request";
 
 const ANSWER_DELAYS = [0, 250, 500, 1_000, 2_000, 4_000] as const;
 const CLEANUP_AT_ONCE = 4;
-const INDEX_SETTLE_MS = 1_500;
 const WORKSPACE_WAIT_MS = 10_000;
 const CANCEL_REPLY_MS = 15_000;
 const WAIT_ID_LIMIT = 12;
@@ -295,9 +294,6 @@ export function createNativeDelegationGit(
         { readProjectSettings: async () => undefined, freshBranch: !baseRef },
       );
       const baseCommit = (await git(["rev-parse", "HEAD"], created.worktree.path)).trim();
-      setTimeout(() => {
-        void git(["status", "--porcelain"], created.worktree.path).catch(() => undefined);
-      }, INDEX_SETTLE_MS);
       return { worktree: { ...created.worktree, createdBranch: true }, baseCommit };
     },
     changedFiles: async (workspace, baseCommit, snapshot) => {
@@ -808,7 +804,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         const outcome = await removeWorktreeOf({ ...record, sessionId }, proof, "untouched");
         if (outcome === "kept") return true;
         await host.removeSession(sessionId);
-        return outcome === "missing";
+        return outcome === "missing" || (!!record.snapshot && record.changedFiles?.length !== 0);
       }
       await host.removeSession(sessionId);
       return false;

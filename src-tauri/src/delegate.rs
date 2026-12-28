@@ -558,6 +558,19 @@ fn empty_worktree_trash(home: &Path) {
 }
 
 #[tauri::command]
+pub async fn delegate_worktree_trash_empty(window: tauri::WebviewWindow, repositories: Vec<String>) -> Result<(), String> {
+    main_only(&window)?;
+    let homes = repositories.iter().filter_map(|repository| worktree_home(Path::new(repository))).collect::<Vec<_>>();
+    thread::spawn(move || homes.iter().for_each(|home| empty_worktree_trash(home)));
+    Ok(())
+}
+
+fn worktree_home(repository: &Path) -> Option<PathBuf> {
+    let name = repository.file_name().filter(|_| repository.is_absolute())?.to_str()?;
+    Some(repository.with_file_name(format!("{name}{WORKTREE_HOME_SUFFIX}")))
+}
+
+#[tauri::command]
 pub async fn delegate_worktree_discard(window: tauri::WebviewWindow, workspace: String) -> Result<(), String> {
     main_only(&window)?;
     let aside = set_worktree_aside(Path::new(&workspace))?;
@@ -1936,6 +1949,8 @@ mod tests {
         std::fs::create_dir(&users).unwrap();
         let left = home.join(".peacock-trash-delegate-dlg-8-00ff");
         std::fs::create_dir(&left).unwrap();
+        assert_eq!(worktree_home(&scratch.0.join("repo")), Some(home.clone()));
+        assert_eq!(worktree_home(Path::new("repo")), None);
         empty_worktree_trash(&home);
         assert!(!aside.exists() && !left.exists());
         assert!(users.exists() && session.exists() && plain.exists() && linked.exists());

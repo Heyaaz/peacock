@@ -1082,28 +1082,6 @@ describe("delegation adapters", () => {
     expect(commands.at(-1)).toEqual(["diff", "--name-only", "-z", "abc", "c0ffee", "--"]);
   });
 
-  it("refreshes a new worktree's index once its files are a second old", async () => {
-    vi.useFakeTimers();
-    try {
-      const commands: [string, string[]][] = [];
-      const invokeNative = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
-        commands.push([args!.cwd as string, args!.args as string[]]);
-        return { code: 0, stdout: "abc\n", stderr: "" };
-      });
-      const worktree = { sourceWorkspace: "/repo", path: "/w", branch: "b", managed: true as const, createdBranch: true };
-      const createWorktree = vi.fn(async () => ({ worktree, branchExisted: false }));
-      const git = createNativeDelegationGit(invokeNative as never, createWorktree as never);
-      await git.createWorktree({ id: "dlg-9", workspace: "/repo" });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(commands).toEqual([["/w", ["rev-parse", "HEAD"]]]);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(commands.at(-1)).toEqual(["/w", ["status", "--porcelain"]]);
-      expect(commands).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("asks the app to take and drop snapshots", async () => {
     const calls: unknown[] = [];
     const invokeNative = vi.fn(async (command: string, args?: Record<string, unknown>) => {
@@ -2221,11 +2199,17 @@ describe("delegation coordinator: worker reclamation", () => {
     expect(test.coordinator.list()).toEqual([]);
   });
 
-  it("discards the snapshot of a write worker the cascade could remove", async () => {
-    const test = reclaiming();
-    const { id } = await test.finish("write");
-    await test.signal({ type: "deleted", sessionId: "boss" });
-    expect(test.host.deleteSnapshot).toHaveBeenCalledWith("/repo", id);
+  it("discards the snapshot of a removed write worker only when it changed nothing", async () => {
+    const idle = reclaiming();
+    idle.host.changedFiles.mockResolvedValue([]);
+    const { id } = await idle.finish("write");
+    await idle.signal({ type: "deleted", sessionId: "boss" });
+    expect(idle.host.deleteSnapshot).toHaveBeenCalledWith("/repo", id);
+    const worked = reclaiming();
+    await worked.finish("write");
+    await worked.signal({ type: "deleted", sessionId: "boss" });
+    expect(worked.removeSession).toHaveBeenCalledTimes(1);
+    expect(worked.host.deleteSnapshot).not.toHaveBeenCalled();
   });
 
   it("does not cascade to a worker the user wrote to or is looking at", async () => {

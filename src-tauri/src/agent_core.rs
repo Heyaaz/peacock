@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
@@ -211,6 +212,30 @@ fn linked_repositories(listing: &[u8]) -> Vec<String> {
         .collect()
 }
 
+fn repository_inside(workspace: &Path, listing: &[u8]) -> Option<String> {
+    if let Some(path) = linked_repositories(listing).into_iter().find(|path| holds_files(&workspace.join(path))) {
+        return Some(path);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in listing.split(|byte| *byte == 0) {
+        let Some(at) = entry.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let mut folder = &entry[at + 1..];
+        while let Some(end) = folder.iter().rposition(|byte| *byte == b'/') {
+            folder = &folder[..end];
+            if !seen.insert(folder) {
+                break;
+            }
+            let path = Path::new(std::ffi::OsStr::from_bytes(folder));
+            if fs::symlink_metadata(workspace.join(path).join(".git")).is_ok() {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
 fn holds_files(folder: &Path) -> bool {
     match fs::read_dir(folder) {
         Ok(mut entries) => entries.next().is_some(),
@@ -280,8 +305,11 @@ async fn take_snapshot(workspace: &Path, whole: bool) -> Result<Value, String> {
         if listed.code != 0 {
             return Err(git_error(&listed));
         }
-        if let Some(path) = linked_repositories(&listed.stdout).into_iter().find(|path| holds_files(&workspace.join(path))) {
+        if let Some(path) = repository_inside(workspace, &listed.stdout) {
             return Ok(unavailable("nested-repository", Some(path)));
+        }
+        if index_path.parent().is_some_and(|folder| holds_files(&folder.join("modules"))) {
+            return Ok(unavailable("nested-repository", Some("submodules".into())));
         }
     }
     let written = git(workspace, &["write-tree"], Some(&temporary)).await?;
@@ -744,7 +772,19 @@ mod tests {
         assert_eq!(take_snapshot(&repo, false).await.unwrap()["kind"], "tree");
 
         run(&repo, &["submodule", "--quiet", "deinit", "-f", "libs/한 글"]);
+        let modules = repo.join(".git/modules");
+        assert_eq!(take_snapshot(&repo, true).await.unwrap()["detail"], "submodules");
+        fs::remove_dir_all(&modules).unwrap();
         assert_eq!(take_snapshot(&repo, true).await.unwrap()["kind"], "tree");
+
+        fs::create_dir_all(repo.join("packages/한 글/src")).unwrap();
+        fs::write(repo.join("packages/한 글/src/m.txt"), "m\n").unwrap();
+        run(&repo, &["add", "-A"]);
+        run(&repo, &["commit", "-qm", "package"]);
+        assert_eq!(take_snapshot(&repo, true).await.unwrap()["kind"], "tree");
+        run(&repo, &["init", "-q", "packages/한 글"]);
+        assert_eq!(take_snapshot(&repo, true).await.unwrap()["detail"], "packages/한 글");
+        fs::remove_dir_all(repo.join("packages/한 글/.git")).unwrap();
 
         run(&repo, &["init", "-q", "made-here"]);
         fs::write(repo.join("made-here/work.txt"), "work\n").unwrap();
