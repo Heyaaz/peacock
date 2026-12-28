@@ -1082,6 +1082,28 @@ describe("delegation adapters", () => {
     expect(commands.at(-1)).toEqual(["diff", "--name-only", "-z", "abc", "c0ffee", "--"]);
   });
 
+  it("refreshes a new worktree's index once its files are a second old", async () => {
+    vi.useFakeTimers();
+    try {
+      const commands: [string, string[]][] = [];
+      const invokeNative = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+        commands.push([args!.cwd as string, args!.args as string[]]);
+        return { code: 0, stdout: "abc\n", stderr: "" };
+      });
+      const worktree = { sourceWorkspace: "/repo", path: "/w", branch: "b", managed: true as const, createdBranch: true };
+      const createWorktree = vi.fn(async () => ({ worktree, branchExisted: false }));
+      const git = createNativeDelegationGit(invokeNative as never, createWorktree as never);
+      await git.createWorktree({ id: "dlg-9", workspace: "/repo" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(commands).toEqual([["/w", ["rev-parse", "HEAD"]]]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(commands.at(-1)).toEqual(["/w", ["status", "--porcelain"]]);
+      expect(commands).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks the app to take and drop snapshots", async () => {
     const calls: unknown[] = [];
     const invokeNative = vi.fn(async (command: string, args?: Record<string, unknown>) => {
@@ -2249,7 +2271,42 @@ describe("delegation coordinator: worker reclamation", () => {
     await test.coordinator.reclaimWorkers("boss", onProgress);
     expect(steps).toEqual([]);
     await test.coordinator.reclaimWorkers("boss", onProgress);
-    expect(steps).toEqual(["0/3", "removed", "1/3", "removed", "2/3", "removed"]);
+    expect(steps[0]).toBe("0/3");
+    expect(steps.filter((step) => step === "removed")).toHaveLength(3);
+    expect(steps.filter((step) => step !== "removed")).toEqual(["0/3", "1/3", "2/3"]);
+  });
+
+  it("cleans up a few workers at once, readers before writers, and leaves out only the one that fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const test = reclaiming({ reclaim: false });
+    const writers: string[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      const { id } = await test.finish("write");
+      await test.receive(id);
+      writers.push(id);
+    }
+    const reader = await test.finish();
+    await test.receive(reader.id);
+    let running = 0;
+    let most = 0;
+    const order: string[] = [];
+    test.removeSession.mockImplementation(async (sessionId: string) => {
+      order.push(sessionId);
+    });
+    test.removeWorktree.mockImplementation(async (...args: unknown[]) => {
+      const proof = args[1] as { id: string };
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      if (proof.id === writers[2]) throw new Error("git failed");
+      return "removed";
+    });
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 6, worktrees: 5, kept: 1 });
+    expect(most).toBe(4);
+    expect(order[0]).toBe(reader.sessionId);
+    expect(test.record(writers[2]!).sessionGone).toBeUndefined();
+    expect(writers.filter((id) => test.record(id).worktreeGone)).toHaveLength(5);
   });
 
   it("keeps a write worker whose worktree could not be removed without loss", async () => {

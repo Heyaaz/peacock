@@ -55,6 +55,8 @@ export const DELEGATION_BACKUP_FILE = "delegations.damaged.json";
 export const DELEGATION_REQUEST_EVENT = "delegate:request";
 
 const ANSWER_DELAYS = [0, 250, 500, 1_000, 2_000, 4_000] as const;
+const CLEANUP_AT_ONCE = 4;
+const INDEX_SETTLE_MS = 1_500;
 const WORKSPACE_WAIT_MS = 10_000;
 const CANCEL_REPLY_MS = 15_000;
 const WAIT_ID_LIMIT = 12;
@@ -293,6 +295,9 @@ export function createNativeDelegationGit(
         { readProjectSettings: async () => undefined, freshBranch: !baseRef },
       );
       const baseCommit = (await git(["rev-parse", "HEAD"], created.worktree.path)).trim();
+      setTimeout(() => {
+        void git(["status", "--porcelain"], created.worktree.path).catch(() => undefined);
+      }, INDEX_SETTLE_MS);
       return { worktree: { ...created.worktree, createdBranch: true }, baseCommit };
     },
     changedFiles: async (workspace, baseCommit, snapshot) => {
@@ -1631,8 +1636,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     );
     const candidates = remaining
       .filter((record) => !stranded.has(record.id))
-      .filter(cleanable)
-      .sort((left, right) => Number(left.access === "write") - Number(right.access === "write"));
+      .filter(cleanable);
     const excluded = remaining.length - candidates.length;
     if (candidates.length === 0) return { ...nothing, kept: excluded };
     const expected = {
@@ -1644,12 +1648,20 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     onProgress?.(0, candidates.length);
     const work = exclusively(async () => {
       const summary = { ...nothing, kept: excluded };
-      for (const [done, { id }] of candidates.entries()) {
-        if (done > 0) onProgress?.(done, candidates.length);
-        const removed = await removeWorker(id);
-        if (removed.session) summary.sessions += 1;
-        else summary.kept += 1;
-        if (removed.worktree) summary.worktrees += 1;
+      let done = 0;
+      for (const access of ["read", "write"] as const) {
+        const queue = candidates.filter((record) => record.access === access);
+        const clean = async (): Promise<void> => {
+          for (let next = queue.shift(); next; next = queue.shift()) {
+            const removed = await removeWorker(next.id);
+            if (removed.session) summary.sessions += 1;
+            else summary.kept += 1;
+            if (removed.worktree) summary.worktrees += 1;
+            done += 1;
+            if (done < candidates.length) onProgress?.(done, candidates.length);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(CLEANUP_AT_ONCE, queue.length) }, clean));
       }
       return summary;
     });

@@ -132,13 +132,20 @@ async function unpushedCommits(git: NativeGitRunner, root: string, branch: strin
   return Number.parseInt(count.trim(), 10) || 0;
 }
 
+type ListedWorktrees = ReturnType<typeof parseWorktreeList>;
+
+async function listWorktrees(git: NativeGitRunner, repository: string): Promise<ListedWorktrees> {
+  return parseWorktreeList(await git(repository, ["worktree", "list", "--porcelain"]));
+}
+
 export async function planWorktreeRemoval(
   git: NativeGitRunner,
   worktree: ManagedWorktree,
+  known?: ListedWorktrees,
 ): Promise<WorktreeRemovalPlan | undefined> {
   if (!isPeacockWorktree(worktree)) return undefined;
   try {
-    const listed = parseWorktreeList(await git(worktree.sourceWorkspace, ["worktree", "list", "--porcelain"]));
+    const listed = known ?? (await listWorktrees(git, worktree.sourceWorkspace));
     const target = resolvePosixPath(worktree.path);
     const entry = listed.find((candidate) => resolvePosixPath(candidate.path) === target);
     if (!entry || entry.main || entry.locked) return undefined;
@@ -169,31 +176,45 @@ export async function delegationWorktreeRemains(
   git: NativeGitRunner,
   proof: { workspace: string; repository: string; branch: string },
 ): Promise<boolean> {
-  const listed = parseWorktreeList(await git(proof.repository, ["worktree", "list", "--porcelain"]));
+  const listed = await listWorktrees(git, proof.repository);
   const target = resolvePosixPath(proof.workspace);
   if (listed.some((entry) => !entry.prunable && resolvePosixPath(entry.path) === target)) return true;
   const ref = `refs/heads/${proof.branch}`;
   return (await git(proof.repository, ["for-each-ref", "--format=%(refname)", ref])).trim() !== "";
 }
 
+const repositoryWork = new Map<string, Promise<unknown>>();
+
+async function oneAtATime<T>(repository: string, work: () => Promise<T>): Promise<T> {
+  const turn = (repositoryWork.get(repository) ?? Promise.resolve()).then(work, work);
+  repositoryWork.set(repository, turn);
+  try {
+    return await turn;
+  } finally {
+    if (repositoryWork.get(repository) === turn) repositoryWork.delete(repository);
+  }
+}
+
 export async function removeSessionWorktree(
   git: NativeGitRunner,
   plan: WorktreeRemovalPlan,
 ): Promise<{ branchKept?: string; branchError?: string }> {
+  const { branch, sourceWorkspace } = plan;
   if (!plan.worktreeMissing)
-    await git(plan.sourceWorkspace, [
+    await git(sourceWorkspace, [
       "worktree",
       "remove",
       ...(plan.uncommittedFiles > 0 ? ["--force"] : []),
       plan.worktreePath,
     ]);
-  await git(plan.sourceWorkspace, ["worktree", "prune"]).catch(() => undefined);
-  if (!plan.branch) return {};
+  else
+    await oneAtATime(sourceWorkspace, () => git(sourceWorkspace, ["worktree", "prune"])).catch(() => undefined);
+  if (!branch) return {};
   try {
-    await git(plan.sourceWorkspace, ["branch", "-D", plan.branch.name]);
+    await oneAtATime(sourceWorkspace, () => git(sourceWorkspace, ["branch", "-D", branch.name]));
     return {};
   } catch (error) {
-    return { branchKept: plan.branch.name, branchError: message(error) };
+    return { branchKept: branch.name, branchError: message(error) };
   }
 }
 
@@ -252,12 +273,12 @@ export class SessionWorktreeRemoval {
       if (sessions.some((session) => session.id !== sessionId && usesWorktree(session, worktree.path)))
         return { kind: "kept" };
       if (!isPeacockWorktree(worktree)) return { kind: "kept" };
-      const listed = parseWorktreeList(await this.git(worktree.sourceWorkspace, ["worktree", "list", "--porcelain"]));
+      const listed = await listWorktrees(this.git, worktree.sourceWorkspace);
       const target = resolvePosixPath(worktree.path);
       const entry = listed.find((candidate) => resolvePosixPath(candidate.path) === target);
       if (!entry) return { kind: "missing" };
       if (entry.main || entry.locked) return { kind: "kept" };
-      const plan = await planWorktreeRemoval(this.git, worktree);
+      const plan = await planWorktreeRemoval(this.git, worktree, listed);
       if (!plan) return { kind: "kept" };
       return (await accept(plan)) === true
         ? { kind: "approved", decision: { sessionId, worktree, plan } }

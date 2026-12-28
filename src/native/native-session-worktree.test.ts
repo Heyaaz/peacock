@@ -98,6 +98,38 @@ describe("native session worktree removal", () => {
     expect(await removal(fakeGit({ "/repo worktree list --porcelain": "" }).git).removeDelegation("s1", () => true)).toBe("missing");
   });
 
+  it("removes worktrees of one repository together but touches its branches one at a time", async () => {
+    const names = ["a", "b", "c"];
+    const listing = [
+      "worktree /repo\nHEAD 1111\nbranch refs/heads/main\n",
+      ...names.map((name) => `worktree /repo.gajae-worktrees/${name}\nHEAD 2222\nbranch refs/heads/peacock/${name}\n`),
+    ].join("\n");
+    const running = { remove: 0, branch: 0 };
+    const most = { remove: 0, branch: 0 };
+    const git: NativeGitRunner = async (_cwd, args) => {
+      if (args[0] === "worktree" && args[1] === "list") return listing;
+      const kind = args[0] === "branch" ? "branch" : args[1] === "remove" ? "remove" : undefined;
+      if (!kind) return args[0] === "rev-list" ? "0\n" : "";
+      running[kind] += 1;
+      most[kind] = Math.max(most[kind], running[kind]);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running[kind] -= 1;
+      if (kind === "branch" && args[2] === "peacock/b") throw new Error("busy");
+      return "";
+    };
+    const sessions = names.map((name) =>
+      session(name, `/repo.gajae-worktrees/${name}`, {
+        ...WORKTREE,
+        path: `/repo.gajae-worktrees/${name}`,
+        branch: `peacock/${name}`,
+      }),
+    );
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, git, confirm: async () => false });
+    const outcomes = await Promise.all(names.map((name) => removal.removeDelegation(name, () => true)));
+    expect(outcomes).toEqual(["removed", "removed", "removed"]);
+    expect(most).toEqual({ remove: 3, branch: 1 });
+  });
+
   it("tells whether a delegation left a worktree or a branch behind", async () => {
     const proof = { workspace: WORKTREE.path, repository: "/repo", branch: WORKTREE.branch };
     const list = "/repo worktree list --porcelain";
@@ -132,7 +164,7 @@ describe("native session worktree removal", () => {
     sessions = [];
     expect(await removal.run(decision!)).toEqual({ status: "removed" });
     expect(calls).toContain("/repo worktree remove --force /repo.gajae-worktrees/a");
-    expect(calls).toContain("/repo worktree prune");
+    expect(calls).not.toContain("/repo worktree prune");
     expect(calls).toContain("/repo branch -D peacock/a");
     sessions = [session("s2", "/repo.gajae-worktrees/a")];
     expect(await removal.run(decision!)).toEqual({ status: "kept", reason: "shared" });
