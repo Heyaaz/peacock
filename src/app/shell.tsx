@@ -2274,7 +2274,17 @@ export default function App() {
           ? {
               onReclaimWorkers: async (conductorSessionId: string) => {
                 try {
-                  await delegationBoardOf(backend)?.reclaimWorkers?.(conductorSessionId);
+                  const summary = await delegationBoardOf(backend)?.reclaimWorkers?.(conductorSessionId);
+                  if (!summary) return;
+                  if (summary.sessions === 0 && summary.kept > 0) {
+                    setAppNotice(
+                      t`정리할 수 있는 워커가 없습니다. 확인이 필요한 워커 ${summary.kept}개는 남겨 두었습니다.`,
+                    );
+                  } else if (summary.sessions > 0 && summary.kept > 0) {
+                    setAppNotice(
+                      t`워커 ${summary.sessions}개를 정리했고, 확인이 필요한 워커 ${summary.kept}개는 남겨 두었습니다.`,
+                    );
+                  }
                 } catch (error) {
                   setAppError(humanErrorMessage(error));
                 }

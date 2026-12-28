@@ -64,10 +64,10 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "이 세션의 worktree도 지울까요?": "Remove this session's worktree too?",
   "worktree도 지우기": "Remove the worktree too",
   "남겨 두기": "Keep it",
-  "끝난 일꾼을 정리할까요?": "Clean up finished workers?",
-  "일꾼 세션 {0}개를 삭제합니다": "Worker sessions to delete: {0}",
-  "일꾼 worktree {0}개를 삭제합니다": "Worker worktrees to remove: {0}",
-  "확인이 필요한 일꾼 {0}개는 남겨 둡니다": "Workers kept for you to check: {0}",
+  "끝난 워커를 정리할까요?": "Clean up finished workers?",
+  "워커 세션 {0}개를 삭제합니다": "Worker sessions to delete: {0}",
+  "워커 worktree {0}개를 삭제합니다": "Worker worktrees to remove: {0}",
+  "확인이 필요한 워커 {0}개는 남겨 둡니다": "Workers kept for you to check: {0}",
   "worktree 폴더가 이미 없어 Git의 기록만 정리합니다: {0}": "The worktree folder is already gone; only Git's record of it is cleaned up: {0}",
   "worktree 삭제: {0} (커밋하지 않은 변경 {1}개가 사라집니다)": "Remove worktree: {0} ({1} uncommitted changes will be lost)",
   "worktree 삭제: {0}": "Remove worktree: {0}",
@@ -162,9 +162,9 @@ export function delegationCleanupConfirmation(summary: {
   kept: number;
 }): { message: string; detail: string } {
   const detail = [
-    hostFormat("일꾼 세션 {0}개를 삭제합니다", [summary.sessions]),
-    ...(summary.worktrees > 0 ? [hostFormat("일꾼 worktree {0}개를 삭제합니다", [summary.worktrees])] : []),
-    ...(summary.kept > 0 ? [hostFormat("확인이 필요한 일꾼 {0}개는 남겨 둡니다", [summary.kept])] : []),
+    hostFormat("워커 세션 {0}개를 삭제합니다", [summary.sessions]),
+    ...(summary.worktrees > 0 ? [hostFormat("워커 worktree {0}개를 삭제합니다", [summary.worktrees])] : []),
+    ...(summary.kept > 0 ? [hostFormat("확인이 필요한 워커 {0}개는 남겨 둡니다", [summary.kept])] : []),
   ].join("\n");
-  return { message: hostText("끝난 일꾼을 정리할까요?"), detail };
+  return { message: hostText("끝난 워커를 정리할까요?"), detail };
 }

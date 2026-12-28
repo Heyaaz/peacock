@@ -805,7 +805,7 @@ export class TerminalAgentController {
   private async readWorkerSettings(record: TerminalSessionRecord): Promise<string> {
     const saved = await this.options.saveReadWorkerSettings?.(record.id, record.workspace);
     const path = saved && typeof saved === "object" ? (saved as { path?: unknown }).path : undefined;
-    if (typeof path !== "string" || !path.startsWith("/")) throw new Error("읽기 전용 일꾼 설정을 저장하지 못했습니다");
+    if (typeof path !== "string" || !path.startsWith("/")) throw new Error("읽기 전용 워커 설정을 저장하지 못했습니다");
     return path;
   }
 

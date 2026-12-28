@@ -21,12 +21,15 @@ export async function verifyDelegationWorktree(
   },
 ): Promise<boolean> {
   const { git, plan, turnSnapshotTree } = deps;
-  if (plan.branch?.name !== proof.branch || proof.branch !== `peacock/delegate-${proof.id}`) return false;
+  if (proof.branch !== `peacock/delegate-${proof.id}`) return false;
+  if (plan.worktreeMissing && !plan.branch && !plan.keptBranch) return true;
+  if (plan.branch?.name !== proof.branch) return false;
   const resolve = async (ref: string): Promise<string> =>
     (await git(proof.repository, ["rev-parse", "--verify", ref])).trim();
   const untouched = async (): Promise<boolean> => {
     if (plan.uncommittedFiles !== 0 || plan.detachedCommits !== 0) return false;
     if ((await resolve(`refs/heads/${proof.branch}`)) !== proof.baseCommit) return false;
+    if (plan.worktreeMissing) return true;
     return (await git(proof.workspace, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])) === "";
   };
   const preserved = async (): Promise<boolean> => {

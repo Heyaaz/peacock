@@ -559,5 +559,55 @@ describe("native delegation host", () => {
       expect(made.coordinator.list()[0]).toMatchObject({ state: "failed", reason: "limit_exceeded" });
       made.coordinator.dispose();
     });
+
+    it("deletes an orphaned worker session when its worktree is already gone", async () => {
+      const worktree = {
+        sourceWorkspace: "/repo",
+        path: "/repo.gajae-worktrees/delegate-dlg-1",
+        branch: "peacock/delegate-dlg-1",
+        managed: true as const,
+        createdBranch: true,
+      };
+      const deleteSession = vi.fn(async () => ({}));
+      const preset = vi.fn();
+      const assessDelegation = vi.fn(async () => ({ kind: "missing" as const }));
+      const host = createNativeDelegationHost({
+        bridge: {
+          listSessions: async () => [{ ...row("terminal-1"), workspace: worktree.path, worktree }],
+          createSession: async () => row("terminal-1"),
+          sendMessage: async () => "prompt",
+          cancelRun: async () => undefined,
+          getTranscript: async () => [],
+          onEvent: () => () => undefined,
+          deleteSession,
+        },
+        omp: {
+          owns: () => false,
+          available: async () => ({ available: false }),
+          createSession: async () => ({ sessionId: "omp-1" }),
+          interrupt: async () => true,
+          terminate: async () => undefined,
+          inspect: async () => ({ activity: "idle" }),
+          interrupted: () => false,
+          inputState: async () => "empty",
+          wake: async () => "sent",
+          onSignal: () => () => undefined,
+        },
+        worktrees: { assessDelegation, assessFor: vi.fn(), preset, run: vi.fn() } as never,
+        invokeNative: async () => ({}),
+      });
+      const proof = {
+        id: "dlg-1",
+        workspace: worktree.path,
+        repository: "/repo",
+        branch: worktree.branch,
+        baseCommit: "aaa",
+      };
+      expect(await host.removeSession!("terminal-1", "lossless", proof)).toBe("removed");
+      expect(preset).toHaveBeenCalledWith("terminal-1", undefined);
+      expect(deleteSession).toHaveBeenCalledWith("terminal-1");
+      expect(await host.removeWorktree!("terminal-1", proof)).toBe("removed");
+      host.dispose();
+    });
   });
 });

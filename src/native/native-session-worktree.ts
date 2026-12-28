@@ -27,6 +27,11 @@ export interface SessionWorktreeDecision {
   plan: WorktreeRemovalPlan;
 }
 
+export type DelegationWorktreeAssessment =
+  | { kind: "missing" }
+  | { kind: "approved"; decision: SessionWorktreeDecision }
+  | { kind: "kept" };
+
 export interface WorktreeRemovalConfirmation {
   message: string;
   detail: string;
@@ -225,20 +230,38 @@ export class SessionWorktreeRemoval {
     return this.offer(sessionId);
   }
 
+  async assessDelegation(
+    sessionId: string,
+    accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
+  ): Promise<DelegationWorktreeAssessment> {
+    try {
+      const sessions = await this.options.listSessions();
+      const worktree = sessions.find((session) => session.id === sessionId)?.worktree;
+      if (!worktree?.managed) return { kind: "missing" };
+      if (sessions.some((session) => session.id !== sessionId && usesWorktree(session, worktree.path)))
+        return { kind: "kept" };
+      if (!isPeacockWorktree(worktree)) return { kind: "kept" };
+      const listed = parseWorktreeList(await this.git(worktree.sourceWorkspace, ["worktree", "list", "--porcelain"]));
+      const target = resolvePosixPath(worktree.path);
+      const entry = listed.find((candidate) => resolvePosixPath(candidate.path) === target);
+      if (!entry) return { kind: "missing" };
+      if (entry.main || entry.locked) return { kind: "kept" };
+      const plan = await planWorktreeRemoval(this.git, worktree);
+      if (!plan) return { kind: "kept" };
+      return (await accept(plan)) === true
+        ? { kind: "approved", decision: { sessionId, worktree, plan } }
+        : { kind: "kept" };
+    } catch {
+      return { kind: "kept" };
+    }
+  }
+
   async assessFor(
     sessionId: string,
     accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
   ): Promise<SessionWorktreeDecision | undefined> {
-    try {
-      const sessions = await this.options.listSessions();
-      const worktree = sessions.find((session) => session.id === sessionId)?.worktree;
-      if (!worktree?.managed) return undefined;
-      const assessment = await this.assess(worktree, sessionId, sessions);
-      if (assessment.kind !== "removable") return undefined;
-      return (await accept(assessment.plan)) === true ? { sessionId, worktree, plan: assessment.plan } : undefined;
-    } catch {
-      return undefined;
-    }
+    const result = await this.assessDelegation(sessionId, accept);
+    return result.kind === "approved" ? result.decision : undefined;
   }
 
   preset(sessionId: string, decision: SessionWorktreeDecision | undefined): void {

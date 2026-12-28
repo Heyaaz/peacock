@@ -2100,7 +2100,7 @@ describe("AntigravityAcpController read worker process", () => {
 
   it("starts nothing else when the sandbox cannot be set up", async () => {
     const spawn = vi.fn(async (): Promise<AcpProcess> => {
-      throw new Error("sandbox-exec를 찾지 못해 읽기 전용 일꾼을 열 수 없습니다");
+      throw new Error("sandbox-exec를 찾지 못해 읽기 전용 워커를 열 수 없습니다");
     });
     const made = await setup({ spawn });
     const created = await made.controller.createSession(read);

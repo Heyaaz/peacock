@@ -12,7 +12,7 @@ export function AutoWakeMenuItem(target: AutoWakeTarget) {
         disabled={saving}
         onChange={(event) => void change(event.target.checked)}
       />
-      <span>{t("일꾼이 끝나면 자동으로 이어가기")}</span>
+      <span>{t("워커가 끝나면 자동으로 이어가기")}</span>
     </label>
   );
 }

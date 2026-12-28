@@ -132,6 +132,37 @@ describe("native session worktree removal", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it("distinguishes an already-removed worktree from a locked, shared, or failed git check", async () => {
+    const missingGit = fakeGit({
+      "/repo worktree list --porcelain": "worktree /repo\nHEAD 111\nbranch refs/heads/main\n\n",
+    }).git;
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const missing = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm: async () => false, git: missingGit });
+    expect(await missing.assessDelegation("s1", () => false)).toEqual({ kind: "missing" });
+
+    const brokenGit = fakeGit({
+      "/repo worktree list --porcelain": new Error("git failed"),
+    }).git;
+    const broken = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm: async () => false, git: brokenGit });
+    expect(await broken.assessDelegation("s1", () => true)).toEqual({ kind: "kept" });
+
+    const lockedGit = fakeGit({
+      "/repo worktree list --porcelain": [
+        "worktree /repo",
+        "HEAD 111",
+        "branch refs/heads/main",
+        "",
+        `worktree ${WORKTREE.path}`,
+        "HEAD 222",
+        "branch refs/heads/peacock/a",
+        "locked",
+        "",
+      ].join("\n"),
+    }).git;
+    const locked = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm: async () => false, git: lockedGit });
+    expect(await locked.assessDelegation("s1", () => true)).toEqual({ kind: "kept" });
+  });
+
   it("uses a preset answer once, even a keep, without asking, and forgets it after the TTL", async () => {
     const { git } = fakeGit();
     const confirm = vi.fn(async () => false);

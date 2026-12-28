@@ -48,14 +48,14 @@ export type DelegationWakeOutcome = "sent" | "failed" | "deferred" | "uncertain"
 export const DELEGATION_WRITE_NOTE = "부모의 미커밋 변경은 포함되지 않음";
 export const DELEGATION_MERGE_NOTE = "결과는 자동으로 합쳐지지 않으니 직접 확인해 합치세요";
 export const DELEGATION_UNKNOWN_NOTE =
-  "결과를 확정할 수 없으니 자동으로 다시 맡기지 말고 일꾼 세션에서 직접 확인하세요";
-export const DELEGATION_INTERVENED_NOTE = "사용자가 이 일꾼에 직접 개입했습니다";
+  "결과를 확정할 수 없으니 자동으로 다시 맡기지 말고 워커 세션에서 직접 확인하세요";
+export const DELEGATION_INTERVENED_NOTE = "사용자가 이 워커에 직접 개입했습니다";
 export const DELEGATION_AGY_AUTO_NOTE = "agy 설정에서 도구가 자동 허용되어 승인 없이 실행될 수 있습니다";
 export const DELEGATION_AGY_AUTO_READ_NOTE =
   "작업 폴더와 저장소 쓰기는 막혀 있지만, agy 설정에서 도구가 자동 허용되어 그 밖의 경로 쓰기와 git push 같은 네트워크 작업은 승인 없이 실행될 수 있습니다";
 export const DELEGATION_SNAPSHOT_NOTE =
   "커밋하지 않은 변경까지 snapshot 커밋에 담겨 있으니 snapshotDiff로 확인하고 가져오세요";
-export const DELEGATION_SNAPSHOT_FAILED_NOTE = "스냅샷을 만들지 못했으니 일꾼 worktree에서 직접 확인하세요";
+export const DELEGATION_SNAPSHOT_FAILED_NOTE = "스냅샷을 만들지 못했으니 워커 worktree에서 직접 확인하세요";
 export const DELEGATION_CODEX_RULES_NOTE = "Codex 규칙으로 허용한 명령은 읽기 전용에서도 실행됩니다";
 
 export interface DelegationPermission {

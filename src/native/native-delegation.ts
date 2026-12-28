@@ -64,10 +64,10 @@ const READ_GRACE_MS = 45_000;
 const WRITE_GRACE_MS = 150_000;
 const RECLAIMED_BASE_REASON = "base 위임의 작업 폴더가 이미 정리되었습니다";
 const RESTART_REASON = "앱이 다시 시작되어 이 위임의 결과를 확인하지 못했습니다";
-const UNCONFIRMED_STOP_REASON = "일꾼 세션의 중단을 확인하지 못했습니다";
-const STOPPED_BY_USER = "사용자가 일꾼을 멈췄습니다";
-const UNSENT_REASON = "앱이 다시 시작되어 작업을 보내지 못했습니다. 일꾼 터미널에서 직접 입력하거나 취소해 주세요";
-const UNSENT_CHAT_REASON = "앱이 다시 시작되어 작업을 보내지 못했습니다. 일꾼 채팅에서 직접 입력하거나 취소해 주세요";
+const UNCONFIRMED_STOP_REASON = "워커 세션의 중단을 확인하지 못했습니다";
+const STOPPED_BY_USER = "사용자가 워커를 멈췄습니다";
+const UNSENT_REASON = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 터미널에서 직접 입력하거나 취소해 주세요";
+const UNSENT_CHAT_REASON = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 채팅에서 직접 입력하거나 취소해 주세요";
 const UNCONFIRMED_SEND_REASON = "앱이 다시 시작되어 작업이 전달됐는지 확인하지 못했습니다";
 
 export interface DelegationConductor {
@@ -1019,7 +1019,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         apply(id, { type: "working" });
         return;
       case "needs_user":
-        apply(id, { type: "needs_user", summary: signal.summary || "일꾼이 승인이나 답을 기다립니다" });
+        apply(id, { type: "needs_user", summary: signal.summary || "워커가 승인이나 답을 기다립니다" });
         return;
       case "idle":
         if (cancelling && worked.has(id)) confirmStop(id);
@@ -1095,7 +1095,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       const terminal = current.agent === "claude" || current.agent === "codex";
       const asks = current.sendStarted ? state.activity === "waiting" || current.state === "needs_user" : true;
       const summary = current.sendStarted
-        ? `${UNCONFIRMED_SEND_REASON}. 다시 보내지 않았으니 일꾼 ${terminal ? "터미널" : "채팅"}에서 확인해 주세요`
+        ? `${UNCONFIRMED_SEND_REASON}. 다시 보내지 않았으니 워커 ${terminal ? "터미널" : "채팅"}에서 확인해 주세요`
         : terminal
           ? UNSENT_REASON
           : UNSENT_CHAT_REASON;
@@ -1118,7 +1118,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
     if (state.activity === "waiting") {
       apply(id, { type: "submitted" });
-      apply(id, { type: "needs_user", summary: "일꾼이 승인이나 답을 기다립니다" });
+      apply(id, { type: "needs_user", summary: "워커가 승인이나 답을 기다립니다" });
       return;
     }
     apply(id, { type: "unknown", reason: RESTART_REASON });
@@ -1322,7 +1322,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       if (fault) throw new DelegationError("invalid_args", fault);
     }
     if (isWorker(conductorSessionId))
-      throw new DelegationError("depth_limit", "일꾼 세션은 다시 위임할 수 없습니다");
+      throw new DelegationError("depth_limit", "워커 세션은 다시 위임할 수 없습니다");
     const [conductorLookup, agentsLookup, noticeLookup] = await Promise.allSettled([
       host.conductor(conductorSessionId),
       host.agents(),

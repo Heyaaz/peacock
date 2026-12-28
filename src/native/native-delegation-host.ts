@@ -66,7 +66,8 @@ export interface NativeDelegationHostOptions {
   draftChanges?: (listener: (sessionId: string) => void) => () => void;
   stopConfirmMs?: number;
   viewedSession?: () => string | null;
-  worktrees?: Pick<SessionWorktreeRemoval, "assessFor" | "preset" | "run">;
+  worktrees?: Pick<SessionWorktreeRemoval, "assessFor" | "preset" | "run"> &
+    Partial<Pick<SessionWorktreeRemoval, "assessDelegation">>;
   gitRunner?: NativeGitRunner;
   turnSnapshotTree?: (workspace: string) => Promise<string | undefined>;
   confirmCleanup?: (summary: { sessions: number; worktrees: number; kept: number }) => Promise<boolean>;
@@ -377,15 +378,20 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
             }
             if (!proof || !options.worktrees) return "kept" as const;
             const gitRunner = options.gitRunner ?? nativeGit;
-            const decision = await options.worktrees.assessFor(sessionId, (plan) =>
+            const accept = (plan: Parameters<typeof verifyDelegationWorktree>[2]["plan"]) =>
               verifyDelegationWorktree(proof, worktree, {
                 git: gitRunner,
                 ...(options.turnSnapshotTree ? { turnSnapshotTree: options.turnSnapshotTree } : {}),
                 plan,
-              }),
-            );
-            if (!decision) return "kept" as const;
-            options.worktrees.preset(sessionId, decision);
+              });
+            const assessed =
+              typeof options.worktrees.assessDelegation === "function"
+                ? await options.worktrees.assessDelegation(sessionId, accept)
+                : await options.worktrees.assessFor(sessionId, accept).then((decision) =>
+                    decision ? ({ kind: "approved", decision } as const) : ({ kind: "kept" } as const),
+                  );
+            if (assessed.kind === "kept") return "kept" as const;
+            options.worktrees.preset(sessionId, assessed.kind === "approved" ? assessed.decision : undefined);
             await bridge.deleteSession!(sessionId);
             return "removed" as const;
           },
@@ -395,15 +401,21 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
       ? {
           removeWorktree: async (sessionId, proof: WorktreeProof) => {
             const gitRunner = options.gitRunner ?? nativeGit;
-            const decision = await options.worktrees!.assessFor(sessionId, (plan) =>
+            const accept = (plan: Parameters<typeof verifyDelegationWorktree>[2]["plan"]) =>
               verifyDelegationWorktree(proof, "untouched", {
                 git: gitRunner,
                 ...(options.turnSnapshotTree ? { turnSnapshotTree: options.turnSnapshotTree } : {}),
                 plan,
-              }),
-            );
-            if (!decision) return "kept" as const;
-            const outcome = await options.worktrees!.run(decision);
+              });
+            const assessed =
+              typeof options.worktrees!.assessDelegation === "function"
+                ? await options.worktrees!.assessDelegation(sessionId, accept)
+                : await options.worktrees!.assessFor(sessionId, accept).then((decision) =>
+                    decision ? ({ kind: "approved", decision } as const) : ({ kind: "kept" } as const),
+                  );
+            if (assessed.kind === "missing") return "removed" as const;
+            if (assessed.kind !== "approved") return "kept" as const;
+            const outcome = await options.worktrees!.run(assessed.decision);
             return outcome.status === "removed" ? ("removed" as const) : ("kept" as const);
           },
         }

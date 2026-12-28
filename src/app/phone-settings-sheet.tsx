@@ -52,7 +52,7 @@ function SessionWakeRow({ title, ...target }: AutoWakeTarget & { title: string }
     <div className="phone-settings-row phone-push">
       <div className="phone-push__head">
         <span className="phone-settings-row__label" id={labelId}>
-          {t("일꾼이 끝나면 자동으로 이어가기")}
+          {t("워커가 끝나면 자동으로 이어가기")}
         </span>
         <ConnectionSwitch
           checked={enabled}

@@ -397,7 +397,7 @@ describe("delegation coordinator: start and completion", () => {
     await test.signal({ type: "turn", sessionId: "w-1", outcome: "completed" });
     const status = await test.call("boss", "status", { ids: ["dlg-1"] });
     expect(status.result.results[0]).toMatchObject({ state: "completed", answer: "먼저 한 답" });
-    expect(status.result.results[0].note).toContain("사용자가 이 일꾼에 직접 개입했습니다");
+    expect(status.result.results[0].note).toContain("사용자가 이 워커에 직접 개입했습니다");
   });
 });
 
@@ -871,8 +871,8 @@ describe("delegation coordinator: restart", () => {
     expect(unstarted.record().state).toBe("unknown");
   });
 
-  const chatUnsent = "앱이 다시 시작되어 작업을 보내지 못했습니다. 일꾼 채팅에서 직접 입력하거나 취소해 주세요";
-  const terminalUnsent = "앱이 다시 시작되어 작업을 보내지 못했습니다. 일꾼 터미널에서 직접 입력하거나 취소해 주세요";
+  const chatUnsent = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 채팅에서 직접 입력하거나 취소해 주세요";
+  const terminalUnsent = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 터미널에서 직접 입력하거나 취소해 주세요";
   const unconfirmed = "앱이 다시 시작되어 작업이 전달됐는지 확인하지 못했습니다";
 
   it("asks for a task that was never sent while the worker is still there, and does not send it", async () => {
@@ -1675,7 +1675,7 @@ describe("delegation coordinator: a worker the user stopped", () => {
     await test.delegate();
     await test.signal({ type: "working", sessionId: "w-1" });
     await test.signal({ type: "turn", sessionId: "w-1", outcome: "cancelled" });
-    expect(test.record()).toMatchObject({ state: "needs_user", attention: "사용자가 일꾼을 멈췄습니다" });
+    expect(test.record()).toMatchObject({ state: "needs_user", attention: "사용자가 워커를 멈췄습니다" });
     expect(await ready(test)).toBe(true);
     await acknowledge(test);
     await test.signal({ type: "idle", sessionId: "w-1" });

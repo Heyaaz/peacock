@@ -207,7 +207,7 @@ describe("the sidebar with workers", () => {
     expect(wakeSwitch(container)).toBeNull();
     await openMenu(container, "conductor");
     const input = wakeSwitch(container)!;
-    expect(input.closest("label")!.textContent).toContain("일꾼이 끝나면 자동으로 이어가기");
+    expect(input.closest("label")!.textContent).toContain("워커가 끝나면 자동으로 이어가기");
     expect(input.checked).toBe(true);
     await act(async () => input.click());
     expect(board.setAutoWake).toHaveBeenCalledWith("conductor", false);
@@ -259,7 +259,7 @@ describe("finished workers in the sidebar", () => {
   const sessions = [session({ id: "conductor", orchestrator: true }), session({ id: "worker" })];
   const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(".session-family-toggle")!;
   const cleanup = (container: HTMLElement) =>
-    container.querySelector<HTMLButtonElement>('button[aria-label="완료된 일꾼 정리"]');
+    container.querySelector<HTMLButtonElement>('button[aria-label="완료된 워커 정리"]');
   const press = (button: HTMLButtonElement) => act(async () => button.click());
 
   it("folds them by default, then reveals, collapses and returns", async () => {

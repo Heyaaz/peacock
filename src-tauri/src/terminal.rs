@@ -3542,7 +3542,7 @@ fn refuse_reopening_settings(workspace: &Path, roots: &[String], homes: &[PathBu
                 Err(error) => return Err(format!("read {}: {error}", path.display())),
             };
             let settings: Value = serde_json::from_str(&text).map_err(|error| {
-                format!("{}: 설정을 읽지 못해 읽기 전용 일꾼을 열지 않습니다 ({error})", path.display())
+                format!("{}: 설정을 읽지 못해 읽기 전용 워커를 열지 않습니다 ({error})", path.display())
             })?;
             let reopening = CLAUDE_REOPENING_SETTINGS.iter().find(|key| {
                 settings
@@ -3551,7 +3551,7 @@ fn refuse_reopening_settings(workspace: &Path, roots: &[String], homes: &[PathBu
             });
             if let Some(key) = reopening {
                 return Err(format!(
-                    "{}: {} 설정이 있으면 격리가 다시 열려 읽기 전용 일꾼을 열지 않습니다",
+                    "{}: {} 설정이 있으면 격리가 다시 열려 읽기 전용 워커를 열지 않습니다",
                     path.display(),
                     key.trim_start_matches('/').replace('/', ".")
                 ));

@@ -62,9 +62,9 @@ const INPUT_NOTICE_MS = 300;
 const ANSWER_STEPS_MS = [80, 150, 250];
 const DELIVERY_FALLBACK_POLLS = 4;
 const START_SETTLE_MS = 35_000;
-const NOT_READY = "일꾼 에이전트가 작업을 받을 준비가 되지 않았습니다";
-const NEEDS_TERMINAL = "일꾼 터미널에서 시작 확인이 필요합니다";
-const NOT_ACCEPTED = "일꾼이 작업을 받지 않았습니다";
+const NOT_READY = "워커 에이전트가 작업을 받을 준비가 되지 않았습니다";
+const NEEDS_TERMINAL = "워커 터미널에서 시작 확인이 필요합니다";
+const NOT_ACCEPTED = "워커가 작업을 받지 않았습니다";
 const CANCELLED = "위임이 취소되어 작업을 보내지 않았습니다";
 const WAITING_ON_BACKGROUND = "백그라운드 작업이 끝나기를 기다리고 있습니다";
 
@@ -482,14 +482,14 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         if (delivery.cancelled) return refuse(CANCELLED);
         const state = agents.launchState(sessionId);
         if (state.state === "missing") return refuse(CANCELLED);
-        if (state.state === "exited") return refuse(`일꾼 에이전트가 시작 중에 종료되었습니다 (${state.exitCode})`);
+        if (state.state === "exited") return refuse(`워커 에이전트가 시작 중에 종료되었습니다 (${state.exitCode})`);
         if (state.state === "live") {
           if (state.blocked !== undefined) ask(state.blocked);
           else if (!state.reported && now() - started >= timing.startupNoticeMs && kind === "claude") ask(NEEDS_TERMINAL);
           if (kind === "codex" && !state.reported && !state.startup && now() - started >= timing.silentMs)
             return refuse(CODEX_SILENT_DETAIL);
           if (state.ready) {
-            if (kind === "codex" && !state.hooked) return refuse("Codex 훅을 연결하지 못해 일꾼의 결과를 받을 수 없습니다");
+            if (kind === "codex" && !state.hooked) return refuse("Codex 훅을 연결하지 못해 워커의 결과를 받을 수 없습니다");
             expecting.add(sessionId);
             const sent = await agents.sendMessage(sessionId, message(text));
             if (typeof sent === "string") {

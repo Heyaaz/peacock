@@ -1386,7 +1386,7 @@ export class AntigravityAcpController {
         gone(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
-            () => reject(new Error(`${this.profile.binaryLabel} 일꾼 프로세스의 종료를 확인하지 못했습니다`)),
+            () => reject(new Error(`${this.profile.binaryLabel} 워커 프로세스의 종료를 확인하지 못했습니다`)),
             this.options.readerStopMs ?? READER_STOP_MS,
           );
         }),
@@ -1415,7 +1415,7 @@ export class AntigravityAcpController {
       .then((client) => {
         if (this.readers.get(sessionId) !== reader) {
           client.close();
-          throw new Error(`${this.profile.label} 일꾼이 중단되었습니다`);
+          throw new Error(`${this.profile.label} 워커가 중단되었습니다`);
         }
         reader.client = client;
         this.restReader(sessionId);

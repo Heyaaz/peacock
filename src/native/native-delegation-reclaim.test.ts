@@ -108,4 +108,20 @@ describe("delegation worktree verification", () => {
     ).toBe(false);
     expect(await verify("lossless", { plan: DIRTY, tree: broken })).toBe(false);
   });
+
+  it("accepts a prunable worktree whose folder is already missing when safe", async () => {
+    const brokenLs = new Error("missing directory");
+    expect(
+      await verify("untouched", {
+        plan: { ...CLEAN, worktreeMissing: true },
+        answers: { [`${PROOF.workspace} ls-files --others --ignored --exclude-standard -z`]: brokenLs },
+      }),
+    ).toBe(true);
+    expect(
+      await verify("lossless", {
+        plan: { ...CLEAN, worktreeMissing: true, branch: undefined },
+        answers: { [`${PROOF.workspace} ls-files --others --ignored --exclude-standard -z`]: brokenLs },
+      }),
+    ).toBe(true);
+  });
 });

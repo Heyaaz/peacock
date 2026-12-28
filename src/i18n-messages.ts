@@ -2106,7 +2106,11 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "오케스트레이터": "Orchestrator",
   "다른 에이전트에게 작업을 맡길 수 있음": "Can hand work to other agents",
   "받지 않은 결과 {0}": "Results not received: {0}",
-  "일꾼이 끝나면 자동으로 이어가기": "Resume automatically when a worker finishes",
+  "워커가 끝나면 자동으로 이어가기": "Resume automatically when a worker finishes",
+  "정리할 수 있는 워커가 없습니다. 확인이 필요한 워커 {0}개는 남겨 두었습니다.":
+    "No workers can be cleaned up. Kept {0} worker(s) that still need attention.",
+  "워커 {0}개를 정리했고, 확인이 필요한 워커 {1}개는 남겨 두었습니다.":
+    "Cleaned up {0} worker(s) and kept {1} that still need attention.",
   "'{0}' 세션에만 적용되고 Mac에 저장됩니다.": "Applies to '{0}' only and is saved on the Mac.",
   "세션 설정을 뺀 나머지는 이 휴대폰에만 저장됩니다.":
     "Everything except the session setting is saved only on this phone.",

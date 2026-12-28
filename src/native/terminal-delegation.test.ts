@@ -392,7 +392,7 @@ describe("terminal delegation workers", () => {
     await vi.waitFor(() => expect(f.rows.length).toBe(1));
     f.native({ id: sessionId, kind: "exit", generation: 1, exitCode: 3 });
 
-    await expect(delivery).resolves.toEqual({ kind: "not_executed", detail: "일꾼 에이전트가 시작 중에 종료되었습니다 (3)" });
+    await expect(delivery).resolves.toEqual({ kind: "not_executed", detail: "워커 에이전트가 시작 중에 종료되었습니다 (3)" });
   });
 
   it("keeps a completion ahead of an exit that follows it, and ignores late failures of that turn", async () => {
@@ -926,7 +926,7 @@ describe("terminal delegation cancel with work in the background", () => {
 
 const CLAUDE_LOG = "/claude/work/ref-1.jsonl";
 const LEAD_LOG = "/claude/work/lead.jsonl";
-const NOT_SENT = "앱이 다시 시작되어 작업을 보내지 못했습니다. 일꾼 터미널에서 직접 입력하거나 취소해 주세요";
+const NOT_SENT = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 터미널에서 직접 입력하거나 취소해 주세요";
 const lead = {
   id: "terminal-lead",
   title: "Lead",
@@ -1003,7 +1003,7 @@ async function restarted(plan: Boot) {
             sessionId: "terminal-w",
             workspace: "/work",
             state: plan.state ?? "running",
-            ...(plan.resumeState ? { resumeState: plan.resumeState, attention: "일꾼 터미널에서 시작 확인이 필요합니다" } : {}),
+            ...(plan.resumeState ? { resumeState: plan.resumeState, attention: "워커 터미널에서 시작 확인이 필요합니다" } : {}),
             createdAt: at,
             updatedAt: at,
             activityAt: at,

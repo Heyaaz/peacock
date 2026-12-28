@@ -92,7 +92,7 @@ function familySummaryLabel(
 }
 
 function reclaimWorkersLabel(): string {
-  return getLanguage() === "en" ? "Clean up finished workers" : "완료된 일꾼 정리";
+  return getLanguage() === "en" ? "Clean up finished workers" : "완료된 워커 정리";
 }
 
 export function ParallelGroupRow({

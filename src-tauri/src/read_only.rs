@@ -58,7 +58,7 @@ fn real_path(path: &Path) -> Result<PathBuf, String> {
 
 #[cfg(not(target_os = "macos"))]
 fn real_path(path: &Path) -> Result<PathBuf, String> {
-    Err(format!("{}: 읽기 전용 일꾼은 macOS에서만 열 수 있습니다", path.display()))
+    Err(format!("{}: 읽기 전용 워커는 macOS에서만 열 수 있습니다", path.display()))
 }
 
 fn real_directory(path: &Path) -> Result<PathBuf, String> {
@@ -393,7 +393,7 @@ impl Sandbox {
         let name: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let scratch = parent.join(format!("pk-ro-{name}"));
         if scratch.as_os_str().len() + SOCKET_NAME_ROOM > SOCKET_PATH_LIMIT {
-            return Err(format!("{}: 읽기 전용 일꾼의 전용 폴더 경로가 너무 깁니다", scratch.display()));
+            return Err(format!("{}: 읽기 전용 워커의 전용 폴더 경로가 너무 깁니다", scratch.display()));
         }
         let mut private = std::fs::DirBuilder::new();
         private.mode(0o700);
@@ -472,14 +472,14 @@ fn launch_in<A: AsRef<OsStr>>(
 ) -> Result<Launch, String> {
     let wrapper = Path::new(SANDBOX_EXEC);
     if !wrapper.is_file() {
-        return Err("sandbox-exec를 찾지 못해 읽기 전용 일꾼을 열 수 없습니다".into());
+        return Err("sandbox-exec를 찾지 못해 읽기 전용 워커를 열 수 없습니다".into());
     }
     let roots = protected_roots(folder)?;
     let fences = Fences::around(surroundings, app_data);
     let sandbox = Arc::new(Sandbox::create(&surroundings.scratch_parent)?);
     if roots.iter().chain(&fences.hidden).any(|kept| sandbox.scratch.starts_with(kept)) {
         return Err(format!(
-            "{}: 작업 폴더가 임시 폴더를 포함해 읽기 전용 일꾼을 열 수 없습니다",
+            "{}: 작업 폴더가 임시 폴더를 포함해 읽기 전용 워커를 열 수 없습니다",
             folder.display()
         ));
     }
