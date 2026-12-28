@@ -1498,6 +1498,37 @@ describe("terminal delegation submit retry", () => {
     await expect(f.adapter.release(sessionId)).resolves.toBe(true);
   });
 
+  it.each([
+    ["claude", deliveredClaude, "/claude/work/ref-1.jsonl", () => ({ type: "user", timestamp: AT(), message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } })],
+    ["codex", deliveredCodex, ROLLOUT, () => ({ timestamp: AT(), type: "event_msg", payload: { type: "turn_aborted", turn_id: "turn-1", reason: "interrupted" } })],
+  ] as const)("sees a cancelled %s worker as done when only its state is asked for", async (kind, deliver, path, ending) => {
+    const f = fixture();
+    const sessionId = await deliver(f);
+    f.files.set(path, `${f.files.get(path) ?? lines({ type: "user", timestamp: AT(), message: { role: "user", content: "task" } })}${lines(ending())}`);
+    if (kind === "codex") f.report(sessionId, "state=idle:app=codex");
+    else f.hook("Notification", sessionId, { notification_type: "idle_prompt" });
+    await vi.waitFor(() => expect(f.adapter.turnOpen?.(sessionId)).toBe(false));
+    await expect(f.adapter.inspect(sessionId, undefined, { settled: true })).resolves.toMatchObject({ activity: "idle" });
+    expect(f.adapter.turnOpen?.(sessionId)).toBe(false);
+    await expect(f.adapter.release(sessionId)).resolves.toBe(true);
+    expect(f.rows[0]!.running).toBe(false);
+  });
+
+  it("neither rereads the answer nor waits for the host when only the state is asked for", async () => {
+    let down = false;
+    const f = fixture({ unreachable: () => down, timing: { answerMs: 60_000 } });
+    const sessionId = await deliveredClaude(f);
+    f.files.set("/claude/work/ref-1.jsonl", lines({ type: "user" }));
+    f.items.set(sessionId, [user("task"), assistant("done")]);
+    f.hook("Stop", sessionId, { last_assistant_message: "done" });
+    await vi.waitFor(() => expect(turns(f.signals)).toHaveLength(1));
+    f.items.set(sessionId, []);
+    await expect(f.adapter.release(sessionId)).resolves.toBe(true);
+    await expect(f.adapter.inspect(sessionId, undefined, { settled: true })).resolves.toEqual({ activity: "exited" });
+    down = true;
+    await expect(f.adapter.inspect(sessionId, undefined, { settled: true })).rejects.toThrow("terminal host unavailable");
+  });
+
   it("refuses to release a worker whose task is not accepted yet", async () => {
     const f = fixture({ timing: offsets });
     const sessionId = await unaccepted(f);

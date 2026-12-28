@@ -45,7 +45,7 @@ import {
   type DelegationWakeOutcome,
 } from "../../shared/delegation";
 import { nativeDataDir, nativeStoreRead, nativeStoreWrite } from "./native-bridge";
-import type { WorktreeProof } from "./native-delegation-reclaim";
+import type { WorktreeProof, WorktreeVerifyMode } from "./native-delegation-reclaim";
 import { hostFormat } from "./native-host-text";
 import { createNativeWorktree } from "./native-worktree";
 
@@ -125,6 +125,10 @@ export interface DelegationSessionState {
   unsent?: boolean;
 }
 
+export interface DelegationInspectOptions {
+  settled?: boolean;
+}
+
 export interface DelegationWorktreeRequest {
   id: string;
   workspace: string;
@@ -150,7 +154,7 @@ export interface DelegationHost extends DelegationGit {
   sendFirstMessage(sessionId: string, text: string): Promise<MessageDelivery>;
   interrupt(sessionId: string): Promise<boolean>;
   terminate(sessionId: string): Promise<void>;
-  inspect(sessionId: string): Promise<DelegationSessionState>;
+  inspect(sessionId: string, options?: DelegationInspectOptions): Promise<DelegationSessionState>;
   transcript(sessionId: string): Promise<TranscriptItem[]>;
   onSignal(listener: (signal: DelegationSignal) => void): () => void;
   revokeConductor?(sessionId: string): Promise<void>;
@@ -158,14 +162,14 @@ export interface DelegationHost extends DelegationGit {
   conductorState(sessionId: string): Promise<DelegationConductorState>;
   inputState(sessionId: string): Promise<DelegationInputState>;
   wake(sessionId: string, text: string): Promise<DelegationWakeOutcome>;
-  release?(sessionId: string): Promise<boolean>;
+  release?(sessionId: string): Promise<boolean | undefined>;
   viewedSession?(): string | null;
-  removeSession?(
+  removeSession?(sessionId: string): Promise<void>;
+  removeWorktree?(
     sessionId: string,
-    worktree: "keep" | "untouched" | "lossless",
-    proof?: WorktreeProof,
-  ): Promise<"removed" | "kept">;
-  removeWorktree?(sessionId: string, proof: WorktreeProof): Promise<"removed" | "kept">;
+    proof: WorktreeProof,
+    mode: WorktreeVerifyMode,
+  ): Promise<"removed" | "missing" | "kept">;
   sessionMissing?(sessionId: string): Promise<boolean>;
   worktreeRemains?(proof: WorktreeProof): Promise<boolean>;
   confirmCleanup?(summary: WorkerCleanupSummary): Promise<boolean>;
@@ -639,8 +643,8 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     publish();
   };
 
-  const releaseProcess = async (sessionId: string): Promise<boolean> => {
-    if (!host.release) return false;
+  const releaseProcess = async (sessionId: string): Promise<boolean | undefined> => {
+    if (!host.release) return undefined;
     reclaimingSessions.add(sessionId);
     try {
       return await host.release(sessionId);
@@ -650,8 +654,27 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   };
 
   const isBusy = async (sessionId: string): Promise<boolean> => {
-    const state = await host.inspect(sessionId).catch(() => undefined);
-    return state?.activity === "working" || state?.activity === "waiting";
+    const { activity } = await host.inspect(sessionId, { settled: true });
+    return activity === "working" || activity === "waiting";
+  };
+
+  const removeWorktreeOf = async (
+    record: DelegationRecord & { sessionId: string },
+    proof: WorktreeProof,
+    mode: WorktreeVerifyMode,
+  ): Promise<"removed" | "missing" | "kept"> => {
+    if (!host.removeWorktree) return "kept";
+    removingWorktrees.add(record.id);
+    try {
+      const outcome = await host.removeWorktree(record.sessionId, proof, mode);
+      if (outcome !== "kept") {
+        amend(record.id, { worktreeGone: true });
+        await persistChain;
+      }
+      return outcome;
+    } finally {
+      removingWorktrees.delete(record.id);
+    }
   };
 
   const reclaimUntouched = async (id: string): Promise<void> => {
@@ -659,12 +682,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     if (!record?.sessionId || record.worktreeGone || record.userIntervened || !host.removeWorktree) return;
     const proof = worktreeProof(record);
     if (!proof || [...records.values()].some((candidate) => candidate.base === id)) return;
-    removingWorktrees.add(id);
-    try {
-      if ((await host.removeWorktree(record.sessionId, proof)) === "removed") amend(id, { worktreeGone: true });
-    } finally {
-      removingWorktrees.delete(id);
-    }
+    await removeWorktreeOf({ ...record, sessionId: record.sessionId }, proof, "untouched");
   };
 
   const worktreeLeft = async (record: DelegationRecord): Promise<boolean> => {
@@ -712,8 +730,15 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       postpone();
       return;
     }
-    const state = await host.inspect(record.sessionId);
+    const state = await host.inspect(record.sessionId, { settled: true }).catch((error: unknown) => {
+      console.error("Delegated worker could not be inspected", error);
+      return undefined;
+    });
     if (!current()) return;
+    if (!state) {
+      postpone();
+      return;
+    }
     if (state.activity === "working" || state.activity === "waiting" || host.viewedSession?.() === record.sessionId) {
       postpone();
       return;
@@ -754,7 +779,8 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     await deleteStore(answerName(record.id)).catch((error: unknown) =>
       console.error("Delegation answer could not be removed", error),
     );
-    const onlyCopy = record.worktreeGone && record.snapshot && record.changedFiles?.length !== 0;
+    const onlyCopy =
+      (record.worktreeGone || record.sessionGone) && record.snapshot && record.changedFiles?.length !== 0;
     if (record.access === "write" && record.repository && !keepSnapshot && !onlyCopy)
       await host
         .deleteSnapshot(record.repository, record.id)
@@ -770,9 +796,15 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     if (write && !proof) return true;
     try {
       if (await isBusy(sessionId)) return write;
-      if (proof) await releaseProcess(sessionId);
-      const outcome = await host.removeSession(sessionId, proof ? "untouched" : "keep", ...(proof ? [proof] : []));
-      return write && outcome === "kept";
+      if (proof) {
+        if ((await releaseProcess(sessionId)) === false) return true;
+        const outcome = await removeWorktreeOf({ ...record, sessionId }, proof, "untouched");
+        if (outcome === "kept") return true;
+        await host.removeSession(sessionId);
+        return outcome === "missing";
+      }
+      await host.removeSession(sessionId);
+      return false;
     } catch (error) {
       console.error("Delegated worker session could not be removed", error);
       return write;
@@ -1554,27 +1586,30 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     const write = record.access === "write" && !record.worktreeGone;
     const proof = write ? worktreeProof(record) : undefined;
     if (write && !proof) return untouched;
+    let worktree = false;
     try {
-      if (await isBusy(record.sessionId)) return untouched;
+      const state = await host.inspect(record.sessionId, { settled: true });
+      if (state.activity === "working" || state.activity === "waiting") return untouched;
       cancelReclaim(id);
-      if (await releaseProcess(record.sessionId)) amend(id, { releasedAt: now() });
+      const released = await releaseProcess(record.sessionId);
+      if (released === false && !state.unsent) {
+        scheduleReclaim(id);
+        return untouched;
+      }
+      if (released && !record.releasedAt) amend(id, { releasedAt: now() });
       const latestRecord = records.get(id);
       if (!latestRecord || !cleanable(latestRecord)) return untouched;
-      const outcome = await host.removeSession(
-        record.sessionId,
-        proof ? "lossless" : "keep",
-        ...(proof ? [proof] : []),
-      );
-      if (outcome !== "removed") return untouched;
-      amend(id, {
-        releasedAt: records.get(id)?.releasedAt ?? now(),
-        sessionGone: true,
-        ...(proof ? { worktreeGone: true } : {}),
-      });
-      return { session: true, worktree: !!proof };
+      if (proof) {
+        const outcome = await removeWorktreeOf(latestRecord, proof, "lossless");
+        if (outcome === "kept") return untouched;
+        worktree = outcome === "removed";
+      }
+      await host.removeSession(record.sessionId);
+      amend(id, { releasedAt: records.get(id)?.releasedAt ?? now(), sessionGone: true });
+      return { session: true, worktree };
     } catch (error) {
       console.error("Delegated worker session could not be removed", error);
-      return untouched;
+      return { session: false, worktree };
     }
   };
 

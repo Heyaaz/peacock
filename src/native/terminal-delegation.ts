@@ -3,6 +3,7 @@ import { turnAnswer, type DelegationAgent, type DelegationWakeOutcome } from "..
 import { isTerminalSessionId } from "../../shared/terminal-ipc";
 import type {
   DelegationInputState,
+  DelegationInspectOptions,
   DelegationSessionRequest,
   DelegationSessionState,
   DelegationSignal,
@@ -33,6 +34,7 @@ export interface TerminalDelegationTiming {
   answerMs: number;
   backgroundMs: number;
   settleMs: number;
+  settledMs: number;
   resubmitMs: readonly number[];
 }
 
@@ -54,6 +56,7 @@ const DEFAULT_TIMING: TerminalDelegationTiming = {
   answerMs: 5_000,
   backgroundMs: 10 * 60_000,
   settleMs: 15_000,
+  settledMs: 2_000,
   resubmitMs: [1_500, 4_000],
 };
 const TAIL_BYTES = 256 * 1024;
@@ -674,7 +677,39 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
     if (!turns.has(sessionId)) openTurn(sessionId, undefined, 0);
   };
 
-  const inspect = async (sessionId: string): Promise<DelegationSessionState> => {
+  const inspectSettled = async (sessionId: string): Promise<DelegationSessionState> => {
+    const deadline = now() + timing.settledMs;
+    for (;;) {
+      const record = agents.sessionRecord(sessionId);
+      if (!record || !agentKind(sessionId)) return { activity: "missing" };
+      const listed = await agents.terminalRow(sessionId);
+      if (!listed?.running) return { activity: "exited" };
+      const { turn, answer } = await readState(sessionId);
+      const status = agents.row(record).status;
+      if (turn === "background") return { activity: "working" };
+      if (status === "waiting") return { activity: "waiting" };
+      if ((status === "running" || status === "starting") && (turn !== "completed" || agents.reportsStatus(sessionId)))
+        return { activity: "working" };
+      if (answer || turn === "completed") return { activity: "idle", turnCompleted: true };
+      if (turn === "ended") return { activity: (await agents.mayLeaveWork(sessionId)) ? "working" : "idle" };
+      const state = agents.launchState(sessionId);
+      if ((state.state === "live" && state.reported && status !== "unknown") || now() >= deadline)
+        return turn === "none" ? { activity: "idle", unsent: true } : { activity: "working" };
+      await sleep(timing.pollMs);
+    }
+  };
+
+  const inspect = async (
+    sessionId: string,
+    _session?: AgentSession,
+    options?: DelegationInspectOptions,
+  ): Promise<DelegationSessionState> => {
+    if (options?.settled) {
+      await agents.start();
+      if (!agentKind(sessionId)) return { activity: "missing" };
+      await agents.terminalsListed();
+      return inspectSettled(sessionId);
+    }
     await agents.start();
     if (!agentKind(sessionId)) return { activity: "missing" };
     await agents.terminalsListed();

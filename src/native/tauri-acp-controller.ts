@@ -1121,6 +1121,14 @@ export class AntigravityAcpController {
     return {};
   }
 
+  async stopSessionTerminals(sessionId: string): Promise<void> {
+    const owned = [...this.terminals].filter(([, entry]) => entry.sessionId === sessionId);
+    for (const [terminalId, entry] of owned) {
+      await entry.connection.kill();
+      this.terminals.delete(terminalId);
+    }
+  }
+
   private stopTerminals(sessionId?: string): void {
     for (const [terminalId, entry] of [...this.terminals]) {
       if (sessionId !== undefined && entry.sessionId !== sessionId) continue;

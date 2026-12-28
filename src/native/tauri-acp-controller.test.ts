@@ -2108,6 +2108,16 @@ describe("AntigravityAcpController read worker process", () => {
     expect(spawn.mock.calls).toEqual([[created.id, "/work/agy", "/work/agy"]]);
   });
 
+  it("ends only the terminals of the chat it is asked about", async () => {
+    const made = await setup();
+    const boss = await made.open(conductor);
+    await request(made.spawned[0]!.process, 703, "terminal/create", { command: "sleep", args: ["60"] });
+    await made.controller.stopSessionTerminals("agy-other");
+    expect(made.kill).not.toHaveBeenCalled();
+    await made.controller.stopSessionTerminals(boss);
+    expect(made.kill).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves another chat's terminal running when a read worker's process ends", async () => {
     const made = await setup();
     const boss = await made.open(conductor);

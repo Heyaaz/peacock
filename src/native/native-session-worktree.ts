@@ -267,6 +267,23 @@ export class SessionWorktreeRemoval {
     }
   }
 
+  async removeDelegation(
+    sessionId: string,
+    accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
+  ): Promise<"removed" | "missing" | "kept"> {
+    const assessed = await this.assessDelegation(sessionId, accept);
+    if (assessed.kind !== "approved") return assessed.kind;
+    const { path } = assessed.decision.worktree;
+    try {
+      const sessions = await this.options.listSessions();
+      if (sessions.some((session) => session.id !== sessionId && usesWorktree(session, path))) return "kept";
+      await removeSessionWorktree(this.git, assessed.decision.plan);
+      return "removed";
+    } catch {
+      return "kept";
+    }
+  }
+
   async assessFor(
     sessionId: string,
     accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,

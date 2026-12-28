@@ -92,7 +92,9 @@ function setup(
     sendFirstMessage: vi.fn(async (_sessionId: string, _text: string): Promise<MessageDelivery> => "prompt"),
     interrupt: vi.fn(async (_sessionId: string) => false),
     terminate: vi.fn(async (_sessionId: string) => undefined),
-    inspect: vi.fn(async (_sessionId: string): Promise<DelegationSessionState> => ({ activity: "working" })),
+    inspect: vi.fn(
+      async (_sessionId: string, _options?: { settled?: boolean }): Promise<DelegationSessionState> => ({ activity: "working" }),
+    ),
     transcript: vi.fn(async (sessionId: string) => transcripts.get(sessionId) ?? []),
     onSignal: (next: (signal: DelegationSignal) => void) => {
       listener = next;
@@ -2016,10 +2018,10 @@ describe("delegation coordinator: worker reclamation", () => {
     });
     test.host.inspect.mockResolvedValue({ activity: "idle" });
     const hooks = {
-      release: vi.fn(async (_sessionId: string) => true),
+      release: vi.fn(async (_sessionId: string): Promise<boolean | undefined> => true),
       viewedSession: vi.fn((): string | null => null),
-      removeSession: vi.fn(async (..._args: unknown[]): Promise<"removed" | "kept"> => "removed"),
-      removeWorktree: vi.fn(async (..._args: unknown[]): Promise<"removed" | "kept"> => "removed"),
+      removeSession: vi.fn(async (_sessionId: string): Promise<void> => undefined),
+      removeWorktree: vi.fn(async (..._args: unknown[]): Promise<"removed" | "missing" | "kept"> => "removed"),
       confirmCleanup: vi.fn(async (_summary: unknown) => true),
     };
     Object.assign(test.host, hooks);
@@ -2121,7 +2123,7 @@ describe("delegation coordinator: worker reclamation", () => {
     const { id, sessionId } = await test.finish("write");
     await test.receive(id);
     await test.clock.elapse();
-    expect(test.removeWorktree).toHaveBeenCalledWith(sessionId, proofOf(id));
+    expect(test.removeWorktree).toHaveBeenCalledWith(sessionId, proofOf(id), "untouched");
     expect(test.record(id).worktreeGone).toBe(true);
     const response = await test.delegate({ base: id });
     expect(response.error?.code).toBe("base_unavailable");
@@ -2150,12 +2152,10 @@ describe("delegation coordinator: worker reclamation", () => {
     const test = reclaiming();
     const write = await test.finish("write");
     const read = await test.finish();
-    test.removeSession.mockImplementation(async (_sessionId, mode) => (mode === "untouched" ? "kept" : "removed"));
+    test.removeWorktree.mockResolvedValue("kept");
     await test.signal({ type: "deleted", sessionId: "boss" });
-    expect(test.removeSession.mock.calls).toEqual([
-      [read.sessionId, "keep"],
-      [write.sessionId, "untouched", proofOf(write.id)],
-    ]);
+    expect(test.removeSession.mock.calls).toEqual([[read.sessionId]]);
+    expect(test.removeWorktree.mock.calls).toEqual([[write.sessionId, proofOf(write.id), "untouched"]]);
     expect(test.release).toHaveBeenCalledWith(write.sessionId);
     expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
     expect(test.coordinator.list()).toEqual([]);
@@ -2188,10 +2188,9 @@ describe("delegation coordinator: worker reclamation", () => {
     const summary = await test.coordinator.reclaimWorkers("boss");
     expect(summary).toEqual({ sessions: 2, worktrees: 1, kept: 1 });
     expect(test.confirmCleanup).toHaveBeenCalledWith({ sessions: 2, worktrees: 1, kept: 1 });
-    expect(test.removeSession.mock.calls).toEqual([
-      [read.sessionId, "keep"],
-      [write.sessionId, "lossless", proofOf(write.id)],
-    ]);
+    expect(test.removeSession.mock.calls).toEqual([[read.sessionId], [write.sessionId]]);
+    expect(test.removeWorktree.mock.calls).toEqual([[write.sessionId, proofOf(write.id), "lossless"]]);
+    expect(test.removeWorktree.mock.invocationCallOrder[0]!).toBeLessThan(test.removeSession.mock.invocationCallOrder[1]!);
     expect(test.record(write.id)).toMatchObject({ sessionGone: true, worktreeGone: true, snapshot: `snap-${write.id}` });
     expect(test.record(read.id)).toMatchObject({ sessionGone: true, releasedAt: expect.any(Number) });
     expect(test.record(unread.id).sessionGone).toBeUndefined();
@@ -2204,8 +2203,9 @@ describe("delegation coordinator: worker reclamation", () => {
     const test = reclaiming();
     const { id } = await test.finish("write");
     await test.receive(id);
-    test.removeSession.mockResolvedValue("kept");
+    test.removeWorktree.mockResolvedValue("kept");
     expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 0, worktrees: 0, kept: 1 });
+    expect(test.removeSession).not.toHaveBeenCalled();
     expect(test.record(id).sessionGone).toBeUndefined();
     expect(test.record(id).worktreeGone).toBeUndefined();
   });
@@ -2218,6 +2218,84 @@ describe("delegation coordinator: worker reclamation", () => {
     expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 0, worktrees: 0, kept: 0 });
     expect(test.release).not.toHaveBeenCalled();
     expect(test.removeSession).not.toHaveBeenCalled();
+  });
+
+  it("asks about finished workers without following their turns", async () => {
+    const test = reclaiming();
+    const { id, sessionId } = await test.finish();
+    await test.receive(id);
+    test.host.inspect.mockClear();
+    await test.clock.elapse();
+    expect(test.host.inspect.mock.calls).toEqual([[sessionId, { settled: true }]]);
+    await test.coordinator.reclaimWorkers("boss");
+    expect(test.host.inspect.mock.calls.at(-1)).toEqual([sessionId, { settled: true }]);
+  });
+
+  it("tries again later when a finished worker cannot be inspected", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const test = reclaiming();
+    const { id } = await test.finish();
+    await test.receive(id);
+    test.host.inspect.mockRejectedValueOnce(new Error("host unavailable"));
+    await test.clock.elapse();
+    expect(test.release).not.toHaveBeenCalled();
+    expect(test.clock.delays()).toEqual([45_000]);
+  });
+
+  it("keeps a worker that cannot be inspected or refuses to stop", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const test = reclaiming({ reclaim: false });
+    const { id } = await test.finish();
+    await test.receive(id);
+    test.host.inspect.mockRejectedValueOnce(new Error("host unavailable"));
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 0, worktrees: 0, kept: 1 });
+    expect(test.release).not.toHaveBeenCalled();
+    test.release.mockResolvedValueOnce(false);
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 0, worktrees: 0, kept: 1 });
+    expect(test.removeSession).not.toHaveBeenCalled();
+    expect(test.record(id).sessionGone).toBeUndefined();
+  });
+
+  it("cleans up a worker whose agent has no process of its own to stop, or that never got its task", async () => {
+    const test = reclaiming({ reclaim: false });
+    const shared = await test.finish();
+    await test.receive(shared.id);
+    test.release.mockResolvedValueOnce(undefined);
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 1, worktrees: 0, kept: 0 });
+    const unsent = await test.finish();
+    await test.receive(unsent.id);
+    test.host.inspect.mockResolvedValue({ activity: "idle", unsent: true });
+    test.release.mockResolvedValueOnce(false);
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 1, worktrees: 0, kept: 0 });
+  });
+
+  it("refuses to read from a worktree while it is being cleaned up", async () => {
+    const test = reclaiming({ reclaim: false });
+    const { id } = await test.finish("write");
+    await test.receive(id);
+    const removal = deferred<"removed">();
+    test.removeWorktree.mockReturnValueOnce(removal.promise);
+    const cleaning = test.coordinator.reclaimWorkers("boss");
+    await drain();
+    expect((await test.delegate({ base: id })).error?.code).toBe("base_unavailable");
+    removal.resolve("removed");
+    expect(await cleaning).toEqual({ sessions: 1, worktrees: 1, kept: 0 });
+  });
+
+  it("keeps the only copy of a write worker's changes when its worktree or session was already gone", async () => {
+    const lost = reclaiming({ reclaim: false });
+    await lost.finish("write");
+    lost.removeWorktree.mockResolvedValue("missing");
+    await lost.signal({ type: "deleted", sessionId: "boss" });
+    expect(lost.removeSession).toHaveBeenCalled();
+    expect(lost.host.deleteSnapshot).not.toHaveBeenCalled();
+    const cut = reclaiming({ reclaim: false });
+    const { id, sessionId } = await cut.finish("write");
+    await cut.signal({ type: "deleted", sessionId });
+    expect(cut.record(id)).toMatchObject({ sessionGone: true });
+    expect(cut.record(id).worktreeGone).toBeUndefined();
+    await cut.signal({ type: "deleted", sessionId: "boss" });
+    expect(cut.host.deleteSnapshot).not.toHaveBeenCalled();
   });
 
   describe("when a worker's session is already gone", () => {
@@ -2255,7 +2333,7 @@ describe("delegation coordinator: worker reclamation", () => {
       test.sessionMissing.mockImplementation(async (sessionId) => sessionId === test.sessionId);
       expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 1, worktrees: 0, kept: 0 });
       expect(test.confirmCleanup).toHaveBeenCalledWith({ sessions: 1, worktrees: 0, kept: 0 });
-      expect(test.removeSession.mock.calls).toEqual([[live.sessionId, "keep"]]);
+      expect(test.removeSession.mock.calls).toEqual([[live.sessionId]]);
     });
 
     it.each([

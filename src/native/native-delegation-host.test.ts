@@ -586,7 +586,7 @@ describe("native delegation host", () => {
       host.dispose();
     });
 
-    it("deletes an orphaned worker session when its worktree is already gone", async () => {
+    it("removes a worker's worktree on its own and deletes the session without asking about it", async () => {
       const worktree = {
         sourceWorkspace: "/repo",
         path: "/repo.gajae-worktrees/delegate-dlg-1",
@@ -596,7 +596,8 @@ describe("native delegation host", () => {
       };
       const deleteSession = vi.fn(async () => ({}));
       const preset = vi.fn();
-      const assessDelegation = vi.fn(async () => ({ kind: "missing" as const }));
+      const stopSessionTerminals = vi.fn(async (_sessionId: string) => undefined);
+      const removeDelegation = vi.fn(async (..._args: unknown[]) => "missing" as const);
       const host = createNativeDelegationHost({
         bridge: {
           listSessions: async () => [{ ...row("terminal-1"), workspace: worktree.path, worktree }],
@@ -606,6 +607,7 @@ describe("native delegation host", () => {
           getTranscript: async () => [],
           onEvent: () => () => undefined,
           deleteSession,
+          stopSessionTerminals,
         },
         omp: {
           owns: () => false,
@@ -619,7 +621,7 @@ describe("native delegation host", () => {
           wake: async () => "sent",
           onSignal: () => () => undefined,
         },
-        worktrees: { assessDelegation, assessFor: vi.fn(), preset, run: vi.fn() } as never,
+        worktrees: { preset, removeDelegation },
         invokeNative: async () => ({}),
       });
       const proof = {
@@ -629,10 +631,18 @@ describe("native delegation host", () => {
         branch: worktree.branch,
         baseCommit: "aaa",
       };
-      expect(await host.removeSession!("terminal-1", "lossless", proof)).toBe("removed");
+      expect(await host.removeWorktree!("terminal-1", proof, "lossless")).toBe("missing");
+      expect(removeDelegation).toHaveBeenCalledWith("terminal-1", expect.any(Function));
+      expect(stopSessionTerminals).not.toHaveBeenCalled();
+      expect(deleteSession).not.toHaveBeenCalled();
+      await host.removeSession!("terminal-1");
       expect(preset).toHaveBeenCalledWith("terminal-1", undefined);
       expect(deleteSession).toHaveBeenCalledWith("terminal-1");
-      expect(await host.removeWorktree!("terminal-1", proof)).toBe("removed");
+      const chat = "agy-00000000-0000-4000-8000-000000000001";
+      await host.removeWorktree!(chat, proof, "lossless");
+      expect(stopSessionTerminals).toHaveBeenCalledWith(chat);
+      expect(stopSessionTerminals.mock.invocationCallOrder[0]!).toBeLessThan(removeDelegation.mock.invocationCallOrder[1]!);
+      expect(await host.release!(chat)).toBeUndefined();
       host.dispose();
     });
   });

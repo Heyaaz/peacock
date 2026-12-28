@@ -2404,6 +2404,10 @@ export class TauriGjcBridge {
     return "prompt";
   }
 
+  async stopSessionTerminals(sessionId: string): Promise<void> {
+    await this.acpController(sessionId)?.stopSessionTerminals(sessionId);
+  }
+
   async stopSessionProcess(sessionId: string): Promise<boolean> {
     return (await this.acpController(sessionId)?.stopReader(sessionId)) ?? false;
   }

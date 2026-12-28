@@ -72,6 +72,32 @@ describe("native session worktree removal", () => {
     });
   });
 
+  it("removes a delegation's worktree right after it was verified, and keeps it when in doubt", async () => {
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const removal = (git: NativeGitRunner, listSessions = async () => sessions) =>
+      new SessionWorktreeRemoval({ listSessions, git, confirm: async () => false });
+    const done = fakeGit();
+    let verifiedAt = 0;
+    expect(
+      await removal(done.git).removeDelegation("s1", () => {
+        verifiedAt = done.calls.length;
+        return true;
+      }),
+    ).toBe("removed");
+    expect(done.calls[verifiedAt]).toBe("/repo worktree remove --force /repo.gajae-worktrees/a");
+    const refused = fakeGit();
+    expect(await removal(refused.git).removeDelegation("s1", () => false)).toBe("kept");
+    expect(refused.calls.some((call) => call.includes("worktree remove"))).toBe(false);
+    const joined = fakeGit();
+    let reads = 0;
+    const later = async () => ((reads += 1) > 1 ? [...sessions, session("s2", WORKTREE.path)] : sessions);
+    expect(await removal(joined.git, later).removeDelegation("s1", () => true)).toBe("kept");
+    expect(joined.calls.some((call) => call.includes("worktree remove"))).toBe(false);
+    const failing = fakeGit({ "/repo worktree remove --force /repo.gajae-worktrees/a": new Error("locked") });
+    expect(await removal(failing.git).removeDelegation("s1", () => true)).toBe("kept");
+    expect(await removal(fakeGit({ "/repo worktree list --porcelain": "" }).git).removeDelegation("s1", () => true)).toBe("missing");
+  });
+
   it("tells whether a delegation left a worktree or a branch behind", async () => {
     const proof = { workspace: WORKTREE.path, repository: "/repo", branch: WORKTREE.branch };
     const list = "/repo worktree list --porcelain";
