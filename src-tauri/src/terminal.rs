@@ -1082,6 +1082,17 @@ fn mouse_press(report: &[u8]) -> bool {
     button.is_some_and(|button| button & 96 == 0)
 }
 
+fn answers_only(data: &str) -> bool {
+    let mut rest = data.as_bytes();
+    while !rest.is_empty() {
+        match reply_length(rest) {
+            Some(length) if !mouse_press(&rest[..length]) => rest = &rest[length..],
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn count_typed(mut typed: usize, data: &str) -> Option<usize> {
     let bytes = data.as_bytes();
     let mut index = 0;
@@ -2298,7 +2309,9 @@ fn handle_write(state: &Arc<HostState>, request: &Value) -> Result<Value, String
     let cols = lock(&session.state).cols;
     let (noted, held) = {
         let mut input = lock(&session.input);
-        input.last_input = Some(Instant::now());
+        if !answers_only(data) {
+            input.last_input = Some(Instant::now());
+        }
         input.cols = cols;
         let noted = input.note(data);
         if input.holding {
@@ -5104,6 +5117,27 @@ mod input_tracking_tests {
         ] {
             assert_eq!(classify_input(reply), InputKey::Reply, "{reply:?}");
         }
+    }
+
+    #[test]
+    fn only_typing_and_clicks_restart_the_quiet_wait() {
+        let state = Arc::new(HostState::new());
+        let path = scratch_file("quiet");
+        let session = tracked(Some(File::create(&path).unwrap()));
+        lock(&state.sessions).insert("t1".into(), session.clone());
+        let restarts = |data: &str| {
+            lock(&session.input).last_input = None;
+            handle_write(&state, &json!({"id": "t1", "data": data})).unwrap();
+            let restarted = lock(&session.input).last_input.is_some();
+            restarted
+        };
+        for passive in ["\x1b[?62;22c", "\x1b[1;1R", "\x1b[I", "\x1b[O", "\x1b[<35;10;5M", "\x1b[<0;10;5m", "\x1b[?62c\x1b[1;1R"] {
+            assert!(!restarts(passive), "{passive:?}");
+        }
+        for active in ["a", "\r", "\x1b", "\x7f", "\x1b[<0;10;5M", "\x1b[1;1Ra", "\x1b[I\x1b[<0;10;5M"] {
+            assert!(restarts(active), "{active:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
