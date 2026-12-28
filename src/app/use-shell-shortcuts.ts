@@ -4,7 +4,7 @@ import type { AgentSession, BackendConnection, TranscriptItem } from "../backend
 import type { NewSessionPrefill, WorkspaceInspection } from "../../shared/settings-ipc";
 import type { NewSessionInput } from "./dialogs";
 import { approveChoice, rejectChoice } from "./approval-choice";
-import { escapeCancelsRun, invalidLinkMessage, isTextEntryTarget, modalDialogOpen } from "./shell-model";
+import { escapeCancelsRun, invalidLinkMessage, isTextEntryTarget, modalDialogOpen, textEntryHasText } from "./shell-model";
 import type { CenterView } from "./shell-model";
 import { parallelGroupIdOf } from "./sidebar-model";
 import { matchesShortcut } from "../../shared/shortcuts";
@@ -200,6 +200,7 @@ export function useShellShortcuts(context: ShellShortcutsContext): void {
       if (dismissibleSurfaceOpen) return;
       const approve = matchesShortcut("approveTool", event);
       if (!approve && !matchesShortcut("rejectTool", event)) return;
+      if (textEntryHasText(event.target)) return;
       const pending = pendingApprovals;
       if (pending.length === 0) return;
       const focused =

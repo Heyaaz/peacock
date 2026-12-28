@@ -4,6 +4,7 @@ import { Check, CircleHelp } from "lucide-react";
 import type { CliQuestionAnswer, CliQuestionState } from "../../shared/agent-contract";
 import { t, useLanguage } from "../i18n";
 import type { QuestionCardProps } from "./question-card";
+import { takeQuestionFocus } from "./question-focus";
 
 interface CliQuestionCardProps extends QuestionCardProps {
   cli: CliQuestionState;
@@ -28,8 +29,7 @@ export function CliQuestionCard({ item, cli, onAnswer, autoFocus, QuestionText, 
 
   useEffect(() => {
     if (!autoFocus) return;
-    if (isEditor) editor.current?.focus();
-    else (firstOption.current ?? firstControl.current)?.focus();
+    return takeQuestionFocus(isEditor ? editor.current : (firstOption.current ?? firstControl.current));
   }, [autoFocus, isEditor, cli.requestId]);
 
   const submit = (answer: CliQuestionAnswer): void => {

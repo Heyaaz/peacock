@@ -128,6 +128,26 @@ export function isTextEntryTarget(target: unknown): boolean {
   );
 }
 
+export function textEntryHasText(target: unknown): boolean {
+  if (!isTextEntryTarget(target)) return false;
+  const element = target as {
+    tagName?: unknown;
+    type?: unknown;
+    value?: unknown;
+    textContent?: unknown;
+    isContentEditable?: unknown;
+  };
+  if (element.isContentEditable === true)
+    return typeof element.textContent === "string" && element.textContent.length > 0;
+  if (element.tagName === "SELECT") return false;
+  if (
+    element.tagName === "INPUT" &&
+    ["checkbox", "radio", "button", "submit", "reset", "range", "color", "file"].includes(String(element.type))
+  )
+    return false;
+  return typeof element.value === "string" && element.value.length > 0;
+}
+
 export function modalDialogOpen(scope: {
   querySelector(selector: string): unknown;
 }): boolean {

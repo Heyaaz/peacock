@@ -125,6 +125,29 @@ describe("⌘↵ and ⌘⌫ on a waiting approval", () => {
     expect(ctx.resolveToolCall).toHaveBeenCalledWith("a", "a:reject_once");
   });
 
+  it("leaves both chords to a text field that holds a draft", async () => {
+    const ctx = context({ pendingApprovals: [approval("a", ["allow_once", "reject_once"])] });
+    await mount(ctx);
+    const field = document.createElement("textarea");
+    host!.append(field);
+    const send = async (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true });
+      await act(async () => {
+        field.dispatchEvent(event);
+      });
+      return event;
+    };
+    field.value = "still writing";
+    expect((await send("Backspace")).defaultPrevented).toBe(false);
+    expect((await send("Enter")).defaultPrevented).toBe(false);
+    expect(ctx.resolveToolCall).not.toHaveBeenCalled();
+    field.value = "";
+    await send("Enter");
+    await send("Backspace");
+    expect(ctx.resolveToolCall).toHaveBeenNthCalledWith(1, "a", "a:allow_once");
+    expect(ctx.resolveToolCall).toHaveBeenNthCalledWith(2, "a", "a:reject_once");
+  });
+
   it("stays out of the way while a dialog is open or nothing waits", async () => {
     const ctx = context({ findOpen: true, pendingApprovals: [approval("a", ["allow_once", "reject_once"])] });
     await mount(ctx);

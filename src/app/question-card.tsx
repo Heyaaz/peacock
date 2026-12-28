@@ -4,6 +4,7 @@ import { Check, CircleHelp, ClipboardCheck } from "lucide-react";
 import type { QuestionActivity, QuestionSubmission } from "../backend/types";
 import { t, useLanguage } from "../i18n";
 import { CliQuestionCard } from "./cli-question-card";
+import { takeQuestionFocus } from "./question-focus";
 import { questionParts } from "./question-parts";
 import { QuestionFailureCard } from "./question-failure";
 import { CardBoundary } from "./render-boundary";
@@ -99,8 +100,7 @@ function WorkflowQuestionCard({
 
   useEffect(() => {
     if (!autoFocus || !open) return;
-    if (firstOption.current) firstOption.current.focus();
-    else otherField.current?.focus();
+    return takeQuestionFocus(firstOption.current ?? otherField.current);
   }, [autoFocus, open, item.id]);
 
   const kindClass = item.approval ? " question-card--approval" : "";

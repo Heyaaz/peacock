@@ -3,7 +3,7 @@
  */
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionActivity, QuestionSubmission } from "../backend/types";
 import { QuestionBanner, QuestionCard } from "./question-card";
 import { questionParts } from "./question-parts";
@@ -309,5 +309,51 @@ describe("question card", () => {
     expect(document.activeElement).toBe(view.querySelector(".question-option"));
     await render(createElement(QuestionBanner, { pending: [], onAnswer: vi.fn() }));
     expect(host?.querySelector(".question-banner")).toBeNull();
+  });
+
+  describe("while the person is in another field", () => {
+    let field: HTMLTextAreaElement;
+
+    beforeEach(() => {
+      field = document.createElement("textarea");
+      document.body.append(field);
+      field.focus();
+    });
+
+    afterEach(() => {
+      field.remove();
+      vi.useRealTimers();
+    });
+
+    const banner = (item = question()) =>
+      render(createElement(QuestionBanner, { pending: [item], onAnswer: vi.fn() }));
+
+    it.each([
+      ["workflow", question()],
+      ["cli", question({ cli: { requestId: "r1", interaction: "selector", selectedOptions: [], controls: [] } })],
+    ])("leaves a draft its focus when a %s question arrives", async (_name, item) => {
+      field.value = "half a sentence";
+      await banner(item);
+      expect(document.activeElement).toBe(field);
+    });
+
+    it("leaves an empty field its focus while keys are still coming", async () => {
+      await key("Backspace", field);
+      await banner();
+      expect(document.activeElement).toBe(field);
+    });
+
+    it("takes focus from an idle empty field, and gives it back to a letter but not a digit", async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await key("a", field);
+      vi.advanceTimersByTime(2000);
+      const view = await banner();
+      const option = view.querySelector(".question-option")!;
+      expect(document.activeElement).toBe(option);
+      await key("2", option);
+      expect(document.activeElement).toBe(option);
+      await key("h", option);
+      expect(document.activeElement).toBe(field);
+    });
   });
 });

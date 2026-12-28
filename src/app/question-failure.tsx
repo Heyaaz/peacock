@@ -1,6 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t, useLanguage } from "../i18n";
+import { takeQuestionFocus } from "./question-focus";
 import { questionFallbackSubmission, questionFallbackView, type QuestionFallbackAnswer } from "./question-fallback";
 import type { QuestionCardProps } from "./question-card";
 
@@ -23,7 +24,7 @@ export function QuestionFailureCard({
 
   useEffect(() => {
     if (!autoFocus || !view.open) return;
-    card.current?.querySelector<HTMLElement>("button:not(:disabled), input")?.focus();
+    return takeQuestionFocus(card.current?.querySelector<HTMLElement>("button:not(:disabled), input"));
   }, [autoFocus, view.open, item.id]);
 
   function send(answer: QuestionFallbackAnswer): void {
