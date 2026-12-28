@@ -185,6 +185,26 @@ describe("omp delegation adapter", () => {
     expect(made.signals).toEqual([{ sessionId: "n1", ...signal }]);
   });
 
+  it("hands over the answer with the turn's end only when it is whole", async () => {
+    const say = (id: string, role: "user" | "assistant", text: string) => {
+      const message = { role, content: [{ type: "text", text }] };
+      frame({ type: "message_start", messageId: id, message });
+      frame({ type: "message_end", messageId: id, message });
+    };
+    const made = await setup();
+    await made.adapter.createSession(request("read"));
+    await made.bridge.sendMessage("n1", input("go"));
+    say("u1", "user", "go");
+    say("a1", "assistant", "다 했습니다");
+    frame({ type: "prompt_result", id: "g1", status: "completed", agentInvoked: true });
+    expect(made.signals).toEqual([{ type: "turn", sessionId: "n1", outcome: "completed", answer: "다 했습니다" }]);
+    await made.bridge.sendMessage("n1", input("more"));
+    say("u2", "user", "more");
+    say("a2", "assistant", "또 했습니다");
+    frame({ type: "prompt_result", id: "g2", status: "completed", agentInvoked: true });
+    expect(made.signals.at(-1)).toEqual({ type: "turn", sessionId: "n1", outcome: "completed" });
+  });
+
   it("says nothing for a command that never reached the agent", async () => {
     const made = await setup();
     await made.adapter.createSession(request("read"));

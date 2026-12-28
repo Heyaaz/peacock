@@ -89,7 +89,7 @@ import {
   withTranscriptRevision,
 } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
-import { delegationPermission, type DelegationAccess } from "../../shared/delegation";
+import { delegationPermission, turnAnswer, type DelegationAccess } from "../../shared/delegation";
 import {
   buildHandoffPrompt,
   handoffRuntimeFor,
@@ -286,6 +286,7 @@ interface StoredSession {
 export interface OmpTurnResult {
   sessionId: string;
   outcome: "completed" | "cancelled" | "failed" | "limit" | "exited";
+  answer?: string;
   detail?: string;
   exitCode?: number | null;
 }
@@ -758,6 +759,11 @@ function parseStoredSessions(raw: string | null): StoredSession[] {
 function workerLaunch(access: DelegationAccess, launch: AgentLaunchOptions | undefined): AgentLaunchOptions {
   const pinned = delegationPermission("omp", access)!.permissionMode;
   return { ...launch, ...(pinned ? { permissionMode: pinned } : {}) };
+}
+
+function onlyAnswer(items: readonly TranscriptItem[]): string | undefined {
+  const { text, closed, userMessages } = turnAnswer(items);
+  return closed && userMessages === 1 && text ? text : undefined;
 }
 
 function ompTurnOf(
@@ -3987,7 +3993,9 @@ export class TauriGjcBridge {
     this.scheduleSuspend(state);
     void this.refreshState(state).catch(() => undefined);
     const turn = ompTurnOf(frame);
-    if (turn) this.reportOmpTurn({ sessionId: state.session.id, ...turn });
+    if (!turn) return;
+    const answer = turn.outcome === "completed" ? onlyAnswer(state.rows.items()) : undefined;
+    this.reportOmpTurn({ sessionId: state.session.id, ...turn, ...(answer ? { answer } : {}) });
   }
 
   onOmpTurn(listener: (result: OmpTurnResult) => void): () => void {

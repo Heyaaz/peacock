@@ -13,9 +13,9 @@ export interface OmpDelegationAdapterOptions {
   stopTimeoutMs?: number;
 }
 
-export function signalOfOmpTurn({ sessionId, outcome, detail, exitCode }: OmpTurnResult): DelegationSignal {
+export function signalOfOmpTurn({ sessionId, outcome, answer, detail, exitCode }: OmpTurnResult): DelegationSignal {
   if (outcome === "exited") return { type: "exited", sessionId, exitCode };
-  return { type: "turn", sessionId, outcome, ...(detail ? { detail } : {}) };
+  return { type: "turn", sessionId, outcome, ...(answer ? { answer } : {}), ...(detail ? { detail } : {}) };
 }
 
 export function createOmpDelegationAdapter(options: OmpDelegationAdapterOptions): DelegationAdapter {
