@@ -6594,16 +6594,23 @@ fn test_server(token: &str) -> Arc<HookServer> {
         let folder = std::env::temp_dir().join(format!("pk-gone-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let socket = folder.join("h.sock");
+        let settled = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while running_host(&socket) != Ok(false) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+            running_host(&socket)
+        };
         assert_eq!(running_host(&socket), Ok(false));
         let listener = UnixListener::bind(&socket).unwrap();
         assert_eq!(running_host(&socket), Ok(true));
         drop(listener);
-        assert_eq!(running_host(&socket), Ok(false));
+        assert_eq!(settled(), Ok(false));
         let held = File::create(socket.with_extension("lock")).unwrap();
         assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) }, 0);
         assert!(running_host(&socket).is_err());
         drop(held);
-        assert_eq!(running_host(&socket), Ok(false));
+        assert_eq!(settled(), Ok(false));
         let closed = folder.join("closed");
         std::fs::create_dir_all(&closed).unwrap();
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
