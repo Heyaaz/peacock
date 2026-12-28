@@ -30,7 +30,7 @@ import {
   TERMINAL_OUTPUT_LOW_WATER,
   createOutputGate,
 } from "./terminal-flow";
-import { TERMINAL_FONTS, optionMetaSequence, terminalKeyAction } from "./terminal-ghostty";
+import { TERMINAL_TEXT_FONTS, optionMetaSequence, terminalKeyAction } from "./terminal-ghostty";
 import { attachTerminalFileInput, bracketedPasteData } from "./terminal-paste";
 import {
   adjustTerminalFontSize,
@@ -163,6 +163,19 @@ export function GhosttyTerminalView({
     liveCwdRef.current = cwd;
   }, [cwd]);
 
+  const heldRef = useRef(false);
+  const applyRenderingRef = useRef<() => void>(() => undefined);
+  applyRenderingRef.current = () => {
+    termRef.current?.setRenderingPaused(heldRef.current || !activeRef.current || hiddenRef.current);
+  };
+
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    hiddenRef.current = hidden;
+    pacerRef.current?.setVisible(active && !hidden);
+    applyRenderingRef.current();
+  }, [active, hidden]);
+
   const repaintRef = useRef<() => void>(() => undefined);
   repaintRef.current = () => {
     requestAnimationFrame(() => {
@@ -172,8 +185,6 @@ export function GhosttyTerminalView({
   };
 
   useEffect(() => {
-    activeRef.current = active;
-    pacerRef.current?.setVisible(active && !hiddenRef.current);
     if (!active) return;
     void document.fonts.ready.then(() => {
       if (!activeRef.current) return;
@@ -184,8 +195,6 @@ export function GhosttyTerminalView({
   }, [active]);
 
   useEffect(() => {
-    hiddenRef.current = hidden;
-    pacerRef.current?.setVisible(activeRef.current && !hidden);
     if (hidden) return;
     if (activeRef.current) termRef.current?.fit();
     repaintRef.current();
@@ -249,7 +258,7 @@ export function GhosttyTerminalView({
     });
 
     const fontsLoaded = Promise.all(
-      TERMINAL_FONTS.map(([font, sample]) => document.fonts.load(font, sample)),
+      TERMINAL_TEXT_FONTS.map(([font, sample]) => document.fonts.load(font, sample)),
     )
       .then(() => document.fonts.ready)
       .catch(() => document.fonts.ready);
@@ -356,8 +365,12 @@ export function GhosttyTerminalView({
       });
       pacer = outputPacer;
       if (pendingResizeCols !== undefined) outputPacer.resized(pendingResizeCols);
+      heldRef.current = false;
+      applyRenderingRef.current();
       outputPacer.holdSynchronized((held) => {
-        if (!disposed) term.setRenderingPaused(held);
+        if (disposed) return;
+        heldRef.current = held;
+        applyRenderingRef.current();
       });
       outputPacer.setVisible(activeRef.current && !hiddenRef.current);
       outputPacer.setHidden(document.hidden);
@@ -476,7 +489,9 @@ export function GhosttyTerminalView({
           outputPacer.replay({
             srtt: () => undefined,
             hold: (held) => {
-              if (!disposed) term.setRenderingPaused(held);
+              if (disposed) return;
+              heldRef.current = held;
+              applyRenderingRef.current();
             },
           });
           outputPacer.push(textEncoder.encode(started.replay));
@@ -485,7 +500,8 @@ export function GhosttyTerminalView({
             replaying = false;
           });
         }
-        const accept = (event: { id: string }): boolean => event.id === started.id;
+        const startedId = started.id;
+        const accept = (event: { id: string }): boolean => event.id === startedId;
         removeOutput = bridge.onOutput((event: TerminalOutputEvent) => {
           if (!accept(event)) return;
           const bytes = textEncoder.encode(event.data);

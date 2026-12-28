@@ -11,9 +11,13 @@ export const TERMINAL_OPTIONS = {
   macOptionIsMeta: true,
 } as const;
 
-export const TERMINAL_FONTS: ReadonlyArray<readonly [font: string, sample?: string]> = [
+export const TERMINAL_TEXT_FONTS: ReadonlyArray<readonly [font: string, sample?: string]> = [
   [`${TERMINAL_OPTIONS.fontSize}px "Gajae Terminal Mono"`],
   [`bold ${TERMINAL_OPTIONS.fontSize}px "Gajae Terminal Mono"`],
+];
+
+export const TERMINAL_FONTS: ReadonlyArray<readonly [font: string, sample?: string]> = [
+  ...TERMINAL_TEXT_FONTS,
   [`${TERMINAL_OPTIONS.fontSize}px "Gajae Terminal Symbols"`, "󰆍"],
 ];
 

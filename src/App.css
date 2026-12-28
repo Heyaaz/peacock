@@ -8,6 +8,7 @@
   font-family: "Gajae Terminal Symbols";
   src: url("./assets/nerd-symbols-mono.ttf") format("truetype");
   font-display: block;
+  unicode-range: U+23FB-23FE, U+2630, U+2665, U+26A1, U+276C-2771, U+2B58, U+E000-F8FF, U+F0000-F1AF0;
 }
 @font-face {
   font-family: "Gajae Terminal Mono";
