@@ -1390,6 +1390,25 @@ use super::*;
         assert!(!adds_worktree(&strings(&["branch", "add"])));
     }
 
+    #[tokio::test]
+    async fn a_checkout_worker_count_the_user_chose_is_left_alone() {
+        let scratch = std::env::temp_dir().join(format!("peacock-checkout-{}", random_hex(8).unwrap()));
+        fs::create_dir_all(&scratch).unwrap();
+        git_ok(&scratch, &["init", "-q"]);
+        let git = find_executable("git").unwrap();
+        git_ok(&scratch, &["config", "checkout.workers", "1"]);
+        assert!(checkout_workers_chosen(&git, Some(&scratch)).await);
+        git_ok(&scratch, &["config", "--unset", "checkout.workers"]);
+        let elsewhere = std::process::Command::new(&git)
+            .args(["config", "--get", "checkout.workers"])
+            .current_dir(&scratch)
+            .status()
+            .unwrap()
+            .success();
+        assert_eq!(checkout_workers_chosen(&git, Some(&scratch)).await, elsewhere);
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
     #[test]
     fn repo_run_rejects_dangerous_git_and_gh_arguments() {
         let strings = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();

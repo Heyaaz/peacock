@@ -823,6 +823,25 @@ pub(super) fn adds_worktree(args: &[String]) -> bool {
         && args.windows(2).any(|pair| pair[0] == "worktree" && pair[1] == "add")
 }
 
+const WORKTREE_CHECKOUT_WORKERS: &str = "2";
+
+pub(super) async fn checkout_workers_chosen(git: &Path, cwd: Option<&Path>) -> bool {
+    let mut command = Command::new(git);
+    command
+        .args(["config", "--get", "checkout.workers"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if let Some(directory) = cwd {
+        command.current_dir(directory);
+    }
+    match tokio::time::timeout(GIT_READ_TIMEOUT, command.status()).await {
+        Ok(Ok(status)) => status.code() != Some(1),
+        _ => true,
+    }
+}
+
 #[tauri::command]
 pub async fn native_repo_run(
     window: WebviewWindow,
@@ -873,11 +892,11 @@ pub async fn native_repo_run(
     }
     if program == "git" {
         command.env("GIT_TERMINAL_PROMPT", "0");
-        if adds_worktree(&args) {
+        if adds_worktree(&args) && !checkout_workers_chosen(&resolved, cwd_path.as_deref()).await {
             command
                 .env("GIT_CONFIG_COUNT", "1")
                 .env("GIT_CONFIG_KEY_0", "checkout.workers")
-                .env("GIT_CONFIG_VALUE_0", "0");
+                .env("GIT_CONFIG_VALUE_0", WORKTREE_CHECKOUT_WORKERS);
         }
     } else {
         for (key, value) in [
