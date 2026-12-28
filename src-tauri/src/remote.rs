@@ -3005,6 +3005,92 @@ fn security_headers() -> String {
     "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nPermissions-Policy: geolocation=(), camera=(), microphone=()\r\n".to_string()
 }
 
+const GZIP_MIN_BYTES: usize = 1024;
+
+fn accepts_gzip(request: &HttpRequest) -> bool {
+    request
+        .header("accept-encoding")
+        .map(|value| {
+            value.split(',').any(|part| {
+                let mut pieces = part.split(';').map(str::trim);
+                let name = pieces.next().unwrap_or("");
+                let refused = pieces.any(|piece| piece.replace(' ', "") == "q=0");
+                name.eq_ignore_ascii_case("gzip") && !refused
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn compressible(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or("").trim();
+    kind.starts_with("text/")
+        || matches!(
+            kind,
+            "application/json"
+                | "application/javascript"
+                | "application/wasm"
+                | "application/manifest+json"
+                | "font/ttf"
+                | "image/svg+xml"
+        )
+}
+
+fn gzip(body: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 3), flate2::Compression::new(4));
+    std::io::Write::write_all(&mut encoder, body).ok()?;
+    let packed = encoder.finish().ok()?;
+    (packed.len() < body.len()).then_some(packed)
+}
+
+async fn write_encoded<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    cache_control: &str,
+    extra_headers: &str,
+    head_only: bool,
+    accepts: bool,
+) -> std::io::Result<()> {
+    let packed = (accepts && !head_only && body.len() >= GZIP_MIN_BYTES && compressible(content_type))
+        .then(|| gzip(body))
+        .flatten();
+    let headers = match packed {
+        Some(_) => format!("{extra_headers}Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"),
+        None => extra_headers.to_string(),
+    };
+    write_response(
+        writer,
+        status,
+        Some(content_type),
+        packed.as_deref().unwrap_or(body),
+        Some(cache_control),
+        &headers,
+        head_only,
+    )
+    .await
+}
+
+async fn send_json_encoded<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    body: &Value,
+    head_only: bool,
+    accepts: bool,
+) -> std::io::Result<()> {
+    let payload = format!("{body}\n");
+    write_encoded(
+        writer,
+        200,
+        "application/json; charset=utf-8",
+        payload.as_bytes(),
+        "no-store",
+        "",
+        head_only,
+        accepts,
+    )
+    .await
+}
+
 async fn write_response<W: AsyncWriteExt + Unpin>(
     writer: &mut W,
     status: u16,
@@ -3397,14 +3483,15 @@ async fn serve_static(
             .csp_header()
             .map(|value| format!("Content-Security-Policy: {value}\r\n"))
             .unwrap_or_default();
-        let _ = write_response(
+        let _ = write_encoded(
             stream,
             200,
-            Some(asset.mime_type()),
+            asset.mime_type(),
             asset.bytes(),
-            Some(cache),
+            cache,
             &csp,
             head_only,
+            accepts_gzip(request),
         )
         .await;
         return;
@@ -3413,14 +3500,15 @@ async fn serve_static(
         .csp_header()
         .map(|value| format!("Content-Security-Policy: {value}\r\n"))
         .unwrap_or_default();
-    let _ = write_response(
+    let _ = write_encoded(
         stream,
         200,
-        Some(index.mime_type()),
+        index.mime_type(),
         index.bytes(),
-        Some("no-store"),
+        "no-store",
         &csp,
         head_only,
+        accepts_gzip(request),
     )
     .await;
 }
@@ -3632,6 +3720,7 @@ async fn run_read<H: HostEmit>(
     operation: &str,
     mut params: Map<String, Value>,
     head_only: bool,
+    accepts: bool,
 ) {
     if let Err(message) = validate_route_params(&params) {
         let _ = send_error(stream, 400, "invalid", &message, head_only).await;
@@ -3640,7 +3729,7 @@ async fn run_read<H: HostEmit>(
     let params_value = Value::Object(std::mem::take(&mut params));
     match dispatch_host_operation(app, shared, access, operation, params_value, Value::Null).await {
         Ok(result) => {
-            let _ = send_json(stream, 200, Some(&json!({ "result": result })), head_only).await;
+            let _ = send_json_encoded(stream, &json!({ "result": result }), head_only, accepts).await;
         }
         Err(message) => {
             let _ = send_error(
@@ -4054,7 +4143,7 @@ async fn handle_connection(
                         "protocol": REMOTE_PROTOCOL_VERSION,
                     },
                 });
-                let _ = send_json(&mut stream, 200, Some(&body), head_only).await;
+                let _ = send_json_encoded(&mut stream, &body, head_only, accepts_gzip(&request)).await;
             }
             Err(message) => {
                 let _ = send_error(
@@ -4156,6 +4245,7 @@ async fn handle_connection(
             route.operation,
             route.params,
             head_only,
+            accepts_gzip(&request),
         )
         .await;
     } else {
@@ -4257,6 +4347,35 @@ mod tests {
         let request = server.await.unwrap();
         assert_eq!(request.method, "POST");
         assert_eq!(request.body, b"hello world");
+    }
+
+    #[tokio::test]
+    async fn answers_are_compressed_only_when_that_is_asked_for_and_worth_it() {
+        async fn answer(body: &[u8], content_type: &str, head_only: bool, accepts: bool) -> (String, Vec<u8>) {
+            let mut raw = Vec::new();
+            write_encoded(&mut raw, 200, content_type, body, "no-store", "X-Kept: 1\r\n", head_only, accepts).await.unwrap();
+            let split = raw.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+            (String::from_utf8(raw[..split].to_vec()).unwrap(), raw[split..].to_vec())
+        }
+        let body = "대화 ".repeat(2_000).into_bytes();
+        let (head, packed) = answer(&body, "application/json; charset=utf-8", false, true).await;
+        assert!(head.contains("Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"));
+        assert!(head.contains("X-Kept: 1\r\n"));
+        assert!(head.contains(&format!("Content-Length: {}\r\n", packed.len())));
+        assert!(packed.len() < body.len() / 10);
+        let mut unpacked = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut unpacked).unwrap();
+        assert_eq!(unpacked, body);
+        for (content_type, head_only, accepts, sent) in [
+            ("application/json", false, false, &body[..]),
+            ("application/json", true, true, &body[..]),
+            ("image/png", false, true, &body[..]),
+            ("application/json", false, true, &body[..1_023]),
+        ] {
+            let (head, plain) = answer(sent, content_type, head_only, accepts).await;
+            assert!(!head.contains("Content-Encoding"));
+            assert_eq!(plain, if head_only { &[][..] } else { sent });
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ import {
   projectPathOf,
   type AgentConfigOption,
   type AgentEvent,
+  type TranscriptPage,
   type AgentKindId,
   type AgentSession,
   type CliQuestionAnswer,
@@ -933,7 +934,8 @@ async function runOperation(
               ...(typeof params.beforeId === "string" ? { beforeId: params.beforeId } : {}),
               ...(typeof params.aroundId === "string" ? { aroundId: params.aroundId } : {}),
             };
-      return callHost(host, "getTranscriptPage", sessionId, pageRequest);
+      const page = await callHost<TranscriptPage>(host, "getTranscriptPage", sessionId, pageRequest);
+      return Array.isArray(page?.items) ? { ...page, items: page.items.map(projectTranscriptItemForDelivery) } : page;
     }
     case "transcript-changes": {
       const previous = context.transcriptBaseline(request.access.id);
@@ -1260,10 +1262,19 @@ export function notifyTauriRemoteActivity(sessionId: string, category: string): 
   for (const bridge of activeBridges) bridge.notifyActivity(sessionId, category);
 }
 
+function projectRemoteEvent(event: AgentEvent): AgentEvent {
+  if (event.type === "transcript.appended") return { ...event, item: projectTranscriptItemForDelivery(event.item) };
+  if (event.type === "transcript.synced")
+    return { ...event, items: event.items.map(projectTranscriptItemForDelivery) };
+  if (event.type === "tool.updated")
+    return { ...event, tool: projectTranscriptItemForDelivery(event.tool) as typeof event.tool };
+  return event;
+}
+
 export async function publishTauriRemoteEvent(event: AgentEvent): Promise<void> {
   for (const bridge of activeBridges) bridge.remember(event);
   try {
-    await invoke("native_remote_publish_event", { event: toRemoteEvent(event) });
+    await invoke("native_remote_publish_event", { event: toRemoteEvent(projectRemoteEvent(event)) });
   } catch (error) {
     console.warn("Failed to publish a remote event", parseNativeError(error));
   }

@@ -390,6 +390,40 @@ function operationPayload(requestId: string, operation = "push-public-key") {
   };
 }
 
+describe("remote bridge transcript bodies", () => {
+  const tool = (status: string) => ({
+    id: "t-1",
+    sessionId: "terminal-one",
+    kind: "tool",
+    name: "Bash",
+    status,
+    input: "ls",
+    output: "가".repeat(40_000),
+    createdAt: "now",
+  });
+
+  it("sends a long finished tool output as a preview in a page and in live events", async () => {
+    const page = { items: [tool("completed"), tool("waiting")], requests: [], hasMoreBefore: true, hasMoreAfter: false };
+    const { emit, results } = fixture({ host: { getTranscriptPage: async () => page } });
+    await settle();
+    emit({ ...operationPayload("req-page", "transcript-page"), params: { sessionId: "terminal-one" } });
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    const sent = JSON.parse(JSON.stringify(results[0])) as { result?: typeof page };
+    const items = JSON.stringify(sent);
+    expect(items).toContain("hasMoreBefore");
+    expect(items.split("가").length - 1).toBeLessThan(60_000);
+    expect(items.split("가").length - 1).toBeGreaterThan(40_000);
+    expect(page.items[0]!.output).toHaveLength(40_000);
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockClear();
+    await publishTauriRemoteEvent({ type: "transcript.synced", sessionId: "terminal-one", items: [tool("completed")] } as never);
+    await publishTauriRemoteEvent({ type: "transcript.appended", sessionId: "terminal-one", item: tool("running") } as never);
+    const published = vi.mocked(invoke).mock.calls.map(([, args]) => JSON.stringify(args).length);
+    expect(published[0]).toBeLessThan(20_000);
+    expect(published[1]).toBeGreaterThan(40_000);
+  });
+});
+
 describe("remote bridge window liveness", () => {
   it("tells the host it is ready once it listens for operations", async () => {
     const { invokeNative, listenNative, waitForCall } = fixture();
