@@ -14,7 +14,7 @@ import {
   Search,
   TerminalSquare,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { t, useLanguage } from "../i18n";
 import { toolDisplayName, toolStatusLabel } from "./format";
 import { DiffView } from "./primitives";
@@ -77,7 +77,7 @@ function readerDuration(ms: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-function ReaderToolRow({
+const ReaderToolRow = memo(function ReaderToolRow({
   tool,
   onResolveTool,
   onReadArtifact,
@@ -92,6 +92,7 @@ function ReaderToolRow({
   onRevealInspector?: TranscriptProps["onRevealInspector"];
   onStopTool?: TranscriptProps["onStopTool"];
 }) {
+  useLanguage();
   const [open, setOpen] = useState(false);
   const summary = readerToolSummary(tool);
   const visual = readerRowVisual(summary.kind, tool.name);
@@ -186,7 +187,7 @@ function ReaderToolRow({
       )}
     </div>
   );
-}
+});
 
 export function ReaderToolRun({
   items,

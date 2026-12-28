@@ -1,13 +1,13 @@
 import type { ToolViewMode, TranscriptItem } from "../backend/types";
 import { summarizeToolRun, toolRunCollapsed, type ToolRunManualState } from "../transcript-utils";
 import { TerminalSquare } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { t } from "../i18n";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { t, useLanguage } from "../i18n";
 import { ReaderToolRun } from "./transcript-reader";
 import { TranscriptItemView } from "./transcript-item-view";
 import type { TranscriptProps } from "./transcript";
 
-export function ToolRunBlockView({
+export const ToolRunBlockView = memo(function ToolRunBlockView({
   items,
   toolViewMode,
   thoughtsExpanded,
@@ -28,6 +28,7 @@ export function ToolRunBlockView({
   onRevealInspector?: TranscriptProps["onRevealInspector"];
   onStopTool?: TranscriptProps["onStopTool"];
 }) {
+  useLanguage();
   const summary = useMemo(() => summarizeToolRun(items), [items]);
   const needsAttention = !summary.allCompleted;
   const [manual, setManual] = useState<ToolRunManualState>("auto");
@@ -104,4 +105,4 @@ export function ToolRunBlockView({
       </button>
     </div>
   );
-}
+});
