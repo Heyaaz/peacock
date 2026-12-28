@@ -1,5 +1,6 @@
 import type { AgentSession, ManagedWorktree, WorktreeRemovalOutcome } from "../../shared/agent-contract";
 import { parseWorktreeList } from "../../shared/repo-service-core";
+import type { WorktreeVerdict } from "./native-delegation-reclaim";
 import { nativeRepoRun } from "./native-bridge";
 import { nativeConfirm, type NativeConfirm } from "./native-confirm";
 
@@ -29,8 +30,11 @@ export interface SessionWorktreeDecision {
 
 export type DelegationWorktreeAssessment =
   | { kind: "missing" }
-  | { kind: "approved"; decision: SessionWorktreeDecision }
+  | { kind: "approved"; decision: SessionWorktreeDecision; preserved: boolean }
   | { kind: "kept" };
+
+type DelegationVerifier = (plan: WorktreeRemovalPlan) => MaybePromise<boolean | WorktreeVerdict>;
+type MaybePromise<T> = T | Promise<T>;
 
 export interface WorktreeRemovalConfirmation {
   message: string;
@@ -208,7 +212,9 @@ export async function removeSessionWorktree(
       plan.worktreePath,
     ]);
   else
-    await oneAtATime(sourceWorkspace, () => git(sourceWorkspace, ["worktree", "prune"])).catch(() => undefined);
+    await git(sourceWorkspace, ["worktree", "remove", "--force", plan.worktreePath]).catch(() =>
+      oneAtATime(sourceWorkspace, () => git(sourceWorkspace, ["worktree", "prune"])).catch(() => undefined),
+    );
   if (!branch) return {};
   try {
     await oneAtATime(sourceWorkspace, () => git(sourceWorkspace, ["branch", "-D", branch.name]));
@@ -234,6 +240,7 @@ export interface SessionWorktreeRemovalOptions {
   confirm?: NativeConfirm;
   git?: NativeGitRunner;
   now?: () => number;
+  discardFolder?: (worktreePath: string) => Promise<void>;
 }
 
 export class SessionWorktreeRemoval {
@@ -264,7 +271,7 @@ export class SessionWorktreeRemoval {
 
   async assessDelegation(
     sessionId: string,
-    accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
+    accept: DelegationVerifier,
   ): Promise<DelegationWorktreeAssessment> {
     try {
       const sessions = await this.options.listSessions();
@@ -280,8 +287,9 @@ export class SessionWorktreeRemoval {
       if (entry.main || entry.locked) return { kind: "kept" };
       const plan = await planWorktreeRemoval(this.git, worktree, listed);
       if (!plan) return { kind: "kept" };
-      return (await accept(plan)) === true
-        ? { kind: "approved", decision: { sessionId, worktree, plan } }
+      const verdict = await accept(plan);
+      return verdict
+        ? { kind: "approved", decision: { sessionId, worktree, plan }, preserved: verdict === "preserved" }
         : { kind: "kept" };
     } catch {
       return { kind: "kept" };
@@ -290,7 +298,7 @@ export class SessionWorktreeRemoval {
 
   async removeDelegation(
     sessionId: string,
-    accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
+    accept: DelegationVerifier,
   ): Promise<"removed" | "missing" | "kept"> {
     const assessed = await this.assessDelegation(sessionId, accept);
     if (assessed.kind !== "approved") return assessed.kind;
@@ -298,7 +306,10 @@ export class SessionWorktreeRemoval {
     try {
       const sessions = await this.options.listSessions();
       if (sessions.some((session) => session.id !== sessionId && usesWorktree(session, path))) return "kept";
-      await removeSessionWorktree(this.git, assessed.decision.plan);
+      const { plan } = assessed.decision;
+      const discard = assessed.preserved && !plan.worktreeMissing ? this.options.discardFolder : undefined;
+      const aside = discard ? await discard(plan.worktreePath).then(() => true, () => false) : false;
+      await removeSessionWorktree(this.git, aside ? { ...plan, worktreeMissing: true } : plan);
       return "removed";
     } catch {
       return "kept";
@@ -307,7 +318,7 @@ export class SessionWorktreeRemoval {
 
   async assessFor(
     sessionId: string,
-    accept: (plan: WorktreeRemovalPlan) => boolean | Promise<boolean>,
+    accept: DelegationVerifier,
   ): Promise<SessionWorktreeDecision | undefined> {
     const result = await this.assessDelegation(sessionId, accept);
     return result.kind === "approved" ? result.decision : undefined;

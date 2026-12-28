@@ -47,7 +47,7 @@ async function verify(
     return answer;
   };
   const tree = "tree" in options ? options.tree : "tree";
-  return verifyDelegationWorktree(proof, mode, {
+  const verdict = await verifyDelegationWorktree(proof, mode, {
     git,
     plan: options.plan ?? CLEAN,
     turnSnapshotTree: async () => {
@@ -55,6 +55,7 @@ async function verify(
       return tree;
     },
   });
+  return verdict !== false;
 }
 
 const MODES = ["untouched", "lossless"] as const;

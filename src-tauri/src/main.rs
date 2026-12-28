@@ -1562,6 +1562,7 @@ fn main() {
             delegate::delegate_reply,
             delegate::delegate_snapshot,
             delegate::delegate_snapshot_delete,
+            delegate::delegate_worktree_discard,
             delegate::delegate_discard_answer,
             native_focus_main
             ];

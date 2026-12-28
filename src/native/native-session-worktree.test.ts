@@ -130,6 +130,39 @@ describe("native session worktree removal", () => {
     expect(most).toEqual({ remove: 3, branch: 1 });
   });
 
+  it("sets a preserved worktree aside instead of waiting for git to delete its files", async () => {
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const run = async (verdict: "preserved" | "untouched", discard: () => Promise<void>) => {
+      const { git, calls } = fakeGit();
+      const discardFolder = vi.fn(async (path: string) => {
+        calls.push(`aside ${path}`);
+        await discard();
+      });
+      const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, git, confirm: async () => false, discardFolder });
+      expect(await removal.removeDelegation("s1", () => verdict)).toBe("removed");
+      return calls.filter((call) => /aside|worktree remove|prune|branch -D/u.test(call));
+    };
+    const remove = "/repo worktree remove --force /repo.gajae-worktrees/a";
+    const branch = "/repo branch -D peacock/a";
+    expect(await run("preserved", async () => undefined)).toEqual(["aside /repo.gajae-worktrees/a", remove, branch]);
+    expect(await run("untouched", async () => undefined)).toEqual([remove, branch]);
+    const refused = async () => {
+      throw new Error("another volume");
+    };
+    expect(await run("preserved", refused)).toEqual(["aside /repo.gajae-worktrees/a", remove, branch]);
+  });
+
+  it("falls back to pruning when git will not drop the record of a missing worktree", async () => {
+    const { git, calls } = fakeGit({
+      "/repo worktree list --porcelain": `${LISTING.trimEnd()}\nprunable gitdir file points to non-existent location\n`,
+      "/repo worktree remove --force /repo.gajae-worktrees/a": new Error("not a working tree"),
+    });
+    const sessions = [session("s1", WORKTREE.path, WORKTREE)];
+    const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, git, confirm: async () => false });
+    expect(await removal.removeDelegation("s1", () => "preserved")).toBe("removed");
+    expect(calls.slice(-2)).toEqual(["/repo worktree prune", "/repo branch -D peacock/a"]);
+  });
+
   it("tells whether a delegation left a worktree or a branch behind", async () => {
     const proof = { workspace: WORKTREE.path, repository: "/repo", branch: WORKTREE.branch };
     const list = "/repo worktree list --porcelain";

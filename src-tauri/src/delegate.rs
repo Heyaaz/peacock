@@ -485,6 +485,88 @@ async fn drop_snapshot(repository: &Path, id: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
+const TRASH_PREFIX: &str = ".peacock-trash-";
+const WORKTREE_HOME_SUFFIX: &str = ".gajae-worktrees";
+
+fn delegation_folder(name: &str) -> bool {
+    name.strip_prefix("delegate-").is_some_and(delegation_id)
+}
+
+fn set_worktree_aside(workspace: &Path) -> Result<PathBuf, String> {
+    let name = workspace.file_name().and_then(|name| name.to_str()).filter(|name| delegation_folder(name));
+    let home = workspace.parent().filter(|home| {
+        home.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(WORKTREE_HOME_SUFFIX))
+    });
+    let (Some(name), Some(home), true) = (name, home, workspace.is_absolute()) else {
+        return Err("only a delegation worktree can be set aside".into());
+    };
+    let folder = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|info| info.is_dir());
+    let linked = std::fs::symlink_metadata(workspace.join(".git")).is_ok_and(|info| info.is_file());
+    if !folder(home) || !folder(workspace) || !linked {
+        return Err("only a delegation worktree can be set aside".into());
+    }
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|error| format!("name the folder: {error}"))?;
+    let nonce = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let aside = home.join(format!("{TRASH_PREFIX}{name}-{nonce}"));
+    std::fs::rename(workspace, &aside).map_err(|error| format!("set the worktree aside: {error}"))?;
+    Ok(aside)
+}
+
+fn unlock_folders(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            unlock_folders(&entry.path());
+        }
+    }
+}
+
+fn delete_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(folder).or_else(|error| {
+        if error.kind() != std::io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        unlock_folders(folder);
+        std::fs::remove_dir_all(folder)
+    })
+}
+
+fn empty_worktree_trash(home: &Path) {
+    static EMPTYING: Mutex<()> = Mutex::new(());
+    let _turn = lock(&EMPTYING);
+    let Ok(entries) = std::fs::read_dir(home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(TRASH_PREFIX))
+            .and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(name, _)| delegation_folder(name));
+        if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if let Err(error) = delete_folder(&entry.path()) {
+                eprintln!("delegation: could not empty {}: {error}", entry.path().display());
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn delegate_worktree_discard(window: tauri::WebviewWindow, workspace: String) -> Result<(), String> {
+    main_only(&window)?;
+    let aside = set_worktree_aside(Path::new(&workspace))?;
+    if let Some(home) = aside.parent().map(Path::to_path_buf) {
+        thread::spawn(move || empty_worktree_trash(&home));
+    }
+    Ok(())
+}
+
 fn discard_answer(data: &Path, name: &str) -> Result<(), String> {
     name.strip_prefix("delegation-answer-")
         .and_then(|rest| rest.strip_suffix(".md"))
@@ -1816,6 +1898,49 @@ mod tests {
         let output = std::process::Command::new("git").arg("-C").arg(folder).args(args).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn only_a_delegation_worktree_is_set_aside_and_only_its_trash_is_emptied() {
+        let scratch = Scratch::new();
+        let home = scratch.0.join("repo.gajae-worktrees");
+        let worktree = |home: &Path, name: &str| {
+            let folder = home.join(name);
+            std::fs::create_dir_all(folder.join("deep/er")).unwrap();
+            std::fs::write(folder.join("deep/er/file.txt"), "x").unwrap();
+            std::fs::write(folder.join(".git"), "gitdir: /repo/.git/worktrees/x\n").unwrap();
+            folder
+        };
+        let outside = scratch.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("mine.txt"), "mine").unwrap();
+        let done = worktree(&home, "delegate-dlg-1");
+        std::os::unix::fs::symlink(&outside, done.join("link")).unwrap();
+        std::fs::set_permissions(done.join("deep/er"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let session = worktree(&home, "terminal-1");
+        let elsewhere = worktree(&scratch.0.join("projects"), "delegate-dlg-2");
+        let plain = worktree(&home, "delegate-dlg-3");
+        std::fs::remove_file(plain.join(".git")).unwrap();
+        std::fs::create_dir(plain.join(".git")).unwrap();
+        let linked = home.join("delegate-dlg-4");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        for refused in [&session, &elsewhere, &plain, &linked, &home, &home.join("delegate-dlg-9"), &home.join("delegate-dlg-3/.."), Path::new("delegate-dlg-1")] {
+            assert!(set_worktree_aside(refused).is_err(), "{}", refused.display());
+        }
+        let aside = set_worktree_aside(&done).unwrap();
+        assert!(!done.exists());
+        assert_eq!(aside.parent(), Some(home.as_path()));
+        assert!(aside.join("deep/er/file.txt").exists());
+        let users = home.join(".peacock-trash-notes");
+        std::fs::create_dir(&users).unwrap();
+        let left = home.join(".peacock-trash-delegate-dlg-8-00ff");
+        std::fs::create_dir(&left).unwrap();
+        empty_worktree_trash(&home);
+        assert!(!aside.exists() && !left.exists());
+        assert!(users.exists() && session.exists() && plain.exists() && linked.exists());
+        assert_eq!(std::fs::read_to_string(outside.join("mine.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o755);
     }
 
     #[tokio::test]

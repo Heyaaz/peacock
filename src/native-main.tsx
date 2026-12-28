@@ -170,6 +170,7 @@ const worktreeRemoval = new SessionWorktreeRemoval({
     const ids = new Set(own.map((session) => session.id));
     return [...own, ...terminal.filter((session) => !ids.has(session.id))];
   },
+  discardFolder: (workspace) => invoke("delegate_worktree_discard", { workspace }),
 });
 const terminalBridge = createTauriTerminalBridge(() => settingsBridge.getPreferences(), {
   connectRemoteMachine: async (machineId) => {

@@ -11,6 +11,8 @@ export interface WorktreeProof {
 
 export type WorktreeVerifyMode = "untouched" | "lossless";
 
+export type WorktreeVerdict = "untouched" | "preserved" | false;
+
 export async function verifyDelegationWorktree(
   proof: WorktreeProof,
   mode: WorktreeVerifyMode,
@@ -19,10 +21,10 @@ export async function verifyDelegationWorktree(
     turnSnapshotTree?: (workspace: string) => Promise<string | undefined>;
     plan: WorktreeRemovalPlan;
   },
-): Promise<boolean> {
+): Promise<WorktreeVerdict> {
   const { git, plan, turnSnapshotTree } = deps;
   if (proof.branch !== `peacock/delegate-${proof.id}`) return false;
-  if (plan.worktreeMissing && !plan.branch && !plan.keptBranch) return true;
+  if (plan.worktreeMissing && !plan.branch && !plan.keptBranch) return "untouched";
   if (plan.branch?.name !== proof.branch) return false;
   const resolve = async (ref: string): Promise<string> =>
     (await git(proof.repository, ["rev-parse", "--verify", ref])).trim();
@@ -46,8 +48,8 @@ export async function verifyDelegationWorktree(
     return plan.worktreeMissing === true || (await turnSnapshotTree(proof.workspace)) === wanted;
   };
   try {
-    if (await untouched()) return true;
-    return mode === "lossless" && (await preserved());
+    if (await untouched()) return "untouched";
+    return mode === "lossless" && (await preserved()) ? "preserved" : false;
   } catch {
     return false;
   }
