@@ -4,8 +4,8 @@
     var forward = __FORWARD__;
     var next = __NEXT__;
     var query = String(text).toLocaleLowerCase();
-    var HIGHLIGHT = "peacock-find";
-    var state = window.__peacockPaneFind;
+    var HIGHLIGHT = "themis-find";
+    var state = window.__themisPaneFind;
     var docs = [document];
     var nodes = [];
 
@@ -58,9 +58,9 @@
 
     function ensureStyle(doc) {
       try {
-        if (doc.getElementById("peacock-find-style")) return;
+        if (doc.getElementById("themis-find-style")) return;
         var style = doc.createElement("style");
-        style.id = "peacock-find-style";
+        style.id = "themis-find-style";
         style.textContent = "::highlight(" + HIGHLIGHT + "){background-color:#ffe066;color:#111}";
         (doc.head || doc.documentElement).appendChild(style);
       } catch (error) {}
@@ -96,7 +96,7 @@
       total += positions.length;
     }
     if (total === 0) {
-      window.__peacockPaneFind = { query: query, index: -1, total: 0, docs: docs };
+      window.__themisPaneFind = { query: query, index: -1, total: 0, docs: docs };
       return { active: 0, total: 0 };
     }
 
@@ -150,7 +150,7 @@
       }
       break;
     }
-    window.__peacockPaneFind = { query: query, index: activeIndex, total: total, docs: docs };
+    window.__themisPaneFind = { query: query, index: activeIndex, total: total, docs: docs };
     return { active: activeIndex + 1, total: total };
   } catch (error) {
     return { active: 0, total: 0 };

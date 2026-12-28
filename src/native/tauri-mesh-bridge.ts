@@ -1015,7 +1015,7 @@ class NativePortForwarder {
 }
 
 export function createTauriMeshBridge(options: TauriMeshOptions = {}): TauriMeshBridge {
-  const log = options.log ?? ((message: string) => console.log(`peacock-mesh: ${message}`));
+  const log = options.log ?? ((message: string) => console.log(`themis-mesh: ${message}`));
   let store: NativeMeshStore | undefined;
   let ledger: NativeMeshLedger | undefined;
   let machines: NativeRemoteMachineManager | undefined;

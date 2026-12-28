@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="src/assets/peacock-icon.png" alt="Peacock" width="128">
+  <img src="src/assets/themis-icon.png" alt="Themis" width="128">
 </p>
 
-<h1 align="center">Peacock</h1>
+<h1 align="center">Themis</h1>
 
 <p align="center">
   A desktop home for coding-agent sessions: Claude Code, omp, Codex, <a href="https://antigravity.google">Antigravity</a> and <a href="https://github.com/Yeachan-Heo/gajae-code">GJC</a>.<br>
@@ -10,17 +10,17 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/peacock-promo.gif?v=0.7.5" alt="Peacock in thirty seconds" width="860">
+  <img src="docs/media/peacock-promo.gif?v=0.7.5" alt="Themis in thirty seconds" width="860">
 </p>
 
-Peacock is a native macOS app for running coding agents without living in a terminal.
+Themis is a native macOS app for running coding agents without living in a terminal.
 Pick the agent per session: Claude Code, omp (Oh My Pi), Codex, Antigravity, GJC,
-or a plain shell. Peacock never embeds an agent. Claude Code, omp, Codex and
+or a plain shell. Themis never embeds an agent. Claude Code, omp, Codex and
 Antigravity run as their own CLI in a terminal that stays alive across
 app restarts. Claude Code and omp report their turns and tool approvals back, so
 an approval waits on a card in the window or on a paired phone. omp also opens on
-a chat view that Peacock drives over omp's RPC mode, and Antigravity opens on a
-chat Peacock drives over its ACP server (`agy acp`). GJC sessions go through GJC's public
+a chat view that Themis drives over omp's RPC mode, and Antigravity opens on a
+chat Themis drives over its ACP server (`agy acp`). GJC sessions go through GJC's public
 `gjc sdk session` CLI and the session files GJC already writes, so a request
 started in the app can be checked from the terminal and the other way round.
 
@@ -188,7 +188,7 @@ Each clip is the real app on its built-in sample data.
 
 ## Install
 
-Peacock needs an Apple-silicon Mac. The [`gh` CLI](https://cli.github.com), signed
+Themis needs an Apple-silicon Mac. The [`gh` CLI](https://cli.github.com), signed
 in with `gh auth login`, is optional and powers the repository screen.
 
 Run the installer in Terminal:
@@ -198,31 +198,39 @@ curl -fsSL https://raw.githubusercontent.com/Heyaaz/peacock/main/install.sh | sh
 ```
 
 The installer downloads the latest release, checks its SHA-256, puts
-`Peacock.app` in `/Applications` (or `~/Applications` if that is not writable)
+`Themis.app` in `/Applications` (or `~/Applications` if that is not writable)
 and opens it. Run it again to update, or use the Update button that appears
 beside Settings when a release is out.
 
-On first launch, Peacock copies sessions, settings and other data from the
-previous Electron app's folder (`~/Library/Application Support/Peacock`) into
-its own folder and leaves the old folder as it is. Quit the old `Peacock.app`
-first: importing waits while it is running. You can remove the old app when you
+Themis was called Peacock up to 0.7.4. The Update button in those versions
+cannot install Themis, so run the installer once. It replaces `Peacock.app`, and
+the first launch takes over its sessions, settings and drafts. macOS asks again
+for permissions such as notifications and screen recording, because it sees a new
+app. If Peacock is still open, Themis asks you to quit it first. The delegation
+tools are now `mcp__themis__*`; change `mcp__peacock__*` in your own agent
+instructions and permission rules.
+
+On first launch, Themis also copies sessions, settings and other data from the
+older Electron app's folder (`~/Library/Application Support/Peacock`) into
+its own folder and leaves the old folder as it is. Quit the Electron app
+first: importing waits while it is running. You can remove it when you
 no longer need it.
 
 The app is not notarized yet. macOS blocks a copy downloaded in a browser, so
 use the installer rather than the ZIP on the releases page.
 
-On first launch, Peacock lists the agents it found (Claude Code, omp, Codex,
+On first launch, Themis lists the agents it found (Claude Code, omp, Codex,
 Antigravity, GJC and a shell) and asks which one new sessions open. An agent that is already
 installed is ready at once: the first session dialog opens on it. GJC is not
 required. Choosing GJC on a Mac without it walks you through setup:
 
-1. Peacock installs the GJC CLI from the public
+1. Themis installs the GJC CLI from the public
    [`Yeachan-Heo/gajae-code`](https://github.com/Yeachan-Heo/gajae-code)
    releases, checked against their SHA-256, into `~/.local/bin/gjc`. That is
    where GJC's own installer puts it, so `gjc update` keeps working.
 2. You sign in to one provider through GJC's own login. GJC stores the
-   credential; Peacock does not.
-3. Peacock applies GJC's recommended model profile and opens the first
+   credential; Themis does not.
+3. Themis applies GJC's recommended model profile and opens the first
    conversation.
 
 A Mac that already runs GJC skips the install. GJC `0.18.12` or newer is
@@ -257,10 +265,10 @@ keeps opening GJC.
 
 ## Documentation
 
-- [Using Peacock](docs/usage.md): the full guide, from running turns and slash
+- [Using Themis](docs/usage.md): the full guide, from running turns and slash
   commands to deleting sessions and parallel runs.
 - [Remote access](docs/remote-access.md): pairing a phone or a second machine.
-- [Developing Peacock](docs/development.md): running from source, packaging,
+- [Developing Themis](docs/development.md): running from source, packaging,
   and GJC compatibility notes.
 - [Feature map](docs/features/README.md): scripted checks for each feature.
 
@@ -272,15 +280,15 @@ Node.js 24 or newer:
 npm install
 npm test
 npm run native:dev     # Tauri + Vite
-npm run package:mac    # local, ad-hoc signed Peacock.app in release/
+npm run package:mac    # local, ad-hoc signed Themis.app in release/
 ```
 
-See [Developing Peacock](docs/development.md) for public release signing and
+See [Developing Themis](docs/development.md) for public release signing and
 the project layout.
 
 ## License
 
-Peacock source code is available under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+Themis source code is available under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
 Original Peacock components are copyright (c) 2026 Heyaaz (MIT); E2EE transport, relay client, and mesh modules are adapted from [Doriterm](https://github.com/sisyphuslabs/doriterm) (AGPL-3.0, Sisyphus Labs) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). A public binary
 release is produced only after the maintainer separately confirms redistribution
 rights for the bundled artwork.

@@ -99,7 +99,7 @@ vi.mock("./native-bridge", () => ({
 const input = (text: string): MessageInput => ({ text, images: [], files: [] });
 
 const WT_PATH = "/repo.gajae-worktrees/a";
-const WORKTREE = { sourceWorkspace: "/repo", path: WT_PATH, branch: "peacock/a", managed: true as const, createdBranch: true };
+const WORKTREE = { sourceWorkspace: "/repo", path: WT_PATH, branch: "themis/a", managed: true as const, createdBranch: true };
 const WORK_LINK = { kind: "issue" as const, number: 12, url: "https://github.com/o/r/issues/12" };
 
 const worktreeRecord = () => ({ id: "w1", workspace: WT_PATH, title: "wt", worktree: WORKTREE });
@@ -1214,7 +1214,7 @@ describe("TauriGjcBridge", () => {
     mocks.nativePrFind.mockResolvedValueOnce({ ...query, value: { ...query.value, pushed: false } });
     await expect(bridge.createPullRequest("w1", { title: "T", body: "" })).resolves.toEqual({ state: "not-pushed", branch: "feat" });
     await createSession(bridge);
-    await expect(bridge.findPullRequest("n1")).rejects.toThrow("Pull requests require a managed Peacock worktree");
+    await expect(bridge.findPullRequest("n1")).rejects.toThrow("Pull requests require a managed Themis worktree");
   });
 });
 
@@ -1412,7 +1412,7 @@ describe("TauriGjcBridge parity", () => {
       bridge.createSession({ title: "s", workspace: "/repo", runtime: "omp-rpc", agentKind: "omp", isolation: "worktree" } as CreateSessionInput),
     ).rejects.toThrow("omp missing");
     expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["worktree", "remove", "--force", WT_PATH], "/repo", 60_000);
-    expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["branch", "-D", "peacock/a"], "/repo", 60_000);
+    expect(mocks.nativeRepoRun).toHaveBeenCalledWith("git", ["branch", "-D", "themis/a"], "/repo", 60_000);
     expect(await bridge.listSessions()).toEqual([]);
     mocks.nativeRepoRun.mockClear();
     mocks.createNativeWorktree.mockResolvedValue({ worktree: WORKTREE, branchExisted: true });

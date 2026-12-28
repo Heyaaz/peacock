@@ -76,7 +76,7 @@ const TEXT: Record<ResolvedLanguage, ResourceText> = {
     pressureAdvice: "시스템 메모리가 부족합니다. 오래 쉬는 세션을 끝내면 메모리를 돌려받을 수 있습니다.",
     available: (percent) => `사용 가능 ${percent}%`,
     total: (size) => `전체 ${size}`,
-    app: "Peacock 앱",
+    app: "Themis 앱",
     webkit: {
       attributed: "WebKit 도우미 프로세스 포함",
       none: "이 앱의 WebKit 도우미 프로세스를 찾지 못했습니다",
@@ -128,7 +128,7 @@ const TEXT: Record<ResolvedLanguage, ResourceText> = {
     pressureAdvice: "The system is short on memory. Ending sessions that have been resting can free some.",
     available: (percent) => `${percent}% available`,
     total: (size) => `${size} total`,
-    app: "Peacock app",
+    app: "Themis app",
     webkit: {
       attributed: "Includes WebKit helper processes",
       none: "No WebKit helper processes were found for this app",

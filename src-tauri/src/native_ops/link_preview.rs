@@ -558,7 +558,7 @@ pub(super) async fn fetch_link_once(target: LinkUrl, addresses: Vec<IpAddr>) -> 
         "--max-filesize",
         "524288",
         "-A",
-        "Peacock/1.0",
+        "Themis/1.0",
         "-D",
         "-",
         "-o",

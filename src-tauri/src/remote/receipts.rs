@@ -127,7 +127,7 @@ mod tests {
 
     fn temp_file(name: &str) -> std::path::PathBuf {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-receipts-{name}-{}-{:?}",
+            "themis-receipts-{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn finished_operations_survive_a_restart_but_not_past_their_lifetime() {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-receipts-restart-{}-{:?}",
+            "themis-receipts-restart-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn the_receipt_file_is_compacted_after_many_appends() {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-receipts-compact-{}-{:?}",
+            "themis-receipts-compact-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

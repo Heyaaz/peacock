@@ -393,7 +393,7 @@ describe("usage report panel", () => {
     const host = await mount(bridge);
     await click(host.querySelector(".usage-report__export"));
     expect(saved).toHaveLength(1);
-    expect(saved[0]?.name).toBe("peacock-usage-2026-11-12_2026-12-11-model-day.csv");
+    expect(saved[0]?.name).toBe("themis-usage-2026-11-12_2026-12-11-model-day.csv");
     const csv = await saved[0]!.blob.text();
     const lines = csv.replace(/^\uFEFF/u, "").trim().split("\r\n");
     expect(lines[0]).toBe("기간 시작,그룹,요청,입력 (캐시 제외),캐시 읽기,캐시 쓰기,출력,합계,비용");

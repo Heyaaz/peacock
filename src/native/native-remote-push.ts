@@ -4,7 +4,7 @@ export const MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE = 4;
 const MAX_ENDPOINT_LENGTH = 2048;
 const PUSH_TTL_SECONDS = 6 * 60 * 60;
 const VAPID_TOKEN_LIFETIME_SECONDS = 12 * 60 * 60;
-const VAPID_SUBJECT = "mailto:peacock-remote@example.com";
+const VAPID_SUBJECT = "mailto:themis-remote@example.com";
 const RECORD_SIZE = 4096;
 const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/u;
 

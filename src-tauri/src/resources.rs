@@ -385,10 +385,11 @@ pub(crate) fn terminal_roots(rows: &Value) -> Vec<SessionRoot> {
 }
 
 pub(crate) fn host_pid_from_args(text: &str, socket: &str) -> Option<u32> {
+    let moved = socket.replace(crate::renamed::IDENTIFIER, crate::renamed::OLD_IDENTIFIER);
     text.lines().find_map(|line| {
         let (pid, rest) = take_field(line)?;
         let args = rest.trim();
-        if args.contains("--terminal-host") && args.contains(socket) {
+        if args.contains("--terminal-host") && (args.contains(socket) || args.contains(&moved)) {
             pid.parse().ok()
         } else {
             None
@@ -557,7 +558,7 @@ fn collect_snapshot(
     let (text, ps_pid) = run_ps(&["-axo", "pid=,ppid=,rss=,%cpu=,comm="])?;
     let table = ProcessTable::new(parse_ps(&text));
     if !table.contains(app_pid) {
-        return Err("ps did not list the Peacock process".into());
+        return Err("ps did not list the Themis process".into());
     }
     let host_pid = socket
         .as_deref()
@@ -640,12 +641,12 @@ mod tests {
     fn table() -> ProcessTable {
         ProcessTable::new(vec![
             row(1, 0, 10, 0.0, "/sbin/launchd"),
-            row(100, 1, 200_000, 12.5, "/Applications/Peacock Native.app/Contents/MacOS/peacock-native"),
+            row(100, 1, 200_000, 12.5, "/Applications/Peacock Native.app/Contents/MacOS/themis-native"),
             row(200, 100, 300_000, 3.0, "/Users/me/.local/bin/omp"),
             row(201, 200, 900_000, 40.0, "/usr/bin/java"),
             row(202, 201, 50_000, 1.0, "/bin/zsh"),
             row(300, 100, 80_000, 0.5, "/opt/homebrew/bin/agy"),
-            row(400, 1, 20_000, 0.0, "/Applications/Peacock Native.app/Contents/MacOS/peacock-native"),
+            row(400, 1, 20_000, 0.0, "/Applications/Peacock Native.app/Contents/MacOS/themis-native"),
             row(401, 400, 30_000, 0.2, "/bin/zsh"),
             row(402, 401, 1_500_000, 25.0, "/usr/local/bin/claude"),
             row(403, 400, 40_000, 0.0, "/bin/bash"),
@@ -656,7 +657,7 @@ mod tests {
 
     #[test]
     fn reads_ps_rows_with_spaces_in_paths_and_skips_broken_lines() {
-        let text = "  100     1 204800  12.5 /Applications/Peacock Native.app/Contents/MacOS/peacock-native\n\
+        let text = "  100     1 204800  12.5 /Applications/Peacock Native.app/Contents/MacOS/themis-native\n\
                     abc def\n\
                     201   200 921600 40,0 /usr/bin/java\n\
                     202 201 512 0.0\n\
@@ -664,11 +665,11 @@ mod tests {
         assert_eq!(
             parse_ps(text),
             vec![
-                row(100, 1, 204_800, 12.5, "/Applications/Peacock Native.app/Contents/MacOS/peacock-native"),
+                row(100, 1, 204_800, 12.5, "/Applications/Peacock Native.app/Contents/MacOS/themis-native"),
                 row(201, 200, 921_600, 40.0, "/usr/bin/java"),
             ]
         );
-        assert_eq!(parse_ps(text)[0].name(), "peacock-native");
+        assert_eq!(parse_ps(text)[0].name(), "themis-native");
     }
 
     #[test]
@@ -806,12 +807,14 @@ mod tests {
 
     #[test]
     fn finds_the_terminal_host_by_its_socket() {
-        let socket = "/Users/me/Library/Application Support/dev.peacock.native/terminal-host.sock";
+        let socket = "/Users/me/Library/Application Support/dev.themis.native/terminal-host.sock";
         let text = format!(
-            "  400 /Applications/Peacock Native.app/Contents/MacOS/peacock-native --terminal-host /tmp/other.sock\n  401 /Applications/Peacock Native.app/Contents/MacOS/peacock-native --terminal-host {socket}\n"
+            "  400 /Applications/Peacock Native.app/Contents/MacOS/themis-native --terminal-host /tmp/other.sock\n  401 /Applications/Peacock Native.app/Contents/MacOS/themis-native --terminal-host {socket}\n"
         );
         assert_eq!(host_pid_from_args(&text, socket), Some(401));
-        assert_eq!(host_pid_from_args("  5 /x/peacock-native\n", socket), None);
+        assert_eq!(host_pid_from_args("  5 /x/themis-native\n", socket), None);
+        let before = socket.replace("dev.themis.native", "dev.peacock.native");
+        assert_eq!(host_pid_from_args(&format!("  6 /x/peacock-native --terminal-host {before}\n"), &socket), Some(6));
     }
 
     #[test]

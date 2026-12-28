@@ -74,9 +74,10 @@ self.addEventListener('fetch', (event) => {
 
 
 const PUSH_TEXT_CACHE = 'gajae-remote-push-text'
-const PUSH_TEXT_KEY = '/__peacock/push-text'
-const PUSH_TEXT_MESSAGE = 'peacock:push-text'
-const OPEN_SESSION_MESSAGE = 'peacock:open-session'
+const PUSH_TEXT_KEY = '/__themis/push-text'
+const OLD_PUSH_TEXT_KEY = '/__peacock/push-text'
+const PUSH_TEXT_MESSAGES = ['themis:push-text', 'peacock:push-text']
+const OPEN_SESSION_MESSAGES = ['themis:open-session', 'peacock:open-session']
 const PUSH_KINDS = ['permission', 'completed', 'failed', 'activity']
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u
 
@@ -84,7 +85,7 @@ const DEFAULT_PUSH_TEXT = {
   permission: { title: '승인이 필요합니다', body: '눌러서 세션을 엽니다.' },
   completed: { title: '응답이 끝났습니다', body: '눌러서 세션을 엽니다.' },
   failed: { title: '오류로 멈췄습니다', body: '눌러서 세션을 엽니다.' },
-  activity: { title: '새 활동이 있습니다', body: '눌러서 Peacock을 엽니다.' },
+  activity: { title: '새 활동이 있습니다', body: '눌러서 Themis를 엽니다.' },
 }
 
 function validPushText(value) {
@@ -105,7 +106,7 @@ function validPushText(value) {
 function readPushText() {
   return caches
     .open(PUSH_TEXT_CACHE)
-    .then((cache) => cache.match(PUSH_TEXT_KEY))
+    .then((cache) => cache.match(PUSH_TEXT_KEY).then((found) => found || cache.match(OLD_PUSH_TEXT_KEY)))
     .then((response) => (response ? response.json() : undefined))
     .then((text) => (validPushText(text) ? text : DEFAULT_PUSH_TEXT))
     .catch(() => DEFAULT_PUSH_TEXT)
@@ -113,7 +114,7 @@ function readPushText() {
 
 self.addEventListener('message', (event) => {
   const data = event.data
-  if (!data || data.type !== PUSH_TEXT_MESSAGE || !validPushText(data.text)) return
+  if (!data || !PUSH_TEXT_MESSAGES.includes(data.type) || !validPushText(data.text)) return
   const body = JSON.stringify(data.text)
   event.waitUntil(
     caches
@@ -147,7 +148,7 @@ self.addEventListener('push', (event) => {
       return self.registration.showNotification(copy.title, {
         body: copy.body,
         icon: '/icons/icon-192.png',
-        tag: sessionId ? `peacock:${sessionId}` : 'peacock',
+        tag: sessionId ? `themis:${sessionId}` : 'themis',
         renotify: true,
         data: sessionId ? { sessionId } : {},
       })
@@ -169,7 +170,7 @@ function openApp(sessionId) {
       return Promise.resolve(open.focus ? open.focus() : open)
         .catch(() => open)
         .then(() => {
-          if (sessionId) open.postMessage({ type: OPEN_SESSION_MESSAGE, sessionId })
+          if (sessionId) for (const type of OPEN_SESSION_MESSAGES) open.postMessage({ type, sessionId })
         })
     }
     const target = new URL('/', self.location.origin)

@@ -93,7 +93,7 @@ fn ensure_quick_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R
         QUICK_WINDOW_LABEL,
         WebviewUrl::App("native.html".into()),
     )
-    .title("Peacock")
+    .title("Themis")
     .inner_size(640.0, 236.0)
     .resizable(false)
     .decorations(false)
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn stale_captures_are_pruned_and_fresh_ones_stay() {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-quick-{}-{}",
+            "themis-quick-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

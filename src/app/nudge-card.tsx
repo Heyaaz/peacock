@@ -3,7 +3,7 @@ import { t, useLanguage } from "../i18n";
 import { dismissNudge, useNudgeSnapshot } from "./nudge-store";
 import { notifyPromptShowing } from "./notify-prompt-rules";
 import { useNotifyPromptSnapshot } from "./notify-prompt-store";
-import { PEACOCK_REPO_URL, STAR_ON_GITHUB } from "./nudge-rules";
+import { THEMIS_REPO_URL, STAR_ON_GITHUB } from "./nudge-rules";
 
 export function NudgeCard() {
   useLanguage();
@@ -14,11 +14,11 @@ export function NudgeCard() {
     <aside className="nudge-card" role="note" data-nudge={STAR_ON_GITHUB}>
       <Star size={14} aria-hidden="true" />
       <span>
-        {t("Peacock이 도움이 되고 있다면 GitHub에서 별을 눌러 주세요. 계속 다듬는 데 큰 힘이 됩니다.")}
+        {t("Themis가 도움이 되고 있다면 GitHub에서 별을 눌러 주세요. 계속 다듬는 데 큰 힘이 됩니다.")}
       </span>
       <a
         className="nudge-card__action"
-        href={PEACOCK_REPO_URL}
+        href={THEMIS_REPO_URL}
         target="_blank"
         rel="noreferrer"
         onClick={() => dismissNudge(STAR_ON_GITHUB)}

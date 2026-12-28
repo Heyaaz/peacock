@@ -50,7 +50,7 @@ export class RemoteMachineManager {
     private readonly store: MeshStore,
     options: { log?: (message: string) => void } = {},
   ) {
-    this.log = options.log ?? ((msg) => console.log(`peacock-mesh: ${msg}`));
+    this.log = options.log ?? ((msg) => console.log(`themis-mesh: ${msg}`));
   }
 
   listSummaries(): RemoteMachineSummary[] {

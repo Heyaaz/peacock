@@ -36,7 +36,7 @@ describe("sessionActivityNotice", () => {
     });
   });
 
-  it("uses the shell label for terminal sessions and Peacock when the session is unknown", () => {
+  it("uses the shell label for terminal sessions and Themis when the session is unknown", () => {
     expect(
       sessionActivityNotice({
         event,
@@ -60,7 +60,7 @@ describe("sessionActivityNotice", () => {
         preference: DEFAULT_NOTIFICATION_PREFERENCES.completed,
         language: "en",
       }).title,
-    ).toBe("Peacock");
+    ).toBe("Themis");
   });
 
   it("carries the sound and silent settings", () => {
@@ -85,7 +85,7 @@ describe("other notices", () => {
     expect(
       appUpdateNotice({ latestVersion: "1.2.3", releaseUrl: "https://github.com/Heyaaz/peacock/releases/tag/v1.2.3" }),
     ).toEqual({
-      title: "Peacock 1.2.3",
+      title: "Themis 1.2.3",
       body: "새 버전이 나왔습니다. 눌러서 릴리스 페이지를 엽니다.",
       action: { kind: "url", url: "https://github.com/Heyaaz/peacock/releases/tag/v1.2.3" },
     });
@@ -121,9 +121,9 @@ describe("sendNotice", () => {
   });
 
   it("returns the identifier the native side issued so the notice can be withdrawn later", async () => {
-    const invokeNative = vi.fn().mockResolvedValueOnce("peacock-notice:browser:7-1");
+    const invokeNative = vi.fn().mockResolvedValueOnce("themis-notice:browser:7-1");
     await expect(sendNotice({ title: "a", body: "b" }, invokeNative as never)).resolves.toBe(
-      "peacock-notice:browser:7-1",
+      "themis-notice:browser:7-1",
     );
   });
 

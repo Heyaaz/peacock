@@ -26,7 +26,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo): void {
-    console.error("[peacock] the window failed to render:", error, info.componentStack);
+    console.error("[themis] the window failed to render:", error, info.componentStack);
     this.setState({ error: { value: error, componentStack: info.componentStack ?? undefined } });
   }
 
@@ -66,7 +66,7 @@ export function AppErrorScreen({
     let active = true;
     bridge.getSystemInfo().then(
       (info) => {
-        if (active && info?.appVersion) setApp(`Peacock ${info.appVersion}`);
+        if (active && info?.appVersion) setApp(`Themis ${info.appVersion}`);
       },
       () => undefined,
     );

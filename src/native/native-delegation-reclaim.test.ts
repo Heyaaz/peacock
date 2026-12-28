@@ -6,7 +6,7 @@ const PROOF: WorktreeProof = {
   id: "dlg-1",
   workspace: "/repo.gajae-worktrees/delegate-dlg-1",
   repository: "/repo",
-  branch: "peacock/delegate-dlg-1",
+  branch: "themis/delegate-dlg-1",
   baseCommit: "base",
   snapshot: "snap",
 };
@@ -32,11 +32,11 @@ async function verify(
 ): Promise<boolean> {
   const proof = options.proof ?? PROOF;
   const answers: Record<string, string | Error> = {
-    "/repo rev-parse --verify refs/heads/peacock/delegate-dlg-1": "base\n",
-    "/repo rev-parse --verify refs/peacock/delegations/dlg-1": "snap\n",
+    "/repo rev-parse --verify refs/heads/themis/delegate-dlg-1": "base\n",
+    "/repo rev-parse --verify refs/themis/delegations/dlg-1": "snap\n",
     "/repo rev-parse --verify snap^{tree}": "tree\n",
-    "/repo rev-list --count refs/heads/peacock/delegate-dlg-1 --not snap": "0\n",
-    [`${PROOF.workspace} rev-list --count refs/heads/peacock/delegate-dlg-1 HEAD --not snap`]: "0\n",
+    "/repo rev-list --count refs/heads/themis/delegate-dlg-1 --not snap": "0\n",
+    [`${PROOF.workspace} rev-list --count refs/heads/themis/delegate-dlg-1 HEAD --not snap`]: "0\n",
     [`${PROOF.workspace} ls-files --others --ignored --exclude-standard -z`]: "",
     ...options.answers,
   };
@@ -60,7 +60,7 @@ async function verify(
 
 const MODES = ["untouched", "lossless"] as const;
 const IGNORED = { [`${PROOF.workspace} ls-files --others --ignored --exclude-standard -z`]: "dist/out.js\0" };
-const MOVED = { "/repo rev-parse --verify refs/heads/peacock/delegate-dlg-1": "other\n" };
+const MOVED = { "/repo rev-parse --verify refs/heads/themis/delegate-dlg-1": "other\n" };
 
 describe("delegation worktree verification", () => {
   it("accepts a worktree nothing happened in", async () => {
@@ -90,13 +90,31 @@ describe("delegation worktree verification", () => {
     expect(
       await verify("lossless", {
         plan: DIRTY,
-        answers: { "/repo rev-parse --verify refs/peacock/delegations/dlg-1": "newer\n" },
+        answers: { "/repo rev-parse --verify refs/themis/delegations/dlg-1": "newer\n" },
       }),
     ).toBe(false);
   });
 
+  it("still frees a worktree made under the old name, wherever its snapshot was kept", async () => {
+    const branch = "peacock/delegate-dlg-1";
+    const old = {
+      plan: { ...DIRTY, branch: { name: branch, unpushedCommits: 0 } },
+      proof: { ...PROOF, branch },
+    };
+    const answers = {
+      [`/repo rev-parse --verify refs/heads/${branch}`]: "base\n",
+      [`${PROOF.workspace} rev-list --count refs/heads/${branch} HEAD --not snap`]: "0\n",
+    };
+    const missing = { "/repo rev-parse --verify refs/themis/delegations/dlg-1": new Error("missing") };
+    const kept = { "/repo rev-parse --verify refs/peacock/delegations/dlg-1": "snap\n" };
+    expect(await verify("lossless", { ...old, answers })).toBe(true);
+    expect(await verify("lossless", { ...old, answers: { ...answers, ...missing, ...kept } })).toBe(true);
+    expect(await verify("lossless", { ...old, answers: { ...answers, ...missing } })).toBe(false);
+    expect(await verify("lossless", { ...old, proof: { ...PROOF, branch: "other/delegate-dlg-1" }, answers })).toBe(false);
+  });
+
   it("keeps commits made after the snapshot, such as an amended message", async () => {
-    const newer = { [`${PROOF.workspace} rev-list --count refs/heads/peacock/delegate-dlg-1 HEAD --not snap`]: "1\n" };
+    const newer = { [`${PROOF.workspace} rev-list --count refs/heads/themis/delegate-dlg-1 HEAD --not snap`]: "1\n" };
     expect(await verify("lossless", { plan: DIRTY, answers: { ...MOVED, ...newer } })).toBe(false);
     expect(await verify("lossless", { plan: DIRTY, answers: MOVED })).toBe(true);
   });
@@ -108,14 +126,14 @@ describe("delegation worktree verification", () => {
     expect(
       await verify("lossless", {
         plan: missing,
-        answers: { ...MOVED, "/repo rev-list --count refs/heads/peacock/delegate-dlg-1 --not snap": "1\n" },
+        answers: { ...MOVED, "/repo rev-list --count refs/heads/themis/delegate-dlg-1 --not snap": "1\n" },
       }),
     ).toBe(false);
   });
 
   it("fails closed on any git or snapshot error", async () => {
     const broken = new Error("git failed");
-    expect(await verify("untouched", { answers: { "/repo rev-parse --verify refs/heads/peacock/delegate-dlg-1": broken } })).toBe(false);
+    expect(await verify("untouched", { answers: { "/repo rev-parse --verify refs/heads/themis/delegate-dlg-1": broken } })).toBe(false);
     expect(
       await verify("untouched", {
         answers: { [`${PROOF.workspace} ls-files --others --ignored --exclude-standard -z`]: broken },
@@ -124,7 +142,7 @@ describe("delegation worktree verification", () => {
     expect(
       await verify("lossless", {
         plan: DIRTY,
-        answers: { "/repo rev-parse --verify refs/peacock/delegations/dlg-1": broken },
+        answers: { "/repo rev-parse --verify refs/themis/delegations/dlg-1": broken },
       }),
     ).toBe(false);
     expect(await verify("lossless", { plan: DIRTY, tree: broken })).toBe(false);

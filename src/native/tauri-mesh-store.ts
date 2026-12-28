@@ -108,7 +108,7 @@ function isSignedRecord(value: unknown): value is Signed {
 
 function defaultDeviceName(hostname: string): string {
   const host = hostname.replace(/\.local$/iu, "").trim();
-  return host ? `Peacock (${host})` : "Peacock";
+  return host ? `Themis (${host})` : "Themis";
 }
 
 function createInitialState(deviceName: string): PersistedMeshState {
@@ -139,7 +139,7 @@ export class NativeMeshStore {
   }
 
   static async open(log?: (message: string) => void): Promise<NativeMeshStore> {
-    const logger = log ?? ((message: string) => console.log(`peacock-mesh: ${message}`));
+    const logger = log ?? ((message: string) => console.log(`themis-mesh: ${message}`));
     const raw = await nativeStoreRead(MESH_STORE_FILE);
     if (raw === null) {
       const { hostname } = await nativeHostInfo();
@@ -177,7 +177,7 @@ export class NativeMeshStore {
       deviceName:
         typeof parsed.deviceName === "string" && parsed.deviceName.trim()
           ? parsed.deviceName
-          : "Peacock",
+          : "Themis",
       deviceSecretKey: parsed.deviceSecretKey,
       hostSignSecret: parsed.hostSignSecret,
       hostNoiseSecret: parsed.hostNoiseSecret,
@@ -192,6 +192,10 @@ export class NativeMeshStore {
       pairedDevices: rawPairedDevices.map((device) => ({ ...device })),
     };
     let needsPersist = false;
+    if (/^Peacock(?: \(.*\))?$/u.test(loaded.deviceName)) {
+      loaded.deviceName = loaded.deviceName.replace("Peacock", "Themis");
+      needsPersist = true;
+    }
     if (parsed.legacyDefaultRelayCleared !== true) {
       if (isLegacyDefault(loaded.hostUplink.relayUrl)) {
         if (loaded.hostUplink.enabled) loaded.legacyRelaySwitchedOff = true;
@@ -410,7 +414,7 @@ function sanitizeMeshName(raw: string): string {
     .replaceAll(/[^a-z0-9._-]+/gu, "-")
     .replaceAll(/^[^a-z0-9]+/gu, "")
     .slice(0, 32);
-  return cleaned || "peacock-host";
+  return cleaned || "themis-host";
 }
 
 export class NativeMeshLedger {
@@ -434,7 +438,7 @@ export class NativeMeshLedger {
     store: NativeMeshStore,
     log?: (message: string) => void,
   ): Promise<NativeMeshLedger> {
-    const logger = log ?? ((message: string) => console.log(`peacock-mesh: ${message}`));
+    const logger = log ?? ((message: string) => console.log(`themis-mesh: ${message}`));
     const raw = await nativeStoreRead(MESH_LEDGER_FILE);
     if (raw === null) {
       return new NativeMeshLedger(store, [], logger);

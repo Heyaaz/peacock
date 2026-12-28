@@ -30,13 +30,13 @@ const PERSON_INPUT_SCRIPT: &str = r#"(function () {
     var add = EventTarget.prototype.addEventListener;
     var report = function () {
       if (isTop) return;
-      try { window.parent.postMessage({ __peacockInput: token }, "*"); } catch (error) {}
+      try { window.parent.postMessage({ __themisInput: token }, "*"); } catch (error) {}
     };
     add.call(window, "message", function (event) {
       try {
         if (!event.isTrusted) return;
         var data = event.data;
-        if (!data || data.__peacockInput !== token) return;
+        if (!data || data.__themisInput !== token) return;
         if (isTop) count += 1;
         else window.parent.postMessage(data, "*");
       } catch (error) {}
@@ -49,7 +49,7 @@ const PERSON_INPUT_SCRIPT: &str = r#"(function () {
       }, { capture: true, passive: true });
     });
     if (isTop) {
-      Object.defineProperty(window, "__peacockInputProbe", {
+      Object.defineProperty(window, "__themisInputProbe", {
         value: function () { return count; },
         enumerable: false,
       });
@@ -514,7 +514,7 @@ pub(crate) fn add_document_script(
 ) -> Option<String> {
     let mut identifier = None;
     update_pane(app, id, |pane| {
-        let script_id = format!("peacock-script-{}", pane.next_script_id);
+        let script_id = format!("themis-script-{}", pane.next_script_id);
         pane.next_script_id = pane.next_script_id.wrapping_add(1);
         pane.document_scripts.push(PaneDocumentScript {
             id: script_id.clone(),
@@ -1037,7 +1037,7 @@ async fn read_input_count(webview: &Webview) -> Option<u64> {
     let callback_slot = slot.clone();
     webview
         .eval_with_callback(
-            "(function(){try{return typeof window.__peacockInputProbe==='function'?window.__peacockInputProbe():0;}catch(e){return 0;}})()",
+            "(function(){try{return typeof window.__themisInputProbe==='function'?window.__themisInputProbe():0;}catch(e){return 0;}})()",
             move |raw| {
                 let value = serde_json::from_str::<Value>(&raw)
                     .ok()
@@ -1266,13 +1266,13 @@ pub(crate) fn parse_js_result(raw: &str) -> Option<Value> {
 const FIND_SCRIPT: &str = include_str!("browser_find.js");
 
 const STOP_FIND_SCRIPT: &str = r#"try {
-  var state = window.__peacockPaneFind;
+  var state = window.__themisPaneFind;
   if (state && state.docs) {
     for (var index = 0; index < state.docs.length; index += 1) {
-      try { state.docs[index].defaultView.CSS.highlights.delete("peacock-find"); } catch (error) {}
+      try { state.docs[index].defaultView.CSS.highlights.delete("themis-find"); } catch (error) {}
     }
   }
-  window.__peacockPaneFind = null;
+  window.__themisPaneFind = null;
 } catch (error) {}"#;
 
 fn build_find_script(text: &str, forward: bool, next: bool) -> String {
@@ -1426,7 +1426,7 @@ pub async fn native_browser_show(
     let profile_dir = crate::native_app_data(&app)?.join("browser-profile");
     std::fs::create_dir_all(&profile_dir)
         .map_err(|error| format!("create browser profile directory: {error}"))?;
-    let smoke = cfg!(debug_assertions) && std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some();
+    let smoke = cfg!(debug_assertions) && std::env::var_os("THEMIS_NATIVE_SMOKE_URL").is_some();
 
     let app_nav = app.clone();
     let app_new_window = app.clone();
@@ -1775,8 +1775,8 @@ mod tests {
     #[test]
     fn validates_pane_ids() {
         assert_eq!(
-            pane_label("peacock-side-browser").unwrap(),
-            "browser-pane-peacock-side-browser"
+            pane_label("themis-side-browser").unwrap(),
+            "browser-pane-themis-side-browser"
         );
         assert!(pane_label("").is_err());
         assert!(pane_label("../main").is_err());
@@ -1817,10 +1817,10 @@ mod tests {
     fn find_script_is_embedded_and_clears_previous_highlights() {
         let script = build_find_script("needle", false, true);
         assert!(script.contains("\"needle\""));
-        assert!(script.contains("peacock-find"));
-        assert!(script.contains("__peacockPaneFind"));
-        assert!(STOP_FIND_SCRIPT.contains("peacock-find"));
-        assert!(STOP_FIND_SCRIPT.contains("__peacockPaneFind = null"));
+        assert!(script.contains("themis-find"));
+        assert!(script.contains("__themisPaneFind"));
+        assert!(STOP_FIND_SCRIPT.contains("themis-find"));
+        assert!(STOP_FIND_SCRIPT.contains("__themisPaneFind = null"));
     }
 
     #[test]
@@ -1858,7 +1858,7 @@ mod tests {
     #[test]
     fn person_input_probe_only_counts_trusted_events() {
         assert!(PERSON_INPUT_SCRIPT.contains("event.isTrusted"));
-        assert!(PERSON_INPUT_SCRIPT.contains("__peacockInputProbe"));
+        assert!(PERSON_INPUT_SCRIPT.contains("__themisInputProbe"));
         assert!(PERSON_INPUT_SCRIPT.contains("pointerdown"));
         assert!(PERSON_INPUT_SCRIPT.contains("keydown"));
     }
@@ -1927,6 +1927,6 @@ mod tests {
         assert!(script.contains("\"token-123\""));
         assert!(!script.contains("__TOKEN__"));
         assert!(script.contains("postMessage"));
-        assert!(script.contains("__peacockInputProbe"));
+        assert!(script.contains("__themisInputProbe"));
     }
 }

@@ -158,7 +158,7 @@ describe("PhonePushToggle", () => {
       setLanguageMode("en");
     });
     await settle();
-    expect(posted.at(-1)?.type).toBe(PUSH_TEXT_MESSAGE);
+    expect(posted.map((message) => message.type)).toContain(PUSH_TEXT_MESSAGE);
     expect(posted.at(-1)?.text.completed.title).toBe("Response finished");
   });
 

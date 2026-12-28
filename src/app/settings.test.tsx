@@ -317,7 +317,7 @@ describe("settings reasoning-card toggle", () => {
 
 describe("settings one-time tips toggle", () => {
   it("switches the one-time nudges off and on, and keeps the choice", async () => {
-    window.localStorage.removeItem("peacock.nudges.enabled");
+    window.localStorage.removeItem("themis.nudges.enabled");
     forgetNudgeState();
     const bridge = window as unknown as { agentControlDesktop?: unknown };
     bridge.agentControlDesktop = {
@@ -350,14 +350,14 @@ describe("settings one-time tips toggle", () => {
       expect(checkbox()?.checked).toBe(true);
       await act(async () => checkbox()?.click());
       expect(checkbox()?.checked).toBe(false);
-      expect(window.localStorage.getItem("peacock.nudges.enabled")).toBe("0");
+      expect(window.localStorage.getItem("themis.nudges.enabled")).toBe("0");
       await act(async () => checkbox()?.click());
       expect(checkbox()?.checked).toBe(true);
     } finally {
       act(() => root.unmount());
       host.remove();
       delete bridge.agentControlDesktop;
-      window.localStorage.removeItem("peacock.nudges.enabled");
+      window.localStorage.removeItem("themis.nudges.enabled");
       forgetNudgeState();
     }
   });
@@ -733,7 +733,7 @@ describe("settings appearance and terminal renderer", () => {
       await act(async () => entry?.click());
     };
     try {
-      window.localStorage.setItem("peacock:workspace-layout", "standard");
+      window.localStorage.setItem("themis:workspace-layout", "standard");
       initializeTheme();
       await act(async () => root.render(createElement(SettingsDialog, props)));
       await choose("테마", "Frost");
@@ -747,7 +747,7 @@ describe("settings appearance and terminal renderer", () => {
     } finally {
       act(() => root.unmount());
       host.remove();
-      window.localStorage.removeItem("peacock:workspace-layout");
+      window.localStorage.removeItem("themis:workspace-layout");
       window.localStorage.removeItem("gajae:theme");
       delete document.documentElement.dataset.layout;
       delete document.documentElement.dataset.palette;
@@ -783,7 +783,7 @@ describe("settings appearance and terminal renderer", () => {
   });
 
   it("picks the terminal renderer on the general page", async () => {
-    window.localStorage.setItem("peacock.terminalRenderer", "xterm");
+    window.localStorage.setItem("themis.terminalRenderer", "xterm");
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -796,13 +796,13 @@ describe("settings appearance and terminal renderer", () => {
         option.textContent?.includes("libghostty WASM"),
       );
       await act(async () => ghostty!.click());
-      expect(window.localStorage.getItem("peacock.terminalRenderer")).toBe("ghostty-wasm");
+      expect(window.localStorage.getItem("themis.terminalRenderer")).toBe("ghostty-wasm");
       expect(host.querySelector('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]')?.textContent).toContain("libghostty WASM");
       expect(host.querySelectorAll('.dropdown-trigger[aria-label="터미널 렌더러 엔진"]')).toHaveLength(1);
     } finally {
       act(() => root.unmount());
       host.remove();
-      window.localStorage.removeItem("peacock.terminalRenderer");
+      window.localStorage.removeItem("themis.terminalRenderer");
     }
   });
 });

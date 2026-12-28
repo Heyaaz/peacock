@@ -28,7 +28,7 @@ const SAFE_SUFFIX = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const GIT_TIMEOUT_MS = 120_000;
 const PROJECT_SETTINGS_FILE = "project-settings.json";
-const PROJECT_SETTINGS_KEY = "peacock-native:project-settings";
+const PROJECT_SETTINGS_KEY = "themis-native:project-settings";
 const BENIGN_COPY_SKIPS: ReadonlySet<string> = new Set(["missing", "tracked", "exists"]);
 const REPORT_OUTPUT_LIMIT = 2000;
 
@@ -331,7 +331,7 @@ export async function createNativeWorktree(
 
   const root = (await git(["rev-parse", "--show-toplevel"], workspace, invokeNative)).trim();
   if (!root) throw new Error("Workspace is not a git repository");
-  const branch = requestedBranch ?? `peacock/${request.suffix}`;
+  const branch = requestedBranch ?? `themis/${request.suffix}`;
   if (!safeBranchName(branch)) throw new Error("Session worktree branch is invalid");
   const worktreePath = `${worktreeHome(root)}/${request.suffix}`;
   const branchExisted = options.freshBranch ? false : await localBranchExists(root, branch, invokeNative);

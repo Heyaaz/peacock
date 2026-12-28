@@ -80,7 +80,7 @@ describe("service worker push", () => {
     expect(sw.shown).toEqual([
       {
         title: "응답이 끝났습니다",
-        options: expect.objectContaining({ body: "눌러서 세션을 엽니다.", tag: "peacock:s-1", data: { sessionId: "s-1" } }),
+        options: expect.objectContaining({ body: "눌러서 세션을 엽니다.", tag: "themis:s-1", data: { sessionId: "s-1" } }),
       },
     ]);
     expect(sw.fetch).not.toHaveBeenCalled();
@@ -101,20 +101,29 @@ describe("service worker push", () => {
       permission: { title: "Approval required", body: "Tap to open the session." },
       completed: { title: "Response finished", body: "Tap to open the session." },
       failed: { title: "Stopped with an error", body: "Tap to open the session." },
-      activity: { title: "New activity", body: "Tap to open Peacock." },
+      activity: { title: "New activity", body: "Tap to open Themis." },
     };
-    await sw.dispatch("message", { data: { type: "peacock:push-text", text: { permission: { title: 1 } } } });
+    await sw.dispatch("message", { data: { type: "themis:push-text", text: { permission: { title: 1 } } } });
     await sw.push({ kind: "permission", sessionId: "s-1" });
-    await sw.dispatch("message", { data: { type: "peacock:push-text", text } });
+    await sw.dispatch("message", { data: { type: "themis:push-text", text } });
     await sw.push({ kind: "permission", sessionId: "s-1" });
     expect(sw.shown.map((notice) => notice.title)).toEqual(["승인이 필요합니다", "Approval required"]);
+  });
+
+  it("still finds the sentences a worker from before the rename stored", async () => {
+    const sw = worker();
+    const entry = { title: "Approval required", body: "" };
+    const text = { permission: entry, completed: entry, failed: entry, activity: entry };
+    sw.stores.set("gajae-remote-push-text", new Map([["/__peacock/push-text", new Response(JSON.stringify(text))]]));
+    await sw.push({ kind: "permission", sessionId: "s-1" });
+    expect(sw.shown.at(-1)?.title).toBe("Approval required");
   });
 
   it("keeps the handed-over sentences when a new worker activates", async () => {
     const sw = worker();
     await sw.dispatch("message", {
       data: {
-        type: "peacock:push-text",
+        type: "themis:push-text",
         text: {
           permission: { title: "A", body: "" },
           completed: { title: "B", body: "" },
@@ -138,7 +147,10 @@ describe("service worker notification tap", () => {
     await sw.dispatch("notificationclick", { notification: { data: { sessionId: "s-9" }, close } });
     expect(close).toHaveBeenCalled();
     expect(focus).toHaveBeenCalled();
-    expect(posted).toEqual([{ type: "peacock:open-session", sessionId: "s-9" }]);
+    expect(posted).toEqual([
+      { type: "themis:open-session", sessionId: "s-9" },
+      { type: "peacock:open-session", sessionId: "s-9" },
+    ]);
     expect(sw.opened).toEqual([]);
   });
 

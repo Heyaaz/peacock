@@ -50,7 +50,7 @@ const advance = (ms: number) =>
 describe("an announcement", () => {
   it("goes by itself once its time is up, and not before", async () => {
     await mount();
-    await act(async () => shown.show("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
+    await act(async () => shown.show("설정은 Themis 데스크톱 앱에서 열 수 있습니다."));
     expect(shown.notice).not.toBe("");
     await advance(NOTICE_LIFETIME_MS - 1);
     expect(shown.notice).not.toBe("");

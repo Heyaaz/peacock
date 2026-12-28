@@ -132,7 +132,7 @@ describe("GlobalSearchDialog actions", () => {
       sessionId: "s1",
       itemId: "m1",
       sessionTitle: "로그인 작업",
-      workspace: "/work/peacock",
+      workspace: "/work/themis",
       kind: "message",
       displayText: "로그인 버그",
       snippet: "로그인 버그",

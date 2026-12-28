@@ -971,7 +971,7 @@ export function GlobalSearchDialog({
           {!query.trim() && actionRows.length === 0 && (
             <div className="global-search-empty">
               <FileSearch size={24} />
-              <strong>{t("모든 Peacock 대화를 검색합니다")}</strong>
+              <strong>{t("모든 Themis 대화를 검색합니다")}</strong>
               <small>
                 {t("메시지, 계획, 도구 출력과 첨부 파일 내용을 찾을 수 있습니다.")} </small>
             </div>

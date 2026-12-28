@@ -13,7 +13,7 @@ export async function showSampleNotification(
   try {
     const permission = api.permission === "default" ? await api.requestPermission() : api.permission;
     if (permission !== "granted") return false;
-    new api("Peacock", { body: t("알림이 켜졌습니다. 작업이 끝나면 이렇게 알려 드립니다.") });
+    new api("Themis", { body: t("알림이 켜졌습니다. 작업이 끝나면 이렇게 알려 드립니다.") });
     return true;
   } catch {
     return false;

@@ -21,7 +21,7 @@ describe("showSampleNotification", () => {
     await expect(showSampleNotification(api)).resolves.toBe(true);
     expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(shown).toHaveLength(1);
-    expect(shown[0]!.title).toBe("Peacock");
+    expect(shown[0]!.title).toBe("Themis");
     expect(shown[0]!.options?.body).toContain("알림이 켜졌습니다");
   });
 

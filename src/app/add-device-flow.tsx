@@ -459,7 +459,7 @@ function HostComputer({ mesh }: { mesh: MeshConnections }) {
           </div>
         )}
         <p className="add-device__note">
-          {t("상대 컴퓨터의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.")}
+          {t("상대 컴퓨터의 Themis에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.")}
         </p>
         {copyError && (
           <p className="remote-alert" role="alert">

@@ -38,7 +38,7 @@ export function sessionActivityNotice(input: {
   const delivery = notificationDelivery(input.preference);
   const agent = input.session ? sessionAgentKind(input.session) : undefined;
   return {
-    title: agent ? (agent === "shell" ? hostText("셸") : agentCatalogEntry(agent).name) : "Peacock",
+    title: agent ? (agent === "shell" ? hostText("셸") : agentCatalogEntry(agent).name) : "Themis",
     body: sessionActivityBody(input.event, input.language),
     silent: delivery.silent,
     ...(delivery.sound ? { sound: delivery.sound } : {}),
@@ -48,7 +48,7 @@ export function sessionActivityNotice(input: {
 
 export function appUpdateNotice(update: Pick<AvailableAppUpdate, "latestVersion" | "releaseUrl">): DesktopNotice {
   return {
-    title: `Peacock ${update.latestVersion}`,
+    title: `Themis ${update.latestVersion}`,
     body: hostText("새 버전이 나왔습니다. 눌러서 릴리스 페이지를 엽니다."),
     action: { kind: "url", url: update.releaseUrl },
   };

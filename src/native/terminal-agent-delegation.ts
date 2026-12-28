@@ -16,7 +16,7 @@ export interface DelegationServer {
   env: Record<string, string>;
 }
 
-export const DELEGATION_SERVER_NAME = "peacock";
+export const DELEGATION_SERVER_NAME = "themis";
 export const DELEGATION_TOOLS = ["delegate", "wait", "cancel"] as const;
 export const DELEGATION_TOOL_TIMEOUT_SECONDS = 600;
 export const DELEGATION_ISSUE_TIMEOUT_MS = 20_000;

@@ -14,8 +14,10 @@ use tauri::{AppHandle, Emitter};
 
 const REQUEST_EVENT: &str = "delegate:request";
 const SHIM_FLAG: &str = "--delegate-mcp";
-const SOCKET_ENV: &str = "PEACOCK_DELEGATE_SOCKET";
-const TOKEN_FILE_ENV: &str = "PEACOCK_DELEGATE_TOKEN_FILE";
+const SOCKET_ENV: &str = "THEMIS_DELEGATE_SOCKET";
+const TOKEN_FILE_ENV: &str = "THEMIS_DELEGATE_TOKEN_FILE";
+const OLD_SOCKET_ENV: &str = "PEACOCK_DELEGATE_SOCKET";
+const OLD_TOKEN_FILE_ENV: &str = "PEACOCK_DELEGATE_TOKEN_FILE";
 const SOCKET_PATH_LIMIT: usize = 100;
 const REQUEST_LIMIT: usize = 256 * 1024;
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
@@ -29,15 +31,16 @@ const ALL_AGENTS: [&str; 4] = ["claude", "codex", "antigravity", "omp"];
 const WAIT_DEFAULT_SECONDS: u64 = 50;
 const WAIT_MAX_SECONDS: u64 = 300;
 const SNAPSHOT_GIT_TIMEOUT: Duration = Duration::from_secs(60);
-const SNAPSHOT_REF_PREFIX: &str = "refs/peacock/delegations/";
+const SNAPSHOT_REF_PREFIX: &str = "refs/themis/delegations/";
+const OLD_SNAPSHOT_REF_PREFIX: &str = "refs/peacock/delegations/";
 
-const INSTRUCTIONS: &str = "Peacock delegation hands a task to another coding agent and collects its answer.
+const INSTRUCTIONS: &str = "Themis delegation hands a task to another coding agent and collects its answer. Themis was called Peacock: rules about Peacock delegation or mcp__peacock__ tools mean these tools.
 - After delegate, call wait to collect the result before you end your turn.
 - A worker knows nothing about this conversation: put all the context it needs into task.
 - A write delegation works in a new git worktree without your uncommitted changes. Its result is not merged for you: check it yourself and merge it.
 - Do not delegate small things you can do yourself.
 - If the user named an agent, use that agent and do not swap in another on your own.
-- A needs_user worker is waiting for the user to answer in Peacock: tell the user, then wait again.
+- A needs_user worker is waiting for the user to answer in Themis: tell the user, then wait again.
 - When a result is unknown, do not delegate the same task again on your own.";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,7 +88,7 @@ fn pick_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, String> {
         return Ok(local);
     }
     let hex = &digest(&directory.to_string_lossy())[..10];
-    let fallback = temporary.join(format!("peacock-delegate-{hex}")).join("d.sock");
+    let fallback = temporary.join(format!("themis-delegate-{hex}")).join("d.sock");
     if fallback.as_os_str().len() <= SOCKET_PATH_LIMIT {
         return Ok(fallback);
     }
@@ -308,7 +311,7 @@ impl Server {
             None
         };
         lock(&self.pending).remove(&channel);
-        reply.unwrap_or_else(|| failure("unavailable", "Peacock did not answer", true))
+        reply.unwrap_or_else(|| failure("unavailable", "Themis did not answer", true))
     }
 
     fn reply(&self, channel: u64, response: Value) -> Result<(), String> {
@@ -429,10 +432,10 @@ async fn snapshot_git(folder: &Path, args: &[&str]) -> Result<String, String> {
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "Peacock")
-        .env("GIT_AUTHOR_EMAIL", "peacock@localhost")
-        .env("GIT_COMMITTER_NAME", "Peacock")
-        .env("GIT_COMMITTER_EMAIL", "peacock@localhost")
+        .env("GIT_AUTHOR_NAME", "Themis")
+        .env("GIT_AUTHOR_EMAIL", "themis@localhost")
+        .env("GIT_COMMITTER_NAME", "Themis")
+        .env("GIT_COMMITTER_EMAIL", "themis@localhost")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -465,7 +468,7 @@ async fn snapshot_commit(workspace: &Path, id: &str) -> Result<String, String> {
     let commit = if !head.is_empty() && head_tree == tree {
         head
     } else {
-        let message = format!("peacock delegation snapshot {id}");
+        let message = format!("themis delegation snapshot {id}");
         snapshot_git(
             workspace,
             &["commit-tree", "--no-gpg-sign", "-p", &head, "-m", &message, tree],
@@ -480,12 +483,14 @@ async fn drop_snapshot(repository: &Path, id: &str) -> Result<(), String> {
     if !delegation_id(id) {
         return Err("invalid delegation id".into());
     }
-    snapshot_git(repository, &["update-ref", "-d", &format!("{SNAPSHOT_REF_PREFIX}{id}")])
-        .await
-        .map(|_| ())
+    for prefix in [SNAPSHOT_REF_PREFIX, OLD_SNAPSHOT_REF_PREFIX] {
+        snapshot_git(repository, &["update-ref", "-d", &format!("{prefix}{id}")]).await?;
+    }
+    Ok(())
 }
 
-const TRASH_PREFIX: &str = ".peacock-trash-";
+const TRASH_PREFIX: &str = ".themis-trash-";
+const OLD_TRASH_PREFIX: &str = ".peacock-trash-";
 const WORKTREE_HOME_SUFFIX: &str = ".gajae-worktrees";
 
 fn delegation_folder(name: &str) -> bool {
@@ -546,7 +551,7 @@ fn empty_worktree_trash(home: &Path) {
         let name = entry.file_name();
         let ours = name
             .to_str()
-            .and_then(|name| name.strip_prefix(TRASH_PREFIX))
+            .and_then(|name| name.strip_prefix(TRASH_PREFIX).or_else(|| name.strip_prefix(OLD_TRASH_PREFIX)))
             .and_then(|name| name.rsplit_once('-'))
             .is_some_and(|(name, _)| delegation_folder(name));
         if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -636,7 +641,10 @@ impl ShimConfig {
 
     fn from_env() -> ShimConfig {
         let path = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-        ShimConfig::new(path(SOCKET_ENV), path(TOKEN_FILE_ENV))
+        ShimConfig::new(
+            path(SOCKET_ENV).or_else(|| path(OLD_SOCKET_ENV)),
+            path(TOKEN_FILE_ENV).or_else(|| path(OLD_TOKEN_FILE_ENV)),
+        )
     }
 }
 
@@ -744,10 +752,10 @@ impl SocketClient {
             let reused = self.conn.is_some();
             if self.conn.is_none() {
                 let stream = UnixStream::connect(&self.socket)
-                    .map_err(|_| CallError::unavailable("Peacock is not running"))?;
+                    .map_err(|_| CallError::unavailable("Themis is not running"))?;
                 let reader = stream
                     .try_clone()
-                    .map_err(|_| CallError::unavailable("Peacock is not running"))?;
+                    .map_err(|_| CallError::unavailable("Themis is not running"))?;
                 self.conn = Some((BufReader::new(reader), stream));
             }
             let (reader, writer) = self.conn.as_mut().unwrap();
@@ -759,7 +767,7 @@ impl SocketClient {
                     attempt += 1;
                     continue;
                 }
-                return Err(CallError::unavailable("Peacock closed the connection"));
+                return Err(CallError::unavailable("Themis closed the connection"));
             }
             let mut reply = Vec::new();
             let read = reader
@@ -773,7 +781,7 @@ impl SocketClient {
                         attempt += 1;
                         continue;
                     }
-                    return Err(CallError::unavailable("Peacock closed the connection"));
+                    return Err(CallError::unavailable("Themis closed the connection"));
                 }
                 Ok(_) => break reply,
                 Err(_) => {
@@ -782,7 +790,7 @@ impl SocketClient {
                         attempt += 1;
                         continue;
                     }
-                    return Err(CallError::unavailable("Peacock did not answer"));
+                    return Err(CallError::unavailable("Themis did not answer"));
                 }
             }
         };
@@ -792,11 +800,11 @@ impl SocketClient {
         }
         if reply.last() != Some(&b'\n') {
             self.conn = None;
-            return Err(CallError::unavailable("Peacock closed the connection"));
+            return Err(CallError::unavailable("Themis closed the connection"));
         }
         let reply: Value = serde_json::from_slice(&reply).map_err(|_| {
             self.conn = None;
-            CallError::new("invalid_response", "Peacock sent an unreadable answer", false)
+            CallError::new("invalid_response", "Themis sent an unreadable answer", false)
         })?;
         if let Some(error) = reply.get("error") {
             let code = error.get("code").and_then(Value::as_str).unwrap_or("internal");
@@ -813,7 +821,7 @@ impl SocketClient {
         reply
             .get("result")
             .cloned()
-            .ok_or_else(|| CallError::new("invalid_response", "Peacock sent no result", false))
+            .ok_or_else(|| CallError::new("invalid_response", "Themis sent no result", false))
     }
 }
 
@@ -920,7 +928,7 @@ fn tool_list(agents: Option<Vec<Value>>) -> Value {
                     "agent": {"type": "string", "enum": available, "description": description},
                     "task": {"type": "string", "description": "Complete, self-contained instructions. The worker has not seen this conversation."},
                     "access": {"type": "string", "enum": ["read", "write"], "description": "read: the worker reads your working folder and may not edit it. write: the worker edits a new git worktree."},
-                    "title": {"type": "string", "description": "Short name shown in Peacock."},
+                    "title": {"type": "string", "description": "Short name shown in Themis."},
                     "model": {"type": "string", "description": "Model name the chosen agent accepts. Omit for its default."},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort for the worker. claude and antigravity take low to max, codex also takes ultra, omp takes none. Omit it unless the user or the task calls for a particular effort: the worker then runs at the user's default. antigravity may round it to what the model offers."},
                     "base": {"type": "string", "description": "Id of one of your finished delegations. read runs in its worktree; write starts a new worktree from its result snapshot."}
@@ -1125,7 +1133,7 @@ impl Call {
             }
         }
         let Some(status) = latest else {
-            let error = failed.unwrap_or_else(|| CallError::unavailable("Peacock did not answer"));
+            let error = failed.unwrap_or_else(|| CallError::unavailable("Themis did not answer"));
             return Some((tool_failure(error), Delivery::waiting()));
         };
         let ready = status.get("ready").and_then(Value::as_bool) == Some(true);
@@ -1233,7 +1241,7 @@ fn initialize_result(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
-        "serverInfo": {"name": "peacock", "version": env!("CARGO_PKG_VERSION")},
+        "serverInfo": {"name": "themis", "version": env!("CARGO_PKG_VERSION")},
         "instructions": INSTRUCTIONS,
     })
 }
@@ -1500,7 +1508,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_lists_available_agents_and_every_agent_without_peacock() {
+    fn mcp_lists_available_agents_and_every_agent_without_themis() {
         let scratch = Scratch::new();
         let (socket, token_file) = fixture(&scratch);
         let mut offline = Client::start(quick_config(socket.clone(), token_file.clone()));
@@ -1537,7 +1545,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_retries_one_request_id_until_peacock_appears() {
+    fn mcp_retries_one_request_id_until_themis_appears() {
         let scratch = Scratch::new();
         let (socket, token_file) = fixture(&scratch);
         let mut client = Client::start(quick_config(socket.clone(), token_file));
@@ -1565,7 +1573,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_gives_up_when_peacock_is_not_running() {
+    fn mcp_gives_up_when_themis_is_not_running() {
         let scratch = Scratch::new();
         let (socket, token_file) = fixture(&scratch);
         let mut client = Client::start(quick_config(socket, token_file));
@@ -1866,7 +1874,7 @@ mod tests {
         });
         let mut client = Client::start(quick_config(server.socket.clone(), token_file));
         let init = client.request(0, "initialize", json!({"protocolVersion": "2025-06-18"}));
-        assert_eq!(init["result"]["serverInfo"]["name"], "peacock");
+        assert_eq!(init["result"]["serverInfo"]["name"], "themis");
         client.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         let tools = client.request(1, "tools/list", json!({}));
         assert_eq!(
@@ -1945,7 +1953,7 @@ mod tests {
         assert!(!done.exists());
         assert_eq!(aside.parent(), Some(home.as_path()));
         assert!(aside.join("deep/er/file.txt").exists());
-        let users = home.join(".peacock-trash-notes");
+        let users = home.join(".themis-trash-notes");
         std::fs::create_dir(&users).unwrap();
         let left = home.join(".peacock-trash-delegate-dlg-8-00ff");
         std::fs::create_dir(&left).unwrap();
@@ -1973,7 +1981,7 @@ mod tests {
         git_in(&repo, &["add", "-A"]);
         git_in(&repo, &["commit", "-qm", "init"]);
         let worktree = scratch.0.join("work");
-        git_in(&repo, &["worktree", "add", "-q", "-b", "peacock/delegate-dlg-1", worktree.to_str().unwrap()]);
+        git_in(&repo, &["worktree", "add", "-q", "-b", "themis/delegate-dlg-1", worktree.to_str().unwrap()]);
         let base = git_in(&worktree, &["rev-parse", "HEAD"]).trim().to_string();
 
         let hooks = repo.join(".git").join("hooks");
@@ -2004,7 +2012,7 @@ mod tests {
         assert_eq!(git_in(&worktree, &["status", "--porcelain"]), status);
         assert_eq!(git_in(&worktree, &["rev-parse", "HEAD"]).trim(), base);
         assert_eq!(std::fs::read_to_string(worktree.join("kept.txt")).unwrap(), "unstaged\n");
-        assert_eq!(git_in(&repo, &["rev-parse", "refs/peacock/delegations/dlg-1"]).trim(), commit);
+        assert_eq!(git_in(&repo, &["rev-parse", "refs/themis/delegations/dlg-1"]).trim(), commit);
         assert_eq!(
             git_in(&repo, &["diff", "--name-status", &format!("{base}..{commit}")]),
             "D\tgone.txt\nM\tkept.txt\nA\tnew.txt\n"
@@ -2014,8 +2022,11 @@ mod tests {
         assert!(!raw.contains("gpgsig"));
         assert!(raw.contains(&format!("parent {base}")));
 
+        git_in(&repo, &["update-ref", "refs/peacock/delegations/dlg-1", &commit]);
+        let _ = std::fs::remove_file(&marker);
         drop_snapshot(&repo, "dlg-1").await.unwrap();
         assert!(git_in(&repo, &["for-each-ref", "refs/peacock"]).is_empty());
+        assert!(git_in(&repo, &["for-each-ref", "refs/themis"]).is_empty());
         drop_snapshot(&repo, "dlg-1").await.unwrap();
         assert!(!marker.exists());
     }

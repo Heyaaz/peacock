@@ -6,7 +6,7 @@ import {
   type RemoteAccessBridge,
   type RemoteClientStatus,
 } from "../../shared/remote-protocol";
-import { PeacockMark, PeacockWordmark } from "./peacock-mark";
+import { ThemisMark, ThemisWordmark } from "./themis-mark";
 import { t } from "../i18n";
 
 
@@ -67,14 +67,14 @@ export function RemoteGate({
     <div className="remote-gate">
       <div className="remote-gate__card">
         <span className="remote-gate__mark">
-          <PeacockMark />
+          <ThemisMark />
         </span>
-        <PeacockWordmark className="remote-gate__wordmark" />
+        <ThemisWordmark className="remote-gate__wordmark" />
         <h1>{revoked ? t("접근이 해제되었습니다") : t("원격 접속")}</h1>
         <p className="remote-gate__detail">
           {revoked
             ? t("이 기기의 원격 접근을 호스트에서 해제했습니다. 다시 사용하려면 데스크톱에서 연결 코드를 새로 만들고 입력해 주세요.")
-            : t("Mac의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 휴대폰을 열고, 표시된 연결 코드를 입력하세요. QR을 스캔하면 코드가 자동으로 채워집니다.")}
+            : t("Mac의 Themis에서 설정 › 기기 연결 › + 기기 추가 › 휴대폰을 열고, 표시된 연결 코드를 입력하세요. QR을 스캔하면 코드가 자동으로 채워집니다.")}
         </p>
         <p className="remote-gate__origin">{window.location.origin}</p>
         <form

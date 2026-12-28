@@ -57,7 +57,7 @@ describe("CardBoundary", () => {
     expect(host.querySelector("#instead")?.textContent).toBe("instead");
     expect(host.querySelector("#after")?.textContent).toBe("after");
     expect(logged).toHaveBeenCalledWith(
-      "[peacock] a card failed to render:",
+      "[themis] a card failed to render:",
       "card",
       expect.any(Error),
       expect.any(String),

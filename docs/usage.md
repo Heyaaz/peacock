@@ -1,4 +1,4 @@
-# Using Peacock
+# Using Themis
 
 The full guide to the desktop app. For a short tour, see the [README](../README.md).
 Menu and button names are given as the English UI shows them; the app also runs in
@@ -6,7 +6,7 @@ Korean (Settings > General > Language).
 
 ## GJC setup details
 
-GJC is one of the agents Peacock runs, not a requirement. When GJC is the agent
+GJC is one of the agents Themis runs, not a requirement. When GJC is the agent
 chosen at first launch, the app installs it if it is missing (see the
 [README](../README.md#install)).
 GJC `0.18.12` or newer is required for GJC sessions. The full
@@ -40,7 +40,7 @@ settings, MCP servers, skills and plugins, usage, automations) are linked from i
 
 ## Antigravity setup details
 
-Antigravity sessions can open on its terminal or on a chat Peacock drives over the
+Antigravity sessions can open on its terminal or on a chat Themis drives over the
 Antigravity CLI's Agent Client Protocol server (`agy acp`). Install the CLI with
 Google's installer, then run it once to sign in:
 
@@ -64,7 +64,7 @@ device can read the rows while the chat is open. The terminal screen is the CLI'
 own TUI and has no chat rows.
 
 The agent's generated title replaces the default `새 세션` title; a title you set
-is kept. Antigravity's sign-in lives in its own keyring; Peacock does not store
+is kept. Antigravity's sign-in lives in its own keyring; Themis does not store
 it. A paired device reads the same chat rows through the desktop app, which
 starts the chat's process when the conversation is opened; the phone needs the
 desktop app running, as it does for every session.
@@ -130,8 +130,8 @@ which stays blocked until you pull it back into the draft and attach the file
 again.
 
 When a chat agent makes the same tool call with the same result three times (ten
-for waits and status checks), Peacock sends one automatic steering nudge. If the
-same call continues after that nudge, Peacock stops the turn and asks the agent
+for waits and status checks), Themis sends one automatic steering nudge. If the
+same call continues after that nudge, Themis stops the turn and asks the agent
 for a short summary. Terminal sessions keep the manual repeated-call chip: their
 Stop and steer controls are never pressed for them.
 
@@ -285,24 +285,24 @@ The macOS menu has the same `⌘T` and `⌘1`–`⌘9`.
 
 ## Links from other apps
 
-Raycast, Alfred, a shell `open`, or any other app can hand Peacock a link:
+Raycast, Alfred, a shell `open`, or any other app can hand Themis a link:
 
 | Link | Action |
 | ---- | ------ |
-| `peacock://new?prompt=…&path=…` | Opens the new-session dialog with the folder and first request filled in |
-| `peacock://session/<id>` | Opens that session |
+| `themis://new?prompt=…&path=…` | Opens the new-session dialog with the folder and first request filled in |
+| `themis://session/<id>` | Opens that session |
 
-`gajae://`, the scheme from before the rename, still works the same way.
+`peacock://` and `gajae://`, the schemes from before the renames, still work the same way.
 
 Both parameters of `new` are optional. The dialog creates nothing until it is
 confirmed, and the first request is placed in the new session's message box, never
 sent. A link with a `prompt` opens the dialog on GJC, since only GJC takes a
 handed-over request; one with only a `path` offers every agent. `path` must be an absolute path to an existing folder; a relative or missing
 path, a request over 20,000 characters, or a session id the window does not know is
-refused with a notice instead of opening anything. Other `peacock://` links are
-ignored. A link works whether Peacock is running or not: one that starts the app is
+refused with a notice instead of opening anything. Other `themis://` links are
+ignored. A link works whether Themis is running or not: one that starts the app is
 held until the window has loaded, and a second launch hands its link to the running
-instance. The packaged app registers both schemes in its `Info.plist`.
+instance. The packaged app registers all three schemes in its `Info.plist`.
 
 ## Quick input
 
@@ -310,7 +310,7 @@ instance. The packaged app registers both schemes in its `Info.plist`.
 Desktop > Quick input shortcut changes the keys or turns the shortcut off. The
 window collects a request, the project it belongs to (most recently active first)
 and up to six screenshots: its camera button captures a screen region, which needs
-macOS Screen Recording permission for Peacock (after allowing it, Peacock may need
+macOS Screen Recording permission for Themis (after allowing it, Themis may need
 to be reopened). Enter hands the text, the project and the screenshots to the
 new-session dialog in the main window. The dialog opens on GJC, because only GJC
 takes screenshots and a handed-over request, and nothing is sent until you confirm
@@ -332,7 +332,7 @@ session from it marks that session read.
 This section is about GJC sessions; terminal and omp sessions are covered below.
 
 Delete targets saved history, not its host process and not just the sidebar row.
-Peacock requests `session.delete` with the exact session ID, configured location and
+Themis requests `session.delete` with the exact session ID, configured location and
 transcript path; it never calls `session.close` to make deletion possible. This
 preserves a CLI that may have switched to another conversation with `/new`.
 The CLI picker can delete old history through its owning `SessionManager`, but
@@ -344,9 +344,9 @@ use that CLI's session picker for owner-local history deletion.
 
 When the broker cannot settle the delete (an unknown outcome, or the
 `lifecycle_legacy_history_ambiguous` fence that gjc/0.19.2 raises for every
-delete once the agent dir's lifecycle ledger holds legacy rows), Peacock deletes
+delete once the agent dir's lifecycle ledger holds legacy rows), Themis deletes
 through GJC's own interactive `/session delete` instead. `gjc -p` does not run
-slash commands (it sends them to the model), so Peacock opens the transcript with
+slash commands (it sends them to the model), so Themis opens the transcript with
 `gjc --resume <path> --no-mcp --no-lsp` in a hidden terminal, with
 `GJC_AUTOMATION=1` so first-run onboarding does not open over the editor. It
 types the command, chooses Yes only on GJC's own deletion prompt with Yes
@@ -360,7 +360,7 @@ deleted from the app too. The delete confirmation names that GJC (its terminal
 and pid, read from the broker row's `pid` and checked with `ps`) and offers
 "Stop GJC and delete"; the answer is bound to that pid, so if a different process
 holds the session when the delete runs, nothing is stopped and the user is asked
-again. Peacock sends that GJC SIGTERM, waits up to 10 s for it to exit (it is
+again. Themis sends that GJC SIGTERM, waits up to 10 s for it to exit (it is
 never SIGKILLed), waits for the broker to drop `live`, then deletes as above. A
 row still marked `live` whose process is gone holds nothing and is deleted
 without asking to stop anything. A GJC stopped this way can exit before
@@ -381,12 +381,12 @@ Right-clicking a row also offers Hide from list, which removes only the row and
 leaves GJC's history alone. It is offered for GJC sessions only.
 
 Other agents: Delete on a terminal session (Claude Code, omp, Codex, Antigravity, a shell)
-asks first, ends its terminal and removes the session from Peacock; the agent's own
+asks first, ends its terminal and removes the session from Themis; the agent's own
 transcript file stays where the agent keeps it. Delete on an omp chat removes it
 from the list and stops its omp process; omp's session file stays in omp's
 history, where a terminal can resume it. Delete on an Antigravity chat stops its
 `agy acp` process and removes the row; the conversation stays in Antigravity's
-history. Delete on any session started in a worktree Peacock
+history. Delete on any session started in a worktree Themis
 made also asks whether to remove that worktree and its branch (see
 [Sessions in their own worktree](#sessions-in-their-own-worktree)).
 
@@ -434,7 +434,7 @@ a folder as broad as home, Documents or Desktop is warned about before the sessi
   cannot run, a shell session falls back to an in-app shell; an agent session shows
   the error instead.
 - **Approvals and status.** Claude Code and omp report their turns and tool
-  approvals to Peacock: the sidebar shows running, waiting and idle, notifications
+  approvals to Themis: the sidebar shows running, waiting and idle, notifications
   follow, and an approval waits on a card in the window or on a paired phone.
 - **Changed files.** A Claude Code, omp or Codex terminal session has a changed-files
   button in its header, next to the branch the folder is on; it opens the same panel as a
@@ -482,7 +482,7 @@ or let the project do it for you.
 
 - **Where.** The worktree is made next to the repository, in
   `<repo>.gajae-worktrees/<id>`, and the session opens in it. The branch is the one
-  typed in the dialog, or a new `peacock/<id>` branch from `HEAD` for every agent.
+  typed in the dialog, or a new `themis/<id>` branch from `HEAD` for every agent.
   A branch that must already exist,
   and a fork's pull request, are still GJC's, so a request started from an issue or a CI
   run opens GJC. A terminal session (Claude Code, Codex, a shell, omp on its terminal) needs
@@ -491,7 +491,7 @@ or let the project do it for you.
 - **One click.** Settings > Projects keeps, for each project (a repository's main working
   tree, shared by its worktrees): "Start new sessions in a new worktree", a "Setup script"
   and "Files to copy". With the first on, ⌘T makes the session in a new worktree on a
-  `peacock/<time>-<salt>` branch, built from the project's main working tree whichever
+  `themis/<time>-<salt>` branch, built from the project's main working tree whichever
   worktree is open, and the new-session dialog opens on "separate copy" (the radio can
   still be switched). A folder outside Git is not affected. A session that is being
   prepared shows in the rail as starting ("Preparing worktree…") until its worktree is
@@ -503,8 +503,8 @@ or let the project do it for you.
   has and one the project does not have are skipped. Only a file that could not be copied
   is reported.
 - **Setup script.** A shell script run with `/bin/sh -c` in the new worktree, after the copy:
-  for example `npm ci`. `PEACOCK_ROOT_PATH`, `PEACOCK_WORKTREE_PATH` and
-  `PEACOCK_WORKTREE_BRANCH` are set. It stops after 10 minutes and only the end of its output
+  for example `npm ci`. `THEMIS_ROOT_PATH`, `THEMIS_WORKTREE_PATH` and
+  `THEMIS_WORKTREE_BRANCH` are set. It stops after 10 minutes and only the end of its output
   (32 KB) is kept. It is what you wrote in Settings, kept in the app's data folder and never read
   from the repository, and saving a new or changed script asks for confirmation first.
   A script that fails or times out, or a file that could not be copied, does not stop the
@@ -515,9 +515,9 @@ or let the project do it for you.
   worktree can stage, commit and push from its changed-files panel, as GJC and a terminal
   session in a managed worktree can.
 - **Deleting the session.** After you confirm Delete, a second question asks "Remove this
-  session's worktree too?" for a worktree Peacock made, and only then. Its text names every
+  session's worktree too?" for a worktree Themis made, and only then. Its text names every
   loss: the uncommitted files, commits on no branch, and the unpushed commits of a branch
-  Peacock made, with the folder and branch it would delete. "Remove the worktree too" removes
+  Themis made, with the folder and branch it would delete. "Remove the worktree too" removes
   them; "Keep it" deletes only the session and leaves the worktree and branch where they are.
   Nothing is asked, and nothing removed, when
   - the session was started in its folder as it is, or in a worktree of your own, or in the
@@ -534,9 +534,9 @@ or let the project do it for you.
   session that started using the worktree meanwhile, keeps it, and the window says so (the
   session is deleted either way). The order is: the agent's terminal or process ends, the
   worktree is removed, Git's record of it is pruned, and then the branch is deleted, and only
-  a branch Peacock made for this worktree (`createdBranch` in the session's record). A branch
+  a branch Themis made for this worktree (`createdBranch` in the session's record). A branch
   that was already there when the worktree was made, a branch checked out in another worktree,
-  and a session recorded before this was kept (its branch is read as not Peacock's) are never
+  and a session recorded before this was kept (its branch is read as not Themis's) are never
   deleted; the question says which branch stays. A worktree whose folder is already gone only has
   Git's record pruned. A branch you moved the worktree onto is not deleted either, so work
   committed there survives.
@@ -545,7 +545,7 @@ or let the project do it for you.
 
 ## omp chat
 
-Choosing Oh My Pi and Chat in the new-session dialog makes an omp chat. Peacock
+Choosing Oh My Pi and Chat in the new-session dialog makes an omp chat. Themis
 runs `omp --mode rpc-ui` for it: one process per session, started when the session
 is opened or a message is sent and ended when the app quits. Opening the session
 again resumes it with `--resume`. The chat has no terminal. An omp terminal
@@ -610,7 +610,7 @@ session (the dialog's Terminal choice) stays terminal-only.
   Renaming the chat renames the omp session too.
 - **Sign-in.** Settings > Agents > Oh My Pi > omp sign-in lists omp's providers and
   accounts, signs in (omp opens the browser for OAuth) and signs an account out
-  after a confirmation. omp keeps the credentials; Peacock never stores them.
+  after a confirmation. omp keeps the credentials; Themis never stores them.
 - **Not in omp chats.** The session info panel, `/login` and `/resume`, and a
   terminal screen.
 - **Delete.** Removes the chat from the list and stops its omp process; omp's
@@ -652,16 +652,16 @@ before commands (the default), GJC smart policy, or Always allow. It is applied 
 create or resume with the public `permission_mode.set` session control operation.
 `always-allow` and `auto` (the smart policy) map to the broker-hosted session's
 `allow` mode. There is no environment variable on a desktop-owned agent child
-because Peacock has no agent child.
+because Themis has no agent child.
 
 Ask before commands (`prompt`) uses GJC's external approval channel, which gjc/0.19.3 and
-later advertise. Peacock turns it on with `permission.channel.set` for each session
+later advertise. Themis turns it on with `permission.channel.set` for each session
 it hosts, so a tool call that needs approval waits instead of failing:
 
 - The call's card shows the request with GJC's options (allow once, always allow,
   reject, always reject). A rejection can carry a note, which GJC hands the agent
   as the tool's result.
-- While the session runs, Peacock lists waiting requests every 0.75 s over one
+- While the session runs, Themis lists waiting requests every 0.75 s over one
   `gjc sdk serve --stdio` relay per session, and answers with `permission.respond`.
 - GJC drops a request it waited 60 s on, or one whose turn was stopped. The card
   then stops waiting and the call's own result shows what happened.
@@ -669,7 +669,7 @@ it hosts, so a tool call that needs approval waits instead of failing:
   cannot.
 - Always allow and always reject are GJC's own per-tool choices for that session.
 
-On a GJC without the channel there is still no way to ask, so Peacock fails closed
+On a GJC without the channel there is still no way to ask, so Themis fails closed
 instead of silently granting tools: the session is placed in deny mode, and denied
 cards point to the setting.
 
@@ -721,7 +721,7 @@ The rail opens on "All projects" and can be filtered to one project. Its Project
 Status switch groups sessions by project or by state, and sessions waiting on you sit
 at the top either way. A project is a
 Git repository's main working tree, so every linked worktree of the same repository
-— including a Peacock managed worktree — belongs to the same project instead of
+— including a Themis managed worktree — belongs to the same project instead of
 appearing as a second one. A workspace outside Git is still a project: it keeps its
 sessions and its own root, and the repository screen says it is not a repository
 rather than showing an empty one.
@@ -791,7 +791,7 @@ An empty issue or pull list is none of those: it is reported as an empty list.
 The changed-files panel of a session in a managed worktree takes work from commit to pull
 request without leaving the app: Stage, Commit, Push, then a **Pull request** step below them.
 It works the same for a GJC chat, an omp chat and a Claude Code, omp or Codex terminal session,
-and only in a worktree Peacock made for the session.
+and only in a worktree Themis made for the session.
 
 - **Push.** The Push button is on whenever the branch has something to send: a branch with no
   upstream yet (every new worktree branch) or one that is ahead of its upstream. The first push is
@@ -864,7 +864,7 @@ compare, and an agent that is not installed cannot start. For a terminal agent:
 - Each attempt's preset is the agent's model, or `default` for the agent's own
   default; `launch` sets the other options (permission mode, effort) for every
   attempt.
-- Peacock makes each attempt's worktree and branch itself, in the same place GJC
+- Themis makes each attempt's worktree and branch itself, in the same place GJC
   does (`<repo>.gajae-worktrees/`), and opens the agent there. No window has to
   show it: the terminal starts in herdr-core, and the request is typed in once
   the agent is at its prompt. Claude Code asks whether to trust a folder it has
@@ -875,7 +875,7 @@ compare, and an agent that is not installed cannot start. For a terminal agent:
   and untracked files). Cleanup ends a removed attempt's terminal and deletes
   its session; the agent's own transcript file stays. A run of 2-4 attempts gives each
 attempt its own managed worktree, a new branch (`<branch>-1`, `-2`, … or
-`peacock/best-of-<id>-N` without a name) and its own model preset, and the first
+`themis/best-of-<id>-N` without a name) and its own model preset, and the first
 request is sent to each attempt once. More than one attempt always uses worktrees.
 A CI fix does not offer the option, because its attempts would start from `HEAD`
 instead of the failing branch, and a branch name that already exists is refused
@@ -916,17 +916,17 @@ DevTools on the page, or closing the pane ends the grant and closes every agent 
 
 ### Asking the person for help
 
-When the agent reaches a step only a person should do (a sign-in, a captcha), it asks with Peacock's
+When the agent reaches a step only a person should do (a sign-in, a captcha), it asks with Themis's
 own CDP commands. They need no page session and work while the agent is off the page:
 
-- `Peacock.requestHelp {reason, kind?, waitMs?}` answers `{requestId, state: "pending", control,
+- `Themis.requestHelp {reason, kind?, waitMs?}` answers `{requestId, state: "pending", control,
   expiresAt}`. `kind` is `sign-in`, `captcha`, `verification` or `other`. The reason is shown as
   one plain line of at most 280 characters, with control and invisible formatting characters
   removed. A grant has one open request; asking again, from any connection, returns the same
   `requestId`. **From this moment the agent is off the page** (see below). Typing, clicking, scrolling
   or touching the page then takes it for you, as 제어하기 does, so a timeout never hands a half-filled
   form (a password, a code) back to the agent.
-- `Peacock.helpStatus {requestId, waitMs?}` answers the same shape. With `waitMs` (at most 60000)
+- `Themis.helpStatus {requestId, waitMs?}` answers the same shape. With `waitMs` (at most 60000)
   the reply waits until the request moves on (taken, ended) or the time is up. The request belongs to
   the grant, not to the connection, so a short-lived client can disconnect and ask again later. Ask
   until `state` is `ended`. Every ending carries the page's `url` and `title` at that moment and
@@ -936,15 +936,15 @@ own CDP commands. They need no page session and work while the agent is off the 
     (`retryAfterMs`).
   - `outcome: "expired"`: nobody answered within 10 minutes. A request the person has taken never
     times out.
-- Every change of control is sent to connected clients as the event `Peacock.controlChanged`
+- Every change of control is sent to connected clients as the event `Themis.controlChanged`
   (`control`: `agent`, `help_requested` or `human_control`, with the request's fields).
 
 The request appears in the browser's agent bar with the reason, the kind and the page, and two
 buttons: 제어하기 (take control) and 거절 (decline). When the browser is closed or another view is up, a
 banner at the top of the window says the agent asked and opens the browser, beside the empty screen
 when no session is selected. When the window is in the background or the browser is not on screen, a
-macOS notification says it too, in Peacock's words with the agent's quoted after "에이전트:"; pressing
-it brings Peacock forward with the browser open, and it is withdrawn once the request no longer waits.
+macOS notification says it too, in Themis's words with the agent's quoted after "에이전트:"; pressing
+it brings Themis forward with the browser open, and it is withdrawn once the request no longer waits.
 A window that is reloaded or opened later picks up a request already waiting. 제어하기 is also in the
 agent bar without any request. Once a request ends, the bar keeps one line saying what was asked and
 how it ended, until the next request or the next time you take the page, or until you close it.
@@ -958,7 +958,7 @@ how it ended, until the next request or the next time you take the page, or unti
   whatever it returns later is dropped. No page events reach the agent, and `Target.getTargets`
   keeps showing the page as it was when the hold began.
 - A decline, or a timeout before you touch the page, gives it back to the agent at once
-  (`Peacock.controlChanged` with `reattach: true` and the page's `url` and `title`). 제어하기, or
+  (`Themis.controlChanged` with `reattach: true` and the page's `url` and `title`). 제어하기, or
   starting to type, click, scroll or touch the page while the agent waits, turns the request into your
   control, which never times out and never goes back to the agent by itself: "돌려주기" (hand back) in
   the bar, or in the banner when the browser is closed, gives it back, and the agent attaches again.
@@ -972,7 +972,7 @@ and after the hand-back the agent drives the page you signed in to.
 
 ### Limits
 
-- The browser keeps its cookies and storage in memory only: sign-ins are gone when Peacock quits.
+- The browser keeps its cookies and storage in memory only: sign-ins are gone when Themis quits.
 - Pop-ups are not opened. A sign-in that opens a pop-up (some OAuth flows) loads in the same tab
   instead, replacing the current page, and may not come back to it.
 - Passkeys, WebAuthn and other permission prompts are refused in the in-app browser, so an agent
@@ -981,12 +981,12 @@ and after the hand-back the agent drives the page you signed in to.
 ## App updates
 
 Settings > General > Update shows the installed version and whether a newer release
-exists on GitHub, with a check button. Peacock checks once a day and tells you once
+exists on GitHub, with a check button. Themis checks once a day and tells you once
 per version (the New version alerts switch); it downloads nothing until you ask.
 When a release is out, an Update button appears beside Settings. It downloads the
 release ZIP, checks it against the SHA-256 published with the release, unpacks it,
-and quits; a helper then swaps the app bundle in place and reopens Peacock, leaving
+and quits; a helper then swaps the app bundle in place and reopens Themis, leaving
 the old bundle in use if the copy fails. This works from a packaged app in a folder
-Peacock may write to (for example `/Applications`); a development run only links to
+Themis may write to (for example `/Applications`); a development run only links to
 the release page. The `install.sh` installer does the same from a terminal (see the
 [README](../README.md#install)).

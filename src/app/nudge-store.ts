@@ -9,9 +9,9 @@ import {
 } from "./nudge-rules";
 
 
-const DISMISSED_KEY = "peacock.nudges.dismissed";
-const ENABLED_KEY = "peacock.nudges.enabled";
-const ACTIVE_DAYS_KEY = "peacock.nudges.activeDays";
+const DISMISSED_KEY = "themis.nudges.dismissed";
+const ENABLED_KEY = "themis.nudges.enabled";
+const ACTIVE_DAYS_KEY = "themis.nudges.activeDays";
 
 export interface NudgeSnapshot {
   enabled: boolean;

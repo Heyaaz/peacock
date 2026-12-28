@@ -37,9 +37,9 @@ const settle = async (): Promise<void> => {
 
 describe("parseDesktopEvent", () => {
   it("accepts the shapes the native side sends", () => {
-    expect(parseDesktopEvent({ type: "deepLink", url: "peacock://new" })).toEqual({
+    expect(parseDesktopEvent({ type: "deepLink", url: "themis://new" })).toEqual({
       type: "deepLink",
-      url: "peacock://new",
+      url: "themis://new",
     });
     expect(
       parseDesktopEvent({ type: "sessionShortcut", shortcut: { type: "select", index: 2 } }),
@@ -93,7 +93,7 @@ describe("startDesktopEvents", () => {
 
   it("replays events that arrived before the renderer was ready, in order", async () => {
     const context = harness([
-      { type: "deepLink", url: "peacock://session/abc" },
+      { type: "deepLink", url: "themis://session/abc" },
       { type: "sessionShortcut", shortcut: { type: "inbox" } },
     ]);
     await context.start();
@@ -108,9 +108,9 @@ describe("startDesktopEvents", () => {
   it("resolves deep links with the folder check and reports invalid links to the user", async () => {
     const context = harness();
     await context.start();
-    context.emit({ type: "deepLink", url: "peacock://new?path=%2Fwork%2Fproject&prompt=hi" });
-    context.emit({ type: "deepLink", url: "peacock://new?path=%2Fmissing" });
-    context.emit({ type: "deepLink", url: "peacock://settings" });
+    context.emit({ type: "deepLink", url: "themis://new?path=%2Fwork%2Fproject&prompt=hi" });
+    context.emit({ type: "deepLink", url: "themis://new?path=%2Fmissing" });
+    context.emit({ type: "deepLink", url: "themis://settings" });
     await settle();
     expect(context.handlers.sessionShortcut.mock.calls).toEqual([
       [{ type: "new", prefill: { workspace: "/work/project", prompt: "hi" } }],

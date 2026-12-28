@@ -16,7 +16,7 @@ export function noticeRole(kind: AppNoticeKind): "alert" | "status" {
   return kind === "error" ? "alert" : "status";
 }
 
-const ADVISORY_SOURCES = ["이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."] as const;
+const ADVISORY_SOURCES = ["이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다."] as const;
 
 export function isAdvisoryMessage(message: string): boolean {
   return ADVISORY_SOURCES.some((source) => message === source || message === t(source));

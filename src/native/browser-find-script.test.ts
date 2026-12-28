@@ -39,7 +39,7 @@ function removeHighlights() {
 
 beforeEach(() => {
   document.body.innerHTML = "";
-  (window as unknown as Record<string, unknown>).__peacockPaneFind = undefined;
+  (window as unknown as Record<string, unknown>).__themisPaneFind = undefined;
 });
 
 afterEach(() => {
@@ -109,17 +109,17 @@ describe("browser find script", () => {
     const registry = installHighlights();
     document.body.innerHTML = "<p>cat cat</p><p>Cat</p>";
     expect(find("cat")).toEqual({ active: 1, total: 3 });
-    expect(registry.get("peacock-find")?.ranges).toHaveLength(3);
-    expect(document.getElementById("peacock-find-style")).not.toBeNull();
+    expect(registry.get("themis-find")?.ranges).toHaveLength(3);
+    expect(document.getElementById("themis-find-style")).not.toBeNull();
   });
 
   it("clears the previous highlight when a later search finds nothing", () => {
     const registry = installHighlights();
     document.body.innerHTML = "<p>cat</p>";
     find("cat");
-    expect(registry.has("peacock-find")).toBe(true);
+    expect(registry.has("themis-find")).toBe(true);
     expect(find("dog")).toEqual({ active: 0, total: 0 });
-    expect(registry.has("peacock-find")).toBe(false);
+    expect(registry.has("themis-find")).toBe(false);
   });
 
   it("keeps working without the Highlight API", () => {
@@ -133,8 +133,8 @@ describe("browser find script", () => {
     document.body.innerHTML = "<p>cat cat</p>";
     find("cat");
     find("cat", { next: true });
-    const state = (window as unknown as { __peacockPaneFind: { index: number; total: number } })
-      .__peacockPaneFind;
+    const state = (window as unknown as { __themisPaneFind: { index: number; total: number } })
+      .__themisPaneFind;
     expect(state.index).toBe(1);
     expect(state.total).toBe(2);
   });

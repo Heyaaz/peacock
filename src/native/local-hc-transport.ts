@@ -409,11 +409,11 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         .then((raw) => {
           const value = record(raw);
           return {
-            hostname: typeof value?.hostname === "string" ? value.hostname : "Peacock",
+            hostname: typeof value?.hostname === "string" ? value.hostname : "Themis",
             platform: typeof value?.platform === "string" ? value.platform : "posix",
           };
         })
-        .catch(() => ({ hostname: "Peacock", platform: "posix" }));
+        .catch(() => ({ hostname: "Themis", platform: "posix" }));
     }
     return hostInfo;
   };
@@ -502,7 +502,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
         version: options.appVersion ?? "0.1.0",
         generation: HC_GENERATION,
         framed: true,
-        core: { id: "peacock-local", name: info.hostname },
+        core: { id: "themis-local", name: info.hostname },
         methods: [
           "hello",
           "server.status",
@@ -528,11 +528,11 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       const info = await home();
       const rows = await listRows();
       return {
-        core: { id: "peacock-local", name: info.hostname },
+        core: { id: "themis-local", name: info.hostname },
         finished: rows.filter((row) => row.running !== true).length,
         holder: null,
         holders: [],
-        installed_by: "peacock-native",
+        installed_by: "themis-native",
         live: rows.filter((row) => row.running === true).length,
         pid: 0,
         uptime_ms: 0,
@@ -724,7 +724,7 @@ export function createLocalHcTransport(options: LocalHcTransportOptions = {}): H
       return { channel: subscription.channel, seq: eventSequence, terminals: visible.map(terminalFromRow) };
     }
     if (method === "server.stop" || method === "server.restart") {
-      throw Object.assign(new Error("local host tunnel is managed by Peacock"), { kind: "unsupported" });
+      throw Object.assign(new Error("local host tunnel is managed by Themis"), { kind: "unsupported" });
     }
     throw Object.assign(new Error(`unknown hc method: ${method}`), { kind: "not_found" });
   };

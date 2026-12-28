@@ -74,7 +74,7 @@ function setup(rows: AgentSession[] = [], options: Partial<NativeDelegationHostO
   const bridge = fakeBridge(rows);
   const invokeNative = vi.fn(async (command: string): Promise<unknown> =>
     command === "delegate_issue"
-      ? { command: "/app/peacock", args: ["--delegate-mcp"], env: { PEACOCK_DELEGATE_SOCKET: "/tmp/s" } }
+      ? { command: "/app/themis", args: ["--delegate-mcp"], env: { THEMIS_DELEGATE_SOCKET: "/tmp/s" } }
       : undefined,
   );
   const composer = { state: "empty" as "empty" | "draft" | "unknown" };
@@ -108,10 +108,10 @@ describe("native delegation host", () => {
     const made = setup();
     await expect(made.port.mcpServers(agy(1))).resolves.toEqual([
       {
-        name: "peacock",
-        command: "/app/peacock",
+        name: "themis",
+        command: "/app/themis",
         args: ["--delegate-mcp"],
-        env: [{ name: "PEACOCK_DELEGATE_SOCKET", value: "/tmp/s" }],
+        env: [{ name: "THEMIS_DELEGATE_SOCKET", value: "/tmp/s" }],
       },
     ]);
     expect(made.invokeNative).toHaveBeenCalledWith("delegate_issue", { sessionId: agy(1) });
@@ -122,7 +122,7 @@ describe("native delegation host", () => {
   });
 
   it("refuses an issued server it cannot read", async () => {
-    const made = setup([], { invokeNative: async () => ({ command: "/app/peacock" }) });
+    const made = setup([], { invokeNative: async () => ({ command: "/app/themis" }) });
     await expect(made.port.mcpServers(agy(1))).rejects.toThrow("invalid");
   });
 
@@ -355,7 +355,7 @@ describe("native delegation host", () => {
     });
     expect(composerInputState(agy(1))).toBe("empty");
     stored.set(
-      `peacock.composer.draft.${agy(1)}`,
+      `themis.composer.draft.${agy(1)}`,
       JSON.stringify({ version: 1, text: "half", pastes: [], attachments: [], savedAt: Date.now() }),
     );
     expect(composerInputState(agy(1))).toBe("draft");
@@ -567,7 +567,7 @@ describe("native delegation host", () => {
     it("asks the session's own adapter whether it is missing, and git what is left of its worktree", async () => {
       const missing = vi.fn(async (sessionId: string) => sessionId === "terminal-gone");
       const gitRunner = vi.fn(async (_cwd: string, args: readonly string[]) =>
-        args[0] === "for-each-ref" ? "refs/heads/peacock/delegate-dlg-1\n" : "",
+        args[0] === "for-each-ref" ? "refs/heads/themis/delegate-dlg-1\n" : "",
       );
       const host = createNativeDelegationHost({
         bridge: { onEvent: () => () => undefined } as never,
@@ -583,7 +583,7 @@ describe("native delegation host", () => {
         id: "dlg-1",
         workspace: "/repo.gajae-worktrees/delegate-dlg-1",
         repository: "/repo",
-        branch: "peacock/delegate-dlg-1",
+        branch: "themis/delegate-dlg-1",
         baseCommit: "aaa",
       };
       expect(await host.worktreeRemains!(proof)).toBe(true);
@@ -594,7 +594,7 @@ describe("native delegation host", () => {
       const worktree = {
         sourceWorkspace: "/repo",
         path: "/repo.gajae-worktrees/delegate-dlg-1",
-        branch: "peacock/delegate-dlg-1",
+        branch: "themis/delegate-dlg-1",
         managed: true as const,
         createdBranch: true,
       };

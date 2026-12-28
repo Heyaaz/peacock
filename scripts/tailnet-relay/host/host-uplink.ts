@@ -27,7 +27,7 @@ import { bridgeSecureLinkToHcTransport } from "../../../core/mesh/byte-link-tran
 import type { MeshStore } from "./mesh-store.js";
 import { requireRelayUrl } from "./relay-required.js";
 
-export interface PeacockHostUplinkOptions {
+export interface ThemisHostUplinkOptions {
   store: MeshStore;
   openLocalHc: () => Promise<HcTransport>;
   log?: (message: string) => void;
@@ -40,10 +40,10 @@ interface ActiveSession {
 
 /**
  * Exposes this Mac's local herdr-core over the Doriterm E2EE Relay using Noise IK / IKpsk2.
- * Any Doriterm client (Windows/Linux/Mac doriface-host, another Peacock, or phone PWA)
+ * Any Doriterm client (Windows/Linux/Mac doriface-host, another Themis, or phone PWA)
  * can pair via QR link or 8-char CPace code + fingerprint without Tailscale or open ports.
  */
-export class PeacockHostUplink {
+export class ThemisHostUplink {
   private readonly store: MeshStore;
   private readonly openLocalHc: () => Promise<HcTransport>;
   private readonly log: (message: string) => void;
@@ -56,10 +56,10 @@ export class PeacockHostUplink {
   private offerTimer?: ReturnType<typeof setTimeout>;
   private readonly activeSessions = new Set<ActiveSession>();
 
-  constructor(options: PeacockHostUplinkOptions) {
+  constructor(options: ThemisHostUplinkOptions) {
     this.store = options.store;
     this.openLocalHc = options.openLocalHc;
-    this.log = options.log ?? ((msg) => console.log(`peacock-mesh-uplink: ${msg}`));
+    this.log = options.log ?? ((msg) => console.log(`themis-mesh-uplink: ${msg}`));
   }
 
   startIfEnabled(): void {

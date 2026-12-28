@@ -1,4 +1,4 @@
-import { PeacockMark } from "./peacock-mark";
+import { ThemisMark } from "./themis-mark";
 import { AgentMark } from "./agent-mark";
 import type { AgentKindId, ArtifactContent, TranscriptRequestSummary } from "../../shared/agent-contract";
 import type { QuestionSubmission, SessionRetry, ToolViewMode, TranscriptItem } from "../backend/types";
@@ -1520,7 +1520,7 @@ export function Transcript({
     return (
       <div className={starting ? "empty-conversation empty-conversation--start" : "empty-conversation"}>
         <span className="empty-conversation__mark">
-          {starting && assistantKind ? <AgentMark agentKind={assistantKind} size={40} /> : <PeacockMark />}
+          {starting && assistantKind ? <AgentMark agentKind={assistantKind} size={40} /> : <ThemisMark />}
         </span>
         <h2>{starting && assistantName ? assistantName : t("무엇부터 할까요?")}</h2>
         <p className="empty-conversation__agent">

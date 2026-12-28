@@ -25,13 +25,13 @@ export interface PaneTarget {
 export interface PaneCdpControl {
   epoch(): number;
   held(): boolean;
-  peacock(method: string, params: Record<string, unknown>): Promise<unknown>;
+  themis(method: string, params: Record<string, unknown>): Promise<unknown>;
 }
 
 const UNHELD: PaneCdpControl = {
   epoch: () => 0,
   held: () => false,
-  peacock: (method) => Promise.reject(notFound(method)),
+  themis: (method) => Promise.reject(notFound(method)),
 };
 
 const opaqueId = (): string => {
@@ -178,7 +178,7 @@ export class PaneCdpSession {
   async #emulate(method: string, params: Record<string, unknown>, session: string | undefined): Promise<unknown> {
     switch (method) {
       case "Browser.getVersion":
-        return { protocolVersion: "1.3", product: "Peacock/BrowserPane", revision: "", userAgent: "", jsVersion: "" };
+        return { protocolVersion: "1.3", product: "Themis/BrowserPane", revision: "", userAgent: "", jsVersion: "" };
       case "Target.setDiscoverTargets":
         this.#discover = params["discover"] === true;
         if (this.#discover) this.#emit({ method: "Target.targetCreated", params: { targetInfo: this.#info() } });
@@ -232,10 +232,10 @@ export class PaneCdpSession {
     try {
       if (typeof id !== "number" || typeof method !== "string") throw new CdpError(-32600, "Invalid request");
       const params = typeof given === "object" && given !== null ? (given as Record<string, unknown>) : {};
-      if (method.startsWith("Peacock.")) {
+      if (method.startsWith("Themis.")) {
         const route = routeOf(method, params, false);
         if (route instanceof CdpError) throw route;
-        return reply({ result: await this.#control.peacock(method, params) });
+        return reply({ result: await this.#control.themis(method, params) });
       }
       if (this.#control.held() && sessionId !== undefined) throw personHolds();
       const real = sessionId === undefined ? undefined : (this.#sessions.get(sessionId) ?? this.#nested.get(sessionId));

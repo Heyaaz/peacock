@@ -114,14 +114,14 @@ describe("errorDetails", () => {
     error.stack = "RangeError: boom\n    at a (a.js:1:1)\n    at b (b.js:2:2)";
     const text = errorDetails(error, {
       at,
-      app: "Peacock 0.4.0",
+      app: "Themis 0.4.0",
       path: "/index.html",
       userAgent: "UA/1",
       componentStack: "\n    at Card\n    at Shell",
     });
     expect(text.split("\n")).toEqual([
       "time: 2026-12-11T01:02:03.000Z",
-      "app: Peacock 0.4.0",
+      "app: Themis 0.4.0",
       "screen: /index.html",
       "agent: UA/1",
       "error: RangeError: boom",

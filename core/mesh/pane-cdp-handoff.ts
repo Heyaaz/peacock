@@ -8,10 +8,10 @@ import type {
 /**
  * HANDING A GRANTED BROWSER PANE TO THE PERSON AND BACK (#242), as pure transitions.
  *
- * An agent that reaches a sign-in or a captcha asks for help with `Peacock.requestHelp`.
+ * An agent that reaches a sign-in or a captcha asks for help with `Themis.requestHelp`.
  * The request belongs to the grant, not to the connection that made it: an agent's CDP client
  * connects briefly and goes, so a later connection picks the same request up with
- * `Peacock.helpStatus`. There is one open request per grant; asking again joins it.
+ * `Themis.helpStatus`. There is one open request per grant; asking again joins it.
  *
  *   agent ──requestHelp──▶ help_requested ──take──▶ human_control ──hand back──▶ agent
  *                                │  decline / nobody answers in time           ▲

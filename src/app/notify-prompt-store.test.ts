@@ -59,7 +59,7 @@ describe("notify prompt store", () => {
   it("is armed on the first task even with the notifications on and permission granted", () => {
     armNotifyPrompt();
     expect(getNotifyPromptSnapshot()).toEqual({ answered: null, armed: true });
-    expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBeNull();
+    expect(window.localStorage.getItem("themis.notifyPrompt.answered")).toBeNull();
   });
 
   it("does not look at the host's preferences or the window's permission", () => {
@@ -81,7 +81,7 @@ describe("notify prompt store", () => {
     armNotifyPrompt();
     answerNotifyPrompt("later");
     expect(getNotifyPromptSnapshot()).toEqual({ answered: "later", armed: false });
-    expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBe("later");
+    expect(window.localStorage.getItem("themis.notifyPrompt.answered")).toBe("later");
 
     armNotifyPrompt();
     expect(getNotifyPromptSnapshot().armed).toBe(false);
@@ -105,8 +105,8 @@ describe("notify prompt store", () => {
   it("is answered here when another window answers it", () => {
     const stop = subscribeNotifyPrompt(() => undefined);
     armNotifyPrompt();
-    window.localStorage.setItem("peacock.notifyPrompt.answered", "enabled");
-    window.dispatchEvent(new StorageEvent("storage", { key: "peacock.notifyPrompt.answered" }));
+    window.localStorage.setItem("themis.notifyPrompt.answered", "enabled");
+    window.dispatchEvent(new StorageEvent("storage", { key: "themis.notifyPrompt.answered" }));
     expect(getNotifyPromptSnapshot()).toEqual({ answered: "enabled", armed: false });
     stop();
   });
@@ -114,7 +114,7 @@ describe("notify prompt store", () => {
   it("ignores another window's change to something else", () => {
     const stop = subscribeNotifyPrompt(() => undefined);
     armNotifyPrompt();
-    window.dispatchEvent(new StorageEvent("storage", { key: "peacock.nudges.dismissed" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "themis.nudges.dismissed" }));
     expect(getNotifyPromptSnapshot()).toEqual({ answered: null, armed: true });
     stop();
   });

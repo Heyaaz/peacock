@@ -10,11 +10,11 @@ describe("worktreeRemovalMessage", () => {
   });
 
   it("says which branch is still there when the worktree is gone but the branch could not be deleted", () => {
-    expect(worktreeRemovalMessage({ status: "removed", branchKept: "peacock/a", detail: "error: cannot delete" })).toBe(
-      "worktree는 지웠지만 브랜치 peacock/a은(는) 지우지 못했습니다. error: cannot delete",
+    expect(worktreeRemovalMessage({ status: "removed", branchKept: "themis/a", detail: "error: cannot delete" })).toBe(
+      "worktree는 지웠지만 브랜치 themis/a은(는) 지우지 못했습니다. error: cannot delete",
     );
-    expect(worktreeRemovalMessage({ status: "removed", branchKept: "peacock/a" })).toBe(
-      "worktree는 지웠지만 브랜치 peacock/a은(는) 지우지 못했습니다.",
+    expect(worktreeRemovalMessage({ status: "removed", branchKept: "themis/a" })).toBe(
+      "worktree는 지웠지만 브랜치 themis/a은(는) 지우지 못했습니다.",
     );
   });
 

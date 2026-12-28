@@ -509,7 +509,7 @@ describe("session shortcuts from the main process", () => {
   });
 
   it("lets what only says something is not offered here go by itself, as an announcement", async () => {
-    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다."));
     await mountApp();
     vi.useFakeTimers();
     try {
@@ -517,7 +517,7 @@ describe("session shortcuts from the main process", () => {
         (probe.sidebar!.onDelete as (session: AgentSession) => void)(probe.initialSession!);
       });
       for (let turn = 0; turn < 10 && !notice(); turn += 1) await act(async () => undefined);
-      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(notice()).toBe("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.");
       expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
       expect(host!.querySelector(".app-toast--error")).toBeNull();
 
@@ -535,7 +535,7 @@ describe("session shortcuts from the main process", () => {
   });
 
   it("shows an error that only says something is not offered here in full, after the announcement ahead of it", async () => {
-    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+    probe.deleteSession.mockRejectedValueOnce(new Error("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다."));
     await mountApp();
     vi.useFakeTimers();
     try {
@@ -551,13 +551,13 @@ describe("session shortcuts from the main process", () => {
       await act(async () => {
         vi.advanceTimersByTime(3_000);
       });
-      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(notice()).toBe("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.");
       expect(host!.querySelector(".app-toast--info")?.getAttribute("role")).toBe("status");
 
       await act(async () => {
         vi.advanceTimersByTime(2_999);
       });
-      expect(notice()).toBe("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+      expect(notice()).toBe("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.");
       await act(async () => {
         vi.advanceTimersByTime(1);
       });
@@ -568,7 +568,7 @@ describe("session shortcuts from the main process", () => {
   });
 
   it("folds the sidebar away with ⌘B, keeps that, and brings it back from the button", async () => {
-    window.localStorage.removeItem("peacock.sidebarOpen");
+    window.localStorage.removeItem("themis.sidebarOpen");
     try {
       await mountApp();
       const shell = () => host!.querySelector(".app-shell")!;
@@ -581,20 +581,20 @@ describe("session shortcuts from the main process", () => {
       });
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
       expect(host!.querySelector(".sidebar-grip")).toBeNull();
-      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("collapsed");
+      expect(window.localStorage.getItem("themis.sidebarOpen")).toBe("collapsed");
 
       await act(async () => host!.querySelector<HTMLButtonElement>(".sidebar-reveal button")!.click());
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(false);
       expect(host!.querySelector(".sidebar-grip")).not.toBeNull();
       expect(host!.querySelector(".sidebar-reveal")).toBeNull();
-      expect(window.localStorage.getItem("peacock.sidebarOpen")).toBe("expanded");
+      expect(window.localStorage.getItem("themis.sidebarOpen")).toBe("expanded");
     } finally {
-      window.localStorage.removeItem("peacock.sidebarOpen");
+      window.localStorage.removeItem("themis.sidebarOpen");
     }
   });
 
   it("hands the focus on when the sidebar closes or opens, so it never falls to the page", async () => {
-    window.localStorage.removeItem("peacock.sidebarOpen");
+    window.localStorage.removeItem("themis.sidebarOpen");
     probe.drawSidebar = (props) =>
       createElement(
         "aside",
@@ -642,7 +642,7 @@ describe("session shortcuts from the main process", () => {
       expect(shell().classList.contains("is-sidebar-collapsed")).toBe(true);
       expect(document.activeElement).toBe(composerInput());
     } finally {
-      window.localStorage.removeItem("peacock.sidebarOpen");
+      window.localStorage.removeItem("themis.sidebarOpen");
     }
   });
 

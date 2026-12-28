@@ -52,7 +52,7 @@ describe("createNativeWorktree", () => {
     expect(created.worktree).toEqual({
       sourceWorkspace: "/work/repo",
       path: "/work/repo.gajae-worktrees/abc-1",
-      branch: "peacock/abc-1",
+      branch: "themis/abc-1",
       managed: true,
       createdBranch: true,
     });
@@ -60,7 +60,7 @@ describe("createNativeWorktree", () => {
     expect(
       calls.find((call) => call.command === "native_repo_run" && (call.args.args as string[])[0] === "worktree")
         ?.args.args,
-    ).toEqual(["worktree", "add", "-b", "peacock/abc-1", "/work/repo.gajae-worktrees/abc-1"]);
+    ).toEqual(["worktree", "add", "-b", "themis/abc-1", "/work/repo.gajae-worktrees/abc-1"]);
     expect(calls.find((call) => call.command === "native_exclude_gjc_state")?.args).toEqual({
       workspace: "/work/repo.gajae-worktrees/abc-1",
     });
@@ -69,10 +69,10 @@ describe("createNativeWorktree", () => {
 
   it("asks git nothing about a branch the caller just named", async () => {
     const { calls, invokeNative } = fakeInvoke({});
-    const created = await createNativeWorktree({ ...request, branch: "peacock/delegate-dlg-1" }, invokeNative, { freshBranch: true });
+    const created = await createNativeWorktree({ ...request, branch: "themis/delegate-dlg-1" }, invokeNative, { freshBranch: true });
     expect(calls.filter((call) => call.command === "native_repo_run").map((call) => call.args.args)).toEqual([
       ["rev-parse", "--show-toplevel"],
-      ["worktree", "add", "-b", "peacock/delegate-dlg-1", "/work/repo.gajae-worktrees/abc-1"],
+      ["worktree", "add", "-b", "themis/delegate-dlg-1", "/work/repo.gajae-worktrees/abc-1"],
     ]);
     expect(created.worktree.createdBranch).toBe(true);
   });
@@ -93,7 +93,7 @@ describe("createNativeWorktree", () => {
     expect(prepare?.args).toEqual({
       sourceRoot: "/work/repo",
       worktreePath: "/work/repo.gajae-worktrees/abc-1",
-      branch: "peacock/abc-1",
+      branch: "themis/abc-1",
       copyFiles: [".env", "config/local.json"],
       setupScript: "npm ci",
     });

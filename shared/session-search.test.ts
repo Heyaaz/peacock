@@ -25,7 +25,7 @@ const message = (id: string, role: "user" | "assistant", content: string): Trans
 const tool = (id: string): TranscriptItem =>
   ({ id, kind: "tool", sessionId: "s1", name: "bash", description: "run", status: "completed" }) as unknown as TranscriptItem;
 
-const session = { id: "s1", title: "Release plan", workspace: "/work/peacock" };
+const session = { id: "s1", title: "Release plan", workspace: "/work/themis" };
 
 describe("search terms", () => {
   it("splits a query into lowercased words and caps how many count", () => {
@@ -58,7 +58,7 @@ describe("sessionDigest", () => {
     expect(digest).toEqual({
       sessionId: "s1",
       title: "Release plan",
-      workspace: "/work/peacock",
+      workspace: "/work/themis",
       firstMessage: { itemId: "u1", text: "로그인 버그를 고쳐줘" },
       lastMessage: { itemId: "a2", text: "배포했습니다" },
     });
@@ -68,7 +68,7 @@ describe("sessionDigest", () => {
     expect(sessionDigest(session, [tool("t1"), message("u1", "user", "  \n ")])).toEqual({
       sessionId: "s1",
       title: "Release plan",
-      workspace: "/work/peacock",
+      workspace: "/work/themis",
     });
     const onlyReply = sessionDigest(session, [message("a1", "assistant", "hello")]);
     expect(onlyReply.firstMessage).toBeUndefined();
@@ -131,7 +131,7 @@ describe("matchSessionDigest", () => {
   const digest: SessionDigest = {
     sessionId: "s1",
     title: "Release plan",
-    workspace: "/work/peacock",
+    workspace: "/work/themis",
     firstMessage: { itemId: "u1", text: "Fix the login bug before the release" },
     lastMessage: { itemId: "a9", text: "The release is out" },
   };
@@ -142,7 +142,7 @@ describe("matchSessionDigest", () => {
     expect(hits[0]).toEqual({
       sessionId: "s1",
       sessionTitle: "Release plan",
-      workspace: "/work/peacock",
+      workspace: "/work/themis",
       field: "title",
       preview: { before: "", match: "Release", after: " plan" },
     });
@@ -163,7 +163,7 @@ describe("matchSessionDigest", () => {
   });
 
   it("does not find a session by its folder", () => {
-    expect(matchSessionDigest(digest, ["peacock"])).toEqual([]);
+    expect(matchSessionDigest(digest, ["themis"])).toEqual([]);
   });
 
   it("reports a lone message once, as the first message", () => {

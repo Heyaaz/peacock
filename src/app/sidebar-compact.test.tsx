@@ -19,7 +19,7 @@ function session(index: number, overrides: Partial<AgentSession> = {}): AgentSes
     id: `session-${index}`,
     title: `Session ${index}`,
     subtitle: "",
-    workspace: "/work/peacock",
+    workspace: "/work/themis",
     runtime: "gjc",
     agentKind: "gjc",
     status: "idle",
@@ -44,7 +44,7 @@ function props(
   return {
     sessions,
     selectedId: sessions[0]?.id ?? null,
-    projects: [project("peacock", "/work/peacock", sessions)],
+    projects: [project("themis", "/work/themis", sessions)],
     projectId: ALL_PROJECTS_ID,
     grouping: "status",
     onGroupingChange: noop,
@@ -182,14 +182,14 @@ describe("the compact rail's project sections", () => {
   it("does not repeat the project name on every row, and counts the section's sessions", async () => {
     compact();
     const rows = [
-      session(0, { title: "One", subtitle: "peacock", status: "idle" }),
+      session(0, { title: "One", subtitle: "themis", status: "idle" }),
       session(1, { title: "Two", subtitle: "feat/compact-rail", status: "idle" }),
     ];
     const rail = await mount(
       props(rows, {
-        projects: [project("peacock", "/work/peacock", rows)],
+        projects: [project("themis", "/work/themis", rows)],
         grouping: "project",
-        projectOf: () => ({ id: "/work/peacock", name: "peacock", kind: "project" }),
+        projectOf: () => ({ id: "/work/themis", name: "themis", kind: "project" }),
       }),
     );
 

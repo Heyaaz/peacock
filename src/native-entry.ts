@@ -1,3 +1,4 @@
+import "./renamed-storage";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 const label = getCurrentWebview().label;

@@ -94,7 +94,7 @@ describe("NotifyPromptCard", () => {
     await arm();
     expect(card()).not.toBeNull();
     expect(getNotifyPromptSnapshot().answered).toBeNull();
-    expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBeNull();
+    expect(window.localStorage.getItem("themis.notifyPrompt.answered")).toBeNull();
   });
 
   it("draws nothing in a window that has no desktop host", async () => {
@@ -119,7 +119,7 @@ describe("NotifyPromptCard", () => {
     expect(sample).toHaveBeenCalledTimes(1);
     expect(card()).toBeNull();
     expect(getNotifyPromptSnapshot().answered).toBe("enabled");
-    expect(window.localStorage.getItem("peacock.notifyPrompt.answered")).toBe("enabled");
+    expect(window.localStorage.getItem("themis.notifyPrompt.answered")).toBe("enabled");
   });
 
   it("only asks for permission when the notifications are on already", async () => {

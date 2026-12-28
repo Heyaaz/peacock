@@ -1,4 +1,4 @@
-# Developing Peacock
+# Developing Themis
 
 ## Run
 
@@ -21,8 +21,8 @@ npm run package:mac
 ```
 
 Packaging runs `tauri build --bundles app --no-sign`, signs the
-`Peacock.app` bundle, and copies it to
-`release/Peacock-darwin-arm64/Peacock.app`. The local package is
+`Themis.app` bundle, and copies it to
+`release/Themis-darwin-arm64/Themis.app`. The local package is
 ad-hoc signed and is not a public distribution artifact.
 
 For a public release, first store notarization credentials in the login
@@ -45,8 +45,8 @@ Never put these credentials in the repository or the packaged application. A
 successful public release produces the portable pair:
 
 ```text
-release/Peacock-0.7.5-darwin-arm64/Peacock-0.7.5-darwin-arm64.zip
-release/Peacock-0.7.5-darwin-arm64/Peacock-0.7.5-darwin-arm64.zip.sha256
+release/Themis-0.7.5-darwin-arm64/Themis-0.7.5-darwin-arm64.zip
+release/Themis-0.7.5-darwin-arm64/Themis-0.7.5-darwin-arm64.zip.sha256
 ```
 
 Published version artifacts are immutable. Bump `package.json`,
@@ -63,12 +63,12 @@ points only at the installers.
 
 ```bash
 GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
-gh release create v0.7.5 release/Peacock-0.7.5-darwin-arm64/Peacock-0.7.5-darwin-arm64.zip*
+gh release create v0.7.5 release/Themis-0.7.5-darwin-arm64/Themis-0.7.5-darwin-arm64.zip*
 (cd packages/npm && npm publish)
 ```
 
 The release tag is `v` plus the `package.json` version. The installers resolve
-`releases/latest` and fetch `Peacock-<version>-darwin-arm64.zip` with its
+`releases/latest` and fetch `Themis-<version>-darwin-arm64.zip` with its
 `.sha256`, so both assets must be attached. The app updater selects the macOS
 release `.zip` asset. The npm package only wraps `install.sh`, so
 publish a new version of it only when the script changes. The repository has to
@@ -136,7 +136,7 @@ validate a credential with the provider's server.
 <!-- gjc-matrix:start -->
 <!-- gjc-matrix:end -->
 
-Peacock targets installed `gajae-code` version `0.18.12` or newer. The live
+Themis targets installed `gajae-code` version `0.18.12` or newer. The live
 checks below distinguish confirmed behavior from remaining runtime limitations;
 the versions marked **verified on 0.19.0** were re-run against the installed
 `gjc/0.19.0` release. On 2026-12-11, `scripts/gjc-sdk-e2e.mjs` also passed against
@@ -144,7 +144,7 @@ the versions marked **verified on 0.19.0** were re-run against the installed
 close/delete. The full `gjc:matrix` and live-journey map have not been re-run on
 that release. GJC 0.22.5 also advertises local-only operations in
 `secureLocalOperations`; `sdkOperations()` merges that list with `operations`
-because Peacock is a local caller. Reading only `operations` hid
+because Themis is a local caller. Reading only `operations` hid
 `/provider login`. The checks use only the credential-free public surface:
 
 ```text
@@ -200,7 +200,7 @@ turn.abort {
 --idempotency-key "gajae-abort-<uuid>"
 ```
 
-Peacock requires the following behavior, shipped by the supported runtime:
+Themis requires the following behavior, shipped by the supported runtime:
 
 1. Forward the CLI idempotency key on control-request envelopes
 2. `turn.abort` `operator: true` — an external controller can stop owned work. Requires `--confirm`
@@ -216,7 +216,7 @@ stopped; the transcript stayed the source of truth for whether work continued.
 Upstream https://github.com/Yeachan-Heo/gajae-code/pull/6776 (reported as
 https://github.com/Yeachan-Heo/gajae-code/issues/6772) scoped the active-submission
 lookup to the broker-authorized `operator` flag. On 0.18.12 the route does confirm
-`turn:"stopped"` once the host has registered the active submission, and Peacock
+`turn:"stopped"` once the host has registered the active submission, and Themis
 re-asks briefly because a local `running` event precedes that registration. The
 0.18.12 e2e still reproduced `no_active_turn` while a 30-second bash turn was
 verifiably running; that path remains unconfirmed and is never reported as
@@ -237,7 +237,7 @@ sessionPath and its configured cwd."). 0.18.11 rendered that refusal as
 `outcomeCertainty: unknown`, retryability `unknown`, guidance "do not blindly
 retry"), so a refused delete was indistinguishable from a delete that may have
 half-applied. Upstream https://github.com/Yeachan-Heo/gajae-code/pull/6777 adds the
-`lifecycle_input_refused` diagnostic for that admission refusal. Peacock still passes
+`lifecycle_input_refused` diagnostic for that admission refusal. Themis still passes
 the path it located; an unknown outcome preserves the transcript, metadata, and
 worktree and marks the session as recovering rather than reporting a deletion it
 cannot prove. Close-then-delete succeeds for a session that only replied, but a
@@ -267,7 +267,7 @@ The app never edits, truncates, or deletes the ledger, and a live host this
 window created, forked, or resumed is closed first; a terminal's host is never
 signalled.
 
-Peacock now preserves the public envelope's diagnostics and outcome certainty.
+Themis now preserves the public envelope's diagnostics and outcome certainty.
 `lifecycle_input_refused` produces an actionable input-refusal error, but it is not
 proof that deletion was unapplied: unless broker reconciliation proves deletion,
 the session remains recovering and all local evidence is retained. There is no
@@ -279,7 +279,7 @@ to clear the admission fence, and v0.19.0 includes it. That diagnostic was absen
 from the 0.19.0 delete attempts above because admission passed: the failure came
 from the post-persistence read-back described above, not from the legacy
 `accepted` row. The isolation experiment removed rows only from a copy of the
-ledger; the live ledger was never edited. Peacock surfaces the diagnostic
+ledger; the live ledger was never edited. Themis surfaces the diagnostic
 distinctly when a broker does return it and retains the session and evidence: the
 current request was not dispatched, but earlier effects remain unresolved.
 Preserve the original operation, request key, target, and ledger; do not edit the
@@ -310,7 +310,7 @@ the base provider stream is interrupted (not naturally completed), the follow-up
 reaches the provider and transcript exactly once, and acceptance precedes queue
 removal. The fixture stream spans the 15-second discovery interval so session
 startup is not confused with Enter handling. This does not verify an installed
-Peacock bundle or ordinary CLI ask support.
+Themis bundle or ordinary CLI ask support.
 
 ## Lifecycle receipts
 

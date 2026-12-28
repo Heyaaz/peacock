@@ -137,7 +137,7 @@ export function ProjectSettingsPanel({
             <label>
               <strong>{t("setup 스크립트")}</strong>
               <small>
-                {t("새 worktree를 만든 직후 그 폴더에서 /bin/sh로 실행합니다. PEACOCK_ROOT_PATH, PEACOCK_WORKTREE_PATH, PEACOCK_WORKTREE_BRANCH를 쓸 수 있고, 실패해도 세션은 열립니다.")}
+                {t("새 worktree를 만든 직후 그 폴더에서 /bin/sh로 실행합니다. THEMIS_ROOT_PATH, THEMIS_WORKTREE_PATH, THEMIS_WORKTREE_BRANCH를 쓸 수 있고, 실패해도 세션은 열립니다.")}
               </small>
               <textarea
                 value={draft.setupScript}

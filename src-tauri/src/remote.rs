@@ -756,7 +756,7 @@ fn resolve_tailscale_binary() -> Option<PathBuf> {
 }
 
 fn tailscale_binary() -> String {
-    if let Ok(value) = std::env::var("PEACOCK_TAILSCALE_BIN") {
+    if let Ok(value) = std::env::var("THEMIS_TAILSCALE_BIN").or_else(|_| std::env::var("PEACOCK_TAILSCALE_BIN")) {
         if !value.trim().is_empty() {
             return value;
         }
@@ -4268,7 +4268,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-remote-{name}-{}-{}",
+            "themis-remote-{name}-{}-{}",
             now_ms(),
             uuid_v4()
         ));

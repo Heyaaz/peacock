@@ -55,8 +55,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "Git 레포 아님": "Not a Git repo",
   "Git 레포가 아니라 레포 화면이 없습니다":
     "This is not a Git repo, so there is no repository view.",
-  "Git 변경 작업은 Peacock managed worktree 세션에서만 사용할 수 있습니다.":
-    "Git changes are only available in a Peacock managed-worktree session.",
+  "Git 변경 작업은 Themis managed worktree 세션에서만 사용할 수 있습니다.":
+    "Git changes are only available in a Themis managed-worktree session.",
   "Git 저장소가 아닙니다.": "This is not a Git repository.",
   "GitHub remote가 없습니다": "No GitHub remote",
   "GitHub remote가 없어서 열 수 있는 페이지가 없습니다.":
@@ -201,7 +201,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "모델 프로필": "Model profile",
   "모델 확인 중…": "Checking model…",
   "모델별 사용량": "Usage by model",
-  "모든 Peacock 대화를 검색합니다": "Search all Peacock conversations",
+  "모든 Themis 대화를 검색합니다": "Search all Themis conversations",
   모양: "Appearance",
   "목록에서 숨기기": "Hide from list",
   목록으로: "Back to list",
@@ -278,8 +278,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "설명 없음": "No description",
   설정: "Settings",
   "설정 열기": "Open settings",
-  "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.":
-    "Settings are available in the Peacock desktop app.",
+  "설정은 Themis 데스크톱 앱에서 열 수 있습니다.":
+    "Settings are available in the Themis desktop app.",
   "이 기기 설정": "This device's settings",
   "이 휴대폰에만 저장됩니다. Mac의 설정은 바뀌지 않습니다.":
     "Saved on this phone only. The Mac's settings do not change.",
@@ -505,8 +505,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "Access to this device was revoked. Reconnect from the desktop.",
   "이 대화에서 찾기": "Find in this conversation",
   "이 대화의 셸 실행 기록입니다.": "Shell activity for this conversation.",
-  "이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.":
-    "This can only be done in the Peacock desktop app.",
+  "이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.":
+    "This can only be done in the Themis desktop app.",
   "호스트에서 프로젝트 폴더를 불러오는 중…": "Loading project folders from the host…",
   "휴대폰에서 시작할 수 있는 프로젝트 폴더가 없습니다. 이 Mac에서 먼저 그 폴더의 세션을 열어 주세요.":
     "No project folder can be started from this phone. Open a session in that folder on the Mac first.",
@@ -869,8 +869,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "{0}개 항목": "{0} items",
   "{0}개 더 보기": "Show {0} more",
   "프로젝트 {0}개 더 보기": "Show {0} more projects",
-  "Peacock이 도움이 되고 있다면 GitHub에서 별을 눌러 주세요. 계속 다듬는 데 큰 힘이 됩니다.":
-    "If Peacock is helping, a star on GitHub means a lot and keeps us improving it.",
+  "Themis가 도움이 되고 있다면 GitHub에서 별을 눌러 주세요. 계속 다듬는 데 큰 힘이 됩니다.":
+    "If Themis is helping, a star on GitHub means a lot and keeps us improving it.",
   "GitHub에서 별 주기": "Star on GitHub",
   "작업이 끝나거나 승인이 필요할 때 알림으로 알려 드릴까요?": "Want a notification when a task finishes or needs your approval?",
   "macOS가 알림 허용을 물으면 허용을 눌러 주세요.": "If macOS asks to allow notifications, choose Allow.",
@@ -882,15 +882,15 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "오류로 멈췄습니다": "Stopped with an error",
   "새 활동이 있습니다": "New activity",
   "눌러서 세션을 엽니다.": "Tap to open the session.",
-  "눌러서 Peacock을 엽니다.": "Tap to open Peacock.",
+  "눌러서 Themis를 엽니다.": "Tap to open Themis.",
   "알림을 받을 서비스 워커를 준비하지 못했습니다.": "Could not get the service worker ready for notifications.",
   "호스트가 알림 키를 보내지 않았습니다.": "The host did not send a notification key.",
-  "알림이 차단되어 있습니다. 기기 설정에서 Peacock 알림을 허용해 주세요.":
-    "Notifications are blocked. Allow notifications for Peacock in the device settings.",
+  "알림이 차단되어 있습니다. 기기 설정에서 Themis 알림을 허용해 주세요.":
+    "Notifications are blocked. Allow notifications for Themis in the device settings.",
   "알림을 허용하지 않아 켜지 않았습니다.": "Notifications were not allowed, so they stay off.",
   "알림을 끄지 못했습니다: {0}": "Couldn't turn off notifications: {0}",
   "Safari나 Chrome의 공유 메뉴에서 홈 화면에 추가한 뒤 그 아이콘으로 열면 알림을 받을 수 있습니다. 홈 화면 앱에서는 연결 코드로 한 번 더 연결해야 합니다.":
-    "To get notifications, choose Add to Home Screen from the Share menu in Safari or Chrome, then open Peacock from that icon. The home-screen app needs to be connected once more with a connection code.",
+    "To get notifications, choose Add to Home Screen from the Share menu in Safari or Chrome, then open Themis from that icon. The home-screen app needs to be connected once more with a connection code.",
   "이 iOS 버전에서는 알림을 받을 수 없습니다. iOS 16.4 이상이 필요합니다.":
     "This iOS version cannot receive notifications. iOS 16.4 or later is required.",
   "이 브라우저에서는 알림을 받을 수 없습니다.": "This browser cannot receive notifications.",
@@ -928,7 +928,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "검증 기록": "Verified",
   "스토리 {0}개 더 있음": "{0} more stories",
   "Dock 배지": "Dock badge",
-  "Peacock 버전": "Peacock version",
+  "Themis 버전": "Themis version",
   "{0} · 아직 확인하지 않았습니다": "{0} · Not checked yet",
   "{0} · 확인할 수 없음": "{0} · Cannot check",
   "지금 확인": "Check now",
@@ -1006,8 +1006,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "빠른 입력": "Quick input",
   "무엇을 할까요? Enter를 누르면 새 세션 창이 열립니다.": "What do you need? Press Enter to open it as a new session.",
   "캡처 빼기": "Remove capture",
-  "화면을 캡처하려면 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록에서 Peacock을 켜 주세요. 켠 뒤에는 Peacock을 다시 열어야 할 수 있습니다.":
-    "To capture the screen, turn on Peacock in System Settings > Privacy & Security > Screen Recording. You may need to reopen Peacock afterwards.",
+  "화면을 캡처하려면 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록에서 Themis를 켜 주세요. 켠 뒤에는 Themis를 다시 열어야 할 수 있습니다.":
+    "To capture the screen, turn on Themis in System Settings > Privacy & Security > Screen Recording. You may need to reopen Themis afterwards.",
   프로젝트: "Project",
   "프로젝트 없음": "No project",
   "화면 캡처 첨부": "Attach a screen capture",
@@ -1080,13 +1080,13 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "다른 AI 고르기": "Choose a different AI",
   준비됐습니다: "You're all set",
   "{0} 추천 모델로 설정했습니다. 작업할 폴더를 고르고 첫 대화를 시작하세요.":
-    "Peacock now uses the recommended model for {0}. Choose a folder to work in and start your first conversation.",
+    "Themis now uses the recommended model for {0}. Choose a folder to work in and start your first conversation.",
   "첫 대화 시작": "Start your first conversation",
   "나중에 직접 설정할게요": "I'll set it up myself later",
   "{0}에 로그인했습니다. 모델 선택에서 이 제공자의 모델을 고를 수 있습니다.":
     "Signed in to {0}. You can pick this provider's models in the model picker.",
   "{0} 추천 모델로 설정했습니다.":
-    "Peacock now uses the recommended model for {0}.",
+    "Themis now uses the recommended model for {0}.",
   "AI 로그인": "Sign in to AI",
   "AI 로그인 / 제공자 추가": "AI sign-in / add a provider",
   "AI 모델 가용성": "AI model availability",
@@ -1441,7 +1441,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "새 세션을 새 worktree에서 시작": "Start new sessions in a new worktree",
   "⌘T와 새 세션이 이 프로젝트의 별도 worktree에서 시작합니다. 새 세션 창에서는 바꿀 수 있습니다.": "⌘T and new sessions start in a separate worktree of this project. The new session window lets you change it.",
   "setup 스크립트": "Setup script",
-  "새 worktree를 만든 직후 그 폴더에서 /bin/sh로 실행합니다. PEACOCK_ROOT_PATH, PEACOCK_WORKTREE_PATH, PEACOCK_WORKTREE_BRANCH를 쓸 수 있고, 실패해도 세션은 열립니다.": "Runs with /bin/sh in the folder right after a new worktree is made. PEACOCK_ROOT_PATH, PEACOCK_WORKTREE_PATH and PEACOCK_WORKTREE_BRANCH are available, and the session opens even if it fails.",
+  "새 worktree를 만든 직후 그 폴더에서 /bin/sh로 실행합니다. THEMIS_ROOT_PATH, THEMIS_WORKTREE_PATH, THEMIS_WORKTREE_BRANCH를 쓸 수 있고, 실패해도 세션은 열립니다.": "Runs with /bin/sh in the folder right after a new worktree is made. THEMIS_ROOT_PATH, THEMIS_WORKTREE_PATH and THEMIS_WORKTREE_BRANCH are available, and the session opens even if it fails.",
   "예: npm ci": "e.g. npm ci",
   "복사할 파일": "Files to copy",
   "저장소가 추적하지 않는 파일(.env 등)을 프로젝트 폴더에서 새 worktree로 복사합니다. 한 줄에 하나, 프로젝트 폴더 기준 상대 경로입니다. 이미 있거나 Git이 추적하는 파일은 건너뜁니다.": "Copies files the repository does not track (such as .env) from the project folder into a new worktree. One per line, relative to the project folder. Files that already exist or that Git tracks are skipped.",
@@ -1658,7 +1658,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "일시정지 · GitHub CLI(gh)를 찾을 수 없습니다": "Paused · GitHub CLI (gh) not found",
   "지켜보는 중": "Watching",
   "지켜보는 중 · 첫 확인 전": "Watching · not checked yet",
-  "이 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. 알림 방식은 감시 목록에서 바꿉니다. Peacock이 꺼져 있으면 감시하지 않습니다.": "Checks this PR for CI failures and new reviews once an hour, notifies you, and lists them under “Found” in the Inbox. Change how you are told in the watch list. Nothing is watched while Peacock is closed.",
+  "이 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. 알림 방식은 감시 목록에서 바꿉니다. Themis가 꺼져 있으면 감시하지 않습니다.": "Checks this PR for CI failures and new reviews once an hour, notifies you, and lists them under “Found” in the Inbox. Change how you are told in the watch list. Nothing is watched while Themis is closed.",
   "설정 › 일반에서 PR 지켜보기를 켜야 합니다.": "Turn on PR watching in Settings › General first.",
   "지켜보기": "Watch",
   "감시 일시정지": "Watch paused",
@@ -1689,9 +1689,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "찾아온 것": "Found",
   "PR 지켜보기가 꺼져 있습니다. 설정 › 일반에서 켭니다.": "PR watching is off. Turn it on in Settings › General.",
   "지켜보는 PR": "Watched PRs",
-  "Peacock이 꺼져 있으면 감시하지 않습니다.": "Nothing is watched while Peacock is closed.",
+  "Themis가 꺼져 있으면 감시하지 않습니다.": "Nothing is watched while Themis is closed.",
   "PR 지켜보기": "PR watching",
-  "Peacock이 켜져 있는 동안만 확인합니다. 앱이 꺼져 있으면 감시하지 않습니다.": "Checks only while Peacock is running. Nothing is watched while the app is closed.",
+  "Themis가 켜져 있는 동안만 확인합니다. 앱이 꺼져 있으면 감시하지 않습니다.": "Checks only while Themis is running. Nothing is watched while the app is closed.",
   "PR 지켜보기 켜기": "Watch pull requests",
   "diff 패널에서 지켜보기로 고른 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. Dock 배지에는 세지 않습니다.": "Checks the PRs you chose to watch in the diff panel for CI failures and new reviews once an hour, tells you, and lists them under “Found” in the Inbox. They are not counted in the Dock badge.",
   "일시정지됨": "Paused",
@@ -1816,7 +1816,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "상대 컴퓨터 화면에 같은 코드가 보이는지 확인하세요.": "Check that the other computer shows the same code.",
   "연결 링크 복사 (데스크톱)": "Copy connection link (desktop)",
   "웹 연결 링크 복사": "Copy web connection link",
-  "상대 컴퓨터의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.": "On the other computer, open Peacock › Settings › Devices › + Add device › Other computers › Connect to another computer, then enter this code or paste the connection link.",
+  "상대 컴퓨터의 Themis에서 설정 › 기기 연결 › + 기기 추가 › 다른 컴퓨터 › 다른 컴퓨터에 연결을 고르고, 이 코드를 입력하거나 연결 링크를 붙여넣으세요.": "On the other computer, open Themis › Settings › Devices › + Add device › Other computers › Connect to another computer, then enter this code or paste the connection link.",
   "기기 연결 설정": "Devices settings",
   "기기 연결은 데스크톱 앱에서만 설정할 수 있습니다.": "Devices can only be set up in the desktop app.",
   "휴대폰에서 이 컴퓨터 터미널 허용":
@@ -1935,7 +1935,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "중계 서버 주소 없음": "No relay server address",
   "켜짐 · 중계 서버 주소가 없어 기다리는 중": "On · waiting for a relay server address",
   "예전 기본 중계 서버(공용)를 더 쓰지 않아 접속 허용을 껐습니다. 중계 서버 주소를 넣고 다시 켜 주세요.":
-    "Peacock no longer uses the old default relay server (shared), so it turned off access to this Mac. Enter a relay server address and turn it back on.",
+    "Themis no longer uses the old default relay server (shared), so it turned off access to this Mac. Enter a relay server address and turn it back on.",
   "접속 허용 꺼짐": "Access off",
   "중계 서버 연결 오류": "Relay server error",
   "중계 서버에 연결 중": "Connecting to the relay server",
@@ -1970,7 +1970,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "기본 중계 서버": "Default relay server",
   "아직 설정 안 됨": "Not set up yet",
   "연결 코드를 입력하거나 QR을 스캔하세요.": "Enter the connection code or scan the QR code.",
-  "Mac의 Peacock에서 설정 › 기기 연결 › + 기기 추가 › 휴대폰을 열고, 표시된 연결 코드를 입력하세요. QR을 스캔하면 코드가 자동으로 채워집니다.": "On your Mac, open Peacock › Settings › Devices › + Add device › Phone and enter the code shown. Scanning the QR code fills it in for you.",
+  "Mac의 Themis에서 설정 › 기기 연결 › + 기기 추가 › 휴대폰을 열고, 표시된 연결 코드를 입력하세요. QR을 스캔하면 코드가 자동으로 채워집니다.": "On your Mac, open Themis › Settings › Devices › + Add device › Phone and enter the code shown. Scanning the QR code fills it in for you.",
   "휴대폰과 다른 컴퓨터를 이 Mac에 연결합니다": "Connect phones and other computers to this Mac",
   "중계 서버 주소를 먼저 입력해 주세요.": "Enter a relay server address first.",
   "CLI 에이전트와 셸 화면의 렌더러, 테마, 글꼴 크기를 설정합니다. 바꾸면 바로 적용됩니다.":

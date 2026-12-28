@@ -70,7 +70,7 @@ async function scenario(busyMs: number, ackDuringRender: false | "microtask" | "
     global: composerQueue(sessionId).map((entry) => ({ id: entry.id, sending: entry.sending })),
     chips: node.querySelectorAll(".composer-queue-item").length,
     disabledButtons: node.querySelectorAll(".composer-queue-item button:disabled").length,
-    stored: window.localStorage.getItem("peacock.composer.queue." + encodeURIComponent(sessionId)),
+    stored: window.localStorage.getItem("themis.composer.queue." + encodeURIComponent(sessionId)),
     sends: send.mock.calls.length,
   };
   root.unmount();

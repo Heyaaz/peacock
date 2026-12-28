@@ -17,7 +17,7 @@ const EMULATED = new Set([
   "Target.createTarget",
 ]);
 
-export const PEACOCK_METHODS: ReadonlySet<string> = new Set(["Peacock.requestHelp", "Peacock.helpStatus"]);
+export const THEMIS_METHODS: ReadonlySet<string> = new Set(["Themis.requestHelp", "Themis.helpStatus"]);
 
 export const PAGE_METHODS: ReadonlySet<string> = new Set([
   "DOM.describeNode",
@@ -82,8 +82,8 @@ export const HUMAN_CONTROL_CODE = -32010;
 export const personHolds = (): CdpError =>
   new CdpError(
     HUMAN_CONTROL_CODE,
-    "A person is controlling this browser pane. Wait for Peacock.controlChanged with control \"agent\" " +
-      "(or poll Peacock.helpStatus), then attach again.",
+    "A person is controlling this browser pane. Wait for Themis.controlChanged with control \"agent\" " +
+      "(or poll Themis.helpStatus), then attach again.",
   );
 
 const webPage = (url: unknown): boolean => {
@@ -101,7 +101,7 @@ export function routeOf(
   params: Record<string, unknown>,
   onPage: boolean,
 ): "emulate" | "forward" | CdpError {
-  if (method.startsWith("Peacock.")) return PEACOCK_METHODS.has(method) ? "emulate" : notFound(method);
+  if (method.startsWith("Themis.")) return THEMIS_METHODS.has(method) ? "emulate" : notFound(method);
   if (!onPage) return EMULATED.has(method) ? "emulate" : notFound(method);
   if (method === "Page.close") return "emulate";
   if (!PAGE_METHODS.has(method)) return notFound(method);

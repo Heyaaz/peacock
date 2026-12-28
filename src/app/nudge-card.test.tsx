@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NudgeCard } from "./nudge-card";
-import { PEACOCK_REPO_URL, STAR_ON_GITHUB } from "./nudge-rules";
+import { THEMIS_REPO_URL, STAR_ON_GITHUB } from "./nudge-rules";
 import {
   forgetNudgeState,
   getNudgeSnapshot,
@@ -75,7 +75,7 @@ describe("NudgeCard", () => {
     await act(async () => armTheStarNudge());
 
     const link = host!.querySelector<HTMLAnchorElement>(".nudge-card__action")!;
-    expect(link.href).toBe(PEACOCK_REPO_URL);
+    expect(link.href).toBe(THEMIS_REPO_URL);
     expect(link.target).toBe("_blank");
     expect(link.rel).toContain("noreferrer");
     link.addEventListener("click", (event) => event.preventDefault());

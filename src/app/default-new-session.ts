@@ -7,7 +7,7 @@ export function autoWorktreeBranch(now: number = Date.now(), random: () => numbe
   const salt = Math.floor(random() * 36 ** 4)
     .toString(36)
     .padStart(4, "0");
-  return `peacock/${now.toString(36)}-${salt}`;
+  return `themis/${now.toString(36)}-${salt}`;
 }
 
 export function defaultSessionInput(input: {

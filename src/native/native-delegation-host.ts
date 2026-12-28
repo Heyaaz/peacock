@@ -154,7 +154,7 @@ function issuedServer(value: unknown): AcpMcpServer {
   )
     throw new Error("The delegation server description is invalid");
   return {
-    name: "peacock",
+    name: "themis",
     command: issued.command,
     args: issued.args,
     env: Object.entries(issued.env).map(([name, entry]) => ({ name, value: String(entry) })),

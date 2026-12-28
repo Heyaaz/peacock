@@ -12,7 +12,7 @@ use tauri::{
 
 pub const MAIN_WINDOW: &str = "main";
 pub const DESKTOP_EVENT: &str = "native:desktop";
-const TRAY_ID: &str = "peacock-status";
+const TRAY_ID: &str = "themis-status";
 const PENDING_LIMIT: usize = 50;
 const SESSION_SLOTS: usize = 9;
 const MENU_NEW_SESSION: &str = "desktop:new-session";
@@ -21,8 +21,8 @@ const MENU_CYCLE_EFFORT: &str = "desktop:cycle-effort";
 const MENU_ABORT_RUN: &str = "desktop:abort-run";
 const TRAY_SESSION_PREFIX: &str = "tray:session:";
 const TRAY_OPEN_APP: &str = "tray:open-app";
-const DEEP_LINK_SCHEMES: [&str; 2] = ["peacock", "gajae"];
-const TRAY_ICON: &[u8] = include_bytes!("../../src/assets/peacock-menubar-Template@2x.png");
+const DEEP_LINK_SCHEMES: [&str; 3] = ["themis", "peacock", "gajae"];
+const TRAY_ICON: &[u8] = include_bytes!("../../src/assets/themis-menubar-Template@2x.png");
 
 #[derive(Default)]
 pub struct LifecycleState {
@@ -201,7 +201,7 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&cycle_effort)
         .item(&abort_run)
         .build()?;
-    let app_menu = SubmenuBuilder::new(app, "Peacock")
+    let app_menu = SubmenuBuilder::new(app, "Themis")
         .about(None)
         .separator()
         .services()
@@ -590,13 +590,13 @@ mod tests {
     #[test]
     fn only_bundled_executables_count_as_packaged() {
         assert!(executable_in_app_bundle(std::path::Path::new(
-            "/Applications/Peacock.app/Contents/MacOS/peacock"
+            "/Applications/Themis.app/Contents/MacOS/themis"
         )));
         assert!(!executable_in_app_bundle(std::path::Path::new(
-            "/Users/me/pro/peacock/src-tauri/target/debug/peacock"
+            "/Users/me/pro/themis/src-tauri/target/debug/themis"
         )));
         assert!(!executable_in_app_bundle(std::path::Path::new(
-            "/Applications/Peacock.app/Contents/Resources/peacock"
+            "/Applications/Themis.app/Contents/Resources/themis"
         )));
     }
 
@@ -632,19 +632,20 @@ mod tests {
 
     #[test]
     fn deep_links_are_limited_to_known_schemes() {
-        assert!(is_deep_link("peacock://new?prompt=hi"));
+        assert!(is_deep_link("themis://new?prompt=hi"));
         assert!(is_deep_link("gajae://session/abc"));
+        assert!(is_deep_link("peacock://session/abc"));
         assert!(!is_deep_link("https://example.com"));
-        assert!(!is_deep_link("peacock:new"));
+        assert!(!is_deep_link("themis:new"));
         let args = vec![
-            "/Applications/Peacock.app/Contents/MacOS/peacock".to_string(),
-            "peacock://session/1".to_string(),
+            "/Applications/Themis.app/Contents/MacOS/themis".to_string(),
+            "themis://session/1".to_string(),
             "--flag".to_string(),
             "gajae://new".to_string(),
         ];
         assert_eq!(
             deep_links_in_args(&args),
-            vec!["peacock://session/1".to_string(), "gajae://new".to_string()]
+            vec!["themis://session/1".to_string(), "gajae://new".to_string()]
         );
     }
 
@@ -664,7 +665,7 @@ mod tests {
                 {"kind": "heading", "label": "확인 필요"},
                 {"kind": "session", "label": "작업", "sessionId": "s1"},
                 {"kind": "separator"},
-                {"kind": "open-app", "label": "Peacock 열기"},
+                {"kind": "open-app", "label": "Themis 열기"},
             ],
         }))
         .unwrap();
@@ -701,9 +702,9 @@ mod tests {
     fn pending_events_wait_for_the_renderer() {
         let state = LifecycleState::default();
         assert!(!state.renderer_ready.load(Ordering::SeqCst));
-        lock(&state.pending).push(deep_link_event("peacock://new"));
+        lock(&state.pending).push(deep_link_event("themis://new"));
         let drained = std::mem::take(&mut *lock(&state.pending));
-        assert_eq!(drained, vec![json!({"type": "deepLink", "url": "peacock://new"})]);
+        assert_eq!(drained, vec![json!({"type": "deepLink", "url": "themis://new"})]);
         assert_eq!(inbox_event()["shortcut"]["type"], "inbox");
         assert_eq!(browser_event()["shortcut"]["type"], "browser");
     }

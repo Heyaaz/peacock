@@ -70,7 +70,7 @@ describe("terminal appearance preferences (B-2)", () => {
     expect(dark.id).toBe("ghostty-dark");
     expect(dark.isLight).toBe(false);
     expect(dark.background).toBe("#282c34");
-    expect(light.id).toBe("peacock-light");
+    expect(light.id).toBe("themis-light");
     expect(light.isLight).toBe(true);
     expect(light.background).toBe("#f7f8fa");
   });
@@ -85,8 +85,12 @@ describe("terminal appearance preferences (B-2)", () => {
     expect(frost.ghostty.palette[15]).not.toBe(0xffffff);
     expect(resolveTerminalTheme("auto", "dark", "midnight").id).toBe("midnight");
     expect(resolveTerminalTheme("auto", "dark", "midnight").isLight).toBe(false);
-    expect(resolveTerminalTheme("auto", "light").id).toBe("peacock-light");
+    expect(resolveTerminalTheme("auto", "light").id).toBe("themis-light");
     expect(resolveTerminalTheme("auto", "dark").id).toBe("ghostty-dark");
+  });
+
+  it("keeps a light preset saved under its old name", () => {
+    expect(sanitizeTerminalAppearance({ themePreset: "peacock-light" }).themePreset).toBe("themis-light");
   });
 
   it("clamps and persists font size zoom, line height, and padding", () => {

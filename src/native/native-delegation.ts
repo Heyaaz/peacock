@@ -283,7 +283,7 @@ export function createNativeDelegationGit(
   const entries = (text: string): string[] => text.split("\0").filter((entry) => entry.length > 0);
   return {
     createWorktree: async ({ id, workspace, baseRef }) => {
-      const branch = `peacock/delegate-${id}`;
+      const branch = `themis/delegate-${id}`;
       if (baseRef) {
         const root = (await git(["rev-parse", "--show-toplevel"], workspace)).trim();
         await git(["branch", branch, baseRef], root);
@@ -517,7 +517,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
           .filter((record): record is DelegationRecord => !!record && isDelegationUnreceived(record));
         const finished = wakeList(targets);
         if (finished) {
-          const text = hostFormat("[Peacock] 맡긴 위임이 끝났습니다: {0}. wait 도구로 결과를 받으세요.", [finished]);
+          const text = hostFormat("[Themis] 맡긴 위임이 끝났습니다: {0}. wait 도구로 결과를 받으세요.", [finished]);
           try {
             outcome = await host.wake(conductorSessionId, text);
           } catch {

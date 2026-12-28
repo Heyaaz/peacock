@@ -15,7 +15,7 @@
 import type { ImageAttachment } from "../../shared/agent-contract";
 import type { PendingRequest } from "../composer-utils";
 
-export const COMPOSER_QUEUE_KEY_PREFIX = "peacock.composer.queue.";
+export const COMPOSER_QUEUE_KEY_PREFIX = "themis.composer.queue.";
 export const COMPOSER_QUEUE_MAX_CHARS = 1_000_000;
 
 type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;

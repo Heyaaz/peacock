@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const port = process.env.CLIP_PORT ?? "5198";
 const outDir = process.env.CLIP_OUT ?? join(root, "docs", "media");
-const workDir = process.env.CLIP_WORK ?? join(tmpdir(), "peacock-readme-clips");
+const workDir = process.env.CLIP_WORK ?? join(tmpdir(), "themis-readme-clips");
 const ffmpeg = process.env.FFMPEG ?? "ffmpeg";
 const WIDTH = 1200;
 const HEIGHT = 713;

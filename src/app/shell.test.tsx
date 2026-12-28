@@ -748,7 +748,7 @@ describe("the sidebar's layout", () => {
   });
 
   it("comes back the way it was left: collapsed and at the width that was kept", () => {
-    stubStorage({ "peacock.sidebarOpen": "collapsed", "peacock.sidebarWidth": "344" });
+    stubStorage({ "themis.sidebarOpen": "collapsed", "themis.sidebarWidth": "344" });
     const markup = renderApp();
     expect(markup).toContain("is-sidebar-collapsed");
     expect(markup).toContain("sidebar-reveal");
@@ -775,7 +775,7 @@ describe("the sidebar's layout", () => {
   });
 
   it("draws the button that brings the sidebar back after the header too", async () => {
-    stubStorage({ "peacock.sidebarOpen": "collapsed" });
+    stubStorage({ "themis.sidebarOpen": "collapsed" });
     const markup = await openConversation();
     expect(markup).toContain("chat-header");
     expect(markup.indexOf("sidebar-reveal")).toBeGreaterThan(markup.lastIndexOf("chat-header"));
@@ -868,7 +868,7 @@ describe("where the notices are drawn", () => {
   });
 
   it("shows what only says something is not offered here as an announcement, not a red error", async () => {
-    const markup = await failFork("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+    const markup = await failFork("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.");
     expect(markup).toContain('role="status"');
     expect(markup).toContain("app-toast--info");
     expect(markup).not.toContain('role="alert"');

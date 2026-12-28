@@ -94,7 +94,7 @@ describe("native remote terminal bridge", () => {
     expect(started).toMatchObject({ id: created.sessionId, backend: "hc", remote: true });
     expect(hc.call).toHaveBeenCalledWith(
       "terminal.run",
-      expect.objectContaining({ labels: { "peacock.session": created.sessionId } }),
+      expect.objectContaining({ labels: { "themis.session": created.sessionId } }),
     );
     expect(hc.open).toHaveBeenCalledWith(
       "terminal.attach",

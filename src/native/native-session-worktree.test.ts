@@ -4,7 +4,7 @@ import {
   SessionWorktreeRemoval,
   delegationWorktreeRemains,
   discardNativeSessionWorktree,
-  isPeacockWorktree,
+  isThemisWorktree,
   planWorktreeRemoval,
   usesWorktree,
   worktreeRemovalConfirmation,
@@ -14,7 +14,7 @@ import {
 const WORKTREE: ManagedWorktree = {
   sourceWorkspace: "/repo",
   path: "/repo.gajae-worktrees/a",
-  branch: "peacock/a",
+  branch: "themis/a",
   managed: true,
   createdBranch: true,
 };
@@ -26,7 +26,7 @@ const LISTING = [
   "",
   "worktree /repo.gajae-worktrees/a",
   "HEAD 2222",
-  "branch refs/heads/peacock/a",
+  "branch refs/heads/themis/a",
   "",
 ].join("\n");
 
@@ -59,13 +59,13 @@ describe("native session worktree removal", () => {
       sourceWorkspace: "/repo",
       uncommittedFiles: 2,
       detachedCommits: 0,
-      branch: { name: "peacock/a", unpushedCommits: 3 },
+      branch: { name: "themis/a", unpushedCommits: 3 },
     });
     expect(worktreeRemovalConfirmation(plan!)).toEqual({
       message: "이 세션의 worktree도 지울까요?",
       detail: [
         "worktree 삭제: /repo.gajae-worktrees/a (커밋하지 않은 변경 2개가 사라집니다)",
-        "브랜치 삭제: peacock/a (push하지 않은 커밋 3개가 사라집니다)",
+        "브랜치 삭제: themis/a (push하지 않은 커밋 3개가 사라집니다)",
         "",
         "세션은 지우기로 했습니다. 남겨 두기를 고르면 worktree와 브랜치는 그대로 둡니다.",
       ].join("\n"),
@@ -102,7 +102,7 @@ describe("native session worktree removal", () => {
     const names = ["a", "b", "c"];
     const listing = [
       "worktree /repo\nHEAD 1111\nbranch refs/heads/main\n",
-      ...names.map((name) => `worktree /repo.gajae-worktrees/${name}\nHEAD 2222\nbranch refs/heads/peacock/${name}\n`),
+      ...names.map((name) => `worktree /repo.gajae-worktrees/${name}\nHEAD 2222\nbranch refs/heads/themis/${name}\n`),
     ].join("\n");
     const running = { remove: 0, branch: 0 };
     const most = { remove: 0, branch: 0 };
@@ -114,14 +114,14 @@ describe("native session worktree removal", () => {
       most[kind] = Math.max(most[kind], running[kind]);
       await new Promise((resolve) => setTimeout(resolve, 5));
       running[kind] -= 1;
-      if (kind === "branch" && args[2] === "peacock/b") throw new Error("busy");
+      if (kind === "branch" && args[2] === "themis/b") throw new Error("busy");
       return "";
     };
     const sessions = names.map((name) =>
       session(name, `/repo.gajae-worktrees/${name}`, {
         ...WORKTREE,
         path: `/repo.gajae-worktrees/${name}`,
-        branch: `peacock/${name}`,
+        branch: `themis/${name}`,
       }),
     );
     const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, git, confirm: async () => false });
@@ -143,7 +143,7 @@ describe("native session worktree removal", () => {
       return calls.filter((call) => /aside|worktree remove|prune|branch -D/u.test(call));
     };
     const remove = "/repo worktree remove --force /repo.gajae-worktrees/a";
-    const branch = "/repo branch -D peacock/a";
+    const branch = "/repo branch -D themis/a";
     expect(await run("preserved", async () => undefined)).toEqual(["aside /repo.gajae-worktrees/a", remove, branch]);
     expect(await run("untouched", async () => undefined)).toEqual([remove, branch]);
     const refused = async () => {
@@ -172,27 +172,27 @@ describe("native session worktree removal", () => {
     const sessions = [session("s1", WORKTREE.path, WORKTREE)];
     const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, git, confirm: async () => false });
     expect(await removal.removeDelegation("s1", () => "preserved")).toBe("removed");
-    expect(calls.slice(-2)).toEqual(["/repo worktree prune", "/repo branch -D peacock/a"]);
+    expect(calls.slice(-2)).toEqual(["/repo worktree prune", "/repo branch -D themis/a"]);
   });
 
   it("tells whether a delegation left a worktree or a branch behind", async () => {
     const proof = { workspace: WORKTREE.path, repository: "/repo", branch: WORKTREE.branch };
     const list = "/repo worktree list --porcelain";
-    const refs = "/repo for-each-ref --format=%(refname) refs/heads/peacock/a";
+    const refs = "/repo for-each-ref --format=%(refname) refs/heads/themis/a";
     const remains = (overrides: Record<string, string | Error>) =>
       delegationWorktreeRemains(fakeGit(overrides).git, proof);
     const main = "worktree /repo\nHEAD 1111\nbranch refs/heads/main\n";
     expect(await remains({})).toBe(true);
     expect(await remains({ [list]: main })).toBe(false);
-    expect(await remains({ [list]: main, [refs]: "refs/heads/peacock/a\n" })).toBe(true);
+    expect(await remains({ [list]: main, [refs]: "refs/heads/themis/a\n" })).toBe(true);
     expect(await remains({ [list]: `${LISTING.trimEnd()}\nprunable gitdir file points to non-existent location\n` })).toBe(false);
     await expect(remains({ [list]: new Error("not a repository") })).rejects.toThrow("not a repository");
   });
 
-  it("only treats folders beside the repository as Peacock worktrees", () => {
-    expect(isPeacockWorktree(WORKTREE)).toBe(true);
-    expect(isPeacockWorktree({ sourceWorkspace: "/repo", path: "/elsewhere/a" })).toBe(false);
-    expect(isPeacockWorktree({ sourceWorkspace: "/repo", path: "/repo.gajae-worktrees/a/../b" })).toBe(true);
+  it("only treats folders beside the repository as Themis worktrees", () => {
+    expect(isThemisWorktree(WORKTREE)).toBe(true);
+    expect(isThemisWorktree({ sourceWorkspace: "/repo", path: "/elsewhere/a" })).toBe(false);
+    expect(isThemisWorktree({ sourceWorkspace: "/repo", path: "/repo.gajae-worktrees/a/../b" })).toBe(true);
     expect(usesWorktree(session("x", "/repo.gajae-worktrees/a/sub"), WORKTREE.path)).toBe(true);
     expect(usesWorktree(session("x", "/repo.gajae-worktrees/ab"), WORKTREE.path)).toBe(false);
   });
@@ -205,12 +205,12 @@ describe("native session worktree removal", () => {
     await removal.remember("s1");
     const decision = await removal.decide("s1");
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(decision?.plan.branch?.name).toBe("peacock/a");
+    expect(decision?.plan.branch?.name).toBe("themis/a");
     sessions = [];
     expect(await removal.run(decision!)).toEqual({ status: "removed" });
     expect(calls).toContain("/repo worktree remove --force /repo.gajae-worktrees/a");
     expect(calls).not.toContain("/repo worktree prune");
-    expect(calls).toContain("/repo branch -D peacock/a");
+    expect(calls).toContain("/repo branch -D themis/a");
     sessions = [session("s2", "/repo.gajae-worktrees/a")];
     expect(await removal.run(decision!)).toEqual({ status: "kept", reason: "shared" });
   });
@@ -272,7 +272,7 @@ describe("native session worktree removal", () => {
         "",
         `worktree ${WORKTREE.path}`,
         "HEAD 222",
-        "branch refs/heads/peacock/a",
+        "branch refs/heads/themis/a",
         "locked",
         "",
       ].join("\n"),
@@ -300,18 +300,18 @@ describe("native session worktree removal", () => {
   });
 
   it("reports a branch it could not delete after removing the worktree", async () => {
-    const { git } = fakeGit({ "/repo branch -D peacock/a": new Error("not fully merged") });
+    const { git } = fakeGit({ "/repo branch -D themis/a": new Error("not fully merged") });
     const sessions = [session("s1", WORKTREE.path, WORKTREE)];
     const removal = new SessionWorktreeRemoval({ listSessions: async () => sessions, confirm: async () => true, git });
     const decision = await removal.decide("s1");
     sessions.length = 0;
-    expect(await removal.run(decision!)).toEqual({ status: "removed", branchKept: "peacock/a", detail: "not fully merged" });
+    expect(await removal.run(decision!)).toEqual({ status: "removed", branchKept: "themis/a", detail: "not fully merged" });
   });
 
   it("discards a just-created worktree and only deletes a branch it created", async () => {
     const { git, calls } = fakeGit();
     await discardNativeSessionWorktree({ worktree: WORKTREE, branchExisted: false }, git);
-    expect(calls).toEqual(["/repo worktree remove --force /repo.gajae-worktrees/a", "/repo branch -D peacock/a"]);
+    expect(calls).toEqual(["/repo worktree remove --force /repo.gajae-worktrees/a", "/repo branch -D themis/a"]);
     calls.length = 0;
     await discardNativeSessionWorktree({ worktree: WORKTREE, branchExisted: true }, git);
     expect(calls).toEqual(["/repo worktree remove --force /repo.gajae-worktrees/a"]);

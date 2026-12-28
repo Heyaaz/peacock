@@ -17,13 +17,13 @@ describe("how long a notice stays", () => {
   });
 });
 
-const DESKTOP_ONLY = "이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.";
+const DESKTOP_ONLY = "이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.";
 
 describe("an error that only says something is not offered here", () => {
   it("is told by its words, in either language", () => {
     expect(isAdvisoryMessage(DESKTOP_ONLY)).toBe(true);
     setLanguageMode("en");
-    expect(isAdvisoryMessage("This can only be done in the Peacock desktop app.")).toBe(true);
+    expect(isAdvisoryMessage("This can only be done in the Themis desktop app.")).toBe(true);
     expect(isAdvisoryMessage(DESKTOP_ONLY)).toBe(true);
   });
 
@@ -42,9 +42,9 @@ describe("an error that only says something is not offered here", () => {
   });
 
   it("leaves the announcement that is already up where it is, and does not count the error as shown", () => {
-    expect(routeAppMessages(DESKTOP_ONLY, "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.")).toEqual({
+    expect(routeAppMessages(DESKTOP_ONLY, "설정은 Themis 데스크톱 앱에서 열 수 있습니다.")).toEqual({
       error: "",
-      notice: "설정은 Peacock 데스크톱 앱에서 열 수 있습니다.",
+      notice: "설정은 Themis 데스크톱 앱에서 열 수 있습니다.",
       noticeIsError: false,
     });
     expect(routeAppMessages(DESKTOP_ONLY, "")).toMatchObject({ notice: DESKTOP_ONLY, noticeIsError: true });

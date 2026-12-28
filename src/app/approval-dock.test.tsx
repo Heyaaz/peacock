@@ -120,14 +120,14 @@ describe("approval dock", () => {
       pending: [bash(), bash({ id: "call-2", sessionId: "session-1" })],
       focusedId: "call-2",
       agentName: "Codex",
-      projectLabel: "peacock",
+      projectLabel: "themis",
       sessionTitle: "retry guard",
     });
     expect(container.querySelector(".approval-dock-heading > strong")?.textContent).toBe(
       "승인 대기 2개",
     );
     expect(container.querySelector(".approval-dock-context")?.textContent).toBe(
-      "Codex · peacock · retry guard",
+      "Codex · themis · retry guard",
     );
   });
 

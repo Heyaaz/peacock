@@ -4,9 +4,9 @@ pub(super) const HOST_READY_WAIT: Duration = Duration::from_secs(3);
 pub(super) const HOST_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const EXPIRED_ACK_MEMORY: usize = 32;
 const GENERATION_MAX_LEN: usize = 128;
-pub(super) const HOST_NOT_READY: &str = "The Peacock window is not ready yet";
-pub(super) const HOST_NOT_RESPONDING: &str = "The Peacock window is not responding";
-pub(super) const HOST_RELOADED: &str = "The Peacock window reloaded before it could answer";
+pub(super) const HOST_NOT_READY: &str = "The Themis window is not ready yet";
+pub(super) const HOST_NOT_RESPONDING: &str = "The Themis window is not responding";
+pub(super) const HOST_RELOADED: &str = "The Themis window reloaded before it could answer";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HostPhase {

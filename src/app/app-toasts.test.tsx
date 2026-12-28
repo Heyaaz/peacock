@@ -33,7 +33,7 @@ describe("the notices along the bottom of the window", () => {
     expect(error).toContain("세션을 지우지 못했습니다");
     expect(error).not.toContain("status");
 
-    const info = renderToStaticMarkup(createElement(AppToasts, props({ notice: "설정은 Peacock 데스크톱 앱에서 열 수 있습니다." })));
+    const info = renderToStaticMarkup(createElement(AppToasts, props({ notice: "설정은 Themis 데스크톱 앱에서 열 수 있습니다." })));
     expect(info).toContain('role="status"');
     expect(info).toContain("app-toast--info");
     expect(info).not.toContain('role="alert"');

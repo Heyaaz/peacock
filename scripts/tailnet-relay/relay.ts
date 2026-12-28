@@ -1,6 +1,6 @@
 /**
  * A self-hosted stand-in for the Doriterm E2EE relay, meant for one tailnet: it implements the
- * relay side of the contract exactly as far as Peacock's host uplink (electron/mesh/host-uplink.ts) and its remote
+ * relay side of the contract exactly as far as Themis's host uplink (electron/mesh/host-uplink.ts) and its remote
  * machine client (electron/mesh/remote-machine-manager.ts) use it.
  *
  * - /v1/host/<hostId> (WebSocket): the host's uplink. The relay sends a 32-byte challenge, checks the host's answer

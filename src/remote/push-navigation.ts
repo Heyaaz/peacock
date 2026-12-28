@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 
-export const OPEN_SESSION_MESSAGE = "peacock:open-session";
+export const OPEN_SESSION_MESSAGE = "themis:open-session";
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 

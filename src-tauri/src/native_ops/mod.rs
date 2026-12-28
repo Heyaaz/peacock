@@ -16,8 +16,8 @@ pub(super) const WORKSPACE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) const GH_READ_TIMEOUT: Duration = Duration::from_secs(25);
 pub(super) const GH_CREATE_TIMEOUT: Duration = Duration::from_secs(90);
 pub(super) const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
-pub(super) const MANAGED_WORKTREE_REQUIRED: &str = "Git mutation requires a managed Peacock worktree";
-pub(super) const MANAGED_PULL_REQUEST_REQUIRED: &str = "Pull requests require a managed Peacock worktree";
+pub(super) const MANAGED_WORKTREE_REQUIRED: &str = "Git mutation requires a managed Themis worktree";
+pub(super) const MANAGED_PULL_REQUEST_REQUIRED: &str = "Pull requests require a managed Themis worktree";
 pub(super) const DIFF_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const UNTRACKED_LIMIT: usize = 200;
 pub(super) const WORKSPACE_FILE_LIMIT: usize = 100_000;
@@ -128,7 +128,7 @@ impl Drop for SingleFlight {
 pub(super) fn app_data(app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
     if native_smoke_mode() {
-        let path = std::env::var_os("PEACOCK_NATIVE_SMOKE_DATA").map(PathBuf::from)
+        let path = std::env::var_os("THEMIS_NATIVE_SMOKE_DATA").map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_dir())
             .ok_or_else(|| "Smoke mode requires an isolated data directory".to_string())?;
         return Ok(path);
@@ -316,7 +316,7 @@ pub async fn native_reveal_data_folder(window: WebviewWindow, app: AppHandle) ->
 
 #[tauri::command]
 pub fn native_smoke_mode() -> bool {
-    cfg!(debug_assertions) && std::env::var("PEACOCK_NATIVE_SMOKE_URL").is_ok()
+    cfg!(debug_assertions) && std::env::var("THEMIS_NATIVE_SMOKE_URL").is_ok()
 }
 
 pub(super) async fn pasteboard_command(program: &str, input: Option<&str>) -> Result<String, String> {
@@ -839,7 +839,7 @@ pub(super) async fn native_save_pasted_image_impl(mime_type: String, data: Strin
     if bytes.len() > PASTE_IMAGE_MAX_BYTES {
         return Err("Pasted image is too large".into());
     }
-    let directory = std::env::temp_dir().join("peacock-paste");
+    let directory = std::env::temp_dir().join("themis-paste");
     create_private_directory_all(&directory)
         .map_err(|error| format!("create paste directory: {error}"))?;
     let stamp = SystemTime::now()

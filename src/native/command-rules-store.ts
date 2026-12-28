@@ -3,7 +3,7 @@ import { normalizeRulePrefix } from "../../shared/command-rules";
 import { parseWorktreeList } from "../../shared/repo-service-core";
 import { nativeRepoRun, nativeStoreRead, nativeStoreWrite } from "./native-bridge";
 
-const COMMAND_RULES_KEY = "peacock-native:command-rules";
+const COMMAND_RULES_KEY = "themis-native:command-rules";
 const COMMAND_RULES_FILE = "command-rules.json";
 const fallbackRaw = new Map<string, string>();
 

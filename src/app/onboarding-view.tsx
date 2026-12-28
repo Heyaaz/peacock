@@ -12,7 +12,7 @@ import {
 } from "../../shared/onboarding";
 import { t } from "../i18n";
 import { bytesPerSecond, timeLeftText, trackSpeed, type SpeedSample } from "./install-progress";
-import { PeacockMark, PeacockWordmark } from "./peacock-mark";
+import { ThemisMark, ThemisWordmark } from "./themis-mark";
 
 type Stage =
   | { stage: "agent"; agents: AgentAvailability[] | null; selected?: AgentKindId; busy: boolean; error?: string }
@@ -193,9 +193,9 @@ export function OnboardingView({
     <div className="onboarding" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <div className="onboarding-card">
         <span className="workspace-empty__mark">
-          <PeacockMark />
+          <ThemisMark />
         </span>
-        <PeacockWordmark className="onboarding-wordmark" />
+        <ThemisWordmark className="onboarding-wordmark" />
         {stage.stage === "agent" && (
           <>
             <h1 id="onboarding-title">{t("어떤 에이전트로 시작할까요?")}</h1>

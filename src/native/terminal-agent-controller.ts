@@ -2235,9 +2235,10 @@ export class TerminalAgentController {
     );
   }
 
-  private hookedArgv(argv: readonly string[]): boolean {
+  private hookedArgv(started: readonly string[]): boolean {
     const paths = this.hookPaths;
     if (!paths) return false;
+    const argv = started.map((arg) => arg.replaceAll("/dev.peacock.native/", "/dev.themis.native/"));
     const readSettings = `${paths.claudeSettingsPath.slice(0, paths.claudeSettingsPath.lastIndexOf("/") + 1)}claude-read-`;
     return (
       argv.some((arg) => arg.startsWith(readSettings)) ||
@@ -2449,7 +2450,7 @@ export class TerminalAgentController {
 
   private async managedRoot(sessionId: string): Promise<string> {
     const worktreePath = managedWorktreePath(this.gitRecord(sessionId));
-    if (!worktreePath) throw new Error("Git mutation requires a managed Peacock worktree");
+    if (!worktreePath) throw new Error("Git mutation requires a managed Themis worktree");
     const root = (await this.options.git.toplevel(worktreePath)).trim();
     if (resolvePosixPath(root) !== resolvePosixPath(worktreePath))
       throw new Error("Managed worktree path verification failed");
@@ -2458,7 +2459,7 @@ export class TerminalAgentController {
 
   private pullRequestWorktree(sessionId: string): string {
     const worktree = managedWorktreePath(this.gitRecord(sessionId));
-    if (!worktree) throw new Error("Pull requests require a managed Peacock worktree");
+    if (!worktree) throw new Error("Pull requests require a managed Themis worktree");
     return worktree;
   }
 

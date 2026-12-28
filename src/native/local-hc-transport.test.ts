@@ -190,7 +190,7 @@ describe("local hc transport", () => {
     const { connection } = fixture();
     const hello = await connection.hello();
     expect(hello.version).toBe("9.9.9");
-    expect(hello.core.id).toBe("peacock-local");
+    expect(hello.core.id).toBe("themis-local");
     expect(hello.methods).toEqual(expect.arrayContaining(["terminal.attach", "machine.exec"]));
     const listed = await connection.call("terminal.list", {});
     expect(listed.terminals).toEqual([]);

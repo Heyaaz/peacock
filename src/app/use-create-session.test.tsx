@@ -211,7 +211,7 @@ describe("useCreateSession", () => {
       expect(pending.current.has(draft!.id)).toBe(true);
       expect(onTerminalCreated).not.toHaveBeenCalled();
 
-      finish(real({ worktree: { sourceWorkspace: "/work/repo", path: "/work/repo.gajae-worktrees/a", branch: "peacock/a", managed: true } }));
+      finish(real({ worktree: { sourceWorkspace: "/work/repo", path: "/work/repo.gajae-worktrees/a", branch: "themis/a", managed: true } }));
       await running;
       expect(state.sessions.map((session) => session.id)).toEqual(["terminal-1"]);
       expect(state.selected).toBe("terminal-1");

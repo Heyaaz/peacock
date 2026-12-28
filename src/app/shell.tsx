@@ -1,5 +1,5 @@
 import type { RemoteMachineSummary } from "../../shared/mesh-ipc";
-import { PeacockMark, PeacockWordmark } from "./peacock-mark";
+import { ThemisMark, ThemisWordmark } from "./themis-mark";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import type {
   GoalOperation,
@@ -1568,7 +1568,7 @@ export default function App() {
   }, [backend]);
   const openHostSettings = useCallback(() => {
     if (backend.remoteAccess) {
-      setAppNotice(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
+      setAppNotice(t("설정은 Themis 데스크톱 앱에서 열 수 있습니다."));
       return;
     }
     setSettingsOpen(true);
@@ -2295,7 +2295,7 @@ export default function App() {
       {gjcOffline ? (
         <main className="workspace workspace--empty workspace--offline">
           <span className="workspace-empty__mark">
-            <PeacockMark />
+            <ThemisMark />
           </span>
           <h1>{t("GJC에 연결하지 못했습니다")}</h1>
           {connection.detail && <p className="workspace-offline__detail">{connection.detail}</p>}
@@ -2804,9 +2804,9 @@ export default function App() {
         >
           <div className="workspace-empty__room">
             <span className="workspace-empty__mark">
-              <PeacockMark />
+              <ThemisMark />
             </span>
-            <PeacockWordmark className="workspace-empty__wordmark" />
+            <ThemisWordmark className="workspace-empty__wordmark" />
             <h1>{t("무엇부터 할까요?")}</h1>
             <p className="workspace-empty__lede">
               {can.createSession ? t("에이전트를 고르면 새 세션 창이 열립니다.") : t("목록에서 세션을 골라 대화를 확인하세요.")}

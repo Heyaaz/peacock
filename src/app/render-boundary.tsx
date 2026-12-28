@@ -35,7 +35,7 @@ class Guard extends Component<GuardProps, GuardState> {
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo): void {
-    console.error("[peacock] a card failed to render:", this.props.name, error, info.componentStack);
+    console.error("[themis] a card failed to render:", this.props.name, error, info.componentStack);
   }
 
   render(): ReactNode {

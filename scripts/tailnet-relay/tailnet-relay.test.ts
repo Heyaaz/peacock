@@ -29,7 +29,7 @@ import {
   type UplinkState,
 } from "../../core/doriterm/relay-client/index.js";
 import { encodeFrame, FRAME_DATA, type HcTransport, makeFrameReader } from "../../core/herdr-core/connection.js";
-import { PeacockHostUplink } from "./host/host-uplink.js";
+import { ThemisHostUplink } from "./host/host-uplink.js";
 import { MeshStore } from "./host/mesh-store.js";
 import { RemoteMachineManager } from "./host/remote-machine-manager.js";
 import { startTailnetRelay } from "./relay.js";
@@ -581,24 +581,24 @@ function fakeHc(coreName: string, files: ReadonlyMap<string, Uint8Array>): HcTra
 }
 
 function tempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "peacock-tailnet-relay-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "themis-tailnet-relay-"));
   later(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
-describe("tailnet relay: Peacock hosts and remote machines", () => {
+describe("tailnet relay: Themis hosts and remote machines", () => {
   it("pairs Air and Pro both ways (link and code) and runs hc sessions in both directions at once", async () => {
     const quiet = (): void => {};
     const airStore = new MeshStore(tempDir());
     const proStore = new MeshStore(tempDir());
     const airFile = new Uint8Array(randomBytes(3 * 1024 * 1024 + 5));
     const proFile = new Uint8Array(randomBytes(2 * 1024 * 1024 + 9));
-    const airHost = new PeacockHostUplink({
+    const airHost = new ThemisHostUplink({
       store: airStore,
       openLocalHc: async () => fakeHc("air-core", new Map([["/Users/me/air.png", airFile]])),
       log: quiet,
     });
-    const proHost = new PeacockHostUplink({
+    const proHost = new ThemisHostUplink({
       store: proStore,
       openLocalHc: async () => fakeHc("pro-core", new Map([["/Users/me/pro.png", proFile]])),
       log: quiet,

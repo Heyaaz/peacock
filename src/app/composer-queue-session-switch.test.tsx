@@ -22,7 +22,7 @@ it("never writes one session's held queue under another session's key", async ()
   await wait(60);
   const seen: string[] = [];
   const unsubscribe = subscribeComposerQueue(b, () => {
-    seen.push(JSON.stringify(composerQueue(b).map((entry) => entry.id)) + " stored=" + String(window.localStorage.getItem("peacock.composer.queue." + encodeURIComponent(b)) !== null));
+    seen.push(JSON.stringify(composerQueue(b).map((entry) => entry.id)) + " stored=" + String(window.localStorage.getItem("themis.composer.queue." + encodeURIComponent(b)) !== null));
   });
   root.render(createElement(Composer, props(b) as never));
   await wait(60);

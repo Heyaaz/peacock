@@ -105,7 +105,7 @@ export function approvalAnswer(
   comment?: string,
   dialect: ApprovalDialect = "claude",
 ): string {
-  const declined = "The user declined this tool call in Peacock.";
+  const declined = "The user declined this tool call in Themis.";
   const deny =
     dialect === "codex"
       ? { behavior: "deny", message: comment || `${declined} Do not retry it; stop and wait for further instructions.` }

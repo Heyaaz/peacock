@@ -169,7 +169,7 @@ describe("tool view modes", () => {
 });
 
 describe("parseManagedWorktree", () => {
-  const whole = { sourceWorkspace: "/work/repo", path: "/work/repo.gajae-worktrees/a", branch: "peacock/a", managed: true };
+  const whole = { sourceWorkspace: "/work/repo", path: "/work/repo.gajae-worktrees/a", branch: "themis/a", managed: true };
 
   it("keeps a whole record, and nothing it was not given", () => {
     expect(parseManagedWorktree({ ...whole, extra: "x" })).toEqual(whole);

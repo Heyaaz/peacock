@@ -95,7 +95,8 @@ export function browserPush(): PushBrowser {
   };
 }
 
-export const PUSH_TEXT_MESSAGE = "peacock:push-text";
+export const PUSH_TEXT_MESSAGE = "themis:push-text";
+const OLD_PUSH_TEXT_MESSAGE = "peacock:push-text";
 
 export function pushNotificationText() {
   const open = t("눌러서 세션을 엽니다.");
@@ -103,12 +104,13 @@ export function pushNotificationText() {
     permission: { title: t("승인이 필요합니다"), body: open },
     completed: { title: t("응답이 끝났습니다"), body: open },
     failed: { title: t("오류로 멈췄습니다"), body: open },
-    activity: { title: t("새 활동이 있습니다"), body: t("눌러서 Peacock을 엽니다.") },
+    activity: { title: t("새 활동이 있습니다"), body: t("눌러서 Themis를 엽니다.") },
   };
 }
 
 export function sharePushText(registration: PushRegistrationHandle): void {
-  registration.active?.postMessage({ type: PUSH_TEXT_MESSAGE, text: pushNotificationText() });
+  const text = pushNotificationText();
+  for (const type of [PUSH_TEXT_MESSAGE, OLD_PUSH_TEXT_MESSAGE]) registration.active?.postMessage({ type, text });
 }
 
 export class PushPermissionError extends Error {

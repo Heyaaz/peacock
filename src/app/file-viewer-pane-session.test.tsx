@@ -23,7 +23,7 @@ function source(overrides: Partial<FileViewerSource> = {}): FileViewerSource & {
   readFile: ReturnType<typeof vi.fn>;
 } {
   return {
-    rootLabel: "peacock",
+    rootLabel: "themis",
     listFiles: vi.fn(async (directory: string) =>
       directory === ""
         ? { directory: "", entries: [{ name: "src", path: "src", kind: "directory" as const }, { name: "README.md", path: "README.md", kind: "file" as const }] }
@@ -58,11 +58,11 @@ describe("FileViewerPane reading a phone's session folder", () => {
     const listFiles = vi.fn();
     (window as { agentControlDesktop?: unknown }).agentControlDesktop = { mesh: { listFiles } };
     const read = source();
-    const container = await mount({ source: read, initialDirectory: "/Users/me/peacock" });
+    const container = await mount({ source: read, initialDirectory: "/Users/me/themis" });
     expect(read.listFiles).toHaveBeenCalledExactlyOnceWith("");
     expect(listFiles).not.toHaveBeenCalled();
     expect(names(container)).toEqual(["src", "README.md"]);
-    expect(container.querySelector(".file-pane__path")?.textContent).toBe("peacock");
+    expect(container.querySelector(".file-pane__path")?.textContent).toBe("themis");
     expect(parentButton(container).disabled).toBe(true);
   });
 
@@ -71,7 +71,7 @@ describe("FileViewerPane reading a phone's session folder", () => {
     const container = await mount({ source: read });
     await click(container.querySelectorAll(".file-pane__row")[0]!);
     expect(read.listFiles).toHaveBeenLastCalledWith("src");
-    expect(container.querySelector(".file-pane__path")?.textContent).toBe("peacock/src");
+    expect(container.querySelector(".file-pane__path")?.textContent).toBe("themis/src");
     expect(parentButton(container).disabled).toBe(false);
     await click(parentButton(container));
     expect(read.listFiles).toHaveBeenLastCalledWith("");

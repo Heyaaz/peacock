@@ -1,8 +1,8 @@
 import type { SessionShortcut } from "../../shared/settings-ipc";
 
-export const DEEP_LINK_PROTOCOL = "peacock:";
-export const LEGACY_DEEP_LINK_PROTOCOL = "gajae:";
-const DEEP_LINK_PROTOCOLS: readonly string[] = [DEEP_LINK_PROTOCOL, LEGACY_DEEP_LINK_PROTOCOL];
+export const DEEP_LINK_PROTOCOL = "themis:";
+export const LEGACY_DEEP_LINK_PROTOCOLS = ["peacock:", "gajae:"] as const;
+const DEEP_LINK_PROTOCOLS: readonly string[] = [DEEP_LINK_PROTOCOL, ...LEGACY_DEEP_LINK_PROTOCOLS];
 export const DEEP_LINK_PROMPT_LIMIT = 20_000;
 const SESSION_ID_LIMIT = 256;
 

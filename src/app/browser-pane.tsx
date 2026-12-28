@@ -52,43 +52,43 @@ export function browserFitZoom(width: number): number {
 
 function buildAgentConnectionSnippet(grant: BrowserPaneIssuedGrant, url: string): string {
   return [
-    `# Peacock Scoped Browser Pane CDP (${url || "about:blank"})`,
-    `PEACOCK_BROWSER_CDP_HOST=127.0.0.1`,
-    `PEACOCK_BROWSER_CDP_PORT=${grant.port}`,
-    `PEACOCK_BROWSER_CDP_SECRET=${grant.secret}`,
+    `# Themis Scoped Browser Pane CDP (${url || "about:blank"})`,
+    `THEMIS_BROWSER_CDP_HOST=127.0.0.1`,
+    `THEMIS_BROWSER_CDP_PORT=${grant.port}`,
+    `THEMIS_BROWSER_CDP_SECRET=${grant.secret}`,
     ``,
     `# Protocol (NUL-delimited JSON frames over TCP 127.0.0.1:${grant.port}):`,
     `# 1. Send hello frame: {"secret":"${grant.secret}"}\\0`,
     `# 2. Call Target.getTargets -> Target.attachToTarget(flatten:true) -> Page.*/DOM.*/Input.*/Runtime.*`,
     `#`,
-    `# If Peacock closes the connection, the grant was revoked (Take back, pane closed, app quit): stop.`,
+    `# If Themis closes the connection, the grant was revoked (Take back, pane closed, app quit): stop.`,
     `#`,
     `# Asking the person for help (a sign-in, a captcha) - no page session needed:`,
-    `# 3. {"id":10,"method":"Peacock.requestHelp","params":{"reason":"Sign in to GitHub","kind":"sign-in"}}`,
+    `# 3. {"id":10,"method":"Themis.requestHelp","params":{"reason":"Sign in to GitHub","kind":"sign-in"}}`,
     `#    -> {"requestId":"...","state":"pending"}   kind: sign-in | captcha | verification | other`,
     `#    Asking again while a request is open returns the same requestId.`,
     `#    From this moment your sessions are detached (Target.detachedFromTarget): attach and page`,
     `#    commands fail with error -32010, and a command still running ends with -32010.`,
-    `# 4. {"id":11,"method":"Peacock.helpStatus","params":{"requestId":"...","waitMs":60000}}`,
+    `# 4. {"id":11,"method":"Themis.helpStatus","params":{"requestId":"...","waitMs":60000}}`,
     `#    Replies when the request moves on, or after waitMs (at most 60000). Ask again, on this or a new`,
     `#    connection, until "state" is "ended": "outcome" is "handed-back", "declined" (retryAfterMs) or`,
     `#    "expired" (nobody answered within 10 minutes), each with url, title and reattach:true.`,
     `#    The person typing or clicking on the page takes it: the request turns "human_control" and`,
     `#    no longer times out.`,
-    `# Event Peacock.controlChanged tells each change of control; attach again once it says "control":"agent".`,
+    `# Event Themis.controlChanged tells each change of control; attach again once it says "control":"agent".`,
     `# Passkeys and WebAuthn do not work in this browser, so do not ask for them.`,
   ].join("\n");
 }
 
 /**
  * Embedded Chromium WebContentsView browser pane positioned over its host box.
- * Uses Electron main-process WebContentsView (adapted from Doriterm) so Peacock's
+ * Uses Electron main-process WebContentsView (adapted from Doriterm) so Themis's
  * strict renderer CSP stays completely untouched, transparently tunnels remote
  * `localhost` URLs over the E2EE mesh when `machineId` is set, hides cleanly behind
  * DOM modals, and supports scoped agent CDP control with one-click "Take back".
  */
 export function BrowserPane({
-  paneId = "peacock-side-browser",
+  paneId = "themis-side-browser",
   initialUrl,
   machineId,
   onClose,

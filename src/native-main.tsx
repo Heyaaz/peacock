@@ -146,7 +146,7 @@ const settingsBridge = createTauriSettingsBridge(commandRules, {
       } catch (error) {
         console.error("Automation schedules could not be refreshed", error);
         await deliverNotice({
-          title: "Peacock",
+          title: "Themis",
           body: `자동화 일정을 새 GJC 경로로 갱신하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
         });
       }

@@ -3,7 +3,7 @@
  *
  * 발상과 규칙은 OpenBot(https://github.com/CopilotKit/openbot, MIT License)의
  * `shared/plan-reminder.ts`를 옮겨 왔다. OpenBot은 모델에 보내는 메시지 목록을 다시 훑어
- * 리마인더가 들어갈 자리를 계산하지만, Peacock은 에이전트의 메시지를 만들지 않고 스텝이 끝날 때
+ * 리마인더가 들어갈 자리를 계산하지만, Themis는 에이전트의 메시지를 만들지 않고 스텝이 끝날 때
  * 이벤트를 하나씩 받으므로 같은 규칙을 이전 상태 + 스텝 하나를 받는 reducer로 바꿨다.
  *
  * 규칙. 미완료 항목이 있는 todo에서 도구를 부르면서 todo는 쓰지 않은 스텝은 정체 스텝이다.
@@ -18,7 +18,8 @@
 /** 리마인더를 내기까지 쌓이는 연속 정체 스텝 수. OpenBot의 `STALE_PLAN_STEPS`와 같다. */
 export const TODO_STALE_STEPS = 5;
 
-export const TODO_REMINDER_TAG = "[Peacock todo 알림]";
+export const TODO_REMINDER_TAG = "[Themis todo 알림]";
+export const OLD_TODO_REMINDER_TAG = "[Peacock todo 알림]";
 
 export const TODO_REMINDER_BODY =
   "todo 목록이 한동안 갱신되지 않았습니다. 끝낸 항목은 완료로, 지금 하는 항목은 진행 중으로 표시해 todo를 다시 보내 주세요. 다음 도구 호출과 같은 스텝에서 해도 됩니다.";
@@ -27,7 +28,10 @@ export const TODO_REMINDER_TITLE = "todo 알림";
 
 export const TODO_REMINDER_MESSAGE = `${TODO_REMINDER_TAG} ${TODO_REMINDER_BODY}`;
 
-const SENT_TODO_REMINDERS: ReadonlyMap<string, string> = new Map([[TODO_REMINDER_MESSAGE, TODO_REMINDER_BODY]]);
+const SENT_TODO_REMINDERS: ReadonlyMap<string, string> = new Map([
+  [TODO_REMINDER_MESSAGE, TODO_REMINDER_BODY],
+  [`${OLD_TODO_REMINDER_TAG} ${TODO_REMINDER_BODY}`, TODO_REMINDER_BODY],
+]);
 
 export function todoReminderBody(text: string): string | undefined {
   return SENT_TODO_REMINDERS.get(text.trim());

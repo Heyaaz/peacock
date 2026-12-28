@@ -27,7 +27,7 @@ const row = (sessionId: string, itemId: string, snippet: string): GlobalSearchRe
   sessionId,
   itemId,
   sessionTitle: `제목 ${sessionId}`,
-  workspace: "/work/peacock",
+  workspace: "/work/themis",
   kind: "message",
   displayText: snippet,
   snippet,
@@ -36,7 +36,7 @@ const row = (sessionId: string, itemId: string, snippet: string): GlobalSearchRe
 const hit = (overrides: Partial<SessionSearchHit> & Pick<SessionSearchHit, "field" | "preview">): SessionSearchHit => ({
   sessionId: "s1",
   sessionTitle: "로그인 작업",
-  workspace: "/work/peacock",
+  workspace: "/work/themis",
   ...overrides,
 });
 
@@ -394,7 +394,7 @@ describe("GlobalSearchDialog clearing", () => {
     expect(closed).toBe(0);
     expect(clear()).toBeNull();
     expect(rows()).toHaveLength(0);
-    expect(document.querySelector(".global-search-empty strong")?.textContent).toBe("모든 Peacock 대화를 검색합니다");
+    expect(document.querySelector(".global-search-empty strong")?.textContent).toBe("모든 Themis 대화를 검색합니다");
 
     await press("Escape");
     expect(closed).toBe(1);

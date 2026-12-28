@@ -19,7 +19,7 @@ export function usePreferenceToggles(
     const current = preferencesRef.current.thoughtsExpanded;
     const next = !current;
     if (!settingsBridge) {
-      setAppNotice(t("설정은 Peacock 데스크톱 앱에서 열 수 있습니다."));
+      setAppNotice(t("설정은 Themis 데스크톱 앱에서 열 수 있습니다."));
       return;
     }
     setPreferences((latest) => ({ ...latest, thoughtsExpanded: next }));

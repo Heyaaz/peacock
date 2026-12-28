@@ -261,7 +261,7 @@ async function startSession(f: Fixture) {
 async function askForHelp(f: Fixture, sessionId: string, reason = "Sign in", id = 20) {
   return sendCdp(f, 5, {
     id,
-    method: "Peacock.requestHelp",
+    method: "Themis.requestHelp",
     sessionId,
     params: { reason, kind: "sign-in", waitMs: 0 },
   });

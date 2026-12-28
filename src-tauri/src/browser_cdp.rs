@@ -485,12 +485,12 @@ async fn eval_async_json(webview: &Webview, script: String) -> CdpResult<Value> 
 const RUNTIME_HELPERS: &str = r#"  var store = function (value) {
     if (value === null) return undefined;
     if (typeof value !== "object" && typeof value !== "function") return undefined;
-    var objects = window.__peacockCdpObjects || (window.__peacockCdpObjects = new Map());
-    var seq = (window.__peacockCdpObjectSeq || 0) + 1;
-    window.__peacockCdpObjectSeq = seq;
+    var objects = window.__themisCdpObjects || (window.__themisCdpObjects = new Map());
+    var seq = (window.__themisCdpObjectSeq || 0) + 1;
+    window.__themisCdpObjectSeq = seq;
     var key = String(seq);
     objects.set(key, value);
-    return "peacock-obj:" + key;
+    return "themis-obj:" + key;
   };
   var remote = function (value, byValue) {
     if (value === null) return { type: "object", subtype: "null", value: null };
@@ -545,17 +545,17 @@ const RUNTIME_CALL: &str = r#"(async function () {
 __HELPERS__
   var resolve = function (id) {
     if (typeof id !== "string") throw new Error("invalid object id");
-    if (id.indexOf("peacock-node:") === 0) {
-      var nodes = window.__peacockCdpNodes || (window.__peacockCdpNodes = new Map());
-      var nodeId = Number(id.slice("peacock-node:".length));
+    if (id.indexOf("themis-node:") === 0) {
+      var nodes = window.__themisCdpNodes || (window.__themisCdpNodes = new Map());
+      var nodeId = Number(id.slice("themis-node:".length));
       if (nodeId === 1) nodes.set(1, document);
       var node = nodes.get(nodeId);
       if (!node) throw new Error("node not found");
       return node;
     }
-    if (id.indexOf("peacock-obj:") === 0) {
-      var objects = window.__peacockCdpObjects || (window.__peacockCdpObjects = new Map());
-      var value = objects.get(id.slice("peacock-obj:".length));
+    if (id.indexOf("themis-obj:") === 0) {
+      var objects = window.__themisCdpObjects || (window.__themisCdpObjects = new Map());
+      var value = objects.get(id.slice("themis-obj:".length));
       if (value === undefined) throw new Error("object not found");
       return value;
     }
@@ -658,14 +658,14 @@ fn runtime_result(parsed: Value) -> CdpResult<Value> {
     ))
 }
 
-const DOM_PREFIX: &str = r#"var nodes = window.__peacockCdpNodes || (window.__peacockCdpNodes = new Map());
+const DOM_PREFIX: &str = r#"var nodes = window.__themisCdpNodes || (window.__themisCdpNodes = new Map());
     nodes.set(1, document);
-    var seq = window.__peacockCdpNodeSeq || 1;
+    var seq = window.__themisCdpNodeSeq || 1;
     function register(node) {
       if (!node) return 0;
       for (var entry of nodes) if (entry[1] === node) return entry[0];
       seq += 1;
-      window.__peacockCdpNodeSeq = seq;
+      window.__themisCdpNodeSeq = seq;
       nodes.set(seq, node);
       return seq;
     }
@@ -733,7 +733,7 @@ fn dom_node_id(params: &Value) -> CdpResult<u64> {
         return Ok(node_id);
     }
     if let Some(object_id) = string_param(params, "objectId") {
-        if let Some(rest) = object_id.strip_prefix("peacock-node:") {
+        if let Some(rest) = object_id.strip_prefix("themis-node:") {
             return rest
                 .parse::<u64>()
                 .map_err(|_| failure(-32602, "Invalid node id"));
@@ -834,9 +834,9 @@ async fn execute_command(
             configurable: true,
             writable: true,
             value: function () {
-              var calls = window.__peacockCdpBindingCalls || (window.__peacockCdpBindingCalls = []);
-              calls.push({ name: name, payload: arguments[0], seq: (window.__peacockCdpBindingSeq || 0) + 1 });
-              window.__peacockCdpBindingSeq = (window.__peacockCdpBindingSeq || 0) + 1;
+              var calls = window.__themisCdpBindingCalls || (window.__themisCdpBindingCalls = []);
+              calls.push({ name: name, payload: arguments[0], seq: (window.__themisCdpBindingSeq || 0) + 1 });
+              window.__themisCdpBindingSeq = (window.__themisCdpBindingSeq || 0) + 1;
             }
           });
         }
@@ -864,7 +864,7 @@ async fn execute_command(
                 .ok_or_else(|| failure(-32602, "Network.getResponseBody requires a requestId"))?;
             let key_json = serde_json::to_string(&request_id).unwrap_or_default();
             let script = page_script(&fill(
-                r#"var responses = window.__peacockCdpResponses || {};
+                r#"var responses = window.__themisCdpResponses || {};
     var entry = responses[__ID__];
     if (!entry) throw new Error("No resource with given identifier found");
     return JSON.stringify({ ok: true, value: { body: String(entry.body || ""), base64Encoded: !!entry.base64Encoded } });"#,
@@ -896,12 +896,12 @@ async fn execute_command(
             let key_json = serde_json::to_string(&object_id).unwrap_or_default();
             let script = page_script(&fill(
                 r#"var key = __KEY__;
-    if (key.indexOf("peacock-obj:") === 0) {
-      var objects = window.__peacockCdpObjects;
-      if (objects) objects.delete(key.slice("peacock-obj:".length));
-    } else if (key.indexOf("peacock-node:") === 0) {
-      var nodes = window.__peacockCdpNodes;
-      if (nodes) nodes.delete(Number(key.slice("peacock-node:".length)));
+    if (key.indexOf("themis-obj:") === 0) {
+      var objects = window.__themisCdpObjects;
+      if (objects) objects.delete(key.slice("themis-obj:".length));
+    } else if (key.indexOf("themis-node:") === 0) {
+      var nodes = window.__themisCdpNodes;
+      if (nodes) nodes.delete(Number(key.slice("themis-node:".length)));
     }
     return JSON.stringify({ ok: true, value: {} });"#,
                 &[("__KEY__", &key_json)],
@@ -1068,7 +1068,7 @@ async fn execute_command(
                     "subtype": "node",
                     "className": class_name,
                     "description": node_name,
-                    "objectId": format!("peacock-node:{node_id}"),
+                    "objectId": format!("themis-node:{node_id}"),
                 }
             }))
         }
@@ -1120,14 +1120,14 @@ async fn execute_command(
     }
     if (type === "mousedown" && el && typeof el.focus === "function") el.focus();
     el.dispatchEvent(event);
-    if (type === "mousedown") window.__peacockCdpMouseDown = { target: el, button: button, x: x, y: y };
+    if (type === "mousedown") window.__themisCdpMouseDown = { target: el, button: button, x: x, y: y };
     if (type === "mouseup") {
-      var down = window.__peacockCdpMouseDown;
+      var down = window.__themisCdpMouseDown;
       if (down && down.button === button) {
         var clickTarget = down.target;
         clickTarget.dispatchEvent(new MouseEvent("click", { clientX: x, clientY: y, button: button, buttons: 0, detail: Number(p.clickCount || 1), bubbles: true, cancelable: true, view: window }));
         if (Number(p.clickCount || 1) === 2) clickTarget.dispatchEvent(new MouseEvent("dblclick", { clientX: x, clientY: y, button: button, buttons: 0, detail: 2, bubbles: true, cancelable: true, view: window }));
-        window.__peacockCdpMouseDown = null;
+        window.__themisCdpMouseDown = null;
       }
     }
     return JSON.stringify({ ok: true, value: {} });"#,

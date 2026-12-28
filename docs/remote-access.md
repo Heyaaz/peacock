@@ -198,16 +198,16 @@ Three different links carry the traffic, and each has its own security model.
 ```mermaid
 flowchart LR
   subgraph phone["Phone or browser"]
-    app["Peacock web app<br/>(home-screen app or tab)"]
+    app["Themis web app<br/>(home-screen app or tab)"]
   end
   subgraph mac["This Mac (the host)"]
     serve["Tailscale Serve<br/>https://mac.tailnet.ts.net"]
-    host["Peacock host<br/>127.0.0.1:8791"]
+    host["Themis host<br/>127.0.0.1:8791"]
     store[("remote-devices.json<br/>remote-access.json<br/>remote-push.json")]
   end
   relay["Your relay<br/>(on your tailnet)"]
   subgraph other["Another Mac (e.g. an Air)"]
-    peer["Peacock<br/>(accepting connections)"]
+    peer["Themis<br/>(accepting connections)"]
     hc["native terminal host<br/>its shells"]
   end
   pushsvc["Apple / Google<br/>push service"]
@@ -309,7 +309,7 @@ many sessions) is bounded only by the relay and the machines themselves.
 
 ## Adding another Mac
 
-Each Mac runs its own Peacock. Connecting them lets this Mac open the other one's
+Each Mac runs its own Themis. Connecting them lets this Mac open the other one's
 terminals and files, and (with the switches below) lets a phone reach that Mac's
 shells through this one.
 
@@ -317,9 +317,9 @@ shells through this one.
 sequenceDiagram
   autonumber
   actor You
-  participant B as Other Mac (Peacock)
+  participant B as Other Mac (Themis)
   participant R as Your relay
-  participant A as This Mac (Peacock)
+  participant A as This Mac (Themis)
   You->>B: 기기 연결 → 이 Mac 설정: relay address, turn on 다른 기기가 이 Mac에 접속하도록 허용
   B->>R: Registers and waits for connections
   You->>B: + 기기 추가 → 다른 컴퓨터 → 다른 컴퓨터가 이 Mac에 접속하게 하기 → QR·코드 만들기
@@ -331,7 +331,7 @@ sequenceDiagram
   A->>B: Encrypted session, its terminals and files open from this Mac
 ```
 
-1. **Install Peacock on the other Mac.**
+1. **Install Themis on the other Mac.**
 2. **Point it at your relay.** On the other Mac, in Settings → 기기 연결 → 이 Mac 설정,
    type your relay's address in 중계 서버 주소 and press 적용. Every Mac in the mesh
    uses the same relay, for example `http://100.x.y.z:8787` for one running on your

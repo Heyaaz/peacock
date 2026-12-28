@@ -103,6 +103,7 @@ describe("todoReminderBody", () => {
     expect(TODO_REMINDER_MESSAGE.startsWith(TODO_REMINDER_TAG)).toBe(true);
     expect(todoReminderBody(TODO_REMINDER_MESSAGE)).toBe(TODO_REMINDER_BODY);
     expect(todoReminderBody(`  ${TODO_REMINDER_MESSAGE} \n`)).toBe(TODO_REMINDER_BODY);
+    expect(todoReminderBody(`[Peacock todo 알림] ${TODO_REMINDER_BODY}`)).toBe(TODO_REMINDER_BODY);
   });
 
   it("leaves what the person wrote alone, even when it starts with the same tag", () => {

@@ -17,7 +17,7 @@ import type { RemoteAccess } from "./remote-access";
 
 afterEach(() => {
   setLanguageMode("ko");
-  window.localStorage.removeItem("peacock.devices.howOpen");
+  window.localStorage.removeItem("themis.devices.howOpen");
 });
 
 const SECONDS_AGO = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
@@ -532,7 +532,7 @@ describe("어떻게 연결되나요?", () => {
       expect(toggle().getAttribute("aria-expanded")).toBe("true");
       await act(async () => toggle().click());
       expect(toggle().getAttribute("aria-expanded")).toBe("false");
-      expect(window.localStorage.getItem("peacock.devices.howOpen")).toBe("0");
+      expect(window.localStorage.getItem("themis.devices.howOpen")).toBe("0");
       act(() => root.unmount());
       root = createRoot(host);
       await act(async () => root.render(createElement(HowItConnects)));

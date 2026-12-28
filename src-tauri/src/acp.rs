@@ -367,7 +367,7 @@ pub async fn native_acp_start(
     let (stop, stop_rx) = watch::channel(false);
     if let Ok(mut map) = PROCESSES.lock() {
         if CLOSING.load(Ordering::SeqCst) {
-            return Err(format!("{label} cannot start while Peacock is closing"));
+            return Err(format!("{label} cannot start while Themis is closing"));
         }
         map.insert(id.clone(), AcpProcess { stdin: stdin.clone(), stop, pid });
     }

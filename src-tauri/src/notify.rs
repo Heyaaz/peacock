@@ -8,12 +8,12 @@ const TITLE_LIMIT: usize = 200;
 const BODY_LIMIT: usize = 2_000;
 const URL_LIMIT: usize = 2_048;
 const SESSION_ID_LIMIT: usize = 256;
-const IDENTIFIER_PREFIX: &str = "peacock-notice";
+const IDENTIFIER_PREFIX: &str = "themis-notice";
 const IDENTIFIER_LIMIT: usize = 4_352;
 const WITHDRAW_LIMIT: usize = 256;
 const SYSTEM_SOUND_DIRECTORY: &str = "/System/Library/Sounds";
 const PERMISSION_DENIED: &str =
-    "알림 권한이 꺼져 있습니다. 시스템 설정 > 알림에서 Peacock을 허용해 주세요.";
+    "알림 권한이 꺼져 있습니다. 시스템 설정 > 알림에서 Themis를 허용해 주세요.";
 
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
@@ -338,7 +338,7 @@ mod user_notifications {
     define_class!(
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "PeacockNotificationDelegate"]
+        #[name = "ThemisNotificationDelegate"]
         struct NotificationDelegate;
 
         unsafe impl NSObjectProtocol for NotificationDelegate {}
@@ -580,8 +580,8 @@ mod tests {
         }
         assert_eq!(action_from_identifier(&identifier_for(None, "7-1")), None);
         assert_eq!(action_from_identifier("other:session:61:1"), None);
-        assert_eq!(action_from_identifier("peacock-notice:session:zz:1"), None);
-        assert_eq!(action_from_identifier("peacock-notice:session::1"), None);
+        assert_eq!(action_from_identifier("themis-notice:session:zz:1"), None);
+        assert_eq!(action_from_identifier("themis-notice:session::1"), None);
     }
 
     #[test]
@@ -642,14 +642,14 @@ mod tests {
         assert!(validate_withdrawal(&[issued.clone()]).is_ok());
         for rejected in [
             "",
-            "peacock-notice",
-            "peacock-notice:",
-            "peacock-noticeX:browser:1",
+            "themis-notice",
+            "themis-notice:",
+            "themis-noticeX:browser:1",
             "other:browser:1",
-            " peacock-notice:browser:1",
-            "peacock-notice:browser:1\n",
-            "peacock-notice:browser:1 2",
-            "peacock-notice:브라우저:1",
+            " themis-notice:browser:1",
+            "themis-notice:browser:1\n",
+            "themis-notice:browser:1 2",
+            "themis-notice:브라우저:1",
             "com.apple.notification:1",
         ] {
             assert!(
@@ -657,7 +657,7 @@ mod tests {
                 "{rejected:?} must be rejected"
             );
         }
-        let oversized = format!("peacock-notice:{}", "a".repeat(IDENTIFIER_LIMIT));
+        let oversized = format!("themis-notice:{}", "a".repeat(IDENTIFIER_LIMIT));
         assert!(validate_withdrawal(&[oversized]).is_err());
         let many = vec![issued; WITHDRAW_LIMIT];
         assert!(validate_withdrawal(&many).is_ok());

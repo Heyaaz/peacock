@@ -170,8 +170,8 @@ describe("subscribeNudges", () => {
       calls += 1;
     });
     try {
-      window.localStorage.setItem("peacock.nudges.dismissed", JSON.stringify([STAR_ON_GITHUB]));
-      window.dispatchEvent(new StorageEvent("storage", { key: "peacock.nudges.dismissed" }));
+      window.localStorage.setItem("themis.nudges.dismissed", JSON.stringify([STAR_ON_GITHUB]));
+      window.dispatchEvent(new StorageEvent("storage", { key: "themis.nudges.dismissed" }));
       expect(calls).toBe(1);
       expect(getNudgeSnapshot().dismissed).toEqual([STAR_ON_GITHUB]);
       expect(getNudgeSnapshot().armed).toBeNull();

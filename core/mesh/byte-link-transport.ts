@@ -2,8 +2,8 @@ import type { ByteLink } from "../doriterm/crypto/link.js";
 import type { HcTransport } from "../herdr-core/connection.js";
 
 /**
- * Adapts a Doriterm E2EE ByteLink (SecureLink) into Peacock's HcTransport so
- * Peacock's existing HcConnection speaks herdr-core's framed protocol over E2EE Relay.
+ * Adapts a Doriterm E2EE ByteLink (SecureLink) into Themis's HcTransport so
+ * Themis's existing HcConnection speaks herdr-core's framed protocol over E2EE Relay.
  */
 export function byteLinkToHcTransport(link: ByteLink): HcTransport {
   const queue: Uint8Array[] = [];

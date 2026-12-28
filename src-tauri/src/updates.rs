@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 const RELEASE_OWNER: &str = "Heyaaz";
 const RELEASE_REPO: &str = "peacock";
+const RELEASE_REPOS: [&str; 2] = [RELEASE_REPO, "themis"];
 const RELEASE_API_TIMEOUT: Duration = Duration::from_secs(10);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECKSUM_TIMEOUT: Duration = Duration::from_secs(30);
@@ -238,17 +239,20 @@ fn asset_name(entry: &Value) -> Option<&str> {
     entry.get("name").and_then(Value::as_str)
 }
 
-fn asset_url<'a>(entry: &'a Value, prefix: &str) -> Option<&'a str> {
+fn repository_url(value: &str, path: &str) -> bool {
+    RELEASE_REPOS
+        .iter()
+        .any(|repo| value.starts_with(&format!("https://github.com/{RELEASE_OWNER}/{repo}/{path}")))
+}
+
+fn asset_url(entry: &Value) -> Option<&str> {
     entry
         .get("browser_download_url")
         .and_then(Value::as_str)
-        .filter(|value| value.starts_with(prefix))
+        .filter(|value| repository_url(value, "releases/download/"))
 }
 
 fn release_asset(release: &Value) -> Option<Value> {
-    let prefix = format!(
-        "https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/"
-    );
     let assets = release.get("assets")?.as_array()?;
     let is_mac_zip = |entry: &&Value| -> bool {
         let Some(name) = asset_name(entry) else {
@@ -269,12 +273,12 @@ fn release_asset(release: &Value) -> Option<Value> {
         })
         .or_else(|| assets.iter().find(is_mac_zip))?;
     let archive_name = asset_name(archive)?;
-    let archive_url = asset_url(archive, &prefix)?;
+    let archive_url = asset_url(archive)?;
     let checksum_name = format!("{archive_name}.sha256");
     let checksum = assets
         .iter()
         .find(|entry| asset_name(entry) == Some(checksum_name.as_str()))?;
-    let checksum_url = asset_url(checksum, &prefix)?;
+    let checksum_url = asset_url(checksum)?;
     Some(json!({
         "archiveUrl": archive_url,
         "checksumUrl": checksum_url,
@@ -288,9 +292,11 @@ async fn github_get(
     max_seconds: u64,
 ) -> Result<(u16, String), ()> {
     let curl = resolve_tool("curl", "/usr/bin/curl");
-    let marker = "\n__PEACOCK_HTTP_STATUS__";
+    let marker = "\n__THEMIS_HTTP_STATUS__";
     let args = vec![
-        "-sS".to_string(),
+        "-sSL".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
         "--max-time".to_string(),
         max_seconds.to_string(),
         "-H".to_string(),
@@ -335,7 +341,7 @@ async fn check_latest_release(current_version: &str) -> Value {
     let url = format!(
         "https://api.github.com/repos/{RELEASE_OWNER}/{RELEASE_REPO}/releases/latest"
     );
-    let user_agent = format!("Peacock/{current_version}");
+    let user_agent = format!("Themis/{current_version}");
     let Ok((status, body)) =
         github_get(&url, &user_agent, RELEASE_API_TIMEOUT.as_secs()).await
     else {
@@ -369,11 +375,10 @@ async fn check_latest_release(current_version: &str) -> Value {
             "checkedAtMs": checked_at_ms,
         });
     }
-    let repository_prefix = format!("https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/");
     let release_url = release
         .get("html_url")
         .and_then(Value::as_str)
-        .filter(|value| value.starts_with(repository_prefix.as_str()))
+        .filter(|value| repository_url(value, ""))
         .map(str::to_string)
         .unwrap_or_else(|| {
             format!(
@@ -410,7 +415,7 @@ fn create_work_dir() -> Result<PathBuf, String> {
     for _ in 0..16 {
         let sequence = UPDATE_SEQUENCE.fetch_add(1, Ordering::SeqCst);
         let candidate = root.join(format!(
-            "peacock-update-{}-{}-{sequence}",
+            "themis-update-{}-{}-{sequence}",
             std::process::id(),
             now_millis()
         ));
@@ -727,9 +732,6 @@ async fn install_app_update(app: AppHandle, current_version: String) -> Result<V
         .get("checksumUrl")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let download_prefix = format!(
-        "https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/"
-    );
     let checksum_suffix = format!("{archive_name}.sha256");
     let encoded_archive_name = encode_uri_component(archive_name);
     let encoded_checksum_suffix = encode_uri_component(&checksum_suffix);
@@ -739,8 +741,8 @@ async fn install_app_update(app: AppHandle, current_version: String) -> Result<V
         || checksum_url.ends_with(encoded_checksum_suffix.as_str());
     if !is_safe_asset_name(archive_name)
         || !archive_name.to_ascii_lowercase().ends_with(".zip")
-        || !archive_url.starts_with(download_prefix.as_str())
-        || !checksum_url.starts_with(download_prefix.as_str())
+        || !repository_url(archive_url, "releases/download/")
+        || !repository_url(checksum_url, "releases/download/")
         || !archive_name_matches
         || !checksum_suffix_matches
     {
@@ -1024,9 +1026,9 @@ mod tests {
     fn release_asset_selects_macos_archive_and_checksum() {
         let prefix =
             format!("https://github.com/{RELEASE_OWNER}/{RELEASE_REPO}/releases/download/v0.6.2/");
-        let archive = "Peacock-0.6.2-darwin-arm64.zip";
+        let archive = "Themis-0.6.2-darwin-arm64.zip";
         let checksum = format!("{archive}.sha256");
-        let legacy_archive = "Peacock-Native-0.6.2-darwin-arm64.zip";
+        let legacy_archive = "Themis-Native-0.6.2-darwin-arm64.zip";
         let archive_url = format!("{prefix}{archive}");
         let checksum_url = format!("{prefix}{checksum}");
         let legacy_url = format!("{prefix}{legacy_archive}");
@@ -1043,6 +1045,13 @@ mod tests {
         assert_eq!(selected["archiveName"].as_str(), Some(archive));
         assert_eq!(selected["archiveUrl"].as_str(), Some(archive_url.as_str()));
         assert_eq!(selected["checksumUrl"].as_str(), Some(checksum_url.as_str()));
+
+        let renamed: Value =
+            serde_json::from_str(&release.to_string().replace("Heyaaz/peacock/", "Heyaaz/themis/")).unwrap();
+        assert!(release_asset(&renamed).is_some());
+        let foreign: Value =
+            serde_json::from_str(&release.to_string().replace("Heyaaz/peacock/", "Heyaaz/themis-other/")).unwrap();
+        assert!(release_asset(&foreign).is_none());
     }
 }
 
@@ -1064,10 +1073,10 @@ mod signature_policy_tests {
 
     #[test]
     fn developer_id_app_requires_the_same_team() {
-        let current = info("ABCDE12345", &["Developer ID Application: Peacock (ABCDE12345)"]);
+        let current = info("ABCDE12345", &["Developer ID Application: Themis (ABCDE12345)"]);
         assert!(signature_policy(&current, &info("not set", &[])).is_err());
         assert!(signature_policy(&current, &info("ZZZZZ99999", &["Developer ID Application: Other (ZZZZZ99999)"])).is_err());
         assert!(signature_policy(&current, &info("ABCDE12345", &["Apple Development: dev"])).is_err());
-        assert!(signature_policy(&current, &info("ABCDE12345", &["Developer ID Application: Peacock (ABCDE12345)"])).is_ok());
+        assert!(signature_policy(&current, &info("ABCDE12345", &["Developer ID Application: Themis (ABCDE12345)"])).is_ok());
     }
 }

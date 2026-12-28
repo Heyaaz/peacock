@@ -123,7 +123,7 @@ describe("native browser CDP gateway", () => {
     );
     expect(gateway.takeControl("pane-1")).toBe(true);
     const changed = await waitFor(() =>
-      writes.find((write) => write.message.method === "Peacock.controlChanged")?.message,
+      writes.find((write) => write.message.method === "Themis.controlChanged")?.message,
     );
     expect(changed.params).toMatchObject({ control: "human_control" });
     gateway.receiveMessage("pane-1", 7, {
@@ -152,7 +152,7 @@ describe("native browser CDP gateway", () => {
     const sessionId = await attach(gateway, response, 1, true);
     gateway.receiveMessage("pane-1", 7, {
       id: 10,
-      method: "Peacock.requestHelp",
+      method: "Themis.requestHelp",
       sessionId,
       params: { reason: "Sign in", kind: "sign-in", waitMs: 0 },
     });

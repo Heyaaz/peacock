@@ -105,7 +105,7 @@ function setup(
       worktree: {
         sourceWorkspace: "/repo",
         path: `/repo.gajae-worktrees/delegate-${id}`,
-        branch: `peacock/delegate-${id}`,
+        branch: `themis/delegate-${id}`,
         managed: true as const,
       },
       baseCommit: "abc",
@@ -769,11 +769,11 @@ describe("delegation coordinator: write and base", () => {
     expect(response.result).toMatchObject({ workspace: "/repo.gajae-worktrees/delegate-dlg-1" });
     expect(response.result.note).toContain("부모의 미커밋 변경은 포함되지 않음");
     expect(test.host.createSession.mock.calls[0]![0]).toMatchObject({
-      worktree: { branch: "peacock/delegate-dlg-1" },
+      worktree: { branch: "themis/delegate-dlg-1" },
       permission: { commandRules: true },
     });
     await test.complete("w-1");
-    expect(test.record()).toMatchObject({ branch: "peacock/delegate-dlg-1", changedFiles: ["src/a.ts"] });
+    expect(test.record()).toMatchObject({ branch: "themis/delegate-dlg-1", changedFiles: ["src/a.ts"] });
     expect(test.host.snapshot).toHaveBeenCalledWith("/repo.gajae-worktrees/delegate-dlg-1", "dlg-1");
     expect(test.host.changedFiles).toHaveBeenCalledWith("/repo.gajae-worktrees/delegate-dlg-1", "abc", "snap-dlg-1");
     const status = await test.call("boss", "status", { ids: ["dlg-1"] });
@@ -1075,7 +1075,7 @@ describe("delegation adapters", () => {
     );
     const git = createNativeDelegationGit(invokeNative as never, createWorktree as never);
     const created = await git.createWorktree({ id: "dlg-9", workspace: "/repo", baseRef: "c0ffee" });
-    expect(commands).toContainEqual(["branch", "peacock/delegate-dlg-9", "c0ffee"]);
+    expect(commands).toContainEqual(["branch", "themis/delegate-dlg-9", "c0ffee"]);
     expect(created).toMatchObject({ baseCommit: "abc", worktree: { createdBranch: true } });
     expect(await git.changedFiles("/repo", "abc")).toEqual(["a", "b"]);
     await git.changedFiles("/repo", "abc", "c0ffee");
@@ -1121,7 +1121,7 @@ describe("delegation coordinator: auto wake", () => {
     expect(test.host.wake).toHaveBeenCalledTimes(1);
     expect(test.host.wake).toHaveBeenCalledWith(
       "boss",
-      "[Peacock] 맡긴 위임이 끝났습니다: dlg-1 (completed), dlg-2 (failed), dlg-3 (completed). wait 도구로 결과를 받으세요.",
+      "[Themis] 맡긴 위임이 끝났습니다: dlg-1 (completed), dlg-2 (failed), dlg-3 (completed). wait 도구로 결과를 받으세요.",
     );
     await test.signal({ type: "conductor", sessionId: "boss" });
     await test.signal({ type: "idle", sessionId: "boss" });
@@ -1140,7 +1140,7 @@ describe("delegation coordinator: auto wake", () => {
     }
     expect(test.host.wake).toHaveBeenCalledWith(
       "boss",
-      "[Peacock] Delegations finished: dlg-1 (completed). Collect the results with the wait tool.",
+      "[Themis] Delegations finished: dlg-1 (completed). Collect the results with the wait tool.",
     );
   });
 
@@ -2080,7 +2080,7 @@ describe("delegation coordinator: worker reclamation", () => {
     id,
     workspace: `/repo.gajae-worktrees/delegate-${id}`,
     repository: "/repo",
-    branch: `peacock/delegate-${id}`,
+    branch: `themis/delegate-${id}`,
     baseCommit: "abc",
     snapshot: `snap-${id}`,
   });

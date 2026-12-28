@@ -478,7 +478,7 @@ describe("AntigravityAcpController", () => {
     const worktree = {
       sourceWorkspace: "/work/agy",
       path: "/work/agy.gajae-worktrees/x",
-      branch: "peacock/x",
+      branch: "themis/x",
       managed: true as const,
       createdBranch: true,
     };
@@ -1422,10 +1422,10 @@ describe("AntigravityAcpController", () => {
 
 describe("AntigravityAcpController delegation", () => {
   const server = {
-    name: "peacock",
-    command: "/app/peacock",
+    name: "themis",
+    command: "/app/themis",
     args: ["--delegate-mcp"],
-    env: [{ name: "PEACOCK_DELEGATE_SOCKET", value: "/tmp/delegate.sock" }],
+    env: [{ name: "THEMIS_DELEGATE_SOCKET", value: "/tmp/delegate.sock" }],
   };
 
   function recordingPort() {
@@ -1794,7 +1794,7 @@ describe("AntigravityAcpController delegation", () => {
 
   it("records the worktree made for a worker and refuses one that is not its workspace", async () => {
     const made = await fixture();
-    const worktree = { path: "/work/agy-wt", branch: "peacock/dlg", sourceWorkspace: "/work/agy", managed: true as const };
+    const worktree = { path: "/work/agy-wt", branch: "themis/dlg", sourceWorkspace: "/work/agy", managed: true as const };
     const created = await made.controller.createSession({ ...chat, workspace: "/work/agy-wt", delegation: { access: "write", worktree } });
     expect(created.worktree).toEqual(worktree);
     await expect(

@@ -14,7 +14,7 @@
  * composer/saved-draft.ts. The code is written for this app; see THIRD_PARTY_NOTICES.md.
  */
 
-export const DRAFT_KEY_PREFIX = "peacock.composer.draft.";
+export const DRAFT_KEY_PREFIX = "themis.composer.draft.";
 export const DRAFT_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 export const DRAFT_SAVE_DELAY_MS = 400;
 export const DRAFT_PASTES_MAX_CHARS = 200_000;

@@ -20,6 +20,7 @@ mod onboarding;
 mod quick;
 mod read_only;
 mod remote;
+mod renamed;
 mod resources;
 mod transcript_engine;
 mod updates;
@@ -333,8 +334,8 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-const LOGIN_PATH_START: &str = "__PEACOCK_PATH_START__";
-const LOGIN_PATH_END: &str = "__PEACOCK_PATH_END__";
+const LOGIN_PATH_START: &str = "__THEMIS_PATH_START__";
+const LOGIN_PATH_END: &str = "__THEMIS_PATH_END__";
 const LOGIN_PATH_TIMEOUT: Duration = Duration::from_secs(3);
 const FALLBACK_UTF8_LOCALE: &str = "en_US.UTF-8";
 
@@ -593,8 +594,8 @@ fn resolve_omp_program() -> Result<PathBuf, String> {
 
 pub(crate) fn native_app_data(app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
-    if std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some() {
-        let path = std::env::var_os("PEACOCK_NATIVE_SMOKE_DATA")
+    if std::env::var_os("THEMIS_NATIVE_SMOKE_URL").is_some() {
+        let path = std::env::var_os("THEMIS_NATIVE_SMOKE_DATA")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_dir())
             .ok_or_else(|| "Smoke mode requires an isolated data directory".to_string())?;
@@ -1160,13 +1161,13 @@ async fn native_stop(app: AppHandle, session_id: String) -> Result<(), String> {
 
 #[cfg(debug_assertions)]
 fn install_smoke_driver(app: &tauri::App) {
-    let Ok(report_url) = std::env::var("PEACOCK_NATIVE_SMOKE_URL") else {
+    let Ok(report_url) = std::env::var("THEMIS_NATIVE_SMOKE_URL") else {
         return;
     };
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let mode = std::env::var("PEACOCK_NATIVE_SMOKE_MODE").unwrap_or_else(|_| "chat".to_string());
+    let mode = std::env::var("THEMIS_NATIVE_SMOKE_MODE").unwrap_or_else(|_| "chat".to_string());
     let script = include_str!("../smoke-driver.js")
         .replace(
             "__REPORT_URL__",
@@ -1271,9 +1272,10 @@ fn main() {
         }
         return;
     }
-    let smoke = cfg!(debug_assertions) && std::env::var_os("PEACOCK_NATIVE_SMOKE_URL").is_some();
+    let smoke = cfg!(debug_assertions) && std::env::var_os("THEMIS_NATIVE_SMOKE_URL").is_some();
     let mut builder = tauri::Builder::default();
     if !smoke {
+        renamed::take_over();
         builder = builder.plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance));
     }
     let app = builder
@@ -1312,6 +1314,11 @@ fn main() {
             install_smoke_driver(app);
             if !native_ops::native_smoke_mode() {
                 legacy::run_on_startup(app.handle());
+                let handle = app.handle().clone();
+                renamed::keep_old_app_closed(move |args| {
+                    let target = handle.clone();
+                    let _ = handle.run_on_main_thread(move || lifecycle::on_second_instance(&target, args, String::new()));
+                });
             }
             notify::install(app.handle());
             {
@@ -1855,7 +1862,7 @@ mod tests {
         assert!(is_guarded_webview(lifecycle::MAIN_WINDOW));
         assert!(is_guarded_webview("quick-input"));
         assert!(is_guarded_webview(confirm_dialog::CONFIRM_WEBVIEW));
-        assert!(!is_guarded_webview("browser-pane-peacock-side-browser"));
+        assert!(!is_guarded_webview("browser-pane-themis-side-browser"));
         let platform = runtime_platform();
         assert!(matches!(
             platform,

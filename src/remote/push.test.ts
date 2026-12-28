@@ -119,7 +119,10 @@ describe("enablePush", () => {
     expect(order).toEqual(["permission", `GET ${REMOTE_PUSH_API.publicKey}`, "subscribe", `POST ${REMOTE_PUSH_API.subscribe}`]);
     const sent = client.calls.at(-1)!;
     expect(JSON.parse(String(sent.init?.body))).toEqual(created.toJSON());
-    expect(posted).toEqual([{ type: PUSH_TEXT_MESSAGE, text: pushNotificationText() }]);
+    expect(posted).toEqual([
+      { type: PUSH_TEXT_MESSAGE, text: pushNotificationText() },
+      { type: "peacock:push-text", text: pushNotificationText() },
+    ]);
   });
 
   it("uses a key read ahead of the tap", async () => {

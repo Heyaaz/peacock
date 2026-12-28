@@ -1880,7 +1880,7 @@ export class TauriGjcBridge {
   async exportSessionHtml(sessionId: string): Promise<string | null> {
     const state = this.requireSession(sessionId);
     await this.ensureProcess(state);
-    const safeTitle = state.session.title.replace(/[\\/:*?"<>|]+/gu, "-").trim() || "peacock-chat";
+    const safeTitle = state.session.title.replace(/[\\/:*?"<>|]+/gu, "-").trim() || "themis-chat";
     const target = await save({
       defaultPath: `${safeTitle}.html`,
       filters: [{ name: "HTML", extensions: ["html"] }],
@@ -2932,7 +2932,7 @@ export class TauriGjcBridge {
   }
 
   private pullRequestWorkspace(sessionId: string): string {
-    if (!this.sessionWorktree(sessionId)?.managed) throw new Error("Pull requests require a managed Peacock worktree");
+    if (!this.sessionWorktree(sessionId)?.managed) throw new Error("Pull requests require a managed Themis worktree");
     return this.sessionWorkspace(sessionId);
   }
 

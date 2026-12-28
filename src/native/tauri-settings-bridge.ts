@@ -92,9 +92,9 @@ import {
 } from "./native-bridge";
 import { quickInputShortcutStatus } from "./tauri-quick-input-bridge";
 
-const PREFERENCES_KEY = "peacock-native:preferences";
-const PROJECT_SETTINGS_KEY = "peacock-native:project-settings";
-const ENVIRONMENT_KEY = "peacock-native:environment";
+const PREFERENCES_KEY = "themis-native:preferences";
+const PROJECT_SETTINGS_KEY = "themis-native:project-settings";
+const ENVIRONMENT_KEY = "themis-native:environment";
 const PREFERENCES_FILE = "preferences.json";
 const PROJECT_SETTINGS_FILE = "project-settings.json";
 const ENVIRONMENT_FILE = "environment-state.json";
@@ -707,7 +707,7 @@ export function createTauriSettingsBridge(
     async installAppUpdate(): Promise<AppUpdateInstallResult> {
       if (!(await packaged())) throw new Error("이 빌드에서는 앱 업데이트를 설치할 수 없습니다.");
       await confirmDestructive(
-        "Peacock을 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.",
+        "Themis를 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.",
       );
       return invokeNative<AppUpdateInstallResult>("native_app_update_install", {});
     },

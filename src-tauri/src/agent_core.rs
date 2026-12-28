@@ -166,7 +166,7 @@ fn cleanup_stale_turn_dirs() {
     let now = SystemTime::now();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if !name.to_string_lossy().starts_with("peacock-turn-") {
+        if !name.to_string_lossy().starts_with("themis-turn-") {
             continue;
         }
         let Ok(metadata) = entry.metadata() else {
@@ -248,7 +248,7 @@ fn turn_temp_dir() -> Result<TempDir, String> {
     let mut random = [0u8; 16];
     getrandom::getrandom(&mut random).map_err(|error| format!("create snapshot nonce: {error}"))?;
     let nonce = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let path = std::env::temp_dir().join(format!("peacock-turn-{}-{nonce}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("themis-turn-{}-{nonce}", std::process::id()));
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -643,7 +643,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("peacock-agent-core-{name}-{}-{stamp}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("themis-agent-core-{name}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         fs::canonicalize(path).unwrap()
     }

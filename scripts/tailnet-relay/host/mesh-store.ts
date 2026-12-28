@@ -310,5 +310,5 @@ export class MeshStore {
 
 function defaultDeviceName(): string {
   const host = hostname().replace(/\.local$/u, "").trim();
-  return host ? `Peacock (${host})` : "Peacock";
+  return host ? `Themis (${host})` : "Themis";
 }

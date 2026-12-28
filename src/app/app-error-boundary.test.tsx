@@ -58,7 +58,7 @@ describe("AppErrorBoundary", () => {
     expect(host.querySelector(".app-error__details")?.textContent).toContain("error: Error: shell exploded");
     expect(host.querySelector(".app-error__details")?.textContent).toContain("components:");
     expect(logged).toHaveBeenCalledWith(
-      "[peacock] the window failed to render:",
+      "[themis] the window failed to render:",
       expect.any(Error),
       expect.any(String),
     );
@@ -100,7 +100,7 @@ describe("AppErrorScreen", () => {
     });
     const copied = writeText.mock.calls[0]?.[0] as string;
     expect(copied).toContain("error: Error: copy me");
-    expect(copied).toContain("app: Peacock 0.4.0");
+    expect(copied).toContain("app: Themis 0.4.0");
     expect(host.textContent).toContain("복사했습니다");
     await act(async () => {
       vi.advanceTimersByTime(2100);

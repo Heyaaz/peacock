@@ -59,7 +59,7 @@ async fn converse(
 ) -> Result<Value, String> {
     send(
         stdin,
-        json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "peacock", "version": env!("CARGO_PKG_VERSION")}}}),
+        json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "themis", "version": env!("CARGO_PKG_VERSION")}}}),
     )
     .await?;
     let initialized = reply(replies, 1).await?;
@@ -156,7 +156,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let unique = format!(
-            "peacock-codex-hooks-{name}-{}-{}",
+            "themis-codex-hooks-{name}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

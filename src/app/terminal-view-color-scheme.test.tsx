@@ -232,7 +232,7 @@ describe("XtermTerminalView color scheme reporting", () => {
 
     fake.emitOutput("\x1b[?2031h");
     await act(async () => {
-      writeTerminalAppearance({ themePreset: "peacock-light" });
+      writeTerminalAppearance({ themePreset: "themis-light" });
       await Promise.resolve();
     });
     const written = fake.written.map((entry) => entry.data);

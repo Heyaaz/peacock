@@ -511,7 +511,7 @@ pub(super) struct PullRequestBodyFile {
 
 impl PullRequestBodyFile {
     fn create(body: &str) -> Result<Self, String> {
-        let directory = std::env::temp_dir().join(format!("peacock-pr-{}", random_hex(8)?));
+        let directory = std::env::temp_dir().join(format!("themis-pr-{}", random_hex(8)?));
         create_private_directory(&directory)
             .map_err(|error| format!("create pull request body directory: {error}"))?;
         let file = directory.join("body.md");

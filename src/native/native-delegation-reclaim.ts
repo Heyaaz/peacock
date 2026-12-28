@@ -1,5 +1,7 @@
 import type { NativeGitRunner, WorktreeRemovalPlan } from "./native-session-worktree";
 
+const OWNERS = ["themis", "peacock"] as const;
+
 export interface WorktreeProof {
   id: string;
   workspace: string;
@@ -23,9 +25,11 @@ export async function verifyDelegationWorktree(
   },
 ): Promise<WorktreeVerdict> {
   const { git, plan, turnSnapshotTree } = deps;
-  if (proof.branch !== `peacock/delegate-${proof.id}`) return false;
+  const owner = OWNERS.find((name) => proof.branch === `${name}/delegate-${proof.id}`);
+  if (!owner) return false;
   if (plan.worktreeMissing && !plan.branch && !plan.keptBranch) return "untouched";
   if (plan.branch?.name !== proof.branch) return false;
+  const snapshotRef = (name: string) => `refs/${name}/delegations/${proof.id}`;
   const resolve = async (ref: string): Promise<string> =>
     (await git(proof.repository, ["rev-parse", "--verify", ref])).trim();
   const untouched = async (): Promise<boolean> => {
@@ -38,7 +42,9 @@ export async function verifyDelegationWorktree(
     if (!proof.snapshot || !turnSnapshotTree) return false;
     const branch = `refs/heads/${proof.branch}`;
     const [kept, wanted, outside] = await Promise.all([
-      resolve(`refs/peacock/delegations/${proof.id}`),
+      owner === "themis"
+        ? resolve(snapshotRef("themis"))
+        : resolve(snapshotRef("themis")).catch(() => resolve(snapshotRef("peacock"))),
       resolve(`${proof.snapshot}^{tree}`),
       plan.worktreeMissing
         ? git(proof.repository, ["rev-list", "--count", branch, "--not", proof.snapshot])

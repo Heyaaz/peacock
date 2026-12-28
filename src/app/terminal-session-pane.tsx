@@ -10,7 +10,7 @@ import { TerminalView } from "./terminal-view";
 
 export type SplitDirection = "none" | "horizontal" | "vertical";
 
-const SPLIT_RATIO_KEY = "peacock.terminalSplitRatio";
+const SPLIT_RATIO_KEY = "themis.terminalSplitRatio";
 const MIN_SPLIT_RATIO = 0.2;
 const MAX_SPLIT_RATIO = 0.8;
 const DEFAULT_SPLIT_RATIO = 0.5;

@@ -75,7 +75,7 @@ fn local_hostname() -> String {
             }
         }
     }
-    "Peacock".to_string()
+    "Themis".to_string()
 }
 
 #[derive(Serialize, Clone)]
@@ -425,7 +425,7 @@ pub async fn native_mesh_http_get(url: String) -> Result<HttpGetResponse, String
     {
         return Err("invalid relay HTTP URL".into());
     }
-    let marker = "\n__PEACOCK_HTTP_STATUS__:";
+    let marker = "\n__THEMIS_HTTP_STATUS__:";
     let write_out = format!("{marker}%{{http_code}}");
     let max_filesize = MAX_HTTP_BYTES.to_string();
     let output = Command::new("curl")
@@ -1385,17 +1385,17 @@ mod tests {
     #[tokio::test]
     async fn exec_finds_commands_through_the_login_path() {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-mesh-exec-{}-{}",
+            "themis-mesh-exec-{}-{}",
             std::process::id(),
             FORWARD_SEQUENCE.fetch_add(1, Ordering::SeqCst)
         ));
         fs::create_dir_all(&directory).unwrap();
-        let probe = directory.join("peacock-login-probe");
+        let probe = directory.join("themis-login-probe");
         fs::write(&probe, "#!/bin/sh\nprintf probe-ok\n").unwrap();
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
         let login = format!("{}:/usr/bin:/bin", directory.display());
         let found = run_exec(
-            vec!["peacock-login-probe".into()],
+            vec!["themis-login-probe".into()],
             None,
             None,
             None,
@@ -1410,7 +1410,7 @@ mod tests {
             b"probe-ok"
         );
         let missing = run_exec(
-            vec!["peacock-login-probe".into()],
+            vec!["themis-login-probe".into()],
             None,
             None,
             None,

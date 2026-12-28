@@ -9,7 +9,7 @@ use super::*;
 
     #[tokio::test]
     async fn reads_a_dropped_png_payload() {
-        let dir = std::env::temp_dir().join(format!("peacock-dropped-image-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("themis-dropped-image-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shot.png");
         fs::write(&path, [137, 80, 78, 71]).unwrap();
@@ -36,7 +36,7 @@ use super::*;
 
     #[test]
     fn tells_whether_a_folder_is_home_or_holds_it() {
-        let dir = std::env::temp_dir().join(format!("peacock-covers-home-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("themis-covers-home-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let users = dir.join("users");
         let home = users.join("me");
@@ -530,7 +530,7 @@ use super::*;
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /page?x=1 HTTP/1.1"), "{request}");
         assert!(request.to_ascii_lowercase().contains(&format!("host: pinned.example.com:{port}")), "{request}");
-        assert!(request.contains("User-Agent: Peacock/1.0"), "{request}");
+        assert!(request.contains("User-Agent: Themis/1.0"), "{request}");
     }
 
     #[tokio::test]
@@ -666,11 +666,11 @@ use super::*;
 
     #[test]
     fn push_follows_an_upstream_whose_branch_name_contains_slashes() {
-        assert!(pushes_to_upstream("peacock/abc", Some("origin/peacock/abc")));
+        assert!(pushes_to_upstream("themis/abc", Some("origin/themis/abc")));
         assert!(pushes_to_upstream("main", Some("origin/main")));
-        assert!(!pushes_to_upstream("peacock/abc", Some("origin/other")));
-        assert!(!pushes_to_upstream("peacock/abc", Some("origin/abc")));
-        assert!(!pushes_to_upstream("peacock/abc", None));
+        assert!(!pushes_to_upstream("themis/abc", Some("origin/other")));
+        assert!(!pushes_to_upstream("themis/abc", Some("origin/abc")));
+        assert!(!pushes_to_upstream("themis/abc", None));
         assert!(!pushes_to_upstream("", Some("origin/")));
     }
 
@@ -688,7 +688,7 @@ use super::*;
     impl Scratch {
         fn new(label: &str) -> Self {
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let dir = std::env::temp_dir().join(format!("peacock-w4-{label}-{}-{nanos}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("themis-w4-{label}-{}-{nanos}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             Scratch(fs::canonicalize(dir).unwrap())
         }
@@ -742,7 +742,7 @@ use super::*;
         repo
     }
 
-    fn add_peacock_worktree(repo: &Path, suffix: &str, branch: &str) -> PathBuf {
+    fn add_themis_worktree(repo: &Path, suffix: &str, branch: &str) -> PathBuf {
         let name = repo.file_name().unwrap().to_string_lossy().into_owned();
         let home = repo.parent().unwrap().join(format!("{name}.gajae-worktrees"));
         fs::create_dir_all(&home).unwrap();
@@ -752,10 +752,10 @@ use super::*;
     }
 
     #[tokio::test]
-    async fn managed_worktree_guard_accepts_only_peacock_worktrees() {
+    async fn managed_worktree_guard_accepts_only_themis_worktrees() {
         let scratch = Scratch::new("guard");
         let repo = init_repo(&scratch, "repo");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         let (root, source) = managed_worktree(&managed.to_string_lossy(), MANAGED_WORKTREE_REQUIRED)
             .await
             .unwrap();
@@ -825,7 +825,7 @@ use super::*;
     async fn stages_unstages_and_commits_inside_a_managed_worktree_despite_a_slow_hook() {
         let scratch = Scratch::new("mutate");
         let repo = init_repo(&scratch, "repo");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         let managed_text = managed.to_string_lossy().into_owned();
         let hooks = repo.join(".githooks");
         fs::create_dir_all(&hooks).unwrap();
@@ -1010,7 +1010,7 @@ use super::*;
     async fn pasted_images_go_to_a_private_temporary_file() {
         let saved = native_save_pasted_image_impl("image/png".into(), STANDARD.encode([137u8, 80, 78, 71])).await.unwrap();
         let path = PathBuf::from(&saved);
-        assert!(path.starts_with(std::env::temp_dir().join("peacock-paste")));
+        assert!(path.starts_with(std::env::temp_dir().join("themis-paste")));
         assert_eq!(path.extension().and_then(|value| value.to_str()), Some("png"));
         assert_eq!(fs::read(&path).unwrap(), vec![137u8, 80, 78, 71]);
         #[cfg(unix)]
@@ -1041,7 +1041,7 @@ use super::*;
     async fn gjc_state_is_excluded_once_for_every_worktree() {
         let scratch = Scratch::new("exclude");
         let repo = init_repo(&scratch, "repo");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         let exclude = repo.join(".git/info/exclude");
         let before = fs::read_to_string(&exclude).unwrap_or_default();
         assert!(!gjc_state_ignored(&before));
@@ -1105,7 +1105,7 @@ use super::*;
     async fn project_files_are_copied_with_every_safety_check() {
         let scratch = Scratch::new("copy");
         let repo = init_repo(&scratch, "repo");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
         fs::create_dir_all(repo.join("config/nested")).unwrap();
         fs::write(repo.join("config/nested/local.json"), "{}").unwrap();
@@ -1166,7 +1166,7 @@ use super::*;
     async fn project_files_never_follow_a_symlinked_directory_out_of_the_worktree() {
         let scratch = Scratch::new("copy-escape");
         let repo = init_repo(&scratch, "repo");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         fs::write(repo.join(".env"), "x").unwrap();
         let outside = scratch.path().join("outside-dir");
         fs::create_dir_all(&outside).unwrap();
@@ -1189,9 +1189,9 @@ use super::*;
     async fn setup_scripts_report_success_failure_timeout_and_a_bounded_tail() {
         let scratch = Scratch::new("setup");
         let dir = scratch.path().to_path_buf();
-        let ok = run_setup_script("echo ready; echo $PEACOCK_WORKTREE_BRANCH", &dir, &[("PEACOCK_WORKTREE_BRANCH", "peacock/s1")], Duration::from_secs(20), 1024).await;
+        let ok = run_setup_script("echo ready; echo $THEMIS_WORKTREE_BRANCH", &dir, &[("THEMIS_WORKTREE_BRANCH", "themis/s1")], Duration::from_secs(20), 1024).await;
         assert_eq!((ok.status, ok.exit_code), ("ok", Some(0)));
-        assert_eq!(ok.output.trim(), "ready\npeacock/s1");
+        assert_eq!(ok.output.trim(), "ready\nthemis/s1");
 
         let failed = run_setup_script("echo oops >&2; exit 3", &dir, &[], Duration::from_secs(20), 1024).await;
         assert_eq!((failed.status, failed.exit_code), ("failed", Some(3)));
@@ -1230,14 +1230,14 @@ use super::*;
     async fn worktree_preparation_copies_files_and_runs_the_project_script() {
         let scratch = Scratch::new("prepare");
         let repo = init_repo(&scratch, "repo");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         fs::write(repo.join(".env"), "TOKEN=1\n").unwrap();
         let report = native_worktree_prepare_impl(
             repo.to_string_lossy().into_owned(),
             managed.to_string_lossy().into_owned(),
-            "peacock/s1".into(),
+            "themis/s1".into(),
             vec![".env".into(), "missing.cfg".into()],
-            "pwd > where.txt; echo $PEACOCK_ROOT_PATH > root.txt; echo $PEACOCK_WORKTREE_PATH > wt.txt; echo $PEACOCK_WORKTREE_BRANCH > br.txt".into(),
+            "pwd > where.txt; echo $THEMIS_ROOT_PATH > root.txt; echo $THEMIS_WORKTREE_PATH > wt.txt; echo $THEMIS_WORKTREE_BRANCH > br.txt; echo $PEACOCK_ROOT_PATH $PEACOCK_WORKTREE_PATH $PEACOCK_WORKTREE_BRANCH > old.txt".into(),
         )
         .await
         .unwrap();
@@ -1250,12 +1250,13 @@ use super::*;
         assert_eq!(fs::canonicalize(at("where.txt")).unwrap(), managed);
         assert_eq!(at("root.txt"), repo.to_string_lossy());
         assert_eq!(at("wt.txt"), managed.to_string_lossy());
-        assert_eq!(at("br.txt"), "peacock/s1");
+        assert_eq!(at("br.txt"), "themis/s1");
+        assert_eq!(at("old.txt"), format!("{} {} themis/s1", repo.display(), managed.display()));
 
         let nothing = native_worktree_prepare_impl(
             repo.to_string_lossy().into_owned(),
             managed.to_string_lossy().into_owned(),
-            "peacock/s1".into(),
+            "themis/s1".into(),
             Vec::new(),
             "   ".into(),
         )
@@ -1265,11 +1266,11 @@ use super::*;
     }
 
     #[tokio::test]
-    async fn worktree_preparation_only_runs_inside_the_source_repositorys_peacock_worktrees() {
+    async fn worktree_preparation_only_runs_inside_the_source_repositorys_themis_worktrees() {
         let scratch = Scratch::new("prepare-guard");
         let repo = init_repo(&scratch, "repo");
         let other = init_repo(&scratch, "other");
-        let managed = add_peacock_worktree(&repo, "s1", "peacock/s1");
+        let managed = add_themis_worktree(&repo, "s1", "themis/s1");
         let prepare = |source: &Path, target: &Path, script: &str, files: Vec<String>| {
             native_worktree_prepare_impl(
                 source.to_string_lossy().into_owned(),
@@ -1308,7 +1309,7 @@ use super::*;
     #[test]
     fn executables_are_also_found_in_the_bun_and_local_bin_directories() {
         let scratch = Scratch::new("home");
-        let name = format!("peacock-w4-tool-{}", std::process::id());
+        let name = format!("themis-w4-tool-{}", std::process::id());
         let home = scratch.path().to_path_buf();
         assert_eq!(find_executable_for(&name, Some(home.clone())), None);
         fs::create_dir_all(home.join(".bun/bin")).unwrap();
@@ -1328,7 +1329,7 @@ use super::*;
     #[test]
     fn executables_are_also_found_in_nvm_and_volta_directories() {
         let scratch = Scratch::new("home-interpreters");
-        let name = format!("peacock-w4-nvm-tool-{}", std::process::id());
+        let name = format!("themis-w4-nvm-tool-{}", std::process::id());
         let home = scratch.path().to_path_buf();
         fs::create_dir_all(home.join(".volta/bin")).unwrap();
         let volta = home.join(".volta/bin").join(&name);
@@ -1392,7 +1393,7 @@ use super::*;
 
     #[tokio::test]
     async fn a_checkout_worker_count_the_user_chose_is_left_alone() {
-        let scratch = std::env::temp_dir().join(format!("peacock-checkout-{}", random_hex(8).unwrap()));
+        let scratch = std::env::temp_dir().join(format!("themis-checkout-{}", random_hex(8).unwrap()));
         fs::create_dir_all(&scratch).unwrap();
         git_ok(&scratch, &["init", "-q"]);
         let git = find_executable("git").unwrap();
@@ -1465,7 +1466,7 @@ use super::*;
     #[tokio::test]
     async fn dropped_image_rejects_symlinks() {
         use std::os::unix::fs::symlink;
-        let dir = std::env::temp_dir().join(format!("peacock-dropped-symlink-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("themis-dropped-symlink-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("real.png");

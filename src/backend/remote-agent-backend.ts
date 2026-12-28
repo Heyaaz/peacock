@@ -58,7 +58,7 @@ export const REMOTE_UNSUPPORTED_ACTIONS: ReadonlySet<BackendAction> = new Set<Ba
 
 
 function desktopOnlyError(): string {
-  return t("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다.");
+  return t("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다.");
 }
 
 export class RemoteAgentBackend implements AgentBackend {

@@ -95,8 +95,8 @@ describe("desktop events", () => {
     const heard: SessionShortcut[] = [];
     ctx.runtime.shortcuts.subscribe((shortcut) => heard.push(shortcut));
     await ctx.runtime.start();
-    ctx.emit({ type: "deepLink", url: "peacock://session/abc" });
-    ctx.emit({ type: "deepLink", url: "peacock://new?path=/work/dir&prompt=hi" });
+    ctx.emit({ type: "deepLink", url: "themis://session/abc" });
+    ctx.emit({ type: "deepLink", url: "themis://new?path=/work/dir&prompt=hi" });
     await flush();
     expect(heard[0]).toEqual({ type: "open", sessionId: "abc" });
     expect(heard[1]).toMatchObject({ type: "new", prefill: { workspace: "/work/dir", prompt: "hi" } });

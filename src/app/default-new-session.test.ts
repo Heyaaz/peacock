@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { autoWorktreeBranch, defaultSessionInput } from "./default-new-session";
 
 describe("autoWorktreeBranch", () => {
-  it("is peacock/<time>-<salt>, a branch name git and the host accept", () => {
+  it("is themis/<time>-<salt>, a branch name git and the host accept", () => {
     const branch = autoWorktreeBranch(1_700_000_000_000, () => 0.5);
-    expect(branch).toBe("peacock/loyw3v28-i000");
-    expect(branch).toMatch(/^peacock\/[0-9a-z]+-[0-9a-z]{4}$/u);
+    expect(branch).toBe("themis/loyw3v28-i000");
+    expect(branch).toMatch(/^themis\/[0-9a-z]+-[0-9a-z]{4}$/u);
   });
 
   it("differs between two starts in the same millisecond", () => {
@@ -51,20 +51,20 @@ describe("defaultSessionInput", () => {
 
   it("makes the session in a new worktree of the project root, on an automatic branch, when the project asks", () => {
     expect(
-      defaultSessionInput({ choice: gjc, workspace: "/work/repo.gajae-worktrees/a", worktreeRoot: "/work/repo", branch: () => "peacock/x-1" }),
-    ).toEqual({ title: "새 세션", workspace: "/work/repo", isolation: "worktree", worktreeBranch: "peacock/x-1" });
+      defaultSessionInput({ choice: gjc, workspace: "/work/repo.gajae-worktrees/a", worktreeRoot: "/work/repo", branch: () => "themis/x-1" }),
+    ).toEqual({ title: "새 세션", workspace: "/work/repo", isolation: "worktree", worktreeBranch: "themis/x-1" });
     expect(
       defaultSessionInput({
         choice: { agentKind: "omp", surface: "chat" },
         workspace: "/work/repo/sub",
         worktreeRoot: "/work/repo",
-        branch: () => "peacock/x-2",
+        branch: () => "themis/x-2",
       }),
     ).toEqual({
       title: "새 세션",
       workspace: "/work/repo",
       isolation: "worktree",
-      worktreeBranch: "peacock/x-2",
+      worktreeBranch: "themis/x-2",
       kind: "terminal",
       agentKind: "omp",
       surface: "chat",

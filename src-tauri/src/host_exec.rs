@@ -481,7 +481,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
-            "peacock-host-exec-{name}-{}-{}",
+            "themis-host-exec-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

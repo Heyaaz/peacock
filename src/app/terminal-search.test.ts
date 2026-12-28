@@ -20,7 +20,7 @@ afterEach(() => {
 
 describe("findTerminalMatches (B-3)", () => {
   const lines = [
-    "Peacock terminal ready",
+    "Themis terminal ready",
     "error: Failed to build module",
     "ERROR: retry attempt 2",
     "all 2 checks passed",

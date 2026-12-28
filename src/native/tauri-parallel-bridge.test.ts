@@ -117,8 +117,8 @@ describe("createTauriParallelBridge", () => {
       presets: ["default", "codex-pro"],
     });
     expect(group.attempts.map((attempt) => attempt.branch)).toEqual([
-      "peacock/best-of-11111111-1",
-      "peacock/best-of-11111111-2",
+      "themis/best-of-11111111-1",
+      "themis/best-of-11111111-2",
     ]);
     expect(group.workspace).toBe("/tmp/workspace");
     await parallel.idle?.();
@@ -133,14 +133,14 @@ describe("createTauriParallelBridge", () => {
         runtime: "gjc",
         agentKind: "gjc",
         isolation: "worktree",
-        worktreeBranch: "peacock/best-of-11111111-1",
+        worktreeBranch: "themis/best-of-11111111-1",
         workspace: "/tmp/workspace",
       }),
       expect.objectContaining({
         runtime: "gjc",
         agentKind: "gjc",
         isolation: "worktree",
-        worktreeBranch: "peacock/best-of-11111111-2",
+        worktreeBranch: "themis/best-of-11111111-2",
         modelPreset: "codex-pro",
       }),
     ]);
@@ -354,8 +354,8 @@ describe("createTauriParallelBridge", () => {
       await parallel.idle?.();
       expect(created).toEqual([]);
       expect(worktree.requests).toEqual([
-        { workspace: "/tmp/workspace", branch: "peacock/best-of-11111111-1", suffix: "best-of-11111111-1" },
-        { workspace: "/tmp/workspace", branch: "peacock/best-of-11111111-2", suffix: "best-of-11111111-2" },
+        { workspace: "/tmp/workspace", branch: "themis/best-of-11111111-1", suffix: "best-of-11111111-1" },
+        { workspace: "/tmp/workspace", branch: "themis/best-of-11111111-2", suffix: "best-of-11111111-2" },
       ]);
       expect(createdInputs).toEqual([
         expect.objectContaining({
@@ -366,7 +366,7 @@ describe("createTauriParallelBridge", () => {
           worktree: {
             sourceWorkspace: "/tmp/workspace",
             path: "/tmp/workspace.gajae-worktrees/best-of-11111111-1",
-            branch: "peacock/best-of-11111111-1",
+            branch: "themis/best-of-11111111-1",
             managed: true,
           },
         }),
@@ -376,7 +376,7 @@ describe("createTauriParallelBridge", () => {
           worktree: {
             sourceWorkspace: "/tmp/workspace",
             path: "/tmp/workspace.gajae-worktrees/best-of-11111111-2",
-            branch: "peacock/best-of-11111111-2",
+            branch: "themis/best-of-11111111-2",
             managed: true,
           },
         }),
@@ -394,10 +394,10 @@ describe("createTauriParallelBridge", () => {
       const native = fakeNative({
         worktreeList: [
           "worktree /tmp/workspace.gajae-worktrees/best-of-11111111-1",
-          "branch refs/heads/peacock/best-of-11111111-1",
+          "branch refs/heads/themis/best-of-11111111-1",
           "",
           "worktree /tmp/workspace.gajae-worktrees/best-of-11111111-2",
-          "branch refs/heads/peacock/best-of-11111111-2",
+          "branch refs/heads/themis/best-of-11111111-2",
           "",
         ].join("\n"),
       });
@@ -428,10 +428,10 @@ describe("createTauriParallelBridge", () => {
 
     const attemptWorktrees = [
       "worktree /tmp/workspace.gajae-worktrees/best-of-11111111-1",
-      "branch refs/heads/peacock/best-of-11111111-1",
+      "branch refs/heads/themis/best-of-11111111-1",
       "",
       "worktree /tmp/workspace.gajae-worktrees/best-of-11111111-2",
-      "branch refs/heads/peacock/best-of-11111111-2",
+      "branch refs/heads/themis/best-of-11111111-2",
       "",
     ].join("\n");
 
@@ -485,7 +485,7 @@ describe("createTauriParallelBridge", () => {
         ["worktree", "remove", "/tmp/workspace.gajae-worktrees/best-of-11111111-2"],
       ]);
       expect(argvs.filter((argv) => argv[0] === "branch" && argv[1] === "-D")).toEqual([
-        ["branch", "-D", "peacock/best-of-11111111-2"],
+        ["branch", "-D", "themis/best-of-11111111-2"],
       ]);
     });
 
@@ -507,7 +507,7 @@ describe("createTauriParallelBridge", () => {
       const native = fakeNative({
         worktreeList: [
           "worktree /tmp/workspace.gajae-worktrees/parallel-session-2",
-          "branch refs/heads/peacock/best-of-11111111-2",
+          "branch refs/heads/themis/best-of-11111111-2",
           "",
         ].join("\n"),
       });
@@ -624,8 +624,8 @@ describe("createTauriParallelBridge", () => {
       expect(deleted).toEqual(["terminal-1", "terminal-2"]);
       const argvs = native.calls.map((call) => call.argv);
       expect(argvs.filter((argv) => argv[0] === "branch" && argv[1] === "-D")).toEqual([
-        ["branch", "-D", "peacock/best-of-11111111-1"],
-        ["branch", "-D", "peacock/best-of-11111111-2"],
+        ["branch", "-D", "themis/best-of-11111111-1"],
+        ["branch", "-D", "themis/best-of-11111111-2"],
       ]);
     });
 
@@ -645,13 +645,13 @@ describe("createTauriParallelBridge", () => {
               {
                 id: "1",
                 preset: "default",
-                branch: "peacock/best-of-11111111-1",
+                branch: "themis/best-of-11111111-1",
                 state: { kind: "failed", reason: "boom" },
               },
               {
                 id: "2",
                 preset: "fast",
-                branch: "peacock/best-of-11111111-2",
+                branch: "themis/best-of-11111111-2",
                 state: { kind: "failed", reason: "boom" },
               },
             ],
@@ -666,8 +666,8 @@ describe("createTauriParallelBridge", () => {
       await parallel.cleanup(GROUP_ID);
       const argvs = native.calls.map((call) => call.argv);
       expect(argvs.filter((argv) => argv[0] === "branch" && argv[1] === "-D")).toEqual([
-        ["branch", "-D", "peacock/best-of-11111111-1"],
-        ["branch", "-D", "peacock/best-of-11111111-2"],
+        ["branch", "-D", "themis/best-of-11111111-1"],
+        ["branch", "-D", "themis/best-of-11111111-2"],
       ]);
     });
 

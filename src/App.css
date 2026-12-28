@@ -1,5 +1,5 @@
 @font-face {
-  font-family: "Peacock Display";
+  font-family: "Themis Display";
   src: url("./assets/unbounded-800.woff2") format("woff2");
   font-weight: 800;
   font-display: swap;
@@ -4859,9 +4859,8 @@ button.diff-line-number:hover {
   overflow: hidden;
   place-items: center;
   background: var(--bg-mark);
-  border: 1px solid rgba(255, 126, 35, 0.5);
+  border: 1px solid var(--border-strong);
   border-radius: 16px;
-  box-shadow: 0 16px 42px rgba(240, 100, 22, 0.16);
 }
 .empty-conversation h2 {
   margin: 0;
@@ -7665,9 +7664,8 @@ button.diff-line-number:hover {
   overflow: hidden;
   place-items: center;
   background: var(--bg-mark);
-  border: 1px solid rgba(255, 126, 35, 0.5);
+  border: 1px solid var(--border-strong);
   border-radius: 14px;
-  box-shadow: 0 14px 36px rgba(240, 100, 22, 0.14);
 }
 .workspace--empty h1 {
   margin: 0;
@@ -11688,7 +11686,7 @@ button.diff-line-number:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
-.peacock-mark {
+.themis-mark {
   display: block;
   width: 100%;
   height: 100%;
@@ -11697,10 +11695,10 @@ button.diff-line-number:hover {
 .workspace-empty__mark,
 .empty-conversation__mark,
 .remote-gate__mark {
-  color: var(--accent);
+  color: var(--text-primary);
 }
-.peacock-wordmark {
-  font-family: "Peacock Display", Inter, ui-sans-serif, -apple-system, sans-serif;
+.themis-wordmark {
+  font-family: "Themis Display", Inter, ui-sans-serif, -apple-system, sans-serif;
   font-weight: 800;
   letter-spacing: -0.01em;
 }

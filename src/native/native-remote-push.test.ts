@@ -182,7 +182,7 @@ describe("vapid", () => {
     expect(JSON.parse(Buffer.from(claims!, "base64url").toString())).toEqual({
       aud: "https://web.push.apple.com",
       exp: 1_700_000_000 + 12 * 60 * 60,
-      sub: "mailto:peacock-remote@example.com",
+      sub: "mailto:themis-remote@example.com",
     });
     const keyObject = createPublicKey({
       key: { kty: "EC", crv: "P-256", x: base64urlEncode(point.subarray(1, 33)), y: base64urlEncode(point.subarray(33, 65)) },

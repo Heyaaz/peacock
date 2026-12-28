@@ -21,7 +21,7 @@ function snapshotFixture(): Record<string, unknown> {
       memoryBytes: 400,
       cpuPercent: 5,
       processCount: 2,
-      top: [{ pid: 100, name: "peacock-native", memoryBytes: 300, cpuPercent: 4, metric: "footprint" }],
+      top: [{ pid: 100, name: "themis-native", memoryBytes: 300, cpuPercent: 4, metric: "footprint" }],
     },
     terminalHost: null,
     terminalError: null,

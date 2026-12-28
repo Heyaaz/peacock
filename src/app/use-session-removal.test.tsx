@@ -114,8 +114,8 @@ describe("deleting a session from the window", () => {
   });
 
   it("says which branch is left when only the branch could not be deleted", async () => {
-    const { setAppError } = await start({ result: { worktree: { status: "removed", branchKept: "peacock/a" } } });
-    expect(setAppError.mock.calls[0]![0]).toContain("브랜치 peacock/a");
+    const { setAppError } = await start({ result: { worktree: { status: "removed", branchKept: "themis/a" } } });
+    expect(setAppError.mock.calls[0]![0]).toContain("브랜치 themis/a");
   });
 
   it("deletes nothing when the user declines, and puts the row back when the delete fails", async () => {

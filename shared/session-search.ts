@@ -2,7 +2,7 @@ import type { TranscriptItem } from "./agent-contract.js";
 
 /**
  * Finding a session by its own words: its title, the first thing the user said in it, and
- * the last message. Peacock's session rows carry no message text, so the main process keeps
+ * the last message. Themis's session rows carry no message text, so the main process keeps
  * a digest per session next to the transcript search index (productivity-service.ts) and
  * answers from that; nothing here reads a transcript.
  *

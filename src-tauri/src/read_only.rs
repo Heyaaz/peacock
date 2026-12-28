@@ -12,7 +12,10 @@ use std::time::Duration;
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const RESOLVER_SOCKET: &str = "/private/var/run/mDNSResponder";
-const APP_DATA: &str = "Library/Application Support/dev.peacock.native";
+const APP_DATA: [&str; 2] = [
+    "Library/Application Support/dev.themis.native",
+    "Library/Application Support/dev.peacock.native",
+];
 const SHELL_STARTUP_FILES: [&str; 8] = [
     ".zshenv",
     ".zprofile",
@@ -278,7 +281,7 @@ impl Fences {
     fn around(surroundings: &Surroundings, app_data: &Path) -> Fences {
         let mut fences = Fences::default();
         let mut data = vec![app_data.to_path_buf()];
-        data.extend(surroundings.homes.iter().map(|home| home.join(APP_DATA)));
+        data.extend(surroundings.homes.iter().flat_map(|home| APP_DATA.map(|folder| home.join(folder))));
         for folder in data {
             let folder = resolved(&folder);
             fences.readable.insert(folder.join("attachments"));
@@ -722,7 +725,7 @@ mod tests {
     fn reaches_no_unix_socket_outside_its_own_folder_also_after_moving_or_linking_it() {
         let world = world("sockets");
         let shared = world.home.join(".omp/run/daemon/daemon.sock");
-        let host = world.base.0.join("tmp/peacock-terminal/terminal-host.sock");
+        let host = world.base.0.join("tmp/themis-terminal/terminal-host.sock");
         let nested = world.base.0.join("tmp/tmux/inner/default");
         let accepted = [server(&shared), server(&host), server(&nested)];
         let attempts = [
@@ -772,7 +775,7 @@ mod tests {
     #[test]
     fn keeps_app_data_and_other_agents_servers_secret_but_reads_attachments() {
         let world = world("data");
-        let installed = world.home.join("Library/Application Support/dev.peacock.native");
+        let installed = world.home.join("Library/Application Support/dev.themis.native");
         let mut secrets = Vec::new();
         for data in [&world.data, &installed] {
             secrets.push(world.file(data.join("delegate/x.token"), "secret"));

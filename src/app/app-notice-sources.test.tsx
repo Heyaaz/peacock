@@ -97,7 +97,7 @@ describe("the thought toggle in a browser", () => {
 
   it("says that the preference belongs to the desktop app, and lets that go by itself", async () => {
     const { setAppError, setAppNotice } = await toggleWithoutHostSettings();
-    expect(setAppNotice).toHaveBeenCalledExactlyOnceWith("설정은 Peacock 데스크톱 앱에서 열 수 있습니다.");
+    expect(setAppNotice).toHaveBeenCalledExactlyOnceWith("설정은 Themis 데스크톱 앱에서 열 수 있습니다.");
     expect(setAppError).not.toHaveBeenCalled();
   });
 });

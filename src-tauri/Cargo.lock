@@ -2490,36 +2490,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "peacock-native"
-version = "0.7.5"
-dependencies = [
- "base64 0.22.1",
- "block2",
- "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "hmac",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "objc2-user-notifications",
- "objc2-web-kit",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "tauri-plugin-deep-link",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-single-instance",
- "tokio",
- "tokio-tungstenite",
- "url",
-]
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3801,6 +3771,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fed54709c5b3a53d09bb1c113ea4f5ceafd1e772ddcb0030a82e1d56c087b08"
 dependencies = [
  "new_debug_unreachable",
+]
+
+[[package]]
+name = "themis-native"
+version = "0.7.5"
+dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "flate2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hmac",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-user-notifications",
+ "objc2-web-kit",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

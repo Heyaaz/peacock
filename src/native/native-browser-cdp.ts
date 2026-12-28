@@ -275,7 +275,7 @@ export class NativePaneCdpGateway {
     }
     this.#tell("onChange", () => this.#onChange(id));
     const event = controlEvent(before, next, this.#livePage(id), now, this.#timing);
-    for (const client of grant.clients.values()) client.notify("Peacock.controlChanged", event);
+    for (const client of grant.clients.values()) client.notify("Themis.controlChanged", event);
     for (const check of [...grant.waiters]) check(false);
     const request = next.request;
     if (
@@ -289,7 +289,7 @@ export class NativePaneCdpGateway {
     }
   }
 
-  async #peacock(
+  async #themis(
     id: string,
     grant: Grant,
     method: string,
@@ -298,7 +298,7 @@ export class NativePaneCdpGateway {
     if (this.#grants.get(id) !== grant) throw new CdpError(-32000, "The grant has ended");
     this.#apply(id, grant, expire(grant.handoff, this.#livePage(id), this.#now(), this.#timing));
     let requestId: string;
-    if (method === "Peacock.requestHelp") {
+    if (method === "Themis.requestHelp") {
       const page = this.#livePage(id);
       const ask = {
         id: this.#newRequestId(),
@@ -309,7 +309,7 @@ export class NativePaneCdpGateway {
       };
       this.#apply(id, grant, requestHelp(grant.handoff, ask, page, this.#now(), this.#timing));
       requestId = grant.handoff.request?.id ?? ask.id;
-    } else if (method === "Peacock.helpStatus") {
+    } else if (method === "Themis.helpStatus") {
       const asked = params["requestId"];
       if (typeof asked !== "string" || grant.handoff.request?.id !== asked) {
         throw new CdpError(-32602, "No help request with that id on this grant");
@@ -350,7 +350,7 @@ export class NativePaneCdpGateway {
     const control: PaneCdpControl = {
       epoch: () => grant.handoff.epoch,
       held: () => holds(grant.handoff.control),
-      peacock: (method, params) => this.#peacock(id, grant, method, params),
+      themis: (method, params) => this.#themis(id, grant, method, params),
     };
     const session = new PaneCdpSession(
       pane.debugger,

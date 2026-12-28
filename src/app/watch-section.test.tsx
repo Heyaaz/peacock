@@ -149,7 +149,7 @@ describe("WatchInboxSection", () => {
     expect(view.querySelector(".watch-row__status")?.textContent).toBe("일시정지 · 확인하지 않은 항목이 5개 쌓였습니다");
     expect(view.textContent).toContain("무시: @bot");
     expect(view.textContent).toContain("늘 깨짐");
-    expect(view.textContent).toContain("Peacock이 꺼져 있으면 감시하지 않습니다.");
+    expect(view.textContent).toContain("Themis가 꺼져 있으면 감시하지 않습니다.");
     expect(bridge.markSeen).toHaveBeenCalledWith(["f1", "f4"]);
 
     await click(button(view, "다시 켜기"));

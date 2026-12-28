@@ -75,7 +75,7 @@ export function sessionWorktreeHome(sourceWorkspace: string): string {
   return `${parent === "/" ? "" : parent}/${basename(source)}.gajae-worktrees`;
 }
 
-export function isPeacockWorktree(worktree: Pick<ManagedWorktree, "sourceWorkspace" | "path">): boolean {
+export function isThemisWorktree(worktree: Pick<ManagedWorktree, "sourceWorkspace" | "path">): boolean {
   const target = resolvePosixPath(worktree.path);
   const source = resolvePosixPath(worktree.sourceWorkspace);
   return target !== source && dirname(target) === sessionWorktreeHome(source) && basename(target) !== "";
@@ -147,7 +147,7 @@ export async function planWorktreeRemoval(
   worktree: ManagedWorktree,
   known?: ListedWorktrees,
 ): Promise<WorktreeRemovalPlan | undefined> {
-  if (!isPeacockWorktree(worktree)) return undefined;
+  if (!isThemisWorktree(worktree)) return undefined;
   try {
     const listed = known ?? (await listWorktrees(git, worktree.sourceWorkspace));
     const target = resolvePosixPath(worktree.path);
@@ -279,7 +279,7 @@ export class SessionWorktreeRemoval {
       if (!worktree?.managed) return { kind: "missing" };
       if (sessions.some((session) => session.id !== sessionId && usesWorktree(session, worktree.path)))
         return { kind: "kept" };
-      if (!isPeacockWorktree(worktree)) return { kind: "kept" };
+      if (!isThemisWorktree(worktree)) return { kind: "kept" };
       const listed = await listWorktrees(this.git, worktree.sourceWorkspace);
       const target = resolvePosixPath(worktree.path);
       const entry = listed.find((candidate) => resolvePosixPath(candidate.path) === target);

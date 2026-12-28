@@ -217,9 +217,9 @@ describe("the stored draft", () => {
     storage.setItem(draftKey("old"), stored("old", NOW - 31 * DAY));
     storage.setItem(draftKey("bad"), "{");
     storage.setItem(draftKey("new"), stored("new"));
-    storage.setItem("peacock.nudges.enabled", "1");
+    storage.setItem("themis.nudges.enabled", "1");
     expect(sweepStoredDrafts(storage, NOW)).toBe(2);
-    expect([...storage.data.keys()].sort()).toEqual(["peacock.nudges.enabled", draftKey("new")].sort());
+    expect([...storage.data.keys()].sort()).toEqual(["themis.nudges.enabled", draftKey("new")].sort());
   });
 });
 
@@ -275,7 +275,7 @@ describe("how much of a draft is kept", () => {
   });
 
   it("does not count its own earlier version, nor what is not a draft", () => {
-    storage.setItem("peacock.remote.pairing", "t".repeat(2_000_000));
+    storage.setItem("themis.remote.pairing", "t".repeat(2_000_000));
     writeStoredDraft("s1", content({ pastes: ["p".repeat(150_000)] }), storage, NOW);
     writeStoredDraft("s1", content({ pastes: ["p".repeat(150_001)] }), storage, NOW);
     expect(readStoredDraft("s1", storage, NOW)?.pastes).toHaveLength(1);

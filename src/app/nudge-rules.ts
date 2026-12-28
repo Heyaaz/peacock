@@ -9,7 +9,7 @@ export const STAR_ON_GITHUB = "star-on-github";
 
 export const NUDGE_IDS: readonly string[] = [STAR_ON_GITHUB];
 
-export const PEACOCK_REPO_URL = "https://github.com/Heyaaz/peacock";
+export const THEMIS_REPO_URL = "https://github.com/Heyaaz/peacock";
 
 export const NOTICE_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 

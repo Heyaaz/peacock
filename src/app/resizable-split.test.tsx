@@ -138,24 +138,24 @@ describe("a panel beside the conversation", () => {
 
 describe("the width kept", () => {
   it("opens at the width kept for its own kind", async () => {
-    window.localStorage.setItem("peacock.panelWidth.browser", "520");
+    window.localStorage.setItem("themis.panelWidth.browser", "520");
     await mount(1400);
     expect(width()).toBe(520);
   });
 
   it("does not take the width kept for another kind of panel", async () => {
-    window.localStorage.setItem("peacock.panelWidth.browser", "520");
+    window.localStorage.setItem("themis.panelWidth.browser", "520");
     await mount(1400, { kind: "inspector" });
     expect(width()).toBe(320);
   });
 
   it("is held to the room without being given up: a wider window brings it back", async () => {
-    window.localStorage.setItem("peacock.panelWidth.browser", "700");
+    window.localStorage.setItem("themis.panelWidth.browser", "700");
     await mount(1400);
     expect(width()).toBe(700);
     await resizeRow(900);
     expect(width()).toBe(496);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBe("700");
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBe("700");
     await resizeRow(1400);
     expect(width()).toBe(700);
   });
@@ -167,7 +167,7 @@ describe("the keyboard", () => {
     await press("ArrowLeft");
     expect(width()).toBe(456);
     expect(handle()!.getAttribute("aria-valuenow")).toBe("456");
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBe("456");
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBe("456");
     await press("ArrowRight");
     await press("ArrowRight");
     expect(width()).toBe(424);
@@ -179,7 +179,7 @@ describe("the keyboard", () => {
     expect(width()).toBe(996);
     await press("End");
     expect(width()).toBe(320);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBe("320");
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBe("320");
   });
 
   it("prevents the keys it handles and leaves the others", async () => {
@@ -197,14 +197,14 @@ describe("the keyboard", () => {
 
 describe("a double-click", () => {
   it("puts the panel back at its default width and forgets the kept one", async () => {
-    window.localStorage.setItem("peacock.panelWidth.browser", "620");
+    window.localStorage.setItem("themis.panelWidth.browser", "620");
     await mount(1400);
     expect(width()).toBe(620);
     await act(async () => {
       handle()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
     });
     expect(width()).toBe(440);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBeNull();
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBeNull();
   });
 });
 
@@ -222,11 +222,11 @@ describe("dragging", () => {
     await nextFrame();
     expect(width()).toBe(540);
     expect(handle()!.hasAttribute("data-dragging")).toBe(true);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBeNull();
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBeNull();
     await act(async () => pointer("pointerup", 800));
     expect(width()).toBe(540);
     expect(handle()!.hasAttribute("data-dragging")).toBe(false);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBe("540");
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBe("540");
   });
 
   it("stops at the conversation's floor and at the panel's", async () => {
@@ -239,7 +239,7 @@ describe("dragging", () => {
     await nextFrame();
     expect(width()).toBe(320);
     await act(async () => pointer("pointerup", 5000));
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBe("320");
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBe("320");
   });
 
   it("counts the shell's zoom, read from how large the panel is drawn", async () => {
@@ -259,16 +259,16 @@ describe("dragging", () => {
     expect(width()).toBe(540);
     await act(async () => pointer("pointercancel", 800));
     expect(width()).toBe(440);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBeNull();
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBeNull();
   });
 
   it("does not keep the width for a click that did not move", async () => {
-    window.localStorage.setItem("peacock.panelWidth.browser", "700");
+    window.localStorage.setItem("themis.panelWidth.browser", "700");
     await mount(900);
     expect(width()).toBe(496);
     await act(async () => pointer("pointerdown", 500));
     await act(async () => pointer("pointerup", 500));
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBe("700");
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBe("700");
   });
 
   it("ignores the other mouse buttons", async () => {
@@ -290,7 +290,7 @@ describe("a window too narrow for both", () => {
   });
 
   it("is never wider than the room", async () => {
-    window.localStorage.setItem("peacock.panelWidth.browser", "600");
+    window.localStorage.setItem("themis.panelWidth.browser", "600");
     await mount(500);
     expect(width()).toBe(500);
   });
@@ -327,7 +327,7 @@ describe("a window too narrow for both", () => {
     await nextFrame();
     await resizeRow(700);
     expect(width()).toBe(440);
-    expect(window.localStorage.getItem("peacock.panelWidth.browser")).toBeNull();
+    expect(window.localStorage.getItem("themis.panelWidth.browser")).toBeNull();
   });
 });
 
@@ -453,8 +453,8 @@ describe("other panels in the row", () => {
   });
 
   it("settles: two panels that cannot both fit are not each laid over and then beside again", async () => {
-    window.localStorage.setItem("peacock.panelWidth.inspector", "500");
-    window.localStorage.setItem("peacock.panelWidth.browser", "500");
+    window.localStorage.setItem("themis.panelWidth.inspector", "500");
+    window.localStorage.setItem("themis.panelWidth.browser", "500");
     await mountPanels(1100, "inspector", "browser");
     const seen: string[] = [];
     for (let pass = 0; pass < 6; pass += 1) {

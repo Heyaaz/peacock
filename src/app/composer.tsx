@@ -964,7 +964,7 @@ export const Composer = memo(function Composer({
     const modelCommand = typed.match(/^\/(?:model|models)(?:\s+(.+))?$/iu);
     if (modelCommand && !attached) {
       if (!onConfigChange) {
-        setAttachmentError(t("이 작업은 Peacock 데스크톱 앱에서만 할 수 있습니다."));
+        setAttachmentError(t("이 작업은 Themis 데스크톱 앱에서만 할 수 있습니다."));
         return;
       }
       const query = modelCommand[1]?.trim();

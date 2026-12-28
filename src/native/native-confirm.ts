@@ -8,8 +8,8 @@ let smokeMode: Promise<boolean> | undefined;
 export async function nativeConfirm(message: string, detail?: string): Promise<boolean> {
   smokeMode ??= nativeSmokeMode();
   if (await smokeMode) {
-    const target = globalThis as { peacockSmokeConfirmations?: string[] };
-    (target.peacockSmokeConfirmations ??= []).push(detail ? `${message}\n\n${detail}` : message);
+    const target = globalThis as { themisSmokeConfirmations?: string[] };
+    (target.themisSmokeConfirmations ??= []).push(detail ? `${message}\n\n${detail}` : message);
     return true;
   }
   try {

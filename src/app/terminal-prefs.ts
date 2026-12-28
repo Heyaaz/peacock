@@ -7,7 +7,7 @@ import { TERMINAL_OPTIONS } from "./terminal-ghostty";
 export type TerminalThemePresetId =
   | "auto"
   | "ghostty-dark"
-  | "peacock-light"
+  | "themis-light"
   | "frost"
   | "midnight"
   | "tokyo-night"
@@ -135,9 +135,9 @@ export const TERMINAL_THEME_PRESETS: Record<Exclude<TerminalThemePresetId, "auto
       "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea",
     ],
   }),
-  "peacock-light": buildPreset({
-    id: "peacock-light",
-    label: "Peacock Light",
+  "themis-light": buildPreset({
+    id: "themis-light",
+    label: "Themis Light",
     isLight: true,
     background: "#f7f8fa",
     foreground: "#1e232a",
@@ -224,7 +224,7 @@ export const TERMINAL_THEME_PRESETS: Record<Exclude<TerminalThemePresetId, "auto
 export const TERMINAL_THEME_OPTIONS: ReadonlyArray<{ id: TerminalThemePresetId; label: string }> = [
   { id: "auto", label: "앱 테마 자동" },
   { id: "ghostty-dark", label: "Ghostty Dark" },
-  { id: "peacock-light", label: "Peacock Light" },
+  { id: "themis-light", label: "Themis Light" },
   { id: "frost", label: "Frost" },
   { id: "midnight", label: "Midnight" },
   { id: "tokyo-night", label: "Tokyo Night" },
@@ -232,14 +232,14 @@ export const TERMINAL_THEME_OPTIONS: ReadonlyArray<{ id: TerminalThemePresetId; 
   { id: "solarized-light", label: "Solarized Light" },
 ];
 
-const STORAGE_KEY = "peacock.terminalAppearance";
-const EVENT_NAME = "peacock:terminal-appearance-change";
+const STORAGE_KEY = "themis.terminalAppearance";
+const EVENT_NAME = "themis:terminal-appearance-change";
 
 function isThemePresetId(value: unknown): value is TerminalThemePresetId {
   return (
     value === "auto" ||
     value === "ghostty-dark" ||
-    value === "peacock-light" ||
+    value === "themis-light" ||
     value === "frost" ||
     value === "midnight" ||
     value === "tokyo-night" ||
@@ -255,9 +255,8 @@ function clamp(value: number, min: number, max: number): number {
 export function sanitizeTerminalAppearance(raw: unknown): TerminalAppearancePrefs {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_TERMINAL_APPEARANCE };
   const record = raw as Record<string, unknown>;
-  const themePreset = isThemePresetId(record.themePreset)
-    ? record.themePreset
-    : DEFAULT_TERMINAL_APPEARANCE.themePreset;
+  const savedPreset = record.themePreset === "peacock-light" ? "themis-light" : record.themePreset;
+  const themePreset = isThemePresetId(savedPreset) ? savedPreset : DEFAULT_TERMINAL_APPEARANCE.themePreset;
   const fontSize =
     typeof record.fontSize === "number" && Number.isFinite(record.fontSize)
       ? Math.round(clamp(record.fontSize, TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX))
@@ -321,7 +320,7 @@ export function resolveTerminalTheme(
   if (presetId === "auto") {
     if (appPalette) return TERMINAL_THEME_PRESETS[appPalette];
     return appTheme === "light"
-      ? TERMINAL_THEME_PRESETS["peacock-light"]
+      ? TERMINAL_THEME_PRESETS["themis-light"]
       : TERMINAL_THEME_PRESETS["ghostty-dark"];
   }
   return TERMINAL_THEME_PRESETS[presetId];

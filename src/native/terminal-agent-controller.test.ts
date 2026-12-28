@@ -267,6 +267,19 @@ describe("TerminalAgentController launch", () => {
 });
 
 describe("TerminalAgentController reconcile", () => {
+  it("knows the hooks of a session that started before the app was renamed", async () => {
+    const folder = (name: string) => `/data/${name}/agent-hooks/claude-settings.json`;
+    const listTerminals = vi.fn(async () => [
+      { id: "terminal-a", running: true, generation: 9, argv: ["/bin/claude", "--settings", folder("dev.peacock.native")] },
+    ]);
+    const f = fixture([claudeRecord()], {
+      listTerminals,
+      startHooks: async () => ({ claudeSettingsPath: folder("dev.themis.native"), ompExtensionPath: "/hooks/omp.js" }),
+    });
+    await f.controller.start();
+    expect(f.rowOf("terminal-a")).toMatchObject({ status: "idle", capabilities: { approvals: true } });
+  });
+
   it("ends orphan terminals and learns the state of the ones it knows", async () => {
     const listTerminals = vi.fn(async () => [
       { id: "terminal-a", running: true, generation: 9, argv: ["/bin/claude", "--settings", "/hooks/claude-settings.json"] },
@@ -615,7 +628,7 @@ describe("TerminalAgentController git", () => {
 
   it("changes the index only in a managed worktree", async () => {
     const f = fixture([claudeRecord(), managed()]);
-    await expect(f.controller.stageFiles("terminal-a", ["a.txt"])).rejects.toThrow("managed Peacock worktree");
+    await expect(f.controller.stageFiles("terminal-a", ["a.txt"])).rejects.toThrow("managed Themis worktree");
     await f.controller.stageFiles("terminal-w", ["a.txt"]);
     expect(f.git.stage).toHaveBeenCalledWith("/repo.gajae-worktrees/s1", ["a.txt"]);
     vi.mocked(f.git.toplevel).mockResolvedValueOnce("/elsewhere\n");
@@ -637,7 +650,7 @@ describe("TerminalAgentController git", () => {
 
   it("creates a pull request from a managed worktree after asking", async () => {
     const f = fixture([claudeRecord(), managed()]);
-    await expect(f.controller.findPullRequest("terminal-a")).rejects.toThrow("Pull requests require a managed Peacock worktree");
+    await expect(f.controller.findPullRequest("terminal-a")).rejects.toThrow("Pull requests require a managed Themis worktree");
     await expect(f.controller.createPullRequest("terminal-w", { title: "Add x", body: "Body" })).resolves.toEqual({ state: "ok", value: { number: 7 } });
     expect(f.confirm).toHaveBeenLastCalledWith("Pull request를 만들까요?", "o/r\nmain \u2190 feat/x\n\nAdd x");
     expect(f.git.createPull).toHaveBeenCalledWith("/repo.gajae-worktrees/s1", "Add x", "Body", {
@@ -1034,7 +1047,7 @@ describe("TerminalAgentController codex", () => {
     expect(f.records[0]!.agentSessionRef).toBe("t4");
   });
 
-  it("holds an approval as waiting until it is answered in Peacock", async () => {
+  it("holds an approval as waiting until it is answered in Themis", async () => {
     const f = codexFixture();
     await codexLaunched(f);
     f.report("state=working:app=codex");
@@ -1197,9 +1210,9 @@ const delegatedClaude = (access: "read" | "write", extra: Partial<TerminalAgentR
   ...extra,
 });
 const conductorServer = {
-  command: "/app/peacock",
+  command: "/app/themis",
   args: ["--delegate-mcp"],
-  env: { PEACOCK_DELEGATE_SOCKET: "/data/d.sock", PEACOCK_DELEGATE_TOKEN_FILE: "/data/a.token" },
+  env: { THEMIS_DELEGATE_SOCKET: "/data/d.sock", THEMIS_DELEGATE_TOKEN_FILE: "/data/a.token" },
 };
 const READ_SETTINGS = "/hooks/claude-read-terminal-a.json";
 const conductorOptions = (overrides: Partial<TerminalAgentControllerOptions> = {}): Partial<TerminalAgentControllerOptions> => ({
@@ -1289,7 +1302,7 @@ describe("TerminalAgentController delegation launch", () => {
     expect(options.issueDelegationServer).toHaveBeenCalledWith("terminal-a");
     expect(options.saveDelegationConfig).toHaveBeenCalledWith(
       "terminal-a",
-      `${JSON.stringify({ mcpServers: { peacock: { type: "stdio", ...conductorServer } } })}\n`,
+      `${JSON.stringify({ mcpServers: { themis: { type: "stdio", ...conductorServer } } })}\n`,
     );
     expect(plan.argv).toEqual([
       "/bin/claude",
@@ -1300,9 +1313,9 @@ describe("TerminalAgentController delegation launch", () => {
       "--mcp-config",
       "/data/delegate-mcp/terminal-a.json",
       "--allowedTools",
-      "mcp__peacock__delegate",
-      "mcp__peacock__wait",
-      "mcp__peacock__cancel",
+      "mcp__themis__delegate",
+      "mcp__themis__wait",
+      "mcp__themis__cancel",
     ]);
   });
 
@@ -1312,9 +1325,9 @@ describe("TerminalAgentController delegation launch", () => {
 
     const plan = await codexLaunched(f);
 
-    expect(plan.argv).toContain('mcp_servers.peacock.command="/app/peacock"');
-    expect(plan.argv).toContain('mcp_servers.peacock.default_tools_approval_mode="approve"');
-    expect(plan.argv.join(" ")).toContain("PEACOCK_DELEGATE_TOKEN_FILE");
+    expect(plan.argv).toContain('mcp_servers.themis.command="/app/themis"');
+    expect(plan.argv).toContain('mcp_servers.themis.default_tools_approval_mode="approve"');
+    expect(plan.argv.join(" ")).toContain("THEMIS_DELEGATE_TOKEN_FILE");
     expect(options.saveDelegationConfig).not.toHaveBeenCalled();
   });
 

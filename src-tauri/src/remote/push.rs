@@ -229,7 +229,7 @@ pub async fn native_remote_push_post(
     if body.is_empty() || body.len() > MAX_PUSH_BODY_BYTES {
         return Err("push body has an unsupported size".into());
     }
-    let body_path = std::env::temp_dir().join(format!("peacock-push-{}.bin", uuid_v4()));
+    let body_path = std::env::temp_dir().join(format!("themis-push-{}.bin", uuid_v4()));
     let outcome = post_with_curl(&url, &headers, &body, &body_path).await;
     let _ = fs::remove_file(&body_path);
     outcome
@@ -399,7 +399,7 @@ mod tests {
         let address = serve(&fixture.shared, &host, &fixture.access).await;
         let (status, body) = exchange(address, raw_request("GET", "/api/push/public-key", "")).await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["message"], json!("The Peacock window is not responding"));
+        assert_eq!(body["error"]["message"], json!("The Themis window is not responding"));
         let (status, _) = exchange(address, raw_request("GET", "/api/push/public-key", "")).await;
         assert_eq!(status, 503);
         assert_eq!(host.count_of("push-public-key"), 1);
@@ -424,7 +424,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["message"], json!("The Peacock window is not ready yet"));
+        assert_eq!(body["error"]["message"], json!("The Themis window is not ready yet"));
         assert_eq!(host.count_of("push-subscribe"), 0);
     }
 

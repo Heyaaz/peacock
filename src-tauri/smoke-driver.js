@@ -45,7 +45,7 @@
     });
     await bridge.show(id, base + "/page", { x: 40, y: 80, width: 640, height: 420 });
     await waitFor(
-      () => latest && !latest.loading && latest.url.includes("/page") && latest.title === "Peacock Smoke Page",
+      () => latest && !latest.loading && latest.url.includes("/page") && latest.title === "Themis Smoke Page",
       20000,
       "browser page load",
     );
@@ -174,7 +174,7 @@
         await waitFor(() => document.querySelector("button.send-button--stop[disabled]"), 5000, "idle state");
         await sleep(1500);
         const stored = Object.keys(localStorage)
-          .filter((key) => key.startsWith("peacock.composer.queue."))
+          .filter((key) => key.startsWith("themis.composer.queue."))
           .map((key) => [key, localStorage.getItem(key)]);
         const leftover = chips().map((chip) => chip.textContent);
         const transcript = document.body.innerText;
@@ -219,7 +219,7 @@
         mode,
         approved,
         toolShown,
-        confirmations: window.peacockSmokeConfirmations ?? [],
+        confirmations: window.themisSmokeConfirmations ?? [],
         overflowX: [...document.querySelectorAll("*")]
           .filter((element) => element.scrollWidth > element.clientWidth + 1 && (element.tagName === "TEXTAREA" || element === document.scrollingElement || /auto|scroll/.test(getComputedStyle(element).overflowX)))
           .slice(0, 12)
@@ -227,7 +227,7 @@
         text: text.slice(0, 2000),
       }));
     } catch (error) {
-      report("fail", `${String(error)} confirmations=${JSON.stringify(window.peacockSmokeConfirmations ?? [])}\n${document.body.innerText.slice(0, 1500)}`);
+      report("fail", `${String(error)} confirmations=${JSON.stringify(window.themisSmokeConfirmations ?? [])}\n${document.body.innerText.slice(0, 1500)}`);
     }
   })();
 })();

@@ -21,7 +21,8 @@ const FOLLOWER_MAX_ROWS: usize = 4_000;
 const FOLLOWER_MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PENDING_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-const TODO_REMINDER_TAG: &str = "[Peacock todo 알림]";
+const TODO_REMINDER_TAG: &str = "[Themis todo 알림]";
+const OLD_TODO_REMINDER_TAG: &str = "[Peacock todo 알림]";
 const TODO_REMINDER_BODY: &str = "todo 목록이 한동안 갱신되지 않았습니다. 끝낸 항목은 완료로, 지금 하는 항목은 진행 중으로 표시해 todo를 다시 보내 주세요. 다음 도구 호출과 같은 스텝에서 해도 됩니다.";
 const TODO_REMINDER_TITLE: &str = "todo 알림";
 
@@ -78,8 +79,10 @@ fn result_text(value: Option<&Value>) -> String {
 
 fn todo_reminder_body(text: &str) -> Option<&'static str> {
     let trimmed = text.trim();
-    let expected = format!("{TODO_REMINDER_TAG} {TODO_REMINDER_BODY}");
-    if trimmed == expected {
+    let sent = [TODO_REMINDER_TAG, OLD_TODO_REMINDER_TAG]
+        .iter()
+        .any(|tag| trimmed.strip_prefix(tag).and_then(|rest| rest.strip_prefix(' ')) == Some(TODO_REMINDER_BODY));
+    if sent {
         Some(TODO_REMINDER_BODY)
     } else {
         None
@@ -3842,7 +3845,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let home = std::env::temp_dir().join(format!("peacock-te-{}-{stamp}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("themis-te-{}-{stamp}", std::process::id()));
         let folder = home.join(".claude").join("projects").join("-work");
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("s.jsonl");
@@ -3889,7 +3892,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!("peacock-page-{}-{stamp}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("themis-page-{}-{stamp}", std::process::id()));
         let folder = root.join("sessions").join("-w");
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("big.jsonl");
@@ -4129,7 +4132,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let home = std::env::temp_dir().join(format!("peacock-te-delta-{}-{stamp}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("themis-te-delta-{}-{stamp}", std::process::id()));
         let folder = home.join(".claude").join("projects").join("-work");
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("delta.jsonl");
@@ -4302,7 +4305,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!("peacock-omp-inc-{}-{stamp}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("themis-omp-inc-{}-{stamp}", std::process::id()));
         let folder = root.join("sessions").join("-w");
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("inc.jsonl");

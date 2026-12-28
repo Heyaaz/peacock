@@ -48,11 +48,11 @@ function snapshot(overrides: Partial<ResourceSnapshot> = {}): ResourceSnapshot {
       memoryBytes: 600 * MB,
       cpuPercent: 3,
       processCount: 4,
-      top: [{ pid: 1, name: "peacock-native", memoryBytes: 300 * MB, cpuPercent: 2, metric: "footprint" }],
+      top: [{ pid: 1, name: "themis-native", memoryBytes: 300 * MB, cpuPercent: 2, metric: "footprint" }],
     },
     terminalHost: {
       pid: 9,
-      name: "peacock-native",
+      name: "themis-native",
       memoryBytes: 20 * MB,
       cpuPercent: 0,
       processCount: 1,
@@ -163,7 +163,7 @@ describe("ResourceMonitor", () => {
     await click(toggle(node));
     expect(bridge.snapshot).toHaveBeenCalledTimes(1);
     const listed = rows(node);
-    expect(listed[0]).toContain("Peacock 앱");
+    expect(listed[0]).toContain("Themis 앱");
     expect(listed[0]).toContain("600 MB");
     expect(listed[0]).toContain("WebKit 도우미 프로세스 포함");
     expect(listed[1]).toContain("빌드 터미널");
@@ -191,7 +191,7 @@ describe("ResourceMonitor", () => {
     expect(toggle(node)).toBeNull();
     expect(bridge.snapshot).toHaveBeenCalledTimes(1);
     expect(node.querySelector(".resource-monitor__panel.is-inline")?.getAttribute("role")).toBeNull();
-    expect(rows(node)[0]).toContain("Peacock 앱");
+    expect(rows(node)[0]).toContain("Themis 앱");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });

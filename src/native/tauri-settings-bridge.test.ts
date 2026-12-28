@@ -755,7 +755,7 @@ describe("updates", () => {
     expect(await harnessed.bridge.checkAppUpdate()).toHaveProperty("asset");
     await expect(harnessed.bridge.installAppUpdate()).resolves.toEqual({ state: "restarting", version: "1.1.0" });
     expect(harnessed.confirm).toHaveBeenCalledWith(
-      "Peacock을 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.",
+      "Themis를 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.",
       undefined,
     );
     expect(harnessed.invokeNative).toHaveBeenCalledWith("native_app_update_install", {});

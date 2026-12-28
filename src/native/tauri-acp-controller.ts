@@ -1558,10 +1558,10 @@ export class AntigravityAcpController {
           terminal: Boolean(this.options.terminal) && !reader,
           elicitation: { form: {} },
         },
-        clientInfo: { name: "Peacock" },
+        clientInfo: { name: "Themis" },
       });
       if (init.protocolVersion !== ACP_PROTOCOL_VERSION)
-        throw new Error(`${this.profile.label} speaks ACP ${init.protocolVersion}; Peacock speaks ${ACP_PROTOCOL_VERSION}`);
+        throw new Error(`${this.profile.label} speaks ACP ${init.protocolVersion}; Themis speaks ${ACP_PROTOCOL_VERSION}`);
       if (this.disposed) throw new Error(`${this.profile.label} controller is disposed`);
       if (!reader) this.client = client;
       return client;

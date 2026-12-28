@@ -32,7 +32,7 @@ function isIdentityRefusal(failure: unknown): boolean {
 function failureText(failure: unknown, turningOn: boolean): string {
   if (failure instanceof PushPermissionError)
     return failure.permission === "denied"
-      ? t("알림이 차단되어 있습니다. 기기 설정에서 Peacock 알림을 허용해 주세요.")
+      ? t("알림이 차단되어 있습니다. 기기 설정에서 Themis 알림을 허용해 주세요.")
       : t("알림을 허용하지 않아 켜지 않았습니다.");
   const message = failure instanceof Error ? failure.message : String(failure);
   return turningOn ? t`알림을 켜지 못했습니다: ${message}` : t`알림을 끄지 못했습니다: ${message}`;
@@ -117,7 +117,7 @@ export function PhonePushToggle({ client, bridge, environment, browser }: PhoneP
         : needsPairing
           ? t("Tailscale 로그인만으로 들어온 기기는 알림을 받을 수 없습니다. Mac의 기기 연결에서 연결 코드를 만들어 이 기기를 한 번 연결해 주세요.")
           : blocked
-            ? t("알림이 차단되어 있습니다. 기기 설정에서 Peacock 알림을 허용해 주세요.")
+            ? t("알림이 차단되어 있습니다. 기기 설정에서 Themis 알림을 허용해 주세요.")
             : t("승인이 필요하거나 응답이 끝나면 알립니다. 알림은 브라우저 회사의 푸시 서버를 거치며, 세션 이름이나 내용은 담기지 않습니다.");
 
   return (

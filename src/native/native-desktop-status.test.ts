@@ -83,7 +83,7 @@ describe("desktopStatusModel", () => {
       "new-run",
       "old-run",
       "---",
-      "Peacock 열기",
+      "Themis 열기",
     ]);
     expect(model.badge).toBe("3");
   });
@@ -109,7 +109,7 @@ describe("desktopStatusModel", () => {
   it("shows an empty icon title and clears the badge when nothing is going on", () => {
     const model = desktopStatusModel(stateOf([session("a")]));
     expect(model.tray?.title).toBe("");
-    expect(labels(model.tray)).toEqual(["진행 중인 세션 없음", "---", "Peacock 열기"]);
+    expect(labels(model.tray)).toEqual(["진행 중인 세션 없음", "---", "Themis 열기"]);
     expect(model.badge).toBe("");
   });
 
@@ -137,7 +137,7 @@ describe("desktopStatusModel", () => {
     setHostLanguage("en");
     const tray = desktopStatusModel(stateOf([session("a", { status: "waiting" })])).tray;
     expect(tray?.tooltip).toBe("Needs input 1 · Working 0");
-    expect(labels(tray)).toEqual(["Needs input", "a", "---", "Open Peacock"]);
+    expect(labels(tray)).toEqual(["Needs input", "a", "---", "Open Themis"]);
   });
 });
 

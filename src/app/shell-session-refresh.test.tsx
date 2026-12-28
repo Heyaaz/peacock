@@ -149,9 +149,9 @@ beforeEach(() => {
   window.localStorage.clear();
   probe.session = {
     id: "agy-cc7e1fee-cb9b-4007-a949-fe6cd1fa4bec",
-    title: "peacock",
-    subtitle: "Antigravity · peacock",
-    workspace: "/Users/byeonheejae/pro/peacock",
+    title: "themis",
+    subtitle: "Antigravity · themis",
+    workspace: "/Users/byeonheejae/pro/themis",
     runtime: "antigravity-acp",
     status: "idle",
     updatedAt: "now",

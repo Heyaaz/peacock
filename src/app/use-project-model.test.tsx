@@ -25,8 +25,8 @@ function session(overrides: Partial<AgentSession> = {}): AgentSession {
   return {
     id: "s-1",
     title: "Shell",
-    subtitle: "peacock",
-    workspace: "/Users/dev/peacock",
+    subtitle: "themis",
+    workspace: "/Users/dev/themis",
     runtime: "herdr",
     status: "idle",
     updatedAt: "now",
@@ -100,7 +100,7 @@ describe("useProjectModel remote session visibility", () => {
     for (const status of ["disconnected", "connecting", "error"] as const) {
       const result = await model([local, remote], [machine("m-air", status)]);
       expect(result.projectGroups.map((group) => group.id)).toEqual([
-        "/Users/dev/peacock",
+        "/Users/dev/themis",
       ]);
       expect(result.filteredSessions.map((entry) => entry.id)).toEqual([
         "local-1",
@@ -118,7 +118,7 @@ describe("useProjectModel remote session visibility", () => {
   it("hides sessions whose machine is no longer listed", async () => {
     const result = await model([local, remote], []);
     expect(result.projectGroups.map((group) => group.id)).toEqual([
-      "/Users/dev/peacock",
+      "/Users/dev/themis",
     ]);
     expect(result.filteredSessions.map((entry) => entry.id)).toEqual([
       "local-1",
@@ -128,7 +128,7 @@ describe("useProjectModel remote session visibility", () => {
   it("shows a session again once its machine is connected", async () => {
     const result = await model([local, remote], [machine("m-air", "connected")]);
     expect(result.projectGroups.map((group) => group.id)).toEqual([
-      "/Users/dev/peacock",
+      "/Users/dev/themis",
       remoteProjectId("m-air"),
     ]);
     expect(result.filteredSessions.map((entry) => entry.id)).toEqual([

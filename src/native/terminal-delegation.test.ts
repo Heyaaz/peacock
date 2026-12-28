@@ -129,7 +129,7 @@ function fixture(
         };
       }
       case "delegate_issue":
-        return { command: "/app/peacock", args: ["--delegate-mcp"], env: { PEACOCK_DELEGATE_SOCKET: "/d.sock", PEACOCK_DELEGATE_TOKEN_FILE: "/t" } };
+        return { command: "/app/themis", args: ["--delegate-mcp"], env: { THEMIS_DELEGATE_SOCKET: "/d.sock", THEMIS_DELEGATE_TOKEN_FILE: "/t" } };
       case "terminal_delegation_config":
         return { path: args?.readWorkspace ? "/data/agent-hooks/claude-read.json" : "/data/delegate-mcp/c.json" };
       default:

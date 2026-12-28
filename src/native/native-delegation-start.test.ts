@@ -123,7 +123,7 @@ async function setup(overrides: Partial<NativeDelegationStartOptions> = {}, star
   const invokeNative = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (command === "delegate_start" && startFails) throw new Error("no socket");
     if (command === "delegate_issue")
-      return { command: "/app/peacock", args: ["--delegate-mcp"], env: { PEACOCK_DELEGATE_TOKEN_FILE: String(args?.sessionId) } };
+      return { command: "/app/themis", args: ["--delegate-mcp"], env: { THEMIS_DELEGATE_TOKEN_FILE: String(args?.sessionId) } };
     return undefined;
   });
   const stop = await startNativeDelegation({
@@ -168,10 +168,10 @@ describe("delegation assembly", () => {
     await made.routed.refreshSessionContext(conductor.id);
     expect(sent("session/new")[0]!.mcpServers).toEqual([
       {
-        name: "peacock",
-        command: "/app/peacock",
+        name: "themis",
+        command: "/app/themis",
         args: ["--delegate-mcp"],
-        env: [{ name: "PEACOCK_DELEGATE_TOKEN_FILE", value: conductor.id }],
+        env: [{ name: "THEMIS_DELEGATE_TOKEN_FILE", value: conductor.id }],
       },
     ]);
     expect(made.board().list()).toEqual([]);

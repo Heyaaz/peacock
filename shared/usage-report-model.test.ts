@@ -312,7 +312,7 @@ describe("csv", () => {
       ["2026-12-11", "name:m1", 1, 1, 0, 0, 0, 1, 0],
       ["2026-12-11", "name:m2", 1, 2, 0, 0, 0, 2, 0],
     ]);
-    expect(usageReportFilename(report)).toBe("peacock-usage-2026-12-05_2026-12-11-model-day.csv");
+    expect(usageReportFilename(report)).toBe("themis-usage-2026-12-05_2026-12-11-model-day.csv");
   });
 });
 
@@ -336,11 +336,11 @@ describe("group names that would read alike", () => {
 
   it("adds the parent folder to projects with the same folder name", () => {
     const groups = distinctGroupNames("project", [
-      { key: "/Users/me/pro/peacock", name: "peacock", totals: emptyUsageTotals() },
-      { key: "/Users/me/pro/wt/peacock", name: "peacock", totals: emptyUsageTotals() },
+      { key: "/Users/me/pro/themis", name: "themis", totals: emptyUsageTotals() },
+      { key: "/Users/me/pro/wt/themis", name: "themis", totals: emptyUsageTotals() },
       { key: "/Users/me/pro/other", name: "other", totals: emptyUsageTotals() },
     ]);
-    expect(groups.map((group) => group.name)).toEqual(["pro/peacock", "wt/peacock", "other"]);
+    expect(groups.map((group) => group.name)).toEqual(["pro/themis", "wt/themis", "other"]);
   });
 
   it("leaves agent roles alone", () => {

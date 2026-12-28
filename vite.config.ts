@@ -43,7 +43,7 @@ const cspPlugin = {
 }
 
 export const dedupeGhosttyWasmPlugin = {
-  name: 'peacock-dedupe-ghostty-wasm',
+  name: 'themis-dedupe-ghostty-wasm',
   enforce: 'pre' as const,
   transform(code: string, id: string) {
     const normalized = id.replace(/\\/gu, '/')

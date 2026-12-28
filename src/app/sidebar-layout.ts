@@ -7,7 +7,7 @@ import { t } from "../i18n";
  * stored value and the window's room each make of them.
  *
  * Adapted from OpenBot's sidebar (MIT, CopilotKit/openbot, app/src/lib/sidebar.ts and
- * app/src/components/ui/sidebar.tsx), minus the strip beside the panel that Peacock does not have.
+ * app/src/components/ui/sidebar.tsx), minus the strip beside the panel that Themis does not have.
  *
  * All widths are CSS pixels of the shell, which is zoomed (`.app-shell`): a pointer position is
  * not one, so `sidebarWidthFromPointer` divides the movement by the zoom.
@@ -19,8 +19,8 @@ export const SIDEBAR_MAX_WIDTH = 480;
 export const SIDEBAR_MAX_SHARE = 0.4;
 export const SIDEBAR_KEY_STEP = 16;
 
-export const SIDEBAR_OPEN_KEY = "peacock.sidebarOpen";
-export const SIDEBAR_WIDTH_KEY = "peacock.sidebarWidth";
+export const SIDEBAR_OPEN_KEY = "themis.sidebarOpen";
+export const SIDEBAR_WIDTH_KEY = "themis.sidebarWidth";
 
 export function parseStoredSidebarOpen(value: string | null | undefined): boolean {
   return value !== "collapsed";

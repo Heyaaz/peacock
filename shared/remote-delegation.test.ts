@@ -30,7 +30,7 @@ const secrets: Partial<DelegationRecord> = {
   base: "dlg-0",
   resumeState: "running",
   workspace: "/Users/me/private/worktrees/w1",
-  branch: "peacock/dlg-1",
+  branch: "themis/dlg-1",
   baseCommit: "abc123",
   repository: "/Users/me/private/repo",
   snapshot: "deadbeef",

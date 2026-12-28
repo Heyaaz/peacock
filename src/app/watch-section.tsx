@@ -104,7 +104,7 @@ export function PullWatchButton({
           disabled={busy || !state.enabled}
           title={
             state.enabled
-              ? t("이 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. 알림 방식은 감시 목록에서 바꿉니다. Peacock이 꺼져 있으면 감시하지 않습니다.")
+              ? t("이 PR의 CI 실패와 새 리뷰를 한 시간에 한 번 확인해 알리고 Inbox의 ‘찾아온 것’에 올립니다. 알림 방식은 감시 목록에서 바꿉니다. Themis가 꺼져 있으면 감시하지 않습니다.")
               : t("설정 › 일반에서 PR 지켜보기를 켜야 합니다.")
           }
           onClick={() => void act(() => bridge.create({ repo, number, title, ...(workspace ? { workspace } : {}) }))}
@@ -574,7 +574,7 @@ export function WatchInboxSection({ bridge, now }: { bridge: WatchDesktopBridge 
           <div className="watch-list" aria-label={t("지켜보는 PR")}>
             <header>
               <span>{t("지켜보는 PR")}</span>
-              <small>{t("Peacock이 꺼져 있으면 감시하지 않습니다.")}</small>
+              <small>{t("Themis가 꺼져 있으면 감시하지 않습니다.")}</small>
             </header>
             <ul>
               {state.watches.map((watch) => (
@@ -598,7 +598,7 @@ export function WatchSettingsSection({ bridge }: { bridge: WatchDesktopBridge | 
   return (
     <SettingsSection
       title={label}
-      description={t("Peacock이 켜져 있는 동안만 확인합니다. 앱이 꺼져 있으면 감시하지 않습니다.")}
+      description={t("Themis가 켜져 있는 동안만 확인합니다. 앱이 꺼져 있으면 감시하지 않습니다.")}
     >
       <div className="settings-toggle-row">
         <span>

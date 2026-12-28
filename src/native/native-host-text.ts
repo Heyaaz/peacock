@@ -108,13 +108,13 @@ const ENGLISH: Readonly<Record<string, string>> = {
     "Apply runtime settings? The GJC connection may restart.",
   "GJC를 업데이트할까요? 업데이트 후 GJC runtime이 다시 연결됩니다.":
     "Update GJC? The GJC runtime will reconnect after the update.",
-  "Peacock을 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.":
-    "Replace Peacock with the new version and reopen it? Your sessions are still there after it restarts.",
+  "Themis를 새 버전으로 바꾸고 앱을 다시 열까요? 지금 열린 세션은 앱이 다시 뜬 뒤에도 남아 있습니다.":
+    "Replace Themis with the new version and reopen it? Your sessions are still there after it restarts.",
   "확인 필요": "Needs input",
   "실행 중": "Working",
   "실패": "failed",
   "진행 중인 세션 없음": "No active sessions",
-  "Peacock 열기": "Open Peacock",
+  "Themis 열기": "Open Themis",
   "새 버전이 나왔습니다. 눌러서 릴리스 페이지를 엽니다.":
     "A new version is out. Click to open the release page.",
   "CI 실패: {0}": "CI failed: {0}",
@@ -134,8 +134,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   [END_WORKFLOW_DETAIL]: "Its progress is cleared, and any response still running stops with it.",
   "끝내기": "End",
   "중계 서버 주소를 먼저 입력해 주세요.": "Enter a relay server address first.",
-  "[Peacock] 맡긴 위임이 끝났습니다: {0}. wait 도구로 결과를 받으세요.":
-    "[Peacock] Delegations finished: {0}. Collect the results with the wait tool.",
+  "[Themis] 맡긴 위임이 끝났습니다: {0}. wait 도구로 결과를 받으세요.":
+    "[Themis] Delegations finished: {0}. Collect the results with the wait tool.",
   ...Object.fromEntries(
     ENDABLE_WORKFLOWS.map((skill) => [
       endWorkflowMessage(skill),

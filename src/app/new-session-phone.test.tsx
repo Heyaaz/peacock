@@ -47,7 +47,7 @@ async function submit(container: HTMLElement) {
 }
 
 const ROOTS = [
-  { root: "/Users/me/peacock", name: "peacock" },
+  { root: "/Users/me/themis", name: "themis" },
   { root: "/Users/me/site", name: "site" },
 ];
 
@@ -57,7 +57,7 @@ describe("a new session on a phone (design M5)", () => {
     expect(container.querySelector(".isolation-options")).toBeNull();
     expect(container.querySelector(".project-location-field")).toBeNull();
     const trigger = container.querySelector<HTMLButtonElement>('.dropdown-trigger[aria-label="폴더"]')!;
-    expect(trigger.textContent).toContain("peacock");
+    expect(trigger.textContent).toContain("themis");
     await act(async () => trigger.click());
     const site = [...container.querySelectorAll<HTMLButtonElement>('.dropdown-menu [role="option"]')].find((option) =>
       option.textContent?.includes("site"),

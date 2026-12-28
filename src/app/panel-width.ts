@@ -105,7 +105,7 @@ export function parseStoredWidth(raw: string | null | undefined): number | undef
   return Number.isFinite(width) && width >= MIN_PANEL_WIDTH ? Math.round(width) : undefined;
 }
 
-const storageKey = (kind: SidePanelKind): string => `peacock.panelWidth.${kind}`;
+const storageKey = (kind: SidePanelKind): string => `themis.panelWidth.${kind}`;
 
 export function readStoredPanelWidth(kind: SidePanelKind): number | undefined {
   try {

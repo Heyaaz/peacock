@@ -110,7 +110,7 @@ export function DeviceConnectionsView({ mesh, remote, onOpenSession, onOpenFiles
         }
       >
         <DevicesMap
-          deviceName={meshState?.deviceName ?? "Peacock"}
+          deviceName={meshState?.deviceName ?? "Themis"}
           incoming={incoming}
           computers={computers}
           selected={target ? selected : null}
@@ -168,7 +168,7 @@ export function DeviceConnectionsView({ mesh, remote, onOpenSession, onOpenFiles
   );
 }
 
-const HOW_OPEN_KEY = "peacock.devices.howOpen";
+const HOW_OPEN_KEY = "themis.devices.howOpen";
 
 function readHowOpen(): boolean {
   try {

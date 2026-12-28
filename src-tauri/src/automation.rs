@@ -28,10 +28,11 @@ const OUTCOME_LOCK_WAIT_MS: u64 = 30_000;
 const OUTCOME_LOCK_TRIES: u32 = 3;
 const DEFINITIONS_LOCK_RETRY_MS: u64 = 25;
 const KILL_GRACE: Duration = Duration::from_secs(5);
-const NATIVE_LABEL_PREFIX: &str = "dev.peacock.native.automation.";
+const NATIVE_LABEL_PREFIX: &str = "dev.themis.native.automation.";
 const LEGACY_LABEL_PREFIX: &str = "com.gajae.automation.";
-const OWNER_KEY: &str = "PeacockNativeOwner";
-const OWNER_VALUE: &str = "dev.peacock.native";
+const OLD_NATIVE_LABEL_PREFIX: &str = "dev.peacock.native.automation.";
+const OWNER_KEY: &str = "ThemisNativeOwner";
+const OWNER_VALUE: &str = "dev.themis.native";
 const WORKER_FLAG: &str = "--run-automation";
 const LAST_STEP_NOTICE: &str = "마지막 스텝에서는 도구 없이 지금 가진 걸로 결과를 먼저, 못 한 것과 이유를 이어서 답하라.";
 
@@ -983,7 +984,7 @@ pub(crate) fn stale_plist(file_name: &str, contents: Option<&str>, keep: &HashSe
     if let Some(id) = stem.strip_prefix(NATIVE_LABEL_PREFIX) {
         return !(safe_id(id) && keep.contains(id));
     }
-    if stem.strip_prefix(LEGACY_LABEL_PREFIX).is_some() {
+    if stem.starts_with(LEGACY_LABEL_PREFIX) || stem.starts_with(OLD_NATIVE_LABEL_PREFIX) {
         return contents.is_some_and(plist_is_native_owned);
     }
     false
@@ -998,13 +999,19 @@ async fn unload_and_remove(plist_path: &Path) {
     }
 }
 
-async fn remove_legacy_native_plist(agents: &Path, id: &str) {
-    let legacy_path = agents.join(format!("{}.plist", legacy_label(id)));
-    let Ok(contents) = fs::read_to_string(&legacy_path) else {
+fn run_in_progress(dir: &Path, id: &str) -> bool {
+    read_lock_owner(&dir.join(format!(".run-{id}.lock"))).is_some_and(|owner| lock_owner_alive(&owner))
+}
+
+async fn remove_legacy_native_plist(agents: &Path, dir: &Path, id: &str) {
+    if run_in_progress(dir, id) {
         return;
-    };
-    if plist_is_native_owned(&contents) {
-        unload_and_remove(&legacy_path).await;
+    }
+    for label in [legacy_label(id), format!("{OLD_NATIVE_LABEL_PREFIX}{id}")] {
+        let path = agents.join(format!("{label}.plist"));
+        if fs::read_to_string(&path).is_ok_and(|contents| plist_is_native_owned(&contents)) {
+            unload_and_remove(&path).await;
+        }
     }
 }
 
@@ -1017,7 +1024,7 @@ async fn remove_launchd_file(dir: &Path, id: &str) {
         if plist_path.exists() {
             unload_and_remove(&plist_path).await;
         }
-        remove_legacy_native_plist(&agents, id).await;
+        remove_legacy_native_plist(&agents, dir, id).await;
     }
     if let Err(error) = remove_file_if_exists(&dir.join(format!("config-{id}.json"))) {
         eprintln!("automation worker config cleanup failed: {error}");
@@ -1043,7 +1050,7 @@ async fn sync_launchd(dir: &Path, item: &Value) -> Result<(), String> {
     let agents = agents_dir().ok_or_else(|| "LaunchAgents directory unavailable".to_string())?;
     fs::create_dir_all(&agents)
         .map_err(|error| format!("create LaunchAgents directory: {error}"))?;
-    remove_legacy_native_plist(&agents, id).await;
+    remove_legacy_native_plist(&agents, dir, id).await;
     let plist_path = agents.join(format!("{label}.plist"));
     let config_path = dir.join(format!("config-{id}.json"));
     let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(false);
@@ -1109,12 +1116,16 @@ async fn prune_launchd(dir: &Path, defs: &[Value]) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let path = entry.path();
-                let contents = if name.starts_with(LEGACY_LABEL_PREFIX) {
+                let contents = if name.starts_with(LEGACY_LABEL_PREFIX) || name.starts_with(OLD_NATIVE_LABEL_PREFIX) {
                     fs::read_to_string(&path).ok()
                 } else {
                     None
                 };
-                if !stale_plist(&name, contents.as_deref(), &keep) {
+                let running = name
+                    .strip_prefix(OLD_NATIVE_LABEL_PREFIX)
+                    .and_then(|rest| rest.strip_suffix(".plist"))
+                    .is_some_and(|id| run_in_progress(dir, id));
+                if running || !stale_plist(&name, contents.as_deref(), &keep) {
                     continue;
                 }
                 unload_and_remove(&path).await;
@@ -2169,7 +2180,7 @@ pub async fn native_automation_run_now(app: AppHandle, id: String) -> Result<Val
 mod launchd_ownership_tests {
     use super::*;
 
-    const ELECTRON_PLIST: &str = "<?xml version=\"1.0\"?><plist><dict><key>Label</key><string>com.gajae.automation.abc</string><key>ProgramArguments</key><array><string>/Applications/Peacock.app/Contents/MacOS/Peacock</string><string>/Applications/Peacock.app/Contents/Resources/app/dist-electron/automation-worker.js</string><string>/data/config-abc.json</string></array><key>EnvironmentVariables</key><dict><key>ELECTRON_RUN_AS_NODE</key><string>1</string></dict></dict></plist>";
+    const ELECTRON_PLIST: &str = "<?xml version=\"1.0\"?><plist><dict><key>Label</key><string>com.gajae.automation.abc</string><key>ProgramArguments</key><array><string>/Applications/Themis.app/Contents/MacOS/Themis</string><string>/Applications/Themis.app/Contents/Resources/app/dist-electron/automation-worker.js</string><string>/data/config-abc.json</string></array><key>EnvironmentVariables</key><dict><key>ELECTRON_RUN_AS_NODE</key><string>1</string></dict></dict></plist>";
 
     fn keep(ids: &[&str]) -> HashSet<String> {
         ids.iter().map(|id| id.to_string()).collect()
@@ -2190,17 +2201,17 @@ mod launchd_ownership_tests {
     #[test]
     fn native_schedules_are_pruned_only_when_unknown() {
         assert!(stale_plist(
-            "dev.peacock.native.automation.gone.plist",
+            "dev.themis.native.automation.gone.plist",
             None,
             &keep(&["abc"])
         ));
         assert!(!stale_plist(
-            "dev.peacock.native.automation.abc.plist",
+            "dev.themis.native.automation.abc.plist",
             None,
             &keep(&["abc"])
         ));
         assert!(stale_plist(
-            "dev.peacock.native.automation.bad id.plist",
+            "dev.themis.native.automation.bad id.plist",
             None,
             &keep(&["bad id"])
         ));
@@ -2210,7 +2221,7 @@ mod launchd_ownership_tests {
     fn legacy_native_plists_migrate_to_the_new_label() {
         let generated = plist_for(
             "com.gajae.automation.abc",
-            "/Applications/Peacock Native.app/Contents/MacOS/peacock-native",
+            "/Applications/Peacock Native.app/Contents/MacOS/themis-native",
             "/data/config-abc.json",
             &json!({"kind": "daily", "time": "09:00"}),
         );
@@ -2218,12 +2229,32 @@ mod launchd_ownership_tests {
             &format!("<key>{OWNER_KEY}</key><string>{OWNER_VALUE}</string>"),
             ""
         )));
-        assert!(stale_plist(
-            "com.gajae.automation.abc.plist",
-            Some(&generated),
-            &keep(&["abc"])
-        ));
+        for name in ["com.gajae.automation.abc.plist", "dev.peacock.native.automation.abc.plist"] {
+            assert!(stale_plist(name, Some(&generated), &keep(&["abc"])), "{name}");
+            assert!(!stale_plist(name, Some(ELECTRON_PLIST), &keep(&["abc"])), "{name}");
+        }
         assert!(!plist_is_native_owned(ELECTRON_PLIST));
+    }
+
+    #[test]
+    fn a_live_run_is_told_from_a_dead_one() {
+        let dir = std::env::temp_dir().join(new_id("themis-automation-run-"));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!run_in_progress(&dir, "abc"));
+        let mut owner = LockOwner {
+            pid: std::process::id(),
+            token: "t".into(),
+            started_at: String::new(),
+            automation_id: "abc".into(),
+            child_pid: None,
+        };
+        assert!(create_lock(&dir.join(".run-abc.lock"), &owner).unwrap());
+        assert!(run_in_progress(&dir, "abc"));
+        assert!(!run_in_progress(&dir, "other"));
+        owner.pid = i32::MAX as u32;
+        write_lock_owner(&dir.join(".run-abc.lock"), &owner).unwrap();
+        assert!(!run_in_progress(&dir, "abc"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2234,8 +2265,8 @@ mod launchd_ownership_tests {
             "/data/config-abc.json",
             &json!({"kind": "weekdays", "time": "08:30"}),
         );
-        assert!(plist.contains("<string>dev.peacock.native.automation.abc</string>"));
-        assert!(plist.contains("<key>PeacockNativeOwner</key><string>dev.peacock.native</string>"));
+        assert!(plist.contains("<string>dev.themis.native.automation.abc</string>"));
+        assert!(plist.contains("<key>ThemisNativeOwner</key><string>dev.themis.native</string>"));
         assert!(plist.contains("<string>--run-automation</string>"));
         assert_eq!(legacy_label("abc"), "com.gajae.automation.abc");
         assert!(plist_is_native_owned(&plist));

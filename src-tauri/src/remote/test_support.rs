@@ -112,7 +112,7 @@ impl FakeHost {
 
 pub(super) fn temp_dir(name: &str) -> PathBuf {
     let directory = std::env::temp_dir().join(format!(
-        "peacock-remote-{name}-{}-{}",
+        "themis-remote-{name}-{}-{}",
         std::process::id(),
         uuid_v4()
     ));

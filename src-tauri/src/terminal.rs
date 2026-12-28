@@ -2725,6 +2725,17 @@ static PUMP: LazyLock<Mutex<PumpState>> = LazyLock::new(|| Mutex::new(PumpState 
 
 const TERMINAL_SOCKET_LIMIT: usize = 100;
 
+fn old_terminal_socket(directory: &Path, temporary: &Path) -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let old = directory.with_file_name(crate::renamed::OLD_IDENTIFIER);
+    if old.join("terminal-host.sock").as_os_str().len() <= TERMINAL_SOCKET_LIMIT {
+        return None;
+    }
+    let digest = Sha256::digest(old.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+    Some(temporary.join(format!("peacock-terminal-{hex}")).join("terminal-host.sock"))
+}
+
 fn pick_terminal_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, String> {
     let local = directory.join("terminal-host.sock");
     if local.as_os_str().len() <= TERMINAL_SOCKET_LIMIT {
@@ -2734,7 +2745,7 @@ fn pick_terminal_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, S
     let digest = Sha256::digest(directory.to_string_lossy().as_bytes());
     let hex: String = digest.iter().take(5).map(|byte| format!("{byte:02x}")).collect();
     let fallback = temporary
-        .join(format!("peacock-terminal-{hex}"))
+        .join(format!("themis-terminal-{hex}"))
         .join("terminal-host.sock");
     if fallback.as_os_str().len() <= TERMINAL_SOCKET_LIMIT {
         return Ok(fallback);
@@ -2745,6 +2756,11 @@ fn pick_terminal_socket(directory: &Path, temporary: &Path) -> Result<PathBuf, S
 fn resolve_socket_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = crate::native_app_data(app)?;
     std::fs::create_dir_all(&dir).map_err(|error| format!("create app data directory: {error}"))?;
+    if let Some(old) = old_terminal_socket(&dir, &std::env::temp_dir()) {
+        if UnixStream::connect(&old).is_ok() {
+            return Ok(old);
+        }
+    }
     let socket = pick_terminal_socket(&dir, &std::env::temp_dir())?;
     if let Some(parent) = socket.parent() {
         if parent != dir.as_path() {
@@ -3372,7 +3388,7 @@ fn slim_hook_payload(event: &str, payload: &mut Value) {
 }
 
 const RELAY_ZSH: &str = r###"LC_ALL=C
-zmodload zsh/net/socket zsh/system 2>/dev/null || { export PEACOCK_RELAY_SH=1; exec /bin/sh __RELAY__ "$1" }
+zmodload zsh/net/socket zsh/system 2>/dev/null || { export THEMIS_RELAY_SH=1; exec /bin/sh __RELAY__ "$1" }
 trap '' PIPE
 drain() { while sysread -s 65536 chunk; do :; done; exit 0 }
 zsocket __SOCKET__ 2>/dev/null || drain
@@ -3420,7 +3436,7 @@ fn relay_script(socket: &Path, token_file: &Path, direct: &Path) -> String {
     let direct = shell_quote(&direct.to_string_lossy());
     [
         "#!/bin/sh".to_string(),
-        format!("if [ -z \"$PEACOCK_RELAY_SH\" ] && [ -x /bin/zsh ] && [ -r {direct} ]; then exec /bin/zsh -f {direct} \"$1\"; fi"),
+        format!("if [ -z \"$THEMIS_RELAY_SH\" ] && [ -x /bin/zsh ] && [ -r {direct} ]; then exec /bin/zsh -f {direct} \"$1\"; fi"),
         format!("SOCK={}", shell_quote(&socket.to_string_lossy())),
         format!("TOKEN=$(cat {} 2>/dev/null)", shell_quote(&token_file.to_string_lossy())),
         "PAYLOAD=$(tr -d '\\n\\r')".to_string(),
@@ -4863,7 +4879,7 @@ mod omp_locate_tests {
 
     fn scratch(name: &str) -> PathBuf {
         let unique = format!(
-            "peacock-omp-{name}-{}-{}",
+            "themis-omp-{name}-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         );
@@ -5087,7 +5103,7 @@ mod input_tracking_tests {
 
     fn scratch_file(name: &str) -> PathBuf {
         let unique = format!(
-            "peacock-input-{name}-{}-{}.txt",
+            "themis-input-{name}-{}-{}.txt",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         );
@@ -5457,12 +5473,12 @@ mod delegation_config_tests {
     #[test]
     fn the_conductor_config_is_private_and_removable() {
         let data = std::env::temp_dir().join(format!(
-            "peacock-delegation-config-{}-{}",
+            "themis-delegation-config-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         ));
         std::fs::create_dir_all(&data).unwrap();
-        let content = r#"{"mcpServers":{"peacock":{"type":"stdio","command":"/bin/x","args":[],"env":{}}}}"#;
+        let content = r#"{"mcpServers":{"themis":{"type":"stdio","command":"/bin/x","args":[],"env":{}}}}"#;
         let path = write_delegation_config(&data, "terminal-a", Some(content)).unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -5479,7 +5495,7 @@ mod delegation_config_tests {
     #[test]
     fn a_read_worker_cannot_write_into_its_folder_or_repository() {
         let base = std::env::temp_dir().join(format!(
-            "peacock-read-settings-{}-{}",
+            "themis-read-settings-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         ));
@@ -5536,7 +5552,7 @@ mod delegation_config_tests {
 
     fn read_base(label: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!(
-            "peacock-read-{label}-{}-{}",
+            "themis-read-{label}-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         ));
@@ -5562,7 +5578,7 @@ mod delegation_config_tests {
             })
         };
         let denied = listed("/permissions/deny");
-        let installed = home.join("Library/Application Support/dev.peacock.native");
+        let installed = home.join("Library/Application Support/dev.themis.native");
         for name in ["delegate", "delegate-mcp", "agent-hooks", "browser-profile", "something-new", "remote-devices.json", "*.json"] {
             let rule = format!("Read(/{}/{name})", data.display());
             assert!(denied.contains(&rule), "{rule} not in {denied:?}");
@@ -5829,7 +5845,7 @@ mod send_tests {
             "terminal session not found"
         );
         let unique = format!(
-            "peacock-send-test-{}-{}.txt",
+            "themis-send-test-{}-{}.txt",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         );
@@ -5866,7 +5882,7 @@ mod send_tests {
     fn quiet_send_does_not_hold_or_reorder_typing_during_wait() {
         let state = Arc::new(HostState::new());
         let unique = format!(
-            "peacock-quiet-test-{}-{}.txt",
+            "themis-quiet-test-{}-{}.txt",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         );
@@ -6072,7 +6088,7 @@ mod send_tests {
     #[test]
     fn omp_known_fast_path_reuses_valid_entry_and_invalidates_on_change() {
         let unique = format!(
-            "peacock-omp-fast-{}-{}",
+            "themis-omp-fast-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -6189,7 +6205,7 @@ mod agent_tests {
 
     fn scratch(name: &str) -> PathBuf {
         let unique = format!(
-            "peacock-terminal-{name}-{}-{}",
+            "themis-terminal-{name}-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0)
         );
@@ -6307,9 +6323,9 @@ fn test_server(token: &str) -> Arc<HookServer> {
                 .arg(event)
                 .env("GAJAE_SESSION_ID", session)
                 .envs([("code", "/work/code"), ("waited", "700"), ("SECONDS", "700")])
-                .env_remove("PEACOCK_RELAY_SH");
+                .env_remove("THEMIS_RELAY_SH");
             if fallback {
-                command.env("PEACOCK_RELAY_SH", "1");
+                command.env("THEMIS_RELAY_SH", "1");
             }
             let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             let mut input = child.stdin.take().unwrap();
@@ -6482,7 +6498,7 @@ fn test_server(token: &str) -> Arc<HookServer> {
     #[test]
     fn the_relay_and_settings_name_the_socket_and_every_hook() {
         let relay = relay_script(Path::new("/tmp/h it's.sock"), Path::new("/data/token"), Path::new("/data/it's/relay.zsh"));
-        assert!(relay.starts_with("#!/bin/sh\nif [ -z \"$PEACOCK_RELAY_SH\" ]"));
+        assert!(relay.starts_with("#!/bin/sh\nif [ -z \"$THEMIS_RELAY_SH\" ]"));
         assert!(relay.contains("exec /bin/zsh -f '/data/it'\\''s/relay.zsh' \"$1\"; fi"));
         let direct = relay_zsh(Path::new("/tmp/h it's.sock"), Path::new("/data/token"), Path::new("/data/relay.sh"));
         assert!(direct.contains("zsocket '/tmp/h it'\\''s.sock' 2>/dev/null"));
@@ -6599,12 +6615,16 @@ fn test_server(token: &str) -> Arc<HookServer> {
 
     #[test]
     fn a_long_terminal_data_folder_puts_its_socket_in_the_temporary_folder() {
+        let home = |name: usize| PathBuf::from(format!("/Users/{}/Library/Application Support/dev.themis.native", "n".repeat(name)));
+        assert_eq!(old_terminal_socket(&home(27), Path::new("/tmp")), None);
+        let old = old_terminal_socket(&home(28), Path::new("/tmp")).unwrap();
+        assert!(old.starts_with("/tmp") && old.to_string_lossy().contains("peacock-terminal-"), "{}", old.display());
         let short = pick_terminal_socket(Path::new("/data"), Path::new("/tmp")).unwrap();
         assert_eq!(short, PathBuf::from("/data/terminal-host.sock"));
         let long = format!("/{}", "d".repeat(120));
         let fallback = pick_terminal_socket(Path::new(&long), Path::new("/tmp")).unwrap();
         assert!(fallback.starts_with("/tmp"));
-        assert!(fallback.to_string_lossy().contains("peacock-terminal-"));
+        assert!(fallback.to_string_lossy().contains("themis-terminal-"));
         assert!(fallback.ends_with("terminal-host.sock"));
         assert!(fallback.as_os_str().len() <= TERMINAL_SOCKET_LIMIT);
         assert_eq!(
@@ -6708,7 +6728,7 @@ mod paste_resubmit_tests {
 
     fn temp_sink(tag: &str) -> (PathBuf, File) {
         let path = std::env::temp_dir().join(format!(
-            "peacock-pr-{tag}-{}-{}.txt",
+            "themis-pr-{tag}-{}-{}.txt",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

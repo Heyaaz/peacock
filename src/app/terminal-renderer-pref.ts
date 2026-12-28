@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 export type TerminalRendererKind = "xterm" | "ghostty-wasm";
 
-const STORAGE_KEY = "peacock.terminalRenderer";
-const EVENT_NAME = "peacock:terminal-renderer-change";
+const STORAGE_KEY = "themis.terminalRenderer";
+const EVENT_NAME = "themis:terminal-renderer-change";
 
 let cachedWebGL2Support: boolean | undefined;
 

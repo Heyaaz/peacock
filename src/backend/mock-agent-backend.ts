@@ -75,7 +75,7 @@ const mockModelOptions = [
 const sessions: AgentSession[] = [
   {
     id: "agent-control",
-    title: "Peacock UI",
+    title: "Themis UI",
     subtitle: "React shell and backend boundary",
     workspace: "/tmp",
     runtime: "gjc",
@@ -311,7 +311,7 @@ const transcripts: Record<string, TranscriptItem[]> = {
       sessionId: "m1-box",
       role: "assistant",
       content:
-        "폰은 Tailscale 사설망으로만 브리지에 닿고, 인증 정보와 실행 권한은 M1에 남습니다.\n\n```mermaid\nflowchart LR\n  Phone[Phone] -->|Tailscale| Bridge[M1 bridge]\n  Bridge --> Peacock[Peacock app]\n  Peacock --> GJC[GJC session]\n```",
+        "폰은 Tailscale 사설망으로만 브리지에 닿고, 인증 정보와 실행 권한은 M1에 남습니다.\n\n```mermaid\nflowchart LR\n  Phone[Phone] -->|Tailscale| Bridge[M1 bridge]\n  Bridge --> Themis[Themis app]\n  Themis --> GJC[GJC session]\n```",
       createdAt: "10:03",
     },
   ],
@@ -379,7 +379,7 @@ const defaultSample: MockSample = {
   goal: {
     enabled: true,
     mode: "active",
-    objective: "Peacock 데스크톱 경험 완성",
+    objective: "Themis 데스크톱 경험 완성",
     completed: 2,
     total: 4,
     tasks: [
@@ -441,7 +441,7 @@ const defaultSample: MockSample = {
       {
         id: `${sessionId}-diff-2`,
         path: "README.md",
-        patch: "--- a/README.md\n+++ b/README.md\n@@\n+# Peacock\n",
+        patch: "--- a/README.md\n+++ b/README.md\n@@\n+# Themis\n",
       },
     ];
   },
@@ -586,7 +586,7 @@ export class MockAgentBackend implements AgentBackend {
     const id = `session-${this.nextId++}`;
     const session: AgentSession = {
       id,
-      title: input.title?.trim() || "New Peacock session",
+      title: input.title?.trim() || "New Themis session",
       subtitle:
         input.workspace.split("/").filter(Boolean).at(-1) || input.workspace,
       workspace: input.workspace,

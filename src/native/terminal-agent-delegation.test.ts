@@ -9,9 +9,9 @@ import {
 } from "./terminal-agent-delegation";
 
 const server = {
-  command: "/Applications/Peacock.app/Contents/MacOS/peacock",
+  command: "/Applications/Themis.app/Contents/MacOS/themis",
   args: ["--delegate-mcp"],
-  env: { PEACOCK_DELEGATE_SOCKET: "/data/d.sock", PEACOCK_DELEGATE_TOKEN_FILE: "/data/a b\"c.token" },
+  env: { THEMIS_DELEGATE_SOCKET: "/data/d.sock", THEMIS_DELEGATE_TOKEN_FILE: "/data/a b\"c.token" },
 };
 
 describe("delegated worker launch arguments", () => {
@@ -68,7 +68,7 @@ describe("delegation records", () => {
 describe("conductor server arguments", () => {
   it("rejects a server description it cannot launch", () => {
     expect(parseDelegationServer(server)).toEqual(server);
-    expect(parseDelegationServer({ command: "relative/peacock", args: [], env: {} })).toBeUndefined();
+    expect(parseDelegationServer({ command: "relative/themis", args: [], env: {} })).toBeUndefined();
     expect(parseDelegationServer({ command: "/bin/x", args: [1], env: {} })).toBeUndefined();
     expect(parseDelegationServer({ command: "/bin/x", args: [], env: { "BAD KEY": "v" } })).toBeUndefined();
     expect(parseDelegationServer(undefined)).toBeUndefined();
@@ -76,30 +76,30 @@ describe("conductor server arguments", () => {
 
   it("hands Claude a config file and allows only our tools", () => {
     expect(JSON.parse(claudeMcpConfig(server))).toEqual({
-      mcpServers: { peacock: { type: "stdio", ...server } },
+      mcpServers: { themis: { type: "stdio", ...server } },
     });
     expect(claudeConductorArgs("/data/mcp.json")).toEqual([
       "--mcp-config",
       "/data/mcp.json",
       "--allowedTools",
-      "mcp__peacock__delegate",
-      "mcp__peacock__wait",
-      "mcp__peacock__cancel",
+      "mcp__themis__delegate",
+      "mcp__themis__wait",
+      "mcp__themis__cancel",
     ]);
   });
 
   it("hands Codex TOML overrides that keep quotes intact", () => {
     expect(codexConductorArgs(server)).toEqual([
       "-c",
-      'mcp_servers.peacock.command="/Applications/Peacock.app/Contents/MacOS/peacock"',
+      'mcp_servers.themis.command="/Applications/Themis.app/Contents/MacOS/themis"',
       "-c",
-      'mcp_servers.peacock.args=["--delegate-mcp"]',
+      'mcp_servers.themis.args=["--delegate-mcp"]',
       "-c",
-      'mcp_servers.peacock.env={PEACOCK_DELEGATE_SOCKET="/data/d.sock",PEACOCK_DELEGATE_TOKEN_FILE="/data/a b\\"c.token"}',
+      'mcp_servers.themis.env={THEMIS_DELEGATE_SOCKET="/data/d.sock",THEMIS_DELEGATE_TOKEN_FILE="/data/a b\\"c.token"}',
       "-c",
-      'mcp_servers.peacock.default_tools_approval_mode="approve"',
+      'mcp_servers.themis.default_tools_approval_mode="approve"',
       "-c",
-      "mcp_servers.peacock.tool_timeout_sec=600",
+      "mcp_servers.themis.tool_timeout_sec=600",
     ]);
   });
 });

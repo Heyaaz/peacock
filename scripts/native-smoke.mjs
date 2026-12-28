@@ -49,7 +49,7 @@ async function measureApp(pid, before) {
 const appFlag = args.indexOf("--app");
 const appBinary = appFlag >= 0 && args[appFlag + 1]
   ? path.resolve(args[appFlag + 1])
-  : path.join(repoRoot, "src-tauri", "target", "debug", "bundle", "macos", "Peacock Native.app", "Contents", "MacOS", "peacock-native");
+  : path.join(repoRoot, "src-tauri", "target", "debug", "bundle", "macos", "Themis.app", "Contents", "MacOS", "themis-native");
 
 const fakeOmp = `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -194,7 +194,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `;
 
 let fakeOmpPath = null;
-const tempDir = await mkdtemp(path.join(os.tmpdir(), "peacock-native-smoke-"));
+const tempDir = await mkdtemp(path.join(os.tmpdir(), "themis-native-smoke-"));
 if (!realStart) {
   fakeOmpPath = path.join(tempDir, "fake-omp");
   await writeFile(fakeOmpPath, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeOmpPath + ".mjs")} "$@"\n`);
@@ -203,9 +203,9 @@ if (!realStart) {
 }
 
 
-const smokePage = `<!doctype html><html><head><meta charset="utf-8"><title>Peacock Smoke Page</title>
+const smokePage = `<!doctype html><html><head><meta charset="utf-8"><title>Themis Smoke Page</title>
 <style>body{font:16px sans-serif;margin:24px;background:#f4f0e6}#name{width:220px;height:32px}#go{height:32px}</style></head>
-<body><h1>Peacock smoke</h1><input id="name" autocomplete="off"><button id="go" onclick="document.body.dataset.clicked='yes'">Go</button></body></html>`;
+<body><h1>Themis smoke</h1><input id="name" autocomplete="off"><button id="go" onclick="document.body.dataset.clicked='yes'">Go</button></body></html>`;
 
 function openCdp(port) {
   const socket = net.connect(port, "127.0.0.1");
@@ -287,7 +287,7 @@ async function runCdpClient(port, secret) {
   if (typeof sessionId !== "string") throw new Error("attach returned no sessionId");
   const title = await cdp.call("Runtime.evaluate", { expression: "document.title", returnByValue: true }, sessionId);
   steps.title = title.result?.value;
-  if (steps.title !== "Peacock Smoke Page") throw new Error("Runtime.evaluate title mismatch: " + JSON.stringify(title));
+  if (steps.title !== "Themis Smoke Page") throw new Error("Runtime.evaluate title mismatch: " + JSON.stringify(title));
   const asyncValue = await cdp.call("Runtime.evaluate", { expression: "Promise.resolve(6 * 7)", awaitPromise: true, returnByValue: true }, sessionId);
   steps.awaitPromise = asyncValue.result?.value;
   const doc = await cdp.call("DOM.getDocument", {}, sessionId);
@@ -301,10 +301,10 @@ async function runCdpClient(port, secret) {
   const y = (quad[1] + quad[5]) / 2;
   await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }, sessionId);
   await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }, sessionId);
-  await cdp.call("Input.insertText", { text: "peacock" }, sessionId);
+  await cdp.call("Input.insertText", { text: "themis" }, sessionId);
   const typed = await cdp.call("Runtime.evaluate", { expression: "document.querySelector('#name').value", returnByValue: true }, sessionId);
   steps.typed = typed.result?.value;
-  if (steps.typed !== "peacock") throw new Error("Input.insertText value mismatch: " + JSON.stringify(typed));
+  if (steps.typed !== "themis") throw new Error("Input.insertText value mismatch: " + JSON.stringify(typed));
   const button = await cdp.call("DOM.querySelectorAll", { nodeId: doc.root.nodeId, selector: "#go" }, sessionId);
   const buttonBox = await cdp.call("DOM.getBoxModel", { nodeId: button.nodeIds[0] }, sessionId);
   const bq = buttonBox.model.content;
@@ -321,14 +321,14 @@ async function runCdpClient(port, secret) {
   const unsupported = await cdp.call("Network.enable", {}, sessionId).then(() => "accepted", (error) => error.code);
   steps.unsupportedCode = unsupported;
 
-  const help = await cdp.call("Peacock.requestHelp", { reason: "Smoke sign in", kind: "sign-in" });
+  const help = await cdp.call("Themis.requestHelp", { reason: "Smoke sign in", kind: "sign-in" });
   steps.help = help;
   const blocked = await cdp.call("Runtime.evaluate", { expression: "1", returnByValue: true }, sessionId).then(() => "allowed", (error) => error.code);
   steps.blockedWhileHelp = blocked;
   const statuses = [];
   let status = help;
   for (let attempt = 0; attempt < 6 && status.state !== "ended"; attempt += 1) {
-    status = await cdp.call("Peacock.helpStatus", { requestId: help.requestId, waitMs: 20000 });
+    status = await cdp.call("Themis.helpStatus", { requestId: help.requestId, waitMs: 20000 });
     statuses.push({ state: status.state, control: status.control, outcome: status.outcome });
   }
   steps.statuses = statuses;
@@ -336,7 +336,7 @@ async function runCdpClient(port, secret) {
   const reattach = await cdp.call("Target.attachToTarget", { targetId: target.targetId, flatten: true });
   const again = await cdp.call("Runtime.evaluate", { expression: "document.querySelector('#name').value", returnByValue: true }, reattach.sessionId);
   steps.afterHandBack = again.result?.value;
-  steps.controlEvents = cdp.events.filter((event) => event.method === "Peacock.controlChanged").map((event) => event.params?.control);
+  steps.controlEvents = cdp.events.filter((event) => event.method === "Themis.controlChanged").map((event) => event.params?.control);
   return { cdp, steps };
 }
 
@@ -439,9 +439,9 @@ const result = await new Promise((resolve) => {
     }
     const env = {
       ...process.env,
-      PEACOCK_NATIVE_SMOKE_DATA: tempDir,
-      PEACOCK_NATIVE_SMOKE_URL: `http://127.0.0.1:${address.port}/report`,
-      PEACOCK_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : steerMode ?? "chat",
+      THEMIS_NATIVE_SMOKE_DATA: tempDir,
+      THEMIS_NATIVE_SMOKE_URL: `http://127.0.0.1:${address.port}/report`,
+      THEMIS_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : steerMode ?? "chat",
     };
     if (realStart) delete env.OMP_PATH;
     else env.OMP_PATH = fakeOmpPath;

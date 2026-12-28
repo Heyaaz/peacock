@@ -302,9 +302,9 @@ describe("the pull request step of the diff panel", () => {
 
     it("reports a lookup the bridge rejected", async () => {
       getGitStatus.mockResolvedValue(git({ upstream: "origin/work/a" }));
-      findPullRequest.mockRejectedValue(new Error("Pull requests require a managed Peacock worktree"));
+      findPullRequest.mockRejectedValue(new Error("Pull requests require a managed Themis worktree"));
       await mount(session("a"));
-      expect(section()!.querySelector(".diff-error")!.textContent).toContain("managed Peacock worktree");
+      expect(section()!.querySelector(".diff-error")!.textContent).toContain("managed Themis worktree");
     });
 
     it("reports a refusal from GitHub in the form and keeps what was typed", async () => {

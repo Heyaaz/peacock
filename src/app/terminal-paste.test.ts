@@ -16,9 +16,9 @@ import { TERMINAL_PASTE_IMAGE_MAX_BYTES } from "../../shared/terminal-ipc";
 
 describe("escapeShellPath", () => {
   it("leaves a plain path as it is", () => {
-    expect(escapeShellPath("/Users/me/pro/peacock/src/app.ts")).toBe("/Users/me/pro/peacock/src/app.ts");
-    expect(escapeShellPath("/tmp/peacock-paste/paste-2026_12.10+1@2x,a:b=c%.png")).toBe(
-      "/tmp/peacock-paste/paste-2026_12.10+1@2x,a:b=c%.png",
+    expect(escapeShellPath("/Users/me/pro/themis/src/app.ts")).toBe("/Users/me/pro/themis/src/app.ts");
+    expect(escapeShellPath("/tmp/themis-paste/paste-2026_12.10+1@2x,a:b=c%.png")).toBe(
+      "/tmp/themis-paste/paste-2026_12.10+1@2x,a:b=c%.png",
     );
   });
 
@@ -157,7 +157,7 @@ describe("attachTerminalFileInput", () => {
       shell.addEventListener(type, () => seenByShell.push(type));
     const options = {
       pathForFile: vi.fn((item: File) => (item.name.startsWith("no-path") ? "" : `/drop/${item.name}`)),
-      savePastedImage: vi.fn(async (_type: string, _data: ArrayBuffer) => "/tmp/peacock-paste/paste-1.png"),
+      savePastedImage: vi.fn(async (_type: string, _data: ArrayBuffer) => "/tmp/themis-paste/paste-1.png"),
       canPaste: vi.fn(() => true),
       paste: vi.fn(),
       focus: vi.fn(),
@@ -188,7 +188,7 @@ describe("attachTerminalFileInput", () => {
     const { inner, options } = mount();
     inner.dispatchEvent(dragEvent("drop", { files: [file("no-path.png", "image/png")] }));
     await settle();
-    expect(options.paste).toHaveBeenCalledWith("/tmp/peacock-paste/paste-1.png");
+    expect(options.paste).toHaveBeenCalledWith("/tmp/themis-paste/paste-1.png");
   });
 
   it("pastes the escaped paths of dropped files and keeps the drop from the app shell", () => {
@@ -248,7 +248,7 @@ describe("attachTerminalFileInput", () => {
     expect(event.defaultPrevented).toBe(true);
     await settle();
     expect(options.savePastedImage).toHaveBeenCalledWith("image/png", expect.any(ArrayBuffer));
-    expect(options.paste).toHaveBeenCalledWith("/tmp/peacock-paste/paste-1.png");
+    expect(options.paste).toHaveBeenCalledWith("/tmp/themis-paste/paste-1.png");
     expect(options.focus).toHaveBeenCalled();
     expect(seenByShell).toEqual([]);
   });

@@ -3,7 +3,7 @@ import type { SettingsDesktopBridge } from "../../shared/agent-contract";
 import { parseNotifyPromptAnswer, type NotifyPromptAnswer } from "./notify-prompt-rules";
 
 
-const ANSWER_KEY = "peacock.notifyPrompt.answered";
+const ANSWER_KEY = "themis.notifyPrompt.answered";
 
 export interface NotifyPromptSnapshot {
   answered: NotifyPromptAnswer | null;

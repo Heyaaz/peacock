@@ -28,6 +28,21 @@ describe("NativeMeshStore", () => {
     expect(writeMock).toHaveBeenCalledWith("doriterm-mesh.json", expect.any(String));
   });
 
+  it.each([
+    ["Peacock (MacBook)", "Themis (MacBook)"],
+    ["Peacock", "Themis"],
+    ["Peacock lab", "Peacock lab"],
+  ])("renames only the device name it made up itself: %s", async (saved, shown) => {
+    readMock.mockResolvedValue(null);
+    await NativeMeshStore.open(() => undefined);
+    const written = JSON.parse(writeMock.mock.calls[0]![1] as string) as Record<string, unknown>;
+    writeMock.mockClear();
+    readMock.mockResolvedValue(JSON.stringify({ ...written, deviceName: saved }));
+    const store = await NativeMeshStore.open(() => undefined);
+    expect(store.deviceName).toBe(shown);
+    expect(writeMock).toHaveBeenCalledTimes(saved === shown ? 0 : 1);
+  });
+
   it.each(["{broken", JSON.stringify({ version: 2 })])(
     "refuses malformed state without overwriting it",
     async (raw) => {

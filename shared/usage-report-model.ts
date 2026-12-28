@@ -317,5 +317,5 @@ export function usageReportCsvRows(
 }
 
 export function usageReportFilename(report: Pick<UsageReportAvailable, "from" | "to" | "query">): string {
-  return `peacock-usage-${report.from}_${report.to}-${report.query.groupBy}-${report.query.interval}.csv`;
+  return `themis-usage-${report.from}_${report.to}-${report.query.groupBy}-${report.query.interval}.csv`;
 }

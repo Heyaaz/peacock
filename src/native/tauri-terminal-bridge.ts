@@ -1369,7 +1369,7 @@ export function createTauriTerminalBridge(
         const started = await connection.hc.call("terminal.run", {
           ...(argv ? { argv } : {}),
           ...(stored.workspace && stored.workspace !== "~" ? { cwd: stored.workspace } : {}),
-          labels: { "peacock.session": stored.id },
+          labels: { "themis.session": stored.id },
           no_parent: true,
           no_notify: true,
           name: stored.title,

@@ -4,12 +4,12 @@ set -eu
 releases="${GAJAE_RELEASES_URL:-https://github.com/Heyaaz/peacock/releases}"
 
 fail() {
-  printf 'peacock: %s\n' "$1" >&2
+  printf 'themis: %s\n' "$1" >&2
   exit 1
 }
 
-[ "$(uname -s)" = "Darwin" ] || fail "Peacock runs on macOS only."
-[ "$(uname -m)" = "arm64" ] || fail "Peacock needs an Apple-silicon Mac."
+[ "$(uname -s)" = "Darwin" ] || fail "Themis runs on macOS only."
+[ "$(uname -m)" = "arm64" ] || fail "Themis needs an Apple-silicon Mac."
 
 version="${GAJAE_VERSION:-}"
 if [ -z "$version" ]; then
@@ -35,9 +35,12 @@ url="$releases/download/v$version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-app="Peacock"
-process="peacock-native"
-name="Peacock-$version-darwin-arm64.zip"
+app="Themis"
+if ! curl -fsSLI -o /dev/null "$url/Themis-$version-darwin-arm64.zip" &&
+  curl -fsSLI -o /dev/null "$url/Peacock-$version-darwin-arm64.zip"; then
+  app="Peacock"
+fi
+name="$app-$version-darwin-arm64.zip"
 printf 'Downloading %s %s...\n' "$app" "$version"
 curl -fL --progress-bar -o "$work/$name" "$url/$name" || fail "download failed: $url/$name"
 curl -fsSL -o "$work/$name.sha256" "$url/$name.sha256" || fail "checksum download failed."
@@ -46,14 +49,20 @@ curl -fsSL -o "$work/$name.sha256" "$url/$name.sha256" || fail "checksum downloa
 ditto -x -k "$work/$name" "$work/app"
 [ -d "$work/app/$app.app" ] || fail "the archive does not contain $app.app."
 
-if pgrep -x "$process" >/dev/null 2>&1; then
-  printf 'Quitting the running %s...\n' "$app"
-  osascript -e "quit app \"$app\"" >/dev/null 2>&1 || true
-  osascript -e 'quit app "Peacock Native"' >/dev/null 2>&1 || true
+app_running() {
+  pgrep -a -f '/(Themis|Peacock|Peacock Native)\.app/Contents/MacOS/(themis|peacock)-native$' >/dev/null 2>&1
+}
+
+if app_running; then
+  printf 'Quitting the running app...\n'
+  for old in Themis Peacock "Peacock Native"; do
+    pgrep -a -f "/$old\.app/Contents/MacOS/[a-z]*-native\$" >/dev/null 2>&1 || continue
+    osascript -e "quit app \"$old\"" >/dev/null 2>&1 || true
+  done
   i=0
-  while pgrep -x "$process" >/dev/null 2>&1; do
+  while app_running; do
     i=$((i + 1))
-    [ "$i" -le 20 ] || fail "$app is still running. Quit it and run the installer again."
+    [ "$i" -le 20 ] || fail "the app is still running. Quit it and run the installer again."
     sleep 0.5
   done
 fi
@@ -62,6 +71,22 @@ rm -rf "$target/$app.app"
 mv "$work/app/$app.app" "$target/$app.app"
 
 printf 'Installed %s %s in %s.\n' "$app" "$version" "$target"
+other="Peacock"
+if [ "$app" = "Peacock" ]; then
+  other="Themis"
+  for agent in "$HOME"/Library/LaunchAgents/dev.themis.native.automation.*.plist; do
+    [ -f "$agent" ] || continue
+    launchctl unload "$agent" >/dev/null 2>&1 || true
+    rm -f "$agent" || true
+  done
+fi
+if [ -d "$target/$other.app" ]; then
+  if rm -rf "$target/$other.app" 2>/dev/null; then
+    printf 'Removed %s.app, the same app under its other name. Your sessions carry over.\n' "$other"
+  else
+    printf 'themis: %s.app in %s could not be removed. Delete it yourself.\n' "$other" "$target" >&2
+  fi
+fi
 [ ! -d "$target/Peacock Native.app" ] ||
   printf 'The previous Peacock Native.app is still in %s and can be removed.\n' "$target"
 [ "${GAJAE_NO_OPEN:-}" = "1" ] || open "$target/$app.app"

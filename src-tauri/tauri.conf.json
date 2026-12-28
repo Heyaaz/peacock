@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Peacock",
+  "productName": "Themis",
   "version": "0.7.5",
-  "identifier": "dev.peacock.native",
+  "identifier": "dev.themis.native",
   "build": {
     "beforeDevCommand": "npm run dev -- --host 127.0.0.1 --port 5173 --strictPort",
     "beforeBuildCommand": "npm run build",
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "url": "native.html",
-        "title": "Peacock",
+        "title": "Themis",
         "width": 1440,
         "height": 900,
         "minWidth": 760,
@@ -33,7 +33,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["peacock", "gajae"]
+        "schemes": ["themis", "peacock", "gajae"]
       }
     }
   },

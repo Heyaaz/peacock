@@ -20,7 +20,7 @@ const MAX_ENDPOINT_LENGTH = 2048;
 const PUSH_TTL_SECONDS = 6 * 60 * 60;
 const SEND_TIMEOUT_MS = 10_000;
 const VAPID_TOKEN_LIFETIME_SECONDS = 12 * 60 * 60;
-const VAPID_SUBJECT = "mailto:peacock-remote@example.com";
+const VAPID_SUBJECT = "mailto:themis-remote@example.com";
 const RECORD_SIZE = 4096;
 const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/u;
 

@@ -71,7 +71,7 @@ function fixture(initial: TerminalSessionRecord[] = [], extra: Partial<TauriTerm
         transcriptReads.push((args as { request: Record<string, unknown> }).request);
         return transcriptFound;
       case "native_save_pasted_image":
-        return `/Users/me/Library/Application Support/peacock/attachments/pasted.${String(args?.mimeType).slice(6)}`;
+        return `/Users/me/Library/Application Support/themis/attachments/pasted.${String(args?.mimeType).slice(6)}`;
       case "terminal_kill":
         return { killed: true };
       case "terminal_kill_all":
@@ -82,7 +82,7 @@ function fixture(initial: TerminalSessionRecord[] = [], extra: Partial<TauriTerm
       case "terminal_hook_reply":
         return null;
       case "delegate_issue":
-        return { command: "/app/peacock", args: ["--delegate-mcp"], env: { PEACOCK_DELEGATE_SOCKET: "/data/d.sock", PEACOCK_DELEGATE_TOKEN_FILE: "/data/t.token" } };
+        return { command: "/app/themis", args: ["--delegate-mcp"], env: { THEMIS_DELEGATE_SOCKET: "/data/d.sock", THEMIS_DELEGATE_TOKEN_FILE: "/data/t.token" } };
       case "terminal_delegation_config":
         if (args?.readWorkspace) return { path: `/data/agent-hooks/claude-read-${String(args.sessionId)}.json` };
         return { path: args?.content === null ? null : `/data/delegate-mcp/${String(args?.sessionId)}.json` };
@@ -569,7 +569,7 @@ describe("native terminal pasted images", () => {
     const f = fixture();
     const bytes = new Uint8Array([137, 80, 78, 71]);
     await expect(f.bridge.savePastedImage("image/png", bytes.buffer)).resolves.toBe(
-      "/Users/me/Library/Application Support/peacock/attachments/pasted.png",
+      "/Users/me/Library/Application Support/themis/attachments/pasted.png",
     );
     expect(f.invokeNative).toHaveBeenCalledWith("native_save_pasted_image", { mimeType: "image/png", data: btoa("\x89PNG") });
   });

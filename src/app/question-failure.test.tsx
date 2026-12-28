@@ -90,7 +90,7 @@ describe("the pinned question when its card cannot be drawn", () => {
     expect(host.querySelector("#composer")?.textContent).toBe("composer");
     expect(fallback()?.textContent).toContain("Ship it?");
     expect(logged).toHaveBeenCalledWith(
-      "[peacock] a card failed to render:",
+      "[themis] a card failed to render:",
       "pinned question",
       expect.any(Error),
       expect.any(String),

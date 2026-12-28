@@ -1407,7 +1407,7 @@ pub(super) async fn native_worktree_prepare_impl(
     if branch.is_empty() || branch.len() > 256 || branch.chars().any(char::is_control) {
         return Err("Worktree branch is invalid".into());
     }
-    let (worktree, source) = managed_worktree(&worktree_path, "Worktree preparation requires a managed Peacock worktree").await?;
+    let (worktree, source) = managed_worktree(&worktree_path, "Worktree preparation requires a managed Themis worktree").await?;
     let requested_source = fs::canonicalize(&source_root)
         .map_err(|error| format!("source workspace unavailable: {error}"))?;
     if requested_source != source {
@@ -1424,6 +1424,9 @@ pub(super) async fn native_worktree_prepare_impl(
             &setup_script,
             &worktree,
             &[
+                ("THEMIS_ROOT_PATH", source_text.as_str()),
+                ("THEMIS_WORKTREE_PATH", worktree_text.as_str()),
+                ("THEMIS_WORKTREE_BRANCH", branch.as_str()),
                 ("PEACOCK_ROOT_PATH", source_text.as_str()),
                 ("PEACOCK_WORKTREE_PATH", worktree_text.as_str()),
                 ("PEACOCK_WORKTREE_BRANCH", branch.as_str()),
@@ -1457,7 +1460,7 @@ mod untracked_diff_tests {
     impl TempDir {
         fn new(label: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "peacock-git-diff-{label}-{}-{}",
+                "themis-git-diff-{label}-{}-{}",
                 std::process::id(),
                 TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
             ));

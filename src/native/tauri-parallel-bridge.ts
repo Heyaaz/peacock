@@ -609,7 +609,7 @@ export function createTauriParallelBridge(
       const root = (await git(["rev-parse", "--show-toplevel"], input.workspace, invokeNative)).trim();
       if (!root) throw new Error("병렬 실행은 Git 저장소에서만 쓸 수 있습니다.");
       const id = newId();
-      const base = input.branch ?? `peacock/best-of-${id.slice(0, 8)}`;
+      const base = input.branch ?? `themis/best-of-${id.slice(0, 8)}`;
       const attempts = input.presets.map((preset, index) => {
         const attemptId = String(index + 1);
         return {

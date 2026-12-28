@@ -22,8 +22,8 @@ function makeSession(overrides: Partial<AgentSession> = {}): AgentSession {
   return {
     id: "s-1",
     title: "Shell",
-    subtitle: "peacock",
-    workspace: "/Users/dev/peacock",
+    subtitle: "themis",
+    workspace: "/Users/dev/themis",
     runtime: "herdr",
     status: "idle",
     updatedAt: "now",
@@ -55,7 +55,7 @@ const noop = () => undefined;
 
 describe("Remote terminal sidebar model & UI", () => {
   it("isolates remote machines in buildProjectGroups so identical ~ paths never merge with local projects", () => {
-    const local = makeSession({ id: "local-1", workspace: "/Users/dev/peacock" });
+    const local = makeSession({ id: "local-1", workspace: "/Users/dev/themis" });
     const remoteA = makeSession({
       id: "rem-a",
       workspace: "~",
@@ -70,10 +70,10 @@ describe("Remote terminal sidebar model & UI", () => {
     });
 
     const groups = buildProjectGroups([remoteB, local, remoteA], [
-      { path: "/Users/dev/peacock", root: "/Users/dev/peacock", repository: true },
+      { path: "/Users/dev/themis", root: "/Users/dev/themis", repository: true },
     ]);
     expect(groups.map((g) => g.id)).toEqual([
-      "/Users/dev/peacock",
+      "/Users/dev/themis",
       remoteProjectId("m-a"),
       remoteProjectId("m-b"),
     ]);
@@ -113,7 +113,7 @@ describe("Remote terminal sidebar model & UI", () => {
     const idleMachine = makeMachine({ id: "m-vps", name: "vps-tokyo", status: "disconnected" });
     const activeMachine = makeMachine({ id: "m-build", name: "build-box", status: "connected" });
     const projects = buildProjectGroups([local, remote], [
-      { path: "/Users/dev/peacock", root: "/Users/dev/peacock", repository: true },
+      { path: "/Users/dev/themis", root: "/Users/dev/themis", repository: true },
     ]);
 
     const commonProps = {

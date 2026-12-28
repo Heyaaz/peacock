@@ -80,10 +80,10 @@ describe("nativeReadDroppedImage", () => {
 
 describe("nativeSavePastedImage", () => {
   it("sends the image to the native temp-file command", async () => {
-    const invokeNative = vi.fn(async () => "/var/folders/x/T/peacock-paste/paste-1.png") as never;
+    const invokeNative = vi.fn(async () => "/var/folders/x/T/themis-paste/paste-1.png") as never;
     const bytes = new Uint8Array([137, 80, 78, 71]);
     expect(await nativeSavePastedImage("image/png", bytes.buffer, invokeNative)).toBe(
-      "/var/folders/x/T/peacock-paste/paste-1.png",
+      "/var/folders/x/T/themis-paste/paste-1.png",
     );
     expect(invokeNative).toHaveBeenCalledWith("native_save_pasted_image", {
       mimeType: "image/png",
@@ -95,7 +95,7 @@ describe("nativeSavePastedImage", () => {
     let sent = "";
     const invokeNative = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
       sent = String(args?.data);
-      return "/tmp/peacock-paste/paste-2.webp";
+      return "/tmp/themis-paste/paste-2.webp";
     }) as never;
     const bytes = new Uint8Array(100_000).map((_, index) => index % 251);
     await nativeSavePastedImage("image/webp", bytes, invokeNative);

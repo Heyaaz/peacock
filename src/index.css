@@ -25,7 +25,7 @@
   --bg-user-message: #29292d;
   --bg-toggle: #343438;
   --bg-avatar: #f2f2f5;
-  --bg-mark: #100d0b;
+  --bg-mark: var(--bg-panel);
   --overlay: #ffffff;
   --body-glow: rgba(240, 100, 22, 0.075);
   --scrollbar-thumb: rgba(255, 255, 255, 0.12);
@@ -87,7 +87,7 @@
   --bg-user-message: #e9e9ee;
   --bg-toggle: #cfcfd6;
   --bg-avatar: #e4e4ea;
-  --bg-mark: #fff3ea;
+  --bg-mark: var(--bg-panel);
   --overlay: #14141c;
   --body-glow: rgba(240, 100, 22, 0.1);
   --scrollbar-thumb: rgba(20, 20, 28, 0.18);
@@ -122,7 +122,7 @@
   --code-text: #263f4a;
   --bg-user-message: #dfecf1;
   --bg-toggle: #bfd5dd;
-  --bg-mark: #e0f3f4;
+  --bg-mark: var(--bg-panel);
   --overlay: #183848;
   --body-glow: transparent;
   --border: rgb(31 77 91 / 12%);
@@ -156,7 +156,7 @@
   --code-text: #d1e1e7;
   --bg-user-message: #243944;
   --bg-toggle: #344c57;
-  --bg-mark: #10343b;
+  --bg-mark: var(--bg-panel);
   --body-glow: transparent;
   --text-primary: #e1edf1;
   --text-secondary: #bacdd4;

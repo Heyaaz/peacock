@@ -1,5 +1,5 @@
 [package]
-name = "peacock-native"
+name = "themis-native"
 version = "0.7.5"
 edition = "2021"
 
