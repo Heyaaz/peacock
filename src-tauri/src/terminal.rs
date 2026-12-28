@@ -3395,12 +3395,12 @@ if [[ $1 != PermissionRequest ]]; then
   exit 0
 fi
 answer=
-integer code
-while (( SECONDS < 620 )); do
+integer code=0 waited=0
+while (( waited < 62 )); do
   sysread -i $fd -t 10 chunk
   code=$?
   if (( code == 0 )); then answer+=$chunk
-  elif (( code == 4 )); then syswrite -o $fd -- $'\n' 2>/dev/null || break
+  elif (( code == 4 )); then waited+=1; syswrite -o $fd -- $'\n' 2>/dev/null || break
   else break
   fi
 done
@@ -6302,7 +6302,12 @@ fn test_server(token: &str) -> Arc<HookServer> {
         std::fs::write(&direct, relay_zsh(&socket, &token_file, &relay)).unwrap();
         let run = |event: &str, session: &str, payload: Vec<u8>, fallback: bool| {
             let mut command = Command::new("/bin/sh");
-            command.arg(&relay).arg(event).env("GAJAE_SESSION_ID", session).env_remove("PEACOCK_RELAY_SH");
+            command
+                .arg(&relay)
+                .arg(event)
+                .env("GAJAE_SESSION_ID", session)
+                .envs([("code", "/work/code"), ("waited", "700"), ("SECONDS", "700")])
+                .env_remove("PEACOCK_RELAY_SH");
             if fallback {
                 command.env("PEACOCK_RELAY_SH", "1");
             }
