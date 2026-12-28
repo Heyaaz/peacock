@@ -19,6 +19,7 @@ export function CompactionCard({
   item: Extract<TranscriptItem, { kind: "compaction" }>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const hasSummary = item.summary.trim().length > 0;
   const tokens = item.tokensBefore.toLocaleString(locale());
   const preview = item.shortSummary || item.summary;
   return (
@@ -26,25 +27,33 @@ export function CompactionCard({
       <header>
         <Shrink size={15} />
         <strong>compaction</strong>
-        <span>{tokens} {t("토큰에서 압축됨")}</span>
+        <span>
+          {item.tokensBefore > 0
+            ? `${tokens} ${t("토큰에서 압축됨")}`
+            : t("대화 컨텍스트를 압축했습니다")}
+        </span>
       </header>
-      <button
-        type="button"
-        className="compaction-toggle"
-        onClick={() => setExpanded((value) => !value)}
-      >
-        {expanded ? t("요약 접기") : t("요약 펼치기")}
-      </button>
-      {expanded ? (
+      {hasSummary && (
+        <button
+          type="button"
+          className="compaction-toggle"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? t("요약 접기") : t("요약 펼치기")}
+        </button>
+      )}
+      {hasSummary && expanded ? (
         <div className="compaction-summary markdown-body">
           <MarkdownBody>{item.summary}</MarkdownBody>
         </div>
+      ) : preview ? (
+        <div className="compaction-short markdown-body">
+          <MarkdownBody>{preview}</MarkdownBody>
+        </div>
       ) : (
-        preview && (
-          <div className="compaction-short markdown-body">
-            <MarkdownBody>{preview}</MarkdownBody>
-          </div>
-        )
+        <div className="compaction-short">
+          {t("이전 대화를 요약해 컨텍스트를 정리했습니다.")}
+        </div>
       )}
     </article>
   );

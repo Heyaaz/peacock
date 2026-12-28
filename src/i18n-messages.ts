@@ -676,6 +676,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   테마: "Theme",
   토요일: "Saturday",
   "토큰에서 압축됨": "Compacted from tokens",
+  "대화 컨텍스트를 압축했습니다": "Compacted conversation context",
+  "이전 대화를 요약해 컨텍스트를 정리했습니다.":
+    "Summarized earlier messages to free up context.",
   파일: "Changed",
   "파일 {0}개 수정 (+{1} −{2})": "{0} files changed (+{1} −{2})",
   "파일 첨부": "Attach file",

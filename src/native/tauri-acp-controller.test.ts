@@ -758,10 +758,63 @@ describe("AntigravityAcpController", () => {
     await controller.refreshSessionContext(created.id);
     const process = processes[0]!;
     process.holdPrompts = true;
+    process.update({ sessionUpdate: "usage_update", used: 508_038, size: 1_000_000 });
 
     await controller.compactSession(created.id);
     expect(process.prompts).toHaveLength(1);
     expect(process.prompts[0]).toContain("/compact");
+    await controller.compactSession(created.id);
+    expect(process.prompts).toHaveLength(1);
+
+    const during = (await controller.listSessions()).find((session) => session.id === created.id);
+    expect(during?.phase).toBe("compacting");
+    expect(during?.liveStatus?.activity).toBe("세션 context 압축 중");
+
+    process.finishPrompt("end_turn");
+    await flushTasks();
+
+    const after = (await controller.listSessions()).find((session) => session.id === created.id);
+    expect(after?.phase).toBeUndefined();
+    expect(after?.usagePercent).toBeUndefined();
+    expect(after?.liveStatus?.contextPercent).toBeUndefined();
+    const items = await controller.getTranscript(created.id);
+    expect(items.some((item) => item.kind === "notice" && item.content.includes("마무리 메시지 없이"))).toBe(false);
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        kind: "compaction",
+        tokensBefore: 508_038,
+        summary: "",
+      }),
+    );
+  });
+
+  it("keeps updated usage when /compact emits usage_update and skips compaction card on failure", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });
+    await controller.refreshSessionContext(created.id);
+    const process = processes[0]!;
+    process.holdPrompts = true;
+    process.update({ sessionUpdate: "usage_update", used: 400_000, size: 1_000_000 });
+
+    await controller.sendMessage(created.id, { text: "/compact", images: [], files: [] });
+    process.update({ sessionUpdate: "usage_update", used: 20_000, size: 1_000_000 });
+    process.finishPrompt("end_turn");
+    await flushTasks();
+
+    const after = (await controller.listSessions()).find((session) => session.id === created.id);
+    expect(after?.phase).toBeUndefined();
+    expect(after?.usagePercent).toBe(2);
+    expect(after?.liveStatus?.contextTokens).toBe(20_000);
+    expect(await controller.getTranscript(created.id)).toContainEqual(
+      expect.objectContaining({ kind: "compaction", tokensBefore: 400_000 }),
+    );
+
+    await controller.compactSession(created.id);
+    process.failPrompt("compact error");
+    await flushTasks();
+    const afterFail = await controller.getTranscript(created.id);
+    expect(afterFail.filter((item) => item.kind === "compaction")).toHaveLength(1);
+    expect((await controller.listSessions()).find((session) => session.id === created.id)?.usagePercent).toBe(2);
   });
 
   it("delivers the queued messages when a flush interrupts the turn", async () => {

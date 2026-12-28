@@ -6,6 +6,7 @@ import type {
   ArtifactContent,
   BackendConnection,
   ChatMessage,
+  CompactionActivity,
   CreateSessionInput,
   DiffSnapshot,
   FileAttachment,
@@ -333,6 +334,9 @@ interface AcpChat {
   turnStartIndex: number;
   turnEnd?: TurnEnd;
   reportedTurn?: number;
+  compacting: boolean;
+  compactionTokensBefore?: number;
+  usageUpdatedInTurn: boolean;
 }
 
 type TurnEnd = Pick<AcpTurnReport, "outcome" | "detail">;
@@ -368,6 +372,11 @@ function checkedDelegation(
 
 const EMPTY_PAGE: TranscriptPage = { items: [], hasMoreBefore: false, hasMoreAfter: false, requests: [] };
 const SUBMISSION_COMMAND = /^\/(steer|queue)(?:\s+|$)/u;
+const COMPACT_COMMAND = /^\/compact(?:\s|$)/u;
+
+function isCompactInput(input: ResolvedMessageInput): boolean {
+  return input.images.length === 0 && input.files.length === 0 && COMPACT_COMMAND.test(input.text.trim());
+}
 
 function submissionOf(input: ResolvedMessageInput): {
   input: ResolvedMessageInput;
@@ -912,16 +921,18 @@ export class AntigravityAcpController {
     const body = input.text.trim();
     if (!body && input.images.length === 0 && input.files.length === 0) throw new Error("The message is empty");
     const message: ResolvedMessageInput = { ...input, text: body };
+    const compact = isCompactInput(message);
+    if (compact && chat.compacting) return mode === "steer" && chat.working ? "steer" : "prompt";
     const client = await this.ensureProcess(sessionId);
     if (chat.working && mode === "steer") {
       const prompt = await this.promptBlocks(chat, message);
       if (chat.working) {
         chat.unreadSteers.push(message);
-        void this.steerPrompt(chat, client, prompt);
+        void this.steerPrompt(chat, client, prompt, compact);
         return "steer";
       }
       this.appendUser(chat, message);
-      void this.runPrompt(sessionId, client, prompt);
+      void this.runPrompt(sessionId, client, prompt, compact);
       return "prompt";
     }
     if (chat.working) {
@@ -930,12 +941,24 @@ export class AntigravityAcpController {
     }
     const prompt = await this.promptBlocks(chat, message);
     this.appendUser(chat, message);
-    void this.runPrompt(sessionId, client, prompt);
+    void this.runPrompt(sessionId, client, prompt, compact);
     return "prompt";
   }
 
-  private async steerPrompt(chat: AcpChat, client: AcpClient, prompt: AcpContentBlock[]): Promise<void> {
+  private async steerPrompt(
+    chat: AcpChat,
+    client: AcpClient,
+    prompt: AcpContentBlock[],
+    compact = false,
+  ): Promise<void> {
     if (!chat.acpSessionId) return;
+    if (compact) {
+      chat.compacting = true;
+      chat.compactionTokensBefore = chat.usage?.used ?? 0;
+      chat.usageUpdatedInTurn = false;
+      chat.activity = "세션 context 압축 중";
+      this.emitUpdated(chat.record.id);
+    }
     chat.activePrompts += 1;
     try {
       await client.request("session/prompt", { sessionId: chat.acpSessionId, prompt }, 0);
@@ -1339,6 +1362,7 @@ export class AntigravityAcpController {
   }
 
   async compactSession(sessionId: string): Promise<void> {
+    if (this.chats.get(sessionId)?.compacting) return;
     await this.deliver(sessionId, { text: "/compact", images: [], files: [] }, "steer");
   }
 
@@ -1710,6 +1734,9 @@ export class AntigravityAcpController {
     chat.streamingMessages.clear();
     chat.streamingThoughts.clear();
     chat.working = false;
+    chat.compacting = false;
+    chat.compactionTokensBefore = undefined;
+    chat.usageUpdatedInTurn = false;
     chat.turnStartedAt = undefined;
   }
 
@@ -1776,6 +1803,7 @@ export class AntigravityAcpController {
       case "usage_update":
         if (typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
           chat.usage = { used: update.used, size: update.size };
+          if (chat.working) chat.usageUpdatedInTurn = true;
           if (!chat.replaying) {
             this.bump(sessionId);
             this.emitUpdated(sessionId);
@@ -1963,10 +1991,18 @@ export class AntigravityAcpController {
   }
 
 
-  private async runPrompt(sessionId: string, client: AcpClient, prompt: AcpContentBlock[]): Promise<void> {
+  private async runPrompt(
+    sessionId: string,
+    client: AcpClient,
+    prompt: AcpContentBlock[],
+    compact = false,
+  ): Promise<void> {
     const chat = this.chatFor(sessionId);
     if (!chat.acpSessionId) return;
     chat.working = true;
+    chat.compacting = compact;
+    chat.compactionTokensBefore = compact ? (chat.usage?.used ?? 0) : undefined;
+    chat.usageUpdatedInTurn = false;
     chat.cancelRequested = false;
     chat.interrupted = false;
     chat.turnSpoke = false;
@@ -1975,7 +2011,7 @@ export class AntigravityAcpController {
     chat.turnOutcome = undefined;
     chat.turnEnd = undefined;
     chat.turnStartIndex = chat.items.length;
-    chat.activity = "응답을 기다리는 중";
+    chat.activity = compact ? "세션 context 압축 중" : "응답을 기다리는 중";
     chat.activePrompts += 1;
     this.announceTurn(sessionId);
     this.setStatus(sessionId, "running");
@@ -2014,9 +2050,28 @@ export class AntigravityAcpController {
     const end: TurnEnd = chat.cancelRequested ? { outcome: "cancelled" } : (chat.turnEnd ?? { outcome: "completed" });
     const answer = this.answerSoFar(chat);
     const next = chat.cancelRequested ? undefined : chat.queued.shift();
+    const wasCompacting = chat.compacting;
+    const compactionTokensBefore = chat.compactionTokensBefore ?? 0;
+    const usageUpdated = chat.usageUpdatedInTurn;
+    chat.compacting = false;
+    chat.compactionTokensBefore = undefined;
+    chat.usageUpdatedInTurn = false;
     if (!chat.cancelRequested) {
       if (outcome.notice) this.addNotice(chat, this.profile.label, outcome.notice, outcome.tone ?? "neutral");
-      else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
+      else if (wasCompacting && !outcome.failed) {
+        if (!usageUpdated) chat.usage = undefined;
+        if (!chat.turnSpoke) {
+          const item: CompactionActivity = {
+            id: `${chat.record.id}:compaction:${chat.turnSeq}:${Date.now()}`,
+            kind: "compaction",
+            sessionId: chat.record.id,
+            tokensBefore: compactionTokensBefore,
+            summary: "",
+            createdAt: clockLabel(Date.now()),
+          };
+          this.appendItem(chat, item);
+        }
+      } else if (!next && outcome.activity === "completed" && !chat.turnSpoke)
         this.addNotice(chat, this.profile.label, "에이전트가 마무리 메시지 없이 턴을 끝냈습니다.", "neutral");
     }
     chat.interrupted = false;
@@ -2028,7 +2083,12 @@ export class AntigravityAcpController {
       try {
         const body = await this.promptBlocks(chat, next);
         this.appendUser(chat, next);
-        void this.runPrompt(sessionId, this.chatFor(sessionId).openedClient ?? client, body);
+        void this.runPrompt(
+          sessionId,
+          this.chatFor(sessionId).openedClient ?? client,
+          body,
+          isCompactInput(next),
+        );
       } catch (error) {
         chat.working = false;
         const message = error instanceof Error ? error.message : String(error);
@@ -2405,6 +2465,7 @@ export class AntigravityAcpController {
       workspace: record.workspace,
       runtime: this.profile.runtime,
       status,
+      ...(chat?.compacting ? { phase: "compacting" } : {}),
       ...(this.revisions.has(record.id) ? { runRevision: this.revisions.get(record.id) } : {}),
       updatedAt: recentLabel(changed),
       updatedAtMs: timestampMs(changed),
@@ -2467,6 +2528,8 @@ export class AntigravityAcpController {
         turnSpoke: false,
         toolKinds: new Map(),
         turnStartIndex: 0,
+        compacting: false,
+        usageUpdatedInTurn: false,
       };
       this.chats.set(sessionId, chat);
     }
