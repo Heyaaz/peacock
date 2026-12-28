@@ -31,13 +31,13 @@ describe("delegated worker launch arguments", () => {
       "EnterWorktree",
     ]);
     expect(delegatedLaunchArgs("claude", { permissionMode: "bypassPermissions" }, "write")).toEqual([
-      "--no-chrome",
       "--permission-mode",
-      "acceptEdits",
+      "bypassPermissions",
+      "--no-chrome",
     ]);
   });
 
-  it("pins the codex sandbox, approval policy and reviewer", () => {
+  it("pins the codex sandbox, approval policy and reviewer of a read worker only", () => {
     expect(delegatedLaunchArgs("codex", { model: "gpt-6", effort: "low" }, "read")).toEqual([
       "--model",
       "gpt-6",
@@ -52,7 +52,7 @@ describe("delegated worker launch arguments", () => {
       "-c",
       'approvals_reviewer="user"',
     ]);
-    expect(delegatedLaunchArgs("codex", undefined, "write").slice(0, 4)).toEqual(["-s", "workspace-write", "-a", "on-request"]);
+    expect(delegatedLaunchArgs("codex", undefined, "write")).toEqual(["-c", "check_for_update_on_startup=false"]);
   });
 });
 

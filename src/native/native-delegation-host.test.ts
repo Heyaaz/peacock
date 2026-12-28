@@ -140,7 +140,13 @@ describe("native delegation host", () => {
 
   it("starts an antigravity worker with its limits and routes other agents to their adapter", async () => {
     const terminal = fakeAdapter("terminal-");
-    const made = setup([], { terminal });
+    const made = setup([], {
+      terminal,
+      agentPreferences: async () => ({
+        claude: { launch: { permissionMode: "bypassPermissions", effort: "high" } },
+        antigravity: { launch: { permissionMode: "auto" } },
+      }),
+    });
     const worktree = { path: "/work/wt", branch: "b", sourceWorkspace: "/work/app", managed: true as const };
     const request = {
       delegationId: "dlg-1",
@@ -160,11 +166,25 @@ describe("native delegation host", () => {
       workspace: "/work/wt",
       isolation: "workspace",
       title: "fix",
-      launch: { model: "gemini-4-neon" },
+      launch: { model: "gemini-4-neon", permissionMode: "auto" },
       delegation: { access: "write", worktree },
     });
     await made.host.createSession({ ...request, agent: "codex" });
-    expect(terminal.createSession).toHaveBeenCalledWith({ ...request, agent: "codex" });
+    expect(terminal.createSession).toHaveBeenLastCalledWith({ ...request, agent: "codex", launch: { model: "gemini-4-neon" } });
+    const { model: _model, ...unnamed } = request;
+    await made.host.createSession({ ...unnamed, agent: "claude" });
+    expect(terminal.createSession).toHaveBeenLastCalledWith({
+      ...unnamed,
+      agent: "claude",
+      launch: { effort: "high", permissionMode: "bypassPermissions" },
+    });
+    await made.host.createSession({ ...unnamed, agent: "claude", access: "read" });
+    expect(terminal.createSession).toHaveBeenLastCalledWith({
+      ...unnamed,
+      agent: "claude",
+      access: "read",
+      launch: { effort: "high" },
+    });
     await expect(made.host.createSession({ ...request, agent: "omp" })).rejects.toThrow("omp");
     expect(made.bridge.createSession).toHaveBeenCalledTimes(1);
   });

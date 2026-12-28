@@ -1,4 +1,5 @@
 import type { AgentKindId, TranscriptItem } from "./agent-contract.js";
+import { launchOptions, type AgentLaunchOptions } from "./agent-launch.js";
 
 export const DELEGATION_AGENTS = ["claude", "codex", "antigravity", "omp"] as const;
 
@@ -75,8 +76,7 @@ const PERMISSIONS: Record<DelegationAgent, Record<DelegationAccess, DelegationPe
       commandRules: false,
     },
     write: {
-      args: ["--no-chrome", "--permission-mode", "acceptEdits"],
-      permissionMode: "acceptEdits",
+      args: ["--no-chrome"],
       rejectToolKinds: [],
       commandRules: true,
     },
@@ -88,7 +88,7 @@ const PERMISSIONS: Record<DelegationAgent, Record<DelegationAccess, DelegationPe
       commandRules: false,
     },
     write: {
-      args: ["-s", "workspace-write", "-a", "on-request", ...CODEX_NO_UPDATE, ...CODEX_USER_APPROVALS],
+      args: [...CODEX_NO_UPDATE],
       rejectToolKinds: [],
       commandRules: true,
     },
@@ -102,7 +102,6 @@ const PERMISSIONS: Record<DelegationAgent, Record<DelegationAccess, DelegationPe
     },
     write: {
       args: [],
-      permissionMode: "accept-edits",
       rejectToolKinds: [],
       commandRules: true,
     },
@@ -115,8 +114,7 @@ const PERMISSIONS: Record<DelegationAgent, Record<DelegationAccess, DelegationPe
       commandRules: false,
     },
     write: {
-      args: ["--approval-mode=write"],
-      permissionMode: "write",
+      args: [],
       rejectToolKinds: [],
       commandRules: true,
     },
@@ -132,6 +130,33 @@ export function delegationPermission(
   access: DelegationAccess,
 ): DelegationPermission | undefined {
   return isDelegationAgent(agent) ? PERMISSIONS[agent][access] : undefined;
+}
+
+const EDITING_MODES: Partial<Record<DelegationAgent, string>> = {
+  claude: "acceptEdits",
+  antigravity: "accept-edits",
+};
+
+export function delegatedLaunch(
+  agent: DelegationAgent,
+  access: DelegationAccess,
+  preferred: unknown,
+  model?: string,
+): AgentLaunchOptions | undefined {
+  let defaults: AgentLaunchOptions | undefined;
+  try {
+    defaults = launchOptions(agent, preferred);
+  } catch {
+    defaults = undefined;
+  }
+  const { permissionMode, ...rest } = defaults ?? {};
+  const mode = permissionMode === "plan" ? EDITING_MODES[agent] : permissionMode;
+  const launch: AgentLaunchOptions = {
+    ...rest,
+    ...(model ? { model } : {}),
+    ...(access === "write" && mode ? { permissionMode: mode } : {}),
+  };
+  return Object.keys(launch).length > 0 ? launch : undefined;
 }
 
 export interface DelegationRecord {

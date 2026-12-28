@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentSession, GjcDesktopBridge, SessionStatus } from "../../shared/agent-contract";
+import type { AgentPreferencesMap, AgentSession, GjcDesktopBridge, SessionStatus } from "../../shared/agent-contract";
 import {
   DELEGATION_AGENTS,
   DELEGATION_AGY_AUTO_NOTE,
   DELEGATION_AGY_AUTO_READ_NOTE,
+  delegatedLaunch,
   type DelegationAgent,
   type DelegationWakeOutcome,
 } from "../../shared/delegation";
@@ -53,6 +54,7 @@ export interface NativeDelegationHostOptions {
   terminal?: DelegationAdapter;
   omp?: DelegationAdapter;
   git?: DelegationGit;
+  agentPreferences?: () => Promise<AgentPreferencesMap | undefined>;
   invokeNative?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
   detectAntigravity?: () => Promise<AcpAvailability>;
   composerInput?: (sessionId: string) => DelegationInputState;
@@ -170,7 +172,7 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
         workspace: request.workspace,
         isolation: "workspace",
         title: request.title,
-        ...(request.model ? { launch: { model: request.model } } : {}),
+        ...(request.launch ? { launch: request.launch } : {}),
         delegation: { access: request.access, ...(request.worktree ? { worktree: request.worktree } : {}) },
       });
       return { sessionId: session.id };
@@ -249,7 +251,9 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
     createSession: async (request) => {
       const adapter = maker(request.agent);
       if (!adapter) throw new Error(unwired(request.agent));
-      return adapter.createSession(request);
+      const preferred = await options.agentPreferences?.();
+      const launch = delegatedLaunch(request.agent, request.access, preferred?.[request.agent]?.launch, request.model);
+      return adapter.createSession({ ...request, ...(launch ? { launch } : {}) });
     },
     notice: async (agent, access) => {
       if (agent !== "antigravity") return undefined;

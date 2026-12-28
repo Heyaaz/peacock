@@ -4,6 +4,7 @@ import {
   DELEGATION_LIMITS,
   applyDelegationEvent,
   delegationLimitFault,
+  delegatedLaunch,
   delegationPermission,
   delegationView,
   holdsDelegationSlot,
@@ -203,22 +204,41 @@ describe("delegation permissions", () => {
       "NotebookEdit",
       "EnterWorktree",
     ]);
-    expect(delegationPermission("claude", "write")?.args).toEqual(["--no-chrome", "--permission-mode", "acceptEdits"]);
+    expect(delegationPermission("claude", "write")?.args).toEqual(["--no-chrome"]);
     expect(delegationPermission("codex", "read")?.args.slice(0, 4)).toEqual(["-s", "read-only", "-a", "on-request"]);
-    expect(delegationPermission("codex", "write")?.args.slice(0, 4)).toEqual([
-      "-s",
-      "workspace-write",
-      "-a",
-      "on-request",
-    ]);
+    expect(delegationPermission("codex", "write")?.args).toEqual(["-c", "check_for_update_on_startup=false"]);
     expect(delegationPermission("codex", "read")?.args).toContain("check_for_update_on_startup=false");
     expect(delegationPermission("antigravity", "read")).toMatchObject({
       permissionMode: "default",
       rejectToolKinds: ["edit", "delete", "move"],
     });
-    expect(delegationPermission("antigravity", "write")?.permissionMode).toBe("accept-edits");
+    expect(delegationPermission("antigravity", "write")?.permissionMode).toBeUndefined();
     expect(delegationPermission("omp", "read")?.permissionMode).toBe("always-ask");
-    expect(delegationPermission("omp", "write")?.permissionMode).toBe("write");
+    expect(delegationPermission("omp", "write")?.permissionMode).toBeUndefined();
+  });
+
+  it("starts a write worker with the defaults of a new session", () => {
+    expect(delegatedLaunch("claude", "write", { model: "opus", effort: "high", permissionMode: "bypassPermissions" })).toEqual({
+      model: "opus",
+      effort: "high",
+      permissionMode: "bypassPermissions",
+    });
+    expect(delegatedLaunch("omp", "write", { permissionMode: "yolo" }, "fake/other")).toEqual({
+      model: "fake/other",
+      permissionMode: "yolo",
+    });
+    expect(delegatedLaunch("codex", "write", undefined)).toBeUndefined();
+    expect(delegatedLaunch("claude", "write", { permissionMode: "nonsense" }, "opus")).toEqual({ model: "opus" });
+  });
+
+  it("does not start a write worker in plan mode", () => {
+    expect(delegatedLaunch("claude", "write", { permissionMode: "plan" })).toEqual({ permissionMode: "acceptEdits" });
+    expect(delegatedLaunch("antigravity", "write", { permissionMode: "plan" })).toEqual({ permissionMode: "accept-edits" });
+  });
+
+  it("gives a read worker the default model but not the default approval mode", () => {
+    expect(delegatedLaunch("claude", "read", { model: "opus", permissionMode: "bypassPermissions" })).toEqual({ model: "opus" });
+    expect(delegatedLaunch("omp", "read", { permissionMode: "yolo" })).toBeUndefined();
   });
 
   it("keeps project command rules away from read workers", () => {
@@ -508,7 +528,7 @@ describe("a failure whose worker may still be running", () => {
 });
 
 describe("codex permissions", () => {
-  it.each(["read", "write"] as const)("keeps the person as the reviewer of %s approvals", (access) => {
-    expect(delegationPermission("codex", access)!.args.join(" ")).toContain('-c approvals_reviewer="user"');
+  it("keeps the person as the reviewer of read approvals", () => {
+    expect(delegationPermission("codex", "read")!.args.join(" ")).toContain('-c approvals_reviewer="user"');
   });
 });

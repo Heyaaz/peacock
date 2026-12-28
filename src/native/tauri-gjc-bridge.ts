@@ -686,7 +686,8 @@ function parseStoredSessions(raw: string | null): StoredSession[] {
 }
 
 function workerLaunch(access: DelegationAccess, launch: AgentLaunchOptions | undefined): AgentLaunchOptions {
-  return { ...launch, permissionMode: delegationPermission("omp", access)!.permissionMode! };
+  const pinned = delegationPermission("omp", access)!.permissionMode;
+  return { ...launch, ...(pinned ? { permissionMode: pinned } : {}) };
 }
 
 function ompTurnOf(

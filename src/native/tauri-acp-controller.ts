@@ -1565,7 +1565,8 @@ export class AntigravityAcpController {
   }
 
   private async applyWorkerMode(chat: AcpChat, client: AcpClient): Promise<void> {
-    const modeId = this.workerPermission(chat)?.permissionMode;
+    const permission = this.workerPermission(chat);
+    const modeId = permission && (permission.permissionMode ?? chat.record.launch?.permissionMode);
     if (!modeId) return;
     await client.request("session/set_mode", { sessionId: chat.acpSessionId, modeId });
     chat.mode = modeId;

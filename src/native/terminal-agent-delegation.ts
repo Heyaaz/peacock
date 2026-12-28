@@ -53,6 +53,7 @@ export function delegatedLaunchArgs(
     ...launchArgs(kind, {
       ...(launch?.model ? { model: launch.model } : {}),
       ...(launch?.effort ? { effort: launch.effort } : {}),
+      ...(access === "write" && launch?.permissionMode ? { permissionMode: launch.permissionMode } : {}),
     }),
     ...permission.args,
   ];

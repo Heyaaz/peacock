@@ -6,6 +6,7 @@ import type {
   MessageDelivery,
   TranscriptItem,
 } from "../../shared/agent-contract";
+import type { AgentLaunchOptions } from "../../shared/agent-launch";
 import { launchOptionsFault } from "../../shared/agent-launch";
 import {
   DELEGATION_AGENTS,
@@ -78,6 +79,7 @@ export interface DelegationSessionRequest {
   access: DelegationAccess;
   title: string;
   model?: string;
+  launch?: AgentLaunchOptions;
   workspace: string;
   worktree?: ManagedWorktree;
   permission: DelegationPermission;

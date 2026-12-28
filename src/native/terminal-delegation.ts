@@ -584,7 +584,7 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
         workspace: request.workspace,
         agentKind: kind,
         isolation: "workspace",
-        ...(request.model ? { launch: { model: request.model } } : {}),
+        ...(request.launch ? { launch: request.launch } : {}),
         ...(request.worktree ? { worktree: request.worktree } : {}),
         delegation: { access: request.access, ...(request.worktree ? { worktree: request.worktree } : {}) },
       });

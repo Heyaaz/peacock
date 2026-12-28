@@ -187,6 +187,7 @@ await import("./native/native-delegation-start")
       bridge,
       routed: routedBridge,
       listAgents: () => terminalBridge.listAgents(),
+      host: { agentPreferences: async () => (await settingsBridge.getPreferences()).agents },
       terminal: async ({ composerInput }) =>
         (await import("./native/terminal-delegation")).createTerminalDelegationAdapter({
           terminal: terminalBridge,

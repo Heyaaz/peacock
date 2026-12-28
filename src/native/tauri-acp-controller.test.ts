@@ -1418,10 +1418,11 @@ describe("AntigravityAcpController delegation", () => {
     delegation?: { access: "read" | "write" },
     options: Partial<AntigravityAcpControllerOptions> = {},
     configure?: (process: FakeProcess) => void,
+    launch?: { permissionMode: string },
   ) {
     const recording = recordingPort();
     const made = await fixture(configure, { delegationPort: recording.port, commandRules: rules, ...options });
-    const created = await made.controller.createSession(delegation ? { ...chat, delegation } : conductor);
+    const created = await made.controller.createSession(delegation ? { ...chat, delegation, ...(launch ? { launch } : {}) } : conductor);
     await made.controller.refreshSessionContext(created.id);
     const process = made.processes[0]!;
     process.holdPrompts = true;
@@ -1557,9 +1558,9 @@ describe("AntigravityAcpController delegation", () => {
 
   it.each([
     ["read", "default"],
-    ["write", "accept-edits"],
-  ] as const)("gives a %s worker no tools and pins the %s mode, also after a restart", async (access, mode) => {
-    const first = await opened({ access });
+    ["write", "auto"],
+  ] as const)("gives a %s worker no tools and keeps the %s mode, also after a restart", async (access, mode) => {
+    const first = await opened({ access }, {}, undefined, { permissionMode: "auto" });
     expect(first.process.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
     expect(first.process.sent("session/set_mode").at(-1)).toEqual({ sessionId: "acp-session-1", modeId: mode });
     expect(first.asked).toEqual([]);

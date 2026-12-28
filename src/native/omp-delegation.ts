@@ -33,10 +33,7 @@ export function createOmpDelegationAdapter(options: OmpDelegationAdapterOptions)
         workspace: request.workspace,
         isolation: "workspace",
         title: request.title,
-        launch: {
-          ...(request.model ? { model: request.model } : {}),
-          ...(request.permission.permissionMode ? { permissionMode: request.permission.permissionMode } : {}),
-        },
+        ...(request.launch ? { launch: request.launch } : {}),
         delegation: { access: request.access, ...(request.worktree ? { worktree: request.worktree } : {}) },
       });
       return { sessionId: session.id };

@@ -102,10 +102,10 @@ beforeEach(() => {
 describe("omp delegation adapter", () => {
   it.each([
     ["read", "always-ask"],
-    ["write", "write"],
+    ["write", "yolo"],
   ] as const)("starts a %s worker with approval %s, also after its process is restarted", async (access, mode) => {
     const made = await setup();
-    await expect(made.adapter.createSession(request(access, { model: "fake/other" }))).resolves.toEqual({ sessionId: "n1" });
+    await expect(made.adapter.createSession(request(access, { launch: { model: "fake/other", permissionMode: "yolo" } }))).resolves.toEqual({ sessionId: "n1" });
     expect(startedWith()).toEqual([{ permissionMode: mode, model: "fake/other" }]);
     expect(storedSessions()).toEqual([expect.objectContaining({ id: "n1", delegationAccess: access })]);
     made.bridge.dispose();

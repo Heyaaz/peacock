@@ -713,7 +713,7 @@ describe("delegation coordinator: write and base", () => {
     expect(response.result.note).toContain("부모의 미커밋 변경은 포함되지 않음");
     expect(test.host.createSession.mock.calls[0]![0]).toMatchObject({
       worktree: { branch: "peacock/delegate-dlg-1" },
-      permission: { permissionMode: "acceptEdits" },
+      permission: { commandRules: true },
     });
     await test.complete("w-1");
     expect(test.record()).toMatchObject({ branch: "peacock/delegate-dlg-1", changedFiles: ["src/a.ts"] });
