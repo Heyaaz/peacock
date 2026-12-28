@@ -8,8 +8,8 @@ use tauri::{AppHandle, WebviewWindow};
 use tokio::process::Command;
 
 const RELEASE_OWNER: &str = "Heyaaz";
-const RELEASE_REPO: &str = "peacock";
-const RELEASE_REPOS: [&str; 2] = [RELEASE_REPO, "themis"];
+const RELEASE_REPO: &str = "themis";
+const RELEASE_REPOS: [&str; 2] = [RELEASE_REPO, "peacock"];
 const RELEASE_API_TIMEOUT: Duration = Duration::from_secs(10);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECKSUM_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1047,10 +1047,10 @@ mod tests {
         assert_eq!(selected["checksumUrl"].as_str(), Some(checksum_url.as_str()));
 
         let renamed: Value =
-            serde_json::from_str(&release.to_string().replace("Heyaaz/peacock/", "Heyaaz/themis/")).unwrap();
+            serde_json::from_str(&release.to_string().replace("Heyaaz/themis/", "Heyaaz/peacock/")).unwrap();
         assert!(release_asset(&renamed).is_some());
         let foreign: Value =
-            serde_json::from_str(&release.to_string().replace("Heyaaz/peacock/", "Heyaaz/themis-other/")).unwrap();
+            serde_json::from_str(&release.to_string().replace("Heyaaz/themis/", "Heyaaz/themis-other/")).unwrap();
         assert!(release_asset(&foreign).is_none());
     }
 }

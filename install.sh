@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-releases="${GAJAE_RELEASES_URL:-https://github.com/Heyaaz/peacock/releases}"
+releases="${GAJAE_RELEASES_URL:-https://github.com/Heyaaz/themis/releases}"
 
 fail() {
   printf 'themis: %s\n' "$1" >&2

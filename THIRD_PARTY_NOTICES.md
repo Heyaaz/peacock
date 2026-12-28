@@ -15,8 +15,8 @@ This project is licensed as a whole under the GNU Affero General Public License 
   - `patches/@wterm%2Fdom@0.6.1.patch` and `patches/@wterm%2Fghostty@0.6.1.patch`, converted to patch-package format as `patches/@wterm+dom+0.6.1.patch` and `patches/@wterm+ghostty+0.6.1.patch` (applied over `@wterm/dom` and `@wterm/ghostty` 0.6.1, Apache-2.0)
   - `apps/desktop/src/main/pane-cdp*.ts` & `browser-views.ts` (scoped agent CDP gateway, allowlist policy, opaque target/session mapping)
 
-## Peacock (Original Base — MIT)
-- Upstream: https://github.com/Heyaaz/peacock
+## Themis (formerly Peacock; Original Base — MIT)
+- Upstream: https://github.com/Heyaaz/themis
 - Copyright (c) 2026 Heyaaz
 - License: MIT License (combined into this AGPL-3.0 work)
 

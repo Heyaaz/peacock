@@ -5,10 +5,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Heyaaz/gajae-bot.git",
+    "url": "git+https://github.com/Heyaaz/themis.git",
     "directory": "packages/npm"
   },
-  "homepage": "https://github.com/Heyaaz/gajae-bot#readme",
+  "homepage": "https://github.com/Heyaaz/themis#readme",
   "type": "module",
   "bin": {
     "gajae": "bin/gajae.mjs"

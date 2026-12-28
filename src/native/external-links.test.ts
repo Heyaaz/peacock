@@ -14,8 +14,8 @@ describe("installExternalLinks", () => {
   it("sends web links opened with window.open to the system browser", () => {
     const open = vi.fn(async () => undefined);
     dispose = installExternalLinks(window, open);
-    expect(window.open("https://github.com/Heyaaz/peacock", "_blank")).toBeNull();
-    expect(open).toHaveBeenCalledWith("https://github.com/Heyaaz/peacock");
+    expect(window.open("https://github.com/Heyaaz/themis", "_blank")).toBeNull();
+    expect(open).toHaveBeenCalledWith("https://github.com/Heyaaz/themis");
   });
 
   it("sends clicks on external anchors to the system browser and leaves in-app links alone", () => {

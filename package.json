@@ -6,11 +6,11 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Heyaaz/peacock.git"
+    "url": "https://github.com/Heyaaz/themis.git"
   },
-  "homepage": "https://github.com/Heyaaz/peacock#readme",
+  "homepage": "https://github.com/Heyaaz/themis#readme",
   "bugs": {
-    "url": "https://github.com/Heyaaz/peacock/issues"
+    "url": "https://github.com/Heyaaz/themis/issues"
   },
   "type": "module",
   "scripts": {

@@ -83,11 +83,11 @@ describe("sessionActivityNotice", () => {
 describe("other notices", () => {
   it("links the app update notice to its release page", () => {
     expect(
-      appUpdateNotice({ latestVersion: "1.2.3", releaseUrl: "https://github.com/Heyaaz/peacock/releases/tag/v1.2.3" }),
+      appUpdateNotice({ latestVersion: "1.2.3", releaseUrl: "https://github.com/Heyaaz/themis/releases/tag/v1.2.3" }),
     ).toEqual({
       title: "Themis 1.2.3",
       body: "새 버전이 나왔습니다. 눌러서 릴리스 페이지를 엽니다.",
-      action: { kind: "url", url: "https://github.com/Heyaaz/peacock/releases/tag/v1.2.3" },
+      action: { kind: "url", url: "https://github.com/Heyaaz/themis/releases/tag/v1.2.3" },
     });
   });
 
