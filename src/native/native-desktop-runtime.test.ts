@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentSession, NotificationPreferences } from "../../shared/agent-contract";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "../../shared/agent-contract";
 import { DEFAULT_DESKTOP_INTEGRATION } from "../../shared/desktop-integration";
@@ -221,6 +221,133 @@ describe("status surface", () => {
     await ctx.runtime.start();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "sessions unavailable" }));
     expect(ctx.commands("native_desktop_ready")).toHaveLength(1);
+  });
+});
+
+describe("phone notifications for the session on screen", () => {
+  const MINUTE = 60_000;
+  const SECOND = 1000;
+  function away(
+    presence: () => unknown,
+    rows: () => AgentSession[] = () => [session("a")],
+    preferences?: NotificationPreferences,
+  ) {
+    const onActivityAnnounced = vi.fn();
+    const ctx = setup({
+      hasFocus: () => true,
+      viewedSession: () => "a",
+      listSessions: async () => rows(),
+      onActivityAnnounced,
+      ...(preferences ? { preferences } : {}),
+      invokeNative: (async (command: string) => (command === "native_desktop_presence" ? presence() : null)) as never,
+    });
+    return { ...ctx, onActivityAnnounced };
+  }
+  function untouched(before = 0): () => unknown {
+    const start = Date.now();
+    return () => ({ idleMs: before + Date.now() - start, locked: false });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [MINUTE - 1, 0],
+    [MINUTE, 1],
+    [MINUTE + 1, 1],
+  ])("with %i ms of idle time sends %i at once, without a Mac notice", async (idleMs, count) => {
+    const ctx = away(() => ({ idleMs, locked: false }));
+    await ctx.runtime.announce(activity("a", "completed"));
+    expect(ctx.onActivityAnnounced).toHaveBeenCalledTimes(count);
+    expect(ctx.sent).toEqual([]);
+    ctx.runtime.dispose();
+  });
+
+  it("goes out at once while the screen is locked", async () => {
+    const ctx = away(() => ({ idleMs: 0, locked: true }));
+    await ctx.runtime.announce(activity("a", "completed"));
+    expect(ctx.onActivityAnnounced).toHaveBeenCalledTimes(1);
+    expect(ctx.sent).toEqual([]);
+  });
+
+  it("goes out once when a minute passes without input", async () => {
+    const ctx = away(untouched(20 * SECOND));
+    await ctx.runtime.announce(activity("a", "completed"));
+    await vi.advanceTimersByTimeAsync(39 * SECOND);
+    expect(ctx.onActivityAnnounced).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(ctx.onActivityAnnounced).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(ctx.onActivityAnnounced).toHaveBeenCalledTimes(1);
+    expect(ctx.sent).toEqual([]);
+  });
+
+  it("goes out soon after the user locks the screen, although locking it was input", async () => {
+    let touched = Date.now();
+    let locked = false;
+    const ctx = away(() => ({ idleMs: Date.now() - touched, locked }));
+    await ctx.runtime.announce(activity("a", "completed"));
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    touched = Date.now();
+    await vi.advanceTimersByTimeAsync(7 * SECOND);
+    touched = Date.now();
+    locked = true;
+    await vi.advanceTimersByTimeAsync(5 * SECOND);
+    expect(ctx.onActivityAnnounced).toHaveBeenCalledTimes(1);
+  });
+
+  it("is dropped when the user keeps using the Mac after the event", async () => {
+    let touched = Date.now();
+    const ctx = away(() => ({ idleMs: Date.now() - touched, locked: false }));
+    await ctx.runtime.announce(activity("a", "completed"));
+    await vi.advanceTimersByTimeAsync(30 * SECOND);
+    touched = Date.now();
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(ctx.onActivityAnnounced).not.toHaveBeenCalled();
+  });
+
+  it("is dropped when the approval was answered or the session works again or is gone", async () => {
+    for (const [category, rows] of [
+      ["permission", [session("a", { status: "running" })]],
+      ["completed", [session("a", { status: "running" })]],
+      ["completed", []],
+    ] as const) {
+      const ctx = away(untouched(), () => [...rows]);
+      await ctx.runtime.announce(activity("a", category));
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      expect(ctx.onActivityAnnounced).not.toHaveBeenCalled();
+    }
+  });
+
+  it("sends an approval that is still waiting, and only the latest event of a session", async () => {
+    const ctx = away(untouched(), () => [session("a", { status: "waiting" })]);
+    await ctx.runtime.announce(activity("a", "completed"));
+    await vi.advanceTimersByTimeAsync(20 * SECOND);
+    await ctx.runtime.announce(activity("a", "permission"));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(ctx.onActivityAnnounced.mock.calls.map(([event]) => event.category)).toEqual(["permission"]);
+  });
+
+  it("stays quiet for a disabled category, an unknown presence and after dispose", async () => {
+    const off = away(() => ({ idleMs: 9 * MINUTE, locked: true }), undefined, {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      completed: { ...DEFAULT_NOTIFICATION_PREFERENCES.completed, enabled: false },
+    });
+    await off.runtime.announce(activity("a", "completed"));
+    expect(off.onActivityAnnounced).not.toHaveBeenCalled();
+    const unknown = away(() => ({ idleMs: null, locked: false }));
+    await unknown.runtime.announce(activity("a", "completed"));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(unknown.onActivityAnnounced).not.toHaveBeenCalled();
+    const closed = away(untouched());
+    await closed.runtime.announce(activity("a", "completed"));
+    closed.runtime.dispose();
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(closed.onActivityAnnounced).not.toHaveBeenCalled();
   });
 });
 

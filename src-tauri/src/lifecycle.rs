@@ -493,9 +493,99 @@ pub fn native_desktop_prevent_sleep(
     Ok(running)
 }
 
+#[cfg(target_os = "macos")]
+fn input_idle_ms() -> Option<u64> {
+    const HID_SYSTEM_STATE: i32 = 1;
+    const ANY_INPUT_EVENT: u32 = u32::MAX;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+    }
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT_EVENT) };
+    (seconds.is_finite() && seconds >= 0.0).then_some((seconds * 1000.0) as u64)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn input_idle_ms() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn screen_locked() -> Option<bool> {
+    use std::ffi::{c_char, c_void};
+    const UTF8: u32 = 0x0800_0100;
+    const INT: isize = 9;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(allocator: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+        fn CFDictionaryGetValue(dictionary: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFGetTypeID(value: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(value: *const c_void) -> u8;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return None;
+        }
+        let key = CFStringCreateWithCString(std::ptr::null(), c"CGSSessionScreenIsLocked".as_ptr(), UTF8);
+        if key.is_null() {
+            CFRelease(session);
+            return None;
+        }
+        let value = CFDictionaryGetValue(session, key);
+        let locked = if value.is_null() {
+            false
+        } else if CFGetTypeID(value) == CFBooleanGetTypeID() {
+            CFBooleanGetValue(value) != 0
+        } else if CFGetTypeID(value) == CFNumberGetTypeID() {
+            let mut number: i32 = 0;
+            CFNumberGetValue(value, INT, (&mut number as *mut i32).cast()) != 0 && number != 0
+        } else {
+            false
+        };
+        CFRelease(key);
+        CFRelease(session);
+        Some(locked)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_locked() -> Option<bool> {
+    None
+}
+
+#[tauri::command]
+pub fn native_desktop_presence(window: WebviewWindow) -> Result<Value, String> {
+    ensure_main_window(&window)?;
+    Ok(json!({ "idleMs": input_idle_ms(), "locked": screen_locked().unwrap_or(false) }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_the_time_since_the_last_input() {
+        let first = input_idle_ms().expect("idle time");
+        assert!(first < 365 * 24 * 60 * 60 * 1000);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_the_screen_lock_repeatedly() {
+        for _ in 0..100 {
+            let _ = screen_locked();
+        }
+    }
 
     #[test]
     fn only_bundled_executables_count_as_packaged() {

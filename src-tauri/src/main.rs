@@ -1470,6 +1470,7 @@ fn main() {
             updates::native_gjc_update_check,
             updates::native_gjc_update_install,
             remote::native_remote_state,
+            lifecycle::native_desktop_presence,
             remote::native_remote_configure,
             remote::native_remote_set_enabled,
             remote::native_remote_set_port,
