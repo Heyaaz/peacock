@@ -82,6 +82,13 @@ describe("delegation worktree verification", () => {
     expect(await verify("untouched", { answers: IGNORED })).toBe(false);
   });
 
+  it("keeps a clean worktree whose folders could not be shown to hold no repository of their own", async () => {
+    for (const mode of MODES) {
+      expect(await verify(mode, { tree: undefined })).toBe(false);
+      expect(await verify(mode, { tree: new Error("snapshot failed") })).toBe(false);
+    }
+  });
+
   it("accepts edits without loss only while they equal the preserved snapshot", async () => {
     expect(await verify("lossless", { plan: DIRTY })).toBe(true);
     expect(await verify("lossless", { plan: DIRTY, tree: "changed" })).toBe(false);

@@ -36,7 +36,8 @@ export async function verifyDelegationWorktree(
     if (plan.uncommittedFiles !== 0 || plan.detachedCommits !== 0) return false;
     if ((await resolve(`refs/heads/${proof.branch}`)) !== proof.baseCommit) return false;
     if (plan.worktreeMissing) return true;
-    return (await git(proof.workspace, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])) === "";
+    if ((await git(proof.workspace, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])) !== "") return false;
+    return (await turnSnapshotTree?.(proof.workspace)) !== undefined;
   };
   const preserved = async (): Promise<boolean> => {
     if (!proof.snapshot || !turnSnapshotTree) return false;
