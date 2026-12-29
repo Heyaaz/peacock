@@ -3775,7 +3775,7 @@ dependencies = [
 
 [[package]]
 name = "themis-native"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "block2",
