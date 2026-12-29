@@ -4,7 +4,7 @@ import type { TranscriptItem } from "../backend/types";
 import { compactToolCommand } from "../composer-utils";
 import { t } from "../i18n";
 import { ShieldCheck } from "lucide-react";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { clickMayAnswer, pickedChoice } from "./approval-choice";
 import { toolDisplayName } from "./format";
@@ -97,13 +97,7 @@ export function ApprovalDock({
           )}
         </div>
       </header>
-      <div className="approval-dock-body">
-        <p className="approval-dock-what">
-          <strong>{toolDisplayName(focused.name)}</strong>
-          {focused.description && <span>{focused.description}</span>}
-        </p>
-        <ToolApprovalPreview tool={focused} />
-      </div>
+      <ApprovalDockBody key={`body:${focused.sessionId}:${focused.id}`} tool={focused} />
       <ApprovalDockDecision
         key={`${focused.sessionId}:${focused.id}`}
         tool={focused}
@@ -112,6 +106,33 @@ export function ApprovalDock({
         autoDenyHint={autoDenyHint}
       />
     </section>
+  );
+}
+
+function ApprovalDockBody({ tool }: { tool: PendingTool }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const measure = (): void => setMore(body.scrollHeight - body.clientHeight - body.scrollTop > 1);
+    measure();
+    body.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    for (const element of [body, ...body.children]) observer?.observe(element);
+    return () => {
+      body.removeEventListener("scroll", measure);
+      observer?.disconnect();
+    };
+  });
+  return (
+    <div className="approval-dock-body" ref={bodyRef} data-more={more || undefined}>
+      <p className="approval-dock-what">
+        <strong>{toolDisplayName(tool.name)}</strong>
+        {tool.description && <span>{tool.description}</span>}
+      </p>
+      <ToolApprovalPreview tool={tool} />
+    </div>
   );
 }
 

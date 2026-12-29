@@ -14265,9 +14265,7 @@ details[open] > summary .device-advanced__chevron {
   font-size: 10.5px;
 }
 .tool-approval-fields dd {
-  max-height: 9.5em;
   margin: 0;
-  overflow: auto;
   color: var(--text-primary);
   font-size: 11px;
   line-height: 1.5;
