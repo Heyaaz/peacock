@@ -92,21 +92,26 @@ function plainText(text: string): string {
     .trim();
 }
 
-function readable(value: unknown, depth = 0): string {
-  if (value === undefined || value === null || depth > MAX_DEPTH) return "";
+function readable(value: unknown, cut: () => void, depth = 0): string {
+  if (value === undefined || value === null) return "";
   if (typeof value === "string") return value.trim();
   if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (depth > MAX_DEPTH) {
+    if (Object.keys(value).length === 0) return "";
+    cut();
+    return "…";
+  }
   if (Array.isArray(value)) {
     const flat = value.every((entry) => typeof entry !== "object" || entry === null);
     return value
-      .map((entry) => readable(entry, depth + 1))
+      .map((entry) => readable(entry, cut, depth + 1))
       .filter(Boolean)
       .join(flat ? ", " : "\n");
   }
   if (typeof value === "object") {
     return Object.entries(value as Record<string, unknown>)
       .flatMap(([key, entry]) => {
-        const text = readable(entry, depth + 1);
+        const text = readable(entry, cut, depth + 1);
         return text ? [`${key}: ${text.includes("\n") ? `\n${text}` : text}`] : [];
       })
       .join("\n");
@@ -126,16 +131,20 @@ export function describeApprovalInput(tool: ApprovalSubject, options: { diffShow
   if (input.record) {
     for (const [key, raw] of Object.entries(input.record)) {
       const rule = ruleFor(key);
-      let value = readable(raw);
+      let deeper = false;
+      let value = readable(raw, () => {
+        deeper = true;
+      });
+      const hidden = (): { truncated?: true } => (deeper ? { truncated: true } : {});
       if (!value || (rule?.byDiff && options.diffShown)) continue;
       if (!rule) {
-        rest.push({ key, ...fit(value.replace(/\s*\n\s*/gu, " · ").replace(/\s+/gu, " "), REST_VALUE_LIMIT) });
+        rest.push({ key, ...fit(value.replace(/\s*\n\s*/gu, " · ").replace(/\s+/gu, " "), REST_VALUE_LIMIT), ...hidden() });
         continue;
       }
       if (rule.prose) value = plainText(value);
       found.push({
         rank: RULES.indexOf(rule),
-        field: { key, label: rule.label(tool.name), ...(rule.whole ? { value } : fit(value, VALUE_LIMIT)), code: rule.code },
+        field: { key, label: rule.label(tool.name), ...(rule.whole ? { value } : fit(value, VALUE_LIMIT)), ...hidden(), code: rule.code },
       });
     }
   } else if (input.text) {

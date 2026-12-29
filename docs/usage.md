@@ -339,6 +339,14 @@ row switch it off with one last entry. Turning it back on starts the count over.
 lists every session that reports its state, whichever agent runs it, and opening a
 session from it marks that session read.
 
+A row under Waiting for approval or answer unfolds in place, where you can allow,
+refuse or answer without opening the session; Open session takes you there. One row
+is open at a time, and Escape folds it before it leaves the Inbox. When what you
+would allow cannot be shown in full, only refusing is offered. A request that can
+only be answered in the session, such as a folder trust question or a dialog drawn
+in the terminal, says so. A paired phone that may only view opens the session as
+before.
+
 ## Session delete
 
 This section is about GJC sessions; terminal and omp sessions are covered below.

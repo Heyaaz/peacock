@@ -1,13 +1,9 @@
-import { useEffect, useState } from "react";
-import { transcriptItemsEqual } from "../../shared/transcript-item-equal";
+import { useState } from "react";
 import type { TranscriptItem } from "../backend/types";
 import { t } from "../i18n";
 import { pendingToolApprovals } from "../transcript-utils";
 import { ApprovalDock, type ApprovalDockResolve } from "./approval-dock";
-
-const APPROVAL_POLL_MS = 1000;
-
-type PendingTool = Extract<TranscriptItem, { kind: "tool" }>;
+import { usePendingItems } from "./use-pending-items";
 
 export function TerminalApprovalDock({
   sessionId,
@@ -26,52 +22,9 @@ export function TerminalApprovalDock({
   projectLabel?: string;
   sessionTitle?: string;
 }) {
-  const [found, setFound] = useState<PendingTool[]>([]);
   const [focusedId, setFocusedId] = useState<string>();
+  const { items: pending } = usePendingItems(sessionId, waiting, read, pendingToolApprovals);
 
-  useEffect(() => {
-    setFound((current) => (current.length === 0 ? current : []));
-  }, [waiting, sessionId]);
-
-  useEffect(() => {
-    if (!waiting) return;
-    let active = true;
-    let loading = false;
-    let again = false;
-    let timer: number | undefined;
-    const load = async (): Promise<void> => {
-      window.clearTimeout(timer);
-      if (loading) {
-        again = true;
-        return;
-      }
-      loading = true;
-      const pending = await read(sessionId).then(pendingToolApprovals, () => undefined);
-      loading = false;
-      if (!active) return;
-      if (pending) setFound((current) => (transcriptItemsEqual(current, pending) ? current : pending));
-      if (again) {
-        again = false;
-        void load();
-      } else if (!document.hidden) {
-        timer = window.setTimeout(() => void load(), APPROVAL_POLL_MS);
-      }
-    };
-    const refresh = (): void => {
-      if (!document.hidden) void load();
-    };
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("focus", refresh);
-    void load();
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [waiting, read, sessionId]);
-
-  const pending = waiting ? found.filter((tool) => tool.sessionId === sessionId) : [];
   const focused = pending.find((tool) => tool.id === focusedId) ?? pending[0];
   if (!focused) return null;
   return (

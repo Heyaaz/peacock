@@ -1126,26 +1126,42 @@ export default function App() {
   const selectedDeliveryAttempts = selectedId
     ? messageDeliveryTrackerRef.current!.snapshot(selectedId)
     : [];
-  const resolveToolCall = useCallback(
-    (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => {
+  const sendToolDecision = useCallback(
+    (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) =>
       backend
         .resolveToolCall(toolId, { optionId, ...(comment ? { comment } : {}), ...(rule ? { rule } : {}) })
-        .catch((error: unknown) => {
-          setAppError(humanErrorMessage(error));
-        });
+        .then(
+          () => true,
+          (error: unknown) => {
+            setAppError(humanErrorMessage(error));
+            return false;
+          },
+        ),
+    [backend],
+  );
+  const resolveToolCall = useCallback(
+    (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => {
+      void sendToolDecision(toolId, optionId, comment, rule);
     },
+    [sendToolDecision],
+  );
+  const sendQuestionAnswer = useCallback(
+    (sessionId: string, gateId: string, submission: QuestionSubmission, idempotencyKey: string) =>
+      backend.answerQuestion(sessionId, gateId, submission, idempotencyKey).then(
+        () => true,
+        (error: unknown) => {
+          setAppError(humanErrorMessage(error));
+          return false;
+        },
+      ),
     [backend],
   );
   const answerQuestion = useCallback(
     (gateId: string, submission: QuestionSubmission, idempotencyKey: string) => {
       if (!selectedId) return;
-      backend
-        .answerQuestion(selectedId, gateId, submission, idempotencyKey)
-        .catch((error: unknown) => {
-          setAppError(humanErrorMessage(error));
-        });
+      void sendQuestionAnswer(selectedId, gateId, submission, idempotencyKey);
     },
-    [backend, selectedId],
+    [sendQuestionAnswer, selectedId],
   );
   const transcriptSignalsRef = useRef<TranscriptSignalsCache | null>(null);
   const { pendingApprovals, pendingQuestionCards, repeatedCall } = useMemo(() => {
@@ -1523,6 +1539,10 @@ export default function App() {
   const loadHandoffTranscript = useCallback(
     (sessionId: string) => backend.getTranscript(sessionId),
     [backend],
+  );
+  const inboxRequests = useMemo(
+    () => ({ read: loadHandoffTranscript, resolveTool: sendToolDecision, answerQuestion: sendQuestionAnswer }),
+    [loadHandoffTranscript, sendToolDecision, sendQuestionAnswer],
   );
 
   const { onHideSession, onDeleteSession } = useSessionRemoval(
@@ -2355,6 +2375,7 @@ export default function App() {
           transcripts={transcripts}
           automations={window.agentControlDesktop?.automations}
           watch={window.agentControlDesktop?.watch}
+          requests={viewOnlyDevice ? undefined : inboxRequests}
           onOpenSession={openInboxSession}
           onClose={openConversation}
         />

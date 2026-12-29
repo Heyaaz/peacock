@@ -29,6 +29,7 @@ export interface ApprovalDockProps {
   agentName?: string;
   projectLabel?: string;
   sessionTitle?: string;
+  pageKeys?: boolean;
 }
 
 export function ApprovalDock({
@@ -41,6 +42,7 @@ export function ApprovalDock({
   agentName,
   projectLabel,
   sessionTitle,
+  pageKeys = true,
 }: ApprovalDockProps) {
   const dockRef = useRef<HTMLElement | null>(null);
   if (pending.length === 0) return null;
@@ -104,6 +106,7 @@ export function ApprovalDock({
         dockRef={dockRef}
         onResolveTool={onResolveTool}
         autoDenyHint={autoDenyHint}
+        pageKeys={pageKeys}
       />
     </section>
   );
@@ -141,11 +144,13 @@ function ApprovalDockDecision({
   dockRef,
   onResolveTool,
   autoDenyHint,
+  pageKeys,
 }: {
   tool: PendingTool;
   dockRef: RefObject<HTMLElement | null>;
   onResolveTool: ApprovalDockResolve;
   autoDenyHint?: { message: string; onOpenSettings?: () => void };
+  pageKeys: boolean;
 }) {
   const options = tool.permissionOptions ?? [];
   const [pickedOption, setPickedOption] = useState<string>();
@@ -178,7 +183,7 @@ function ApprovalDockDecision({
   useApprovalKeys({
     card: dockRef,
     waiting: options.length > 0,
-    active: true,
+    active: pageKeys,
     count: options.length,
     current: () => pickedIndex,
     pick,

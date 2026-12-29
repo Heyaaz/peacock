@@ -1,5 +1,5 @@
 import { Inbox, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Automation,
   AutomationDesktopBridge,
@@ -9,6 +9,7 @@ import type { WatchDesktopBridge } from "../../shared/watch-ipc";
 import type { AgentSession, TranscriptItem } from "../backend/types";
 import { t, useLanguage } from "../i18n";
 import { sessionTitleText } from "./format";
+import { InboxRequest, type InboxRequests } from "./inbox-request";
 import {
   buildInbox,
   elapsedLabel,
@@ -21,6 +22,7 @@ import {
   type InboxSectionId,
 } from "./inbox-model";
 import type { ProjectGroup } from "./project-model";
+import { useSingleSend, type SendOutcome } from "./use-single-send";
 import { WatchInboxSection } from "./watch-section";
 
 export interface InboxViewProps {
@@ -29,6 +31,7 @@ export interface InboxViewProps {
   transcripts: Readonly<Record<string, readonly TranscriptItem[] | undefined>>;
   automations?: AutomationDesktopBridge;
   watch?: WatchDesktopBridge;
+  requests?: InboxRequests;
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
 }
@@ -53,12 +56,19 @@ function stateClass(item: InboxItem): string {
     : item.session.status;
 }
 
+interface Refocus {
+  sessionId: string;
+  order: string[];
+  placed?: boolean;
+}
+
 export function InboxView({
   sessions,
   projects,
   transcripts,
   automations,
   watch,
+  requests,
   onOpenSession,
   onClose,
 }: InboxViewProps) {
@@ -69,7 +79,12 @@ export function InboxView({
     runs: AutomationRun[];
   }>({ automations: [], runs: [] });
   const [automationError, setAutomationError] = useState(false);
-  const [openRun, setOpenRun] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const { sending, run } = useSingleSend();
+  const [, setAnswered] = useState(0);
+  const refocus = useRef<Refocus | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const panelPrefix = useId();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -99,11 +114,24 @@ export function InboxView({
 
   useEffect(() => {
     function closeWithEscape(event: KeyboardEvent): void {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      const target = event.target as { tagName?: unknown } | null;
-      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") {
+        const toggle = target.closest(".inbox-row")?.querySelector<HTMLElement>(".inbox-row__button");
+        if (toggle) {
+          event.preventDefault();
+          toggle.focus();
+        }
+        return;
+      }
       event.preventDefault();
-      onClose();
+      const opened = main.current?.querySelector<HTMLElement>('.inbox-row__button[aria-expanded="true"]');
+      if (!opened) {
+        onClose();
+        return;
+      }
+      if (opened.closest(".inbox-row")?.contains(document.activeElement)) opened.focus();
+      setOpen(null);
     }
     window.addEventListener("keydown", closeWithEscape);
     return () => window.removeEventListener("keydown", closeWithEscape);
@@ -125,6 +153,53 @@ export function InboxView({
     (sum, section) => sum + section.items.length,
     0,
   );
+  const stoppedWaiting =
+    open?.startsWith("session:") &&
+    !sections.some((section) => section.id === "waiting" && section.items.some((item) => item.key === open));
+  if (stoppedWaiting) setOpen(null);
+
+  function waitingRows(): HTMLButtonElement[] {
+    return [
+      ...(main.current?.querySelectorAll<HTMLButtonElement>('[data-section="waiting"] .inbox-row__button') ?? []),
+    ];
+  }
+
+  useLayoutEffect(() => {
+    const intent = refocus.current;
+    if (!intent) return;
+    const rows = waitingRows();
+    const rowOf = (sessionId: string) => rows.find((row) => row.dataset.session === sessionId);
+    const own = rowOf(intent.sessionId);
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected && active !== own) {
+      refocus.current = null;
+      return;
+    }
+    if (own) {
+      if (!intent.placed) own.focus();
+      intent.placed = true;
+      return;
+    }
+    const at = intent.order.indexOf(intent.sessionId);
+    const nearest = [...intent.order.slice(at + 1), ...intent.order.slice(0, at).reverse()];
+    nearest.map(rowOf).find(Boolean)?.focus();
+    refocus.current = null;
+  });
+
+  async function send(sessionId: string, work: () => Promise<SendOutcome>): Promise<void> {
+    const pressed = document.activeElement as HTMLElement | null;
+    const order = waitingRows().map((row) => row.dataset.session!);
+    const outcome = await run(sessionId, work);
+    if (outcome === "done") {
+      refocus.current = { sessionId, order };
+      setOpen((current) => (current === `session:${sessionId}` ? null : current));
+      setAnswered((count) => count + 1);
+    } else if (outcome === "failed") {
+      window.setTimeout(() => {
+        if (document.activeElement === document.body && pressed?.isConnected) pressed.focus();
+      }, 0);
+    }
+  }
 
   function renderItem(item: InboxItem) {
     const elapsed =
@@ -133,16 +208,25 @@ export function InboxView({
         : item.kind === "session"
           ? item.session.updatedAt
           : "";
-    const runOpen = item.kind === "automation-run" && openRun === item.run.id;
+    const answers = item.kind === "session" && item.section === "waiting" ? requests : undefined;
+    const expandable = item.kind === "automation-run" || answers !== undefined;
+    const isOpen = expandable && open === item.key;
+    const panelId = `${panelPrefix}${item.key}`;
     return (
       <li key={item.key} className="inbox-row" data-kind={item.kind}>
         <button
           type="button"
           className="inbox-row__button"
-          aria-expanded={item.kind === "automation-run" ? runOpen : undefined}
+          data-session={item.kind === "session" ? item.session.id : undefined}
+          aria-expanded={expandable ? isOpen : undefined}
+          aria-controls={isOpen && answers ? panelId : undefined}
           onClick={() => {
-            if (item.kind === "session") onOpenSession(item.session.id);
-            else setOpenRun(runOpen ? null : item.run.id);
+            if (!expandable) {
+              if (item.kind === "session") onOpenSession(item.session.id);
+              return;
+            }
+            refocus.current = null;
+            setOpen(isOpen ? null : item.key);
           }}
         >
           {item.kind === "session" && item.session.unread && stateClass(item) === "idle" ? (
@@ -170,11 +254,22 @@ export function InboxView({
             )}
           </span>
         </button>
-        {runOpen && item.kind === "automation-run" && (
+        {isOpen && item.kind === "automation-run" && (
           <pre className="inbox-row__output">
             {[item.run.error, item.run.output].filter(Boolean).join("\n\n") ||
               t("출력이 없습니다.")}
           </pre>
+        )}
+        {isOpen && answers && item.kind === "session" && (
+          <InboxRequest
+            id={panelId}
+            session={item.session}
+            projectLabel={item.project}
+            requests={answers}
+            sending={sending.has(item.session.id)}
+            onSend={(work) => void send(item.session.id, work)}
+            onOpenSession={onOpenSession}
+          />
         )}
       </li>
     );
@@ -185,7 +280,7 @@ export function InboxView({
     const rows = foldList(
       group.items,
       INBOX_GROUP_ROWS_SHOWN,
-      expanded.has(rowsKey),
+      expanded.has(rowsKey) || group.items.slice(INBOX_GROUP_ROWS_SHOWN).some((item) => item.key === open),
     );
     return (
       <div
@@ -218,7 +313,8 @@ export function InboxView({
     const groups = foldList(
       section.groups,
       INBOX_SECTION_GROUPS_SHOWN,
-      expanded.has(groupsKey),
+      expanded.has(groupsKey) ||
+        section.groups.slice(INBOX_SECTION_GROUPS_SHOWN).some((group) => group.items.some((item) => item.key === open)),
     );
     return (
       <section
@@ -246,7 +342,7 @@ export function InboxView({
   }
 
   return (
-    <main className="inbox-view" aria-label="Inbox">
+    <main className="inbox-view" aria-label="Inbox" ref={main}>
       <header className="inbox-view__header">
         <Inbox size={16} aria-hidden="true" />
         <strong>Inbox</strong>

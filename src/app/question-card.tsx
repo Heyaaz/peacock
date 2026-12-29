@@ -18,6 +18,7 @@ export interface QuestionCardProps {
   ) => void;
   autoFocus?: boolean;
   answeredAbove?: boolean;
+  retryKey?: number;
 }
 
 function questionIdempotencyKey(gateId: string): string {
@@ -61,6 +62,7 @@ export function QuestionCard({
   onAnswer,
   autoFocus = false,
   answeredAbove = false,
+  retryKey = 0,
 }: QuestionCardProps) {
   const open = item.answerable && (item.status === "pending" || item.status === "rejected");
   if (item.cli && open && !answeredAbove) {
@@ -68,7 +70,7 @@ export function QuestionCard({
       <CliQuestionCard
         key={JSON.stringify([item.id, item.cli.requestId])}
         item={item}
-        cli={item.cli}
+        cli={retryKey ? { ...item.cli, rejectionRevision: (item.cli.rejectionRevision ?? 0) + retryKey } : item.cli}
         onAnswer={onAnswer}
         autoFocus={autoFocus}
         QuestionText={QuestionText}
@@ -76,7 +78,15 @@ export function QuestionCard({
       />
     );
   }
-  return <WorkflowQuestionCard item={item} onAnswer={onAnswer} autoFocus={autoFocus} answeredAbove={answeredAbove} />;
+  return (
+    <WorkflowQuestionCard
+      item={item}
+      onAnswer={onAnswer}
+      autoFocus={autoFocus}
+      answeredAbove={answeredAbove}
+      retryKey={retryKey}
+    />
+  );
 }
 
 function WorkflowQuestionCard({
@@ -84,6 +94,7 @@ function WorkflowQuestionCard({
   onAnswer,
   autoFocus = false,
   answeredAbove = false,
+  retryKey,
 }: QuestionCardProps) {
   useLanguage();
   const open = item.answerable && (item.status === "pending" || item.status === "rejected");
@@ -96,7 +107,7 @@ function WorkflowQuestionCard({
 
   useEffect(() => {
     setSubmitting(false);
-  }, [item.status, item.error, item.id]);
+  }, [item.status, item.error, item.id, retryKey]);
 
   useEffect(() => {
     if (!autoFocus || !open) return;
@@ -279,9 +290,13 @@ function WorkflowQuestionCard({
 export function QuestionBanner({
   pending,
   onAnswer,
+  autoFocus = true,
+  retryKey,
 }: {
   pending: readonly QuestionActivity[];
   onAnswer: QuestionCardProps["onAnswer"];
+  autoFocus?: boolean;
+  retryKey?: number;
 }) {
   const current = pending[0];
   if (!current) return null;
@@ -291,10 +306,16 @@ export function QuestionBanner({
         name="pinned question"
         resetKeys={[current]}
         fallback={
-          <QuestionFailureCard item={current} onAnswer={onAnswer} autoFocus idempotencyKey={questionIdempotencyKey} />
+          <QuestionFailureCard
+            key={retryKey}
+            item={current}
+            onAnswer={onAnswer}
+            autoFocus={autoFocus}
+            idempotencyKey={questionIdempotencyKey}
+          />
         }
       >
-        <QuestionCard item={current} onAnswer={onAnswer} autoFocus />
+        <QuestionCard item={current} onAnswer={onAnswer} autoFocus={autoFocus} retryKey={retryKey} />
       </CardBoundary>
     </div>
   );

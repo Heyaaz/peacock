@@ -2158,4 +2158,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "The app restarted, so this delegation's result could not be checked",
   "앱이 다시 시작되어 작업이 전달됐는지 확인하지 못했습니다":
     "The app restarted, so it is unclear whether the task was sent",
+  "요청을 읽는 중…": "Reading the request…",
+  "이 요청은 세션에서 답해야 합니다.": "Answer this request in the session.",
+  "내용이 길어 세션에서 확인해야 합니다.": "This is too long to show here. Check it in the session.",
+  "세션 열기": "Open session",
 };

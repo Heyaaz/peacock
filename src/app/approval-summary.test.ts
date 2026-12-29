@@ -150,6 +150,17 @@ describe("describeApprovalInput", () => {
     expect(description.rest[0]?.value.length).toBeLessThanOrEqual(201);
   });
 
+  it("marks a value that hides arguments nested too deep to show", () => {
+    const deep = { a: { b: { c: { d: { e: "hidden" } } } } };
+    const [entry] = describeApprovalInput(call("deploy", { plan: deep })).rest;
+    expect(entry).toMatchObject({ key: "plan", truncated: true });
+    expect(entry?.value).toContain("…");
+    const [field] = describeApprovalInput(call("deploy", { command: deep })).fields;
+    expect(field?.truncated).toBe(true);
+    const [shallow] = describeApprovalInput(call("deploy", { plan: { a: { b: { c: 1 } } } })).rest;
+    expect(shallow).toEqual({ key: "plan", value: "a: b: c: 1" });
+  });
+
   it("marks a plain-text request that is not a shell command when it is cut", () => {
     const [field] = describeApprovalInput(call("custom", "q".repeat(3_000))).fields;
     expect(field).toMatchObject({ key: "request", truncated: true });
