@@ -72,8 +72,10 @@ mv "$work/app/$app.app" "$target/$app.app"
 
 printf 'Installed %s %s in %s.\n' "$app" "$version" "$target"
 other="Peacock"
+note=" Your sessions carry over."
 if [ "$app" = "Peacock" ]; then
   other="Themis"
+  note=""
   for agent in "$HOME"/Library/LaunchAgents/dev.themis.native.automation.*.plist; do
     [ -f "$agent" ] || continue
     launchctl unload "$agent" >/dev/null 2>&1 || true
@@ -82,7 +84,7 @@ if [ "$app" = "Peacock" ]; then
 fi
 if [ -d "$target/$other.app" ]; then
   if rm -rf "$target/$other.app" 2>/dev/null; then
-    printf 'Removed %s.app, the same app under its other name. Your sessions carry over.\n' "$other"
+    printf 'Removed %s.app, the same app under its other name.%s\n' "$other" "$note"
   else
     printf 'themis: %s.app in %s could not be removed. Delete it yourself.\n' "$other" "$target" >&2
   fi

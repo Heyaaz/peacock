@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const OLD_IDENTIFIER: &str = "dev.peacock.native";
 pub const IDENTIFIER: &str = "dev.themis.native";
+pub const OLD_EXECUTABLE: &str = "peacock-native";
 const OLD_INSTANCE_SOCKET: &str = "/tmp/dev_peacock_native_si.sock";
 const INSTANCE_SOCKET: &str = "/tmp/dev_themis_native_si.sock";
 const INSTANCE_MESSAGE_LIMIT: u64 = 1024 * 1024;
@@ -14,7 +15,8 @@ const MOVED_PARENTS: [&str; 2] = ["Application Support", "WebKit"];
 
 fn move_folder(parent: &Path, replace_strays: bool) -> Result<bool, String> {
     let (old, new) = (parent.join(OLD_IDENTIFIER), parent.join(IDENTIFIER));
-    if !fs::symlink_metadata(&old).is_ok_and(|info| info.is_dir()) {
+    let already_moved = fs::canonicalize(&old).is_ok_and(|from| fs::canonicalize(&new).is_ok_and(|to| from == to));
+    if already_moved || !old.is_dir() {
         return Ok(false);
     }
     match fs::remove_dir(&new) {
@@ -215,6 +217,24 @@ mod tests {
             ["/Applications/Peacock.app", "peacock://session/1"]
         );
         assert!(opened.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_data_folder_kept_elsewhere_through_a_link_moves_with_its_link() {
+        let library = Library::new("linked");
+        let elsewhere = library.0.join("other-disk");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("a"), "sessions").unwrap();
+        let old = library.at("Application Support", OLD_IDENTIFIER);
+        let new = library.at("Application Support", IDENTIFIER);
+        symlink(&elsewhere, &old).unwrap();
+        for _ in 0..2 {
+            move_data(&library.0).unwrap();
+            assert_eq!(fs::read_link(&new).unwrap(), elsewhere);
+            assert_eq!(fs::read_link(&old).unwrap(), PathBuf::from(IDENTIFIER));
+            assert_eq!(fs::read_to_string(old.join("a")).unwrap(), "sessions");
+            assert_eq!(fs::read_to_string(new.join("a")).unwrap(), "sessions");
+        }
     }
 
     #[test]

@@ -436,15 +436,19 @@ fn run_ps(args: &[&str]) -> Result<(String, u32), String> {
     Ok((String::from_utf8_lossy(&output.stdout).into_owned(), pid))
 }
 
+fn host_candidates(table: &ProcessTable, app_pid: u32, executable: &str) -> Vec<String> {
+    table
+        .rows
+        .values()
+        .filter(|row| row.pid != app_pid && (row.name() == executable || row.name() == crate::renamed::OLD_EXECUTABLE))
+        .map(|row| row.pid.to_string())
+        .collect()
+}
+
 fn find_terminal_host(table: &ProcessTable, app_pid: u32, socket: &str) -> Option<u32> {
     let executable = std::env::current_exe().ok()?;
     let name = executable.file_name()?.to_string_lossy().into_owned();
-    let candidates: Vec<String> = table
-        .rows
-        .values()
-        .filter(|row| row.pid != app_pid && row.name() == name)
-        .map(|row| row.pid.to_string())
-        .collect();
+    let candidates = host_candidates(table, app_pid, &name);
     if candidates.is_empty() {
         return None;
     }
@@ -815,6 +819,12 @@ mod tests {
         assert_eq!(host_pid_from_args("  5 /x/themis-native\n", socket), None);
         let before = socket.replace("dev.themis.native", "dev.peacock.native");
         assert_eq!(host_pid_from_args(&format!("  6 /x/peacock-native --terminal-host {before}\n"), &socket), Some(6));
+        let table = ProcessTable::new(vec![
+            row(5, 1, 10, 0.0, "/Applications/Themis.app/Contents/MacOS/themis-native"),
+            row(6, 1, 10, 0.0, "/Applications/Peacock.app/Contents/MacOS/peacock-native"),
+            row(7, 1, 10, 0.0, "/bin/zsh"),
+        ]);
+        assert_eq!(host_candidates(&table, 5, "themis-native"), ["6"]);
     }
 
     #[test]
