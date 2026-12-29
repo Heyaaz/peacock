@@ -3,6 +3,10 @@ import type { AgentEvent, MessageDelivery, TranscriptItem } from "../../shared/a
 import {
   DELEGATION_AGY_AUTO_NOTE,
   DELEGATION_AGY_AUTO_READ_NOTE,
+  DELEGATION_NO_ANSWER_NOTE,
+  DELEGATION_PARTIAL_NOTE,
+  DELEGATION_UNREAD_NOTE,
+  DELEGATION_USER_CANCELLED_NOTE,
   delegationView,
   parseDelegationRecord,
   type DelegationRecord,
@@ -56,6 +60,8 @@ function setup(
   options: {
     store?: Map<string, string>;
     defaultWakeDelay?: boolean;
+    held?: readonly number[];
+    beforeWrite?: (name: string) => Promise<void> | undefined;
     reclaim?: { readGraceMs?: number; writeGraceMs?: number };
   } = {},
 ) {
@@ -125,6 +131,7 @@ function setup(
     readStore: async (name) => store.get(name) ?? null,
     writeStore: async (name, content) => {
       writes.push(name);
+      await options.beforeWrite?.(name);
       store.set(name, content);
     },
     dataDir: async () => "/data",
@@ -139,7 +146,7 @@ function setup(
     sleep: (ms) =>
       new Promise<void>((resolve) => {
         sleeps.push(ms);
-        if (ms < 10_000) setTimeout(resolve, 0);
+        if (ms < 10_000 && !options.held?.includes(ms)) setTimeout(resolve, 0);
         else timers.push({ ms, fire: resolve });
       }),
   });
@@ -268,8 +275,7 @@ describe("delegation coordinator: start and completion", () => {
       await test.delegate();
       test.transcripts.set("w-1", [message("user", "q"), message("assistant", "a")]);
       await test.signal({ type: "exited", sessionId: "w-1", ...signal });
-      expect(test.record()).toMatchObject({ state: "failed", reason });
-      expect(test.record().answer).toBeUndefined();
+      expect(test.record()).toMatchObject({ state: "failed", reason, answer: "a", answerPartial: true });
       await test.signal({ type: "turn", sessionId: "w-1", outcome: "completed" });
       expect(test.record().state).toBe("failed");
     }
@@ -499,8 +505,7 @@ describe("delegation coordinator: cancel and reordering", () => {
     void test.call("boss", "cancel", { id: "dlg-1" });
     await drain();
     await test.complete("w-1");
-    expect(test.record().state).toBe("cancelled");
-    expect(test.record().answer).toBeUndefined();
+    expect(test.record()).toMatchObject({ state: "cancelled", answer: "결과", answerPartial: true });
   });
 
   it("stays cancelled, and leaves the finished process alone, when the cancel arrives while the answer is read", async () => {
@@ -785,17 +790,20 @@ describe("delegation coordinator: write and base", () => {
     expect(status.result.results[0].note).toContain("snapshotDiff");
   });
 
-  it("takes no snapshot for a read delegation or a write that did not finish", async () => {
+  it("takes no snapshot for a read delegation, and one for a write that did not finish", async () => {
     const test = setup();
     await test.delegate();
     await test.complete("w-1");
-    await test.delegate({ access: "write" });
+    await test.delegate();
     await test.signal({ type: "exited", sessionId: "w-2", exitCode: 1 });
-    await test.delegate({ access: "write" });
-    test.transcripts.set("w-3", [message("user", "q")]);
-    await test.signal({ type: "turn", sessionId: "w-3", outcome: "completed" });
-    expect(test.record("dlg-3")).toMatchObject({ state: "failed", reason: "no_answer" });
     expect(test.host.snapshot).not.toHaveBeenCalled();
+    await test.delegate({ access: "write" });
+    await test.signal({ type: "exited", sessionId: "w-3", exitCode: 1 });
+    await test.delegate({ access: "write" });
+    test.transcripts.set("w-4", [message("user", "q")]);
+    await test.signal({ type: "turn", sessionId: "w-4", outcome: "completed" });
+    expect(test.record("dlg-3")).toMatchObject({ state: "failed", snapshot: "snap-dlg-3", changedFiles: ["src/a.ts"] });
+    expect(test.record("dlg-4")).toMatchObject({ state: "failed", reason: "no_answer", snapshot: "snap-dlg-4" });
   });
 
   it("still completes when the snapshot fails and says why", async () => {
@@ -1683,13 +1691,18 @@ describe("delegation coordinator: the closing answer", () => {
 
   it("does not take a sentence written before a tool call", async () => {
     const test = await reading(unclosed);
-    expect(test.record()).toMatchObject({ state: "failed", reason: "no_answer" });
-    expect(test.record().answer).toBeUndefined();
+    expect(test.record()).toMatchObject({
+      state: "failed",
+      reason: "no_answer",
+      answer: "먼저 테스트를 돌려 보겠습니다",
+      answerPartial: true,
+    });
   });
 
   it("does not take a sentence of the turn that follows", async () => {
     const test = await reading(unclosed, [...unclosed, ...following]);
     expect(test.record()).toMatchObject({ state: "failed", reason: "no_answer" });
+    expect(test.record().answer).toBe("먼저 테스트를 돌려 보겠습니다");
   });
 
   it("keeps the closing text of the finished turn when the next one starts meanwhile", async () => {
@@ -1701,6 +1714,669 @@ describe("delegation coordinator: the closing answer", () => {
   it("waits for a task message that is not yet recorded", async () => {
     const test = await reading([], [message("user", "일해 줘"), message("assistant", "늦은 답")]);
     expect(test.record()).toMatchObject({ state: "completed", answer: "늦은 답" });
+  });
+});
+
+describe("delegation coordinator: what an unfinished worker leaves", () => {
+  const FAILURE_LIMIT = 5_000;
+  const CANCEL_LIMIT = 3_000;
+  const LIMIT_TEXT = "You've hit your session limit · resets 3pm";
+  const halfway: TranscriptItem[] = [
+    message("user", "일해 줘"),
+    message("assistant", "원인은 캐시입니다"),
+    toolCall("t1"),
+    { id: "think", kind: "thought", sessionId: "w", content: "속으로 한 생각", createdAt: "" } as TranscriptItem,
+    message("assistant", "이제 테스트를 확인하겠습니다"),
+    toolCall("t2"),
+  ];
+  const limited = { type: "turn", sessionId: "w-1", outcome: "limit", detail: LIMIT_TEXT } as const;
+  const started = async (args: Record<string, unknown> = {}, options: Parameters<typeof setup>[0] = {}) => {
+    const test = setup({ held: [FAILURE_LIMIT, CANCEL_LIMIT], ...options });
+    await test.delegate(args);
+    await test.signal({ type: "working", sessionId: "w-1" });
+    return test;
+  };
+  const status = async (test: ReturnType<typeof setup>) =>
+    (await test.call("boss", "status", { ids: ["dlg-1"] })).result.results[0];
+
+  it("hands over everything the worker wrote before it hit a limit, marked as unfinished", async () => {
+    const test = await started();
+    test.transcripts.set("w-1", [...halfway, message("assistant", LIMIT_TEXT)]);
+    await test.signal(limited);
+    const answer = "원인은 캐시입니다\n\n이제 테스트를 확인하겠습니다";
+    expect(test.record()).toMatchObject({ state: "failed", reason: "limit_exceeded", answer, answerPartial: true, seq: 1 });
+    const view = await status(test);
+    expect(view).toMatchObject({ state: "failed", reason: "limit_exceeded", answer, answerPartial: true });
+    expect(view.note).toContain(DELEGATION_PARTIAL_NOTE);
+    expect(view.note).not.toContain(DELEGATION_NO_ANSWER_NOTE);
+    expect(parseDelegationRecord(test.stored()[0])).toEqual(test.record());
+  });
+
+  it("says there is no answer when the worker wrote nothing but the agent's own notice", async () => {
+    const test = await started();
+    test.transcripts.set("w-1", [message("user", "일해 줘"), message("assistant", LIMIT_TEXT)]);
+    await test.signal(limited);
+    expect(test.record()).toMatchObject({ state: "failed", reason: "limit_exceeded" });
+    expect(test.record().answer).toBeUndefined();
+    expect(test.record().answerPartial).toBeUndefined();
+    const view = await status(test);
+    expect(view.note).toContain(DELEGATION_NO_ANSWER_NOTE);
+    expect(view.note).not.toContain(DELEGATION_PARTIAL_NOTE);
+  });
+
+  it("does not mark a finished answer as unfinished", async () => {
+    const test = await started();
+    await test.complete("w-1");
+    const view = await status(test);
+    expect(view.answerPartial).toBeUndefined();
+    expect(view.note ?? "").not.toContain(DELEGATION_PARTIAL_NOTE);
+  });
+
+  it("fails without an answer when the transcript cannot be read", async () => {
+    const test = await started();
+    test.host.transcript.mockRejectedValue(new Error("gone"));
+    await test.signal(limited);
+    expect(test.record()).toMatchObject({ state: "failed", reason: "limit_exceeded" });
+    expect(test.record().answer).toBeUndefined();
+    const view = await status(test);
+    expect(view.note).toContain(DELEGATION_UNREAD_NOTE);
+    expect(view.note).not.toContain(DELEGATION_NO_ANSWER_NOTE);
+  });
+
+  it("does not claim there is no answer when the conversation is not loaded", async () => {
+    const before = await started({ agent: "omp" });
+    const test = setup({ store: before.store });
+    test.host.inspect.mockResolvedValue({ activity: "idle" });
+    await test.coordinator.start();
+    await drain();
+    expect(test.record()).toMatchObject({ state: "unknown", answerUnread: true });
+    expect(parseDelegationRecord(test.stored()[0])?.answerUnread).toBe(true);
+    const view = await status(test);
+    expect(view.note).toContain(DELEGATION_UNREAD_NOTE);
+    expect(view.note).not.toContain(DELEGATION_NO_ANSWER_NOTE);
+  });
+
+  it("reads the transcript again when it could not be read the first time", async () => {
+    const test = await started();
+    test.host.transcript.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce(halfway);
+    await test.signal(limited);
+    expect(test.record()).toMatchObject({ state: "failed", answerPartial: true });
+  });
+
+  it("settles within its limit when the transcript never answers, and takes nothing after that", async () => {
+    const test = await started();
+    const reading = deferred<TranscriptItem[]>();
+    test.host.transcript.mockReturnValue(reading.promise);
+    const waiting = test.call("boss", "status", { holdMs: 15_000, waitId: "w" });
+    await test.signal(limited);
+    expect(test.record()).toMatchObject({ state: "running", seq: 0 });
+    await test.fire(FAILURE_LIMIT);
+    expect(test.record()).toMatchObject({ state: "failed", reason: "limit_exceeded", seq: 1 });
+    expect((await waiting).result).toMatchObject({ ready: true, results: [{ state: "failed" }] });
+    reading.resolve(halfway);
+    await drain();
+    expect(test.record().answer).toBeUndefined();
+    expect(test.record().seq).toBe(1);
+    expect((await status(test)).note).toContain(DELEGATION_UNREAD_NOTE);
+  });
+
+  it("frees the worker's place once the limit has passed", async () => {
+    const test = await started();
+    await test.delegate();
+    await test.delegate();
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    await test.signal(limited);
+    expect((await test.delegate()).error?.code).toBe("conductor_limit");
+    await test.fire(FAILURE_LIMIT);
+    expect((await test.delegate()).result).toBeDefined();
+  });
+
+  it("settles once, with the first reason, when more signals arrive while it reads", async () => {
+    const test = await started();
+    const reading = deferred<TranscriptItem[]>();
+    test.host.transcript.mockReturnValue(reading.promise);
+    await test.signal(limited);
+    for (const signal of [
+      { type: "exited", sessionId: "w-1", exitCode: 1 },
+      { type: "needs_user", sessionId: "w-1", summary: "승인" },
+      { type: "idle", sessionId: "w-1" },
+      { type: "working", sessionId: "w-1" },
+      { type: "turn", sessionId: "w-1", outcome: "completed", answer: "늦은 답" },
+      { type: "turn", sessionId: "w-1", outcome: "cancelled" },
+    ] as const)
+      await test.signal(signal);
+    expect(test.record()).toMatchObject({ state: "running", seq: 0 });
+    reading.resolve(halfway);
+    await drain();
+    expect(test.record()).toMatchObject({ state: "failed", reason: "limit_exceeded", answerPartial: true, seq: 1 });
+    expect(test.record().userIntervened).toBeUndefined();
+    await test.fire(FAILURE_LIMIT);
+    expect(test.record().seq).toBe(1);
+  });
+
+  it("stops reading at once when the worker's session is deleted", async () => {
+    const test = await started();
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    await test.signal(limited);
+    await test.signal({ type: "deleted", sessionId: "w-1" });
+    expect(test.record()).toMatchObject({ state: "failed", reason: "limit_exceeded", sessionGone: true, seq: 1 });
+  });
+
+  it("does not read a session that was deleted", async () => {
+    const test = await started();
+    await test.signal({ type: "deleted", sessionId: "w-1" });
+    expect(test.record()).toMatchObject({ state: "failed", reason: "session_deleted" });
+    expect(test.host.transcript).not.toHaveBeenCalled();
+  });
+
+  it("reports the failure, not a cancel, when the cancel arrives while it reads", async () => {
+    const test = await started();
+    const reading = deferred<TranscriptItem[]>();
+    test.host.transcript.mockReturnValue(reading.promise);
+    await test.signal(limited);
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    reading.resolve(halfway);
+    expect((await response).result).toMatchObject({ state: "failed", reason: "limit_exceeded", answerPartial: true });
+    expect(test.host.interrupt).not.toHaveBeenCalled();
+    expect(test.host.terminate).not.toHaveBeenCalled();
+  });
+
+  it("leaves out what a later turn wrote", async () => {
+    const test = await started();
+    test.host.transcript
+      .mockResolvedValueOnce([message("user", "일해 줘")])
+      .mockResolvedValue([...halfway, message("user", "계속"), message("assistant", "다음 턴의 글")]);
+    await test.signal(limited);
+    expect(test.record().answer).toBe("원인은 캐시입니다\n\n이제 테스트를 확인하겠습니다");
+  });
+
+  it("keeps what was written before the user stepped in", async () => {
+    const test = await started();
+    await test.signal({ type: "turn", sessionId: "w-1", outcome: "cancelled" });
+    test.transcripts.set("w-1", [...halfway, message("user", "계속"), message("assistant", LIMIT_TEXT)]);
+    await test.signal(limited);
+    expect(test.record()).toMatchObject({ state: "failed", answer: expect.stringContaining("원인은 캐시입니다") });
+    expect(test.record().answer).not.toContain("limit");
+  });
+
+  it("keeps what a cancelled worker wrote", async () => {
+    const test = await started();
+    test.transcripts.set("w-1", halfway);
+    test.host.interrupt.mockResolvedValueOnce(true);
+    const response = await test.call("boss", "cancel", { id: "dlg-1" });
+    expect(response.result).toMatchObject({ state: "cancelled", answerPartial: true });
+    expect(response.result.answer).toContain("원인은 캐시입니다");
+    expect(response.result.note).toContain(DELEGATION_PARTIAL_NOTE);
+    expect(response.result.note).not.toContain(DELEGATION_USER_CANCELLED_NOTE);
+    expect(test.record().reason).toBeUndefined();
+  });
+
+  it("leaves out the agent's notice when a limit ends the turn that was being cancelled", async () => {
+    const test = await started();
+    test.transcripts.set("w-1", [...halfway, message("assistant", LIMIT_TEXT)]);
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    await test.signal(limited);
+    expect((await response).result).toMatchObject({
+      state: "cancelled",
+      answer: "원인은 캐시입니다\n\n이제 테스트를 확인하겠습니다",
+    });
+  });
+
+  it("answers a cancel in time when the transcript never answers", async () => {
+    const test = await started();
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    test.host.interrupt.mockResolvedValueOnce(true);
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    expect(test.record().state).toBe("cancelling");
+    await test.fire(CANCEL_LIMIT);
+    expect((await response).result).toMatchObject({ state: "cancelled" });
+    expect(test.record().seq).toBe(1);
+  });
+
+  it("does not end a process whose stop was confirmed when the deadline passes while it reads", async () => {
+    const test = await started();
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    await test.signal({ type: "idle", sessionId: "w-1" });
+    await test.fire(10_000);
+    expect(test.record().state).toBe("cancelling");
+    await test.fire(CANCEL_LIMIT);
+    expect((await response).result.state).toBe("cancelled");
+    expect(test.host.terminate).not.toHaveBeenCalled();
+  });
+
+  it("reads for less time when stopping the worker already took most of the reply time", async () => {
+    const test = await started();
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    test.host.terminate.mockImplementationOnce(async () => {
+      test.advance(13_500);
+      return undefined;
+    });
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    test.sleeps.length = 0;
+    await test.fire(10_000);
+    expect(test.sleeps).toContain(500);
+    expect((await response).result.state).toBe("cancelled");
+  });
+
+  it("keeps the text but takes no snapshot when the stop cannot be confirmed", async () => {
+    const test = await started({ access: "write" });
+    test.transcripts.set("w-1", halfway);
+    test.host.terminate.mockRejectedValueOnce(new Error("no"));
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    await test.fire(10_000);
+    expect((await response).result).toMatchObject({ state: "unknown", answerPartial: true });
+    expect(test.record()).toMatchObject({ unconfirmed: true });
+    expect(test.host.snapshot).not.toHaveBeenCalled();
+  });
+
+  it("frees the place when the worker ends while an unconfirmed stop is being recorded", async () => {
+    const test = await started();
+    const reading = deferred<TranscriptItem[]>();
+    test.host.transcript.mockReturnValue(reading.promise);
+    test.host.terminate.mockRejectedValueOnce(new Error("no"));
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    await test.fire(10_000);
+    await test.signal({ type: "exited", sessionId: "w-1", exitCode: 0 });
+    reading.resolve(halfway);
+    expect((await response).result.state).toBe("unknown");
+    await drain();
+    expect(test.record().unconfirmed).toBeUndefined();
+  });
+
+  it("keeps a failure found while the first message was still on its way", async () => {
+    const test = setup({ held: [FAILURE_LIMIT] });
+    const delivery = deferred<MessageDelivery>();
+    test.host.sendFirstMessage.mockReturnValueOnce(delivery.promise);
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    await test.delegate();
+    await test.signal({ type: "exited", sessionId: "w-1", exitCode: 3 });
+    delivery.resolve({ kind: "not_executed", detail: "blocked" });
+    await drain();
+    await test.fire(FAILURE_LIMIT);
+    expect(test.record()).toMatchObject({ state: "failed", reason: "process_exited(3)", seq: 1 });
+  });
+
+  it.each(["idle", "exited", "missing"] as const)("keeps what a worker found %s after a restart had written", async (activity) => {
+    const before = await started();
+    const test = setup({ store: before.store });
+    test.host.inspect.mockResolvedValue({ activity });
+    test.transcripts.set("w-1", halfway);
+    await test.coordinator.start();
+    await drain();
+    expect(test.record()).toMatchObject({ state: "unknown", answerPartial: true });
+    expect(test.record().reason).toContain("앱이 다시 시작되어");
+    expect((await status(test)).note).toContain(DELEGATION_PARTIAL_NOTE);
+  });
+
+  it("settles after a restart when the transcript never answers", async () => {
+    const before = await started();
+    const test = setup({ store: before.store, held: [FAILURE_LIMIT] });
+    test.host.inspect.mockResolvedValue({ activity: "exited" });
+    test.host.transcript.mockReturnValue(new Promise(() => undefined));
+    await test.coordinator.start();
+    await drain();
+    await test.fire(FAILURE_LIMIT);
+    expect(test.record()).toMatchObject({ state: "unknown", seq: 1 });
+  });
+
+  it("saves the whole of a long unfinished answer and removes it with the record", async () => {
+    const test = await started();
+    const long = "a".repeat(16_001);
+    test.transcripts.set("w-1", [message("user", "일해 줘"), message("assistant", long), toolCall("t"), message("assistant", "끝")]);
+    await test.signal(limited);
+    expect(test.record()).toMatchObject({
+      state: "failed",
+      answerPartial: true,
+      answerTruncated: true,
+      answerFile: "/data/delegation-answer-dlg-1.md",
+    });
+    expect(test.record().answer).toHaveLength(16_000);
+    expect(test.store.get("delegation-answer-dlg-1.md")).toBe(`${long}\n\n끝`);
+    await test.signal({ type: "deleted", sessionId: "boss" });
+    expect(test.coordinator.list()).toEqual([]);
+    expect(test.store.has("delegation-answer-dlg-1.md")).toBe(false);
+  });
+
+  it("snapshots what an unfinished write worker changed so that it can be built on", async () => {
+    const test = await started({ access: "write" });
+    await test.signal(limited);
+    const view = await status(test);
+    expect(view).toMatchObject({
+      state: "failed",
+      snapshot: "snap-dlg-1",
+      snapshotDiff: "git diff abc..snap-dlg-1",
+      changedFiles: ["src/a.ts"],
+    });
+    expect((await test.delegate({ base: "dlg-1", access: "write" })).result).toBeDefined();
+    expect(test.host.createWorktree).toHaveBeenLastCalledWith(expect.objectContaining({ baseRef: "snap-dlg-1" }));
+  });
+
+  it("keeps the text and drops a snapshot that comes too late", async () => {
+    const test = await started({ access: "write" });
+    const taking = deferred<string>();
+    test.host.snapshot.mockReturnValueOnce(taking.promise);
+    test.transcripts.set("w-1", halfway);
+    await test.signal(limited);
+    await test.fire(FAILURE_LIMIT);
+    expect(test.record()).toMatchObject({ state: "failed", answerPartial: true, snapshotError: expect.any(String) });
+    expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
+    taking.resolve("late");
+    await drain();
+    expect(test.record().snapshot).toBeUndefined();
+    expect(test.host.deleteSnapshot).toHaveBeenCalledWith("/repo", "dlg-1");
+  });
+
+  it("takes one snapshot when a cancel arrives while the finished answer's snapshot is taken", async () => {
+    const test = await started({ access: "write" });
+    const taking = deferred<string>();
+    test.host.snapshot.mockReturnValueOnce(taking.promise);
+    await test.complete("w-1");
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    taking.resolve("shared");
+    expect((await response).result).toMatchObject({ state: "cancelled", snapshot: "shared", answerPartial: true });
+    expect(test.host.snapshot).toHaveBeenCalledTimes(1);
+    expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("cleans up an unfinished write worker only against its snapshot, and keeps the snapshot", async () => {
+    const test = await started({ access: "write" });
+    const removeWorktree = vi.fn(async (..._args: unknown[]) => "removed" as const);
+    Object.assign(test.host, {
+      removeSession: vi.fn(async () => undefined),
+      release: vi.fn(async () => true),
+      removeWorktree,
+    });
+    await test.signal(limited);
+    test.host.inspect.mockResolvedValue({ activity: "idle" });
+    await test.call("boss", "ack", { seen: { "dlg-1": test.record().seq } });
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 1, worktrees: 1, kept: 0 });
+    expect(removeWorktree).toHaveBeenCalledWith("w-1", expect.objectContaining({ snapshot: "snap-dlg-1" }), "lossless");
+    await test.signal({ type: "deleted", sessionId: "boss" });
+    expect(test.coordinator.list()).toEqual([]);
+    expect(test.host.deleteSnapshot).not.toHaveBeenCalled();
+  });
+});
+
+describe("delegation coordinator: a cancel while the task is being delivered", () => {
+  const delivering = async () => {
+    const test = setup();
+    const delivery = deferred<MessageDelivery>();
+    test.host.sendFirstMessage.mockReturnValueOnce(delivery.promise);
+    await test.delegate();
+    return { ...test, delivery };
+  };
+  const ends: [string, (delivery: Deferred<MessageDelivery>) => void][] = [
+    ["is refused", (delivery) => delivery.resolve({ kind: "not_executed", detail: "취소됨" })],
+    ["fails", (delivery) => delivery.reject(new Error("closed"))],
+  ];
+
+  it.each(ends)("settles once as cancelled when the delivery %s before the stop reports a failure", async (_name, end) => {
+    const test = await delivering();
+    test.host.terminate.mockImplementationOnce(async () => {
+      end(test.delivery);
+      await drain();
+      throw new Error("no");
+    });
+    const response = await test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    expect(response.result.state).toBe("cancelled");
+    expect(test.record()).toMatchObject({ state: "cancelled", seq: 1 });
+    expect(test.record().unconfirmed).toBeUndefined();
+    expect(test.host.terminate).toHaveBeenCalledTimes(2);
+    await test.call("boss", "ack", { seen: { "dlg-1": response.result.seq } });
+    await test.fire();
+    expect(test.host.wake).not.toHaveBeenCalled();
+  });
+
+  it.each(ends)("leaves the outcome to the later stop when the delivery %s", async (_name, end) => {
+    const test = await delivering();
+    const second = deferred<undefined>();
+    test.host.terminate
+      .mockImplementationOnce(async () => {
+        end(test.delivery);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        throw new Error("no");
+      })
+      .mockReturnValueOnce(second.promise);
+    const response = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    expect(test.record()).toMatchObject({ state: "cancelling", seq: 0 });
+    second.resolve(undefined);
+    expect((await response).result.state).toBe("cancelled");
+    expect(test.record()).toMatchObject({ state: "cancelled", seq: 1 });
+    expect(test.record().unconfirmed).toBeUndefined();
+  });
+
+  it.each(ends)("settles once and keeps the place when no stop is confirmed and the delivery %s", async (_name, end) => {
+    const test = await delivering();
+    test.host.terminate.mockImplementation(async () => {
+      end(test.delivery);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw new Error("no");
+    });
+    await test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    expect(test.record()).toMatchObject({ state: "unknown", unconfirmed: true, seq: 1 });
+  });
+
+  it("frees the place when the worker exits before the stop reports a failure", async () => {
+    const test = await delivering();
+    test.host.terminate.mockImplementationOnce(async () => {
+      await test.signal({ type: "exited", sessionId: "w-1", exitCode: 0 });
+      throw new Error("no");
+    });
+    const response = await test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    expect(response.result.state).toBe("cancelled");
+    expect(test.record()).toMatchObject({ state: "cancelled", seq: 1 });
+    expect(test.record().unconfirmed).toBeUndefined();
+  });
+
+  it("frees the place of a worker that exited before its delivery failed", async () => {
+    const test = await delivering();
+    await test.signal({ type: "exited", sessionId: "w-1", exitCode: 3 });
+    test.host.terminate.mockRejectedValueOnce(new Error("no"));
+    test.delivery.reject(new Error("closed"));
+    await drain();
+    expect(test.record()).toMatchObject({ state: "failed", reason: "process_exited(3)", seq: 1 });
+    expect(test.record().unconfirmed).toBeUndefined();
+  });
+
+  it("does not report a received cancel again when a late delivery cannot be stopped", async () => {
+    const test = await delivering();
+    const { result } = await test.call("boss", "cancel", { id: "dlg-1" });
+    await test.call("boss", "ack", { seen: { "dlg-1": result.seq } });
+    test.host.terminate.mockRejectedValueOnce(new Error("no"));
+    test.delivery.resolve("prompt");
+    await drain();
+    expect(test.record()).toMatchObject({ state: "unknown", unconfirmed: true, seq: 1 });
+    expect(test.coordinator.unreceived("boss")).toEqual([]);
+    await test.fire();
+    expect(test.host.wake).not.toHaveBeenCalled();
+  });
+});
+
+describe("delegation coordinator: closing the app while an outcome is being recorded", () => {
+  const written = [message("user", "일해 줘"), message("assistant", "여기까지 했습니다")];
+  const closing = async (end: (test: ReturnType<typeof setup>) => Promise<unknown>) => {
+    const before = setup({ held: [5_000, 3_000] });
+    await before.delegate();
+    await before.signal({ type: "working", sessionId: "w-1" });
+    before.host.transcript.mockReturnValue(new Promise(() => undefined));
+    await end(before);
+    const test = setup({ store: new Map(before.store) });
+    test.transcripts.set("w-1", written);
+    return { before, test };
+  };
+
+  it("does not turn a failure into a completed answer", async () => {
+    const { before, test } = await closing((running) =>
+      running.signal({ type: "turn", sessionId: "w-1", outcome: "limit", detail: "한도 초과" }),
+    );
+    expect(before.stored()[0]).toMatchObject({
+      state: "running",
+      ending: { type: "failed", reason: "limit_exceeded", notice: "한도 초과" },
+    });
+    test.transcripts.set("w-1", [...written, message("assistant", "한도 초과")]);
+    test.host.inspect.mockResolvedValue({ activity: "idle", turnCompleted: true });
+    await test.coordinator.start();
+    await drain();
+    expect(test.record()).toMatchObject({
+      state: "failed",
+      reason: "limit_exceeded",
+      answer: "여기까지 했습니다",
+      answerPartial: true,
+      seq: 1,
+    });
+    expect(test.record()).not.toHaveProperty("ending");
+    expect(test.stored()[0]).not.toHaveProperty("ending");
+    expect(test.host.inspect).not.toHaveBeenCalled();
+  });
+
+  it("finishes a cancel whose stop was already confirmed without stopping the worker again", async () => {
+    const { test } = await closing(async (running) => {
+      running.host.interrupt.mockResolvedValueOnce(true);
+      void running.call("boss", "cancel", { id: "dlg-1" });
+      await drain();
+    });
+    test.host.inspect.mockResolvedValue({ activity: "working" });
+    await test.coordinator.start();
+    await drain();
+    expect(test.record()).toMatchObject({ state: "cancelled", answerPartial: true });
+    expect(test.host.interrupt).not.toHaveBeenCalled();
+    expect(test.host.terminate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["working", true],
+    ["idle", undefined],
+  ] as const)("keeps the place of a %s worker whose stop was not confirmed: %s", async (activity, unconfirmed) => {
+    const { test } = await closing(async (running) => {
+      running.host.terminate.mockRejectedValueOnce(new Error("no"));
+      void running.call("boss", "cancel", { id: "dlg-1" });
+      await drain();
+      await running.fire(10_000);
+    });
+    test.host.inspect.mockResolvedValue({ activity });
+    await test.coordinator.start();
+    await drain();
+    expect(test.record()).toMatchObject({ state: "unknown", answerPartial: true, seq: 1 });
+    expect(test.record().unconfirmed).toBe(unconfirmed);
+  });
+
+  it("does not record an outcome before it is saved", async () => {
+    const saving = deferred<void>();
+    let blocked = false;
+    const test = setup({
+      held: [5_000],
+      beforeWrite: (name) => (blocked && name === DELEGATION_STORE_FILE ? saving.promise : undefined),
+    });
+    await test.delegate();
+    test.transcripts.set("w-1", written);
+    blocked = true;
+    await test.signal({ type: "turn", sessionId: "w-1", outcome: "limit" });
+    expect(test.record().state).toBe("submitted");
+    saving.resolve();
+    await drain();
+    expect(test.record()).toMatchObject({ state: "failed", answerPartial: true });
+  });
+});
+
+describe("delegation coordinator: a session deleted while the finished answer is saved", () => {
+  it("takes no snapshot for a delegation that is already settled", async () => {
+    const saving = deferred<void>();
+    const test = setup({
+      beforeWrite: (name) => (name.startsWith("delegation-answer-") ? saving.promise : undefined),
+    });
+    await test.delegate({ access: "write" });
+    await test.complete("w-1", "a".repeat(16_001));
+    await test.signal({ type: "deleted", sessionId: "w-1" });
+    expect(test.record()).toMatchObject({ state: "failed", reason: "session_deleted" });
+    saving.resolve();
+    await drain();
+    expect(test.host.snapshot).not.toHaveBeenCalled();
+    expect(test.record()).toMatchObject({ state: "failed", reason: "session_deleted", seq: 1 });
+  });
+});
+
+describe("delegation coordinator: a worker the user cancels", () => {
+  it("cancels the worker, returns the waiting conductor and says who did it", async () => {
+    const test = setup();
+    await test.delegate();
+    await test.signal({ type: "working", sessionId: "w-1" });
+    test.transcripts.set("w-1", [message("user", "일해 줘"), message("assistant", "여기까지 했습니다")]);
+    const waiting = test.call("boss", "status", { holdMs: 15_000, waitId: "w" });
+    await drain();
+    test.host.interrupt.mockResolvedValueOnce(true);
+    await test.coordinator.cancelWorker("dlg-1");
+    expect(test.record()).toMatchObject({ state: "cancelled", userCancelled: true, answer: "여기까지 했습니다" });
+    const { result } = await waiting;
+    expect(result).toMatchObject({ ready: true, results: [{ id: "dlg-1", state: "cancelled", answerPartial: true }] });
+    expect(result.results[0].note).toContain(DELEGATION_USER_CANCELLED_NOTE);
+    expect(parseDelegationRecord(test.stored()[0])?.userCancelled).toBe(true);
+  });
+
+  it("wakes a conductor that is not waiting, but not for its own cancel", async () => {
+    const test = setup();
+    await test.delegate();
+    await test.delegate();
+    test.host.interrupt.mockResolvedValue(true);
+    await test.call("boss", "cancel", { id: "dlg-1" });
+    await test.fire();
+    expect(test.host.wake).not.toHaveBeenCalled();
+    await test.coordinator.cancelWorker("dlg-2");
+    expect(test.coordinator.unreceived("boss").map((entry) => entry.id)).toEqual(["dlg-2"]);
+    await test.fire();
+    expect(test.host.wake).toHaveBeenCalledWith("boss", expect.stringContaining("dlg-2 (cancelled)"));
+  });
+
+  it("does nothing to a worker that already finished or is not known", async () => {
+    const test = setup();
+    await test.delegate();
+    await test.complete("w-1");
+    const before = test.record();
+    await test.coordinator.cancelWorker("dlg-1");
+    await test.coordinator.cancelWorker("dlg-9");
+    expect(test.record()).toBe(before);
+    expect(test.host.interrupt).not.toHaveBeenCalled();
+    expect(test.host.terminate).not.toHaveBeenCalled();
+  });
+
+  it("does not claim a cancel the conductor had already asked for", async () => {
+    const test = setup();
+    await test.delegate();
+    const asked = test.call("boss", "cancel", { id: "dlg-1" });
+    await drain();
+    const byUser = test.coordinator.cancelWorker("dlg-1");
+    await drain();
+    await test.expire();
+    await Promise.all([asked, byUser]);
+    expect(test.record().state).toBe("cancelled");
+    expect(test.record().userCancelled).toBeUndefined();
+    expect(test.host.interrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries again to end a worker whose stop was not confirmed", async () => {
+    const test = setup();
+    await test.delegate();
+    test.host.terminate.mockRejectedValueOnce(new Error("no"));
+    const first = test.coordinator.cancelWorker("dlg-1");
+    await drain();
+    await test.expire();
+    await first;
+    expect(test.record()).toMatchObject({ state: "unknown", unconfirmed: true });
+    await test.coordinator.cancelWorker("dlg-1");
+    expect(test.host.terminate).toHaveBeenCalledTimes(2);
+    expect(test.record().unconfirmed).toBeUndefined();
   });
 });
 
@@ -2291,6 +2967,23 @@ describe("delegation coordinator: worker reclamation", () => {
     expect(order[0]).toBe(reader.sessionId);
     expect(test.record(writers[2]!).sessionGone).toBeUndefined();
     expect(writers.filter((id) => test.record(id).worktreeGone)).toHaveLength(5);
+  });
+
+  it("keeps a worker whose failure or cancel by the user the conductor has not received", async () => {
+    const test = reclaiming();
+    await test.delegate();
+    await test.signal({ type: "turn", sessionId: "w-1", outcome: "failed" });
+    await test.delegate();
+    test.host.interrupt.mockResolvedValue(true);
+    await test.coordinator.cancelWorker("dlg-2");
+    await test.delegate();
+    await test.call("boss", "cancel", { id: "dlg-3" });
+    expect(test.clock.delays()).toEqual([45_000, 45_000, 45_000]);
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 1, worktrees: 0, kept: 2 });
+    expect(test.removeSession.mock.calls).toEqual([["w-3"]]);
+    await test.receive("dlg-1");
+    await test.receive("dlg-2");
+    expect(await test.coordinator.reclaimWorkers("boss")).toEqual({ sessions: 2, worktrees: 0, kept: 0 });
   });
 
   it("keeps a write worker whose worktree could not be removed without loss", async () => {

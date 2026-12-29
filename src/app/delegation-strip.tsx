@@ -60,7 +60,7 @@ function shownWorkers(records: readonly DelegationRecord[], conductorSessionId: 
       record.conductorSessionId === conductorSessionId &&
       (!isDelegationSettled(record.state) || isDelegationUnreceived(record)),
   );
-  if (shown.every((record) => record.state === "completed")) return NO_WORKERS;
+  if (shown.every((record) => record.state === "completed" || record.state === "cancelled")) return NO_WORKERS;
   return shown.sort(
     (left, right) => STATE_ORDER[left.state] - STATE_ORDER[right.state] || left.createdAt - right.createdAt,
   );
@@ -98,7 +98,8 @@ function summaryLine(workers: readonly DelegationRecord[]): string {
   const failed = count("failed");
   const unknown = count("unknown");
   const completed = count("completed");
-  const active = workers.length - waiting - failed - unknown - completed;
+  const stopped = count("cancelled");
+  const active = workers.length - waiting - failed - unknown - completed - stopped;
   return [
     t`워커 ${workers.length}`,
     waiting > 0 ? t`확인 필요 ${waiting}` : undefined,
@@ -106,6 +107,7 @@ function summaryLine(workers: readonly DelegationRecord[]): string {
     unknown > 0 ? t`확정 불가 ${unknown}` : undefined,
     active > 0 ? t`실행 중 ${active}` : undefined,
     completed > 0 ? t`완료 ${completed}` : undefined,
+    stopped > 0 ? t`중단됨 ${stopped}` : undefined,
   ]
     .filter(Boolean)
     .join(" · ");

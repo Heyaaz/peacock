@@ -29,6 +29,7 @@ import {
   isDelegationUnreceived,
   markDelegationWake,
   parseDelegationStore,
+  partialAnswer,
   prunableDelegations,
   serializeDelegationStore,
   truncateAnswer,
@@ -38,9 +39,12 @@ import {
   wakeList,
   type DelegationAccess,
   type DelegationAgent,
+  type DelegationEnding,
   type DelegationEvent,
+  type DelegationPendingEnding,
   type DelegationPermission,
   type DelegationRecord,
+  type DelegationRemains,
   type DelegationTurnAnswer,
   type DelegationView,
   type DelegationWakeOutcome,
@@ -55,9 +59,14 @@ export const DELEGATION_BACKUP_FILE = "delegations.damaged.json";
 export const DELEGATION_REQUEST_EVENT = "delegate:request";
 
 const ANSWER_DELAYS = [0, 250, 500, 1_000, 2_000, 4_000] as const;
+const PARTIAL_DELAYS = [0, 250, 500] as const;
+const REMAINS_LIMIT_MS = 5_000;
+const CANCEL_REMAINS_LIMIT_MS = 3_000;
+const CANCEL_REMAINS_LEAST_MS = 250;
 const CLEANUP_AT_ONCE = 4;
 const WORKSPACE_WAIT_MS = 10_000;
 const CANCEL_REPLY_MS = 15_000;
+const CANCEL_REPLY_MARGIN_MS = 1_000;
 const WAIT_ID_LIMIT = 12;
 const MAX_HOLD_MS = 20_000;
 const HOLD_LEASE_MARGIN_MS = 3_000;
@@ -67,6 +76,7 @@ const WRITE_GRACE_MS = 150_000;
 const RECLAIMED_BASE_REASON = "base 위임의 작업 폴더가 이미 정리되었습니다";
 const RESTART_REASON = "앱이 다시 시작되어 이 위임의 결과를 확인하지 못했습니다";
 const UNCONFIRMED_STOP_REASON = "워커 세션의 중단을 확인하지 못했습니다";
+const LATE_SNAPSHOT_REASON = "정해진 시간 안에 스냅샷을 만들지 못했습니다";
 const STOPPED_BY_USER = "사용자가 워커를 멈췄습니다";
 const UNSENT_REASON = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 터미널에서 직접 입력하거나 취소해 주세요";
 const UNSENT_CHAT_REASON = "앱이 다시 시작되어 작업을 보내지 못했습니다. 워커 채팅에서 직접 입력하거나 취소해 주세요";
@@ -212,6 +222,7 @@ export interface DelegationCoordinator {
   isWorker(sessionId: string): boolean;
   autoWake(conductorSessionId: string): boolean;
   setAutoWake(conductorSessionId: string, enabled: boolean): Promise<void>;
+  cancelWorker(delegationId: string): Promise<void>;
   onChanged(listener: (records: DelegationRecord[]) => void): () => void;
   idle(): Promise<void>;
   dispose(): void;
@@ -321,6 +332,37 @@ export function createNativeDelegationGit(
 interface HeldTurn {
   outcome: "completed" | "failed" | "limit";
   answer?: string;
+  notice?: string;
+}
+
+interface EndingRead {
+  notice?: string;
+  turns?: number;
+}
+
+interface Ending {
+  settled: Promise<void>;
+  cut: () => void;
+}
+
+interface Capture {
+  changes: Pick<DelegationRemains, "changedFiles" | "snapshot" | "snapshotError">;
+  done: Promise<void>;
+}
+
+function pendingEnding(ending: DelegationEnding, { notice, turns }: EndingRead): DelegationPendingEnding {
+  return {
+    type: ending.type,
+    ...("reason" in ending ? { reason: ending.reason } : {}),
+    ...("afterFailure" in ending && ending.afterFailure ? { afterFailure: true } : {}),
+    ...(notice ? { notice } : {}),
+    ...(turns ? { turns } : {}),
+  };
+}
+
+function endingOf({ type, reason = "", afterFailure }: DelegationPendingEnding): DelegationEnding {
+  if (type === "cancelled") return { type };
+  return type === "stop_unconfirmed" ? { type, reason, afterFailure } : { type, reason };
 }
 
 function worktreeProof(record: DelegationRecord): WorktreeProof | undefined {
@@ -362,8 +404,13 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
   const sessionToDelegation = new Map<string, string>();
   const waiters = new Map<string, Set<() => void>>();
   const finalizing = new Set<string>();
+  const endings = new Map<string, Ending>();
+  const cancelDue = new Map<string, number>();
+  const captures = new Map<string, Capture>();
   const stops = new Map<string, Promise<void>>();
   const confirmedStops = new Map<string, number>();
+  const forcedStops = new Map<string, Promise<void>>();
+  const exits = new Set<string>();
   const confirmations = new Map<string, () => void>();
   const pending = new Set<Promise<unknown>>();
   const listeners = new Set<(value: DelegationRecord[]) => void>();
@@ -766,6 +813,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     scheduleReclaim(id);
     if (isDelegationSettled(next.state)) {
       held.delete(id);
+      cancelDue.delete(id);
       confirmations.get(id)?.();
       confirmations.delete(id);
       if (!isDelegationSettled(previous.state)) {
@@ -826,6 +874,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       worked.delete(id);
       held.delete(id);
       confirmedStops.delete(id);
+      exits.delete(id);
       cancelReclaim(id);
     }
     await persist();
@@ -868,20 +917,165 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     }
   };
 
-  const confirmStop = (id: string): void => {
-    apply(id, { type: "cancelled" });
+  const saveAnswer = async (id: string, answer: string): Promise<string | undefined> => {
+    const name = answerName(id);
+    try {
+      await writeStore(name, answer);
+      const directory = await dataDir();
+      return directory ? `${directory.replace(/\/+$/u, "")}/${name}` : undefined;
+    } catch (error) {
+      console.error("Delegation answer could not be saved", error);
+      return undefined;
+    }
   };
 
-  const forceStop = async (id: string, sessionId: string, afterFailure = false): Promise<void> => {
-    const confirmedBefore = confirmedStops.get(id) ?? 0;
-    if (!(await terminateQuietly(sessionId))) {
-      if ((confirmedStops.get(id) ?? 0) === confirmedBefore)
-        apply(id, { type: "stop_unconfirmed", reason: UNCONFIRMED_STOP_REASON, afterFailure });
+  const captureChanges = (record: DelegationRecord & { workspace: string }): Capture => {
+    const { id, workspace, baseCommit } = record;
+    const running = captures.get(id);
+    if (running) return running;
+    const changes: Capture["changes"] = {};
+    const take = async (): Promise<void> => {
+      try {
+        changes.snapshot = await host.snapshot(workspace, id);
+      } catch (error) {
+        changes.snapshotError = messageOf(error);
+      }
+      if (!baseCommit) return;
+      const changedFiles = await host.changedFiles(workspace, baseCommit, changes.snapshot).catch(() => undefined);
+      if (changedFiles) changes.changedFiles = changedFiles;
+    };
+    const capture = { changes, done: take().finally(() => captures.delete(id)) };
+    captures.set(id, capture);
+    return capture;
+  };
+
+  const dropLateSnapshot = async ({ id, repository }: DelegationRecord, { changes, done }: Capture): Promise<void> => {
+    await done;
+    if (repository && changes.snapshot && records.get(id)?.snapshot !== changes.snapshot)
+      await host.deleteSnapshot(repository, id);
+  };
+
+  const readPartial = async (
+    sessionId: string,
+    { notice, turns }: EndingRead,
+    written: DelegationRemains,
+    stopped: () => boolean,
+  ): Promise<string> => {
+    let count = turns;
+    for (const delay of PARTIAL_DELAYS) {
+      if (delay > 0) await sleep(delay);
+      if (stopped()) return "";
+      const items = await host.transcript(sessionId).catch(() => undefined);
+      if (!items) continue;
+      const { userMessages } = turnAnswer(items);
+      if (userMessages > 0) written.unread = false;
+      count ??= Math.max(1, userMessages);
+      const text = partialAnswer(throughUserMessage(items, count), notice);
+      if (text) return text;
+    }
+    return "";
+  };
+
+  const remainsLimit = ({ id, state }: DelegationRecord): number => {
+    if (state !== "cancelling") return REMAINS_LIMIT_MS;
+    const left = (cancelDue.get(id) ?? Infinity) - now();
+    return Math.max(CANCEL_REMAINS_LEAST_MS, Math.min(CANCEL_REMAINS_LIMIT_MS, left));
+  };
+
+  const collectRemains = async (
+    record: DelegationRecord,
+    sessionId: string,
+    ending: DelegationEnding,
+    read: EndingRead,
+    saved: Promise<void>,
+    cut: Promise<void>,
+  ): Promise<DelegationRemains> => {
+    const { id, access, workspace } = record;
+    const written: DelegationRemains = { unread: true };
+    let over = false;
+    const reading = readPartial(sessionId, read, written, () => over).then(async (text) => {
+      if (!text || over) return;
+      const { text: answer, truncated } = truncateAnswer(text);
+      Object.assign(written, { answer, truncated });
+      const answerFile = truncated ? await saveAnswer(id, text) : undefined;
+      if (answerFile) written.answerFile = answerFile;
+      if (truncated && !records.has(id)) await deleteStore(answerName(id));
+    });
+    const capture =
+      access === "write" && workspace && ending.type !== "stop_unconfirmed"
+        ? captureChanges({ ...record, workspace })
+        : undefined;
+    await Promise.race([Promise.allSettled([saved, reading, capture?.done]), sleep(remainsLimit(record)), cut]);
+    over = true;
+    reading.catch((error: unknown) => console.error("The unfinished answer of a delegation could not be kept", error));
+    const remains = { ...written, ...capture?.changes };
+    if (!capture || remains.snapshot || remains.snapshotError) return remains;
+    dropLateSnapshot(record, capture).catch((error: unknown) =>
+      console.error("Delegation snapshot could not be removed", error),
+    );
+    return { ...remains, snapshotError: LATE_SNAPSHOT_REASON };
+  };
+
+  const conclude = async (id: string, ending: DelegationEnding, read: EndingRead = {}): Promise<void> => {
+    const earlier = endings.get(id);
+    if (earlier) await earlier.settled;
+    const record = records.get(id);
+    if (earlier || !record?.sessionId || !sending.has(id) || isDelegationSettled(record.state)) {
+      apply(id, ending);
       return;
     }
-    confirmedStops.set(id, (confirmedStops.get(id) ?? 0) + 1);
-    apply(id, { type: "cancelled" });
-    apply(id, { type: "stop_confirmed" });
+    let cut!: () => void;
+    const cutShort = new Promise<void>((resolve) => {
+      cut = resolve;
+    });
+    records.set(id, { ...record, ending: pendingEnding(ending, read) });
+    const saved = persist().catch((error: unknown) => console.error("Delegations could not be saved", error));
+    const settled = collectRemains(record, record.sessionId, ending, read, saved, cutShort)
+      .catch((error: unknown): DelegationRemains => {
+        console.error("The unfinished work of a delegation could not be read", error);
+        return { unread: true };
+      })
+      .then((remains) => {
+        endings.delete(id);
+        apply(id, { ...ending, remains });
+      });
+    endings.set(id, { settled, cut });
+    track(settled);
+    await settled;
+  };
+
+  const confirmStop = (id: string, notice?: string): void => {
+    track(conclude(id, { type: "cancelled" }, { notice }));
+  };
+
+  const releasePlace = (id: string): void => {
+    if (records.get(id)?.unconfirmed && apply(id, { type: "stop_confirmed" })) schedulePrune();
+  };
+
+  const forceStop = (id: string, sessionId: string, afterFailure = false): Promise<void> => {
+    const confirmedBefore = confirmedStops.get(id) ?? 0;
+    const attempt: Promise<void> = terminateQuietly(sessionId).then(async (ended) => {
+      if (!ended && !exits.has(id)) {
+        const later = forcedStops.get(id);
+        if (later && later !== attempt) await later;
+        else if ((confirmedStops.get(id) ?? 0) === confirmedBefore)
+          await conclude(id, { type: "stop_unconfirmed", reason: UNCONFIRMED_STOP_REASON, afterFailure });
+        else await endings.get(id)?.settled;
+        return;
+      }
+      confirmedStops.set(id, (confirmedStops.get(id) ?? 0) + 1);
+      await conclude(id, { type: "cancelled" });
+      apply(id, { type: "stop_confirmed" });
+    });
+    forcedStops.set(id, attempt);
+    return attempt.finally(() => {
+      if (forcedStops.get(id) === attempt) forcedStops.delete(id);
+    });
+  };
+
+  const isStopping = (id: string): boolean => {
+    const record = records.get(id);
+    return record?.state === "cancelling" || record?.state === "cancelled" || record?.unconfirmed === true;
   };
 
   const performStop = async (id: string): Promise<void> => {
@@ -897,7 +1091,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       return;
     }
     if (finalizing.has(id) || held.has(id)) {
-      apply(id, { type: "cancelled" });
+      await conclude(id, { type: "cancelled" }, { notice: held.get(id)?.notice });
       return;
     }
     if (delivering.has(id)) {
@@ -910,14 +1104,14 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     );
     const outcome = await Promise.race([interrupted, confirmed, deadline]);
     if (records.get(id)?.state !== "cancelling") return;
-    if (outcome === "timeout") {
+    if (outcome === "timeout" && !endings.has(id)) {
       const state = await host.inspect(sessionId).catch(() => undefined);
-      if (state?.activity !== "exited" && state?.activity !== "missing") {
+      if (!endings.has(id) && state?.activity !== "exited" && state?.activity !== "missing") {
         await forceStop(id, sessionId);
         return;
       }
     }
-    apply(id, { type: "cancelled" });
+    await conclude(id, { type: "cancelled" });
   };
 
   const stop = (id: string): Promise<void> => {
@@ -932,14 +1126,24 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     return work;
   };
 
-  const requestCancel = (id: string): Promise<void> => {
+  const requestCancel = (id: string, byUser = false): Promise<void> => {
     const record = records.get(id);
     if (!record || isDelegationSettled(record.state)) return Promise.resolve();
-    apply(id, { type: "cancel_requested" });
+    const ending = endings.get(id);
+    if (ending) return ending.settled;
+    if (record.state !== "cancelling") cancelDue.set(id, now() + CANCEL_REPLY_MS - CANCEL_REPLY_MARGIN_MS);
+    apply(id, { type: "cancel_requested", byUser });
     return stop(id);
   };
 
-  const readAnswer = async (id: string, sessionId: string): Promise<DelegationTurnAnswer> => {
+  const stopWorker = async (record: DelegationRecord, byUser = false): Promise<void> => {
+    if (!isDelegationSettled(record.state))
+      await Promise.race([requestCancel(record.id, byUser), sleep(CANCEL_REPLY_MS)]);
+    else if (record.unconfirmed && record.sessionId)
+      await Promise.race([forceStop(record.id, record.sessionId), sleep(CANCEL_REPLY_MS)]);
+  };
+
+  const readAnswer = async (id: string, sessionId: string): Promise<DelegationTurnAnswer & { turns?: number }> => {
     let latest: DelegationTurnAnswer = { text: "", closed: false, userMessages: 0 };
     let previous: string | undefined;
     let turns: number | undefined;
@@ -958,19 +1162,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       if (latest.closed && latest.text && latest.text === previous) break;
       previous = latest.closed ? latest.text : undefined;
     }
-    return latest.closed ? latest : { ...latest, text: "" };
-  };
-
-  const saveAnswer = async (id: string, answer: string): Promise<string | undefined> => {
-    const name = answerName(id);
-    try {
-      await writeStore(name, answer);
-      const directory = await dataDir();
-      return directory ? `${directory.replace(/\/+$/u, "")}/${name}` : undefined;
-    } catch (error) {
-      console.error("Delegation answer could not be saved", error);
-      return undefined;
-    }
+    return { ...latest, ...(latest.closed ? {} : { text: "" }), turns };
   };
 
   const hintedTurnAnswer = async (sessionId: string, hint: string): Promise<DelegationTurnAnswer> => {
@@ -981,51 +1173,53 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     return { text: preferred ? recorded.text : hint, closed: true, userMessages: recorded.userMessages };
   };
 
+  const isDecided = (id: string): boolean => {
+    const record = records.get(id);
+    return !record || endings.has(id) || isDelegationSettled(record.state);
+  };
+
   const finalize = async (id: string, hintedAnswer?: string): Promise<void> => {
     const sessionId = records.get(id)?.sessionId;
-    if (!sessionId || finalizing.has(id)) return;
+    if (!sessionId || finalizing.has(id) || endings.has(id)) return;
     finalizing.add(id);
     try {
-      const answer = hintedAnswer?.trim()
+      const answer: DelegationTurnAnswer & { turns?: number } = hintedAnswer?.trim()
         ? await hintedTurnAnswer(sessionId, hintedAnswer)
         : await readAnswer(id, sessionId);
       const record = records.get(id);
       if (!record || isDelegationSettled(record.state) || record.state === "cancelling") return;
       if (answer.userMessages > 1) apply(id, { type: "user_message" });
+      if (!answer.text.trim()) {
+        await conclude(id, { type: "failed", reason: "no_answer" }, { turns: answer.turns });
+        return;
+      }
       const cut = truncateAnswer(answer.text);
       const answerFile = cut.truncated ? await saveAnswer(id, answer.text) : undefined;
-      let snapshot: string | undefined;
-      let snapshotError: string | undefined;
-      let changedFiles: string[] | undefined;
-      if (record.access === "write" && record.workspace && answer.text.trim()) {
-        try {
-          snapshot = await host.snapshot(record.workspace, id);
-        } catch (error) {
-          snapshotError = messageOf(error);
-        }
-        if (record.baseCommit)
-          changedFiles = await host
-            .changedFiles(record.workspace, record.baseCommit, snapshot)
-            .catch(() => undefined);
-      }
+      if (isDecided(id)) return;
+      const { access, workspace } = record;
+      const capture = access === "write" && workspace ? captureChanges({ ...record, workspace }) : undefined;
+      await capture?.done;
+      if (isDecided(id)) return;
       apply(id, {
         type: "answered",
         answer: cut.text,
         truncated: cut.truncated,
         ...(answerFile ? { answerFile } : {}),
-        ...(changedFiles ? { changedFiles } : {}),
-        ...(snapshot ? { snapshot } : {}),
-        ...(snapshotError ? { snapshotError } : {}),
+        ...capture?.changes,
       });
     } finally {
       finalizing.delete(id);
     }
   };
 
-  const settleTurn = (id: string, { outcome, answer }: HeldTurn, detail?: string): void => {
-    if (outcome === "completed") track(finalize(id, answer));
-    else if (outcome === "limit") apply(id, { type: "failed", reason: "limit_exceeded" });
-    else apply(id, { type: "failed", reason: detail ? `turn_failed: ${detail}` : "turn_failed" });
+  const settleTurn = (id: string, { outcome, answer, notice }: HeldTurn, detail?: string): void => {
+    if (outcome === "completed") {
+      track(finalize(id, answer));
+      return;
+    }
+    const failure = detail ? `turn_failed: ${detail}` : "turn_failed";
+    const reason = outcome === "limit" ? "limit_exceeded" : failure;
+    track(conclude(id, { type: "failed", reason }, { notice }));
   };
 
   const receive = (signal: DelegationSignal): void => {
@@ -1066,13 +1260,25 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     if (signal.type === "working" || signal.type === "user_message" || signal.type === "deleted") cancelReclaim(id);
     else if (signal.type === "idle") scheduleReclaim(id);
     if (signal.type === "deleted" && isDelegationSettled(record.state)) amend(id, { sessionGone: true });
+    if (signal.type === "exited" || signal.type === "deleted") exits.add(id);
+    else if (signal.type === "working" || signal.type === "user_message") exits.delete(id);
+    const over =
+      signal.type === "turn" ||
+      signal.type === "exited" ||
+      signal.type === "deleted" ||
+      (signal.type === "idle" && !delivering.has(id));
+    const ending = endings.get(id);
+    if (ending) {
+      if (signal.type === "user_message") apply(id, { type: "user_message" });
+      if (signal.type === "deleted") {
+        ending.cut();
+        track(ending.settled.then(() => amend(id, { sessionGone: true })));
+      }
+      if (over) track(ending.settled.then(() => releasePlace(id)));
+      return;
+    }
     if (record.unconfirmed) {
-      const over =
-        signal.type === "turn" ||
-        signal.type === "exited" ||
-        signal.type === "deleted" ||
-        (signal.type === "idle" && !delivering.has(id));
-      if (over && apply(id, { type: "stop_confirmed" })) schedulePrune();
+      if (over) releasePlace(id);
       return;
     }
     const cancelling = record.state === "cancelling";
@@ -1094,7 +1300,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         return;
       case "turn":
         if (cancelling) {
-          confirmStop(id);
+          confirmStop(id, signal.detail);
           return;
         }
         if (!sending.has(id) || finalizing.has(id) || isDelegationSettled(record.state)) return;
@@ -1104,23 +1310,27 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
           return;
         }
         if (record.state === "starting" || record.resumeState === "starting") {
-          if (!held.has(id)) held.set(id, { outcome: signal.outcome, answer: signal.answer });
+          if (!held.has(id))
+            held.set(id, { outcome: signal.outcome, answer: signal.answer, notice: signal.detail });
           return;
         }
-        settleTurn(id, { outcome: signal.outcome, answer: signal.answer }, signal.detail);
+        settleTurn(id, { outcome: signal.outcome, answer: signal.answer, notice: signal.detail }, signal.detail);
         return;
       case "exited":
         if (cancelling) confirmStop(id);
         else if (!finalizing.has(id) && held.get(id)?.outcome !== "completed")
-          apply(id, {
-            type: "failed",
-            reason: signal.killed ? "process_killed" : `process_exited(${signal.exitCode ?? "?"})`,
-          });
+          track(
+            conclude(id, {
+              type: "failed",
+              reason: signal.killed ? "process_killed" : `process_exited(${signal.exitCode ?? "?"})`,
+            }),
+          );
         return;
-      case "deleted":
-        if (cancelling) confirmStop(id);
-        else apply(id, { type: "failed", reason: "session_deleted" });
+      case "deleted": {
+        const remains = { unread: sending.has(id) };
+        apply(id, cancelling ? { type: "cancelled", remains } : { type: "failed", reason: "session_deleted", remains });
         return;
+      }
       case "conductor":
         return;
     }
@@ -1135,20 +1345,25 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       return;
     }
     sending.add(id);
+    if (record.ending) {
+      await conclude(id, endingOf(record.ending), record.ending);
+      if (records.get(id)?.unconfirmed) await releaseIfStopped(id);
+      return;
+    }
     recovering.add(id);
     const state = await host.inspect(record.sessionId).catch(
       (): DelegationSessionState => ({ activity: "missing" }),
     );
     recovering.delete(id);
     const current = records.get(id);
-    if (!current || isDelegationSettled(current.state) || finalizing.has(id)) return;
+    if (!current || isDelegationSettled(current.state) || finalizing.has(id) || endings.has(id)) return;
     if (current.state === "cancelling") {
       if (state.activity === "working" || state.activity === "waiting") await stop(id);
-      else apply(id, { type: "cancelled" });
+      else await conclude(id, { type: "cancelled" });
       return;
     }
     if (state.activity === "missing") {
-      apply(id, { type: "unknown", reason: RESTART_REASON });
+      await conclude(id, { type: "unknown", reason: RESTART_REASON });
       return;
     }
     if (state.turnCompleted) {
@@ -1169,7 +1384,8 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       if (alive && asks) {
         apply(id, { type: "submitted" });
         apply(id, { type: "needs_user", summary, stopped: true });
-      } else apply(id, { type: "unknown", reason: current.sendStarted ? UNCONFIRMED_SEND_REASON : RESTART_REASON });
+      } else
+        await conclude(id, { type: "unknown", reason: current.sendStarted ? UNCONFIRMED_SEND_REASON : RESTART_REASON });
       return;
     }
     if (alive && current.state === "needs_user" && !state.running) {
@@ -1188,7 +1404,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       apply(id, { type: "needs_user", summary: "워커가 승인이나 답을 기다립니다" });
       return;
     }
-    apply(id, { type: "unknown", reason: RESTART_REASON });
+    await conclude(id, { type: "unknown", reason: RESTART_REASON });
   };
 
   const releaseIfStopped = async (id: string): Promise<void> => {
@@ -1308,13 +1524,13 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       sent = true;
       const delivery = await host.sendFirstMessage(session.sessionId, plan.task);
       delivering.delete(id);
-      if (typeof delivery === "object") {
-        apply(id, { type: "failed", reason: `delivery_failed: ${delivery.detail}` });
+      if (isStopping(id)) {
+        await forceStop(id, session.sessionId);
         return;
       }
-      const current = records.get(id);
-      if (current?.state === "cancelling" || current?.state === "cancelled" || current?.unconfirmed) {
-        await forceStop(id, session.sessionId);
+      if (typeof delivery === "object") {
+        await endings.get(id)?.settled;
+        apply(id, { type: "failed", reason: `delivery_failed: ${delivery.detail}` });
         return;
       }
       const turn = held.get(id);
@@ -1326,6 +1542,12 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       }
     } catch (error) {
       delivering.delete(id);
+      const sessionId = records.get(id)?.sessionId;
+      if (sessionId && isStopping(id)) {
+        await forceStop(id, sessionId);
+        return;
+      }
+      await endings.get(id)?.settled;
       apply(id, {
         type: "failed",
         reason: `${sent ? "delivery_failed" : "start_failed"}: ${messageOf(error)}`,
@@ -1420,7 +1642,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
       if (access === "write" && !base.snapshot)
         throw new DelegationError(
           "base_unavailable",
-          `write의 base는 스냅샷이 있는 완료된 write 위임이어야 합니다${base.snapshotError ? `: ${base.snapshotError}` : ""}`,
+          `write의 base는 스냅샷이 있는 write 위임이어야 합니다${base.snapshotError ? `: ${base.snapshotError}` : ""}`,
         );
     }
     const notice = unwrap(noticeLookup);
@@ -1570,10 +1792,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
 
   const cancel = async (conductorSessionId: string, args: Record<string, unknown>) => {
     const record = owned(conductorSessionId, args.id);
-    if (!isDelegationSettled(record.state))
-      await Promise.race([requestCancel(record.id), sleep(CANCEL_REPLY_MS)]);
-    else if (record.unconfirmed && record.sessionId)
-      await Promise.race([forceStop(record.id, record.sessionId), sleep(CANCEL_REPLY_MS)]);
+    await stopWorker(record);
     return delegationView(latest(record), now());
   };
 
@@ -1582,6 +1801,7 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
     !record.sessionGone &&
     !record.userIntervened &&
     isDelegationAcknowledged(record) &&
+    !isDelegationUnreceived(record) &&
     host.viewedSession?.() !== record.sessionId &&
     !hasLiveBaseReference(records.values(), record.id);
 
@@ -1723,6 +1943,11 @@ export function createDelegationCoordinator(options: DelegationCoordinatorOption
         () => undefined,
       );
       return choice;
+    },
+    cancelWorker: async (delegationId) => {
+      await load();
+      const record = records.get(delegationId);
+      if (record) await stopWorker(record, true);
     },
     onChanged(listener) {
       listeners.add(listener);

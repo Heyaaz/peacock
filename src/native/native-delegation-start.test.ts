@@ -207,6 +207,18 @@ describe("delegation assembly", () => {
     made.stop!();
   });
 
+  it("lets the user cancel a worker from the board", async () => {
+    const made = await setup();
+    const conductor = await made.routed.createSession(chat);
+    await made.routed.refreshSessionContext(conductor.id);
+    await made.ask(conductor.id, "delegate", { agent: "antigravity", task: "look", access: "read" }, "r1");
+    await vi.waitFor(() => expect(sent("session/prompt")).toHaveLength(1));
+    await made.board().cancelWorker!(made.board().list()[0]!.id);
+    expect(sent("session/cancel")).toEqual([{ sessionId: "acp-2" }]);
+    expect(made.board().list()).toMatchObject([{ state: "cancelled", userCancelled: true }]);
+    made.stop!();
+  });
+
   it("revokes the token, stops and reclaims read workers when the orchestrator session is deleted", async () => {
     const made = await setup();
     const conductor = await made.routed.createSession(chat);

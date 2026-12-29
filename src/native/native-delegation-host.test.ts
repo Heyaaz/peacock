@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentEvent, AgentSession, CreateSessionInput, SessionStatus, TranscriptItem } from "../../shared/agent-contract";
+import type {
+  AgentEvent,
+  AgentSession,
+  CreateSessionInput,
+  MessageDelivery,
+  SessionStatus,
+  TranscriptItem,
+} from "../../shared/agent-contract";
 import { registeredAcpDelegationPort } from "./acp-delegation";
 import { draftSaver } from "../composer-draft-store";
 import { DELEGATION_AGY_AUTO_NOTE, DELEGATION_AGY_AUTO_READ_NOTE } from "../../shared/delegation";
@@ -492,6 +499,41 @@ describe("native delegation host", () => {
       await made.coordinator.idle();
       expect(made.coordinator.list()[0]!.unconfirmed).toBeUndefined();
       made.coordinator.dispose();
+      vi.restoreAllMocks();
+    });
+
+    it("settles a cancel once when stopping the worker calls off the delivery of its task", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      let callOff: (delivery: MessageDelivery) => void = () => undefined;
+      const terminate = vi.fn(async () => {
+        callOff({ kind: "not_executed", detail: "위임이 취소되어 작업을 보내지 않았습니다" });
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      });
+      const made = setup([row(agy(1))], { terminal: fakeAdapter("terminal-", { terminate }) });
+      made.bridge.sendMessage.mockImplementationOnce(
+        (() =>
+          new Promise<MessageDelivery>((resolve) => {
+            callOff = resolve;
+          })) as unknown as typeof made.bridge.sendMessage,
+      );
+      const coordinator = createDelegationCoordinator({
+        host: made.host,
+        readStore: async () => null,
+        writeStore: async () => undefined,
+        deleteStore: async () => undefined,
+        dataDir: async () => "/data",
+        wakeDelayMs: 0,
+      });
+      const ask = (tool: string, args: unknown) =>
+        coordinator.handle({ sessionId: agy(1), requestId: tool, tool, args }) as Promise<{ result: { id: string; state: string } }>;
+      const { result } = await ask("delegate", { agent: "claude", task: "look", access: "read" });
+      await vi.waitFor(() => expect(made.bridge.sendMessage).toHaveBeenCalled());
+      expect((await ask("cancel", { id: result.id })).result.state).toBe("cancelled");
+      expect(terminate).toHaveBeenCalledTimes(2);
+      expect(coordinator.list()[0]).toMatchObject({ state: "cancelled", seq: 1 });
+      expect(coordinator.list()[0]!.unconfirmed).toBeUndefined();
+      expect(coordinator.unreceived(agy(1))).toEqual([]);
+      coordinator.dispose();
       vi.restoreAllMocks();
     });
 

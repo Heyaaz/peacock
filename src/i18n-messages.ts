@@ -2137,6 +2137,7 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "전달 중": "Sending",
   "중단 중": "Stopping",
   중단됨: "Stopped",
+  "중단됨 {0}": "{0} stopped",
   "확정 불가": "Unconfirmed",
   "{0} 중단": "Stop {0}",
   "워커 세션 열기": "Open the worker session",

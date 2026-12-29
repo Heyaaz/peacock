@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { TranscriptItem } from "./agent-contract.js";
 import {
   DELEGATION_LIMITS,
+  DELEGATION_NO_ANSWER_NOTE,
+  DELEGATION_PARTIAL_NOTE,
+  DELEGATION_UNREAD_NOTE,
+  DELEGATION_USER_CANCELLED_NOTE,
   applyDelegationEvent,
   delegationLimitFault,
   delegatedLaunch,
@@ -13,7 +17,9 @@ import {
   isDelegationResting,
   isDelegationSettled,
   markDelegationWake,
+  parseDelegationRecord,
   parseDelegationStore,
+  partialAnswer,
   prunableDelegations,
   serializeDelegationStore,
   truncateAnswer,
@@ -151,6 +157,123 @@ describe("delegation state machine", () => {
       expect(isDelegationSettled(state)).toBe(true);
     }
     for (const state of ACTIVE) expect(isDelegationSettled(state)).toBe(false);
+  });
+});
+
+describe("what an unfinished worker leaves", () => {
+  const remains = {
+    answer: "중간",
+    truncated: true,
+    answerFile: "/data/a.md",
+    changedFiles: ["a.ts"],
+    snapshot: "snap",
+  };
+  const left = {
+    answer: "중간",
+    answerPartial: true,
+    answerTruncated: true,
+    answerFile: "/data/a.md",
+    changedFiles: ["a.ts"],
+    snapshot: "snap",
+  };
+
+  it("keeps the state and the reason and marks the answer as unfinished", () => {
+    const running = record({ state: "running", access: "write" });
+    const cancelling = run(running, { type: "cancel_requested" });
+    expect(run(running, { type: "failed", reason: "limit_exceeded", remains })).toMatchObject({
+      state: "failed",
+      reason: "limit_exceeded",
+      ...left,
+    });
+    expect(run(running, { type: "unknown", reason: "restart", remains })).toMatchObject({ state: "unknown", ...left });
+    expect(run(cancelling, { type: "cancelled", remains })).toMatchObject({ state: "cancelled", ...left });
+    expect(run(cancelling, { type: "failed", reason: "x", remains })).toMatchObject({ state: "cancelled", ...left });
+    expect(run(cancelling, { type: "stop_unconfirmed", reason: "x", remains })).toMatchObject({
+      state: "unknown",
+      unconfirmed: true,
+      ...left,
+    });
+  });
+
+  it("keeps the changes but no answer when there is no text", () => {
+    const failed = run(record({ state: "running" }), {
+      type: "failed",
+      reason: "x",
+      remains: { answer: " \n", truncated: true, answerFile: "f", snapshotError: "too large" },
+    });
+    expect(failed).toMatchObject({ state: "failed", snapshotError: "too large" });
+    for (const key of ["answer", "answerPartial", "answerTruncated", "answerFile"]) expect(failed).not.toHaveProperty(key);
+  });
+
+  it("never changes a settled record", () => {
+    for (const state of ["completed", "failed", "cancelled", "unknown"] as const) {
+      const settled = record({ state, seq: 1, answer: "결과" });
+      expect(run(settled, { type: "failed", reason: "x", remains })).toBe(settled);
+      expect(run(settled, { type: "cancelled", remains })).toBe(settled);
+      expect(run(settled, { type: "unknown", reason: "x", remains })).toBe(settled);
+    }
+  });
+
+  it("tells an unfinished answer from a finished one and from none", () => {
+    const partial = delegationView(record({ state: "failed", answer: "중간", answerPartial: true }), 1);
+    expect(partial).toMatchObject({ answer: "중간", answerPartial: true });
+    expect(partial.note).toContain(DELEGATION_PARTIAL_NOTE);
+    for (const state of ["failed", "cancelled", "unknown"] as const)
+      expect(delegationView(record({ state }), 1).note).toContain(DELEGATION_NO_ANSWER_NOTE);
+    for (const patch of [{ state: "completed", answer: "결과" }, { state: "running" }] as const) {
+      const view = delegationView(record(patch), 1);
+      expect(view).not.toHaveProperty("answerPartial");
+      expect(view.note).toBeUndefined();
+    }
+  });
+
+  it("reads the mark back and still reads records from before it", () => {
+    const marked = record({ state: "failed", answer: "중간", answerPartial: true, userCancelled: true, seq: 1 });
+    expect(parseDelegationRecord(JSON.parse(JSON.stringify(marked)))).toEqual(marked);
+    const old = record({ state: "failed", reason: "limit_exceeded", seq: 1 });
+    expect(parseDelegationRecord(JSON.parse(JSON.stringify(old)))).toEqual(old);
+    expect(parseDelegationRecord({ ...old, answerPartial: "yes", userCancelled: 1 })).toEqual(old);
+  });
+
+  it("tells an answer that could not be read from none", () => {
+    const unread = run(record({ state: "running" }), { type: "failed", reason: "x", remains: { unread: true } });
+    expect(unread).toMatchObject({ state: "failed", answerUnread: true });
+    expect(delegationView(unread, 1).note).toContain(DELEGATION_UNREAD_NOTE);
+    expect(delegationView(unread, 1).note).not.toContain(DELEGATION_NO_ANSWER_NOTE);
+    expect(parseDelegationRecord(JSON.parse(JSON.stringify(unread)))).toEqual(unread);
+    const read = run(record({ state: "running" }), { type: "failed", reason: "x", remains: { answer: "a", unread: true } });
+    expect(read).not.toHaveProperty("answerUnread");
+  });
+
+  it("keeps an outcome that is being recorded until the delegation settles", () => {
+    const ending = { type: "failed", reason: "limit_exceeded", notice: "한도", turns: 1 } as const;
+    const open = record({ state: "running", ending });
+    expect(parseDelegationRecord(JSON.parse(JSON.stringify(open)))).toEqual(open);
+    expect(delegationView(open, 1)).not.toHaveProperty("ending");
+    expect(run(open, { type: "failed", reason: "limit_exceeded" })).not.toHaveProperty("ending");
+    expect(parseDelegationRecord({ ...open, state: "failed" })).not.toHaveProperty("ending");
+    for (const broken of [
+      "failed",
+      { type: "completed", reason: "x" },
+      { type: "failed" },
+      { type: "unknown", reason: 3 },
+      [],
+      null,
+    ])
+      expect(parseDelegationRecord({ ...open, ending: broken })).toEqual(record({ state: "running" }));
+    expect(parseDelegationRecord({ ...open, ending: { type: "cancelled", notice: 1, turns: -1, afterFailure: "x" } })?.ending).toEqual({
+      type: "cancelled",
+    });
+  });
+
+  it("says and reports that the user stopped the worker", () => {
+    const stopped = run(record({ state: "running" }), { type: "cancel_requested", byUser: true }, { type: "cancelled" });
+    expect(stopped).toMatchObject({ state: "cancelled", userCancelled: true });
+    expect(delegationView(stopped, 1).note).toContain(DELEGATION_USER_CANCELLED_NOTE);
+    expect(unreceivedDelegations([stopped], "conductor")).toEqual([stopped]);
+    expect(unreceivedDelegations([{ ...stopped, reportedSeq: stopped.seq }], "conductor")).toEqual([]);
+    const asked = run(record({ state: "running" }), { type: "cancel_requested" }, { type: "cancel_requested", byUser: true });
+    expect(asked.userCancelled).toBeUndefined();
   });
 });
 
@@ -435,6 +558,41 @@ describe("turn answer", () => {
   });
 });
 
+describe("partial answer", () => {
+  const message = (role: "user" | "assistant", content: string): TranscriptItem => ({
+    id: content,
+    kind: "message",
+    sessionId: "s",
+    role,
+    content,
+    createdAt: "",
+  });
+
+  it("joins what the assistant said, in order, without tools, thoughts, notices or the task", () => {
+    const other = (kind: string): TranscriptItem =>
+      ({ id: kind, kind, sessionId: "s", title: kind, content: kind, summary: kind, createdAt: "" }) as unknown as TranscriptItem;
+    expect(
+      partialAnswer([
+        message("user", "맡긴 일"),
+        message("assistant", "A"),
+        other("thought"),
+        other("tool"),
+        message("assistant", "  "),
+        other("notice"),
+        message("assistant", "B"),
+      ]),
+    ).toBe("A\n\nB");
+    expect(partialAnswer([message("user", "맡긴 일"), other("notice")])).toBe("");
+  });
+
+  it("leaves out the agent's own notice, also when the notice was cut to 300 characters", () => {
+    expect(partialAnswer([message("assistant", "A"), message("assistant", " 한도 초과\n")], "한도 초과")).toBe("A");
+    const long = "e".repeat(400);
+    expect(partialAnswer([message("assistant", long)], long.slice(0, 300))).toBe("");
+    expect(partialAnswer([message("assistant", "한도 초과라서 줄였습니다")], "한도 초과")).toBe("한도 초과라서 줄였습니다");
+  });
+});
+
 describe("a stop that is not confirmed", () => {
   const stuck = (patch: Partial<DelegationRecord> = {}) =>
     record({ state: "unknown", unconfirmed: true, settledAt: 5, ...patch });
@@ -456,8 +614,13 @@ describe("a stop that is not confirmed", () => {
       expect(run(done, { type: "stop_unconfirmed", reason: "x" })).toBe(done);
       expect(run(done, { type: "stop_confirmed" })).toBe(done);
     }
-    const cancelled = run(record({ state: "cancelled" }), { type: "stop_unconfirmed", reason: "x" });
-    expect(cancelled).toMatchObject({ state: "unknown", unconfirmed: true });
+    const cancelled = run(record({ state: "cancelled", seq: 1 }), { type: "stop_unconfirmed", reason: "x" });
+    expect(cancelled).toMatchObject({ state: "unknown", unconfirmed: true, reason: "x", seq: 1 });
+  });
+
+  it("does not hold a place again that was already freed", () => {
+    const freed = run(stuck({ seq: 1 }), { type: "stop_confirmed" });
+    expect(run(freed, { type: "stop_unconfirmed", reason: "late" })).toBe(freed);
   });
 
   it("counts toward the limit up to exactly the number allowed", () => {

@@ -184,6 +184,14 @@ describe("DelegationStrip collapsed line", () => {
     expect(view.container.querySelector(".delegation-strip-attention")).toBeNull();
   });
 
+  it("counts a worker the user stopped apart from the running ones and goes away with only those", async () => {
+    const stopped = record({ id: "stopped", state: "cancelled", userCancelled: true });
+    const { push } = await mount([stopped, record({ id: "busy" })]);
+    expect(document.querySelector(".subagent-strip-summary")?.textContent).toBe("워커 2 · 실행 중 1 · 중단됨 1");
+    await push([stopped]);
+    expect(document.querySelector(".delegation-strip")).toBeNull();
+  });
+
   it("keeps the expand button tied to the list it opens", async () => {
     const view = await mount([record({ id: "a" })]);
     await expand(view.container);

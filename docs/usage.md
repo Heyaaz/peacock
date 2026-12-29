@@ -917,6 +917,27 @@ before anything is created.
   attempts are being created, the unfinished ones are marked failed on the next
   start.
 
+## Delegating work to other agents
+
+An orchestrator session hands tasks to other agents (workers) with the `delegate`, `wait` and
+`cancel` tools. Only a turn that ended with an answer counts as `completed`.
+
+- **A worker that did not finish.** When the turn fails or hits a usage limit, the worker's process
+  exits, the delegation is cancelled, or Themis restarts before the result is known, the delegation
+  ends as `failed`, `cancelled` or `unknown`, and `wait` also returns everything the worker had
+  written until then. `answerPartial: true` and a note mark that text as unfinished. Past 16,000
+  bytes, `answerFile` names the file with all of it. Reading takes at most 5 seconds. Without any
+  text, the note says whether the worker had written nothing or its conversation could not be read
+  (an Antigravity worker's, for example, is not loaded after a restart); look in the worker's
+  session then.
+- **Its changes.** A write worker's changes are kept the same way: `changedFiles` and a `snapshot`
+  that a new write delegation can start from with `base`. If the snapshot was not ready in time,
+  `snapshotError` says so and the changes are still in the worker's worktree.
+- **Stopping a worker yourself.** The orchestrator is told that you stopped it: a `wait` in progress
+  returns, and an idle orchestrator is woken as it is for a finished worker.
+- **Cleaning up workers** leaves out a worker whose result the orchestrator has not received yet.
+- A paired phone shows the delegations but not their answers, and cannot stop a worker.
+
 ## In-app browser: agent control and handing over
 
 The in-app browser (the Open browser entry of the panel button in a chat's or a terminal session's header) can be handed to a coding agent and

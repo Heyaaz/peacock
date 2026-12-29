@@ -44,7 +44,7 @@ function isRestingWorker(record: WorkerRecord): boolean {
 function isCleanableWorker(record: WorkerRecord): boolean {
   if (!record.sessionId || record.sessionGone || record.unconfirmed || record.userIntervened) return false;
   if (record.state === "completed") return record.reportedSeq >= record.seq;
-  return record.state === "failed" || record.state === "cancelled";
+  return (record.state === "failed" || record.state === "cancelled") && !isDelegationUnreceived(record);
 }
 
 function summarize(records: readonly DelegationRecord[]): DelegationSummary {
