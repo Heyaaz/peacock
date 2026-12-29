@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Webview};
 use tokio::process::{ChildStdin, Command};
 
 use super::usage::run_isolated_command;
@@ -25,12 +25,12 @@ pub(super) static SIGNIN_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::ato
 
 #[tauri::command]
 pub async fn native_onboarding_signin_start(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     executable: Option<String>,
     provider: String,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     if provider.is_empty()
         || provider.len() > 64
         || !provider
@@ -263,10 +263,10 @@ pub(super) fn append_signin_diagnostic(diagnostics: &std::sync::Arc<std::sync::M
 
 #[tauri::command]
 pub async fn native_onboarding_signin_write(
-    window: WebviewWindow,
+    webview: Webview,
     text: String,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     if text.len() > 8192
         || text.trim().is_empty()
         || text.contains('\0')
@@ -293,8 +293,8 @@ pub async fn native_onboarding_signin_write(
 }
 
 #[tauri::command]
-pub async fn native_onboarding_signin_cancel(window: WebviewWindow) -> Result<(), String> {
-    ensure_main(&window)?;
+pub async fn native_onboarding_signin_cancel(webview: Webview) -> Result<(), String> {
+    ensure_main(&webview)?;
     cancel_onboarding_signin().await;
     Ok(())
 }
@@ -462,8 +462,8 @@ pub(super) async fn download_gjc_streaming(
 }
 
 #[tauri::command]
-pub async fn native_install_gjc(window: WebviewWindow, app: AppHandle) -> Result<Value, String> {
-    ensure_main(&window)?;
+pub async fn native_install_gjc(webview: Webview, app: AppHandle) -> Result<Value, String> {
+    ensure_main(&webview)?;
     require_destructive_approval()?;
     let _flight = SingleFlight::acquire(&INSTALL_GJC_RUNNING, "GJC installation is already in progress")?;
     let asset = match std::env::consts::ARCH {

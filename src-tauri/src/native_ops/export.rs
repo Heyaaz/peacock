@@ -39,7 +39,7 @@ pub async fn native_save_csv(
     name: String,
     content: String,
 ) -> Result<bool, String> {
-    ensure_main_webview(&webview)?;
+    ensure_main(&webview)?;
     csv_within_limit(&content)?;
     let (chosen, choice) = tokio::sync::oneshot::channel();
     app.dialog()

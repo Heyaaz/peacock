@@ -3,7 +3,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::WebviewWindow;
+use tauri::Webview;
 use tokio::process::Command;
 
 use super::ensure_main;
@@ -754,10 +754,10 @@ pub(super) fn parse_link_preview_html(url: &str, hostname: &str, html: &str) -> 
 
 #[tauri::command]
 pub async fn native_link_preview(
-    window: WebviewWindow,
+    webview: Webview,
     url: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let start = parse_link_url(&url)?;
     let (resolved, html) = follow_link(start, resolve_link_host, fetch_link_once).await?;
     Ok(parse_link_preview_html(&resolved.to_url(), resolved.hostname(), &html))

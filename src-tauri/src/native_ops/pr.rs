@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::WebviewWindow;
+use tauri::Webview;
 
 use super::git::managed_worktree_root;
 use super::{
@@ -538,10 +538,10 @@ pub(super) fn same_pull_request_target(expected: &Value, actual: &Value) -> bool
 
 #[tauri::command]
 pub async fn native_pr_find(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_pr_find_impl(workspace).await
 }
 
@@ -554,13 +554,13 @@ pub(super) static PR_CREATE_RUNNING: std::sync::atomic::AtomicBool = std::sync::
 
 #[tauri::command]
 pub async fn native_pr_create(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     title: String,
     body: String,
     confirmed: Option<Value>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     require_destructive_approval()?;
     let _flight = SingleFlight::acquire(&PR_CREATE_RUNNING, "A pull request creation is already in progress")?;
     native_pr_create_impl(workspace, title, body, confirmed).await

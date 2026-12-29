@@ -40,7 +40,7 @@ pub async fn native_read_dropped_file(
     dropped: State<'_, DroppedPaths>,
     path: String,
 ) -> Result<Value, String> {
-    ensure_main_webview(&webview)?;
+    ensure_main(&webview)?;
     native_read_dropped_file_impl(&dropped, path).await
 }
 

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 use tokio::process::Command;
 
 use super::{
@@ -128,10 +128,10 @@ pub(super) async fn git_status_value(workspace: &str) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn native_git_status(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     git_status_value(&workspace).await
 }
 
@@ -325,11 +325,11 @@ fn untracked_diff_entries(workspace: &Path, untracked: &[String], max_bytes: usi
 
 #[tauri::command]
 pub async fn native_git_diff(
-    window: WebviewWindow,
+    webview: Webview,
     session_id: String,
     workspace: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_git_diff_impl(session_id, workspace).await
 }
 
@@ -512,11 +512,11 @@ pub(super) async fn managed_worktree(workspace: &str, requirement: &str) -> Resu
 
 #[tauri::command]
 pub async fn native_git_stage(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     paths: Vec<String>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_git_stage_impl(workspace, paths).await
 }
 
@@ -535,11 +535,11 @@ pub(super) async fn native_git_stage_impl(workspace: String, paths: Vec<String>)
 
 #[tauri::command]
 pub async fn native_git_unstage(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     paths: Vec<String>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_git_unstage_impl(workspace, paths).await
 }
 
@@ -558,11 +558,11 @@ pub(super) async fn native_git_unstage_impl(workspace: String, paths: Vec<String
 
 #[tauri::command]
 pub async fn native_git_commit(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     message: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_git_commit_impl(workspace, message).await
 }
 
@@ -670,8 +670,8 @@ pub(super) fn pushes_to_upstream(branch: &str, upstream: Option<&str>) -> bool {
 pub(super) static GIT_PUSH_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[tauri::command]
-pub async fn native_git_push(window: WebviewWindow, workspace: String) -> Result<Value, String> {
-    ensure_main(&window)?;
+pub async fn native_git_push(webview: Webview, workspace: String) -> Result<Value, String> {
+    ensure_main(&webview)?;
     require_destructive_approval()?;
     let _flight = SingleFlight::acquire(&GIT_PUSH_RUNNING, "A git push is already in progress")?;
     native_git_push_impl(workspace).await
@@ -844,14 +844,14 @@ pub(super) async fn checkout_workers_chosen(git: &Path, cwd: Option<&Path>) -> b
 
 #[tauri::command]
 pub async fn native_repo_run(
-    window: WebviewWindow,
+    webview: Webview,
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
     keep_tail: Option<usize>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     if program != "git" && program != "gh" {
         return Err("Only git and gh can be run".into());
     }
@@ -993,10 +993,10 @@ pub(super) async fn exclude_gjc_state(workspace: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn native_exclude_gjc_state(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
 ) -> Result<bool, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_exclude_gjc_state_impl(workspace).await
 }
 
@@ -1356,7 +1356,7 @@ pub(super) fn append_tail(tail: &std::sync::Mutex<Vec<u8>>, chunk: &[u8], limit:
 
 #[tauri::command]
 pub async fn native_worktree_prepare(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     source_root: String,
     worktree_path: String,
@@ -1364,7 +1364,7 @@ pub async fn native_worktree_prepare(
     copy_files: Vec<String>,
     setup_script: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let _ = (copy_files, setup_script);
     let stored = app_data(&app)
         .ok()

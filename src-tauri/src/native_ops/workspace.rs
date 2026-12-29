@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::WebviewWindow;
+use tauri::Webview;
 use tokio::process::Command;
 
 use super::{
@@ -17,10 +17,10 @@ use super::{
 
 #[tauri::command]
 pub async fn native_inspect_workspace(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let path = PathBuf::from(&workspace);
     if !path.is_absolute() || !path.is_dir() {
         return Ok(json!({"broad": false, "git": false}));
@@ -181,11 +181,11 @@ pub(super) async fn git_workspace_files(root: &str, limit: usize) -> Option<(Vec
 
 #[tauri::command]
 pub async fn native_workspace_files(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     limit: Option<usize>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_workspace_files_impl(workspace, limit).await
 }
 
@@ -300,11 +300,11 @@ pub(super) fn image_mime(path: &Path) -> Option<&'static str> {
 
 #[tauri::command]
 pub async fn native_preview_file(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     file_path: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_preview_file_impl(workspace, file_path).await
 }
 
@@ -410,11 +410,11 @@ pub(super) fn resolve_workspace_file_path(workspace: &str, relative_path: &str) 
 
 #[tauri::command]
 pub async fn native_resolve_workspace_file(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     relative_path: String,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     resolve_workspace_file_path(&workspace, &relative_path)
         .map(|resolved| resolved.to_string_lossy().into_owned())
 }
@@ -458,11 +458,11 @@ pub(super) fn attachment_mime(path: &Path) -> &'static str {
 
 #[tauri::command]
 pub async fn native_workspace_file_info(
-    window: WebviewWindow,
+    webview: Webview,
     workspace: String,
     relative_path: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_workspace_file_info_impl(workspace, relative_path).await
 }
 

@@ -3,19 +3,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 use tokio::process::Command;
 
 use super::{ensure_main, find_executable, run_command};
 
 #[tauri::command]
 pub async fn native_omp_config(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     args: Vec<String>,
     cwd: Option<String>,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let program = crate::host_exec::resolve_omp_for(&app)?;
     let mut full = vec!["config".to_string()];
     full.extend(args);
@@ -40,8 +40,8 @@ pub async fn native_omp_config(
 }
 
 #[tauri::command]
-pub async fn native_omp_version(window: WebviewWindow, app: AppHandle) -> Result<String, String> {
-    ensure_main(&window)?;
+pub async fn native_omp_version(webview: Webview, app: AppHandle) -> Result<String, String> {
+    ensure_main(&webview)?;
     let program = crate::host_exec::resolve_omp_for(&app)?;
     let program_text = program.to_string_lossy().into_owned();
     let (stdout, stderr, code) =
@@ -67,10 +67,10 @@ pub(super) fn valid_tool_name(name: &str) -> bool {
 
 #[tauri::command]
 pub async fn native_find_executable(
-    window: WebviewWindow,
+    webview: Webview,
     name: String,
 ) -> Result<Option<String>, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     if !valid_tool_name(&name) {
         return Err("invalid executable name".into());
     }
@@ -114,11 +114,11 @@ pub(super) async fn run_isolated_command(
 
 #[tauri::command]
 pub async fn native_program_version(
-    window: WebviewWindow,
+    webview: Webview,
     program: String,
     args: Vec<String>,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let resolved = if program.contains('/') {
         let path = PathBuf::from(&program);
         if crate::is_executable_file(&path) {
@@ -161,12 +161,12 @@ pub(super) fn gjc_stats_db_candidates(home: &Path) -> Vec<PathBuf> {
 
 #[tauri::command]
 pub async fn native_gjc_json(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     args: Vec<String>,
     cwd: Option<String>,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let program = crate::host_exec::resolve_gjc_for(&app)?;
     let program_text = program.to_string_lossy().into_owned();
     let cwd_path = cwd.map(PathBuf::from).filter(|path| path.is_dir());
@@ -189,9 +189,9 @@ pub async fn native_gjc_json(
 
 #[tauri::command]
 pub fn native_gjc_stats_db_path(
-    window: WebviewWindow,
+    webview: Webview,
 ) -> Result<Option<String>, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Ok(None);
     };
@@ -223,11 +223,11 @@ pub(super) fn validate_usage_sql(sql: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn native_sqlite_json(
-    window: WebviewWindow,
+    webview: Webview,
     db_path: String,
     sql: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let sql = validate_usage_sql(&sql)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -347,10 +347,10 @@ pub(super) fn parse_session_file_text(text: &str) -> Value {
 
 #[tauri::command]
 pub async fn native_session_text(
-    window: WebviewWindow,
+    webview: Webview,
     path: String,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "home directory unavailable".to_string())?;
@@ -510,12 +510,12 @@ pub(super) async fn omp_usage(program_text: &str, now_value: u64) -> Value {
 
 #[tauri::command]
 pub async fn native_model_usage_inputs(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     claude_months: Vec<String>,
     now_ms: Option<u64>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "home directory unavailable".to_string())?;

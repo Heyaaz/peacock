@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Webview};
 use tokio::process::Command;
 
 pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -46,16 +46,13 @@ pub use pr::*;
 pub use usage::*;
 pub use workspace::*;
 
-pub(crate) fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("This command is only available from the main window".into());
-    }
-    Ok(())
+pub(crate) fn ensure_main<R: tauri::Runtime>(webview: &Webview<R>) -> Result<(), String> {
+    ensure_main_or(webview, "This command is only available from the main window")
 }
 
-pub(crate) fn ensure_main_webview<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
+pub(crate) fn ensure_main_or<R: tauri::Runtime>(webview: &Webview<R>, refusal: &str) -> Result<(), String> {
     if webview.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("This command is only available from the main window".into());
+        return Err(refusal.into());
     }
     Ok(())
 }
@@ -79,12 +76,12 @@ pub(crate) fn require_destructive_approval() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn native_confirm_destructive(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     message: String,
     detail: Option<String>,
 ) -> Result<bool, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let message = message.trim();
     if message.is_empty() || message.chars().count() > 2_000 {
         return Err("Confirmation message is invalid".into());
@@ -168,11 +165,11 @@ pub(super) fn safe_store_name(name: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn native_store_read(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     name: String,
 ) -> Result<Option<String>, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     safe_store_name(&name)?;
     let path = app_data(&app)?.join(&name);
     match fs::read_to_string(&path) {
@@ -230,12 +227,12 @@ pub(super) fn stored_project_settings(content: &str, root: &str) -> Option<Value
 
 #[tauri::command]
 pub async fn native_store_write(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     name: String,
     content: String,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     safe_store_name(&name)?;
     let dir = app_data(&app)?;
     let path = dir.join(&name);
@@ -265,8 +262,8 @@ pub async fn native_store_write(
 }
 
 #[tauri::command]
-pub async fn native_data_dir(window: WebviewWindow, app: AppHandle) -> Result<String, String> {
-    ensure_main(&window)?;
+pub async fn native_data_dir(webview: Webview, app: AppHandle) -> Result<String, String> {
+    ensure_main(&webview)?;
     Ok(app_data(&app)?.to_string_lossy().into_owned())
 }
 
@@ -319,8 +316,8 @@ pub(super) async fn run_reveal_command(
 }
 
 #[tauri::command]
-pub async fn native_reveal_data_folder(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_main(&window)?;
+pub async fn native_reveal_data_folder(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_main(&webview)?;
     let dir = app_data(&app)?;
     reveal_in_file_manager(&dir).await
 }
@@ -363,8 +360,8 @@ pub(super) async fn pasteboard_command(program: &str, input: Option<&str>) -> Re
 }
 
 #[tauri::command]
-pub async fn native_clipboard_write(window: WebviewWindow, text: String) -> Result<(), String> {
-    ensure_main(&window)?;
+pub async fn native_clipboard_write(webview: Webview, text: String) -> Result<(), String> {
+    ensure_main(&webview)?;
     if text.len() > 16 * 1024 * 1024 {
         return Err("클립보드에 넣기에는 너무 큽니다.".into());
     }
@@ -372,8 +369,8 @@ pub async fn native_clipboard_write(window: WebviewWindow, text: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn native_clipboard_read(window: WebviewWindow) -> Result<String, String> {
-    ensure_main(&window)?;
+pub async fn native_clipboard_read(webview: Webview) -> Result<String, String> {
+    ensure_main(&webview)?;
     pasteboard_command("/usr/bin/pbpaste", None).await
 }
 
@@ -382,13 +379,13 @@ const ATTACHMENT_IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
 
 #[tauri::command]
 pub async fn native_save_attachment(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     name: String,
     extension: Option<String>,
     data: String,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let dir = app_data(&app)?.join("attachments");
     fs::create_dir_all(&dir).map_err(|error| format!("create attachments: {error}"))?;
     #[cfg(unix)]
@@ -685,10 +682,10 @@ pub(super) fn random_hex(bytes: usize) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn native_open_external(
-    window: WebviewWindow,
+    webview: Webview,
     url: String,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let url = external_http_url(&url)?;
     let (_, stderr, code) = run_command(
         "/usr/bin/open",
@@ -709,10 +706,10 @@ pub async fn native_open_external(
 
 #[tauri::command]
 pub async fn native_create_dir(
-    window: WebviewWindow,
+    webview: Webview,
     path: String,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     if path.contains('\0') {
         return Err("Directory path is invalid".into());
     }
@@ -725,10 +722,10 @@ pub async fn native_create_dir(
 
 #[tauri::command]
 pub async fn native_reveal_folder(
-    window: WebviewWindow,
+    webview: Webview,
     path: String,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     let resolved = fs::canonicalize(&path).map_err(|error| format!("Folder unavailable: {error}"))?;
     if !resolved.is_dir() {
         return Err("Folder is not a directory".into());
@@ -755,8 +752,8 @@ pub(super) fn external_http_url(input: &str) -> Result<String, String> {
 
 
 #[tauri::command]
-pub async fn native_open_screen_recording_settings(window: WebviewWindow) -> Result<(), String> {
-    ensure_main(&window)?;
+pub async fn native_open_screen_recording_settings(webview: Webview) -> Result<(), String> {
+    ensure_main(&webview)?;
     let program = find_executable("open")
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/usr/bin/open".to_string());
@@ -795,11 +792,11 @@ pub(super) fn pasted_image_extension(mime_type: &str) -> Option<&'static str> {
 
 #[tauri::command]
 pub async fn native_save_pasted_image(
-    window: WebviewWindow,
+    webview: Webview,
     mime_type: String,
     data: String,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     native_save_pasted_image_impl(mime_type, data).await
 }
 

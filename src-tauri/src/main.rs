@@ -1164,7 +1164,7 @@ fn install_smoke_driver(app: &tauri::App) {
     let Ok(report_url) = std::env::var("THEMIS_NATIVE_SMOKE_URL") else {
         return;
     };
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(webview) = app.get_webview("main") else {
         return;
     };
     let mode = std::env::var("THEMIS_NATIVE_SMOKE_MODE").unwrap_or_else(|_| "chat".to_string());
@@ -1177,13 +1177,13 @@ fn install_smoke_driver(app: &tauri::App) {
             "__SMOKE_MODE__",
             &serde_json::to_string(&mode).unwrap_or_default(),
         );
-    let _ = window.eval(&script);
+    let _ = webview.eval(&script);
 }
 
 #[tauri::command]
 fn native_focus_main(app: AppHandle) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "main window unavailable".to_string())?;
     let _ = window.show();
     window.set_focus().map_err(|error| error.to_string())
@@ -1842,6 +1842,54 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), wait_for_exit(&session))
             .await
             .expect("late waiter should return immediately");
+    }
+
+    fn rust_sources(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn main_window_commands_survive_child_webviews() {
+        const OWN_WINDOW_COMMANDS: [&str; 4] =
+            ["native_quick_state", "native_quick_capture", "native_quick_submit", "native_quick_dismiss"];
+        let command_marker = concat!("#[tauri::", "command");
+        let lookup_marker = concat!("get_webview_", "window(");
+        let mut files = Vec::new();
+        rust_sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let mut commands = 0;
+        let mut offenders = Vec::new();
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            for block in source.split(command_marker).skip(1) {
+                let signature = block.split_once('{').map_or(block, |(signature, _)| signature);
+                let name = signature
+                    .split_once("fn ")
+                    .and_then(|(_, rest)| rest.split(['(', '<']).next())
+                    .unwrap_or_else(|| panic!("command without a name in {}", file.display()));
+                commands += 1;
+                let takes_window = signature
+                    .split(|character: char| !character.is_alphanumeric() && character != '_')
+                    .any(|word| word == "WebviewWindow" || word == "Window");
+                if takes_window && !OWN_WINDOW_COMMANDS.contains(&name) {
+                    offenders.push(format!("{}: {name}", file.display()));
+                }
+            }
+            for lookup in source.split(lookup_marker).skip(1) {
+                if !lookup.starts_with("QUICK_WINDOW_LABEL)") {
+                    let argument = lookup.split(')').next().unwrap_or_default();
+                    offenders.push(format!("{}: {lookup_marker}{argument})", file.display()));
+                }
+            }
+        }
+        assert!(commands > 150, "only {commands} commands were found");
+        assert!(offenders.is_empty(), "rejected once a child webview is attached:\n{}", offenders.join("\n"));
     }
 
     #[test]
