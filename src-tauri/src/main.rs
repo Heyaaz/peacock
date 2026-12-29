@@ -1405,6 +1405,7 @@ fn main() {
             native_ops::native_smoke_mode,
             native_ops::native_save_attachment,
             native_ops::native_read_dropped_file,
+            native_ops::native_save_csv,
             native_ops::native_clipboard_write,
             native_ops::native_clipboard_read,
             native_ops::native_inspect_workspace,

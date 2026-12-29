@@ -27,6 +27,7 @@ pub(super) const CONFIRM_APPROVAL_TTL: Duration = Duration::from_secs(120);
 
 
 mod dropped;
+mod export;
 mod git;
 mod link_preview;
 mod onboarding;
@@ -37,6 +38,7 @@ mod workspace;
 mod tests;
 
 pub use dropped::*;
+pub use export::*;
 pub use git::*;
 pub use link_preview::*;
 pub use onboarding::*;

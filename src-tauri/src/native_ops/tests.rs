@@ -1,5 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use super::dropped::*;
+use super::export::*;
 use super::git::*;
 use super::link_preview::*;
 use super::onboarding::*;
@@ -112,6 +113,22 @@ use super::*;
         }
         assert_eq!(read(&dropped, &full_file).await.unwrap()["mimeType"], "application/octet-stream");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_csv_names_lose_separators_and_control_characters() {
+        assert_eq!(csv_file_name("themis-usage-model.csv"), "themis-usage-model.csv");
+        assert_eq!(csv_file_name("../../etc/pass\nwd"), "-..-etc-passwd.csv");
+        assert_eq!(csv_file_name("a\\b:c.CSV"), "a-b-c.csv");
+        assert_eq!(csv_file_name("  .hidden\u{7f} "), "hidden.csv");
+        assert_eq!(csv_file_name("\n"), "usage.csv");
+        assert_eq!(csv_file_name(&"x".repeat(500)).len(), 124);
+    }
+
+    #[test]
+    fn saved_csv_content_is_capped() {
+        assert!(csv_within_limit(&"a".repeat(CSV_SAVE_MAX_BYTES)).is_ok());
+        assert!(csv_within_limit(&"a".repeat(CSV_SAVE_MAX_BYTES + 1)).is_err());
     }
 
     #[test]

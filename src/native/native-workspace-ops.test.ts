@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   nativeAttachWorkspaceFiles,
   nativeReadDroppedFile,
+  nativeSaveCsv,
   nativeSavePastedImage,
 } from "./native-workspace-ops";
 
@@ -79,6 +80,16 @@ describe("nativeReadDroppedFile", () => {
     await expect(nativeReadDroppedFile("/tmp/shot.png", invokeNative)).rejects.toThrow(
       "Dropped file response is invalid",
     );
+  });
+});
+
+describe("nativeSaveCsv", () => {
+  it("hands only a file name and the text to the native save dialog and reports a cancel", async () => {
+    const invokeNative = vi.fn(async () => true) as never;
+    expect(await nativeSaveCsv("usage.csv", "a,b", invokeNative)).toBe(true);
+    expect(invokeNative).toHaveBeenCalledWith("native_save_csv", { name: "usage.csv", content: "a,b" });
+    const cancelled = vi.fn(async () => false) as never;
+    expect(await nativeSaveCsv("usage.csv", "a,b", cancelled)).toBe(false);
   });
 });
 

@@ -103,6 +103,14 @@ export async function nativeReadDroppedFile(
   return new File([bytes], value.name, { type: value.mimeType });
 }
 
+export async function nativeSaveCsv(
+  name: string,
+  content: string,
+  invokeNative: typeof invoke = invoke,
+): Promise<boolean> {
+  return (await invokeNative<unknown>("native_save_csv", { name, content })) === true;
+}
+
 export async function nativeSavePastedImage(
   mimeType: unknown,
   data: unknown,

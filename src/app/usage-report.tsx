@@ -21,6 +21,7 @@ import {
   type UsageChartModel,
 } from "../../shared/usage-report-model";
 import { locale, t } from "../i18n";
+import { nativeSaveCsv } from "../native/native-workspace-ops";
 import { Dropdown } from "./primitives";
 import {
   compactNumber,
@@ -58,6 +59,11 @@ function downloadText(filename: string, text: string): void {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function saveCsv(filename: string, text: string): Promise<void> {
+  if (window.agentControlDesktop?.nativeRuntime) await nativeSaveCsv(filename, text);
+  else downloadText(filename, text);
 }
 
 function totalInput(totals: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }): number {
@@ -424,7 +430,7 @@ export function UsageReportPanel({ bridge, workspace }: { bridge: ManagementDesk
   const showing = report?.available ? report : null;
   const exportable = Boolean(showing && showing.totals.requests > 0);
 
-  function exportCsv(): void {
+  async function exportCsv(): Promise<void> {
     if (!showing) return;
     setExportError("");
     try {
@@ -440,7 +446,7 @@ export function UsageReportPanel({ bridge, workspace }: { bridge: ManagementDesk
         t("비용"),
       ];
       const rows = usageReportCsvRows(showing, headers, (group) => groupLabel(showing.query.groupBy, group));
-      downloadText(usageReportFilename(showing), toCsv(rows));
+      await saveCsv(usageReportFilename(showing), toCsv(rows));
     } catch (error) {
       setExportError(message(error));
     }
@@ -489,7 +495,7 @@ export function UsageReportPanel({ bridge, workspace }: { bridge: ManagementDesk
           type="button"
           className="button-secondary usage-report__export"
           disabled={!exportable}
-          onClick={exportCsv}
+          onClick={() => void exportCsv()}
         >
           <Download size={13} aria-hidden="true" /> {t("CSV 내보내기")}
         </button>
