@@ -70,6 +70,8 @@ describe("sessionDigest", () => {
       title: "Release plan",
       workspace: "/work/themis",
     });
+    const wake = message("u2", "user", "[Themis] 맡긴 위임이 끝났습니다: dlg-1 (completed). wait 도구로 결과를 받으세요.");
+    expect(sessionDigest(session, [wake])).toEqual(sessionDigest(session, []));
     const onlyReply = sessionDigest(session, [message("a1", "assistant", "hello")]);
     expect(onlyReply.firstMessage).toBeUndefined();
     expect(onlyReply.lastMessage).toEqual({ itemId: "a1", text: "hello" });

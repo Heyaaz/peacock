@@ -1,4 +1,5 @@
 import type { TranscriptRequestSummary } from "../../shared/agent-contract";
+import { isDelegationWakeSummary } from "../../shared/delegation";
 import type { TranscriptItem } from "../backend/types";
 import { copyableMessageText } from "../transcript-utils";
 
@@ -77,10 +78,11 @@ export function railTurns(
   loaded: readonly TranscriptTurn[],
   summaries: readonly TranscriptRequestSummary[] | undefined,
 ): TranscriptTurn[] {
-  if (!summaries || summaries.length === 0) return [...loaded];
+  const shown = summaries?.filter((summary) => !isDelegationWakeSummary(summary.text)) ?? [];
+  if (shown.length === 0) return [...loaded];
   const byId = new Map(loaded.map((turn) => [turn.id, turn]));
-  const listed = new Set(summaries.map((summary) => summary.id));
-  const turns: TranscriptTurn[] = summaries.map(
+  const listed = new Set(shown.map((summary) => summary.id));
+  const turns: TranscriptTurn[] = shown.map(
     (summary) =>
       byId.get(summary.id) ?? {
         id: summary.id,

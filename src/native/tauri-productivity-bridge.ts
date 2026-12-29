@@ -6,6 +6,7 @@ import {
   type TranscriptItem,
 } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
+import { isDelegationWake, isDelegationWakeText } from "../../shared/delegation";
 import type {
   GlobalSearchResult,
   LinkPreview,
@@ -127,7 +128,7 @@ function searchSnippet(text: string, terms: string[]): string {
 function rawMessages(session: AgentSession, text: NativeSessionText): TranscriptItem[] {
   return text.items.flatMap((item) => {
     if (item.role !== "user" && item.role !== "assistant") return [];
-    if (!item.text.trim()) return [];
+    if (!item.text.trim() || (item.role === "user" && isDelegationWakeText(item.text))) return [];
     return [
       {
         id: item.itemId,
@@ -149,6 +150,7 @@ function digestFromText(session: AgentSession, text: NativeSessionText): Session
   };
   for (const item of text.items) {
     if ((item.role !== "user" && item.role !== "assistant") || !item.text.trim()) continue;
+    if (item.role === "user" && isDelegationWakeText(item.text)) continue;
     const message = { itemId: item.itemId, text: item.text.slice(0, 4000) };
     if (item.role === "user" && !digest.firstMessage) digest.firstMessage = message;
     digest.lastMessage = message;
@@ -226,6 +228,7 @@ export function createTauriProductivityBridge(
     const items: IndexedItem[] = [];
     for (let position = transcript.length - 1; position >= 0; position -= 1) {
       const item = transcript[position]!;
+      if (isDelegationWake(item)) continue;
       const value = item as unknown as Record<string, unknown>;
       const text =
         item.kind === "message" && typeof value.content === "string"

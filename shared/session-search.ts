@@ -1,4 +1,5 @@
 import type { TranscriptItem } from "./agent-contract.js";
+import { isDelegationWake } from "./delegation.js";
 
 /**
  * Finding a session by its own words: its title, the first thing the user said in it, and
@@ -66,7 +67,7 @@ export function sessionDigest(
 ): SessionDigest {
   const digest: SessionDigest = { sessionId: session.id, title: session.title, workspace: session.workspace };
   for (const item of items) {
-    if (item.kind !== "message" || typeof item.content !== "string" || item.content.trim() === "") continue;
+    if (item.kind !== "message" || typeof item.content !== "string" || item.content.trim() === "" || isDelegationWake(item)) continue;
     const message = { itemId: item.id, text: clip(item.content) };
     if (item.role === "user" && !digest.firstMessage) digest.firstMessage = message;
     digest.lastMessage = message;

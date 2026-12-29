@@ -426,6 +426,24 @@ export function markDelegationWake(
 
 const WAKE_SAFE_ID = /^dlg-[A-Za-z0-9-]{1,64}$/u;
 
+const WAKE_ENTRY = String.raw`dlg-[A-Za-z0-9-]+ \([a-z_]+\)`;
+const WAKE_OPENING = String.raw`^\[(?:Themis|Peacock)\] (?:맡긴 위임이 끝났습니다|Delegations finished): `;
+const WAKE_CLOSING = String.raw`\. (?:wait 도구로 결과를 받으세요\.|Collect the results with the wait tool\.)$`;
+const WAKE_TEXT = new RegExp(`${WAKE_OPENING}${WAKE_ENTRY}(?:, ${WAKE_ENTRY})*${WAKE_CLOSING}`, "u");
+const WAKE_CUT = new RegExp(`${WAKE_OPENING}(?:${WAKE_ENTRY}, ){4,}`, "u");
+
+export function isDelegationWakeText(text: string): boolean {
+  return WAKE_TEXT.test(text.trim());
+}
+
+export function isDelegationWakeSummary(text: string): boolean {
+  return isDelegationWakeText(text) || WAKE_CUT.test(text);
+}
+
+export function isDelegationWake(item: TranscriptItem): boolean {
+  return item.kind === "message" && item.role === "user" && !item.images?.length && isDelegationWakeText(item.content);
+}
+
 export function wakeList(records: readonly DelegationRecord[]): string {
   return records
     .filter((record) => WAKE_SAFE_ID.test(record.id))

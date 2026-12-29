@@ -1,3 +1,4 @@
+import { isDelegationWake } from "../../shared/delegation";
 import type { TranscriptItem } from "../backend/types";
 import {
   groupTranscriptItems,
@@ -112,7 +113,9 @@ function buildPart(
   const fold = folds && prompted ? turnFolds(items, settled)[0] : undefined;
   const open = fold ? openFolds.has(fold.id) : false;
   const absolute = fold ? foldAt(fold, start) : undefined;
-  const laid = partBlocks(items, fold, absolute, open);
+  const hidden = prompted && isDelegationWake(items[0]!);
+  const parted = partBlocks(items, fold, absolute, open);
+  const laid = hidden ? parted.slice(1) : parted;
   const blocks = previous ? reuseBlocks(laid, previous.blocks) : laid;
   return {
     start,
@@ -123,7 +126,7 @@ function buildPart(
     fold: absolute,
     blocks,
     blockStart: 0,
-    turn: prompted ? transcriptTurns(blocks)[0] : undefined,
+    turn: prompted && !hidden ? transcriptTurns(blocks)[0] : undefined,
   };
 }
 

@@ -177,6 +177,18 @@ describe("railTurns", () => {
     expect(turns[2]?.reply).toBe("reply r3");
   });
 
+  it("leaves out the messages that wake a conductor, also when the list cut them", () => {
+    const wake = (count: number) =>
+      `[Themis] 맡긴 위임이 끝났습니다: ${Array.from({ length: count }, (_, at) => `dlg-41c84272b17${at} (completed)`).join(", ")}. wait 도구로 결과를 받으세요.`;
+    const listed = [
+      summary("r1"),
+      { ...summary("w1"), text: wake(1) },
+      { ...summary("w2"), text: `${wake(9).slice(0, 239)}…` },
+      { ...summary("w3"), text: wake(9).slice(0, 240) },
+    ];
+    expect(railTurns([], listed).map((turn) => turn.id)).toEqual(["r1"]);
+  });
+
   it("keeps a loaded request the list does not have yet after the one before it", () => {
     const turns = railTurns([loadedTurn("r2", 0), loadedTurn("new", 4)], ["r1", "r2"].map(summary));
     expect(turns.map((turn) => turn.id)).toEqual(["r1", "r2", "new"]);

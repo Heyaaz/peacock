@@ -201,3 +201,35 @@ describe("row keys", () => {
     expect([changed.keyOf(0), changed.keyOf(1), changed.keyOf(2)]).toEqual(["a", "c", 2]);
   });
 });
+
+describe("the message that wakes a conductor", () => {
+  const wake = "[Themis] 맡긴 위임이 끝났습니다: dlg-1 (completed). wait 도구로 결과를 받으세요.";
+
+  it("is not shown and leaves its turn's work and answer in place", () => {
+    const asked = user();
+    const first = reply("맡겼습니다");
+    const woken = user(wake);
+    const work = [tool(), tool()];
+    const last = reply("정리했습니다");
+    const items = [asked, first, woken, ...work, last];
+    for (const folds of [true, false]) {
+      const layout = new TranscriptLayoutCache().build(items, { folds, newestSettled: true, openFolds: new Set() });
+      expect(layout.blocks.some((block) => block.kind === "item" && block.item.id === woken.id)).toBe(false);
+      expect(layout.blocks.map((block) => block.id)).toEqual(expect.arrayContaining([asked.id, first.id, last.id]));
+      expect(layout.blocks).toHaveLength(4);
+      expect(layout.turns.map((turn) => turn.id)).toEqual([asked.id]);
+    }
+  });
+
+  it("stays visible when a person sends it with an image", () => {
+    const pictured = { ...user(wake), images: [{ id: "i1", name: "a.png", mimeType: "image/png", data: "" }] } as TranscriptItem;
+    const layout = new TranscriptLayoutCache().build([pictured], { folds: true, newestSettled: true, openFolds: new Set() });
+    expect(layout.blocks.map((block) => block.id)).toEqual([pictured.id]);
+  });
+
+  it("stays visible when a person quotes it", () => {
+    const quoted = user(`${wake} 이거 안 뜨게 할 수 있나?`);
+    const layout = new TranscriptLayoutCache().build([quoted], { folds: true, newestSettled: true, openFolds: new Set() });
+    expect(layout.blocks.map((block) => block.id)).toEqual([quoted.id]);
+  });
+});

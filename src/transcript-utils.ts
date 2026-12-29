@@ -1,6 +1,7 @@
 import type { SessionStatus, ToolActivity, ToolViewMode, TranscriptItem } from "./backend/types";
 import { approveChoice, rejectChoice } from "./app/approval-choice";
 import { t } from "./i18n";
+import { isDelegationWake } from "../shared/delegation";
 import { isDefaultSessionTitle } from "../shared/session-title";
 import { summarizeTool } from "./app/tool-summary";
 import {
@@ -877,7 +878,7 @@ export function searchTranscriptItems(
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   return items
-    .filter((item) => searchableItemText(item).toLowerCase().includes(needle))
+    .filter((item) => !isDelegationWake(item) && searchableItemText(item).toLowerCase().includes(needle))
     .map((item) => item.id);
 }
 

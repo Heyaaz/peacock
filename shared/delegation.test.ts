@@ -20,6 +20,7 @@ import {
   turnAnswer,
   unreceivedDelegations,
   wakeCandidates,
+  isDelegationWakeText,
   wakeList,
   type DelegationEvent,
   type DelegationRecord,
@@ -232,6 +233,16 @@ describe("delegation permissions", () => {
   it("does not start a worker in plan mode", () => {
     expect(delegatedLaunch("claude", { permissionMode: "plan" })).toEqual({ permissionMode: "acceptEdits" });
     expect(delegatedLaunch("antigravity", { permissionMode: "plan" })).toEqual({ permissionMode: "accept-edits" });
+  });
+
+  it("recognises only the message that wakes a conductor", () => {
+    const wake = "[Themis] 맡긴 위임이 끝났습니다: dlg-1 (completed), dlg-2 (failed). wait 도구로 결과를 받으세요.";
+    expect(isDelegationWakeText(wake)).toBe(true);
+    expect(isDelegationWakeText(`${wake}\n`)).toBe(true);
+    expect(isDelegationWakeText(wake.replace("Themis", "Peacock"))).toBe(true);
+    expect(isDelegationWakeText("[Themis] Delegations finished: dlg-1 (completed). Collect the results with the wait tool.")).toBe(true);
+    expect(isDelegationWakeText(`${wake} 이거 안 뜨게 할 수 있나?`)).toBe(false);
+    expect(isDelegationWakeText(`이거 뭐야\n${wake}`)).toBe(false);
   });
 
   it("does not support gjc or a shell", () => {
