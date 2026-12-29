@@ -1,8 +1,30 @@
 import { useEffect, useLayoutEffect } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { MAX_MESSAGE_IMAGES, unreadableReason } from "../composer-attach";
-import { nativeReadDroppedImage } from "../native/native-workspace-ops";
+import {
+  attachmentLimit,
+  limitReason,
+  screenAttachment,
+  unreadableReason,
+  type AttachKind,
+} from "../composer-attach";
+import { t } from "../i18n";
+import { nativeReadDroppedFile } from "../native/native-workspace-ops";
 import type { Dispatch, RefObject, SetStateAction } from "react";
+
+function droppedRefusal(cause: unknown, kind: AttachKind): string {
+  switch (cause) {
+    case "folder":
+      return t("폴더는 첨부할 수 없습니다.");
+    case "symlink":
+      return t("심볼릭 링크는 첨부할 수 없습니다.");
+    case "empty":
+      return t("빈 파일은 첨부할 수 없습니다.");
+    case "too-large":
+      return screenAttachment({ type: "image/png", size: Number.MAX_SAFE_INTEGER }, kind)!;
+    default:
+      return unreadableReason(kind);
+  }
+}
 
 export function useTextareaAutosize(
   textareaRef: RefObject<HTMLTextAreaElement | null>,
@@ -108,25 +130,35 @@ export function useAppShellFileDrop(
         const inside = dropTarget.contains(target) && !target?.closest(".terminal-pane__host");
         setDragActive(inside && payload.type !== "drop");
         if (!inside || payload.type !== "drop") return;
+        const imagesOnly = composerRef.current?.classList.contains("composer--terminal-agent");
         const files: File[] = [];
         const errors: string[] = [];
+        const read = { image: 0, file: 0 };
         for (const path of payload.paths) {
-          if (files.length === MAX_MESSAGE_IMAGES) break;
           const name = path.split(/[\\/]/u).at(-1) ?? path;
-          if (!/\.(png|jpe?g|gif|webp)$/iu.test(name)) continue;
+          const kind: AttachKind = /\.(png|jpe?g|gif|webp)$/iu.test(name) ? "image" : "file";
+          if (imagesOnly && kind === "file") {
+            errors.push(name + ": " + t("터미널 채팅에는 이미지만 첨부할 수 있습니다."));
+            continue;
+          }
+          if (read[kind] === attachmentLimit(kind)) {
+            errors.push(name + ": " + limitReason(kind));
+            continue;
+          }
           try {
-            const file = await nativeReadDroppedImage(path);
+            const file = await nativeReadDroppedFile(path);
             if (!active) return;
             files.push(file);
-          } catch {
-            errors.push(name + ": " + unreadableReason("image"));
+            read[kind] += 1;
+          } catch (cause) {
+            errors.push(name + ": " + droppedRefusal(cause, kind));
           }
         }
         if (!active) return;
         if (files.length) await addDroppedAttachments(files);
         if (active && errors.length) reportError(errors.join("\n"));
       });
-      void listener.catch(() => { if (active) reportError(unreadableReason("image")); });
+      void listener.catch(() => { if (active) reportError(unreadableReason("file")); });
       stopNative = () => {
         active = false;
         setDragActive(false);

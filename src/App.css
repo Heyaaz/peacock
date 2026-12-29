@@ -5764,6 +5764,7 @@ button.diff-line-number:hover {
   padding: 8px 12px 0;
   color: var(--danger);
   font-size: 10px;
+  white-space: pre-line;
 }
 .composer-hint {
   display: block;

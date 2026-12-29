@@ -84,11 +84,11 @@ export async function nativeAttachWorkspaceFiles(
   return attachments;
 }
 
-export async function nativeReadDroppedImage(
+export async function nativeReadDroppedFile(
   path: string,
   invokeNative: typeof invoke = invoke,
 ): Promise<File> {
-  const raw = await invokeNative<unknown>("native_read_dropped_image", { path });
+  const raw = await invokeNative<unknown>("native_read_dropped_file", { path });
   const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : undefined;
   if (
     !value ||
@@ -96,7 +96,7 @@ export async function nativeReadDroppedImage(
     typeof value.mimeType !== "string" ||
     typeof value.data !== "string"
   )
-    throw new Error("Dropped image response is invalid");
+    throw new Error("Dropped file response is invalid");
   const binary = atob(value.data);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);

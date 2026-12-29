@@ -26,6 +26,7 @@ pub(super) const PREVIEW_TEXT_LIMIT: usize = 2 * 1024 * 1024;
 pub(super) const CONFIRM_APPROVAL_TTL: Duration = Duration::from_secs(120);
 
 
+mod dropped;
 mod git;
 mod link_preview;
 mod onboarding;
@@ -35,6 +36,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+pub use dropped::*;
 pub use git::*;
 pub use link_preview::*;
 pub use onboarding::*;
@@ -44,6 +46,13 @@ pub use workspace::*;
 
 pub(crate) fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != crate::lifecycle::MAIN_WINDOW {
+        return Err("This command is only available from the main window".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_main_webview<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
+    if webview.label() != crate::lifecycle::MAIN_WINDOW {
         return Err("This command is only available from the main window".into());
     }
     Ok(())
@@ -364,41 +373,6 @@ pub async fn native_clipboard_write(window: WebviewWindow, text: String) -> Resu
 pub async fn native_clipboard_read(window: WebviewWindow) -> Result<String, String> {
     ensure_main(&window)?;
     pasteboard_command("/usr/bin/pbpaste", None).await
-}
-
-#[tauri::command]
-pub async fn native_read_dropped_image(
-    window: WebviewWindow,
-    path: String,
-) -> Result<Value, String> {
-    ensure_main(&window)?;
-    native_read_dropped_image_impl(path).await
-}
-
-pub(super) async fn native_read_dropped_image_impl(path: String) -> Result<Value, String> {
-    const MAX_BYTES: u64 = 10 * 1024 * 1024;
-    let path = PathBuf::from(path);
-    if !path.is_absolute() {
-        return Err("이미지를 읽지 못했습니다.".into());
-    }
-    let link_info = fs::symlink_metadata(&path)
-        .map_err(|_| "이미지를 읽지 못했습니다.".to_string())?;
-    if link_info.file_type().is_symlink() {
-        return Err("이미지를 읽지 못했습니다.".into());
-    }
-    let info = fs::metadata(&path).map_err(|_| "이미지를 읽지 못했습니다.".to_string())?;
-    if !info.is_file() || info.len() == 0 || info.len() > MAX_BYTES {
-        return Err("이미지를 읽지 못했습니다.".into());
-    }
-    let mime = image_mime(&path)
-        .filter(|mime| matches!(*mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif"))
-        .ok_or_else(|| "지원하지 않는 이미지 형식입니다.".to_string())?;
-    let bytes = fs::read(&path).map_err(|_| "이미지를 읽지 못했습니다.".to_string())?;
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("image");
-    Ok(json!({"name": name, "mimeType": mime, "data": STANDARD.encode(bytes)}))
 }
 
 const ATTACHMENT_STORAGE_MAX_BYTES: usize = 25 * 1024 * 1024;

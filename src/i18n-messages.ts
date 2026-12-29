@@ -520,6 +520,10 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 항목을 꺼내거나 버리세요.":
     "It may already have been processed. Check the conversation, then restore or discard the item.",
   보류: "On hold",
+  "폴더는 첨부할 수 없습니다.": "Folders can't be attached.",
+  "심볼릭 링크는 첨부할 수 없습니다.": "Symbolic links can't be attached.",
+  "빈 파일은 첨부할 수 없습니다.": "Empty files can't be attached.",
+  "터미널 채팅에는 이미지만 첨부할 수 있습니다.": "Only images can be attached to terminal chat.",
   "중지해서 보류했습니다. 보내거나 버릴 때까지 그대로 둡니다.":
     "Held because you stopped the run. They stay here until you send or discard them.",
   "이미지 첨부": "Attach image",

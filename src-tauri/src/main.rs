@@ -1295,6 +1295,7 @@ fn main() {
         .menu(lifecycle::build_menu)
         .on_menu_event(lifecycle::handle_menu_event)
         .on_window_event(lifecycle::handle_window_event)
+        .on_webview_event(native_ops::record_dropped_paths)
         .on_page_load(|webview, payload| {
             if webview.label() == lifecycle::MAIN_WINDOW
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
@@ -1309,6 +1310,7 @@ fn main() {
         .manage(browser_cdp::CdpState::default())
         .manage(quick::QuickState::default())
         .manage(remote::RemoteState::default())
+        .manage(native_ops::DroppedPaths::default())
         .setup(move |app| {
             #[cfg(debug_assertions)]
             install_smoke_driver(app);
@@ -1402,7 +1404,7 @@ fn main() {
             native_ops::native_reveal_data_folder,
             native_ops::native_smoke_mode,
             native_ops::native_save_attachment,
-            native_ops::native_read_dropped_image,
+            native_ops::native_read_dropped_file,
             native_ops::native_clipboard_write,
             native_ops::native_clipboard_read,
             native_ops::native_inspect_workspace,
