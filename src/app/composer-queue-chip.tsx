@@ -53,7 +53,9 @@ export function QueueChip({ entry, onPull, onDiscard, onSendNow, onMoveUp, onMov
           : entry.blocked
             ? t("이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 입력창으로 꺼내세요.")
             : undefined}>
-        {missing.length > 0 ? <em>{t("첨부 필요")}</em> : entry.blocked && <em>{t("확인 필요")}</em>}
+        {missing.length > 0 ? <em>{t("첨부 필요")}</em>
+          : entry.blocked ? <em>{t("확인 필요")}</em>
+          : entry.held && <em>{t("보류")}</em>}
         <span className="composer-queue-text">{entry.text}</span>
       </button>
       <button

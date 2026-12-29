@@ -116,8 +116,8 @@ export function requestQueueReleaseRetry(
   sessionId: string,
   pending: readonly PendingRequest[],
 ): void {
-  const held = pending.filter((entry) => !entry.delivered);
-  if (held.length === 0 || held[0]?.blocked) return;
+  const waiting = pending.filter((entry) => !entry.delivered && !entry.held);
+  if (waiting.length === 0 || waiting[0]?.blocked) return;
   for (const listener of queueReleaseRetryListeners) listener(sessionId);
 }
 
@@ -165,6 +165,53 @@ export function parkComposerSession(
 ): PendingRequest[] {
   saveComposerQueue(previous, activeQueue);
   return composerQueue(next);
+}
+
+export function withoutHold({ held: _held, ...entry }: PendingRequest): PendingRequest {
+  return entry;
+}
+
+export function resumeComposerQueue(sessionId: string): void {
+  const pending = composerQueue(sessionId);
+  if (!pending.some((entry) => entry.held && !entry.blocked)) return;
+  saveComposerQueue(sessionId, pending.map((entry) => entry.held && !entry.blocked ? withoutHold(entry) : entry));
+}
+
+const pendingStops = new Map<string, { held: Set<string>; open: number; stopped: boolean }>();
+
+export async function cancelHoldingQueue(
+  sessionId: string,
+  cancel: () => Promise<void>,
+): Promise<void> {
+  const stop = pendingStops.get(sessionId) ?? { held: new Set<string>(), open: 0, stopped: false };
+  pendingStops.set(sessionId, stop);
+  stop.open += 1;
+  const queued = composerQueue(sessionId);
+  const holding = queued.filter((entry) => !entry.delivered && !entry.sending && !entry.held);
+  if (holding.length > 0) {
+    for (const entry of holding) stop.held.add(entry.id);
+    saveComposerQueue(sessionId, queued.map((entry) =>
+      holding.includes(entry) ? { ...entry, held: true } : entry,
+    ));
+  }
+  try {
+    await cancel();
+    stop.stopped = true;
+  } finally {
+    stop.open -= 1;
+    if (stop.open === 0) {
+      pendingStops.delete(sessionId);
+      if (!stop.stopped) restoreHeldRequests(sessionId, stop.held);
+    }
+  }
+}
+
+function restoreHeldRequests(sessionId: string, ids: ReadonlySet<string>): void {
+  const pending = composerQueue(sessionId);
+  if (!pending.some((entry) => entry.held && ids.has(entry.id))) return;
+  const restored = pending.map((entry) => entry.held && ids.has(entry.id) ? withoutHold(entry) : entry);
+  saveComposerQueue(sessionId, restored);
+  requestQueueReleaseRetry(sessionId, restored);
 }
 
 export async function releaseQueuedSession(
@@ -277,9 +324,9 @@ export function submitComposerInput(
   },
 ): void {
   const pending = composerQueue(sessionId);
-  const held = pending.filter((entry) => !entry.delivered);
-  const steer = immediateSteerText(input.text, { ...options, hasPending: held.length > 0 });
-  if (!steer && (options.running || held.length > 0)) {
+  const waiting = pending.filter((entry) => !entry.delivered && !entry.held);
+  const steer = immediateSteerText(input.text, { ...options, hasPending: waiting.length > 0 });
+  if (!steer && (options.running || waiting.length > 0)) {
     saveComposerQueue(
       sessionId,
       appendPendingRequest(pending, heldComposerRequest(input.text, input.files, input.images)),
@@ -325,14 +372,6 @@ export function storePreparedAttachments(
     draft.images = mergePreparedAttachments(draft.images, prepared as ImageAttachment[], 6);
   else draft.files = mergePreparedAttachments(draft.files, prepared as FileAttachment[], 5);
   drafts.set(owner, draft);
-}
-
-export async function cancelBeforeQueueDiscard(
-  cancel: () => Promise<void>,
-  discard: () => void,
-): Promise<void> {
-  await cancel();
-  discard();
 }
 
 export function restoreRejectedDraft(

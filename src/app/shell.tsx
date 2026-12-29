@@ -41,6 +41,7 @@ import {
   submitComposerInput,
   type ComposerHandle,
 } from "./composer";
+import { cancelHoldingQueue } from "./composer-session";
 import {
   GlobalSearchDialog,
   NewSessionDialog,
@@ -1342,7 +1343,7 @@ export default function App() {
   const cancelRun = useCallback(
     async (sessionId: string): Promise<void> => {
       try {
-        await backend.cancelRun(await resolveSessionId(sessionId));
+        await cancelHoldingQueue(sessionId, async () => backend.cancelRun(await resolveSessionId(sessionId)));
       } catch (error) {
         setAppError(humanErrorMessage(error));
         throw error;

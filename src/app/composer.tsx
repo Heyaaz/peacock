@@ -57,7 +57,7 @@ import { httpUrls, humanErrorMessage } from "./format";
 import { LinkPreviewCard } from "./primitives";
 import { t } from "../i18n";
 import {
-  cancelBeforeQueueDiscard,
+  cancelHoldingQueue,
   canReleaseQueue,
   composerDraftRecoveries,
   composerQueue,
@@ -75,11 +75,13 @@ import {
   releasingQueues,
   requestQueueReleaseRetry,
   restoreRejectedDraft,
+  resumeComposerQueue,
   saveComposerQueue,
   saveComposerSnapshot,
   storePreparedAttachments,
   subscribeComposerDraftRecovery,
   subscribeComposerQueue,
+  withoutHold,
 } from "./composer-session";
 import type { ComposerDraft } from "./composer-session";
 import {
@@ -93,7 +95,7 @@ import { Collapse } from "./collapse";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
 import { attachmentRefs, discardDraft, draftSaver } from "../composer-draft-store";
-import { modalDialogOpen } from "./shell-model";
+import { isTextEntryTarget, modalDialogOpen } from "./shell-model";
 import { useStoredDraft } from "./use-stored-draft";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
 import { CommandList } from "./composer-command-list";
@@ -116,7 +118,7 @@ import type { CommandsLoad } from "./use-composer-model";
 export {
   acknowledgeComposerDraftRecoveries,
   canReleaseQueue,
-  cancelBeforeQueueDiscard,
+  cancelHoldingQueue,
   composerDraftRecoveries,
   composerQueue,
   heldComposerRequest,
@@ -282,8 +284,8 @@ export const Composer = memo(function Composer({
       focusForSteer() {
         const input = textareaRef.current;
         if (!input || input.disabled) return false;
-        const held = composerQueue(renderedSessionRef.current).some((entry) => !entry.delivered);
-        if (liveTurnSubmissionMode(input.value, runningSubmission, held) !== "steer")
+        const waiting = composerQueue(renderedSessionRef.current).some((entry) => !entry.delivered && !entry.held);
+        if (liveTurnSubmissionMode(input.value, runningSubmission, waiting) !== "steer")
           flushSync(() => setValue(withSteerPrefix(input.value)));
         input.focus();
         const end = input.value.length;
@@ -405,20 +407,8 @@ export const Composer = memo(function Composer({
   const effortValueRef = useRef(currentEffort);
   effortValueRef.current = currentEffort;
 
-  function discardUnsentQueue(owner: string): void {
-    const pending = composerQueue(owner).filter((entry) => entry.sending);
-    saveComposerQueue(owner, pending);
-    if (draftSessionRef.current !== owner) return;
-    saveComposerSnapshot(composerSnapshots, owner, {
-      value: valueRef.current,
-      images: imagesRef.current,
-      files: filesRef.current,
-      pendingQueue: pending,
-    });
-  }
-
-  function discardQueueAfterCancel(owner: string): void {
-    void cancelBeforeQueueDiscard(onCancel, () => discardUnsentQueue(owner)).catch(() => undefined);
+  function stopRun(owner: string): void {
+    void cancelHoldingQueue(owner, onCancel).catch(() => undefined);
   }
 
   function restoreRejectedSubmission(
@@ -775,12 +765,13 @@ export const Composer = memo(function Composer({
   useAppShellFileDrop(composerRef, setDragActive, addDroppedAttachments, setAttachmentError, readOnly);
 
 
-  const releasePendingQueue = useCallback(async (): Promise<void> => {
+  const releasePendingQueue = useCallback(async (resumeHeld = false): Promise<void> => {
     if (readOnly || releasingQueues.has(sessionId) || draftSessionRef.current !== sessionId) return;
     const owner = sessionId;
     const read = (): PendingRequest[] => composerQueue(owner);
     const write = (pending: PendingRequest[]): void => saveComposerQueue(owner, pending);
-    if (read().some((entry) => entry.blocked)) return;
+    if (read().some((entry) => entry.blocked && !entry.held)) return;
+    if (resumeHeld) resumeComposerQueue(owner);
     releasingQueues.add(owner);
     try {
       if (running) await onFlushQueued();
@@ -802,7 +793,8 @@ export const Composer = memo(function Composer({
       });
     } catch (error) {
       const pending = read();
-      if (pending[0]) write([{ ...pending[0], blocked: true }, ...pending.slice(1)]);
+      const head = pending.find((entry) => !entry.held);
+      if (head) write(pending.map((entry) => entry === head ? { ...entry, blocked: true } : entry));
       if (draftSessionRef.current === owner) setAttachmentError(humanErrorMessage(error));
     } finally {
       releasingQueues.delete(owner);
@@ -863,13 +855,14 @@ export const Composer = memo(function Composer({
 
   async function sendQueuedEntryNow(id: string): Promise<void> {
     if (readOnly || releasingQueues.has(sessionId)) return;
-    const entry = composerQueue(sessionId).find((request) => request.id === id);
-    if (!entry || entry.blocked || entry.sending || entry.delivered) return;
+    const queued = composerQueue(sessionId).find((request) => request.id === id);
+    if (!queued || queued.blocked || queued.sending || queued.delivered) return;
+    const entry = withoutHold(queued);
     const owner = sessionId;
     const steer = running;
     releasingQueues.add(owner);
     saveComposerQueue(owner, composerQueue(owner).map((request) =>
-      request.id === id ? { ...request, sending: true } : request,
+      request.id === id ? { ...entry, sending: true } : request,
     ));
     try {
       const delivery = await onSend({ text: steer ? `/steer ${entry.text}` : entry.text, images: entry.images, files: entry.files });
@@ -937,7 +930,7 @@ export const Composer = memo(function Composer({
     if (submission) lastSubmissionRef.current = submission;
     if (!content && !attached) {
       if (pendingQueue.some((entry) => !entry.delivered && !entry.blocked && !entry.sending)) {
-        void releasePendingQueue();
+        void releasePendingQueue(true);
         return;
       }
       if (running && pendingQueue.some((entry) => entry.delivered)) void deliverSteersNow();
@@ -994,14 +987,14 @@ export const Composer = memo(function Composer({
           [...history, typed].slice(-100),
         );
     }
-    const held = pendingQueue.filter((entry) => !entry.delivered);
-    const liveTurn = running || held.length > 0;
+    const waiting = pendingQueue.filter((entry) => !entry.delivered && !entry.held);
+    const liveTurn = running || waiting.length > 0;
     const immediateSdkCommand = isImmediateSdkCommandSubmission(typed, commands, attached);
     const sideQuestion = /^\/btw(?:\s|$)/iu.test(typed) && !attached;
     const steer = immediateSteerText(content, {
       running,
       runningSubmission,
-      hasPending: held.length > 0,
+      hasPending: waiting.length > 0,
     });
     const holdForTurn = liveTurn && !immediateSdkCommand && !sideQuestion && !steer;
     if (holdForTurn) {
@@ -1075,7 +1068,7 @@ export const Composer = memo(function Composer({
     if (command.name === "abort") {
       setValue("");
       if (running) {
-        discardQueueAfterCancel(sessionId);
+        stopRun(sessionId);
       } else setAttachmentError(t("중단할 실행 작업이 없습니다"));
       return;
     }
@@ -1207,6 +1200,40 @@ export const Composer = memo(function Composer({
     submit();
   }
 
+  const configMenuOpen = configMenu !== null && modelOption !== undefined &&
+    (configMenu === modelOption.id || configMenu === thinkingOption?.id);
+  const workspaceMenuOpen = workspaceOpen && onWorkspaceChange !== undefined;
+  const commandListOpen = matchingCommands.length > 0 || (commandsLoad !== "ready" && commandQuery !== null);
+
+  function closeOpenLayer(): boolean {
+    if (configMenuOpen) setConfigMenu(null);
+    else if (workspaceMenuOpen) setWorkspaceOpen(false);
+    else if (commandListOpen) setValue("");
+    else if (suggestion.text !== null) suggestion.dismiss();
+    else return false;
+    return true;
+  }
+
+  useEffect(() => {
+    if (!configMenuOpen && !workspaceMenuOpen && !commandListOpen && !mentionOpen) return;
+    function closeFromOutside(event: globalThis.KeyboardEvent): void {
+      if (event.key !== "Escape" && event.key !== "Esc") return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const target = event.target;
+      if (isTextEntryTarget(target) || modalDialogOpen(document)) return;
+      if (!configMenuOpen && !workspaceMenuOpen) {
+        const form = composerRef.current;
+        const reachable = target === document.body || Boolean(form?.contains(target as Node));
+        if (!running || !reachable || form?.closest("[hidden]")) return;
+        if (mentionOpen) setDismissedMentionStart(mention!.start);
+        else closeOpenLayer();
+      } else closeOpenLayer();
+      event.preventDefault();
+    }
+    document.addEventListener("keydown", closeFromOutside);
+    return () => document.removeEventListener("keydown", closeFromOutside);
+  });
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
     const now = performance.now();
     const composing =
@@ -1264,13 +1291,17 @@ export const Composer = memo(function Composer({
       return;
     }
     if (event.key === "Escape" || event.key === "Esc") {
+      if (composing) return;
+      if (closeOpenLayer()) {
+        event.preventDefault();
+        return;
+      }
       suggestion.dismiss();
-      setWorkspaceOpen(false);
-      setConfigMenu(null);
-      if (matchingCommands.length > 0) setValue("");
-      if (running && !event.metaKey && !event.ctrlKey && !event.altKey)
-        discardQueueAfterCancel(sessionId);
-      else discardUnsentQueue(sessionId);
+      if (!running || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      const committedAt = compositionEndedAtRef.current;
+      if (committedAt > 0 && now - committedAt < IME_FOLLOWUP_WINDOW_MS) return;
+      event.preventDefault();
+      stopRun(sessionId);
       return;
     }
     const pull = consumeQueuePullKey(event, {
@@ -1523,8 +1554,7 @@ export const Composer = memo(function Composer({
         </>
       )}
       </div>
-      {(matchingCommands.length > 0 ||
-        (commandsLoad !== "ready" && commandQuery !== null)) && (
+      {commandListOpen && (
         <CommandList
           paletteRef={commandPaletteRef}
           commands={matchingCommands}
@@ -1627,7 +1657,7 @@ export const Composer = memo(function Composer({
               className="send-button send-button--stop"
               type="button"
               disabled={!running || readOnly}
-              onClick={() => discardQueueAfterCancel(sessionId)}
+              onClick={() => stopRun(sessionId)}
               title={t("작업 중단 (Esc)")}
             >
               <CircleStop size={18} />

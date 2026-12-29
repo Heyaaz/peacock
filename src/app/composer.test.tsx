@@ -19,7 +19,7 @@ import {
   handleComposerEnter,
   QueueChip,
   canReleaseQueue,
-  cancelBeforeQueueDiscard,
+  cancelHoldingQueue,
   mergePreparedAttachments,
   requestFastTier,
   restoreRejectedDraft,
@@ -621,24 +621,26 @@ describe("stop queue ownership", () => {
     expect(blocked).toMatch(/class="composer-queue-send" disabled/);
   });
 
-  it("discards held work only after cancellation resolves", async () => {
+  it("holds queued work before cancellation resolves and keeps it", async () => {
+    saveComposerQueue("session-stop", [heldRequest("queued-1", "later")]);
     let resolveCancel!: () => void;
     const cancel = vi.fn(() => new Promise<void>((resolve) => { resolveCancel = resolve; }));
-    const discard = vi.fn();
-    const stopping = cancelBeforeQueueDiscard(cancel, discard);
+    const stopping = cancelHoldingQueue("session-stop", cancel);
     expect(cancel).toHaveBeenCalledOnce();
-    expect(discard).not.toHaveBeenCalled();
+    expect(composerQueue("session-stop")).toEqual([heldRequest("queued-1", "later", { held: true })]);
     resolveCancel();
     await stopping;
-    expect(discard).toHaveBeenCalledOnce();
+    expect(composerQueue("session-stop")).toEqual([heldRequest("queued-1", "later", { held: true })]);
+    saveComposerQueue("session-stop", []);
   });
 
-  it("preserves held work when cancellation fails", async () => {
+  it("preserves queued work when cancellation fails", async () => {
+    saveComposerQueue("session-stop-refused", [heldRequest("queued-1", "later")]);
     const failure = new Error("cancel refused");
-    const discard = vi.fn();
-    await expect(cancelBeforeQueueDiscard(async () => { throw failure; }, discard))
+    await expect(cancelHoldingQueue("session-stop-refused", async () => { throw failure; }))
       .rejects.toBe(failure);
-    expect(discard).not.toHaveBeenCalled();
+    expect(composerQueue("session-stop-refused")).toEqual([heldRequest("queued-1", "later")]);
+    saveComposerQueue("session-stop-refused", []);
   });
 });
 

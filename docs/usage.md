@@ -98,7 +98,7 @@ Summary (tool summaries), Default (tool cards) and Details (reasoning expanded t
 | `⌥↑` / `⌥↓`          | Pull the newest / the oldest held request back into the draft |
 | `/steer …`            | Hold a visible Steer row above the input; Send now delivers it to the open turn |
 | `/queue …`            | Mark the held work to wait until the current turn ends                                                    |
-| Esc or Stop           | Stop the current turn and owned background/subagent work. The session stays open                          |
+| Esc or Stop           | Stop the current turn and owned background/subagent work. The session stays open. Queued rows go on hold |
 
 The submit slot holds one button, not two: the send arrow whenever there is
 something to send, otherwise Stop. The Composer owns one local held-work queue;
@@ -117,6 +117,18 @@ When a model call fails and GJC or omp waits to send it again (rate limits,
 dropped connections), the working row reads "Model error" and shows the attempt,
 the time left before the next one, and the first line of the error. In GJC, Retry
 now skips the wait (`retry.now`); Stop retrying ends it (`retry.abort`) in both.
+
+Esc takes one layer at a time. An open command list, file list, workspace menu,
+model menu or suggestion closes first and the turn keeps running; the next Esc
+stops it. Esc never clears the queue.
+
+Stopping a turn (Esc, Stop, `/abort` or the repeated-call chip) keeps the queued
+rows and marks them on hold. A row on hold is never sent on its own: not
+when a turn ends, not after a restart or a session switch. Send it with Send now,
+press empty Enter to send the held rows in order, or edit or discard them. While
+nothing is running, a new message goes out right away and the held rows stay.
+Messages queued after the stop are sent as usual. If the stop itself fails, the
+rows go back to waiting.
 
 GJC `turn.steer` is consumed at the next tool/turn boundary, so it is not a wait
 queue. Held requests appear as full-width rows above the input, with Send now,
@@ -279,7 +291,7 @@ listing, and `@` stays plain text there.
 | `Tab`       | Accept the suggested next message (GJC) |
 | `Shift+Tab` | Cycle thinking effort |
 | `⌥↑` / `⌥↓` | Pull the newest / oldest held request back into the draft |
-| Esc         | Stop the current turn (a dialog or panel takes Esc first; a terminal gets it as a key) |
+| Esc         | Close an open list, menu or suggestion; otherwise stop the current turn (a dialog or panel takes Esc first; a terminal gets it as a key) |
 
 The macOS menu has the same `⌘T` and `⌘1`–`⌘9`.
 

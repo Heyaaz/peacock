@@ -42,6 +42,10 @@ export function QueueList({ queue: pendingQueue, readOnly, onMove, onPull, onDis
             <small role="status">
               {t("이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 항목을 꺼내거나 버리세요.")}
             </small>
+          ) : pendingQueue.some((entry) => entry.held) ? (
+            <small role="status">
+              {t("중지해서 보류했습니다. 보내거나 버릴 때까지 그대로 둡니다.")}
+            </small>
           ) : null}
         </div>
   );

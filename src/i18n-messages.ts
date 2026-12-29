@@ -519,6 +519,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "It may already have been processed. Check the conversation, then restore it to the composer.",
   "이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 항목을 꺼내거나 버리세요.":
     "It may already have been processed. Check the conversation, then restore or discard the item.",
+  보류: "On hold",
+  "중지해서 보류했습니다. 보내거나 버릴 때까지 그대로 둡니다.":
+    "Held because you stopped the run. They stay here until you send or discard them.",
   "이미지 첨부": "Attach image",
   "이미지는 메시지당 최대 6장까지 첨부할 수 있습니다":
     "You can attach up to 6 images per message.",
