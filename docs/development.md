@@ -63,9 +63,13 @@ points only at the installers.
 
 ```bash
 GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
-gh release create v0.7.5 release/Themis-0.7.5-darwin-arm64/Themis-0.7.5-darwin-arm64.zip*
+git push origin main
+gh release create v0.7.5 --target "$(git rev-parse HEAD)" release/Themis-0.7.5-darwin-arm64/Themis-0.7.5-darwin-arm64.zip*
 (cd packages/npm && npm publish)
 ```
+
+Push `main` before creating the release: users run `install.sh` straight from
+`main`, and a tag missing on GitHub is created from what is already there.
 
 The release tag is `v` plus the `package.json` version. The installers resolve
 `releases/latest` and fetch `Themis-<version>-darwin-arm64.zip` with its

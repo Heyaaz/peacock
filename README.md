@@ -206,7 +206,9 @@ Themis was called Peacock up to 0.7.4. The Update button in those versions
 cannot install Themis, so run the installer once. It replaces `Peacock.app`, and
 the first launch takes over its sessions, settings and drafts. macOS asks again
 for permissions such as notifications and screen recording, because it sees a new
-app. If Peacock is still open, Themis asks you to quit it first. The delegation
+app. If Peacock is still open, Themis asks you to quit it first. Terminal
+sessions keep running through the update; close and reopen the ones that
+delegate to other agents, or they lose the delegation tools when they reconnect. The delegation
 tools are now `mcp__themis__*`; change `mcp__peacock__*` in your own agent
 instructions and permission rules.
 
