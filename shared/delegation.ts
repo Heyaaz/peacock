@@ -60,9 +60,7 @@ export const DELEGATION_CODEX_RULES_NOTE = "Codex 규칙으로 허용한 명령�
 
 export interface DelegationPermission {
   args: readonly string[];
-  permissionMode?: string;
   rejectToolKinds: readonly string[];
-  commandRules: boolean;
 }
 
 const CODEX_NO_UPDATE = ["-c", "check_for_update_on_startup=false"] as const;
@@ -71,53 +69,42 @@ const CODEX_USER_APPROVALS = ["-c", 'approvals_reviewer="user"'] as const;
 const PERMISSIONS: Record<DelegationAgent, Record<DelegationAccess, DelegationPermission>> = {
   claude: {
     read: {
-      args: ["--no-chrome", "--permission-mode", "default", "--disallowedTools", "Edit", "Write", "NotebookEdit", "EnterWorktree"],
-      permissionMode: "default",
+      args: ["--no-chrome", "--disallowedTools", "Edit", "Write", "NotebookEdit", "EnterWorktree"],
       rejectToolKinds: [],
-      commandRules: false,
     },
     write: {
       args: ["--no-chrome"],
       rejectToolKinds: [],
-      commandRules: true,
     },
   },
   codex: {
     read: {
-      args: ["-s", "read-only", "-a", "on-request", ...CODEX_NO_UPDATE, ...CODEX_USER_APPROVALS],
+      args: ["-s", "read-only", ...CODEX_NO_UPDATE, ...CODEX_USER_APPROVALS],
       rejectToolKinds: [],
-      commandRules: false,
     },
     write: {
       args: [...CODEX_NO_UPDATE],
       rejectToolKinds: [],
-      commandRules: true,
     },
   },
   antigravity: {
     read: {
       args: [],
-      permissionMode: "default",
       rejectToolKinds: ["edit", "delete", "move"],
-      commandRules: false,
     },
     write: {
       args: [],
       rejectToolKinds: [],
-      commandRules: true,
     },
   },
   omp: {
     read: {
-      args: ["--approval-mode=always-ask"],
-      permissionMode: "always-ask",
+      args: [],
       rejectToolKinds: [],
-      commandRules: false,
     },
     write: {
       args: [],
       rejectToolKinds: [],
-      commandRules: true,
     },
   },
 };
@@ -140,7 +127,6 @@ const EDITING_MODES: Partial<Record<DelegationAgent, string>> = {
 
 export function delegatedLaunch(
   agent: DelegationAgent,
-  access: DelegationAccess,
   preferred: unknown,
   model?: string,
   effort?: string,
@@ -157,7 +143,7 @@ export function delegatedLaunch(
     ...rest,
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
-    ...(access === "write" && mode ? { permissionMode: mode } : {}),
+    ...(mode ? { permissionMode: mode } : {}),
   };
   return Object.keys(launch).length > 0 ? launch : undefined;
 }

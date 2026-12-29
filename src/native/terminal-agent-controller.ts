@@ -515,7 +515,8 @@ export class TerminalAgentController {
       ...(options.commandRules ? { commandRules: options.commandRules } : {}),
       workspaceOf: (sessionId) => {
         const record = this.options.get(sessionId);
-        return record && delegationOf(record)?.access !== "read" ? record.workspace : undefined;
+        const escapes = record?.agentKind === "codex" && delegationOf(record)?.access === "read";
+        return escapes ? undefined : record?.workspace;
       },
       lastRowId: (sessionId) => this.transcripts.lastRowId(sessionId),
       changed: (sessionId) => {

@@ -89,7 +89,7 @@ import {
   withTranscriptRevision,
 } from "../../shared/agent-contract";
 import type { HandoffResult, HandoffSessionInput } from "../../shared/provider-handoff";
-import { delegationPermission, turnAnswer, type DelegationAccess } from "../../shared/delegation";
+import { turnAnswer, type DelegationAccess } from "../../shared/delegation";
 import {
   buildHandoffPrompt,
   handoffRuntimeFor,
@@ -756,11 +756,6 @@ function parseStoredSessions(raw: string | null): StoredSession[] {
   }
 }
 
-function workerLaunch(access: DelegationAccess, launch: AgentLaunchOptions | undefined): AgentLaunchOptions {
-  const pinned = delegationPermission("omp", access)!.permissionMode;
-  return { ...launch, ...(pinned ? { permissionMode: pinned } : {}) };
-}
-
 function onlyAnswer(items: readonly TranscriptItem[]): string | undefined {
   const { text, closed, userMessages } = turnAnswer(items);
   return closed && userMessages === 1 && text ? text : undefined;
@@ -1241,12 +1236,7 @@ export class TauriGjcBridge {
         ...(stored.worktree ? { worktree: stored.worktree } : {}),
         ...(stored.workLink ? { workLink: stored.workLink } : {}),
         ...(stored.modelPreset ? { modelPreset: stored.modelPreset } : {}),
-        ...(stored.delegationAccess
-          ? {
-              delegationAccess: stored.delegationAccess,
-              launch: workerLaunch(stored.delegationAccess, stored.launch),
-            }
-          : {}),
+        ...(stored.delegationAccess ? { delegationAccess: stored.delegationAccess } : {}),
         queue: { steering: [], followUp: [] },
         compacting: false,
         goal: NO_GOAL,
@@ -1382,8 +1372,7 @@ export class TauriGjcBridge {
     let worktree: ManagedWorktree | undefined = given === undefined ? undefined : parseManagedWorktree(given);
     if (given !== undefined && (!worktree || resolvePosixPath(worktree.path) !== resolvePosixPath(workspace)))
       throw new Error("A delegated worktree must be the session workspace");
-    const requested = launchOptions("omp", input.launch);
-    const launch = access ? workerLaunch(access, requested) : requested;
+    const launch = launchOptions("omp", input.launch);
     let createdWorktree: NativeWorktreeCreation | undefined;
     let sessionWorkspace = workspace;
     if (isolation === "worktree") {
@@ -4304,7 +4293,7 @@ export class TauriGjcBridge {
         { option: { optionId: "reject_once", kind: "reject_once", name: "Reject" }, label: "Deny" },
       ];
     }
-    if (command !== undefined && toolName === "bash" && state.delegationAccess !== "read") {
+    if (command !== undefined && toolName === "bash") {
       const rules = await this.commandRules.rulesForWorkspace(state.session.workspace).catch(() => []);
       const match = matchCommandRule(rules, "bash", command);
       const choice = match

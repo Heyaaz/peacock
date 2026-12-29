@@ -3748,7 +3748,7 @@ fn write_claude_read_settings(
     let concealed = crate::read_only::concealed(surroundings, data);
     refuse_reopening_settings(workspace, &roots, &concealed.homes)?;
     let mut settings = claude_hook_settings(&directory.join("relay.sh"));
-    settings["permissions"] = json!({"ask": ["Bash", "mcp__*"], "deny": claude_read_denials(&concealed)?});
+    settings["permissions"] = json!({"ask": ["Bash"], "deny": claude_read_denials(&concealed)?});
     settings["sandbox"] = json!({
         "enabled": true,
         "failIfUnavailable": true,
@@ -5512,7 +5512,7 @@ mod delegation_config_tests {
             let path = write_claude_read_settings(&surroundings, &data, "terminal-a", &workspace).unwrap();
             let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-            assert_eq!(settings["permissions"]["ask"], json!(["Bash", "mcp__*"]));
+            assert_eq!(settings["permissions"]["ask"], json!(["Bash"]));
             assert!(settings["permissions"].get("allow").is_none());
             assert_eq!(settings["sandbox"]["enabled"], true);
             assert_eq!(settings["sandbox"]["failIfUnavailable"], true);

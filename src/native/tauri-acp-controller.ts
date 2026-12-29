@@ -1597,8 +1597,7 @@ export class AntigravityAcpController {
   }
 
   private async applyWorkerMode(chat: AcpChat, client: AcpClient): Promise<void> {
-    const permission = this.workerPermission(chat);
-    const modeId = permission && (permission.permissionMode ?? chat.record.launch?.permissionMode);
+    const modeId = chat.record.delegationAccess && chat.record.launch?.permissionMode;
     if (!modeId) return;
     await client.request("session/set_mode", { sessionId: chat.acpSessionId, modeId });
     chat.mode = modeId;
@@ -2223,7 +2222,7 @@ export class AntigravityAcpController {
       return { outcome: once ? { outcome: "selected", optionId: once.optionId } : { outcome: "cancelled" } };
     }
     const match =
-      command && this.options.commandRules && (!permission || permission.commandRules)
+      command && this.options.commandRules
         ? matchCommandRule(await this.options.commandRules.rulesForWorkspace(chat.record.workspace).catch(() => []), "bash", command)
         : undefined;
     if (match) {

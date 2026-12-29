@@ -230,12 +230,12 @@ describe("delegation assembly", () => {
     made.stop!();
   });
 
-  it("completes an omp worker from its prompt result with the approval mode pinned", async () => {
+  it("completes an omp worker from its prompt result with the user's own launch options", async () => {
     const made = await setup();
     const conductor = await made.routed.createSession(chat);
     await made.ask(conductor.id, "delegate", { agent: "omp", task: "look", access: "read" }, "r1");
     await vi.waitFor(() => expect(mocks.callNativeRpc).toHaveBeenCalledWith("n1", expect.objectContaining({ type: "prompt" }), expect.any(Number)));
-    expect(mocks.startNativeSession.mock.calls[0]![3]).toEqual({ permissionMode: "always-ask" });
+    expect(mocks.startNativeSession.mock.calls[0]![3]).toBeUndefined();
     const frame = (value: Record<string, unknown>) => mocks.listener!({ kind: "frame", sessionId: "n1", frame: value });
     const assistant = { role: "assistant", content: [{ type: "text", text: "found it" }] };
     frame({ type: "agent_start" });

@@ -158,7 +158,7 @@ describe("native delegation host", () => {
       model: "gemini-4-neon",
       workspace: "/work/wt",
       worktree,
-      permission: { args: [], rejectToolKinds: [], commandRules: true },
+      permission: { args: [], rejectToolKinds: [] },
     };
     await made.host.createSession(request);
     expect(made.bridge.createSession).toHaveBeenCalledWith({
@@ -174,7 +174,7 @@ describe("native delegation host", () => {
     expect(terminal.createSession).toHaveBeenLastCalledWith({ ...request, agent: "codex", launch: { model: "gemini-4-neon" } });
     await made.host.createSession({ ...request, agent: "claude", access: "read", effort: "max" });
     expect(terminal.createSession).toHaveBeenLastCalledWith(
-      expect.objectContaining({ launch: { model: "gemini-4-neon", effort: "max" } }),
+      expect.objectContaining({ launch: { model: "gemini-4-neon", effort: "max", permissionMode: "bypassPermissions" } }),
     );
     const { model: _model, ...unnamed } = request;
     await made.host.createSession({ ...unnamed, agent: "claude" });
@@ -188,7 +188,7 @@ describe("native delegation host", () => {
       ...unnamed,
       agent: "claude",
       access: "read",
-      launch: { effort: "high" },
+      launch: { effort: "high", permissionMode: "bypassPermissions" },
     });
     await expect(made.host.createSession({ ...request, agent: "omp" })).rejects.toThrow("omp");
     expect(made.bridge.createSession).toHaveBeenCalledTimes(1);

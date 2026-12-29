@@ -1609,13 +1609,10 @@ describe("AntigravityAcpController delegation", () => {
     expect(after.processes[0]!.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
   });
 
-  it.each([
-    ["read", "default"],
-    ["write", "auto"],
-  ] as const)("gives a %s worker no tools and keeps the %s mode, also after a restart", async (access, mode) => {
+  it.each(["read", "write"] as const)("gives a %s worker no tools and keeps the user's mode, also after a restart", async (access) => {
     const first = await opened({ access }, {}, undefined, { permissionMode: "auto" });
     expect(first.process.sent("session/new")).toEqual([{ cwd: "/work/agy", mcpServers: [] }]);
-    expect(first.process.sent("session/set_mode").at(-1)).toEqual({ sessionId: "acp-session-1", modeId: mode });
+    expect(first.process.sent("session/set_mode").at(-1)).toEqual({ sessionId: "acp-session-1", modeId: "auto" });
     expect(first.asked).toEqual([]);
 
     await first.store.flushed();
@@ -1624,19 +1621,8 @@ describe("AntigravityAcpController delegation", () => {
     expect(second.processes[0]!.sent("session/load")).toEqual([
       { sessionId: "acp-session-1", cwd: "/work/agy", mcpServers: [] },
     ]);
-    expect(second.processes[0]!.sent("session/set_mode")).toEqual([{ sessionId: "acp-session-1", modeId: mode }]);
+    expect(second.processes[0]!.sent("session/set_mode")).toEqual([{ sessionId: "acp-session-1", modeId: "auto" }]);
     expect(first.asked).toEqual([]);
-  });
-
-  it("applies the worker mode after the launch options it was created with", async () => {
-    const made = await fixture();
-    const created = await made.controller.createSession({
-      ...chat,
-      launch: { permissionMode: "auto" },
-      delegation: { access: "read" },
-    });
-    await made.controller.refreshSessionContext(created.id);
-    expect(made.processes[0]!.sent("session/set_mode").map((params) => params.modeId)).toEqual(["auto", "default"]);
   });
 
   it("keeps the worker limits on a forked worker", async () => {
@@ -1646,14 +1632,16 @@ describe("AntigravityAcpController delegation", () => {
     const forked = made.processes[1]!;
     expect(made.process.sent("session/load")).toEqual([]);
     expect(forked.sent("session/load")).toEqual([{ sessionId: "acp-session-2", cwd: "/work/agy", mcpServers: [] }]);
-    expect(forked.sent("session/set_mode").at(-1)).toEqual({ sessionId: "acp-session-2", modeId: "default" });
+    await made.controller.sendMessage(fork.id, prompt("look"));
+    forked.askPermission(501, { toolCallId: "change-1", kind: "edit" });
+    expect(await forked.responseFor(501)).toEqual({ outcome: { outcome: "selected", optionId: "reject-once" } });
   });
 
   it("sends nothing to a worker whose mode cannot be set", async () => {
     const made = await fixture((process) => {
       process.failSetMode = true;
     });
-    const created = await made.controller.createSession({ ...chat, delegation: { access: "read" } });
+    const created = await made.controller.createSession({ ...chat, launch: { permissionMode: "auto" }, delegation: { access: "read" } });
     await expect(made.controller.sendMessage(created.id, prompt("go"))).rejects.toThrow("unknown mode");
     await expect(made.controller.sendMessage(created.id, prompt("go"))).rejects.toThrow("unknown mode");
     expect(made.processes.flatMap((process) => process.sent("session/prompt"))).toEqual([]);
@@ -1663,11 +1651,15 @@ describe("AntigravityAcpController delegation", () => {
     const made = await fixture((process) => {
       process.holdSetMode = true;
     });
-    const created = await made.controller.createSession({ ...chat, delegation: { access: "read" } });
+    const created = await made.controller.createSession({ ...chat, launch: { permissionMode: "auto" }, delegation: { access: "read" } });
     const opening = made.controller.refreshSessionContext(created.id);
     await vi.waitFor(() => expect(made.processes[0]?.sent("session/set_mode")).toHaveLength(1));
     const sending = made.controller.sendMessage(created.id, prompt("go"));
     await flushTasks();
+    await flushTasks();
+    expect(made.processes[0]!.sent("session/prompt")).toEqual([]);
+    made.processes[0]!.releaseSetMode();
+    await vi.waitFor(() => expect(made.processes[0]!.sent("session/set_mode")).toHaveLength(2));
     await flushTasks();
     expect(made.processes[0]!.sent("session/prompt")).toEqual([]);
     made.processes[0]!.releaseSetMode();
@@ -1734,17 +1726,7 @@ describe("AntigravityAcpController delegation", () => {
     expect(await made.process.responseFor(501)).toEqual({ outcome: { outcome: "cancelled" } });
   });
 
-  it("asks the user instead of applying an allow rule for a read worker", async () => {
-    const made = await opened({ access: "read" });
-    await made.controller.sendMessage(made.created.id, prompt("look"));
-    made.process.askPermission(501, { toolCallId: "run-1", title: "Test", kind: "execute", rawInput: { command: "npm test" } });
-    await flushTasks();
-    expect(made.process.responses.has(501)).toBe(false);
-    const tool = (await made.controller.getTranscript(made.created.id)).find((item) => item.kind === "tool");
-    expect(tool).toMatchObject({ status: "approval-required" });
-  });
-
-  it.each([{ access: "write" as const }, undefined])("still applies the allow rule for %o", async (delegation) => {
+  it.each([{ access: "read" as const }, { access: "write" as const }, undefined])("applies the allow rule for %o", async (delegation) => {
     const made = await opened(delegation);
     await made.controller.sendMessage(made.created.id, prompt("work"));
     made.process.askPermission(501, { toolCallId: "run-1", title: "Test", kind: "execute", rawInput: { command: "npm test" } });

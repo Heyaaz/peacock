@@ -15,15 +15,15 @@ const server = {
 };
 
 describe("delegated worker launch arguments", () => {
-  it("never keeps the person's permission mode and ends with the variadic deny list", () => {
+  it("keeps the person's permission mode and ends with the variadic deny list", () => {
     expect(delegatedLaunchArgs("claude", { model: "opus", effort: "high", permissionMode: "bypassPermissions" }, "read")).toEqual([
       "--model",
       "opus",
       "--effort",
       "high",
-      "--no-chrome",
       "--permission-mode",
-      "default",
+      "bypassPermissions",
+      "--no-chrome",
       "--disallowedTools",
       "Edit",
       "Write",
@@ -37,7 +37,7 @@ describe("delegated worker launch arguments", () => {
     ]);
   });
 
-  it("pins the codex sandbox, approval policy and reviewer of a read worker only", () => {
+  it("pins the codex sandbox and reviewer of a read worker only", () => {
     expect(delegatedLaunchArgs("codex", { model: "gpt-6", effort: "low" }, "read")).toEqual([
       "--model",
       "gpt-6",
@@ -45,8 +45,6 @@ describe("delegated worker launch arguments", () => {
       'model_reasoning_effort="low"',
       "-s",
       "read-only",
-      "-a",
-      "on-request",
       "-c",
       "check_for_update_on_startup=false",
       "-c",

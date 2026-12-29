@@ -100,32 +100,15 @@ beforeEach(() => {
 });
 
 describe("omp delegation adapter", () => {
-  it.each([
-    ["read", "always-ask"],
-    ["write", "yolo"],
-  ] as const)("starts a %s worker with approval %s, also after its process is restarted", async (access, mode) => {
+  it.each(["read", "write"] as const)("starts a %s worker with the user's approval mode, also after its process is restarted", async (access) => {
     const made = await setup();
     await expect(made.adapter.createSession(request(access, { launch: { model: "fake/other", permissionMode: "yolo" } }))).resolves.toEqual({ sessionId: "n1" });
-    expect(startedWith()).toEqual([{ permissionMode: mode, model: "fake/other" }]);
-    expect(storedSessions()).toEqual([expect.objectContaining({ id: "n1", delegationAccess: access })]);
+    expect(startedWith()).toEqual([{ permissionMode: "yolo", model: "fake/other" }]);    expect(storedSessions()).toEqual([expect.objectContaining({ id: "n1", delegationAccess: access })]);
     made.bridge.dispose();
 
     const again = await setup();
     await again.bridge.sendMessage("n1", input("more"));
-    expect(startedWith().at(-1)).toEqual({ permissionMode: mode, model: "fake/other" });
-  });
-
-  it("does not let the caller widen a worker's approval mode", async () => {
-    const made = await setup();
-    await made.bridge.createSession({
-      runtime: "omp-rpc",
-      agentKind: "omp",
-      workspace: "/work",
-      isolation: "workspace",
-      launch: { permissionMode: "yolo" },
-      delegation: { access: "read" },
-    } as CreateSessionInput);
-    expect(startedWith()).toEqual([{ permissionMode: "always-ask" }]);
+    expect(startedWith().at(-1)).toEqual({ permissionMode: "yolo", model: "fake/other" });
   });
 
   it("records the worktree it was given and refuses one that is not its workspace", async () => {
@@ -139,22 +122,9 @@ describe("omp delegation adapter", () => {
     expect(mocks.startNativeSession).toHaveBeenCalledTimes(1);
   });
 
-  it("asks the user instead of applying an allow rule for a read worker, also after a restart", async () => {
+  it.each(["read", "write"] as const)("applies the allow rule for a %s worker", async (access) => {
     const made = await setup();
-    await made.adapter.createSession(request("read"));
-    await askToRun(made.bridge, "npm test");
-    expect(mocks.respondNativeExtension).not.toHaveBeenCalled();
-    expect((await made.bridge.listSessions())[0]!.status).toBe("waiting");
-    made.bridge.dispose();
-
-    const again = await setup();
-    await askToRun(again.bridge, "npm test");
-    expect(mocks.respondNativeExtension).not.toHaveBeenCalled();
-  });
-
-  it("applies the allow rule for a write worker", async () => {
-    const made = await setup();
-    await made.adapter.createSession(request("write"));
+    await made.adapter.createSession(request(access));
     await askToRun(made.bridge, "npm test");
     expect(mocks.respondNativeExtension).toHaveBeenCalledWith("n1", "req-1", { kind: "value", value: "Approve Once" });
   });

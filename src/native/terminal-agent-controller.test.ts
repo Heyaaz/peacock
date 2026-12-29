@@ -1238,9 +1238,9 @@ describe("TerminalAgentController delegation launch", () => {
       READ_SETTINGS,
       "--model",
       "opus",
-      "--no-chrome",
       "--permission-mode",
-      "default",
+      "bypassPermissions",
+      "--no-chrome",
       "--disallowedTools",
       "Edit",
       "Write",
@@ -1250,10 +1250,9 @@ describe("TerminalAgentController delegation launch", () => {
     f.files.set("/claude/work/ref-1.jsonl", answer("a1", "p1", "done"));
     const resumed = await f.controller.prepareLaunch(record);
     expect(resumed.argv.slice(1, 3)).toEqual(["--resume", "ref-1"]);
-    expect(resumed.argv.slice(-8)).toEqual(["--no-chrome", "--permission-mode", "default", "--disallowedTools", "Edit", "Write", "NotebookEdit", "EnterWorktree"]);
+    expect(resumed.argv.slice(-8)).toEqual(["--permission-mode", "bypassPermissions", "--no-chrome", "--disallowedTools", "Edit", "Write", "NotebookEdit", "EnterWorktree"]);
     for (const argv of [first.argv, resumed.argv]) expect(argv.filter((argument) => argument === "--no-chrome")).toHaveLength(1);
     expect(options.issueDelegationServer).not.toHaveBeenCalled();
-    expect(resumed.argv).not.toContain("bypassPermissions");
     expect(resumed.argv.slice(3, 5)).toEqual(["--settings", READ_SETTINGS]);
     expect(options.saveReadWorkerSettings).toHaveBeenCalledTimes(2);
     expect(options.saveReadWorkerSettings).toHaveBeenCalledWith("terminal-a", "/work");
@@ -1413,15 +1412,13 @@ describe("TerminalAgentController delegation launch", () => {
     expect(f.rowOf("terminal-b").orchestrator).toBeUndefined();
   });
 
-  it("never answers a read worker from a saved command rule", async () => {
+  it("answers a read worker from a saved command rule like any other session", async () => {
     const decide = vi.fn(async () => ({ decision: "allow" as const, prefix: "rm" }));
     const f = fixture([delegatedClaude("read")], { ...conductorOptions(), commandRules: { decide, add: vi.fn(async () => undefined) } });
     await launched(f);
     f.hook("PermissionRequest", "terminal-a", { tool_use_id: "toolu_2", tool_name: "Bash", tool_input: { command: "rm x" } }, 4);
-    await vi.waitFor(async () => expect((await f.controller.getTranscript("terminal-a")).length).toBe(1));
-    expect(decide).not.toHaveBeenCalled();
-    expect(f.replies).toEqual([]);
-    f.closeHook(4);
+    await vi.waitFor(() => expect(f.replies).toHaveLength(1));
+    expect(decide).toHaveBeenCalledWith("/work", "bash", "rm x");
   });
 });
 
@@ -1575,6 +1572,19 @@ describe("TerminalAgentController requests answered by a command rule", () => {
     await vi.waitFor(() => expect(f.replies.length).toBe(1));
     expect(waits(f)).toEqual([]);
     expect(f.status()).toBe("idle");
+  });
+
+  it("does not let a saved rule take a Codex read worker out of its sandbox", async () => {
+    const commandRules = rule(true);
+    const f = codexFixture([{ ...codexRecord(), delegation: { access: "read" } } as TerminalAgentRecord], { commandRules });
+    await codexLaunched(f);
+    f.hook("UserPromptSubmit", "terminal-c", f.main());
+    f.report("state=working:app=codex");
+    f.hook("PermissionRequest", "terminal-c", { ...f.main(), ...ask }, 4);
+    await vi.waitFor(() => expect(f.status()).toBe("waiting"));
+    expect(commandRules.decide).not.toHaveBeenCalled();
+    expect(f.replies).toEqual([]);
+    f.closeHook(4);
   });
 
   it("still announces the request a rule does not answer", async () => {

@@ -217,7 +217,7 @@ describe("delegation coordinator: start and completion", () => {
     expect(test.host.sendFirstMessage).toHaveBeenCalledWith("w-1", "일해 줘");
     expect(test.host.createSession.mock.calls[0]![0]).toMatchObject({
       workspace: "/repo",
-      permission: { commandRules: false, permissionMode: "default" },
+      permission: { args: expect.arrayContaining(["--disallowedTools", "Edit", "Write"]) },
     });
     expect(test.host.createWorktree).not.toHaveBeenCalled();
   });
@@ -770,7 +770,7 @@ describe("delegation coordinator: write and base", () => {
     expect(response.result.note).toContain("부모의 미커밋 변경은 포함되지 않음");
     expect(test.host.createSession.mock.calls[0]![0]).toMatchObject({
       worktree: { branch: "themis/delegate-dlg-1" },
-      permission: { commandRules: true },
+      permission: { args: ["--no-chrome"] },
     });
     await test.complete("w-1");
     expect(test.record()).toMatchObject({ branch: "themis/delegate-dlg-1", changedFiles: ["src/a.ts"] });

@@ -298,7 +298,6 @@ export function createNativeDelegationHost(options: NativeDelegationHostOptions)
       const preferred = await options.agentPreferences?.();
       const launch = delegatedLaunch(
         request.agent,
-        request.access,
         preferred?.[request.agent]?.launch,
         request.model,
         request.effort,

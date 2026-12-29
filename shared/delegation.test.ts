@@ -199,8 +199,6 @@ describe("delegation permissions", () => {
   it("always states the permission flags explicitly", () => {
     expect(delegationPermission("claude", "read")?.args).toEqual([
       "--no-chrome",
-      "--permission-mode",
-      "default",
       "--disallowedTools",
       "Edit",
       "Write",
@@ -208,48 +206,32 @@ describe("delegation permissions", () => {
       "EnterWorktree",
     ]);
     expect(delegationPermission("claude", "write")?.args).toEqual(["--no-chrome"]);
-    expect(delegationPermission("codex", "read")?.args.slice(0, 4)).toEqual(["-s", "read-only", "-a", "on-request"]);
+    expect(delegationPermission("codex", "read")?.args.slice(0, 2)).toEqual(["-s", "read-only"]);
+    expect(delegationPermission("codex", "read")?.args).not.toContain("-a");
     expect(delegationPermission("codex", "write")?.args).toEqual(["-c", "check_for_update_on_startup=false"]);
     expect(delegationPermission("codex", "read")?.args).toContain("check_for_update_on_startup=false");
-    expect(delegationPermission("antigravity", "read")).toMatchObject({
-      permissionMode: "default",
-      rejectToolKinds: ["edit", "delete", "move"],
-    });
-    expect(delegationPermission("antigravity", "write")?.permissionMode).toBeUndefined();
-    expect(delegationPermission("omp", "read")?.permissionMode).toBe("always-ask");
-    expect(delegationPermission("omp", "write")?.permissionMode).toBeUndefined();
+    expect(delegationPermission("antigravity", "read")?.rejectToolKinds).toEqual(["edit", "delete", "move"]);
+    expect(delegationPermission("omp", "read")?.args).toEqual([]);
   });
 
-  it("starts a write worker with the defaults of a new session", () => {
-    expect(delegatedLaunch("claude", "write", { model: "opus", effort: "high", permissionMode: "bypassPermissions" })).toEqual({
+  it("starts a worker with the defaults of a new session", () => {
+    expect(delegatedLaunch("claude", { model: "opus", effort: "high", permissionMode: "bypassPermissions" })).toEqual({
       model: "opus",
       effort: "high",
       permissionMode: "bypassPermissions",
     });
-    expect(delegatedLaunch("omp", "write", { permissionMode: "yolo" }, "fake/other")).toEqual({
+    expect(delegatedLaunch("omp", { permissionMode: "yolo" }, "fake/other")).toEqual({
       model: "fake/other",
       permissionMode: "yolo",
     });
-    expect(delegatedLaunch("codex", "read", { effort: "low" }, "gpt", "xhigh")).toEqual({ model: "gpt", effort: "xhigh" });
-    expect(delegatedLaunch("codex", "write", undefined)).toBeUndefined();
-    expect(delegatedLaunch("claude", "write", { permissionMode: "nonsense" }, "opus")).toEqual({ model: "opus" });
+    expect(delegatedLaunch("codex", { effort: "low" }, "gpt", "xhigh")).toEqual({ model: "gpt", effort: "xhigh" });
+    expect(delegatedLaunch("codex", undefined)).toBeUndefined();
+    expect(delegatedLaunch("claude", { permissionMode: "nonsense" }, "opus")).toEqual({ model: "opus" });
   });
 
-  it("does not start a write worker in plan mode", () => {
-    expect(delegatedLaunch("claude", "write", { permissionMode: "plan" })).toEqual({ permissionMode: "acceptEdits" });
-    expect(delegatedLaunch("antigravity", "write", { permissionMode: "plan" })).toEqual({ permissionMode: "accept-edits" });
-  });
-
-  it("gives a read worker the default model but not the default approval mode", () => {
-    expect(delegatedLaunch("claude", "read", { model: "opus", permissionMode: "bypassPermissions" })).toEqual({ model: "opus" });
-    expect(delegatedLaunch("omp", "read", { permissionMode: "yolo" })).toBeUndefined();
-  });
-
-  it("keeps project command rules away from read workers", () => {
-    for (const agent of ["claude", "codex", "antigravity", "omp"] as const) {
-      expect(delegationPermission(agent, "read")?.commandRules).toBe(false);
-      expect(delegationPermission(agent, "write")?.commandRules).toBe(true);
-    }
+  it("does not start a worker in plan mode", () => {
+    expect(delegatedLaunch("claude", { permissionMode: "plan" })).toEqual({ permissionMode: "acceptEdits" });
+    expect(delegatedLaunch("antigravity", { permissionMode: "plan" })).toEqual({ permissionMode: "accept-edits" });
   });
 
   it("does not support gjc or a shell", () => {
