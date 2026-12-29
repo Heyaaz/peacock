@@ -552,7 +552,11 @@ export function createTerminalDelegationAdapter(options: TerminalDelegationOptio
   const resubmitUnaccepted = async (sessionId: string, token: Acceptance, text: string, startedAt: number): Promise<void> => {
     const [found, digest] = await Promise.all([terminalRow(sessionId), promptDigest(text.trim().replaceAll("\x1b", ""))]);
     const input = found?.input;
-    if (!stillAccepting(sessionId, token) || found?.running !== true || !input) return;
+    if (!stillAccepting(sessionId, token) || found?.running !== true) return;
+    if (!input) {
+      scheduleResubmit(sessionId, token, { generation: found.generation, seq: 0 }, startedAt, 0);
+      return;
+    }
     if (input.seq !== input.submitSeq || input.submitPasted !== true || input.submitHash !== digest) return;
     scheduleResubmit(sessionId, token, { generation: found.generation, seq: input.seq }, startedAt, 0);
   };

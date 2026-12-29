@@ -53,6 +53,7 @@ function fixture(
     timing?: Partial<TerminalDelegationTiming>;
     swallowHash?: string;
     resubmitting?: () => boolean;
+    oldHost?: boolean;
   } = {},
 ) {
   let content: string | null = JSON.stringify({ sessions: options.initial ?? [] });
@@ -84,7 +85,7 @@ function fixture(
       case "terminal_start": {
         const request = args!.request as { id: string; cwd: string };
         generation += 1;
-        rows.push({ id: request.id, generation, running: true, input: { seq: 0, submitSeq: 0 } });
+        rows.push({ id: request.id, generation, running: true, ...(options.oldHost ? {} : { input: { seq: 0, submitSeq: 0 } }) });
         return { id: request.id, cwd: request.cwd, generation, attached: false, replay: "", replaySeq: 0 };
       }
       case "terminal_send": {
@@ -93,6 +94,7 @@ function fixture(
         if (sent.expect && sent.expect.seq !== row.input!.seq) return { sent: false };
         await options.sending?.();
         sends.push(sent);
+        if (options.oldHost) return { sent: true };
         const seq = row.input!.seq + 1;
         row.input = { seq, submitSeq: seq, submitAgeMs: 1, submitHash: options.swallowHash ?? digest(sent.text), submitPasted: true };
         return { sent: true };
@@ -107,6 +109,7 @@ function fixture(
         resubmits.push({ ...sent, at: Date.now() });
         const row = rows.find((candidate) => candidate.id === sent.id);
         const same = row?.running === true && row.generation === sent.expect.generation && row.input?.seq === sent.expect.seq;
+        if (options.oldHost) return { sent: true };
         return { sent: same && (options.resubmitting?.() ?? true) };
       }
       case "terminal_write":
@@ -1457,6 +1460,17 @@ describe("terminal delegation submit retry", () => {
     expect(f.resubmits).toHaveLength(2);
     expect(f.sends).toHaveLength(1);
     expect(turns(f.signals)).toEqual([]);
+  });
+
+  it("submits again on a terminal host that does not report its input", async () => {
+    const f = fixture({ timing: offsets, oldHost: true });
+    const sessionId = await unaccepted(f);
+    await vi.waitFor(() => expect(f.resubmits).toHaveLength(1));
+    f.hook("UserPromptSubmit", sessionId, { prompt: "task" });
+    await pause(220);
+    expect(f.resubmits).toHaveLength(1);
+    expect(f.sends).toHaveLength(1);
+    expect(f.signals.filter((signal) => signal.type === "user_message")).toEqual([]);
   });
 
   it("stops once the task is submitted and still treats that submit as its own", async () => {

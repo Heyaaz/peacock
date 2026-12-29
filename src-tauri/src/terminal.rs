@@ -2596,7 +2596,7 @@ fn handle_connection(stream: UnixStream, state: Arc<HostState>) -> Result<(), St
                 "kill_all" => handle_kill_all(&state),
                 "label" => handle_label(&state, &request),
                 "list" => handle_list(&state),
-                _ => Err("unknown terminal command".into()),
+                _ => Err(UNKNOWN_HOST_COMMAND.into()),
             };
             match response {
                 Ok(result) => json!({"ok": true, "result": result}),
@@ -3018,11 +3018,47 @@ fn exchange_host_request(
     parsed.map(Some)
 }
 
+#[derive(Default)]
+struct SessionInputs {
+    sent: u64,
+    undisturbed: u64,
+}
+
+static SESSION_INPUTS: LazyLock<Mutex<HashMap<String, SessionInputs>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn count_input(payload: &Value) {
+    let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    match payload.get("cmd").and_then(Value::as_str) {
+        Some("write" | "send" | "keys" | "confirm") => {
+            lock(&SESSION_INPUTS).entry(id.to_string()).or_default().sent += 1;
+        }
+        Some("kill") => {
+            lock(&SESSION_INPUTS).remove(id);
+        }
+        _ => {}
+    }
+}
+
+fn claim_inputs(id: &str, count: u64) {
+    let mut inputs = lock(&SESSION_INPUTS);
+    let inputs = inputs.entry(id.to_string()).or_default();
+    inputs.undisturbed = inputs.sent + count;
+}
+
+fn untouched_since_send(id: &str) -> bool {
+    lock(&SESSION_INPUTS)
+        .get(id)
+        .is_some_and(|inputs| inputs.undisturbed > 0 && inputs.sent == inputs.undisturbed)
+}
+
 async fn send_host_request_inner(
     socket: PathBuf,
     payload: Value,
     allow_absent: bool,
 ) -> Result<Option<Value>, String> {
+    count_input(&payload);
     let line = format!(
         "{}\n",
         serde_json::to_string(&payload).map_err(|error| format!("terminal encode: {error}"))?
@@ -3148,9 +3184,33 @@ pub async fn terminal_send(app: AppHandle, id: String, text: String, expect: Opt
     if text.len() > MAX_INPUT_BYTES {
         return Err("terminal input is too long".into());
     }
-    host_request_if_running(&app, json!({"cmd": "send", "id": id, "text": text, "expect": expect}))
+    send_text(resolve_socket_path(&app)?, &id, &text, expect)
         .await?
         .ok_or_else(|| "terminal session not found".to_string())
+}
+
+const UNKNOWN_HOST_COMMAND: &str = "unknown terminal command";
+static SPLIT_SEND: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+async fn host_splits_paste(socket: &Path) -> bool {
+    let probed = send_host_request_inner(socket.to_path_buf(), json!({"cmd": "resubmit", "id": ""}), true).await;
+    !matches!(probed, Err(error) if error == UNKNOWN_HOST_COMMAND)
+}
+
+async fn send_text(socket: PathBuf, id: &str, text: &str, expect: Option<Value>) -> Result<Option<Value>, String> {
+    let request = |payload: Value| send_host_request_inner(socket.clone(), payload, true);
+    if expect.is_some() || host_splits_paste(&socket).await {
+        return request(json!({"cmd": "send", "id": id, "text": text, "expect": expect})).await;
+    }
+    let _sending = SPLIT_SEND.lock().await;
+    claim_inputs(id, 2);
+    let pasted = bracketed_paste(text);
+    let (body, enter) = pasted.split_at(pasted.len() - 1);
+    if request(json!({"cmd": "keys", "id": id, "data": body})).await?.is_none() {
+        return Ok(None);
+    }
+    tokio::time::sleep(paste_settle(body)).await;
+    request(json!({"cmd": "keys", "id": id, "data": enter})).await
 }
 
 #[tauri::command]
@@ -3175,9 +3235,23 @@ pub async fn terminal_resubmit(app: AppHandle, id: String, expect: Value) -> Res
     if !valid_id(&id) {
         return Err("terminal id is invalid".into());
     }
-    host_request_if_running(&app, json!({"cmd": "resubmit", "id": id, "expect": expect}))
+    resubmit(resolve_socket_path(&app)?, &id, expect)
         .await?
         .ok_or_else(|| "terminal session not found".to_string())
+}
+
+async fn resubmit(socket: PathBuf, id: &str, expect: Value) -> Result<Option<Value>, String> {
+    let asked = json!({"cmd": "resubmit", "id": id, "expect": expect});
+    match send_host_request_inner(socket.clone(), asked, true).await {
+        Err(error) if error == UNKNOWN_HOST_COMMAND => {
+            if !untouched_since_send(id) {
+                return Ok(Some(json!({"sent": false})));
+            }
+            claim_inputs(id, 1);
+            send_host_request_inner(socket, json!({"cmd": "keys", "id": id, "data": "\r"}), true).await
+        }
+        answered => answered,
+    }
 }
 
 #[tauri::command]
@@ -5866,6 +5940,68 @@ mod send_tests {
         lock(&state.sessions).remove("t1");
         drop(state);
         let _ = std::fs::remove_file(&path);
+    }
+
+    const HOST_SENT: &str = r#"{"ok":true,"result":{"sent":true}}"#;
+
+    fn fake_host(resubmit: &'static str) -> (PathBuf, Arc<Mutex<Vec<Value>>>) {
+        let mut random = [0u8; 6];
+        getrandom::getrandom(&mut random).unwrap();
+        let name: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let socket = PathBuf::from("/tmp").join(format!("themis-old-{name}.sock"));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let requests = seen.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut line = String::new();
+                if BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let probe = request["cmd"] == "resubmit";
+                if !probe {
+                    lock(&requests).push(request);
+                }
+                let _ = stream.write_all(format!("{}\n", if probe { resubmit } else { HOST_SENT }).as_bytes());
+            }
+        });
+        (socket, seen)
+    }
+
+    #[tokio::test]
+    async fn an_older_host_gets_the_paste_and_the_enter_apart() {
+        let unknown = r#"{"ok":false,"error":"unknown terminal command"}"#;
+        let expect = json!({"generation": 1, "seq": 2});
+        let enter = json!({"cmd": "keys", "id": "old-a", "data": "\r"});
+
+        let (socket, seen) = fake_host(unknown);
+        assert_eq!(resubmit(socket.clone(), "old-a", expect.clone()).await.unwrap(), Some(json!({"sent": false})));
+        send_text(socket.clone(), "old-a", "one\ntwo", None).await.unwrap();
+        let body = json!({"cmd": "keys", "id": "old-a", "data": "\x1b[200~one\ntwo\x1b[201~"});
+        assert_eq!(*lock(&seen), [body, enter.clone()]);
+
+        for _ in 0..2 {
+            assert_eq!(resubmit(socket.clone(), "old-a", expect.clone()).await.unwrap(), Some(json!({"sent": true})));
+        }
+        assert_eq!(lock(&seen)[2..], [enter.clone(), enter]);
+
+        send_host_request_inner(socket.clone(), json!({"cmd": "write", "id": "old-a", "data": "x"}), true).await.unwrap();
+        assert_eq!(resubmit(socket.clone(), "old-a", expect.clone()).await.unwrap(), Some(json!({"sent": false})));
+        assert_eq!(lock(&seen).len(), 5);
+
+        send_text(socket.clone(), "old-a", "wake", Some(expect.clone())).await.unwrap();
+        assert_eq!(lock(&seen)[5..], [json!({"cmd": "send", "id": "old-a", "text": "wake", "expect": expect})]);
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[tokio::test]
+    async fn a_current_host_gets_the_whole_message_at_once() {
+        let (socket, seen) = fake_host(r#"{"ok":false,"error":"terminal id is invalid"}"#);
+        send_text(socket.clone(), "new-a", "one\ntwo", None).await.unwrap();
+        assert_eq!(*lock(&seen), [json!({"cmd": "send", "id": "new-a", "text": "one\ntwo", "expect": null})]);
+        let _ = std::fs::remove_file(&socket);
     }
 
     #[test]
