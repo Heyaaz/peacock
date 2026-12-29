@@ -9,7 +9,6 @@ export interface SidebarDelegations {
   conductorOf: ReadonlyMap<string, string>;
   conductors: ReadonlySet<string>;
   unreceived: ReadonlyMap<string, number>;
-  needsUserByConductor?: ReadonlyMap<string, number>;
   restingWorkers?: ReadonlySet<string>;
   cleanableByConductor?: ReadonlyMap<string, number>;
   autoWake(conductorSessionId: string): boolean;
@@ -28,7 +27,6 @@ type DelegationSummary = Required<
     | "conductorOf"
     | "conductors"
     | "unreceived"
-    | "needsUserByConductor"
     | "restingWorkers"
     | "cleanableByConductor"
   >
@@ -53,7 +51,6 @@ function summarize(records: readonly DelegationRecord[]): DelegationSummary {
   const conductorOf = new Map<string, string>();
   const conductors = new Set<string>();
   const unreceived = new Map<string, number>();
-  const needsUserByConductor = new Map<string, number>();
   const restingWorkers = new Set<string>();
   const busyWorkers = new Set<string>();
   const cleanable = new Map<string, string>();
@@ -62,8 +59,6 @@ function summarize(records: readonly DelegationRecord[]): DelegationSummary {
     const conductor = record.conductorSessionId;
     conductors.add(conductor);
     if (isDelegationUnreceived(record)) unreceived.set(conductor, (unreceived.get(conductor) ?? 0) + 1);
-    if (record.state === "needs_user")
-      needsUserByConductor.set(conductor, (needsUserByConductor.get(conductor) ?? 0) + 1);
     const worker = record.sessionId;
     if (!worker || worker === conductor) continue;
     conductorOf.set(worker, conductor);
@@ -82,7 +77,6 @@ function summarize(records: readonly DelegationRecord[]): DelegationSummary {
     conductorOf,
     conductors,
     unreceived,
-    needsUserByConductor,
     restingWorkers,
     cleanableByConductor,
   };
@@ -103,7 +97,6 @@ function reconcile(current: DelegationSummary, next: DelegationSummary): Delegat
     conductorOf: keepMap(current.conductorOf, next.conductorOf),
     conductors: keepSet(current.conductors, next.conductors),
     unreceived: keepMap(current.unreceived, next.unreceived),
-    needsUserByConductor: keepMap(current.needsUserByConductor, next.needsUserByConductor),
     restingWorkers: keepSet(current.restingWorkers, next.restingWorkers),
     cleanableByConductor: keepMap(current.cleanableByConductor, next.cleanableByConductor),
   };
@@ -161,7 +154,6 @@ export function useDelegations(
             conductorOf: summary.conductorOf,
             conductors: summary.conductors,
             unreceived: summary.unreceived,
-            needsUserByConductor: summary.needsUserByConductor,
             restingWorkers: summary.restingWorkers,
             cleanableByConductor: summary.cleanableByConductor,
             autoWake,

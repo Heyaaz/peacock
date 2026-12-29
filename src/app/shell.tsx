@@ -100,6 +100,7 @@ import { useComposerCallbacks } from "./use-composer-callbacks";
 import { usePreferenceToggles } from "./use-preference-toggles";
 import { readPhoneToolViewMode } from "./phone-settings";
 import { delegationBoardOf, useDelegations } from "./use-delegations";
+import { DelegationStrip } from "./delegation-strip";
 import { useComposerModel } from "./use-composer-model";
 import { defaultSessionInput } from "./default-new-session";
 import { useCreateSession } from "./use-create-session";
@@ -1099,7 +1100,8 @@ export default function App() {
     window.agentControlDesktop?.parallel ?? null;
   const parallelGroups = useParallelGroups(parallelBridge);
   const sessionGrouping = useSessionGrouping();
-  const delegations = useDelegations(delegationBoardOf(backend), setAppError, { readOnly: viewOnlyDevice });
+  const delegationBoard = delegationBoardOf(backend);
+  const delegations = useDelegations(delegationBoard, setAppError, { readOnly: viewOnlyDevice });
   const {
     projectGroups,
     activeProjectId,
@@ -2082,6 +2084,20 @@ export default function App() {
     );
   }
 
+  const delegationStrip = (conductorSessionId: string, placement: "composer" | "terminal" = "composer") =>
+    delegationBoard ? (
+      <DelegationStrip
+        key={`delegation:${conductorSessionId}`}
+        board={delegationBoard}
+        conductorSessionId={conductorSessionId}
+        sessions={sessions}
+        readOnly={viewOnlyDevice}
+        placement={placement}
+        onOpenSession={selectSession}
+        onError={setAppError}
+      />
+    ) : null;
+
   const terminalSessionPanes = mountedTerminals.map((session) => {
     const agentTerminal = runsInTerminal(session) && session.surfaces?.includes("chat") === true;
     const active =
@@ -2095,6 +2111,7 @@ export default function App() {
         key={session.id}
         className="terminal-session-slot"
         data-active={active ? "true" : "false"}
+        data-agent-terminal-slot={agentTerminal ? "true" : undefined}
         aria-hidden={!active}
         inert={!active ? true : undefined}
       >
@@ -2119,16 +2136,21 @@ export default function App() {
             visible={active}
             toasts={active ? renderToasts("pane") : undefined}
             footer={
-              active && session.agentKind === "codex" && !remoteViewOnly ? (
-                <TerminalApprovalDock
-                  sessionId={session.id}
-                  waiting={session.status === "waiting"}
-                  read={loadHandoffTranscript}
-                  onResolveTool={resolveToolCall}
-                  agentName={sessionAgentName(session)}
-                  projectLabel={directoryName(session.workspace)}
-                  sessionTitle={session.title}
-                />
+              active ? (
+                <>
+                  {delegationStrip(session.id, "terminal")}
+                  {session.agentKind === "codex" && !remoteViewOnly ? (
+                    <TerminalApprovalDock
+                      sessionId={session.id}
+                      waiting={session.status === "waiting"}
+                      read={loadHandoffTranscript}
+                      onResolveTool={resolveToolCall}
+                      agentName={sessionAgentName(session)}
+                      projectLabel={directoryName(session.workspace)}
+                      sessionTitle={session.title}
+                    />
+                  ) : null}
+                </>
               ) : undefined
             }
             git={active ? selectedGit : null}
@@ -2202,6 +2224,7 @@ export default function App() {
             }
           />
         )}
+        {agentTerminal && active ? delegationStrip(session.id, "terminal") : null}
       </div>
     );
   });
@@ -2504,6 +2527,7 @@ export default function App() {
                 {renderToasts("composer")}
                 {agentChat && agentEntry ? (
                   <>
+                  {chatShown ? delegationStrip(agentChat.id) : null}
                   {repeatChip}
                   <ApprovalBanner
                     pending={pendingApprovals}
@@ -2544,6 +2568,7 @@ export default function App() {
                     {...(chatShown ? { onOpen: openSubagentsPanel } : {})}
                   />
                 )}
+                {chatShown ? delegationStrip(selectedSession.id) : null}
                 {selectedSession.liveStatus && (
                   <TurnStatusLine
                     status={selectedSession.liveStatus}
