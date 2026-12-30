@@ -98,7 +98,7 @@ Summary (tool summaries), Default (tool cards) and Details (reasoning expanded t
 | `⌥↑` / `⌥↓`          | Pull the newest / the oldest held request back into the draft |
 | `/steer …`            | Hold a visible Steer row above the input; Send now delivers it to the open turn |
 | `/queue …`            | Mark the held work to wait until the current turn ends                                                    |
-| Esc or Stop           | Stop the current turn and owned background/subagent work. The session stays open                          |
+| Esc or Stop           | Stop the current turn and owned background/subagent work. The session stays open. Queued rows go on hold |
 
 The submit slot holds one button, not two: the send arrow whenever there is
 something to send, otherwise Stop. The Composer owns one local held-work queue;
@@ -117,6 +117,18 @@ When a model call fails and GJC or omp waits to send it again (rate limits,
 dropped connections), the working row reads "Model error" and shows the attempt,
 the time left before the next one, and the first line of the error. In GJC, Retry
 now skips the wait (`retry.now`); Stop retrying ends it (`retry.abort`) in both.
+
+Esc takes one layer at a time. An open command list, file list, workspace menu,
+model menu or suggestion closes first and the turn keeps running; the next Esc
+stops it. Esc never clears the queue.
+
+Stopping a turn (Esc, Stop, `/abort` or the repeated-call chip) keeps the queued
+rows and marks them on hold. A row on hold is never sent on its own: not
+when a turn ends, not after a restart or a session switch. Send it with Send now,
+press empty Enter to send the held rows in order, or edit or discard them. While
+nothing is running, a new message goes out right away and the held rows stay.
+Messages queued after the stop are sent as usual. If the stop itself fails, the
+rows go back to waiting.
 
 GJC `turn.steer` is consumed at the next tool/turn boundary, so it is not a wait
 queue. Held requests appear as full-width rows above the input, with Send now,
@@ -279,7 +291,7 @@ listing, and `@` stays plain text there.
 | `Tab`       | Accept the suggested next message (GJC) |
 | `Shift+Tab` | Cycle thinking effort |
 | `⌥↑` / `⌥↓` | Pull the newest / oldest held request back into the draft |
-| Esc         | Stop the current turn (a dialog or panel takes Esc first; a terminal gets it as a key) |
+| Esc         | Close an open list, menu or suggestion; otherwise stop the current turn (a dialog or panel takes Esc first; a terminal gets it as a key) |
 
 The macOS menu has the same `⌘T` and `⌘1`–`⌘9`.
 
@@ -326,6 +338,14 @@ success), the failures after it stay in the automation's run history, and ten in
 row switch it off with one last entry. Turning it back on starts the count over. It
 lists every session that reports its state, whichever agent runs it, and opening a
 session from it marks that session read.
+
+A row under Waiting for approval or answer unfolds in place, where you can allow,
+refuse or answer without opening the session; Open session takes you there. One row
+is open at a time, and Escape folds it before it leaves the Inbox. When what you
+would allow cannot be shown in full, only refusing is offered. A request that can
+only be answered in the session, such as a folder trust question or a dialog drawn
+in the terminal, says so. A paired phone that may only view opens the session as
+before.
 
 ## Session delete
 
@@ -904,6 +924,27 @@ before anything is created.
 - The group is one record in `agent-control-sessions.json`. If the app quits while
   attempts are being created, the unfinished ones are marked failed on the next
   start.
+
+## Delegating work to other agents
+
+An orchestrator session hands tasks to other agents (workers) with the `delegate`, `wait` and
+`cancel` tools. Only a turn that ended with an answer counts as `completed`.
+
+- **A worker that did not finish.** When the turn fails or hits a usage limit, the worker's process
+  exits, the delegation is cancelled, or Themis restarts before the result is known, the delegation
+  ends as `failed`, `cancelled` or `unknown`, and `wait` also returns everything the worker had
+  written until then. `answerPartial: true` and a note mark that text as unfinished. Past 16,000
+  bytes, `answerFile` names the file with all of it. Reading takes at most 5 seconds. Without any
+  text, the note says whether the worker had written nothing or its conversation could not be read
+  (an Antigravity worker's, for example, is not loaded after a restart); look in the worker's
+  session then.
+- **Its changes.** A write worker's changes are kept the same way: `changedFiles` and a `snapshot`
+  that a new write delegation can start from with `base`. If the snapshot was not ready in time,
+  `snapshotError` says so and the changes are still in the worker's worktree.
+- **Stopping a worker yourself.** The orchestrator is told that you stopped it: a `wait` in progress
+  returns, and an idle orchestrator is woken as it is for a finished worker.
+- **Cleaning up workers** leaves out a worker whose result the orchestrator has not received yet.
+- A paired phone shows the delegations but not their answers, and cannot stop a worker.
 
 ## In-app browser: agent control and handing over
 

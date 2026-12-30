@@ -263,11 +263,13 @@ describe("running composer Enter", () => {
       else await pressEnter(input);
       expect(send).toHaveBeenCalledOnce();
       await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", metaKey, bubbles: true })); });
-      expect(composerQueue(test.sessionId).map((entry) => entry.text)).toEqual(["change direction"]);
+      expect(composerQueue(test.sessionId).map((entry) => entry.text)).toEqual(["change direction", "keep waiting"]);
+      expect(composerQueue(test.sessionId)[1]?.held).toBe(running && !metaKey ? true : undefined);
       expect(test.node.querySelector<HTMLButtonElement>(".composer-queue-pull")?.disabled).toBe(true);
       await act(async () => { reject(new Error("acceptance unknown")); });
       expect(composerQueue(test.sessionId)).toEqual([
         expect.objectContaining({ text: "change direction", blocked: true }),
+        expect.objectContaining({ text: "keep waiting" }),
       ]);
       expect(composerQueue(test.sessionId)[0]?.sending).toBeUndefined();
       await pressEnter(input);

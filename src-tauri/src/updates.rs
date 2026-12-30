@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 use tokio::process::Command;
 
 const RELEASE_OWNER: &str = "Heyaaz";
@@ -838,20 +838,20 @@ async fn install_app_update(app: AppHandle, current_version: String) -> Result<V
 
 #[tauri::command]
 pub async fn native_app_update_check(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     let current_version = app.package_info().version.to_string();
     Ok(check_latest_release(&current_version).await)
 }
 
 #[tauri::command]
 pub async fn native_app_update_install(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     crate::native_ops::require_destructive_approval()?;
     let _flight = crate::native_ops::SingleFlight::acquire(
         &APP_UPDATE_INSTALLING,
@@ -997,19 +997,19 @@ async fn install_gjc_update(app: &AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn native_gjc_update_check(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     check_gjc_update(&app).await
 }
 
 #[tauri::command]
 pub async fn native_gjc_update_install(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     crate::native_ops::require_destructive_approval()?;
     let _flight = crate::native_ops::SingleFlight::acquire(
         &GJC_UPDATE_INSTALLING,

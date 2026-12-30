@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Webview};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{watch, Mutex as AsyncMutex};
@@ -249,11 +249,11 @@ fn emit(app: &AppHandle, event: AcpEvent) {
 
 #[tauri::command]
 pub async fn native_acp_available(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     agent: Option<String>,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     let kind = AcpAgent::parse(agent.as_deref())?;
     Ok(match kind.resolve_program(&app) {
         Ok(path) => json!({"installed": true, "binary": path.to_string_lossy()}),
@@ -316,14 +316,14 @@ async fn wait_for_end(
 
 #[tauri::command]
 pub async fn native_acp_start(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     id: String,
     cwd: String,
     agent: Option<String>,
     read_only: Option<String>,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     let kind = AcpAgent::parse(agent.as_deref())?;
     let label = kind.label();
     if !valid_process_id(&id) {
@@ -454,11 +454,11 @@ pub async fn native_acp_start(
 
 #[tauri::command]
 pub async fn native_acp_write(
-    window: WebviewWindow,
+    webview: Webview,
     id: String,
     data: String,
 ) -> Result<(), String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     if data.len() > ACP_MAX_WRITE_BYTES {
         return Err("Antigravity message is too large".into());
     }
@@ -475,8 +475,8 @@ pub async fn native_acp_write(
 }
 
 #[tauri::command]
-pub async fn native_acp_stop(window: WebviewWindow, id: String) -> Result<(), String> {
-    crate::native_ops::ensure_main(&window)?;
+pub async fn native_acp_stop(webview: Webview, id: String) -> Result<(), String> {
+    crate::native_ops::ensure_main(&webview)?;
     if let Ok(map) = PROCESSES.lock() {
         if let Some(process) = map.get(&id) {
             let _ = process.stop.send(true);
@@ -486,8 +486,8 @@ pub async fn native_acp_stop(window: WebviewWindow, id: String) -> Result<(), St
 }
 
 #[tauri::command]
-pub async fn native_acp_fs_read(window: WebviewWindow, path: String) -> Result<String, String> {
-    crate::native_ops::ensure_main(&window)?;
+pub async fn native_acp_fs_read(webview: Webview, path: String) -> Result<String, String> {
+    crate::native_ops::ensure_main(&webview)?;
     valid_absolute_file_path(&path)?;
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         use std::io::Read;
@@ -507,11 +507,11 @@ pub async fn native_acp_fs_read(window: WebviewWindow, path: String) -> Result<S
 
 #[tauri::command]
 pub async fn native_acp_fs_write(
-    window: WebviewWindow,
+    webview: Webview,
     path: String,
     content: String,
 ) -> Result<(), String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     valid_absolute_file_path(&path)?;
     if content.len() > ACP_MAX_WRITE_BYTES {
         return Err("File content is too large".into());
@@ -525,10 +525,10 @@ pub async fn native_acp_fs_write(
 
 #[tauri::command]
 pub async fn native_acp_terminal_create(
-    window: WebviewWindow,
+    webview: Webview,
     request: Value,
 ) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     let command = request.get("command").and_then(Value::as_str).unwrap_or("");
     if command.is_empty() || command.len() > 4096 {
         return Err("Terminal command is required".into());
@@ -644,8 +644,8 @@ pub async fn native_acp_terminal_create(
 }
 
 #[tauri::command]
-pub async fn native_acp_terminal_output(window: WebviewWindow, id: String) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+pub async fn native_acp_terminal_output(webview: Webview, id: String) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&webview)?;
     let entry = terminal_entry(&id)?;
     let bytes: Vec<u8> = {
         let output = entry.output.lock().map_err(|_| "Terminal output is unavailable".to_string())?;
@@ -667,8 +667,8 @@ pub async fn native_acp_terminal_output(window: WebviewWindow, id: String) -> Re
 }
 
 #[tauri::command]
-pub async fn native_acp_terminal_wait(window: WebviewWindow, id: String) -> Result<Value, String> {
-    crate::native_ops::ensure_main(&window)?;
+pub async fn native_acp_terminal_wait(webview: Webview, id: String) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&webview)?;
     let entry = terminal_entry(&id)?;
     let mut exit = entry.exit.subscribe();
     loop {
@@ -693,16 +693,16 @@ pub async fn native_acp_terminal_wait(window: WebviewWindow, id: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn native_acp_terminal_kill(window: WebviewWindow, id: String) -> Result<(), String> {
-    crate::native_ops::ensure_main(&window)?;
+pub async fn native_acp_terminal_kill(webview: Webview, id: String) -> Result<(), String> {
+    crate::native_ops::ensure_main(&webview)?;
     let entry = terminal_entry(&id)?;
     let _ = entry.stop.send(true);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn native_acp_terminal_release(window: WebviewWindow, id: String) -> Result<(), String> {
-    crate::native_ops::ensure_main(&window)?;
+pub async fn native_acp_terminal_release(webview: Webview, id: String) -> Result<(), String> {
+    crate::native_ops::ensure_main(&webview)?;
     if !valid_process_id(&id) {
         return Ok(());
     }

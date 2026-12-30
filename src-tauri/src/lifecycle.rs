@@ -7,7 +7,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
-    AppHandle, Emitter, Manager, RunEvent, Runtime, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, Runtime, Webview, WebviewWindowBuilder, WindowEvent,
 };
 
 pub const MAIN_WINDOW: &str = "main";
@@ -113,7 +113,7 @@ pub fn browser_event() -> Value {
     json!({"type": "sessionShortcut", "shortcut": {"type": "browser"}})
 }
 
-fn recreate_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+fn recreate_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Window<R>> {
     let config = app
         .config()
         .app
@@ -122,12 +122,12 @@ fn recreate_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<
         .find(|window| window.label == MAIN_WINDOW)?
         .clone();
     let builder = report("main window config", WebviewWindowBuilder::from_config(app, &config))?;
-    report("main window creation", builder.build())
+    report("main window creation", builder.build()).map(|window| window.as_ref().window())
 }
 
 pub fn reveal_main<R: Runtime>(app: &AppHandle<R>) {
     let window = app
-        .get_webview_window(MAIN_WINDOW)
+        .get_window(MAIN_WINDOW)
         .or_else(|| recreate_main_window(app));
     let Some(window) = window else {
         return;
@@ -297,11 +297,8 @@ pub fn reset_renderer_ready<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn ensure_main_window(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() != MAIN_WINDOW {
-        return Err("Desktop controls are only available from the main window".into());
-    }
-    Ok(())
+fn ensure_main_window(webview: &Webview) -> Result<(), String> {
+    crate::native_ops::ensure_main_or(webview, "Desktop controls are only available from the main window")
 }
 
 fn lifecycle_state(app: &AppHandle) -> Result<tauri::State<'_, LifecycleState>, String> {
@@ -320,14 +317,14 @@ pub fn running_from_app_bundle() -> bool {
 }
 
 #[tauri::command]
-pub fn native_app_packaged(window: WebviewWindow) -> Result<bool, String> {
-    ensure_main_window(&window)?;
+pub fn native_app_packaged(webview: Webview) -> Result<bool, String> {
+    ensure_main_window(&webview)?;
     Ok(running_from_app_bundle())
 }
 
 #[tauri::command]
-pub fn native_desktop_ready(window: WebviewWindow, app: AppHandle) -> Result<Vec<Value>, String> {
-    ensure_main_window(&window)?;
+pub fn native_desktop_ready(webview: Webview, app: AppHandle) -> Result<Vec<Value>, String> {
+    ensure_main_window(&webview)?;
     let state = lifecycle_state(&app)?;
     let mut pending = lock(&state.pending);
     state.renderer_ready.store(true, Ordering::SeqCst);
@@ -410,11 +407,11 @@ fn apply_tray(app: &AppHandle, model: TrayModel) -> Result<(), String> {
 
 #[tauri::command]
 pub fn native_desktop_set_tray(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     tray: Option<TrayModel>,
 ) -> Result<(), String> {
-    ensure_main_window(&window)?;
+    ensure_main_window(&webview)?;
     match tray {
         Some(model) => apply_tray(&app, model),
         None => {
@@ -434,9 +431,10 @@ pub fn badge_label(badge: &str) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn native_desktop_set_badge(window: WebviewWindow, badge: String) -> Result<(), String> {
-    ensure_main_window(&window)?;
-    window
+pub fn native_desktop_set_badge(webview: Webview, badge: String) -> Result<(), String> {
+    ensure_main_window(&webview)?;
+    webview
+        .window()
         .set_badge_label(badge_label(&badge))
         .map_err(|error| format!("dock badge: {error}"))
 }
@@ -478,11 +476,11 @@ fn start_sleep_blocker(state: &LifecycleState) -> Result<(), String> {
 
 #[tauri::command]
 pub fn native_desktop_prevent_sleep(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     enabled: bool,
 ) -> Result<bool, String> {
-    ensure_main_window(&window)?;
+    ensure_main_window(&webview)?;
     let state = lifecycle_state(&app)?;
     if enabled {
         start_sleep_blocker(&state)?;
@@ -563,8 +561,8 @@ fn screen_locked() -> Option<bool> {
 }
 
 #[tauri::command]
-pub fn native_desktop_presence(window: WebviewWindow) -> Result<Value, String> {
-    ensure_main_window(&window)?;
+pub fn native_desktop_presence(webview: Webview) -> Result<Value, String> {
+    ensure_main_window(&webview)?;
     Ok(json!({ "idleMs": input_idle_ms(), "locked": screen_locked().unwrap_or(false) }))
 }
 

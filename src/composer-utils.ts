@@ -201,6 +201,7 @@ export interface PendingRequest {
   blocked?: true;
   sending?: true;
   delivered?: true;
+  held?: true;
   missingAttachments?: string[];
 }
 
@@ -218,8 +219,8 @@ export function withoutReleasedRequest(
 export function nextRequestToRelease(
   pending: readonly PendingRequest[],
 ): PendingRequest | undefined {
-  if (pending.some((entry) => entry.blocked || entry.sending)) return undefined;
-  return pending.find((entry) => !entry.delivered);
+  if (pending.some((entry) => entry.sending || (entry.blocked && !entry.held))) return undefined;
+  return pending.find((entry) => !entry.delivered && !entry.held);
 }
 
 export async function releaseRequests(queue: {

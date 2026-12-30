@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::WebviewWindow;
+use tauri::Webview;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines, Take};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
@@ -125,14 +125,12 @@ async fn list_hooks(
 
 #[tauri::command]
 pub async fn terminal_codex_hooks(
-    window: WebviewWindow,
+    webview: Webview,
     binary: String,
     args: Vec<String>,
     cwd: String,
 ) -> Result<Value, String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("This command is only available from the main window".into());
-    }
+    crate::native_ops::ensure_main(&webview)?;
     let program = PathBuf::from(crate::terminal::resolve_program(&binary)?);
     let directory = PathBuf::from(&cwd);
     if !directory.is_absolute() || !directory.is_dir() {

@@ -74,7 +74,6 @@ describe("useDelegations reference stability", () => {
     expect(next.unreceived).not.toBe(first.unreceived);
     expect(next.conductorOf).toBe(first.conductorOf);
     expect(next.conductors).toBe(first.conductors);
-    expect(next.needsUserByConductor).toBe(first.needsUserByConductor);
   });
 
   it("keeps the unreceived counts when only a link is added", async () => {
@@ -87,11 +86,10 @@ describe("useDelegations reference stability", () => {
     expect(next.unreceived).toBe(first.unreceived);
   });
 
-  it("counts the workers waiting for the user per conductor without touching the links", async () => {
+  it("hands out the same summary when a worker starts waiting for the user", async () => {
     const view = await mount([worker]);
     const first = view.latest();
     await view.push([{ ...worker, state: "needs_user" }]);
-    expect(view.latest().needsUserByConductor?.get("conductor")).toBe(1);
-    expect(view.latest().conductorOf).toBe(first.conductorOf);
+    expect(view.latest()).toBe(first);
   });
 });

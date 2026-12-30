@@ -41,6 +41,7 @@ import {
   submitComposerInput,
   type ComposerHandle,
 } from "./composer";
+import { cancelHoldingQueue } from "./composer-session";
 import {
   GlobalSearchDialog,
   NewSessionDialog,
@@ -99,6 +100,7 @@ import { useComposerCallbacks } from "./use-composer-callbacks";
 import { usePreferenceToggles } from "./use-preference-toggles";
 import { readPhoneToolViewMode } from "./phone-settings";
 import { delegationBoardOf, useDelegations } from "./use-delegations";
+import { DelegationStrip } from "./delegation-strip";
 import { useComposerModel } from "./use-composer-model";
 import { defaultSessionInput } from "./default-new-session";
 import { useCreateSession } from "./use-create-session";
@@ -1098,7 +1100,8 @@ export default function App() {
     window.agentControlDesktop?.parallel ?? null;
   const parallelGroups = useParallelGroups(parallelBridge);
   const sessionGrouping = useSessionGrouping();
-  const delegations = useDelegations(delegationBoardOf(backend), setAppError, { readOnly: viewOnlyDevice });
+  const delegationBoard = delegationBoardOf(backend);
+  const delegations = useDelegations(delegationBoard, setAppError, { readOnly: viewOnlyDevice });
   const {
     projectGroups,
     activeProjectId,
@@ -1123,26 +1126,42 @@ export default function App() {
   const selectedDeliveryAttempts = selectedId
     ? messageDeliveryTrackerRef.current!.snapshot(selectedId)
     : [];
-  const resolveToolCall = useCallback(
-    (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => {
+  const sendToolDecision = useCallback(
+    (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) =>
       backend
         .resolveToolCall(toolId, { optionId, ...(comment ? { comment } : {}), ...(rule ? { rule } : {}) })
-        .catch((error: unknown) => {
-          setAppError(humanErrorMessage(error));
-        });
+        .then(
+          () => true,
+          (error: unknown) => {
+            setAppError(humanErrorMessage(error));
+            return false;
+          },
+        ),
+    [backend],
+  );
+  const resolveToolCall = useCallback(
+    (toolId: string, optionId: string, comment?: string, rule?: { prefix: string }) => {
+      void sendToolDecision(toolId, optionId, comment, rule);
     },
+    [sendToolDecision],
+  );
+  const sendQuestionAnswer = useCallback(
+    (sessionId: string, gateId: string, submission: QuestionSubmission, idempotencyKey: string) =>
+      backend.answerQuestion(sessionId, gateId, submission, idempotencyKey).then(
+        () => true,
+        (error: unknown) => {
+          setAppError(humanErrorMessage(error));
+          return false;
+        },
+      ),
     [backend],
   );
   const answerQuestion = useCallback(
     (gateId: string, submission: QuestionSubmission, idempotencyKey: string) => {
       if (!selectedId) return;
-      backend
-        .answerQuestion(selectedId, gateId, submission, idempotencyKey)
-        .catch((error: unknown) => {
-          setAppError(humanErrorMessage(error));
-        });
+      void sendQuestionAnswer(selectedId, gateId, submission, idempotencyKey);
     },
-    [backend, selectedId],
+    [sendQuestionAnswer, selectedId],
   );
   const transcriptSignalsRef = useRef<TranscriptSignalsCache | null>(null);
   const { pendingApprovals, pendingQuestionCards, repeatedCall } = useMemo(() => {
@@ -1161,12 +1180,13 @@ export default function App() {
     () => waitingCardIds(pendingApprovals, pendingQuestionCards),
     [pendingApprovals, pendingQuestionCards],
   );
-  const { onBrowserCovers, onInspectorCovers, onLauncherCovers } = useCoveringPanels({
+  const { onBrowserCovers, onInspectorCovers, onLauncherCovers, onFilesCovers } = useCoveringPanels({
     sessionId: chatId ?? undefined,
     waiting: waitingCards,
     closeBrowser: () => setBrowserOpen(false),
     closeInspector: () => setInspectorOpen(false),
     closeLauncher: () => setLauncherOpen(false),
+    closeFiles: () => setFilesPane((current) => ({ ...current, open: false })),
     browserHeld: handoffHoldsBrowser(browserHandoff),
   });
   const readArtifact = useCallback(
@@ -1342,7 +1362,7 @@ export default function App() {
   const cancelRun = useCallback(
     async (sessionId: string): Promise<void> => {
       try {
-        await backend.cancelRun(await resolveSessionId(sessionId));
+        await cancelHoldingQueue(sessionId, async () => backend.cancelRun(await resolveSessionId(sessionId)));
       } catch (error) {
         setAppError(humanErrorMessage(error));
         throw error;
@@ -1520,6 +1540,10 @@ export default function App() {
   const loadHandoffTranscript = useCallback(
     (sessionId: string) => backend.getTranscript(sessionId),
     [backend],
+  );
+  const inboxRequests = useMemo(
+    () => ({ read: loadHandoffTranscript, resolveTool: sendToolDecision, answerQuestion: sendQuestionAnswer }),
+    [loadHandoffTranscript, sendToolDecision, sendQuestionAnswer],
   );
 
   const { onHideSession, onDeleteSession } = useSessionRemoval(
@@ -2081,6 +2105,20 @@ export default function App() {
     );
   }
 
+  const delegationStrip = (conductorSessionId: string, placement: "composer" | "terminal" = "composer") =>
+    delegationBoard ? (
+      <DelegationStrip
+        key={`delegation:${conductorSessionId}`}
+        board={delegationBoard}
+        conductorSessionId={conductorSessionId}
+        sessions={sessions}
+        readOnly={viewOnlyDevice}
+        placement={placement}
+        onOpenSession={selectSession}
+        onError={setAppError}
+      />
+    ) : null;
+
   const terminalSessionPanes = mountedTerminals.map((session) => {
     const agentTerminal = runsInTerminal(session) && session.surfaces?.includes("chat") === true;
     const active =
@@ -2094,6 +2132,7 @@ export default function App() {
         key={session.id}
         className="terminal-session-slot"
         data-active={active ? "true" : "false"}
+        data-agent-terminal-slot={agentTerminal ? "true" : undefined}
         aria-hidden={!active}
         inert={!active ? true : undefined}
       >
@@ -2118,16 +2157,21 @@ export default function App() {
             visible={active}
             toasts={active ? renderToasts("pane") : undefined}
             footer={
-              active && session.agentKind === "codex" && !remoteViewOnly ? (
-                <TerminalApprovalDock
-                  sessionId={session.id}
-                  waiting={session.status === "waiting"}
-                  read={loadHandoffTranscript}
-                  onResolveTool={resolveToolCall}
-                  agentName={sessionAgentName(session)}
-                  projectLabel={directoryName(session.workspace)}
-                  sessionTitle={session.title}
-                />
+              active ? (
+                <>
+                  {delegationStrip(session.id, "terminal")}
+                  {session.agentKind === "codex" && !remoteViewOnly ? (
+                    <TerminalApprovalDock
+                      sessionId={session.id}
+                      waiting={session.status === "waiting"}
+                      read={loadHandoffTranscript}
+                      onResolveTool={resolveToolCall}
+                      agentName={sessionAgentName(session)}
+                      projectLabel={directoryName(session.workspace)}
+                      sessionTitle={session.title}
+                    />
+                  ) : null}
+                </>
               ) : undefined
             }
             git={active ? selectedGit : null}
@@ -2154,7 +2198,7 @@ export default function App() {
               !active
                 ? undefined
                 : browserOpen ? (
-                    <ResizableSidePanel kind="browser">
+                    <ResizableSidePanel key="browser" kind="browser">
                       <DeferredBrowserPane
                         initialUrl={browserUrl}
                         machineId={session.machineId}
@@ -2166,18 +2210,20 @@ export default function App() {
                       />
                     </ResizableSidePanel>
                   ) : filesPane.open ? (
-                    <DeferredFileViewerPane
-                      machineId={filesPane.machineId}
-                      machineLabel={filesPane.machineLabel}
-                      {...(sessionFileSource ? { source: sessionFileSource } : {})}
-                      initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, session)}
-                      initialFilePath={filesPane.filePath}
-                      connectionLost={machineConnection.isLost(filesPane.machineId)}
-                      onClose={() => setFilesPane({ open: false })}
-                      {...(panelListOffered ? { onBack: showPanelList } : {})}
-                    />
+                    <ResizableSidePanel key="files" kind="files">
+                      <DeferredFileViewerPane
+                        machineId={filesPane.machineId}
+                        machineLabel={filesPane.machineLabel}
+                        {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                        initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, session)}
+                        initialFilePath={filesPane.filePath}
+                        connectionLost={machineConnection.isLost(filesPane.machineId)}
+                        onClose={() => setFilesPane({ open: false })}
+                        {...(panelListOffered ? { onBack: showPanelList } : {})}
+                      />
+                    </ResizableSidePanel>
                   ) : launcherShown ? (
-                    <ResizableSidePanel kind="launcher">
+                    <ResizableSidePanel key="launcher" kind="launcher">
                       <PanelLauncher {...launcherActions} onClose={closeLauncher} />
                     </ResizableSidePanel>
                   ) : undefined
@@ -2201,6 +2247,7 @@ export default function App() {
             }
           />
         )}
+        {agentTerminal && active ? delegationStrip(session.id, "terminal") : null}
       </div>
     );
   });
@@ -2331,6 +2378,7 @@ export default function App() {
           transcripts={transcripts}
           automations={window.agentControlDesktop?.automations}
           watch={window.agentControlDesktop?.watch}
+          requests={viewOnlyDevice ? undefined : inboxRequests}
           onOpenSession={openInboxSession}
           onClose={openConversation}
         />
@@ -2503,6 +2551,7 @@ export default function App() {
                 {renderToasts("composer")}
                 {agentChat && agentEntry ? (
                   <>
+                  {chatShown ? delegationStrip(agentChat.id) : null}
                   {repeatChip}
                   <ApprovalBanner
                     pending={pendingApprovals}
@@ -2543,6 +2592,7 @@ export default function App() {
                     {...(chatShown ? { onOpen: openSubagentsPanel } : {})}
                   />
                 )}
+                {chatShown ? delegationStrip(selectedSession.id) : null}
                 {selectedSession.liveStatus && (
                   <TurnStatusLine
                     status={selectedSession.liveStatus}
@@ -2778,16 +2828,18 @@ export default function App() {
               </ResizableSidePanel>
             )}
             {filesShown && (
-              <DeferredFileViewerPane
-                machineId={filesPane.machineId}
-                machineLabel={filesPane.machineLabel}
-                {...(sessionFileSource ? { source: sessionFileSource } : {})}
-                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, selectedSession)}
-                initialFilePath={filesPane.filePath}
-                connectionLost={machineConnection.isLost(filesPane.machineId)}
-                onClose={() => setFilesPane({ open: false })}
-                {...(panelListOffered ? { onBack: showPanelList } : {})}
-              />
+              <ResizableSidePanel kind="files" onOverlayChange={onFilesCovers}>
+                <DeferredFileViewerPane
+                  machineId={filesPane.machineId}
+                  machineLabel={filesPane.machineLabel}
+                  {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                  initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, selectedSession)}
+                  initialFilePath={filesPane.filePath}
+                  connectionLost={machineConnection.isLost(filesPane.machineId)}
+                  onClose={() => setFilesPane({ open: false })}
+                  {...(panelListOffered ? { onBack: showPanelList } : {})}
+                />
+              </ResizableSidePanel>
             )}
             {launcherShown && (
               <ResizableSidePanel kind="launcher" onOverlayChange={onLauncherCovers}>

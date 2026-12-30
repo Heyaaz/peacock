@@ -3885,15 +3885,13 @@ fn write_delegation_config(data: &Path, session: &str, content: Option<&str>) ->
 
 #[tauri::command]
 pub async fn terminal_delegation_config(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     session_id: String,
     content: Option<String>,
     read_workspace: Option<String>,
 ) -> Result<Value, String> {
-    if window.label() != "main" {
-        return Err("delegation config is only available to the main window".into());
-    }
+    crate::native_ops::ensure_main_or(&webview, "delegation config is only available to the main window")?;
     let data = crate::native_app_data(&app)?;
     let path = match read_workspace {
         Some(workspace) => Some(write_claude_read_settings(

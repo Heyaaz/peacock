@@ -122,8 +122,9 @@ Each clip is the real app on its built-in sample data.
 - **Live conversations.** Replies stream in with reasoning and every read,
   command and edit as its own card. Mermaid blocks render as diagrams. While a
   turn runs, Enter queues the next message or steers it into the turn (your
-  choice in Settings). Queued messages can be reordered or removed, and Esc
-  stops the turn.
+  choice in Settings). Queued messages can be reordered or removed. Esc closes
+  an open list or menu first, then stops the turn, and messages still queued
+  stay on hold until you send or discard them.
 - **Questions and plan approvals.** When GJC asks (a deep interview, a ralplan
   approval) or omp does, the choices appear as a card above the composer. Press
   1–9 or type your own answer.
@@ -247,7 +248,8 @@ keeps opening GJC.
 2. Type a request and press **Enter**. Drop files in to send them as local
    paths; images go to the model as images.
 3. While it runs, keep typing to queue the next request (or steer it in, if
-   you set Enter to steer), or press **Esc** to stop.
+   you set Enter to steer), or press **Esc** to stop. Queued requests stay on
+   hold after a stop.
 4. Answer question cards with **1–9**, then **Enter**.
 5. Ask a side question with **⌘⇧B** without stopping the run.
 
@@ -263,7 +265,7 @@ keeps opening GJC.
 | `⌘⇧B` | Side chat |
 | `Tab` | Accept the suggested next message (GJC) |
 | `Shift+Tab` | Cycle effort |
-| `Esc` | Stop the current run |
+| `Esc` | Close an open list or menu, otherwise stop the current run |
 
 ## Documentation
 

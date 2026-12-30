@@ -78,6 +78,7 @@ function parseEntry(value: unknown): PendingRequest | undefined {
     images,
     files: [],
     ...(blocked ? { blocked: true } : {}),
+    ...(entry.held === true ? { held: true } : {}),
     ...(missingAttachments.length > 0 ? { missingAttachments } : {}),
   };
 }
@@ -99,6 +100,7 @@ function storableEntries(pending: readonly PendingRequest[], includeImages: bool
       mode: entry.mode,
       label: entry.label,
       ...(blocked ? { blocked: true } : {}),
+      ...(entry.held ? { held: true } : {}),
       ...(images.length > 0 ? { images } : {}),
       ...(missing.length > 0 ? { missingAttachments: unique(missing) } : {}),
     };

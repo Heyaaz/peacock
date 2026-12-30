@@ -344,24 +344,20 @@ fn server(app: &AppHandle) -> Result<Arc<Server>, String> {
     Ok(started)
 }
 
-fn main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
-        Ok(())
-    } else {
-        Err("delegation commands are only available to the main window".into())
-    }
+fn main_only(webview: &tauri::Webview) -> Result<(), String> {
+    crate::native_ops::ensure_main_or(webview, "delegation commands are only available to the main window")
 }
 
 #[tauri::command]
-pub async fn delegate_start(window: tauri::WebviewWindow, app: AppHandle) -> Result<Value, String> {
-    main_only(&window)?;
+pub async fn delegate_start(webview: tauri::Webview, app: AppHandle) -> Result<Value, String> {
+    main_only(&webview)?;
     let server = server(&app)?;
     Ok(json!({"socketPath": server.socket.to_string_lossy()}))
 }
 
 #[tauri::command]
-pub async fn delegate_issue(window: tauri::WebviewWindow, app: AppHandle, session_id: String) -> Result<Value, String> {
-    main_only(&window)?;
+pub async fn delegate_issue(webview: tauri::Webview, app: AppHandle, session_id: String) -> Result<Value, String> {
+    main_only(&webview)?;
     let server = server(&app)?;
     let token_file = lock(&server.tokens).issue(&session_id)?;
     let command = std::env::current_exe().map_err(|error| format!("executable path: {error}"))?;
@@ -376,8 +372,8 @@ pub async fn delegate_issue(window: tauri::WebviewWindow, app: AppHandle, sessio
 }
 
 #[tauri::command]
-pub async fn delegate_revoke(window: tauri::WebviewWindow, app: AppHandle, session_id: String) -> Result<(), String> {
-    main_only(&window)?;
+pub async fn delegate_revoke(webview: tauri::Webview, app: AppHandle, session_id: String) -> Result<(), String> {
+    main_only(&webview)?;
     let server = server(&app)?;
     let revoked = lock(&server.tokens).revoke(&session_id);
     revoked
@@ -395,8 +391,8 @@ fn antigravity_tool_permission(settings: &Path) -> Result<Option<String>, String
 }
 
 #[tauri::command]
-pub async fn delegate_antigravity_tool_permission(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
-    main_only(&window)?;
+pub async fn delegate_antigravity_tool_permission(webview: tauri::Webview) -> Result<Option<String>, String> {
+    main_only(&webview)?;
     match std::env::var_os("HOME") {
         Some(home) => antigravity_tool_permission(&Path::new(&home).join(".gemini/antigravity-cli/settings.json")),
         None => Ok(None),
@@ -404,8 +400,8 @@ pub async fn delegate_antigravity_tool_permission(window: tauri::WebviewWindow) 
 }
 
 #[tauri::command]
-pub async fn delegate_reply(window: tauri::WebviewWindow, channel: u64, response: Value) -> Result<(), String> {
-    main_only(&window)?;
+pub async fn delegate_reply(webview: tauri::Webview, channel: u64, response: Value) -> Result<(), String> {
+    main_only(&webview)?;
     let server = lock(&SERVER).clone();
     match server {
         Some(server) => server.reply(channel, response),
@@ -563,8 +559,8 @@ fn empty_worktree_trash(home: &Path) {
 }
 
 #[tauri::command]
-pub async fn delegate_worktree_trash_empty(window: tauri::WebviewWindow, repositories: Vec<String>) -> Result<(), String> {
-    main_only(&window)?;
+pub async fn delegate_worktree_trash_empty(webview: tauri::Webview, repositories: Vec<String>) -> Result<(), String> {
+    main_only(&webview)?;
     let homes = repositories.iter().filter_map(|repository| worktree_home(Path::new(repository))).collect::<Vec<_>>();
     thread::spawn(move || homes.iter().for_each(|home| empty_worktree_trash(home)));
     Ok(())
@@ -576,8 +572,8 @@ fn worktree_home(repository: &Path) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn delegate_worktree_discard(window: tauri::WebviewWindow, workspace: String) -> Result<(), String> {
-    main_only(&window)?;
+pub async fn delegate_worktree_discard(webview: tauri::Webview, workspace: String) -> Result<(), String> {
+    main_only(&webview)?;
     let aside = set_worktree_aside(Path::new(&workspace))?;
     if let Some(home) = aside.parent().map(Path::to_path_buf) {
         thread::spawn(move || empty_worktree_trash(&home));
@@ -597,21 +593,21 @@ fn discard_answer(data: &Path, name: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn delegate_snapshot(window: tauri::WebviewWindow, workspace: String, id: String) -> Result<Value, String> {
-    main_only(&window)?;
+pub async fn delegate_snapshot(webview: tauri::Webview, workspace: String, id: String) -> Result<Value, String> {
+    main_only(&webview)?;
     let commit = snapshot_commit(Path::new(&workspace), &id).await?;
     Ok(json!({ "commit": commit }))
 }
 
 #[tauri::command]
-pub async fn delegate_snapshot_delete(window: tauri::WebviewWindow, repository: String, id: String) -> Result<(), String> {
-    main_only(&window)?;
+pub async fn delegate_snapshot_delete(webview: tauri::Webview, repository: String, id: String) -> Result<(), String> {
+    main_only(&webview)?;
     drop_snapshot(Path::new(&repository), &id).await
 }
 
 #[tauri::command]
-pub async fn delegate_discard_answer(window: tauri::WebviewWindow, app: AppHandle, name: String) -> Result<(), String> {
-    main_only(&window)?;
+pub async fn delegate_discard_answer(webview: tauri::Webview, app: AppHandle, name: String) -> Result<(), String> {
+    main_only(&webview)?;
     discard_answer(&crate::native_app_data(&app)?, &name)
 }
 

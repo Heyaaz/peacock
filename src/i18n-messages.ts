@@ -519,6 +519,13 @@ export const MESSAGES: Readonly<Record<string, string>> = {
     "It may already have been processed. Check the conversation, then restore it to the composer.",
   "이미 처리됐을 수 있습니다. 대화 기록을 확인한 뒤 항목을 꺼내거나 버리세요.":
     "It may already have been processed. Check the conversation, then restore or discard the item.",
+  보류: "On hold",
+  "폴더는 첨부할 수 없습니다.": "Folders can't be attached.",
+  "심볼릭 링크는 첨부할 수 없습니다.": "Symbolic links can't be attached.",
+  "빈 파일은 첨부할 수 없습니다.": "Empty files can't be attached.",
+  "터미널 채팅에는 이미지만 첨부할 수 있습니다.": "Only images can be attached to terminal chat.",
+  "중지해서 보류했습니다. 보내거나 버릴 때까지 그대로 둡니다.":
+    "Held because you stopped the run. They stay here until you send or discard them.",
   "이미지 첨부": "Attach image",
   "이미지는 메시지당 최대 6장까지 첨부할 수 있습니다":
     "You can attach up to 6 images per message.",
@@ -1639,6 +1646,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "패널 폭 조절": "Resize panel",
   "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the panel. Double-click to restore the default width.",
+  "파일 목록 높이 조절": "Resize file list",
+  "드래그해서 파일 목록 높이를 조절합니다. 더블클릭하면 기본 높이로 돌아갑니다.":
+    "Drag to resize the file list. Double-click to restore the default height.",
 
   "사이드바 접기·펼치기": "Collapse or expand sidebar",
   "사이드바 접기": "Collapse sidebar",
@@ -2122,4 +2132,37 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "첫 메시지를 보내지 못했습니다. 채팅 입력창에 남겨 두었습니다.": "The first message was not sent. It is kept in the chat input.",
   "첫 메시지가 전송됐는지 확인할 수 없습니다. 터미널과 채팅 입력창을 확인해 주세요.":
     "It is unclear whether the first message was sent. Check the terminal and the chat input.",
+  "위임 현황": "Delegated workers",
+  "워커 {0}": "Workers: {0}",
+  "확인 필요 {0}": "{0} waiting for you",
+  "확정 불가 {0}": "{0} unconfirmed",
+  "실행 중 {0}": "{0} running",
+  "전달 중": "Sending",
+  "중단 중": "Stopping",
+  중단됨: "Stopped",
+  "중단됨 {0}": "{0} stopped",
+  "확정 불가": "Unconfirmed",
+  "{0} 중단": "Stop {0}",
+  "워커 세션 열기": "Open the worker session",
+  "사용량 한도를 넘어 멈췄습니다": "Stopped after reaching the usage limit",
+  "작업 중 오류가 났습니다": "The task failed with an error",
+  "작업 중 오류가 났습니다: {0}": "The task failed with an error: {0}",
+  "워커 프로세스가 종료됐습니다 (코드 {0})": "The worker process exited (code {0})",
+  "워커 프로세스가 종료됐습니다": "The worker process exited",
+  "워커 프로세스가 강제로 종료됐습니다": "The worker process was killed",
+  "워커 세션이 삭제됐습니다": "The worker session was deleted",
+  "답 없이 끝났습니다": "Finished without an answer",
+  "작업을 전달하지 못했습니다: {0}": "Could not send the task: {0}",
+  "워커를 시작하지 못했습니다: {0}": "Could not start the worker: {0}",
+  "워커가 승인이나 답을 기다립니다": "The worker is waiting for an approval or an answer",
+  "사용자가 워커를 멈췄습니다": "You stopped the worker",
+  "워커 세션의 중단을 확인하지 못했습니다": "Could not confirm that the worker session stopped",
+  "앱이 다시 시작되어 이 위임의 결과를 확인하지 못했습니다":
+    "The app restarted, so this delegation's result could not be checked",
+  "앱이 다시 시작되어 작업이 전달됐는지 확인하지 못했습니다":
+    "The app restarted, so it is unclear whether the task was sent",
+  "요청을 읽는 중…": "Reading the request…",
+  "이 요청은 세션에서 답해야 합니다.": "Answer this request in the session.",
+  "내용이 길어 세션에서 확인해야 합니다.": "This is too long to show here. Check it in the session.",
+  "세션 열기": "Open session",
 };

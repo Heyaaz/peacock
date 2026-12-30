@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptPageRequest } from "../../shared/agent-contract";
 import { selectTranscriptPage } from "../../shared/transcript-page";
 import type { AgentEvent, AgentSession, TranscriptItem } from "../backend/types";
-import { composerSnapshots } from "./composer-session";
+import { composerQueue, composerSnapshots, heldComposerRequest, saveComposerQueue } from "./composer-session";
 
 const composer = vi.hoisted(() => ({ steered: 0, hasInput: true }));
 
@@ -223,6 +223,19 @@ describe("the repeated-call chip in the shell", () => {
 
     await act(async () => stop!.click());
     expect(server.cancelRun).toHaveBeenCalledWith("s-1");
+  });
+
+  it("puts queued messages on hold before the stop reaches the agent", async () => {
+    await mount();
+    saveComposerQueue("s-1", [heldComposerRequest("다음 일", [], [])]);
+    let heldAtCancel: unknown;
+    server.cancelRun.mockImplementation(async () => {
+      heldAtCancel = composerQueue("s-1")[0]?.held;
+      return undefined;
+    });
+    await act(async () => chip()!.querySelector<HTMLButtonElement>("button")!.click());
+    expect(heldAtCancel).toBe(true);
+    expect(composerQueue("s-1").map((entry) => [entry.text, entry.held])).toEqual([["다음 일", true]]);
   });
 
   const steerButton = (): HTMLButtonElement =>

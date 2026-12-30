@@ -56,6 +56,10 @@ export const DELEGATION_AGY_AUTO_READ_NOTE =
 export const DELEGATION_SNAPSHOT_NOTE =
   "커밋하지 않은 변경까지 snapshot 커밋에 담겨 있으니 snapshotDiff로 확인하고 가져오세요";
 export const DELEGATION_SNAPSHOT_FAILED_NOTE = "스냅샷을 만들지 못했으니 워커 worktree에서 직접 확인하세요";
+export const DELEGATION_PARTIAL_NOTE = "완료되지 않은 답입니다. 그대로 결론으로 쓰지 말고 확인하세요";
+export const DELEGATION_NO_ANSWER_NOTE = "끝나기 전까지 받은 답이 없습니다";
+export const DELEGATION_UNREAD_NOTE = "답을 읽지 못했습니다. 워커 세션이 남아 있으면 거기서 확인하세요";
+export const DELEGATION_USER_CANCELLED_NOTE = "사용자가 이 워커를 중단했습니다";
 export const DELEGATION_CODEX_RULES_NOTE = "Codex 규칙으로 허용한 명령은 읽기 전용에서도 실행됩니다";
 
 export interface DelegationPermission {
@@ -179,10 +183,14 @@ export interface DelegationRecord {
   answer?: string;
   answerTruncated?: boolean;
   answerFile?: string;
+  answerPartial?: boolean;
+  answerUnread?: boolean;
+  ending?: DelegationPendingEnding;
   changedFiles?: string[];
   attention?: string;
   notice?: string;
   userIntervened?: boolean;
+  userCancelled?: boolean;
   seq: number;
   reportedSeq: number;
   wake?: DelegationWakeMark;
@@ -192,27 +200,40 @@ export interface DelegationRecord {
   worktreeGone?: boolean;
 }
 
+export interface DelegationRemains {
+  unread?: boolean;
+  answer?: string;
+  truncated?: boolean;
+  answerFile?: string;
+  changedFiles?: string[];
+  snapshot?: string;
+  snapshotError?: string;
+}
+
+export type DelegationEnding =
+  | { type: "failed"; reason: string; remains?: DelegationRemains }
+  | { type: "cancelled"; remains?: DelegationRemains }
+  | { type: "unknown"; reason: string; remains?: DelegationRemains }
+  | { type: "stop_unconfirmed"; reason: string; afterFailure?: boolean; remains?: DelegationRemains };
+
+export interface DelegationPendingEnding {
+  type: DelegationEnding["type"];
+  reason?: string;
+  afterFailure?: boolean;
+  notice?: string;
+  turns?: number;
+}
+
 export type DelegationEvent =
+  | DelegationEnding
   | { type: "workspace"; workspace: string; branch?: string; baseCommit?: string; repository?: string }
   | { type: "session"; sessionId: string }
   | { type: "submitted" }
   | { type: "working" }
   | { type: "needs_user"; summary: string; stopped?: boolean }
   | { type: "resumed" }
-  | {
-      type: "answered";
-      answer: string;
-      truncated?: boolean;
-      answerFile?: string;
-      changedFiles?: string[];
-      snapshot?: string;
-      snapshotError?: string;
-    }
-  | { type: "failed"; reason: string }
-  | { type: "cancel_requested" }
-  | { type: "cancelled" }
-  | { type: "unknown"; reason: string }
-  | { type: "stop_unconfirmed"; reason: string; afterFailure?: boolean }
+  | ({ type: "answered"; answer: string } & DelegationRemains)
+  | { type: "cancel_requested"; byUser?: boolean }
   | { type: "stop_confirmed" }
   | { type: "user_message" };
 
@@ -242,7 +263,31 @@ function settle(
   delete next.resumeState;
   delete next.attention;
   delete next.stopped;
+  delete next.ending;
   return next;
+}
+
+function changesPatch({ changedFiles, snapshot, snapshotError }: DelegationRemains): Partial<DelegationRecord> {
+  return {
+    ...(changedFiles ? { changedFiles } : {}),
+    ...(snapshot ? { snapshot } : {}),
+    ...(snapshotError ? { snapshotError: clip(snapshotError, DELEGATION_LIMITS.reasonLength) } : {}),
+  };
+}
+
+function answerPatch({ answer, truncated, answerFile }: DelegationRemains): Partial<DelegationRecord> {
+  if (!answer?.trim()) return {};
+  return {
+    answer,
+    ...(truncated ? { answerTruncated: true } : {}),
+    ...(answerFile ? { answerFile } : {}),
+  };
+}
+
+function remainsPatch(remains: DelegationRemains = {}): Partial<DelegationRecord> {
+  const answer = answerPatch(remains);
+  const unread = remains.unread ? { answerUnread: true } : {};
+  return { ...answer, ...(answer.answer === undefined ? unread : { answerPartial: true }), ...changesPatch(remains) };
 }
 
 export function holdsDelegationSlot(record: DelegationRecord): boolean {
@@ -301,8 +346,17 @@ export function applyDelegationEvent(
         reason: clip(`${record.reason}. ${event.reason}`, DELEGATION_LIMITS.reasonLength),
         updatedAt: at,
       };
-    if (record.state === "completed" || record.state === "failed" || record.unconfirmed) return record;
+    if (record.state === "completed" || record.state === "failed" || record.state === "unknown") return record;
+    if (record.state === "cancelled")
+      return {
+        ...record,
+        state: "unknown",
+        unconfirmed: true,
+        reason: clip(event.reason, DELEGATION_LIMITS.reasonLength),
+        updatedAt: at,
+      };
     return settle(record, "unknown", at, {
+      ...remainsPatch(event.remains),
       reason: clip(event.reason, DELEGATION_LIMITS.reasonLength),
       unconfirmed: true,
     });
@@ -355,41 +409,46 @@ export function applyDelegationEvent(
         record.state === "running" ||
         (record.state === "needs_user" && record.resumeState !== "starting");
       if (!submitted) return record;
-      const changed = event.changedFiles ? { changedFiles: event.changedFiles } : {};
-      if (!event.answer.trim()) return settle(record, "failed", at, { reason: "no_answer", ...changed });
-      return settle(record, "completed", at, {
-        answer: event.answer,
-        ...(event.truncated ? { answerTruncated: true } : {}),
-        ...(event.answerFile ? { answerFile: event.answerFile } : {}),
-        ...(event.snapshot ? { snapshot: event.snapshot } : {}),
-        ...(event.snapshotError
-          ? { snapshotError: clip(event.snapshotError, DELEGATION_LIMITS.reasonLength) }
-          : {}),
-        ...changed,
-      });
+      if (!event.answer.trim()) return settle(record, "failed", at, { reason: "no_answer", ...changesPatch(event) });
+      return settle(record, "completed", at, { ...answerPatch(event), ...changesPatch(event) });
     }
     case "failed":
       return cancelling
-        ? settle(record, "cancelled", at)
-        : settle(record, "failed", at, { reason: clip(event.reason, DELEGATION_LIMITS.reasonLength) });
+        ? settle(record, "cancelled", at, remainsPatch(event.remains))
+        : settle(record, "failed", at, {
+            ...remainsPatch(event.remains),
+            reason: clip(event.reason, DELEGATION_LIMITS.reasonLength),
+          });
     case "cancel_requested": {
       if (cancelling) return record;
-      const next: DelegationRecord = { ...record, state: "cancelling", updatedAt: at, activityAt: at };
+      const next: DelegationRecord = {
+        ...record,
+        ...(event.byUser ? { userCancelled: true } : {}),
+        state: "cancelling",
+        updatedAt: at,
+        activityAt: at,
+      };
       delete next.resumeState;
       delete next.attention;
       delete next.stopped;
       return next;
     }
     case "cancelled":
-      return cancelling ? settle(record, "cancelled", at) : record;
+      return cancelling ? settle(record, "cancelled", at, remainsPatch(event.remains)) : record;
     case "unknown":
-      return settle(record, "unknown", at, { reason: clip(event.reason, DELEGATION_LIMITS.reasonLength) });
+      return settle(record, "unknown", at, {
+        ...remainsPatch(event.remains),
+        reason: clip(event.reason, DELEGATION_LIMITS.reasonLength),
+      });
   }
 }
 
 export function isDelegationUnreceived(record: DelegationRecord): boolean {
   return (
-    (record.state === "completed" || record.state === "failed" || record.state === "unknown") &&
+    (record.state === "completed" ||
+      record.state === "failed" ||
+      record.state === "unknown" ||
+      (record.state === "cancelled" && record.userCancelled === true)) &&
     record.seq > record.reportedSeq
   );
 }
@@ -551,6 +610,19 @@ export function turnAnswer(
   return { text: "", closed: false, userMessages };
 }
 
+const NOTICE_TEXT_LENGTH = 300;
+
+export function partialAnswer(items: readonly TranscriptItem[], notice?: string): string {
+  const omitted = notice?.trim();
+  return items
+    .flatMap((item) => {
+      if (item.kind !== "message" || item.role !== "assistant") return [];
+      const said = item.content.trim();
+      return !said || said === omitted || said.slice(0, NOTICE_TEXT_LENGTH) === omitted ? [] : [item.content];
+    })
+    .join("\n\n");
+}
+
 export interface DelegationView {
   id: string;
   agent: DelegationAgent;
@@ -561,6 +633,7 @@ export interface DelegationView {
   answer?: string;
   answerTruncated: boolean;
   answerFile?: string;
+  answerPartial?: boolean;
   workspace?: string;
   branch?: string;
   changedFiles?: string[];
@@ -578,7 +651,13 @@ export interface DelegationView {
 }
 
 export function delegationNote(record: DelegationRecord): string | undefined {
+  const unfinished = isDelegationSettled(record.state) && record.state !== "completed";
   const notes = [
+    ...(record.answerPartial ? [DELEGATION_PARTIAL_NOTE] : []),
+    ...(unfinished && !record.answer
+      ? [record.answerUnread ? DELEGATION_UNREAD_NOTE : DELEGATION_NO_ANSWER_NOTE]
+      : []),
+    ...(record.userCancelled ? [DELEGATION_USER_CANCELLED_NOTE] : []),
     ...(record.access === "write" ? [DELEGATION_WRITE_NOTE, DELEGATION_MERGE_NOTE] : []),
     ...(record.snapshot ? [DELEGATION_SNAPSHOT_NOTE] : []),
     ...(record.snapshotError ? [DELEGATION_SNAPSHOT_FAILED_NOTE] : []),
@@ -601,6 +680,7 @@ export function delegationView(record: DelegationRecord, now: number): Delegatio
     ...(record.answer !== undefined ? { answer: record.answer } : {}),
     answerTruncated: record.answerTruncated === true,
     ...(record.answerFile ? { answerFile: record.answerFile } : {}),
+    ...(record.answerPartial ? { answerPartial: true } : {}),
     ...(record.workspace ? { workspace: record.workspace } : {}),
     ...(record.branch ? { branch: record.branch } : {}),
     ...(record.changedFiles ? { changedFiles: record.changedFiles.slice(0, DELEGATION_LIMITS.viewChangedFiles) } : {}),
@@ -640,6 +720,20 @@ const OPTIONAL_STRINGS = [
   "attention",
   "notice",
 ] as const;
+
+function parsePendingEnding(value: unknown): DelegationPendingEnding | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { type, reason, afterFailure, notice, turns } = value as Record<string, unknown>;
+  if (type !== "failed" && type !== "cancelled" && type !== "unknown" && type !== "stop_unconfirmed") return undefined;
+  if (type !== "cancelled" && typeof reason !== "string") return undefined;
+  return {
+    type,
+    ...(typeof reason === "string" ? { reason } : {}),
+    ...(afterFailure === true ? { afterFailure } : {}),
+    ...(typeof notice === "string" ? { notice } : {}),
+    ...(typeof turns === "number" && Number.isInteger(turns) && turns > 0 ? { turns } : {}),
+  };
+}
 
 export function parseDelegationRecord(value: unknown): DelegationRecord | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -700,7 +794,12 @@ export function parseDelegationRecord(value: unknown): DelegationRecord | undefi
   if (Array.isArray(changedFiles))
     record.changedFiles = changedFiles.filter((entry): entry is string => typeof entry === "string");
   if (source.answerTruncated === true) record.answerTruncated = true;
+  if (source.answerPartial === true) record.answerPartial = true;
+  if (source.answerUnread === true) record.answerUnread = true;
+  const ending = isDelegationSettled(record.state) ? undefined : parsePendingEnding(source.ending);
+  if (ending) record.ending = ending;
   if (source.userIntervened === true) record.userIntervened = true;
+  if (source.userCancelled === true) record.userCancelled = true;
   const wake = source.wake;
   if (wake === "sending" || wake === "sent" || wake === "uncertain" || wake === "failed") record.wake = wake;
   const attempts = count("wakeAttempts");

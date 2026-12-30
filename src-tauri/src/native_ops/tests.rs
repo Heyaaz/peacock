@@ -1,4 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use super::dropped::*;
+use super::export::*;
 use super::git::*;
 use super::link_preview::*;
 use super::onboarding::*;
@@ -7,20 +9,126 @@ use super::usage::*;
 use super::workspace::*;
 use super::*;
 
-    #[tokio::test]
-    async fn reads_a_dropped_png_payload() {
-        let dir = std::env::temp_dir().join(format!("themis-dropped-image-{}", std::process::id()));
+    fn drop_of(paths: &[&Path]) -> tauri::WebviewEvent {
+        tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop {
+            paths: paths.iter().map(|path| path.to_path_buf()).collect(),
+            position: tauri::PhysicalPosition::new(0.0, 0.0),
+        })
+    }
+
+    async fn read(dropped: &DroppedPaths, path: &Path) -> Result<Value, String> {
+        native_read_dropped_file_impl(dropped, path.to_string_lossy().into_owned()).await
+    }
+
+    fn drop_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("themis-dropped-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("shot.png");
-        fs::write(&path, [137, 80, 78, 71]).unwrap();
-        let value = native_read_dropped_image_impl(path.to_string_lossy().into_owned()).await.unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn reads_only_the_files_the_main_webview_received_and_each_once() {
+        let dir = drop_dir("once");
+        let png = dir.join("shot.png");
+        fs::write(&png, [137, 80, 78, 71]).unwrap();
+        let note = dir.join("note.txt");
+        fs::write(&note, b"hello").unwrap();
+        let dropped = DroppedPaths::default();
+        assert_eq!(read(&dropped, &note).await.unwrap_err(), "not-dropped");
+        dropped.record("main", &drop_of(&[&png, &note]));
+        let value = read(&dropped, &png).await.unwrap();
         assert_eq!(value["name"], "shot.png");
         assert_eq!(value["mimeType"], "image/png");
         assert_eq!(value["data"], "iVBORw==");
-        let text = dir.join("note.txt");
-        fs::write(&text, b"hello").unwrap();
-        assert!(native_read_dropped_image_impl(text.to_string_lossy().into_owned()).await.is_err());
+        assert_eq!(read(&dropped, &png).await.unwrap_err(), "not-dropped");
+        let text = read(&dropped, &note).await.unwrap();
+        assert_eq!(text["mimeType"], "text/plain");
+        assert_eq!(text["data"], "aGVsbG8=");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn other_webviews_and_hovering_grant_nothing_and_a_new_drop_replaces_the_last() {
+        let dir = drop_dir("replace");
+        let first = dir.join("first.txt");
+        fs::write(&first, b"a").unwrap();
+        let second = dir.join("second.txt");
+        fs::write(&second, b"b").unwrap();
+        let dropped = DroppedPaths::default();
+        dropped.record("browser-1", &drop_of(&[&first]));
+        dropped.record(
+            "main",
+            &tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Enter {
+                paths: vec![first.clone()],
+                position: tauri::PhysicalPosition::new(0.0, 0.0),
+            }),
+        );
+        assert_eq!(read(&dropped, &first).await.unwrap_err(), "not-dropped");
+        dropped.record("main", &drop_of(&[&first]));
+        dropped.record("main", &drop_of(&[&second]));
+        assert_eq!(read(&dropped, &first).await.unwrap_err(), "not-dropped");
+        assert!(read(&dropped, &second).await.is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_folders_links_empty_and_oversized_files_say_why() {
+        use std::os::unix::fs::symlink;
+        let dir = drop_dir("refused");
+        let target = dir.join("real.png");
+        fs::write(&target, [137, 80, 78, 71]).unwrap();
+        let link = dir.join("link.png");
+        symlink(&target, &link).unwrap();
+        let folder = dir.join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        let empty = dir.join("empty.txt");
+        fs::write(&empty, b"").unwrap();
+        let sized = |name: &str, bytes: u64| {
+            let path = dir.join(name);
+            fs::File::create(&path).unwrap().set_len(bytes).unwrap();
+            path
+        };
+        let big_image = sized("big.png", 10 * 1024 * 1024 + 1);
+        let big_file = sized("big.bin", 25 * 1024 * 1024 + 1);
+        let full_file = sized("full.bin", 25 * 1024 * 1024);
+        let missing = dir.join("missing.txt");
+        let relative = PathBuf::from("relative.png");
+        let dropped = DroppedPaths::default();
+        dropped.record(
+            "main",
+            &drop_of(&[&link, &folder, &empty, &big_image, &big_file, &full_file, &missing, &relative]),
+        );
+        for (path, reason) in [
+            (&link, "symlink"),
+            (&folder, "folder"),
+            (&empty, "empty"),
+            (&big_image, "too-large"),
+            (&big_file, "too-large"),
+            (&missing, "unreadable"),
+            (&relative, "unreadable"),
+        ] {
+            assert_eq!(read(&dropped, path).await.unwrap_err(), reason, "{}", path.display());
+        }
+        assert_eq!(read(&dropped, &full_file).await.unwrap()["mimeType"], "application/octet-stream");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_csv_names_lose_separators_and_control_characters() {
+        assert_eq!(csv_file_name("themis-usage-model.csv"), "themis-usage-model.csv");
+        assert_eq!(csv_file_name("../../etc/pass\nwd"), "-..-etc-passwd.csv");
+        assert_eq!(csv_file_name("a\\b:c.CSV"), "a-b-c.csv");
+        assert_eq!(csv_file_name("  .hidden\u{7f} "), "hidden.csv");
+        assert_eq!(csv_file_name("\n"), "usage.csv");
+        assert_eq!(csv_file_name(&"x".repeat(500)).len(), 124);
+    }
+
+    #[test]
+    fn saved_csv_content_is_capped() {
+        assert!(csv_within_limit(&"a".repeat(CSV_SAVE_MAX_BYTES)).is_ok());
+        assert!(csv_within_limit(&"a".repeat(CSV_SAVE_MAX_BYTES + 1)).is_err());
     }
 
     #[test]
@@ -1460,20 +1568,4 @@ use super::*;
         assert_eq!(SingleFlight::acquire(&FLAG, "busy").unwrap_err(), "busy");
         drop(first);
         assert!(SingleFlight::acquire(&FLAG, "busy").is_ok());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn dropped_image_rejects_symlinks() {
-        use std::os::unix::fs::symlink;
-        let dir = std::env::temp_dir().join(format!("themis-dropped-symlink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("real.png");
-        fs::write(&target, [137, 80, 78, 71]).unwrap();
-        let link = dir.join("link.png");
-        symlink(&target, &link).unwrap();
-        assert!(native_read_dropped_image_impl(link.to_string_lossy().into_owned()).await.is_err());
-        assert!(native_read_dropped_image_impl("relative.png".into()).await.is_err());
-        let _ = fs::remove_dir_all(&dir);
     }

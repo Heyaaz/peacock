@@ -1,15 +1,15 @@
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 use tokio::process::Command;
 
 #[tauri::command]
 pub async fn native_onboarding_gjc_models(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     executable: Option<String>,
 ) -> Result<String, String> {
-    crate::native_ops::ensure_main(&window)?;
+    crate::native_ops::ensure_main(&webview)?;
     let _ = executable;
     let path = crate::host_exec::resolve_gjc_for(&app)
         .map_err(|_| "GJC is not installed".to_string())?;

@@ -1082,6 +1082,7 @@ export interface DelegationBoard {
   onChanged(listener: (records: DelegationRecord[]) => void): () => void;
   autoWake(conductorSessionId: string): boolean;
   setAutoWake(conductorSessionId: string, enabled: boolean): Promise<void>;
+  cancelWorker?(delegationId: string): Promise<void>;
 }
 
 export interface SessionDelegation {

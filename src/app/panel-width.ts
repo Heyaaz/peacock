@@ -9,7 +9,7 @@
  * position is not one: `widthFromPointer` divides the movement by the zoom.
  */
 
-export type SidePanelKind = "browser" | "inspector" | "launcher";
+export type SidePanelKind = "browser" | "inspector" | "launcher" | "files";
 
 export const MIN_MAIN_WIDTH = 400;
 export const MIN_PANEL_WIDTH = 320;
@@ -20,6 +20,7 @@ export const DEFAULT_PANEL_WIDTH: Readonly<Record<SidePanelKind, number>> = {
   browser: 440,
   inspector: MIN_PANEL_WIDTH,
   launcher: 360,
+  files: 440,
 };
 
 export function panelFitsBeside(room: number | undefined): boolean {

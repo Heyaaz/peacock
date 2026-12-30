@@ -28,6 +28,7 @@ export function toRemoteDelegation(record: DelegationRecord): DelegationRecord {
     ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
     ...(record.settledAt === undefined ? {} : { settledAt: record.settledAt }),
     ...(record.userIntervened ? { userIntervened: true } : {}),
+    ...(record.userCancelled ? { userCancelled: true } : {}),
     ...remoteAttention(record.state, record.attention),
   };
 }

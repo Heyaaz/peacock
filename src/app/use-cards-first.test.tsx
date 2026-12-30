@@ -145,7 +145,7 @@ describe("closing the panel that covers the conversation", () => {
 
 describe("the side panels that cover the conversation, with a card arriving", () => {
   let root: Root | undefined;
-  let controls: { openBrowser(): void; openInspector(): void; openLauncher(): void };
+  let controls: { openBrowser(): void; openInspector(): void; openLauncher(): void; openFiles(): void };
   let clientWidth: PropertyDescriptor | undefined;
 
   beforeEach(() => {
@@ -164,12 +164,14 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     const [browser, setBrowser] = useState(true);
     const [inspector, setInspector] = useState(true);
     const [launcher, setLauncher] = useState(false);
-    const { onBrowserCovers, onInspectorCovers, onLauncherCovers } = useCoveringPanels({
+    const [files, setFiles] = useState(false);
+    const { onBrowserCovers, onInspectorCovers, onLauncherCovers, onFilesCovers } = useCoveringPanels({
       sessionId: "s",
       waiting,
       closeBrowser: () => setBrowser(false),
       closeInspector: () => setInspector(false),
       closeLauncher: () => setLauncher(false),
+      closeFiles: () => setFiles(false),
       browserHeld: held,
     });
     useEffect(() => {
@@ -177,6 +179,7 @@ describe("the side panels that cover the conversation, with a card arriving", ()
         openBrowser: () => setBrowser(true),
         openInspector: () => setInspector(true),
         openLauncher: () => setLauncher(true),
+        openFiles: () => setFiles(true),
       };
     });
     return (
@@ -194,6 +197,11 @@ describe("the side panels that cover the conversation, with a card arriving", ()
         {launcher && (
           <ResizableSidePanel kind="launcher" onOverlayChange={onLauncherCovers}>
             <i className="launcher" />
+          </ResizableSidePanel>
+        )}
+        {files && (
+          <ResizableSidePanel kind="files" onOverlayChange={onFilesCovers}>
+            <i className="files" />
           </ResizableSidePanel>
         )}
       </div>
@@ -286,6 +294,20 @@ describe("the side panels that cover the conversation, with a card arriving", ()
     expect(open()).toEqual(["launcher"]);
     await render(["approval:a", "question:q"]);
     expect(open()).toEqual([]);
+  });
+
+  it("closes the file viewer too when it covers the conversation, and leaves it alone beside it", async () => {
+    const narrow = await mount(700);
+    await narrow.render(["approval:a"]);
+    await act(async () => controls.openFiles());
+    expect(narrow.open()).toEqual(["files"]);
+    await narrow.render(["approval:a", "question:q"]);
+    expect(narrow.open()).toEqual([]);
+    act(() => root?.unmount());
+    const wide = await mount(1600);
+    await act(async () => controls.openFiles());
+    await wide.render(["approval:a"]);
+    expect(wide.open()).toContain("files");
   });
 
   it("leaves the list of panels alone when there is room for the conversation beside it", async () => {

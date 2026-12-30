@@ -3,7 +3,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::{AppHandle, WebviewWindow};
+use crate::native_ops::ensure_main;
+use tauri::{AppHandle, Webview};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
@@ -18,13 +19,6 @@ const MAX_ARGUMENT_LENGTH: usize = 8192;
 const MAX_PATHS: usize = 64;
 const MODELS_FILE_LIMIT: u64 = 1024 * 1024;
 const FALLBACK_DIRECTORIES: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
-
-fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("This command is only available from the main window".into());
-    }
-    Ok(())
-}
 
 pub fn configured_agent_from_preferences(text: &str, agent: &str) -> Option<PathBuf> {
     let value: Value = serde_json::from_str(text).ok()?;
@@ -280,14 +274,14 @@ fn gjc_requires_confirmation(args: &[String]) -> bool {
 
 #[tauri::command]
 pub async fn native_gjc_run(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     args: Vec<String>,
     cwd: Option<String>,
     max_output_bytes: Option<usize>,
     timeout_ms: Option<u64>,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     validate_arguments(&args)?;
     if gjc_requires_confirmation(&args) {
         crate::native_ops::require_destructive_approval()?;
@@ -323,8 +317,8 @@ pub async fn native_gjc_run(
 }
 
 #[tauri::command]
-pub fn native_gjc_resolve(window: WebviewWindow, app: AppHandle) -> Result<Option<String>, String> {
-    ensure_main(&window)?;
+pub fn native_gjc_resolve(webview: Webview, app: AppHandle) -> Result<Option<String>, String> {
+    ensure_main(&webview)?;
     Ok(resolve_gjc_for(&app)
         .ok()
         .map(|path| path.to_string_lossy().into_owned()))
@@ -340,11 +334,11 @@ fn valid_tool_name(name: &str) -> bool {
 
 #[tauri::command]
 pub fn native_locate_tool(
-    window: WebviewWindow,
+    webview: Webview,
     name: String,
     extra: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     if !valid_tool_name(&name) {
         return Err("invalid executable name".into());
     }
@@ -362,12 +356,12 @@ pub fn native_locate_tool(
 
 #[tauri::command]
 pub async fn native_run_probe(
-    window: WebviewWindow,
+    webview: Webview,
     program: String,
     args: Vec<String>,
     timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_main(&webview)?;
     validate_arguments(&args)?;
     let path = PathBuf::from(&program);
     let resolved = if path.is_absolute() {
@@ -435,8 +429,8 @@ fn starts_with_shebang(path: &Path) -> bool {
 }
 
 #[tauri::command]
-pub fn native_path_info(window: WebviewWindow, paths: Vec<String>) -> Result<Vec<Value>, String> {
-    ensure_main(&window)?;
+pub fn native_path_info(webview: Webview, paths: Vec<String>) -> Result<Vec<Value>, String> {
+    ensure_main(&webview)?;
     if paths.len() > MAX_PATHS {
         return Err("Too many paths".into());
     }
@@ -457,8 +451,8 @@ pub fn models_file_path(agent_dir: Option<&OsStr>, home: Option<&Path>) -> Optio
 }
 
 #[tauri::command]
-pub fn native_gjc_models_file(window: WebviewWindow) -> Result<Option<String>, String> {
-    ensure_main(&window)?;
+pub fn native_gjc_models_file(webview: Webview) -> Result<Option<String>, String> {
+    ensure_main(&webview)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let agent_dir = std::env::var_os("GJC_CODING_AGENT_DIR");
     let Some(path) = models_file_path(agent_dir.as_deref(), home.as_deref()) else {

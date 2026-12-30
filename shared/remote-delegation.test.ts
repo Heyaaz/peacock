@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { RemoteDelegations } from "../src/backend/remote-delegations.js";
 import type { AgentSession, DelegationBoard } from "./agent-contract.js";
-import { DELEGATION_LIMITS, type DelegationRecord } from "./delegation.js";
+import { DELEGATION_LIMITS, isDelegationUnreceived, type DelegationRecord } from "./delegation.js";
 import {
   parseRemoteDelegations,
   remoteDelegationSignature,
@@ -40,6 +40,9 @@ const secrets: Partial<DelegationRecord> = {
   reason: "failed at /Users/me/private/repo",
   answer: "secret answer",
   answerTruncated: true,
+  answerPartial: true,
+  answerUnread: true,
+  ending: { type: "failed", reason: "failed at /Users/me/private/repo", notice: "secret notice" },
   answerFile: "/Users/me/Library/delegation-answer-dlg-1.md",
   changedFiles: ["src/secret.ts"],
   attention: "approve Bash: cat ~/.ssh/id_rsa",
@@ -79,6 +82,15 @@ describe("toRemoteDelegation", () => {
       userIntervened: true,
     });
     expect(JSON.stringify(sent)).not.toMatch(/secret|private|deadbeef|abc123|mcp-request|ssh/u);
+  });
+});
+
+describe("a worker the user cancelled", () => {
+  it("counts as unreceived on a phone as it does on the Mac", () => {
+    const cancelled = record({ id: "dlg-1", state: "cancelled", userCancelled: true });
+    expect(isDelegationUnreceived(cancelled)).toBe(true);
+    expect(isDelegationUnreceived(toRemoteDelegation(cancelled))).toBe(true);
+    expect(toRemoteDelegation(record({ id: "dlg-1", state: "cancelled" }))).not.toHaveProperty("userCancelled");
   });
 });
 

@@ -1166,12 +1166,10 @@ pub async fn resync_all(app: &AppHandle) -> Result<usize, String> {
 
 #[tauri::command]
 pub async fn native_automation_resync(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
 ) -> Result<usize, String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("Automations are only available from the main window".into());
-    }
+    crate::native_ops::ensure_main_or(&webview, "Automations are only available from the main window")?;
     resync_all(&app).await
 }
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use stores::{Outcome, Status};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 
 pub const MARKER: &str = "legacy-migration.json";
 const LEGACY_DIRECTORY_NAMES: [&str; 2] = ["Peacock", "Agent Control"];
@@ -639,10 +639,8 @@ pub fn info(legacy: Option<&Path>, target: &Path, deferred: Option<u32>) -> Valu
 }
 
 #[tauri::command]
-pub async fn native_legacy_info(window: WebviewWindow, app: AppHandle) -> Result<Value, String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("This command is only available from the main window".into());
-    }
+pub async fn native_legacy_info(webview: Webview, app: AppHandle) -> Result<Value, String> {
+    crate::native_ops::ensure_main(&webview)?;
     let target = crate::native_app_data(&app)?;
     let gate = Arc::clone(&STARTUP_GATE);
     tauri::async_runtime::spawn_blocking(move || {

@@ -9,12 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
-    AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, Runtime, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const QUICK_WINDOW_LABEL: &str = "quick-input";
 const MAIN_WINDOW_LABEL: &str = "main";
+const WINDOW_REFUSAL: &str = "Quick input is not available from this window";
 const SHOWN_EVENT: &str = "native:quick-input-shown";
 const HANDOFF_EVENT: &str = "native:quick-input-handoff";
 const CAPTURE_MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -69,7 +70,7 @@ fn quick_state<R: Runtime>(app: &AppHandle<R>) -> Result<tauri::State<'_, QuickS
 
 fn ensure_window(window: &WebviewWindow, expected: &str) -> Result<(), String> {
     if window.label() != expected {
-        return Err("Quick input is not available from this window".into());
+        return Err(WINDOW_REFUSAL.into());
     }
     Ok(())
 }
@@ -319,11 +320,11 @@ pub async fn native_quick_state(window: WebviewWindow, app: AppHandle) -> Result
 
 #[tauri::command]
 pub async fn native_quick_set_projects(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     projects: Vec<String>,
 ) -> Result<(), String> {
-    ensure_window(&window, MAIN_WINDOW_LABEL)?;
+    crate::native_ops::ensure_main_or(&webview, WINDOW_REFUSAL)?;
     let state = quick_state(&app)?;
     let mut guard = lock(&state.projects)?;
     *guard = sanitize_projects(projects);
@@ -685,7 +686,7 @@ pub async fn native_quick_submit(
         "images": images,
     });
     let main = app
-        .get_webview_window(MAIN_WINDOW_LABEL)
+        .get_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "Main window is not ready".to_string())?;
     let _ = main.unminimize();
     let _ = main.show();
@@ -713,11 +714,11 @@ pub async fn native_quick_dismiss(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn native_quick_shortcut_apply(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
     accelerator: String,
 ) -> Result<Value, String> {
-    ensure_window(&window, MAIN_WINDOW_LABEL)?;
+    crate::native_ops::ensure_main_or(&webview, WINDOW_REFUSAL)?;
     let trimmed = accelerator.trim().to_string();
     let state = quick_state(&app)?;
     let mut record = lock(&state.shortcut)?;
@@ -769,10 +770,10 @@ pub async fn native_quick_shortcut_apply(
 
 #[tauri::command]
 pub async fn native_quick_shortcut_status(
-    window: WebviewWindow,
+    webview: Webview,
     app: AppHandle,
 ) -> Result<Value, String> {
-    ensure_window(&window, MAIN_WINDOW_LABEL)?;
+    crate::native_ops::ensure_main_or(&webview, WINDOW_REFUSAL)?;
     let state = quick_state(&app)?;
     let record = lock(&state.shortcut)?;
     Ok(record.status.clone())

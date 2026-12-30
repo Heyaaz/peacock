@@ -14,6 +14,7 @@ const SHEETS = [
   "src/app/reader-rows.css",
   "src/app/omp-models-dialog.css",
   "src/app/confirm-dialog.css",
+  "src/app/delegation-strip.css",
 ];
 
 describe("stylesheets", () => {

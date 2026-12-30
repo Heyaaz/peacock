@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::process::Stdio;
 use std::sync::OnceLock;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 use tokio::process::Command;
 
 const TITLE_LIMIT: usize = 200;
@@ -489,12 +489,10 @@ pub fn install(app: &AppHandle) {
 
 #[tauri::command]
 pub async fn native_notify_send(
-    window: WebviewWindow,
+    webview: Webview,
     request: NotifyRequest,
 ) -> Result<String, String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("Notifications are only available from the main window".into());
-    }
+    crate::native_ops::ensure_main_or(&webview, "Notifications are only available from the main window")?;
     validate(&request)?;
     let plan = sound_plan(request.silent.unwrap_or(false), request.sound.as_deref());
     #[cfg(target_os = "macos")]
@@ -527,12 +525,10 @@ pub async fn native_notify_send(
 
 #[tauri::command]
 pub async fn native_notify_withdraw(
-    window: WebviewWindow,
+    webview: Webview,
     identifiers: Vec<String>,
 ) -> Result<(), String> {
-    if window.label() != crate::lifecycle::MAIN_WINDOW {
-        return Err("Notifications are only available from the main window".into());
-    }
+    crate::native_ops::ensure_main_or(&webview, "Notifications are only available from the main window")?;
     validate_withdrawal(&identifiers)?;
     #[cfg(target_os = "macos")]
     {

@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *
  * Beside the conversation the cards are already in view, and nothing here does anything.
  *
- * The panel list (the launcher) is such a panel too, and is closed the same way.
+ * The panel list (the launcher) and the file viewer are such panels too, and are closed the same way.
  *
  * The browser is not closed while it is held (#242): the agent waits on the person there, or the
  * person drives it. A card that arrives meanwhile is seen without closing it; when the hold lets go
@@ -78,6 +78,7 @@ export function useCoveringPanels({
   closeBrowser,
   closeInspector,
   closeLauncher,
+  closeFiles,
   browserHeld = false,
 }: {
   sessionId: string | undefined;
@@ -85,14 +86,16 @@ export function useCoveringPanels({
   closeBrowser: () => void;
   closeInspector: () => void;
   closeLauncher?: () => void;
+  closeFiles?: () => void;
   browserHeld?: boolean;
 }): {
   onBrowserCovers: (covers: boolean) => void;
   onInspectorCovers: (covers: boolean) => void;
   onLauncherCovers: (covers: boolean) => void;
+  onFilesCovers: (covers: boolean) => void;
   cardWaiting: boolean;
 } {
-  const [covering, setCovering] = useState({ browser: false, inspector: false, launcher: false });
+  const [covering, setCovering] = useState({ browser: false, inspector: false, launcher: false, files: false });
   const onBrowserCovers = useCallback(
     (covers: boolean) =>
       setCovering((current) => (current.browser === covers ? current : { ...current, browser: covers })),
@@ -108,14 +111,20 @@ export function useCoveringPanels({
       setCovering((current) => (current.launcher === covers ? current : { ...current, launcher: covers })),
     [],
   );
+  const onFilesCovers = useCallback(
+    (covers: boolean) =>
+      setCovering((current) => (current.files === covers ? current : { ...current, files: covers })),
+    [],
+  );
   const { cardWaiting } = useCardsFirst({
     sessionId,
     waiting,
-    covers: covering.browser || covering.inspector || covering.launcher,
+    covers: covering.browser || covering.inspector || covering.launcher || covering.files,
     close: () => {
       if (covering.browser && !browserHeld) closeBrowser();
       if (covering.inspector) closeInspector();
       if (covering.launcher) closeLauncher?.();
+      if (covering.files) closeFiles?.();
     },
   });
   const key = waiting.join(SEPARATOR);
@@ -140,5 +149,5 @@ export function useCoveringPanels({
     const { waiting: now, covers, closeBrowser: close } = latest.current;
     if (arrived && covers && now.some((card) => arrived.has(card))) close();
   }, [browserHeld]);
-  return { onBrowserCovers, onInspectorCovers, onLauncherCovers, cardWaiting };
+  return { onBrowserCovers, onInspectorCovers, onLauncherCovers, onFilesCovers, cardWaiting };
 }

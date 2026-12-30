@@ -13,6 +13,12 @@ import { compactNumber, exactNumber, moneyText, shareText } from "./usage-report
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const hoisted = vi.hoisted(() => ({ invoke: vi.fn() }));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => hoisted.invoke(...args),
+}));
+
 const mounted: { root: Root; host: HTMLElement }[] = [];
 
 afterEach(() => {
@@ -21,6 +27,8 @@ afterEach(() => {
     host.remove();
   }
   setLanguageMode("ko");
+  hoisted.invoke.mockReset();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -400,6 +408,29 @@ describe("usage report panel", () => {
     expect(lines).toHaveLength(1 + 4 + 3);
     expect(lines[1]).toBe("2026-12-10,m1,10,7000,21000,0,3500,31500,10.5");
     expect(csv.startsWith("\uFEFF")).toBe(true);
+  });
+
+  it("saves through the native dialog in the Mac app and shows only real failures", async () => {
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    vi.stubGlobal("agentControlDesktop", { nativeRuntime: true });
+    hoisted.invoke.mockResolvedValue(false);
+    const { bridge } = bridgeOf();
+    const host = await mount(bridge);
+    await click(host.querySelector(".usage-report__export"));
+    expect(anchor).not.toHaveBeenCalled();
+    expect(hoisted.invoke).toHaveBeenCalledExactlyOnceWith("native_save_csv", {
+      name: "themis-usage-2026-11-12_2026-12-11-model-day.csv",
+      content: expect.stringContaining("2026-12-10,m1,10,7000,21000,0,3500,31500,10.5"),
+    });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    hoisted.invoke.mockRejectedValueOnce("Permission denied (os error 13)");
+    await click(host.querySelector(".usage-report__export"));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("CSV를 저장하지 못했습니다. Permission denied (os error 13)");
+
+    hoisted.invoke.mockResolvedValue(true);
+    await click(host.querySelector(".usage-report__export"));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("is written in English when English is selected", async () => {
