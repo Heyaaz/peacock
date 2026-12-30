@@ -11,7 +11,7 @@ import { t } from "../i18n";
 import { nativeReadDroppedFile } from "../native/native-workspace-ops";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
-function droppedRefusal(cause: unknown, kind: AttachKind): string {
+export function droppedRefusal(cause: unknown, kind: AttachKind): string {
   switch (cause) {
     case "folder":
       return t("폴더는 첨부할 수 없습니다.");

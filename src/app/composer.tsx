@@ -95,6 +95,7 @@ import { Collapse } from "./collapse";
 import { ComposerAttachments } from "./composer-attachments";
 import { RejectedFiles } from "./composer-rejected-files";
 import { attachmentRefs, discardDraft, draftSaver } from "../composer-draft-store";
+import { nativePickFiles, nativeReadDroppedFile } from "../native/native-workspace-ops";
 import { isTextEntryTarget, modalDialogOpen } from "./shell-model";
 import { useStoredDraft } from "./use-stored-draft";
 import { addPastedText, clearPastedTexts, pastedTextsOf, takePastedText, usePastedTexts } from "./composer-pastes";
@@ -104,6 +105,7 @@ import type { MentionFiles } from "./composer-mention-list";
 import { ModelControls } from "./composer-model-controls";
 import { mayFocusAfterPick } from "./composer-focus";
 import {
+  droppedRefusal,
   useAppShellFileDrop,
   useClosePopovers,
   useSelectedCommandVisible,
@@ -304,6 +306,7 @@ export const Composer = memo(function Composer({
   filesRef.current = files;
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const choosingFilesRef = useRef(false);
   const promptHistoryRef = useRef(new Map<string, string[]>());
   const historyDraftRef = useRef("");
   const settingsBridge = window.agentControlDesktop?.settings;
@@ -1047,6 +1050,37 @@ export const Composer = memo(function Composer({
     }
   }
 
+  async function chooseFiles(): Promise<void> {
+    if (!window.agentControlDesktop?.nativeRuntime) {
+      fileInputRef.current?.click();
+      return;
+    }
+    if (choosingFilesRef.current) return;
+    choosingFilesRef.current = true;
+    const picked: File[] = [];
+    const errors: string[] = [];
+    try {
+      for (const path of await nativePickFiles()) {
+        const name = path.split(/[\\/]/u).at(-1) ?? path;
+        if (picked.length === MAX_MESSAGE_FILES) {
+          errors.push(`${name}: ${limitReason("file")}`);
+          continue;
+        }
+        try {
+          picked.push(await nativeReadDroppedFile(path, undefined, true));
+        } catch (cause) {
+          errors.push(`${name}: ${droppedRefusal(cause, "file")}`);
+        }
+      }
+      await takeFiles(picked, "file");
+    } catch (error) {
+      errors.push(humanErrorMessage(error));
+    } finally {
+      choosingFilesRef.current = false;
+    }
+    if (errors.length > 0) setAttachmentError(errors.join("\n"));
+  }
+
   async function browseWorkspace(): Promise<void> {
     if (!settingsBridge) {
       setWorkspaceOpen(false);
@@ -1604,7 +1638,7 @@ export const Composer = memo(function Composer({
             type="button"
             title={t("파일 첨부")}
             disabled={files.length >= MAX_MESSAGE_FILES}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => void chooseFiles()}
           >
             <FolderOpen size={16} />
           </button>

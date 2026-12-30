@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{DragDropEvent, Runtime, State, Webview, WebviewEvent};
+use tauri_plugin_dialog::DialogExt;
 
 const DROPPED_IMAGE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -15,8 +16,12 @@ impl DroppedPaths {
             return;
         }
         if let WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-            *self.paths() = paths.iter().cloned().collect();
+            self.grant(paths);
         }
+    }
+
+    pub(super) fn grant(&self, paths: &[PathBuf]) {
+        *self.paths() = paths.iter().cloned().collect();
     }
 
     fn take(&self, path: &Path) -> bool {
@@ -39,12 +44,40 @@ pub async fn native_read_dropped_file(
     webview: Webview,
     dropped: State<'_, DroppedPaths>,
     path: String,
+    as_file: Option<bool>,
 ) -> Result<Value, String> {
     ensure_main(&webview)?;
-    native_read_dropped_file_impl(&dropped, path).await
+    native_read_dropped_file_impl(&dropped, path, as_file.unwrap_or(false)).await
 }
 
-pub(super) async fn native_read_dropped_file_impl(dropped: &DroppedPaths, path: String) -> Result<Value, String> {
+#[tauri::command]
+pub async fn native_pick_files(
+    webview: Webview,
+    app: AppHandle,
+    dropped: State<'_, DroppedPaths>,
+) -> Result<Vec<String>, String> {
+    ensure_main(&webview)?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_parent(&webview.window()).pick_files(move |picked| {
+        let _ = sender.send(picked);
+    });
+    let picked = receiver.await.map_err(|_| "file dialog closed".to_string())?;
+    let paths: Vec<PathBuf> = picked
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| path.into_path().ok())
+        .collect();
+    if !paths.is_empty() {
+        dropped.grant(&paths);
+    }
+    Ok(paths.iter().map(|path| path.to_string_lossy().into_owned()).collect())
+}
+
+pub(super) async fn native_read_dropped_file_impl(
+    dropped: &DroppedPaths,
+    path: String,
+    as_file: bool,
+) -> Result<Value, String> {
     let path = PathBuf::from(path);
     if !dropped.take(&path) {
         return Err("not-dropped".into());
@@ -66,7 +99,7 @@ pub(super) async fn native_read_dropped_file_impl(dropped: &DroppedPaths, path: 
         return Err("empty".into());
     }
     let image = image_mime(&path).filter(|mime| *mime != "image/svg+xml");
-    let limit = if image.is_some() { DROPPED_IMAGE_MAX_BYTES } else { ATTACHMENT_MAX_BYTES };
+    let limit = if image.is_some() && !as_file { DROPPED_IMAGE_MAX_BYTES } else { ATTACHMENT_MAX_BYTES };
     if info.len() > limit {
         return Err("too-large".into());
     }

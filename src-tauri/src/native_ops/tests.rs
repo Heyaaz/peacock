@@ -17,7 +17,7 @@ use super::*;
     }
 
     async fn read(dropped: &DroppedPaths, path: &Path) -> Result<Value, String> {
-        native_read_dropped_file_impl(dropped, path.to_string_lossy().into_owned()).await
+        native_read_dropped_file_impl(dropped, path.to_string_lossy().into_owned(), false).await
     }
 
     fn drop_dir(name: &str) -> PathBuf {
@@ -45,6 +45,21 @@ use super::*;
         let text = read(&dropped, &note).await.unwrap();
         assert_eq!(text["mimeType"], "text/plain");
         assert_eq!(text["data"], "aGVsbG8=");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_picked_image_attached_as_a_file_gets_the_file_limit() {
+        let dir = drop_dir("picked");
+        let png = dir.join("big.png");
+        fs::write(&png, vec![1u8; 11 * 1024 * 1024]).unwrap();
+        let dropped = DroppedPaths::default();
+        dropped.grant(&[png.clone()]);
+        assert_eq!(read(&dropped, &png).await.unwrap_err(), "too-large");
+        dropped.grant(&[png.clone()]);
+        let path = png.to_string_lossy().into_owned();
+        assert!(native_read_dropped_file_impl(&dropped, path.clone(), true).await.is_ok());
+        assert_eq!(native_read_dropped_file_impl(&dropped, path, true).await.unwrap_err(), "not-dropped");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -90,6 +90,7 @@ import {
   nativeStoreWrite,
   nativeWorkspace,
 } from "./native-bridge";
+import { originalPathOf } from "./native-workspace-ops";
 import { quickInputShortcutStatus } from "./tauri-quick-input-bridge";
 
 const PREFERENCES_KEY = "themis-native:preferences";
@@ -190,6 +191,7 @@ async function readFileData(file: File): Promise<string> {
 
 export interface TauriFileAttachment extends FileAttachment {
   nativePath?: string;
+  originalPath?: string;
 }
 
 export function attachmentNativePath(attachment: FileAttachment): string | undefined {
@@ -555,6 +557,7 @@ export function createTauriSettingsBridge(
           const nativePath = await saveAttachment(file.name, extension, data);
           const token = `native-file-${crypto.randomUUID()}`;
           attachments.track(token, nativePath);
+          const originalPath = originalPathOf(file);
           prepared.push({
             id: `native-file-${crypto.randomUUID()}`,
             name: file.name,
@@ -564,6 +567,7 @@ export function createTauriSettingsBridge(
             size: file.size,
             token,
             nativePath,
+            ...(originalPath ? { originalPath } : {}),
           });
         }
       } catch (error) {

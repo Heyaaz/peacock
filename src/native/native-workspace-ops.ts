@@ -84,11 +84,25 @@ export async function nativeAttachWorkspaceFiles(
   return attachments;
 }
 
+const originalPaths = new WeakMap<File, string>();
+
+export function originalPathOf(file: File): string | undefined {
+  return originalPaths.get(file);
+}
+
+export async function nativePickFiles(invokeNative: typeof invoke = invoke): Promise<string[]> {
+  const raw = await invokeNative<unknown>("native_pick_files");
+  if (!Array.isArray(raw) || raw.some((path) => typeof path !== "string"))
+    throw new Error("Picked files response is invalid");
+  return raw as string[];
+}
+
 export async function nativeReadDroppedFile(
   path: string,
   invokeNative: typeof invoke = invoke,
+  asFile = false,
 ): Promise<File> {
-  const raw = await invokeNative<unknown>("native_read_dropped_file", { path });
+  const raw = await invokeNative<unknown>("native_read_dropped_file", { path, ...(asFile ? { asFile } : {}) });
   const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : undefined;
   if (
     !value ||
@@ -100,7 +114,9 @@ export async function nativeReadDroppedFile(
   const binary = atob(value.data);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return new File([bytes], value.name, { type: value.mimeType });
+  const file = new File([bytes], value.name, { type: value.mimeType });
+  originalPaths.set(file, path);
+  return file;
 }
 
 export async function nativeSaveCsv(
