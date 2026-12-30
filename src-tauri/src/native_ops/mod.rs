@@ -393,6 +393,7 @@ pub async fn native_save_attachment(
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
+    crate::agent_core::prune_attachments(&dir, SystemTime::now());
     let base = Path::new(&name)
         .file_name()
         .and_then(|value| value.to_str())

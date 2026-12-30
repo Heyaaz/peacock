@@ -1,6 +1,7 @@
 import type { SessionStatus, ToolActivity, ToolViewMode, TranscriptItem } from "./backend/types";
 import { approveChoice, rejectChoice } from "./app/approval-choice";
 import { t } from "./i18n";
+import { attachmentDisplayName } from "../shared/attachment-text";
 import { isDelegationWake } from "../shared/delegation";
 import { isDefaultSessionTitle } from "../shared/session-title";
 import { summarizeTool } from "./app/tool-summary";
@@ -489,7 +490,7 @@ function recentUserRequest(
   const cached = recentRequestCache.get(item);
   if (cached !== undefined) return cached ?? undefined;
   const paths = [...item.content.matchAll(/^\s*-\s+"([^"]+)"\s*$/gmu)].map(
-    (match) => match[1]!.split("/").at(-1)!,
+    (match) => attachmentDisplayName(match[1]!),
   );
   const body = item.content
     .replace(
@@ -1001,13 +1002,13 @@ export function attachmentSummaryText(content: string): string[] {
   const names: string[] = [];
   for (const block of blocks)
     for (const line of block[1]!.matchAll(/^\s*-\s+"([^"]+)"\s*$/gmu))
-      names.push(line[1]!.split("/").at(-1)!);
+      names.push(attachmentDisplayName(line[1]!));
   return names;
 }
 
 function attachedNames(content: string): string {
   return [...content.matchAll(/^\s*-\s+"([^"]+)"\s*$/gmu)]
-    .map((match) => match[1]!.split("/").at(-1)!)
+    .map((match) => attachmentDisplayName(match[1]!))
     .sort()
     .join("|");
 }

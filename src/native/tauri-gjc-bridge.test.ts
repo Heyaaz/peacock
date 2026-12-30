@@ -1804,7 +1804,7 @@ describe("TauriGjcBridge parity", () => {
     );
   });
 
-  it("removes sent attachment files and keeps failed delivery files for discard", async () => {
+  it("keeps sent attachment files for the agent to read and failed delivery files for discard", async () => {
     const discard = vi.fn(async () => undefined);
     const attachments = new NativeAttachmentLedger(discard);
     attachments.track("img-1", "/data/attachments/1.png");
@@ -1817,7 +1817,7 @@ describe("TauriGjcBridge parity", () => {
       images: [{ id: "i", name: "a.png", mimeType: "image/png", token: "img-1", data: "" }],
       files: [{ id: "f", name: "b.txt", mimeType: "text/plain", size: 3, token: "file-1" }],
     });
-    expect(discard).toHaveBeenNthCalledWith(1, ["/data/attachments/1.png", "/data/attachments/2.txt"]);
+    expect(discard).not.toHaveBeenCalled();
     mocks.callNativeRpc.mockRejectedValueOnce(new Error("omp is gone"));
     await expect(
       bridge.queueFollowUp("n1", {
@@ -1827,7 +1827,27 @@ describe("TauriGjcBridge parity", () => {
       }),
     ).rejects.toThrow("omp is gone");
     await attachments.discard(["img-1", "file-1", "file-2"]);
-    expect(discard).toHaveBeenNthCalledWith(2, ["/data/attachments/3.txt"]);
+    expect(discard).toHaveBeenCalledExactlyOnceWith(["/data/attachments/3.txt"]);
+  });
+
+  it("hands omp the original path of an attached file with its saved copy", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    const file = { id: "f", name: "a.md", mimeType: "text/markdown", size: 3, token: "t", nativePath: "/data/attachments/a.md", originalPath: "/Users/me/a.md" };
+    await bridge.sendMessage("n1", { text: "look", images: [], files: [file] });
+    expect(JSON.stringify(mocks.callNativeRpc.mock.calls)).toContain(
+      JSON.stringify('- "/Users/me/a.md"\n  Saved copy: "/data/attachments/a.md"').slice(1, -1),
+    );
+  });
+
+  it("hands omp attached files in the block the transcript recognises", async () => {
+    const { bridge } = await setup();
+    await createSession(bridge);
+    const file = { id: "f", name: "메모.md", mimeType: "text/markdown", size: 3, token: "t", nativePath: "/data/attachments/__.md" };
+    await bridge.sendMessage("n1", { text: "look", images: [], files: [file] });
+    expect(JSON.stringify(mocks.callNativeRpc.mock.calls)).toContain(
+      JSON.stringify('look\n\n<local-files>\n- "/data/attachments/__.md"\n</local-files>').slice(1, -1),
+    );
   });
 });
 

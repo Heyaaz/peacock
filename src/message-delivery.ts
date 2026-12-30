@@ -4,6 +4,7 @@ import type {
   SessionStatus,
   TranscriptItem,
 } from "../shared/agent-contract";
+import { attachmentDisplayName } from "../shared/attachment-text";
 import { copyableMessageText } from "./transcript-utils";
 import { isImmediateSdkCommandSubmission, normalizeComposerText } from "./composer-utils";
 
@@ -52,8 +53,10 @@ interface UserRequest {
   hasImages: boolean;
 }
 
+const ATTACHMENT_PLACEHOLDER = /^\[(?:image|\d+ (images|files))\]$/u;
+
 function basename(path: string): string {
-  return path.split(/[\\/]/u).at(-1) ?? path;
+  return attachmentDisplayName(path).replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 180);
 }
 
 function requestText(text: string): string {
@@ -112,6 +115,22 @@ function sameRequest(left: UserRequest, right: UserRequest): boolean {
   if (left.files.length !== right.files.length ||
     !left.files.every((name, index) => name === right.files[index])) return false;
   return true;
+}
+
+type RequestMatch = "exact" | "partial";
+
+function matchRequest(expected: UserRequest, actual: UserRequest): RequestMatch | undefined {
+  const placeholder = expected.text === "" ? ATTACHMENT_PLACEHOLDER.exec(actual.text) : null;
+  const row: UserRequest = placeholder
+    ? { ...actual, text: "", hasImages: actual.hasImages || placeholder[1] !== "files" }
+    : actual;
+  if (sameRequest(expected, row)) return "exact";
+  if (expected.text !== row.text || (!expected.text && !placeholder)) return undefined;
+  const filesUnrecorded = expected.files.length > 0 && row.files.length === 0;
+  const imagesUnrecorded = expected.hasImages && !row.hasImages;
+  if (!filesUnrecorded && !sameRequest({ ...expected, hasImages: row.hasImages }, row)) return undefined;
+  if (!imagesUnrecorded && expected.hasImages !== row.hasImages) return undefined;
+  return "partial";
 }
 
 function durableUserRows(items: readonly TranscriptItem[]): Extract<TranscriptItem, { kind: "message" }>[] {
@@ -267,11 +286,13 @@ export class MessageDeliveryTracker {
     const consumed = this.consumedEvidenceIds.get(sessionId) ?? new Set<string>();
     if (consumed.has(item.id)) return;
     const actual = transcriptRequest(item);
-    const attempt = this.attempts.find((candidate) =>
+    const candidates = this.attempts.filter((candidate) =>
       candidate.sessionId === sessionId &&
-      candidate.baselineKnown && !candidate.baselineUserIds.has(item.id) &&
-      sameRequest(userRequest(candidate.input), actual),
+      candidate.baselineKnown && !candidate.baselineUserIds.has(item.id),
     );
+    const matching = (strength: RequestMatch) =>
+      candidates.find((candidate) => matchRequest(userRequest(candidate.input), actual) === strength);
+    const attempt = matching("exact") ?? matching("partial");
     if (attempt) {
       consumed.add(item.id);
       this.consumedEvidenceIds.set(sessionId, consumed);
@@ -374,6 +395,13 @@ export class MessageDeliveryTracker {
     attempt.submitting = true;
     if (session) this.observeSession(sessionId, session, now);
     return true;
+  }
+
+  dismiss(id: string): { sessionId: string; input: MessageInput } | undefined {
+    const attempt = this.attempts.find((candidate) => candidate.id === id);
+    if (!attempt || !deliveryAttemptNeedsAttention(attempt) || attempt.retrying || attempt.submitting) return undefined;
+    this.removeAttempt(attempt);
+    return { sessionId: attempt.sessionId, input: copyInput(attempt.input) };
   }
 
   submissionGeneration(id: string): number | undefined {
@@ -493,6 +521,11 @@ export class MessageDeliveryTracker {
   }
 
   private reconcileSnapshot(sessionId: string, items: readonly TranscriptItem[]): void {
+    this.reconcileMatches(sessionId, items, "exact");
+    this.reconcileMatches(sessionId, items, "partial");
+  }
+
+  private reconcileMatches(sessionId: string, items: readonly TranscriptItem[], strength: RequestMatch): void {
     const rows = durableUserRows(items);
     const consumedIds = this.consumedEvidenceIds.get(sessionId) ?? new Set<string>();
     for (const attempt of [...this.attempts]) {
@@ -506,7 +539,7 @@ export class MessageDeliveryTracker {
       if (attempt.baselineFenceId && fenceIndex < 0) continue;
       for (let index = fenceIndex + 1; index < rows.length; index += 1) {
         const row = rows[index]!;
-        if (!sameRequest(transcriptRequest(row), expected)) continue;
+        if (matchRequest(expected, transcriptRequest(row)) !== strength) continue;
         if (
           occurrence >= attempt.baselineMatches &&
           !attempt.baselineIds.has(row.id) &&

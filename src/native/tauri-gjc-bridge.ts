@@ -96,6 +96,7 @@ import {
   handoffTargetKinds,
   hasHandoffConversation,
 } from "../../shared/provider-handoff";
+import { localFilesBlock } from "../../shared/attachment-text";
 import { safeModelPreset } from "../../shared/parallel-run";
 import { endableWorkflow } from "../../shared/session-progress";
 import type { TerminalDesktopBridge, TerminalSessionCreateInput } from "../../shared/terminal-ipc";
@@ -808,6 +809,12 @@ function attachmentNativePath(attachment: FileAttachment): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function attachmentOriginalPath(attachment: FileAttachment): string | undefined {
+  if (!("originalPath" in attachment)) return undefined;
+  const value = attachment.originalPath;
+  return typeof value === "string" && value.startsWith("/") ? value : undefined;
+}
+
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -1020,6 +1027,7 @@ export class TauriGjcBridge {
       images: input.images.map((image) => ({ id: image.id, name: image.name, mimeType: image.mimeType, data: image.data })),
       files: input.files.map((attached) => {
         const nativePath = attachmentNativePath(attached);
+        const originalPath = attachmentOriginalPath(attached);
         return {
           id: attached.id,
           name: attached.name,
@@ -1027,6 +1035,7 @@ export class TauriGjcBridge {
           size: attached.size,
           ...(attached.label ? { label: attached.label } : {}),
           ...(nativePath ? { nativePath } : {}),
+          ...(originalPath ? { originalPath } : {}),
         };
       }),
     };
@@ -2192,11 +2201,7 @@ export class TauriGjcBridge {
       ...input.images.flatMap((image) => (image.token ? [image.token] : [])),
       ...input.files.map((attached) => attached.token),
     ];
-    if (tokens.length > 0) {
-      await this.options.attachments?.discard(tokens).catch((error: unknown) => {
-        console.error("attachment cleanup failed", error);
-      });
-    }
+    if (tokens.length > 0) this.options.attachments?.forget(tokens);
     return delivered;
   }
 
@@ -2222,8 +2227,11 @@ export class TauriGjcBridge {
       imagePaths.length > 0
         ? `<local-images>\n${imagePaths.map((file) => `- ${JSON.stringify(file)}`).join("\n")}\n</local-images>`
         : "";
-    const files = input.files.map((attached) => `Attached file: ${attachmentNativePath(attached) ?? attached.label ?? attached.name}`);
-    return [text, images, ...files].filter(Boolean).join("\n\n");
+    const files =
+      input.files.length > 0
+        ? `${localFilesBlock(input.files.map((attached) => ({ path: attachmentNativePath(attached) ?? attached.label ?? attached.name, originalPath: attachmentOriginalPath(attached) })))}\nUse the read tool on these local files when their contents are needed.`
+        : "";
+    return [text, images, files].filter(Boolean).join("\n\n");
   }
 
   private promptImages(input: MessageInput): NativePromptImage[] {

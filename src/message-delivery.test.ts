@@ -408,6 +408,63 @@ describe("message delivery tracker", () => {
     });
   });
 
+  const attached = (name: string) => ({ id: name, name, mimeType: "text/plain", size: 3, token: name });
+  const picture = { id: "i", name: "a.png", mimeType: "image/png", data: "AAAA" };
+  const stored = "/data/attachments/1798672690383002000-0a6af97a1ca42102631505df-";
+
+  it.each([
+    ["a row that lists the file", input("look", { files: [attached("a.md")] }), user("u", 'look\n\n<local-files>\n- "a.md"\n</local-files>')],
+    ["a row that omits the file", input("look", { files: [attached("a.md")] }), user("u", "look")],
+    ["a row that omits the image", input("look", { images: [picture] }), user("u", "look")],
+    ["a stored path with a rewritten name", input("look", { files: [attached("메모 1.md")] }), user("u", `look\n\n<local-files>\n- "${stored}___1.md"\n</local-files>`)],
+    ["a file sent without text", input("", { files: [attached("a.md")] }), user("u", '<local-files>\n- "a.md"\n</local-files>')],
+    ["a file placeholder", input("", { files: [attached("a.md")] }), user("u", "[1 files]")],
+    ["an image placeholder", input("", { images: [picture] }), user("u", "[image]")],
+    ["a counted image placeholder", input("", { images: [picture] }), user("u", "[1 images]", { images: [picture] })],
+  ])("confirms an attachment against %s", (_label, sent, row) => {
+    const live = new MessageDeliveryTracker();
+    live.submit("session-1", sent, [], 0, attachedIdle);
+    live.observeUserEvent("session-1", row, 1);
+    expect(live.snapshot("session-1")).toEqual([]);
+    const paged = new MessageDeliveryTracker();
+    paged.submit("session-1", sent, [], 0, attachedIdle);
+    paged.observeTranscript("session-1", [row], { kind: "latest", complete: true }, 1);
+    expect(paged.snapshot("session-1")).toEqual([]);
+  });
+
+  it.each([
+    ["another file", input("look", { files: [attached("a.md")] }), user("u", 'look\n\n<local-files>\n- "b.md"\n</local-files>')],
+    ["other text", input("look", { files: [attached("a.md")] }), user("u", "something else")],
+    ["a file that was not sent", input("look"), user("u", 'look\n\n<local-files>\n- "a.md"\n</local-files>')],
+    ["an image that was not sent", input("look"), user("u", "look", { imageCount: 1 })],
+  ])("does not confirm a request against a row with %s", (_label, sent, row) => {
+    const tracker = new MessageDeliveryTracker();
+    tracker.submit("session-1", sent, [], 0, attachedIdle);
+    tracker.observeUserEvent("session-1", row, 1);
+    expect(tracker.snapshot("session-1")).toHaveLength(1);
+  });
+
+  it("dismisses only a request that needs attention", () => {
+    const tracker = new MessageDeliveryTracker();
+    const id = tracker.submit("session-1", input("lost"), [], 0, attachedIdle);
+    expect(tracker.dismiss(id)).toBeUndefined();
+    tracker.markNotExecuted(id, "refused", tracker.submissionGeneration(id)!, 1);
+    expect(tracker.dismiss(id)).toEqual({ sessionId: "session-1", input: input("lost") });
+    expect(tracker.snapshot("session-1")).toEqual([]);
+    expect(tracker.nextDeadline()).toBeUndefined();
+  });
+
+  it("gives a plain row to the plain request before one with an attachment", () => {
+    for (const observe of ["event", "page"] as const) {
+      const tracker = new MessageDeliveryTracker();
+      const withFile = tracker.submit("session-1", input("look", { files: [attached("a.md")] }), [], 0, attachedRunning);
+      tracker.submit("session-1", input("look"), [], 0, attachedRunning);
+      if (observe === "event") tracker.observeUserEvent("session-1", user("u", "look"), 1);
+      else tracker.observeTranscript("session-1", [user("u", "look")], { kind: "other", complete: false }, 1);
+      expect(tracker.snapshot("session-1").map(({ id }) => id)).toEqual([withFile]);
+    }
+  });
+
   it("keeps pending confirmations internal and surfaces only stuck outcomes", () => {
     const attempt = {
       id: "attempt-1",

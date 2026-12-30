@@ -158,7 +158,7 @@ function TranscriptItemBody({
             <time>{item.createdAt}</time>
           </div>
         )}
-        {(item.content || item.streaming) && (
+        {(item.content || item.streaming) && (item.role === "assistant" || copyText || attachments.length === 0) && (
           <div
             className={`message-body ${item.role === "assistant" ? "markdown-body" : ""}`}
           >

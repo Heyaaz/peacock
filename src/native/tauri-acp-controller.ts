@@ -37,6 +37,7 @@ import type {
 import { parseManagedWorktree, parseSessionWorkLink, withTranscriptRevision } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchOptions } from "../../shared/agent-launch";
+import { localFilesBlock } from "../../shared/attachment-text";
 import { safeModelPreset } from "../../shared/parallel-run";
 import { isDefaultSessionTitle } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
@@ -104,7 +105,7 @@ import {
 export interface ResolvedMessageInput {
   text: string;
   images: Array<Omit<ImageAttachment, "token"> & { nativePath?: string }>;
-  files: Array<Omit<FileAttachment, "token"> & { nativePath?: string }>;
+  files: Array<Omit<FileAttachment, "token"> & { nativePath?: string; originalPath?: string }>;
 }
 
 export interface AcpFsProvider {
@@ -2157,6 +2158,10 @@ export class AntigravityAcpController {
         size: file.size,
       });
     }
+    const originals = input.files.flatMap(({ nativePath, originalPath }) =>
+      nativePath && originalPath && originalPath !== nativePath ? [{ path: nativePath, originalPath }] : [],
+    );
+    if (originals.length > 0) blocks.push({ type: "text", text: `\n\n${localFilesBlock(originals)}` });
     if (blocks.length === 0) blocks.push({ type: "text", text: "" });
     return blocks;
   }
@@ -2173,7 +2178,10 @@ export class AntigravityAcpController {
       kind: "message",
       sessionId: chat.record.id,
       role: "user",
-      content: input.text.trim() || (input.images.length > 0 ? `[${input.images.length} images]` : `[${input.files.length} files]`),
+      content:
+        [input.text.trim(), input.files.length > 0 ? localFilesBlock(input.files.map((file) => ({ path: file.name }))) : ""]
+          .filter(Boolean)
+          .join("\n\n") || `[${input.images.length} images]`,
       ...(input.images.length > 0
         ? {
             images: input.images.map((image) => ({
