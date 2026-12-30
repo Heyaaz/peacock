@@ -377,6 +377,49 @@ pub async fn native_clipboard_read(webview: Webview) -> Result<String, String> {
 const ATTACHMENT_STORAGE_MAX_BYTES: usize = 25 * 1024 * 1024;
 const ATTACHMENT_IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
 
+const ATTACHMENT_NAME_MAX_BYTES: usize = 180;
+
+pub(super) fn safe_attachment_name(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("attachment");
+    let safe: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '"' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = safe.trim();
+    if trimmed.trim_matches('.').is_empty() {
+        "attachment".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(super) fn stored_attachment_file_name(base: &str, ext: &str) -> String {
+    let suffix = if ext.is_empty() { String::new() } else { format!(".{ext}") };
+    let has_suffix = !suffix.is_empty()
+        && base.len() > suffix.len()
+        && base.is_char_boundary(base.len() - suffix.len())
+        && base[base.len() - suffix.len()..].eq_ignore_ascii_case(&suffix);
+    let (stem, suffix) = if has_suffix {
+        base.split_at(base.len() - suffix.len())
+    } else {
+        (base, suffix.as_str())
+    };
+    let mut end = stem.len().min(ATTACHMENT_NAME_MAX_BYTES - suffix.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{suffix}", &stem[..end])
+}
+
 #[tauri::command]
 pub async fn native_save_attachment(
     webview: Webview,
@@ -393,23 +436,8 @@ pub async fn native_save_attachment(
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
-    let base = Path::new(&name)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("attachment");
-    let mut safe_base: String = base
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if safe_base.trim_matches('.').is_empty() {
-        safe_base = "attachment".to_string();
-    }
+    crate::agent_core::prune_attachments(&dir, SystemTime::now());
+    let safe_base = safe_attachment_name(&name);
     let ext = extension
         .unwrap_or_default()
         .trim()
@@ -444,16 +472,7 @@ pub async fn native_save_attachment(
     if bytes.is_empty() || bytes.len() > limit {
         return Err(format!("attachment exceeds the {} MiB limit", limit / (1024 * 1024)));
     }
-    let mut file_name = if ext.is_empty() {
-        safe_base
-    } else if safe_base.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
-        safe_base
-    } else {
-        format!("{safe_base}.{ext}")
-    };
-    if file_name.len() > 180 {
-        file_name = file_name.chars().take(180).collect();
-    }
+    let file_name = stored_attachment_file_name(&safe_base, &ext);
     let mut random = [0u8; 12];
     getrandom::getrandom(&mut random).map_err(|error| format!("attachment name failed: {error}"))?;
     let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();

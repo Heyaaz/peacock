@@ -112,6 +112,7 @@ export interface TranscriptProps {
   onReturnToLatest?: () => void;
   deliveryAttempts?: MessageDeliveryAttempt[];
   onRetryDelivery?: (attemptId: string) => void;
+  onDismissDelivery?: (attemptId: string) => void;
   sentRequestToken?: number;
   turnSession?: TurnSessionHint | null;
   retry?: SessionRetry;
@@ -318,6 +319,7 @@ export function Transcript({
   onReturnToLatest,
   deliveryAttempts = [],
   onRetryDelivery,
+  onDismissDelivery,
   sentRequestToken = 0,
   turnSession = null,
   retry,
@@ -1746,6 +1748,7 @@ export function Transcript({
                   <MessageDeliveryRow
                     attempt={block.attempt}
                     onRetry={onRetryDelivery}
+                    onDismiss={onDismissDelivery}
                   />
                 )}
               </div>

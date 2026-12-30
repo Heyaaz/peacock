@@ -94,7 +94,7 @@
         "new session button",
       );
       newSession.click();
-      const wantedAgent = mode === "steer-omp" ? "omp" : "gjc";
+      const wantedAgent = mode === "steer-omp" || mode === "attach" ? "omp" : "gjc";
       const radio = await waitFor(
         () => document.querySelector(`form.new-session-dialog input[name="session-agent"][value="${wantedAgent}"]`),
         5000,
@@ -181,6 +181,21 @@
         const delivered = [1, 2].every((index) => transcript.includes(`Native steer follow ${index}`));
         const ok = steps.every((step) => step.cleared) && leftover.length === 0 && delivered;
         report(ok ? "pass" : "fail", JSON.stringify({ mode, steps, leftover, stored, delivered, text: transcript.slice(0, 1500) }));
+        return;
+      }
+      if (mode === "attach") {
+        const dropped = new Event("drop", { bubbles: true, cancelable: true });
+        const files = [new File(["smoke attachment body"], "첨부 메모.md", { type: "text/markdown" })];
+        Object.defineProperty(dropped, "dataTransfer", { value: { files, types: ["Files"] } });
+        document.querySelector(".app-shell").dispatchEvent(dropped);
+        await waitFor(() => composer.closest("form").innerText.includes("첨부 메모.md"), 5000, "attached file");
+        await type("Read the attached file");
+        await waitFor(() => /ATTACH_(READ|FAILED)/u.test(document.body.innerText), 15000, "attachment answer");
+        const read = document.body.innerText.includes("ATTACH_READ smoke attachment body");
+        await sleep(14000);
+        const warned = document.querySelector(".message--delivery-failed") !== null;
+        const rows = [...document.querySelectorAll(".message--user")].map((row) => row.innerText);
+        report(read && !warned && rows.length === 1 ? "pass" : "fail", JSON.stringify({ mode, read, warned, rows }));
         return;
       }
       await type("Native smoke check");

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   nativeAttachWorkspaceFiles,
+  nativePickFiles,
   nativeReadDroppedFile,
+  originalPathOf,
   nativeSaveCsv,
   nativeSavePastedImage,
 } from "./native-workspace-ops";
@@ -73,6 +75,13 @@ describe("nativeReadDroppedFile", () => {
     expect(file.type).toBe("image/png");
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
     expect(invokeNative).toHaveBeenCalledWith("native_read_dropped_file", { path: "/tmp/shot.png" });
+    expect(originalPathOf(file)).toBe("/tmp/shot.png");
+    expect(originalPathOf(new File(["x"], "pasted.txt"))).toBeUndefined();
+  });
+
+  it("returns the paths the native picker granted", async () => {
+    expect(await nativePickFiles(vi.fn(async () => ["/tmp/a.md"]) as never)).toEqual(["/tmp/a.md"]);
+    await expect(nativePickFiles(vi.fn(async () => [1]) as never)).rejects.toThrow("Picked files response is invalid");
   });
 
   it("rejects a malformed native response", async () => {

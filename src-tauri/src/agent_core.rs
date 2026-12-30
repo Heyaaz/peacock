@@ -356,6 +356,41 @@ pub(crate) fn discard_attachments(root: &Path, paths: &[String]) -> Result<usize
     Ok(removed)
 }
 
+const ATTACHMENT_RETENTION: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+fn stored_attachment_name(name: &str) -> bool {
+    let mut parts = name.splitn(3, '-');
+    let (Some(stamp), Some(nonce), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    stamp.len() >= 16
+        && stamp.bytes().all(|byte| byte.is_ascii_digit())
+        && nonce.len() == 24
+        && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !rest.is_empty()
+}
+
+pub(crate) fn prune_attachments(root: &Path, now: std::time::SystemTime) -> usize {
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(stored_attachment_name))
+        .filter(|entry| {
+            entry.metadata().is_ok_and(|meta| {
+                meta.is_file()
+                    && meta
+                        .modified()
+                        .ok()
+                        .and_then(|modified| now.duration_since(modified).ok())
+                        .is_some_and(|age| age > ATTACHMENT_RETENTION)
+            })
+        })
+        .filter(|entry| fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
 #[tauri::command]
 pub async fn native_discard_attachments(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
     let root = crate::native_app_data(&app)?.join("attachments");
@@ -672,6 +707,23 @@ mod tests {
         assert!(kept.exists());
         assert!(discard_attachments(&root, &["relative".into()]).is_err());
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn prunes_only_stored_attachments_past_the_retention_period() {
+        let root = scratch("prune").join("attachments");
+        fs::create_dir_all(&root).unwrap();
+        let stored = root.join("1798672690383002000-0a6af97a1ca42102631505df-notes.md");
+        let foreign = root.join("notes.md");
+        fs::write(&stored, "x").unwrap();
+        fs::write(&foreign, "x").unwrap();
+        let now = std::time::SystemTime::now();
+        assert_eq!(prune_attachments(&root, now), 0);
+        assert!(stored.exists());
+        assert_eq!(prune_attachments(&root, now + ATTACHMENT_RETENTION + std::time::Duration::from_secs(60)), 1);
+        assert!(!stored.exists());
+        assert!(foreign.exists());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[test]

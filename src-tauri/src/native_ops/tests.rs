@@ -17,7 +17,7 @@ use super::*;
     }
 
     async fn read(dropped: &DroppedPaths, path: &Path) -> Result<Value, String> {
-        native_read_dropped_file_impl(dropped, path.to_string_lossy().into_owned()).await
+        native_read_dropped_file_impl(dropped, path.to_string_lossy().into_owned(), false).await
     }
 
     fn drop_dir(name: &str) -> PathBuf {
@@ -45,6 +45,21 @@ use super::*;
         let text = read(&dropped, &note).await.unwrap();
         assert_eq!(text["mimeType"], "text/plain");
         assert_eq!(text["data"], "aGVsbG8=");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_picked_image_attached_as_a_file_gets_the_file_limit() {
+        let dir = drop_dir("picked");
+        let png = dir.join("big.png");
+        fs::write(&png, vec![1u8; 11 * 1024 * 1024]).unwrap();
+        let dropped = DroppedPaths::default();
+        dropped.grant(&[png.clone()]);
+        assert_eq!(read(&dropped, &png).await.unwrap_err(), "too-large");
+        dropped.grant(&[png.clone()]);
+        let path = png.to_string_lossy().into_owned();
+        assert!(native_read_dropped_file_impl(&dropped, path.clone(), true).await.is_ok());
+        assert_eq!(native_read_dropped_file_impl(&dropped, path, true).await.unwrap_err(), "not-dropped");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1072,6 +1087,22 @@ use super::*;
             "Text preview exceeds 2 MiB"
         );
         assert_eq!(native_preview_file_impl(workspace_text, "data.bin".into()).await.unwrap()["kind"], "unsupported");
+    }
+
+    #[test]
+    fn stored_attachments_keep_readable_names_within_the_file_system_limit() {
+        assert_eq!(safe_attachment_name("첨부 메모.md"), "첨부 메모.md");
+        assert_eq!(safe_attachment_name("../a/b\"c:d\n.md"), "b_c_d_.md");
+        assert_eq!(safe_attachment_name("a\u{202e}gpj.exe"), "a_gpj.exe");
+        assert_eq!(safe_attachment_name(".."), "attachment");
+        assert_eq!(safe_attachment_name("  "), "attachment");
+        assert_eq!(stored_attachment_file_name("첨부 메모.md", "md"), "첨부 메모.md");
+        assert_eq!(stored_attachment_file_name("A.MD", "md"), "A.MD");
+        assert_eq!(stored_attachment_file_name("메모", "md"), "메모.md");
+        assert_eq!(stored_attachment_file_name("메모", ""), "메모");
+        let long = stored_attachment_file_name(&format!("{}.md", "가".repeat(200)), "md");
+        assert!(long.len() <= 180);
+        assert!(long.starts_with("가가") && long.ends_with(".md"));
     }
 
     #[test]

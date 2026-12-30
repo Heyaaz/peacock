@@ -268,9 +268,7 @@ export function useSendMessage(context: SendMessageContext) {
   }
 
   sendMessageRef.current = sendMessage;
-  const retryMessageDelivery = useCallback((attemptId: string): void => {
-    const pending = messageDeliveryTrackerRef.current!.beginRetry(attemptId);
-    if (!pending) return;
+  const removeDeliveryEchoes = useCallback((pending: { sessionId: string; input: MessageInput }): void => {
     setTranscripts((current) => {
       const items = current[pending.sessionId];
       if (!items) return current;
@@ -287,6 +285,17 @@ export function useSendMessage(context: SendMessageContext) {
       transcriptsRef.current = next;
       return next;
     });
+  }, []);
+  const dismissMessageDelivery = useCallback((attemptId: string): void => {
+    const dismissed = messageDeliveryTrackerRef.current!.dismiss(attemptId);
+    if (!dismissed) return;
+    removeDeliveryEchoes(dismissed);
+    setMessageDeliveryRevision((revision) => revision + 1);
+  }, []);
+  const retryMessageDelivery = useCallback((attemptId: string): void => {
+    const pending = messageDeliveryTrackerRef.current!.beginRetry(attemptId);
+    if (!pending) return;
+    removeDeliveryEchoes(pending);
     setMessageDeliveryRevision((revision) => revision + 1);
     void sendMessageRef.current!(pending.sessionId, pending.input, {
       retryId: attemptId,
@@ -298,5 +307,5 @@ export function useSendMessage(context: SendMessageContext) {
     void sendMessageRef.current!(sessionId, { text, images: [], files: [] });
   }, []);
 
-  return { sendMessage, retryMessageDelivery, retryLastRequest };
+  return { sendMessage, retryMessageDelivery, dismissMessageDelivery, retryLastRequest };
 }

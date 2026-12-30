@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nativeReadDroppedFile } from "./native-workspace-ops";
 import type { AgentControlPreferences } from "../../shared/agent-contract";
 import { DEFAULT_TOOL_VIEW_MODE } from "../../shared/agent-contract";
 import type { AppUpdateStatus } from "../../shared/app-update";
@@ -390,6 +391,16 @@ describe("attachments", () => {
     const ctx = harness({ attachments: ledger, saveAttachment });
     return { ...ctx, ledger, discarded, saved, saveAttachment };
   }
+
+  it("keeps the original path of a file read from disk", async () => {
+    const { bridge } = attachmentHarness();
+    const file = await nativeReadDroppedFile(
+      "/Users/me/ideas.md",
+      vi.fn(async () => ({ name: "ideas.md", mimeType: "text/markdown", data: "eA==" })) as never,
+    );
+    expect(await bridge.prepareFiles([file])).toEqual([expect.objectContaining({ originalPath: "/Users/me/ideas.md" })]);
+    expect((await bridge.prepareFiles([new File(["x"], "pasted.md")]))[0]).not.toHaveProperty("originalPath");
+  });
 
   it("saves each file once, records its token and path, and removes the file when discarded", async () => {
     const { bridge, discarded, saved } = attachmentHarness();

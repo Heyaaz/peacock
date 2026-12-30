@@ -1,3 +1,4 @@
+import { localFilesBlock } from "../shared/attachment-text";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
@@ -566,6 +567,20 @@ describe("attachmentSummaryText", () => {
     expect(
       attachmentSummaryText(
         'read it\n\n<local-files>\n- "/tmp/a/report.pdf"\n</local-files>\nUse the read tool on these local files when their contents are needed.',
+      ),
+    ).toEqual(["report.pdf"]);
+  });
+
+  it("names a file once when its original and saved copy are both given", () => {
+    const content = `look\n\n${localFilesBlock([{ path: "/data/attachments/__.md", originalPath: "/Users/me/메모.md" }])}`;
+    expect(attachmentSummaryText(content)).toEqual(["메모.md"]);
+    expect(copyableMessageText(content)).toBe("look");
+  });
+
+  it("hides the storage prefix of a saved attachment", () => {
+    expect(
+      attachmentSummaryText(
+        '<local-files>\n- "/data/attachments/1798672690383002000-0a6af97a1ca42102631505df-report.pdf"\n</local-files>',
       ),
     ).toEqual(["report.pdf"]);
   });

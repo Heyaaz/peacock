@@ -12,6 +12,7 @@ const args = process.argv.slice(2);
 const realStart = args.includes("--real-start");
 const browserMode = args.includes("--browser");
 const measure = args.includes("--measure");
+const attachMode = args.includes("--attach");
 const steerMode = args.includes("--steer") ? "steer" : args.includes("--steer-omp") ? "steer-omp" : null;
 
 async function run(command, argv) {
@@ -52,6 +53,7 @@ const appBinary = appFlag >= 0 && args[appFlag + 1]
   : path.join(repoRoot, "src-tauri", "target", "debug", "bundle", "macos", "Themis.app", "Contents", "MacOS", "themis-native");
 
 const fakeOmp = `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const text = (role, value) => ({ role, content: [{ type: "text", text: value }] });
@@ -157,6 +159,27 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       send({ type: "agent_end" });
       send({ type: "prompt_result", id: promptId, agentInvoked: true, status: "completed", sessionSettled: true });
     }, 1500);
+    return;
+  }
+  if (frame.type === "prompt" && frame.message.includes("<local-files>")) {
+    promptId = frame.id;
+    send({ type: "response", id: frame.id, command: "prompt", success: true, data: { agentInvoked: true } });
+    send({ type: "agent_start" });
+    send({ type: "message_start", messageId: "u1", message: text("user", frame.message) });
+    send({ type: "message_end", messageId: "u1", message: text("user", frame.message) });
+    setTimeout(() => {
+      let answer;
+      try {
+        answer = "ATTACH_READ " + readFileSync(JSON.parse(/^- (".*")$/mu.exec(frame.message)[1]), "utf8").trim();
+      } catch (error) {
+        answer = "ATTACH_FAILED " + error.message;
+      }
+      send({ type: "message_start", messageId: "a1", message: assistant });
+      send({ type: "message_end", messageId: "a1", message: text("assistant", answer) });
+      send({ type: "turn_end", message: { ...text("assistant", answer), stopReason: "stop" } });
+      send({ type: "agent_end" });
+      send({ type: "prompt_result", id: promptId, agentInvoked: true, status: "completed", sessionSettled: true });
+    }, 2000);
     return;
   }
   if (frame.type === "prompt") {
@@ -441,7 +464,7 @@ const result = await new Promise((resolve) => {
       ...process.env,
       THEMIS_NATIVE_SMOKE_DATA: tempDir,
       THEMIS_NATIVE_SMOKE_URL: `http://127.0.0.1:${address.port}/report`,
-      THEMIS_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : steerMode ?? "chat",
+      THEMIS_NATIVE_SMOKE_MODE: browserMode ? "browser" : realStart ? "start" : attachMode ? "attach" : steerMode ?? "chat",
     };
     if (realStart) delete env.OMP_PATH;
     else env.OMP_PATH = fakeOmpPath;

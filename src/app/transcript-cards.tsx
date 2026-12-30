@@ -6,6 +6,7 @@ import {
   Paperclip,
   Shrink,
   TerminalSquare,
+  X,
 } from "lucide-react";
 import { useState } from "react";
 import { locale, t } from "../i18n";
@@ -157,9 +158,11 @@ export function SystemNoticeCard({
 export function MessageDeliveryRow({
   attempt,
   onRetry,
+  onDismiss,
 }: {
   attempt: MessageDeliveryAttempt;
   onRetry?: (attemptId: string) => void;
+  onDismiss?: (attemptId: string) => void;
 }) {
   const text = messageDeliveryRequestText(attempt.input);
   const needsAttention = deliveryAttemptNeedsAttention(attempt);
@@ -219,6 +222,18 @@ export function MessageDeliveryRow({
               {attempt.state === "unconfirmed"
                 ? t("결과 알 수 없음 · 다시 시도")
                 : t("전달 안 됨 · 다시 보내기")}
+            </button>
+          )}
+          {onDismiss && (
+            <button
+              type="button"
+              className="message-copy"
+              title={t("닫기")}
+              aria-label={t("닫기")}
+              disabled={attempt.retrying || attempt.submitting}
+              onClick={() => onDismiss(attempt.id)}
+            >
+              <X size={12} />
             </button>
           )}
         </div>

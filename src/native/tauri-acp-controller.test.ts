@@ -660,6 +660,48 @@ describe("AntigravityAcpController", () => {
     second.controller.dispose();
   });
 
+  it("tells the agent both the saved copy and the original of an attached file", async () => {
+    const { controller, directory, processes } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      agentKind: "antigravity",
+      title: "chat",
+      isolation: "workspace",
+    });
+    const file = { id: "f", name: "ideas.md", mimeType: "text/markdown", size: 3, nativePath: "/data/attachments/ideas.md" };
+    await controller.sendMessage(created.id, {
+      text: "look",
+      images: [],
+      files: [{ ...file, originalPath: "/Users/me/Desktop/ideas.md" }, { ...file, id: "g" }],
+    });
+    const blocks = processes[0]!.sent("session/prompt")[0]!.prompt as Array<{ type: string; text?: string }>;
+    expect(blocks.map(({ type }) => type)).toEqual(["text", "resource_link", "resource_link", "text"]);
+    expect(blocks[3]!.text).toContain('- "/Users/me/Desktop/ideas.md"\n  Saved copy: "/data/attachments/ideas.md"');
+    expect(blocks[3]!.text!.match(/^- /gmu)).toHaveLength(1);
+  });
+
+  it.each([
+    ["with text", "문서 확인해봐", '문서 확인해봐\n\n<local-files>\n- "ideas.md"\n</local-files>'],
+    ["without text", "", '<local-files>\n- "ideas.md"\n</local-files>'],
+  ])("records the attached file on the user row of a message %s", async (_label, text, content) => {
+    const { controller, directory } = await fixture();
+    const created = await controller.createSession({
+      runtime: "antigravity-acp",
+      workspace: directory,
+      agentKind: "antigravity",
+      title: "chat",
+      isolation: "workspace",
+    });
+    await controller.sendMessage(created.id, {
+      text,
+      images: [],
+      files: [{ id: "f", name: "ideas.md", mimeType: "text/markdown", size: 3, nativePath: "/data/attachments/ideas.md" }],
+    });
+    const rows = await controller.getTranscript(created.id);
+    expect(rows.find((item) => item.kind === "message" && item.role === "user")).toMatchObject({ content });
+  });
+
   it("steers a running turn with a second prompt, ahead of anything already queued", async () => {
     const { controller, directory, processes, signal } = await fixture();
     const created = await controller.createSession({ runtime: "antigravity-acp", workspace: directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });
