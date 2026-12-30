@@ -1646,6 +1646,9 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "패널 폭 조절": "Resize panel",
   "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the panel. Double-click to restore the default width.",
+  "파일 목록 높이 조절": "Resize file list",
+  "드래그해서 파일 목록 높이를 조절합니다. 더블클릭하면 기본 높이로 돌아갑니다.":
+    "Drag to resize the file list. Double-click to restore the default height.",
 
   "사이드바 접기·펼치기": "Collapse or expand sidebar",
   "사이드바 접기": "Collapse sidebar",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
@@ -19,6 +19,7 @@ import type {
   RemoteFileListResult,
 } from "../../shared/mesh-ipc";
 import { t } from "../i18n";
+import { FilePaneDivider } from "./file-pane-divider";
 import { OpenFileLinkContext, resolveLinkedFile } from "./markdown-link";
 import { PanelListButton } from "./panel-launcher";
 import { writeClipboard } from "./remote-access";
@@ -62,7 +63,7 @@ export function FileViewerPane({
   const [error, setError] = useState("");
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [mdMode, setMdMode] = useState<MarkdownViewMode>("split");
+  const [mdMode, setMdMode] = useState<MarkdownViewMode>("preview");
   const [imageZoom, setImageZoom] = useState(1);
   const [imageRotate, setImageRotate] = useState(0);
 
@@ -121,6 +122,11 @@ export function FileViewerPane({
   );
 
   const selectedPath = selectedFile?.path;
+  const treeRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (selectedPath === undefined) return;
+    treeRef.current?.querySelector(".file-pane__row.is-active")?.scrollIntoView({ block: "nearest" });
+  }, [selectedPath]);
   const openLinkedFile = useMemo(
     () =>
       selectedPath === undefined
@@ -245,8 +251,8 @@ export function FileViewerPane({
 
       {error && !connectionLost && <div className="browser-pane__error">{error}</div>}
 
-      <div className="file-pane__body">
-        <div className="file-pane__tree" role="tree" aria-label="파일 목록">
+      <div className={`file-pane__body${selectedFile ? " file-pane__body--split" : ""}`}>
+        <div ref={treeRef} className="file-pane__tree" role="tree" aria-label="파일 목록">
           {listing?.entries.map((entry) => (
             <button
               type="button"
@@ -273,6 +279,7 @@ export function FileViewerPane({
           )}
         </div>
 
+        {selectedFile && <FilePaneDivider />}
         {selectedFile && (
           <div className="file-pane__viewer">
             <div className="file-pane__viewer-bar">

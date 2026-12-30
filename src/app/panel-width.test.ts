@@ -66,6 +66,7 @@ describe("the width a panel is drawn at", () => {
     expect(resolvePanelWidth(undefined, "browser", 1400)).toBe(DEFAULT_PANEL_WIDTH.browser);
     expect(resolvePanelWidth(undefined, "inspector", 1400)).toBe(DEFAULT_PANEL_WIDTH.inspector);
     expect(resolvePanelWidth(undefined, "launcher", 1400)).toBe(DEFAULT_PANEL_WIDTH.launcher);
+    expect(resolvePanelWidth(undefined, "files", 1400)).toBe(DEFAULT_PANEL_WIDTH.files);
     expect(resolvePanelWidth(555, "browser", 1400)).toBe(555);
   });
 

@@ -12373,16 +12373,46 @@ button.diff-line-number:hover {
 }
 
 .file-pane__tree {
-  max-height: 42%;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 6px;
-  border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+.file-pane__body--split > .file-pane__tree {
+  flex: 0 1 var(--file-tree-share, 30%);
+  min-height: 48px;
+}
+.file-pane__divider {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 5px;
+  border-top: 1px solid var(--border);
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.file-pane__divider::after {
+  position: absolute;
+  inset: 0 0 2px;
+  content: "";
+  background: transparent;
+  transition: background-color 0.12s ease-out;
+}
+.file-pane__divider:hover::after,
+.file-pane__divider:focus-visible::after,
+.file-pane__divider[data-dragging]::after {
+  background: var(--accent-bright);
+}
+.file-pane__divider:focus-visible {
+  outline: none;
+}
 .file-pane__row {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -12415,8 +12445,8 @@ button.diff-line-number:hover {
 }
 
 .file-pane__viewer {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 96px;
   display: flex;
   flex-direction: column;
 }
@@ -13955,6 +13985,9 @@ details[open] > summary .device-advanced__chevron {
   border-top: 1px solid var(--border);
 }
 
+.file-pane__md-layout--preview > .file-pane__md-preview {
+  border-top: 0;
+}
 .file-pane__code--numbered .file-pane__line {
   display: flex;
   gap: 10px;
@@ -14504,6 +14537,7 @@ details[open] > summary .device-advanced__chevron {
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
 }
 .side-panel-slot--overlay > .inspector,
+.side-panel-slot--overlay > .side-tool-pane--files,
 .side-panel-slot--overlay > .panel-launcher {
   background: var(--bg-code);
 }

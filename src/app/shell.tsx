@@ -1180,12 +1180,13 @@ export default function App() {
     () => waitingCardIds(pendingApprovals, pendingQuestionCards),
     [pendingApprovals, pendingQuestionCards],
   );
-  const { onBrowserCovers, onInspectorCovers, onLauncherCovers } = useCoveringPanels({
+  const { onBrowserCovers, onInspectorCovers, onLauncherCovers, onFilesCovers } = useCoveringPanels({
     sessionId: chatId ?? undefined,
     waiting: waitingCards,
     closeBrowser: () => setBrowserOpen(false),
     closeInspector: () => setInspectorOpen(false),
     closeLauncher: () => setLauncherOpen(false),
+    closeFiles: () => setFilesPane((current) => ({ ...current, open: false })),
     browserHeld: handoffHoldsBrowser(browserHandoff),
   });
   const readArtifact = useCallback(
@@ -2197,7 +2198,7 @@ export default function App() {
               !active
                 ? undefined
                 : browserOpen ? (
-                    <ResizableSidePanel kind="browser">
+                    <ResizableSidePanel key="browser" kind="browser">
                       <DeferredBrowserPane
                         initialUrl={browserUrl}
                         machineId={session.machineId}
@@ -2209,18 +2210,20 @@ export default function App() {
                       />
                     </ResizableSidePanel>
                   ) : filesPane.open ? (
-                    <DeferredFileViewerPane
-                      machineId={filesPane.machineId}
-                      machineLabel={filesPane.machineLabel}
-                      {...(sessionFileSource ? { source: sessionFileSource } : {})}
-                      initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, session)}
-                      initialFilePath={filesPane.filePath}
-                      connectionLost={machineConnection.isLost(filesPane.machineId)}
-                      onClose={() => setFilesPane({ open: false })}
-                      {...(panelListOffered ? { onBack: showPanelList } : {})}
-                    />
+                    <ResizableSidePanel key="files" kind="files">
+                      <DeferredFileViewerPane
+                        machineId={filesPane.machineId}
+                        machineLabel={filesPane.machineLabel}
+                        {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                        initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, session)}
+                        initialFilePath={filesPane.filePath}
+                        connectionLost={machineConnection.isLost(filesPane.machineId)}
+                        onClose={() => setFilesPane({ open: false })}
+                        {...(panelListOffered ? { onBack: showPanelList } : {})}
+                      />
+                    </ResizableSidePanel>
                   ) : launcherShown ? (
-                    <ResizableSidePanel kind="launcher">
+                    <ResizableSidePanel key="launcher" kind="launcher">
                       <PanelLauncher {...launcherActions} onClose={closeLauncher} />
                     </ResizableSidePanel>
                   ) : undefined
@@ -2825,16 +2828,18 @@ export default function App() {
               </ResizableSidePanel>
             )}
             {filesShown && (
-              <DeferredFileViewerPane
-                machineId={filesPane.machineId}
-                machineLabel={filesPane.machineLabel}
-                {...(sessionFileSource ? { source: sessionFileSource } : {})}
-                initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, selectedSession)}
-                initialFilePath={filesPane.filePath}
-                connectionLost={machineConnection.isLost(filesPane.machineId)}
-                onClose={() => setFilesPane({ open: false })}
-                {...(panelListOffered ? { onBack: showPanelList } : {})}
-              />
+              <ResizableSidePanel kind="files" onOverlayChange={onFilesCovers}>
+                <DeferredFileViewerPane
+                  machineId={filesPane.machineId}
+                  machineLabel={filesPane.machineLabel}
+                  {...(sessionFileSource ? { source: sessionFileSource } : {})}
+                  initialDirectory={sessionFileSource ? undefined : filesPaneDirectory(filesPane, selectedSession)}
+                  initialFilePath={filesPane.filePath}
+                  connectionLost={machineConnection.isLost(filesPane.machineId)}
+                  onClose={() => setFilesPane({ open: false })}
+                  {...(panelListOffered ? { onBack: showPanelList } : {})}
+                />
+              </ResizableSidePanel>
             )}
             {launcherShown && (
               <ResizableSidePanel kind="launcher" onOverlayChange={onLauncherCovers}>
