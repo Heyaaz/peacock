@@ -17,7 +17,7 @@ function codeBlockText(children: ReactNode): string {
   return "";
 }
 
-function codeBlockView(
+export function codeBlockView(
   { children, ...rest }: ComponentPropsWithoutRef<"pre">,
   diagrams: boolean,
 ) {

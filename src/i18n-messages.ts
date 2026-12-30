@@ -1646,6 +1646,8 @@ export const MESSAGES: Readonly<Record<string, string>> = {
   "패널 폭 조절": "Resize panel",
   "드래그해서 패널 폭을 조절합니다. 더블클릭하면 기본 폭으로 돌아갑니다.":
     "Drag to resize the panel. Double-click to restore the default width.",
+  "이미지를 불러오지 못했습니다: {0}": "Could not load image: {0}",
+  "외부 이미지: {0}": "External image: {0}",
   "파일 목록 높이 조절": "Resize file list",
   "드래그해서 파일 목록 높이를 조절합니다. 더블클릭하면 기본 높이로 돌아갑니다.":
     "Drag to resize the file list. Double-click to restore the default height.",

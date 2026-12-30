@@ -20,10 +20,10 @@ import type {
 } from "../../shared/mesh-ipc";
 import { t } from "../i18n";
 import { FilePaneDivider } from "./file-pane-divider";
+import { DocumentImageContext, MarkdownDocument } from "./markdown-document";
 import { OpenFileLinkContext, resolveLinkedFile } from "./markdown-link";
 import { PanelListButton } from "./panel-launcher";
 import { writeClipboard } from "./remote-access";
-import { MarkdownBody } from "./transcript-markdown";
 
 export interface FileViewerSource {
   rootLabel: string;
@@ -93,22 +93,23 @@ export function FileViewerPane({
     [bridge, machineId, source],
   );
 
+  const read = useMemo(
+    () =>
+      source
+        ? (filePath: string) => source.readFile(filePath)
+        : bridge
+          ? (filePath: string) => bridge.readFile({ ...(machineId ? { machineId } : {}), filePath })
+          : undefined,
+    [bridge, machineId, source],
+  );
+
   const loadFile = useCallback(
     async (filePath: string) => {
-      const read = source
-        ? () => source.readFile(filePath)
-        : bridge
-          ? () =>
-              bridge.readFile({
-                ...(machineId ? { machineId } : {}),
-                filePath,
-              })
-          : undefined;
       if (!read) return;
       setLoading(true);
       setError("");
       try {
-        const content = await read();
+        const content = await read(filePath);
         setSelectedFile(content);
         setImageZoom(1);
         setImageRotate(0);
@@ -118,7 +119,7 @@ export function FileViewerPane({
         setLoading(false);
       }
     },
-    [bridge, machineId, source],
+    [read],
   );
 
   const selectedPath = selectedFile?.path;
@@ -135,6 +136,18 @@ export function FileViewerPane({
             void loadFile(resolveLinkedFile(path, selectedPath.replace(/[^\\/]*$/u, "")));
           },
     [loadFile, selectedPath],
+  );
+
+  const loadDocumentImage = useMemo(
+    () =>
+      selectedPath === undefined || !read
+        ? null
+        : async (path: string): Promise<string> => {
+            const image = await read(resolveLinkedFile(path, selectedPath.replace(/[^\\/]*$/u, "")));
+            if (image.kind !== "image" || !image.dataUrl) throw new Error("Not an image");
+            return image.dataUrl;
+          },
+    [read, selectedPath],
   );
 
   useEffect(() => {
@@ -399,7 +412,9 @@ export function FileViewerPane({
                 {(mdMode === "preview" || mdMode === "split") && (
                   <div className="file-pane__md-preview">
                     <OpenFileLinkContext.Provider value={openLinkedFile}>
-                      <MarkdownBody>{selectedFile.text ?? ""}</MarkdownBody>
+                      <DocumentImageContext.Provider value={loadDocumentImage}>
+                        <MarkdownDocument key={selectedFile.path} text={selectedFile.text ?? ""} />
+                      </DocumentImageContext.Provider>
                     </OpenFileLinkContext.Provider>
                   </div>
                 )}

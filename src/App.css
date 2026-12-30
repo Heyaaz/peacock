@@ -12426,9 +12426,11 @@ button.diff-line-number:hover {
   cursor: pointer;
 }
 
-.file-pane__row:hover,
+.file-pane__row:hover {
+  background: var(--bg-hover);
+}
 .file-pane__row.is-active {
-  background: var(--surface, rgba(255, 255, 255, 0.06));
+  background: var(--bg-selected);
 }
 
 .file-pane__name {
@@ -13987,6 +13989,82 @@ details[open] > summary .device-advanced__chevron {
 
 .file-pane__md-layout--preview > .file-pane__md-preview {
   border-top: 0;
+}
+.markdown-document h5,
+.markdown-document h6 {
+  margin: 16px 0 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 620;
+}
+.markdown-document img {
+  max-width: 100%;
+  vertical-align: middle;
+}
+.markdown-document img[width] {
+  height: auto;
+}
+.markdown-document .md-image-note {
+  color: var(--text-tertiary);
+  font-size: 0.92em;
+}
+.markdown-document .md-table {
+  margin: 12px 0 16px;
+  overflow-x: auto;
+}
+.markdown-document .md-table > table {
+  margin: 0;
+}
+.markdown-document :is(th, td) {
+  overflow-wrap: break-word;
+}
+.markdown-document kbd {
+  padding: 1px 5px;
+  font: 0.86em ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--bg-code-header);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.markdown-document details {
+  margin: 0 0 12px;
+}
+.markdown-document summary {
+  cursor: pointer;
+}
+.markdown-document details[open] > summary {
+  margin-bottom: 8px;
+}
+.markdown-document .md-alert {
+  --md-alert: var(--accent-bright);
+  border-left-color: var(--md-alert);
+}
+.markdown-document .md-alert--tip {
+  --md-alert: var(--success);
+}
+.markdown-document :is(.md-alert--warning, .md-alert--important) {
+  --md-alert: var(--warning);
+}
+.markdown-document .md-alert--caution {
+  --md-alert: var(--danger);
+}
+.markdown-document .md-alert__title {
+  margin-bottom: 4px;
+  color: var(--md-alert);
+  font-weight: 620;
+}
+.markdown-document .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.markdown-document .footnotes {
+  margin-top: 20px;
+  color: var(--text-secondary);
+  font-size: 0.92em;
+  border-top: 1px solid var(--border);
 }
 .file-pane__code--numbered .file-pane__line {
   display: flex;
