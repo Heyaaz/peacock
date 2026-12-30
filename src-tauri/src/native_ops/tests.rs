@@ -1090,6 +1090,22 @@ use super::*;
     }
 
     #[test]
+    fn stored_attachments_keep_readable_names_within_the_file_system_limit() {
+        assert_eq!(safe_attachment_name("첨부 메모.md"), "첨부 메모.md");
+        assert_eq!(safe_attachment_name("../a/b\"c:d\n.md"), "b_c_d_.md");
+        assert_eq!(safe_attachment_name("a\u{202e}gpj.exe"), "a_gpj.exe");
+        assert_eq!(safe_attachment_name(".."), "attachment");
+        assert_eq!(safe_attachment_name("  "), "attachment");
+        assert_eq!(stored_attachment_file_name("첨부 메모.md", "md"), "첨부 메모.md");
+        assert_eq!(stored_attachment_file_name("A.MD", "md"), "A.MD");
+        assert_eq!(stored_attachment_file_name("메모", "md"), "메모.md");
+        assert_eq!(stored_attachment_file_name("메모", ""), "메모");
+        let long = stored_attachment_file_name(&format!("{}.md", "가".repeat(200)), "md");
+        assert!(long.len() <= 180);
+        assert!(long.starts_with("가가") && long.ends_with(".md"));
+    }
+
+    #[test]
     fn attachment_mime_follows_the_electron_table() {
         assert_eq!(attachment_mime(Path::new("a.scss")), "text/x-scss");
         assert_eq!(attachment_mime(Path::new("a.TS")), "text/typescript");

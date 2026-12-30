@@ -417,6 +417,7 @@ describe("message delivery tracker", () => {
     ["a row that omits the file", input("look", { files: [attached("a.md")] }), user("u", "look")],
     ["a row that omits the image", input("look", { images: [picture] }), user("u", "look")],
     ["a stored path with a rewritten name", input("look", { files: [attached("메모 1.md")] }), user("u", `look\n\n<local-files>\n- "${stored}___1.md"\n</local-files>`)],
+    ["a stored path with a shortened name", input("look", { files: [attached(`${"가".repeat(200)}.md`)] }), user("u", `look\n\n<local-files>\n- "${stored}${"가".repeat(59)}.md"\n</local-files>`)],
     ["a file sent without text", input("", { files: [attached("a.md")] }), user("u", '<local-files>\n- "a.md"\n</local-files>')],
     ["a file placeholder", input("", { files: [attached("a.md")] }), user("u", "[1 files]")],
     ["an image placeholder", input("", { images: [picture] }), user("u", "[image]")],

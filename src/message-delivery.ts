@@ -56,7 +56,7 @@ interface UserRequest {
 const ATTACHMENT_PLACEHOLDER = /^\[(?:image|\d+ (images|files))\]$/u;
 
 function basename(path: string): string {
-  return attachmentDisplayName(path).replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 180);
+  return attachmentDisplayName(path).replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 40);
 }
 
 function requestText(text: string): string {
