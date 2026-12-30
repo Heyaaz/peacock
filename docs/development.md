@@ -45,8 +45,8 @@ Never put these credentials in the repository or the packaged application. A
 successful public release produces the portable pair:
 
 ```text
-release/Themis-0.7.7-darwin-arm64/Themis-0.7.7-darwin-arm64.zip
-release/Themis-0.7.7-darwin-arm64/Themis-0.7.7-darwin-arm64.zip.sha256
+release/Themis-0.7.8-darwin-arm64/Themis-0.7.8-darwin-arm64.zip
+release/Themis-0.7.8-darwin-arm64/Themis-0.7.8-darwin-arm64.zip.sha256
 ```
 
 Published version artifacts are immutable. Bump `package.json`,
@@ -64,7 +64,7 @@ points only at the installers.
 ```bash
 GAJAE_ASSET_RIGHTS_CONFIRMED=1 npm run package:mac -- --public-release --adhoc
 git push origin main
-gh release create v0.7.7 --target "$(git rev-parse HEAD)" release/Themis-0.7.7-darwin-arm64/Themis-0.7.7-darwin-arm64.zip*
+gh release create v0.7.8 --target "$(git rev-parse HEAD)" release/Themis-0.7.8-darwin-arm64/Themis-0.7.8-darwin-arm64.zip*
 (cd packages/npm && npm publish)
 ```
 
