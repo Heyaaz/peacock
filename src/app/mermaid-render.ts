@@ -18,7 +18,34 @@ function token(style: CSSStyleDeclaration, name: string, fallback: string): stri
   return style.getPropertyValue(name).trim() || fallback;
 }
 
-function themeVariables(theme: ResolvedTheme): Record<string, string> {
+const DARK_CATEGORIES = ["#3b6ea8", "#a8561f", "#2f7d5b", "#7a55a8", "#786510", "#a8433f", "#25777f", "#a04576"];
+const LIGHT_CATEGORIES = ["#a9c8ec", "#f5c09a", "#a5d8bf", "#ccb8ec", "#ead98a", "#f2b1ad", "#9fd6dc", "#eeb3d2"];
+
+function categoryVariables(dark: boolean, text: string, separator: string): Record<string, string> {
+  const colors = dark ? DARK_CATEGORIES : LIGHT_CATEGORIES;
+  const variables: Record<string, string> = {
+    pieTitleTextColor: text,
+    pieSectionTextColor: text,
+    pieLegendTextColor: text,
+    pieStrokeColor: separator,
+    pieOuterStrokeColor: separator,
+    pieOpacity: "1",
+  };
+  for (let index = 0; index < 12; index += 1) {
+    const color = colors[index % colors.length]!;
+    variables[`pie${index + 1}`] = color;
+    variables[`cScale${index}`] = color;
+    variables[`cScaleLabel${index}`] = text;
+  }
+  colors.forEach((color, index) => {
+    variables[`git${index}`] = color;
+    variables[`gitBranchLabel${index}`] = text;
+    variables[`fillType${index}`] = color;
+  });
+  return variables;
+}
+
+function themeVariables(theme: ResolvedTheme): Record<string, string | boolean> {
   const style = getComputedStyle(document.documentElement);
   const dark = theme === "dark";
   const text = token(style, "--text-primary", dark ? "#f1f1f3" : "#17171a");
@@ -27,7 +54,8 @@ function themeVariables(theme: ResolvedTheme): Record<string, string> {
   const card = token(style, "--bg-card", dark ? "#212124" : "#f7f7f9");
   const raised = token(style, "--bg-raised", dark ? "#1b1b1e" : "#f3f3f5");
   return {
-    darkMode: String(dark),
+    ...categoryVariables(dark, text, token(style, "--bg-code", raised)),
+    darkMode: dark,
     background: "transparent",
     dropShadow: "none",
     fontFamily: getComputedStyle(document.body).fontFamily,

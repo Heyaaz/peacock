@@ -125,6 +125,16 @@ describe("mermaid diagrams in assistant messages", () => {
     expect(sources).toEqual(["flowchart LR", "sequenceDiagram"]);
   });
 
+  it("gives the slices and branches of a chart colors that can be told apart", async () => {
+    await render(assistantMessage(fence("pie\n  \"a\" : 1\n  \"b\" : 2")));
+    const { themeVariables } = mermaidMock.initialize.mock.lastCall![0] as { themeVariables: Record<string, string> };
+    for (const name of ["pie", "git", "cScale"]) {
+      const first = name === "pie" ? 1 : 0;
+      const colors = Array.from({ length: 8 }, (_, index) => themeVariables[`${name}${index + first}`]);
+      expect(new Set(colors).size).toBe(8);
+    }
+  });
+
   it("redraws with the other palette when the theme changes", async () => {
     const view = await render(assistantMessage(fence("flowchart LR\n  M --> N")));
     expect(mermaidMock.render).toHaveBeenCalledTimes(1);
@@ -135,7 +145,7 @@ describe("mermaid diagrams in assistant messages", () => {
     expect(mermaidMock.render).toHaveBeenCalledTimes(2);
     expect(mermaidMock.initialize).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        themeVariables: expect.objectContaining({ darkMode: "false" }),
+        themeVariables: expect.objectContaining({ darkMode: false }),
       }),
     );
   });
