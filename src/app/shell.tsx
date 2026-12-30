@@ -1415,7 +1415,7 @@ export default function App() {
     setShortcutsOpen,
   });
 
-  const { sendMessage, retryMessageDelivery, retryLastRequest } = useSendMessage({
+  const { sendMessage, retryMessageDelivery, dismissMessageDelivery, retryLastRequest } = useSendMessage({
     backend,
     sessionsRef,
     connectionRef,
@@ -2484,6 +2484,7 @@ export default function App() {
                 onRetryPage={retrySelectedTranscriptPage}
                 deliveryAttempts={selectedDeliveryAttempts}
                 onRetryDelivery={retryMessageDelivery}
+                onDismissDelivery={dismissMessageDelivery}
                 sentRequestToken={sentRequestToken}
                 requestSummaries={requestSummariesBySession[selectedSession.id]}
                 onRevealRequest={revealTranscriptItem}
