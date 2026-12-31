@@ -133,6 +133,19 @@ describe("OmpModelsDialog for GJC", () => {
     expect(roleRows()).toHaveLength(2);
   });
 
+  it("puts the cursor on the first match of a search, and Enter picks it", async () => {
+    const { update } = await openGjc();
+    await click(roleRows()[0]!);
+    const search = host!.querySelector<HTMLInputElement>(".omp-models-search input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "grok");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host!.querySelector(".omp-models-list .is-selected")?.textContent).toContain(GROK);
+    await act(async () => void search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(update).toHaveBeenCalledWith({ type: "role", role: "executor", model: GROK, thinking: null }, "session");
+  });
+
   it("opens on what it showed last while GJC answers, and keeps a change made meanwhile", async () => {
     host = document.createElement("div");
     document.body.append(host);

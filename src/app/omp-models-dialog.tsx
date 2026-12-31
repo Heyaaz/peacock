@@ -213,6 +213,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, 
     const needle = query.trim().toLowerCase();
     return models.filter((model) => (!provider || model.provider === provider) && kindMatches(model, kind) && matchesQuery(model, needle));
   }, [models, provider, kind, query]);
+  const cursorHidden = scoped && pick !== null && !choosingProvider && !visibleModels.some((model) => model.value === selectedModel);
+  const modelCursor = cursorHidden ? (visibleModels[0]?.value ?? null) : selectedModel;
   const recentCount = query || provider || kind !== "all" ? 0 : visibleModels.filter((model) => model.recent).length;
 
   const roleRows = useMemo(() => {
@@ -234,7 +236,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, 
   const selectedRole = selected?.role;
   const roleModelValue = selected?.type === "fallback" ? selected.model : selectedRole?.model ?? selectedRole?.autoModel;
 
-  const detailValue = view === "models" ? selectedModel : roleModelValue;
+  const detailValue = view === "models" ? modelCursor : roleModelValue;
   const detail = detailValue ? (byValue.get(detailValue) ?? byValue.get(detailValue.replace(/:[a-z]+$/u, ""))) : undefined;
 
   useEffect(() => {
@@ -263,7 +265,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, 
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(".is-selected")?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedModel, selectedRow, providerCursor, choosingProvider, view]);
+  }, [modelCursor, selectedRow, providerCursor, choosingProvider, view]);
 
   function openPick(next: Pick): void {
     if (scoped && snapshot?.scope !== scope) return;
@@ -327,7 +329,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, 
 
   function moveModel(step: number): void {
     if (visibleModels.length === 0) return;
-    const index = visibleModels.findIndex((model) => model.value === selectedModel);
+    const index = visibleModels.findIndex((model) => model.value === modelCursor);
     const next = Math.min(visibleModels.length - 1, Math.max(0, (index < 0 ? -1 : index) + step));
     setSelectedModel(visibleModels[next]!.value);
   }
@@ -359,9 +361,10 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, 
       else moveRole(step);
     } else if (event.key === "Enter" && !onButton) {
       event.preventDefault();
+      if (event.repeat) return;
       if (choosingProvider) {
         if (providerCursor) chooseProvider(providerCursor);
-      } else if (view === "models") primaryModelAction(selectedModel);
+      } else if (view === "models") primaryModelAction(modelCursor);
       else if (selectedRole) openPick({ mode: "role", role: selectedRole.id });
     }
   }
@@ -643,8 +646,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, 
                     <button
                       type="button"
                       role="option"
-                      aria-selected={model.value === selectedModel}
-                      className={"omp-models-row" + (model.value === selectedModel ? " is-selected" : "") + (model.current ? " is-current" : "")}
+                      aria-selected={model.value === modelCursor}
+                      className={"omp-models-row" + (model.value === modelCursor ? " is-selected" : "") + (model.current ? " is-current" : "")}
                       disabled={scoped && pick !== null && applying}
                       onClick={() => (scoped && pick ? void confirmPick(model.value) : setSelectedModel(model.value))}
                       onDoubleClick={scoped ? undefined : () => (pick ? void confirmPick(model.value) : void switchModel(model.value))}
