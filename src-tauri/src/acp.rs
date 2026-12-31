@@ -221,10 +221,16 @@ impl AcpAgent {
         }
     }
 
-    fn args(self) -> &'static [&'static str] {
-        match self {
-            Self::Antigravity => &["acp"],
-            Self::Gjc => &["--mode", "acp"],
+    fn args(self, preset: Option<&str>) -> Result<Vec<String>, String> {
+        let preset = preset.map(str::trim).filter(|value| !value.is_empty());
+        match (self, preset) {
+            (Self::Antigravity, None) => Ok(vec!["acp".into()]),
+            (Self::Antigravity, Some(_)) => Err("Antigravity does not take a model preset".into()),
+            (Self::Gjc, None) => Ok(vec!["--mode".into(), "acp".into()]),
+            (Self::Gjc, Some(preset)) if preset.len() <= 512 && !preset.chars().any(char::is_control) => {
+                Ok(vec!["--mode".into(), "acp".into(), format!("--mpreset={preset}")])
+            }
+            (Self::Gjc, Some(_)) => Err("Invalid model preset".into()),
         }
     }
 
@@ -322,6 +328,7 @@ pub async fn native_acp_start(
     cwd: String,
     agent: Option<String>,
     read_only: Option<String>,
+    preset: Option<String>,
 ) -> Result<Value, String> {
     crate::native_ops::ensure_main(&webview)?;
     let kind = AcpAgent::parse(agent.as_deref())?;
@@ -336,8 +343,9 @@ pub async fn native_acp_start(
     if PROCESSES.lock().map(|map| map.contains_key(&id)).unwrap_or(true) {
         return Err(format!("{label} process id is already running"));
     }
+    let args = kind.args(preset.as_deref())?;
     let program = kind.resolve_program(&app)?;
-    let launch = crate::read_only::launch(&program, kind.args(), read_only.as_deref(), || crate::native_app_data(&app))?;
+    let launch = crate::read_only::launch(&program, &args, read_only.as_deref(), || crate::native_app_data(&app))?;
     let sandbox = launch.sandbox.clone();
     let mut command = Command::new(&launch.program);
     if let Some(sandbox) = &launch.sandbox {
@@ -849,7 +857,11 @@ mod tests {
         assert_eq!(AcpAgent::parse(Some("antigravity")), Ok(AcpAgent::Antigravity));
         assert_eq!(AcpAgent::parse(Some("gjc")), Ok(AcpAgent::Gjc));
         assert!(AcpAgent::parse(Some("omp")).is_err());
-        assert_eq!(AcpAgent::Antigravity.args(), &["acp"]);
-        assert_eq!(AcpAgent::Gjc.args(), &["--mode", "acp"]);
+        assert_eq!(AcpAgent::Antigravity.args(None).unwrap(), ["acp"]);
+        assert_eq!(AcpAgent::Gjc.args(None).unwrap(), ["--mode", "acp"]);
+        assert_eq!(AcpAgent::Gjc.args(Some(" ")).unwrap(), ["--mode", "acp"]);
+        assert_eq!(AcpAgent::Gjc.args(Some("my astra")).unwrap(), ["--mode", "acp", "--mpreset=my astra"]);
+        assert!(AcpAgent::Gjc.args(Some("a\nb")).is_err());
+        assert!(AcpAgent::Antigravity.args(Some("astra")).is_err());
     }
 }

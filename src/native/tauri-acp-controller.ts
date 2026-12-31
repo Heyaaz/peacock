@@ -34,7 +34,7 @@ import type {
   TodoSnapshotPhase,
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
-import { parseManagedWorktree, parseSessionWorkLink, withTranscriptRevision } from "../../shared/agent-contract";
+import { DEFAULT_MODEL_PRESET, parseManagedWorktree, parseSessionWorkLink, withTranscriptRevision } from "../../shared/agent-contract";
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchOptions } from "../../shared/agent-launch";
 import { localFilesBlock } from "../../shared/attachment-text";
@@ -183,7 +183,7 @@ export const GJC_ACP_PROFILE: AcpAgentProfile = {
 export interface AntigravityAcpControllerOptions {
   store: NativeAcpSessionStore;
   detect(): Promise<AcpAvailability>;
-  spawn(sessionId: string, cwd: string, readOnly?: string): Promise<AcpProcess>;
+  spawn(sessionId: string, cwd: string, readOnly?: string, preset?: string): Promise<AcpProcess>;
   emit(event: AgentEvent): void;
   profile?: AcpAgentProfile;
   log?(message: string, error?: unknown): void;
@@ -622,6 +622,8 @@ function toAgentConfigOption(option: AcpConfigOption): AgentConfigOption {
   };
 }
 
+const AUTH_REQUIRED = -32000;
+
 function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -640,6 +642,10 @@ export class AntigravityAcpController {
   private readonly terminals = new Map<string, { connection: AcpTerminalConnection; sessionId?: string }>();
   private client?: AcpClient;
   private clientStarting?: Promise<AcpClient>;
+  private readonly clientPresets = new WeakMap<AcpClient, string>();
+  private readonly retiredClients = new WeakSet<AcpClient>();
+  private readonly rejectedPresets = new Map<string, string>();
+  private readonly presetRetries = new WeakSet<AcpClient>();
   private warming?: Promise<void>;
   private disposed = false;
   private readonly readers = new Map<string, AcpReader>();
@@ -812,7 +818,7 @@ export class AntigravityAcpController {
     if (!record) return;
     const chat = this.chats.get(sessionId);
     const acpId = chat?.acpSessionId ?? record.acpSessionId;
-    const remote = this.readers.get(sessionId)?.client ?? this.client;
+    const remote = this.readers.get(sessionId)?.client ?? chat?.openedClient ?? this.client;
     if (this.profile.deleteRemoteSession && acpId && remote && !remote.exited) {
       await remote.request("session/delete", { sessionId: acpId }, 2_000).catch(() => undefined);
     }
@@ -1480,21 +1486,75 @@ export class AntigravityAcpController {
 
   private ensureClient(sessionId: string): Promise<AcpClient> {
     if (this.isReader(sessionId)) return this.ensureReader(sessionId);
+    if (this.profile.defaultModelPreset) return this.ensurePresetClient(sessionId);
     if (this.client && !this.client.exited) return Promise.resolve(this.client);
-    if (this.clientStarting) return this.clientStarting;
+    return this.clientStarting ?? this.startSharedClient(sessionId);
+  }
+
+  private startSharedClient(sessionId: string, preset?: string): Promise<AcpClient> {
     const chat = this.chatFor(sessionId);
-    const starting = this.startProcess(sessionId, chat.record.workspace).finally(() => {
+    const starting = this.startProcess(sessionId, chat.record.workspace, false, preset).finally(() => {
       if (this.clientStarting === starting) this.clientStarting = undefined;
     });
     this.clientStarting = starting;
     return starting;
   }
 
+  private async ensurePresetClient(sessionId: string): Promise<AcpClient> {
+    const chat = this.chatFor(sessionId);
+    if (chat.openedClient && !chat.openedClient.exited) return chat.openedClient;
+    const fresh = !chat.record.acpSessionId;
+    const wanted = (fresh && chat.record.modelPreset) || (await this.configuredPreset());
+    while (this.clientStarting) await this.clientStarting;
+    const preset = safeModelPreset(wanted) && !this.rejectedPresets.has(wanted) ? wanted : undefined;
+    const client = this.client;
+    if (client && !client.exited) {
+      if (!fresh || !preset || this.clientPresets.has(client)) return client;
+      this.retireClient(client);
+    }
+    return this.startSharedClient(sessionId, preset);
+  }
+
+  private async configuredPreset(): Promise<string | undefined> {
+    return (await this.profile.defaultModelPreset?.().catch(() => undefined))?.trim() || undefined;
+  }
+
+  private retriesAfterPreset(client: AcpClient, error: unknown): boolean {
+    const preset = this.clientPresets.get(client);
+    if (!preset || !(error instanceof AcpError) || !/model (?:profile|preset)/iu.test(error.message)) return false;
+    if (error.code === AUTH_REQUIRED && !client.exited && !this.presetRetries.has(client)) {
+      this.presetRetries.add(client);
+      return true;
+    }
+    this.rejectedPresets.set(preset, error.message);
+    this.retireClient(client);
+    return true;
+  }
+
+  private retireClient(client: AcpClient): void {
+    this.retiredClients.add(client);
+    if (this.client === client) this.client = undefined;
+    this.closeUnusedClient(client);
+  }
+
+  private closeUnusedClient(client: AcpClient): boolean {
+    if (client.exited || [...this.chats.values()].some((entry) => entry.openedClient === client)) return false;
+    if (this.client === client) this.client = undefined;
+    client.close();
+    return true;
+  }
+
   private async ensureProcess(sessionId: string): Promise<AcpClient> {
     const chat = this.chatFor(sessionId);
-    const client = await this.ensureClient(sessionId);
-    await this.openChat(sessionId, chat, client);
-    return client;
+    for (;;) {
+      const client = await this.ensureClient(sessionId);
+      try {
+        await this.openChat(sessionId, chat, client);
+        return client;
+      } catch (error) {
+        if (!this.retriesAfterPreset(client, error)) throw error;
+      }
+    }
   }
 
   private async openChat(sessionId: string, chat: AcpChat, client: AcpClient): Promise<void> {
@@ -1513,11 +1573,11 @@ export class AntigravityAcpController {
     return opening;
   }
 
-  private async startProcess(sessionId: string, workspace: string, reader = false): Promise<AcpClient> {
+  private async startProcess(sessionId: string, workspace: string, reader = false, preset?: string): Promise<AcpClient> {
     const stepTimeout = this.options.startStepTimeoutMs ?? START_STEP_TIMEOUT_MS;
     const agent = await withinStep(this.options.detect(), `${this.profile.binaryLabel} 설치 확인`, stepTimeout);
     if (!agent.installed) throw new Error(`${this.profile.label}: ${agent.reason ?? "not installed"}`);
-    const spawning = this.options.spawn(sessionId, workspace, reader ? workspace : undefined);
+    const spawning = this.options.spawn(sessionId, workspace, reader ? workspace : undefined, ...(preset ? [preset] : []));
     const child = await withinStep(spawning, `${this.profile.binaryLabel} 실행`, stepTimeout, (late) => {
       late.kill();
     });
@@ -1533,6 +1593,7 @@ export class AntigravityAcpController {
       onExit: (info) => this.onProcessExit(client, info),
     });
     if (reader) this.readerClients.add(client);
+    if (preset) this.clientPresets.set(client, preset);
     client.onNotification((method, params) => {
       if (method === "session/update") this.onNotification(client, params as AcpSessionNotification);
     });
@@ -1709,7 +1770,7 @@ export class AntigravityAcpController {
   private onProcessExit(client: AcpClient, info: { code: number | null; signal: string | null; stderr: string }): void {
     if (this.client === client) this.client = undefined;
     const affected = [...this.chats.entries()].filter(([, chat]) => chat.openedClient === client);
-    if (!this.readerClients.has(client)) this.stopTerminals();
+    if (!this.readerClients.has(client) && !this.retiredClients.has(client)) this.stopTerminals();
     for (const [sessionId, chat] of affected) {
       chat.openedClient = undefined;
       const wasWorking = chat.working || chat.activePrompts > 0;
@@ -2368,14 +2429,26 @@ export class AntigravityAcpController {
     const model = chat.configs.find((option) => option.category === "model" || option.id === "model");
     let preset = explicitPreset;
     let presetFromDefault = false;
-    if (!preset && !launch?.model && this.profile.defaultModelPreset) {
-      const configured = (await this.profile.defaultModelPreset().catch(() => undefined))?.trim();
-      if (configured) {
-        const offered = model ? configOptionValues(model) : [];
-        if (offered.length === 0 || offered.includes(configured)) {
-          preset = configured;
-          presetFromDefault = true;
-        }
+    const presetUnavailable = (configured: string, reason: string): void => {
+      if (configured === DEFAULT_MODEL_PRESET) return;
+      const options = chat.configs.find((option) => option.id === model?.id);
+      const current = options ? toAgentConfigOption(options) : undefined;
+      const started = current?.options?.find((entry) => entry.value === current.currentValue)?.name ?? current?.currentValue;
+      const cause = reason.replace(/^(?:Internal error|Invalid params): /u, "").split(". ")[0]!;
+      this.addNotice(
+        chat,
+        this.profile.label,
+        `기본 프리셋 '${configured}'을(를) 적용하지 못해 ${started ? `'${started}'` : "기본 모델"}(으)로 시작합니다: ${cause}`,
+        "warning",
+      );
+    };
+    if (!preset && !launch?.model) {
+      const configured = await this.configuredPreset();
+      const rejected = configured && this.rejectedPresets.get(configured);
+      if (configured && rejected) presetUnavailable(configured, rejected);
+      else if (configured) {
+        preset = configured;
+        presetFromDefault = true;
       }
     }
     if (!launch && !preset) return;
@@ -2389,14 +2462,15 @@ export class AntigravityAcpController {
         if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
         return true;
       } catch (error) {
-        if (!presetFromDefault || value !== preset) {
-          this.addNotice(chat, this.profile.label, `설정을 적용하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, "warning");
-        }
+        const reason = error instanceof Error ? error.message : String(error);
+        if (presetFromDefault && value === preset) presetUnavailable(value, reason);
+        else this.addNotice(chat, this.profile.label, `설정을 적용하지 못했습니다: ${reason}`, "warning");
         return false;
       }
     };
     const requestedModel = launch?.model ?? preset;
-    if (requestedModel && model) await set(model.id, requestedModel);
+    const alreadyOnPreset = !launch?.model && model?.currentValue === preset;
+    if (requestedModel && model && !alreadyOnPreset) await set(model.id, requestedModel);
     const effort = chat.configs.find((option) => option.category === "thought_level" || option.id === "thinking");
     if (launch?.effort && effort) {
       const requested = launch.effort;
@@ -2648,8 +2722,9 @@ export class AntigravityAcpController {
 
   private stopProcess(sessionId: string): void {
     const chat = this.chats.get(sessionId);
+    const opened = chat?.openedClient;
     if (chat) {
-      const active = chat.openedClient;
+      const active = opened;
       if (chat.working && chat.acpSessionId && active && !active.exited)
         active.notify("session/cancel", { sessionId: chat.acpSessionId });
       this.haltChat(chat);
@@ -2664,10 +2739,9 @@ export class AntigravityAcpController {
       this.stopTerminals(sessionId);
     }
     this.closeReader(sessionId);
-    const client = this.client;
-    if (client && !client.exited && ![...this.chats.values()].some((entry) => entry.openedClient === client)) {
-      this.client = undefined;
-      client.close();
+    if (opened && opened !== this.client && !this.readerClients.has(opened)) this.closeUnusedClient(opened);
+    if (this.client && this.closeUnusedClient(this.client)) {
+      this.rejectedPresets.clear();
     }
   }
 

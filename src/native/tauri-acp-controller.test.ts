@@ -80,6 +80,11 @@ class FakeProcess implements AcpProcess {
   holdPrompts = false;
   failLoad = false;
   configAfterSet: unknown[] = CONFIG;
+  newSessionError?: string;
+  newSessionErrorCode = -32603;
+  newSessionErrorTimes = Infinity;
+  newSessionConfig: unknown[] = CONFIG;
+  setConfigError?: string;
   abandonPermission = false;
   failSetMode = false;
   holdSetMode = false;
@@ -215,10 +220,14 @@ class FakeProcess implements AcpProcess {
       if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessions: [] } });
       return;
     }
+    if (method === "session/new" && this.newSessionError && this.newSessionErrorTimes-- > 0) {
+      this.send({ jsonrpc: "2.0", id, error: { code: this.newSessionErrorCode, message: this.newSessionError } });
+      return;
+    }
     if (method === "session/new") {
       const sessionId = `acp-session-${this.nextSession++}`;
       this.lastSessionId = sessionId;
-      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: CONFIG } });
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: this.newSessionConfig } });
       return;
     }
     if (method === "session/fork") {
@@ -256,6 +265,10 @@ class FakeProcess implements AcpProcess {
         });
       }
       if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: CONFIG } });
+      return;
+    }
+    if (method === "session/set_config_option" && this.setConfigError) {
+      this.send({ jsonrpc: "2.0", id, error: { code: -32602, message: this.setConfigError } });
       return;
     }
     if (method === "session/set_config_option") {
@@ -1511,6 +1524,142 @@ describe("AntigravityAcpController", () => {
       }),
     );
     expect(saved.has("gjc-acp-sessions.json")).toBe(true);
+    controller.dispose();
+  });
+});
+
+describe("GJC model preset", () => {
+  const presetConfig = (currentValue: string) => [
+    { id: "model", name: "Model", category: "model", type: "select" as const, currentValue, options: ["astra", "go"].map((value) => ({ value, name: value })) },
+  ];
+  const missing = 'Internal error: Unknown model profile "nope". Available profiles: astra, go';
+
+  async function gjc(configured: string, rejected: Record<string, string> = {}, arrange?: (process: FakeProcess) => void) {
+    const setting = { preset: configured };
+    const presets: (string | undefined)[] = [];
+    const made: FakeProcess[] = [];
+    const store = new NativeAcpSessionStore({ read: async () => null, write: async () => undefined }, undefined, GJC_ACP_STORE_CONFIG);
+    await store.load();
+    const base = await fixture(undefined, {
+      store,
+      profile: { ...GJC_ACP_PROFILE, defaultModelPreset: async () => setting.preset },
+      spawn: async (_sessionId, _cwd, _readOnly, preset) => {
+        const process = new FakeProcess();
+        presets.push(preset);
+        if (preset && rejected[preset]) process.newSessionError = rejected[preset];
+        if (preset) process.newSessionConfig = presetConfig(preset);
+        if (preset) arrange?.(process);
+        made.push(process);
+        return process;
+      },
+    });
+    const open = async (input: { modelPreset?: string } = {}) => {
+      const created = await base.controller.createSession({ runtime: "gjc", agentKind: "gjc", workspace: "/work/gjc", isolation: "workspace", title: "chat", ...input });
+      await base.controller.refreshSessionContext(created.id);
+      return created.id;
+    };
+    const notices = async (id: string) =>
+      (await base.controller.getTranscript(id)).flatMap((item) => (item.kind === "notice" ? [JSON.stringify(item)] : []));
+    const picked = (process: FakeProcess) => process.sent("session/set_config_option").map((params) => params.value);
+    return { ...base, store, setting, presets, made, open, notices, picked };
+  }
+
+  it("starts GJC on the saved preset and leaves the model it opened with alone", async () => {
+    const { controller, presets, made, open, notices, picked } = await gjc("astra");
+    const id = await open();
+    await open();
+    expect(presets).toEqual(["astra"]);
+    expect(picked(made[0]!)).toEqual([]);
+    expect(await notices(id)).toEqual([]);
+    controller.dispose();
+  });
+
+  it("puts a new chat on the preset asked for, or on the one saved since GJC started", async () => {
+    const { controller, setting, presets, made, open, picked } = await gjc("astra");
+    await open();
+    await open({ modelPreset: "go" });
+    setting.preset = "go";
+    await open();
+    expect(presets).toEqual(["astra"]);
+    expect(picked(made[0]!)).toEqual(["go", "go"]);
+    controller.dispose();
+  });
+
+  it("opens on GJC's own model and says why when it refuses the preset", async () => {
+    const { controller, presets, made, open, notices } = await gjc("nope", { nope: missing });
+    const kill = vi.spyOn(FakeProcess.prototype, "kill");
+    const id = await open();
+    expect(presets).toEqual(["nope", undefined]);
+    expect(made[1]!.sent("session/new")).toHaveLength(1);
+    const shown = await notices(id);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain("'nope'");
+    expect(shown[0]).toContain("Unknown model profile");
+    expect(shown[0]).not.toContain("Available profiles");
+    await open();
+    expect(presets).toEqual(["nope", undefined]);
+    kill.mockRestore();
+    controller.dispose();
+  });
+
+  it("stays quiet when the refused preset is only the built-in default", async () => {
+    const { controller, presets, open, notices } = await gjc("codex-medium", {
+      "codex-medium": 'Internal error: Model profile "codex-medium" requires credentials for: openai-codex. Run /login',
+    });
+    const id = await open();
+    expect(presets).toEqual(["codex-medium", undefined]);
+    expect(await notices(id)).toEqual([]);
+    controller.dispose();
+  });
+
+  it("uses a preset saved after the first one was refused, without moving the chat already open", async () => {
+    const { controller, setting, presets, made, open } = await gjc("nope", { nope: missing });
+    const first = await open();
+    setting.preset = "astra";
+    await open();
+    expect(presets).toEqual(["nope", undefined, "astra"]);
+    await controller.refreshSessionContext(first);
+    expect(made[2]!.sent("session/load")).toEqual([]);
+    made[1]!.holdPrompts = true;
+    await controller.sendMessage(first, { text: "still here", images: [], files: [] });
+    expect(made[1]!.prompts).toHaveLength(1);
+    controller.dispose();
+  });
+
+  it("says why when a running GJC cannot switch to the saved preset", async () => {
+    const { controller, setting, made, open, notices } = await gjc("astra");
+    await open();
+    setting.preset = "eco";
+    made[0]!.setConfigError = 'Invalid params: Model profile "eco" default selector did not resolve: x/eco:high';
+    const shown = await notices(await open());
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain("'eco'");
+    expect(shown[0]).toContain("'astra'");
+    controller.dispose();
+  });
+
+  it("asks again before giving a preset up over credentials GJC could not read yet", async () => {
+    const unread = { astra: 'Authentication required: Model preset "astra" has no usable provider credentials.' };
+    const once = await gjc("astra", unread, (process) => {
+      process.newSessionErrorCode = -32000;
+      process.newSessionErrorTimes = 1;
+    });
+    expect(await once.notices(await once.open())).toEqual([]);
+    expect(once.presets).toEqual(["astra"]);
+    once.controller.dispose();
+
+    const always = await gjc("astra", unread, (process) => {
+      process.newSessionErrorCode = -32000;
+    });
+    expect(await always.notices(await always.open())).toHaveLength(1);
+    expect(always.presets).toEqual(["astra", undefined]);
+    always.controller.dispose();
+  });
+
+  it("does not hide other failures behind a second start", async () => {
+    const { controller, presets, open } = await gjc("astra", { astra: "Internal error: broker unavailable" });
+    await expect(open()).rejects.toThrow("broker unavailable");
+    expect(presets).toEqual(["astra"]);
     controller.dispose();
   });
 });

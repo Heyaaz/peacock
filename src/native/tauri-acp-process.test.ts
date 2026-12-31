@@ -109,11 +109,12 @@ describe("spawnTauriAcp", () => {
     const h = harness();
     await spawnTauriAcp("gjc-1", "/work", {
       agent: "gjc",
+      preset: "astra",
       invokeNative: h.invokeNative as never,
       listenEvents: h.listenEvents,
     });
     const startCall = h.calls.find(([command]) => command === "native_acp_start");
-    expect(startCall?.[1]).toMatchObject({ cwd: "/work", agent: "gjc" });
+    expect(startCall?.[1]).toMatchObject({ cwd: "/work", agent: "gjc", preset: "astra" });
     const availInvoke = vi.fn(async () => ({ installed: true, binary: "/bin/gjc" }));
     expect(await acpAvailability(availInvoke as never, "gjc")).toEqual({
       installed: true,

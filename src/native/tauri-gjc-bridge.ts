@@ -943,22 +943,28 @@ export class TauriGjcBridge {
         import("./tauri-acp-controller"),
         import("./acp-native-providers"),
         import("./tauri-acp-process"),
+        import("./gjc-default-preset"),
       ]).then(
         ([
           { AntigravityAcpController, GJC_ACP_PROFILE },
           { nativeAcpFsProvider, nativeAcpTerminalProvider },
           { acpAvailability, spawnTauriAcp },
+          { gjcDefaultPreset },
         ]) => {
           if (!this.gjcAcp) {
             this.gjcAcp = new AntigravityAcpController({
               store: this.gjcStore,
               profile: {
                 ...GJC_ACP_PROFILE,
-                defaultModelPreset: async () => (await this.preferencesSnapshot())?.modelPreset?.trim() || undefined,
+                defaultModelPreset: gjcDefaultPreset(async () => (await this.preferencesSnapshot())?.modelPreset),
               },
               detect: () => acpAvailability(undefined, "gjc"),
-              spawn: (sessionId, cwd, readOnly) =>
-                spawnTauriAcp(sessionId, cwd, { agent: "gjc", ...(readOnly ? { readOnly } : {}) }),
+              spawn: (sessionId, cwd, readOnly, preset) =>
+                spawnTauriAcp(sessionId, cwd, {
+                  agent: "gjc",
+                  ...(readOnly ? { readOnly } : {}),
+                  ...(preset ? { preset } : {}),
+                }),
               emit: (event) => this.emit(event),
               commandRules: this.commandRules,
               fs: nativeAcpFsProvider,
