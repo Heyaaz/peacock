@@ -17,17 +17,20 @@ import type {
   ModelKind,
   ModelSettingsChange,
   ModelSettingsModel,
+  ModelRoleSource,
   ModelSettingsRole,
+  ModelSettingsScope,
   ModelSettingsSnapshot,
 } from "../../shared/model-settings";
 import { t } from "../i18n";
 import "./omp-models-dialog.css";
 
 export interface OmpModelsDialogProps {
-  load: () => Promise<ModelSettingsSnapshot>;
-  update: (change: ModelSettingsChange) => Promise<ModelSettingsSnapshot>;
+  load: (scope: ModelSettingsScope) => Promise<ModelSettingsSnapshot>;
+  update: (change: ModelSettingsChange, scope?: ModelSettingsScope) => Promise<ModelSettingsSnapshot>;
   onSwitchModel?: (value: string) => Promise<void>;
   onClose: () => void;
+  agentLabel?: string;
   initialView?: View;
 }
 
@@ -40,6 +43,13 @@ type Prompt = "thinking" | "compaction" | "new-role" | "save-preset" | "assign" 
 type RoleRow = { type: "role"; role: ModelSettingsRole } | { type: "fallback"; role: ModelSettingsRole; index: number; model: string };
 
 const FAST_TPS = 100;
+
+const SOURCE_LABELS: Record<ModelRoleSource, string> = {
+  session: "이 채팅",
+  preset: "프리셋",
+  global: "전역",
+  default: "자동",
+};
 
 const KIND_FILTERS: { id: KindFilter; label: string; icon: ReactNode }[] = [
   { id: "chat", label: "채팅", icon: <MessageSquare size={13} /> },
@@ -124,8 +134,9 @@ function ProviderMark({ provider }: { provider: string }) {
   );
 }
 
-export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialView = "roles" }: OmpModelsDialogProps) {
+export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLabel = "omp", initialView = "roles" }: OmpModelsDialogProps) {
   const [snapshot, setSnapshot] = useState<ModelSettingsSnapshot | null>(null);
+  const [scope, setScope] = useState<ModelSettingsScope>("session");
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -144,25 +155,34 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
 
   useEffect(() => {
     let current = true;
-    load().then(
+    setBusy(true);
+    load(scope).then(
       (value) => {
         if (!current) return;
+        setBusy(false);
         setSnapshot(value);
         setSelectedModel((selected) => selected ?? value.currentModel ?? value.models[0]?.value ?? null);
       },
-      (error: unknown) => current && setLoadError(error instanceof Error ? error.message : String(error)),
+      (error: unknown) => {
+        if (!current) return;
+        setBusy(false);
+        setLoadError(error instanceof Error ? error.message : String(error));
+      },
     );
     return () => {
       current = false;
     };
-  }, [load]);
+  }, [load, scope]);
+
+  const scoped = snapshot?.scope !== undefined;
+  const sessionOnly = snapshot?.scope === "session";
 
   const apply = useCallback(
     async (change: ModelSettingsChange): Promise<boolean> => {
       setBusy(true);
       setActionError("");
       try {
-        setSnapshot(await update(change));
+        setSnapshot(await (scoped ? update(change, scope) : update(change)));
         return true;
       } catch (error) {
         setActionError(error instanceof Error ? error.message : String(error));
@@ -171,7 +191,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
         setBusy(false);
       }
     },
-    [update],
+    [update, scope, scoped],
   );
 
   const models = useMemo(() => snapshot?.models ?? [], [snapshot]);
@@ -199,11 +219,12 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
   }, [roles, roleTab]);
   const flatRoleRows = useMemo(() => roleRows.flatMap((section) => section.rows), [roleRows]);
   const selected = flatRoleRows.find((row) => rowKey(row) === selectedRow) ?? flatRoleRows[0];
+  const selectedKey = selected && rowKey(selected);
   const selectedRole = selected?.role;
   const roleModelValue = selected?.type === "fallback" ? selected.model : selectedRole?.model ?? selectedRole?.autoModel;
 
   const detailValue = view === "models" ? selectedModel : roleModelValue;
-  const detail = detailValue ? byValue.get(detailValue) : undefined;
+  const detail = detailValue ? (byValue.get(detailValue) ?? byValue.get(detailValue.replace(/:[a-z]+$/u, ""))) : undefined;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -243,12 +264,18 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
     const role = roles.find((entry) => entry.id === pick.role);
     const done =
       pick.mode === "role"
-        ? await apply({ type: "role", role: pick.role, model: value, thinking: role?.thinking ?? null })
+        ? await apply({ type: "role", role: pick.role, model: value, thinking: keptThinking(role, value) })
         : await apply({ type: "fallbacks", role: pick.role, chain: [...(role?.fallbacks ?? []), value] });
     if (!done) return;
     setSelectedRow(pick.mode === "role" ? "role:" + pick.role : "fallback:" + pick.role + ":" + (role?.fallbacks.length ?? 0));
     setPick(null);
     setView("roles");
+  }
+
+  function keptThinking(role: ModelSettingsRole | undefined, value: string): string | null {
+    const thinking = role?.thinking ?? null;
+    if (!scoped || !thinking) return thinking;
+    return byValue.get(value)?.thinkingLevels?.includes(thinking) ? thinking : null;
   }
 
   async function switchModel(value: string): Promise<void> {
@@ -257,7 +284,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
     setActionError("");
     try {
       await onSwitchModel(value);
-      setSnapshot(await load());
+      setSnapshot(await load(scope));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -280,7 +307,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
 
   function moveRole(step: number): void {
     if (flatRoleRows.length === 0) return;
-    const index = flatRoleRows.findIndex((row) => rowKey(row) === selectedRow);
+    const index = flatRoleRows.findIndex((row) => rowKey(row) === selectedKey);
     const next = Math.min(flatRoleRows.length - 1, Math.max(0, (index < 0 ? -1 : index) + step));
     setSelectedRow(rowKey(flatRoleRows[next]!));
   }
@@ -359,6 +386,13 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
     } else setDraft("");
   }
 
+  function changeScope(next: ModelSettingsScope): void {
+    if (next === scope) return;
+    setPrompt(null);
+    setActionError("");
+    setScope(next);
+  }
+
   function showRoles(): void {
     setPick(null);
     setPrompt(null);
@@ -378,7 +412,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
           ) : (
             <div className="omp-models-status">
               <span className="mini-spinner" />
-              <small>{t("omp에 모델 설정을 묻는 중…")}</small>
+              <small>{t("{agent}에 모델 설정을 묻는 중…", { agent: agentLabel })}</small>
             </div>
           )}
           <footer className="omp-models-footer">
@@ -424,7 +458,18 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
             </label>
           ) : (
             <span className="omp-models-subtitle">
-              {t("프리셋")} <b>{snapshot.activePreset ?? "custom"}</b> · {t("비운 역할은 자동 선택으로 돌아갑니다")}
+              {scoped && !snapshot.activePreset ? null : (
+                <>
+                  {t("프리셋")} <b>{snapshot.activePreset ?? "custom"}</b> ·{" "}
+                </>
+              )}
+              {!scoped
+                ? t("비운 역할은 자동 선택으로 돌아갑니다")
+                : sessionOnly
+                  ? t("이 채팅의 하위 에이전트만 바뀝니다")
+                  : snapshot.activePreset
+                    ? t("이 채팅은 프리셋의 역할 모델을 먼저 씁니다")
+                    : t("터미널의 GJC와 함께 쓰는 기본값입니다")}
             </span>
           )}
           <span className="omp-models-count">{view === "models" ? visibleModels.length : flatRoleRows.length}</span>
@@ -546,8 +591,19 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
             </div>
           ) : (
             <div className="omp-models-main">
-              <div className="omp-models-tabs" role="tablist" aria-label={t("역할 분류")}>
-                {(
+              <div className="omp-models-tabs" role="tablist" aria-label={scoped ? t("적용 범위") : t("역할 분류")}>
+                {scoped
+                  ? (
+                      [
+                        ["session", t("이 채팅")],
+                        ["global", t("전역 기본값")],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button key={id} type="button" role="tab" aria-selected={scope === id} className={scope === id ? "is-active" : ""} disabled={busy} onClick={() => changeScope(id)}>
+                        {label}
+                      </button>
+                    ))
+                  : (
                   [
                     ["all", t("전체"), roles.length],
                     ["chat", t("채팅"), roles.filter((role) => role.section === "chat").length],
@@ -560,7 +616,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
                 ))}
               </div>
               <div className="omp-models-list" ref={listRef} role="listbox" aria-label={t("역할")}>
-                {roleRows.map((section) => (
+                {roleRows.filter((section) => !scoped || section.rows.length > 0).map((section) => (
                   <div key={section.section}>
                     <div className="omp-models-table-head is-roles">
                       <span>
@@ -577,8 +633,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
                             key={key}
                             type="button"
                             role="option"
-                            aria-selected={key === selectedRow}
-                            className={"omp-models-role-row is-fallback" + (key === selectedRow ? " is-selected" : "")}
+                            aria-selected={key === selectedKey}
+                            className={"omp-models-role-row is-fallback" + (key === selectedKey ? " is-selected" : "")}
                             onClick={() => setSelectedRow(key)}
                           >
                             <span className="omp-models-value" title={row.model}>
@@ -593,18 +649,19 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
                           key={key}
                           type="button"
                           role="option"
-                          aria-selected={key === selectedRow}
-                          className={"omp-models-role-row" + (key === selectedRow ? " is-selected" : "")}
+                          aria-selected={key === selectedKey}
+                          className={"omp-models-role-row" + (key === selectedKey ? " is-selected" : "")}
                           onClick={() => setSelectedRow(key)}
                           onDoubleClick={() => openPick({ mode: "role", role: role.id })}
                         >
                           <span className="omp-models-role-name">
                             <b>{roleLabel(role)}</b>
                             {role.cycle !== undefined && <span className="omp-models-pill is-cycle">cycle {role.cycle}</span>}
-                            {description && <span className="omp-models-role-desc">{description}</span>}
+                            {description && <span className="omp-models-role-desc">{t(description)}</span>}
+                            {sessionOnly && role.source && <span className="omp-models-pill">{t(SOURCE_LABELS[role.source])}</span>}
                           </span>
                           <span className="omp-models-role-model" title={role.model ?? role.autoModel}>
-                            {role.model ? role.model : role.autoModel ? "auto → " + role.autoModel : "—"}
+                            {role.model ?? (role.autoModel ? (scoped ? role.autoModel : "auto → " + role.autoModel) : "—")}
                           </span>
                           <span className="omp-models-role-thinking">{role.thinking ?? ""}</span>
                         </button>
@@ -628,7 +685,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
                         void apply(
                           assigned
                             ? { type: "role", role: roleId, model: null }
-                            : { type: "role", role: roleId, model: detail.value, thinking: roles.find((role) => role.id === roleId)?.thinking ?? null },
+                            : { type: "role", role: roleId, model: detail.value, thinking: keptThinking(roles.find((role) => role.id === roleId), detail.value) },
                         )
                     : undefined
                 }
@@ -639,11 +696,19 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
             {view === "roles" && selectedRole && (
               <dl className="omp-models-facts is-role">
                 <dt>{t("역할")}</dt>
-                <dd>{selectedRole.description || roleLabel(selectedRole)}</dd>
+                <dd>{selectedRole.description ? t(selectedRole.description) : roleLabel(selectedRole)}</dd>
                 <dt>{t("생각")}</dt>
                 <dd>{selectedRole.thinking ?? "—"}</dd>
                 <dt>{t("출처")}</dt>
-                <dd>{selectedRole.model ? "configured" : selectedRole.autoModel ? "auto" : "—"}</dd>
+                <dd>
+                  {selectedRole.source
+                    ? t(SOURCE_LABELS[sessionOnly ? selectedRole.source : selectedRole.model ? "global" : "default"])
+                    : selectedRole.model
+                      ? "configured"
+                      : selectedRole.autoModel
+                        ? "auto"
+                        : "—"}
+                </dd>
               </dl>
             )}
             {view === "roles" && selectedRole && selectedRole.fallbacks.length > 0 && (
@@ -706,7 +771,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
                       void apply(
                         assigned
                           ? { type: "role", role: role.id, model: null }
-                          : { type: "role", role: role.id, model: selectedModel, thinking: role.thinking ?? null },
+                          : { type: "role", role: role.id, model: selectedModel, thinking: keptThinking(role, selectedModel) },
                       )
                     }
                   >
@@ -750,9 +815,11 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
             </form>
           ) : view === "roles" ? (
             <>
-              <button type="button" className="button-secondary" disabled={busy || !selectedRole} onClick={() => selectedRole && openPick({ mode: "fallback", role: selectedRole.id })}>
-                {t("fallback 추가")}
-              </button>
+              {!sessionOnly && (
+                  <button type="button" className="button-secondary" disabled={busy || !selectedRole} onClick={() => selectedRole && openPick({ mode: "fallback", role: selectedRole.id })}>
+                    {t("fallback 추가")}
+                  </button>
+              )}
               <button
                 type="button"
                 className="button-secondary"
@@ -761,24 +828,30 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, initialV
               >
                 {t("비우기")}
               </button>
-              <button type="button" className="button-secondary" disabled={busy || !(selectedRole?.model ?? selectedRole?.autoModel)} onClick={() => openPrompt("thinking")}>
-                {t("생각 수준")}
-              </button>
-              <button type="button" className="button-secondary" disabled={busy || !roleModelValue} onClick={() => openPrompt("compaction")}>
-                {t("압축 기준")}
-              </button>
-              <button type="button" className="button-secondary" disabled={busy || !selectedRole || selectedRole.section !== "chat"} onClick={() => void toggleCycle()}>
-                {selectedRole?.cycle !== undefined ? t("순환에서 빼기") : t("순환에 넣기")}
-              </button>
-              <button type="button" className="button-secondary" disabled={busy} onClick={() => openPrompt("new-role")}>
-                {t("새 역할")}
-              </button>
-              <button type="button" className="button-secondary" disabled={busy} onClick={() => openPrompt("save-preset")}>
-                {t("프리셋 저장")}
-              </button>
-              <button type="button" className="button-secondary" disabled={busy || snapshot.presets.length === 0} onClick={() => void nextPreset()}>
-                {t("다음 프리셋")}
-              </button>
+              {!sessionOnly && (
+                  <button type="button" className="button-secondary" disabled={busy || !(selectedRole?.model ?? selectedRole?.autoModel)} onClick={() => openPrompt("thinking")}>
+                    {t("생각 수준")}
+                  </button>
+              )}
+              {!scoped && (
+                <>
+                  <button type="button" className="button-secondary" disabled={busy || !roleModelValue} onClick={() => openPrompt("compaction")}>
+                    {t("압축 기준")}
+                  </button>
+                  <button type="button" className="button-secondary" disabled={busy || !selectedRole || selectedRole.section !== "chat"} onClick={() => void toggleCycle()}>
+                    {selectedRole?.cycle !== undefined ? t("순환에서 빼기") : t("순환에 넣기")}
+                  </button>
+                  <button type="button" className="button-secondary" disabled={busy} onClick={() => openPrompt("new-role")}>
+                    {t("새 역할")}
+                  </button>
+                  <button type="button" className="button-secondary" disabled={busy} onClick={() => openPrompt("save-preset")}>
+                    {t("프리셋 저장")}
+                  </button>
+                  <button type="button" className="button-secondary" disabled={busy || snapshot.presets.length === 0} onClick={() => void nextPreset()}>
+                    {t("다음 프리셋")}
+                  </button>
+                </>
+              )}
               <button type="button" className="button-secondary omp-models-push" onClick={onClose}>
                 {t("닫기")}
               </button>

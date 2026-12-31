@@ -82,7 +82,7 @@ import {
   DeferredOmpModelsDialog,
   DeferredSettingsDialog,
 } from "./deferred-views";
-import type { ModelSettingsChange } from "../../shared/model-settings";
+import type { ModelSettingsChange, ModelSettingsScope } from "../../shared/model-settings";
 import { PanelLauncher, panelLauncherItems, type PanelLauncherProps } from "./panel-launcher";
 import { ResizableSidePanel } from "./resizable-split";
 import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
@@ -391,16 +391,16 @@ export default function App() {
   const closeContextDialog = useCallback(() => setContextDialogFor(null), []);
   const [modelsDialogFor, setModelsDialogFor] = useState<string | null>(null);
   const loadModelSettings = useCallback(
-    () =>
+    (scope: ModelSettingsScope) =>
       modelsDialogFor && backend.getModelSettings
-        ? backend.getModelSettings(modelsDialogFor)
+        ? backend.getModelSettings(modelsDialogFor, scope)
         : Promise.reject(new Error("no model settings")),
     [backend, modelsDialogFor],
   );
   const updateModelSettings = useCallback(
-    (change: ModelSettingsChange) =>
+    (change: ModelSettingsChange, scope?: ModelSettingsScope) =>
       modelsDialogFor && backend.updateModelSettings
-        ? backend.updateModelSettings(modelsDialogFor, change)
+        ? backend.updateModelSettings(modelsDialogFor, change, scope)
         : Promise.reject(new Error("no model settings")),
     [backend, modelsDialogFor],
   );
@@ -853,6 +853,7 @@ export default function App() {
       ? selectedSession
       : null;
   const ompChat = selectedSession?.runtime === "omp-rpc" ? selectedSession : null;
+  const gjcChat = selectedSession?.runtime === "gjc" && selectedSession.agentKind === "gjc";
   const liveSubagentToolKey = (ompChat?.liveStatus?.subagents ?? [])
     .flatMap((agent) => ((agent.status === "running" || agent.status === "waiting") && agent.toolItemId ? [agent.toolItemId] : []))
     .join("\n");
@@ -2687,7 +2688,8 @@ export default function App() {
                   <DeferredOmpModelsDialog
                     load={loadModelSettings}
                     update={updateModelSettings}
-                    onSwitchModel={!remoteViewOnly && can.sessionConfig ? switchDialogModel : undefined}
+                    agentLabel={gjcChat ? "GJC" : "omp"}
+                    onSwitchModel={!gjcChat && !remoteViewOnly && can.sessionConfig ? switchDialogModel : undefined}
                     onClose={closeModelsDialog}
                   />
                 )}
@@ -2725,7 +2727,7 @@ export default function App() {
                   onResumePicker={!rpcChat && !remoteViewOnly && can.resumeSession ? openResumePickerStable : undefined}
                   onWorkspaceChange={can.createSession ? onComposerWorkspaceChange : undefined}
                   onConfigChange={can.sessionConfig ? onComposerConfigChange : undefined}
-                  onOpenModels={ompChat && !remoteViewOnly && backend.getModelSettings ? openModelsDialog : undefined}
+                  onOpenModels={(ompChat || gjcChat) && !remoteViewOnly && backend.getModelSettings ? openModelsDialog : undefined}
                   onCycleThinking={can.cycleThinking ? onComposerCycleThinking : undefined}
                   onCommandPaletteOpen={onCommandPaletteOpen}
                   onModelMenuOpen={ompChat && !remoteViewOnly ? onModelMenuOpen : undefined}

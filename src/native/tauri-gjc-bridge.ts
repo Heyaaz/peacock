@@ -100,7 +100,7 @@ import { localFilesBlock } from "../../shared/attachment-text";
 import { safeModelPreset } from "../../shared/parallel-run";
 import { endableWorkflow } from "../../shared/session-progress";
 import type { TerminalDesktopBridge, TerminalSessionCreateInput } from "../../shared/terminal-ipc";
-import type { ModelSettingsChange, ModelSettingsSnapshot } from "../../shared/model-settings";
+import type { ModelSettingsChange, ModelSettingsScope, ModelSettingsSnapshot } from "../../shared/model-settings";
 import { selectTranscriptPage } from "../../shared/transcript-page";
 import { DEFAULT_SESSION_TITLE } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
@@ -944,12 +944,14 @@ export class TauriGjcBridge {
         import("./acp-native-providers"),
         import("./tauri-acp-process"),
         import("./gjc-default-preset"),
+        import("./gjc-role-models"),
       ]).then(
         ([
           { AntigravityAcpController, GJC_ACP_PROFILE },
           { nativeAcpFsProvider, nativeAcpTerminalProvider },
           { acpAvailability, spawnTauriAcp },
           { gjcDefaultPreset },
+          { GjcRoleModels },
         ]) => {
           if (!this.gjcAcp) {
             this.gjcAcp = new AntigravityAcpController({
@@ -957,6 +959,7 @@ export class TauriGjcBridge {
               profile: {
                 ...GJC_ACP_PROFILE,
                 defaultModelPreset: gjcDefaultPreset(async () => (await this.preferencesSnapshot())?.modelPreset),
+                roleModels: new GjcRoleModels(),
               },
               detect: () => acpAvailability(undefined, "gjc"),
               spawn: (sessionId, cwd, readOnly, preset) =>
@@ -1824,7 +1827,8 @@ export class TauriGjcBridge {
     };
   }
 
-  async getModelSettings(sessionId: string): Promise<ModelSettingsSnapshot> {
+  async getModelSettings(sessionId: string, scope: ModelSettingsScope = "session"): Promise<ModelSettingsSnapshot> {
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).getModelSettings(sessionId, scope);
     const state = this.requireSession(sessionId);
     await this.ensureProcess(state);
     const run = this.ompConfig(state);
@@ -1832,7 +1836,12 @@ export class TauriGjcBridge {
     return buildModelSettingsSnapshot(settings, catalog);
   }
 
-  updateModelSettings(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot> {
+  async updateModelSettings(
+    sessionId: string,
+    change: ModelSettingsChange,
+    scope: ModelSettingsScope = "session",
+  ): Promise<ModelSettingsSnapshot> {
+    if (this.isAcp(sessionId)) return (await this.ensureAcpFor(sessionId)).updateModelSettings(sessionId, change, scope);
     const turn = this.modelSettingsWrites.then(() => this.writeModelSettings(sessionId, change));
     this.modelSettingsWrites = turn.then(
       () => undefined,

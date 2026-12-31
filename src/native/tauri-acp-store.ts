@@ -6,6 +6,7 @@ import {
 } from "../../shared/agent-contract";
 import { launchOptions, type AgentLaunchOptions } from "../../shared/agent-launch";
 import { safeModelPreset } from "../../shared/parallel-run";
+import { isGjcAgentRole } from "../../shared/model-settings";
 import { nativeStoreRead, nativeStoreWrite } from "./native-bridge";
 import { resolvePosixPath } from "./native-session-worktree";
 
@@ -60,6 +61,7 @@ export interface AntigravityAcpSessionRecord {
   worktree?: ManagedWorktree;
   workLink?: SessionWorkLink;
   modelPreset?: string;
+  roleModels?: Record<string, string>;
   delegationAccess?: "read" | "write";
   orchestrator?: boolean;
 }
@@ -136,6 +138,7 @@ export class NativeAcpSessionStore {
     worktree?: ManagedWorktree;
     workLink?: SessionWorkLink;
     modelPreset?: string;
+    roleModels?: Record<string, string>;
     delegationAccess?: "read" | "write";
     orchestrator?: boolean;
   }): AntigravityAcpSessionRecord {
@@ -165,6 +168,7 @@ export class NativeAcpSessionStore {
       ...(input.worktree ? { worktree: { ...input.worktree } } : {}),
       ...(input.workLink ? { workLink: { ...input.workLink } } : {}),
       ...(modelPreset ? { modelPreset } : {}),
+      ...(input.roleModels ? { roleModels: { ...input.roleModels } } : {}),
       ...(input.delegationAccess ? { delegationAccess: input.delegationAccess } : {}),
       ...(input.orchestrator === true && !input.delegationAccess ? { orchestrator: true } : {}),
     };
@@ -186,6 +190,14 @@ export class NativeAcpSessionStore {
     session.acpSessionId = acpSessionId;
     this.write();
     return true;
+  }
+
+  setRoleModels(sessionId: string, roleModels: Record<string, string>): void {
+    const session = this.sessions.find((candidate) => candidate.id === sessionId);
+    if (!session) return;
+    if (Object.keys(roleModels).length > 0) session.roleModels = { ...roleModels };
+    else delete session.roleModels;
+    this.write();
   }
 
   touch(sessionId: string, at: Date = this.now()): void {
@@ -221,6 +233,14 @@ function validPath(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && value.length <= PATH_LIMIT && !value.includes("\0");
 }
 
+function parseRoleModels(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, string] => isGjcAgentRole(entry[0]) && typeof entry[1] === "string" && /^[^\s/]+\/\S{1,400}$/u.test(entry[1]),
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function parseRecord(
   raw: unknown,
   idPattern: RegExp,
@@ -246,6 +266,7 @@ function parseRecord(
   const worktree = parseManagedWorktree(value.worktree);
   const workLink = parseSessionWorkLink(value.workLink);
   const modelPreset = safeModelPreset(value.modelPreset) ? value.modelPreset.trim() : undefined;
+  const roleModels = agentKind === "gjc" ? parseRoleModels(value.roleModels) : undefined;
   const delegationAccess =
     value.delegationAccess === undefined ? undefined : value.delegationAccess === "write" ? "write" : "read";
   return [
@@ -265,6 +286,7 @@ function parseRecord(
       ...(worktree ? { worktree } : {}),
       ...(workLink ? { workLink } : {}),
       ...(modelPreset ? { modelPreset } : {}),
+      ...(roleModels ? { roleModels } : {}),
       ...(delegationAccess ? { delegationAccess } : {}),
       ...(value.orchestrator === true && !delegationAccess ? { orchestrator: true } : {}),
     },

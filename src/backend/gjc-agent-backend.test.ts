@@ -475,10 +475,10 @@ describe("GjcAgentBackend", () => {
     const read = vi.spyOn(bridge, "getModelSettings").mockResolvedValue(snapshot as never);
     const write = vi.spyOn(bridge, "updateModelSettings").mockResolvedValue(snapshot as never);
     const backend = new GjcAgentBackend(bridge);
-    await expect(backend.getModelSettings("omp-1")).resolves.toBe(snapshot);
-    await expect(backend.updateModelSettings("omp-1", { type: "save-preset", name: "mine" })).resolves.toBe(snapshot);
-    expect(read).toHaveBeenCalledExactlyOnceWith("omp-1");
-    expect(write).toHaveBeenCalledExactlyOnceWith("omp-1", { type: "save-preset", name: "mine" });
+    await expect(backend.getModelSettings("omp-1", "global")).resolves.toBe(snapshot);
+    await expect(backend.updateModelSettings("omp-1", { type: "save-preset", name: "mine" }, "global")).resolves.toBe(snapshot);
+    expect(read).toHaveBeenCalledExactlyOnceWith("omp-1", "global");
+    expect(write).toHaveBeenCalledExactlyOnceWith("omp-1", { type: "save-preset", name: "mine" }, "global");
     backend.dispose();
   });
 

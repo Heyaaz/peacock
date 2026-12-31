@@ -40,6 +40,13 @@ import { launchOptions } from "../../shared/agent-launch";
 import { localFilesBlock } from "../../shared/attachment-text";
 import { withoutInventedSystemMessages } from "../../shared/invented-system-message";
 import { safeModelPreset } from "../../shared/parallel-run";
+import {
+  isGjcAgentRole,
+  type ModelSettingsChange,
+  type ModelSettingsScope,
+  type ModelSettingsSnapshot,
+} from "../../shared/model-settings";
+import type { GjcRoleModels } from "./gjc-role-models";
 import { isDefaultSessionTitle } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
 import { delegationPermission, turnAnswer, type DelegationPermission } from "../../shared/delegation";
@@ -151,6 +158,7 @@ export interface AcpAgentProfile {
   deleteRemoteSession?: boolean;
   capabilitiesOverride?: Partial<SessionCapabilities>;
   defaultModelPreset?: () => Promise<string | undefined>;
+  roleModels?: Pick<GjcRoleModels, "snapshot" | "setSessionRole" | "changeDefaults">;
 }
 
 export const ANTIGRAVITY_ACP_PROFILE: AcpAgentProfile = {
@@ -189,6 +197,7 @@ export interface AntigravityAcpControllerOptions {
   log?(message: string, error?: unknown): void;
   commandRules?: NativeCommandRulesStore;
   startStepTimeoutMs?: number;
+  presetRetryDelayMs?: number;
   fs?: AcpFsProvider;
   terminal?: AcpTerminalProvider;
   workspaceExists?(workspace: string): Promise<boolean>;
@@ -199,6 +208,9 @@ export interface AntigravityAcpControllerOptions {
 }
 
 const START_STEP_TIMEOUT_MS = 20_000;
+const PRESET_RETRIES = 3;
+const PRESET_RETRY_DELAY_MS = 700;
+const PRESET_RETRY_WINDOW_MS = 10_000;
 const READER_IDLE_MS = 10 * 60_000;
 const READER_STOP_MS = 8_000;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -623,6 +635,7 @@ function toAgentConfigOption(option: AcpConfigOption): AgentConfigOption {
 }
 
 const AUTH_REQUIRED = -32000;
+const CUSTOM_MODEL = "__custom__";
 
 function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   let resolve!: (value: T) => void;
@@ -644,8 +657,9 @@ export class AntigravityAcpController {
   private clientStarting?: Promise<AcpClient>;
   private readonly clientPresets = new WeakMap<AcpClient, string>();
   private readonly retiredClients = new WeakSet<AcpClient>();
+  private modelSettingsWrites: Promise<void> = Promise.resolve();
   private readonly rejectedPresets = new Map<string, string>();
-  private readonly presetRetries = new WeakSet<AcpClient>();
+  private readonly presetRefusals = new WeakMap<AcpClient, { count: number; since: number }>();
   private warming?: Promise<void>;
   private disposed = false;
   private readonly readers = new Map<string, AcpReader>();
@@ -786,6 +800,7 @@ export class AntigravityAcpController {
       ...(source.record.worktree ? { worktree: source.record.worktree } : {}),
       ...(source.record.workLink ? { workLink: source.record.workLink } : {}),
       ...(source.record.modelPreset ? { modelPreset: source.record.modelPreset } : {}),
+      ...(source.record.roleModels ? { roleModels: source.record.roleModels } : {}),
       ...(source.record.delegationAccess ? { delegationAccess: source.record.delegationAccess } : {}),
       ...(source.record.orchestrator ? { orchestrator: true } : {}),
     });
@@ -1360,9 +1375,91 @@ export class AntigravityAcpController {
       value,
     });
     if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
+    if (chat.record.roleModels && this.activePreset(chat) === value) this.saveRoleModels(chat, {});
     this.emitConfig(sessionId);
     this.bump(sessionId);
     this.emitUpdated(sessionId);
+  }
+
+  async getModelSettings(sessionId: string, scope: ModelSettingsScope): Promise<ModelSettingsSnapshot> {
+    const { chat, session, roleModels } = await this.openRoleModels(sessionId);
+    return roleModels.snapshot(session, scope, this.activePreset(chat));
+  }
+
+  updateModelSettings(
+    sessionId: string,
+    change: ModelSettingsChange,
+    scope: ModelSettingsScope,
+  ): Promise<ModelSettingsSnapshot> {
+    const turn = this.modelSettingsWrites.then(async () => {
+      const { chat, session, roleModels } = await this.openRoleModels(sessionId);
+      if (scope === "global") await roleModels.changeDefaults(session, change);
+      else {
+        if (change.type !== "role" || !isGjcAgentRole(change.role)) throw new Error("이 채팅에서는 하위 에이전트의 모델만 바꿀 수 있습니다");
+        await roleModels.setSessionRole(session, change.role, change.model);
+        const { [change.role]: _replaced, ...others } = chat.record.roleModels ?? {};
+        this.saveRoleModels(chat, change.model === null ? others : { ...others, [change.role]: change.model });
+      }
+      return roleModels.snapshot(session, scope, this.activePreset(chat));
+    });
+    this.modelSettingsWrites = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return turn;
+  }
+
+  private async openRoleModels(sessionId: string) {
+    const roleModels = this.profile.roleModels;
+    if (!roleModels) throw new Error(`${this.profile.label} has no role models`);
+    await this.ensureProcess(sessionId);
+    const chat = this.chatFor(sessionId);
+    if (!chat.acpSessionId) throw new Error(`${this.profile.label} has not opened this chat yet`);
+    return { chat, roleModels, session: { acpSessionId: chat.acpSessionId, workspace: chat.record.workspace } };
+  }
+
+  private activePreset(chat: AcpChat): string | undefined {
+    const current = chat.configs.find((option) => option.category === "model" || option.id === "model")?.currentValue;
+    return typeof current === "string" && current !== CUSTOM_MODEL && !current.includes("/") ? current : undefined;
+  }
+
+  private saveRoleModels(chat: AcpChat, roleModels: Record<string, string>): void {
+    if (Object.keys(roleModels).length > 0) chat.record.roleModels = roleModels;
+    else delete chat.record.roleModels;
+    this.options.store.setRoleModels(chat.record.id, roleModels);
+  }
+
+  private async restoreRoleModels(chat: AcpChat, client: AcpClient): Promise<void> {
+    const roleModels = this.profile.roleModels;
+    const acpSessionId = chat.acpSessionId;
+    if (!roleModels || !acpSessionId) return;
+    const set = async (configId: string, value: string): Promise<void> => {
+      const result = await client.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", {
+        sessionId: acpSessionId,
+        configId,
+        value,
+      });
+      if (Array.isArray(result?.configOptions)) chat.configs = result.configOptions;
+    };
+    const thinking = () => chat.configs.find((option) => option.category === "thought_level" || option.id === "thinking");
+    try {
+      const preset = this.activePreset(chat);
+      const model = chat.configs.find((option) => option.category === "model" || option.id === "model");
+      const chosen = thinking()?.currentValue;
+      if (preset && model) await set(model.id, preset);
+      const now = thinking();
+      if (now && typeof chosen === "string" && now.currentValue !== chosen) await set(now.id, chosen);
+      for (const [role, value] of Object.entries(chat.record.roleModels ?? {}))
+        if (isGjcAgentRole(role)) await roleModels.setSessionRole({ acpSessionId, workspace: chat.record.workspace }, role, value);
+    } catch (error) {
+      this.log(`${chat.record.id}: could not restore the role models`, error);
+      this.addNotice(
+        chat,
+        this.profile.label,
+        `이 채팅의 역할별 모델을 되돌리지 못했습니다. /model에서 확인하세요: ${error instanceof Error ? error.message : String(error)}`,
+        "warning",
+      );
+    }
   }
 
   async cycleThinking(sessionId: string): Promise<string | undefined> {
@@ -1519,11 +1616,16 @@ export class AntigravityAcpController {
     return (await this.profile.defaultModelPreset?.().catch(() => undefined))?.trim() || undefined;
   }
 
-  private retriesAfterPreset(client: AcpClient, error: unknown): boolean {
+  private async retriesAfterPreset(client: AcpClient, error: unknown): Promise<boolean> {
     const preset = this.clientPresets.get(client);
     if (!preset || !(error instanceof AcpError) || !/model (?:profile|preset)/iu.test(error.message)) return false;
-    if (error.code === AUTH_REQUIRED && !client.exited && !this.presetRetries.has(client)) {
-      this.presetRetries.add(client);
+    if (this.retiredClients.has(client)) return true;
+    const refusals = this.presetRefusals.get(client) ?? { count: 0, since: Date.now() };
+    refusals.count += 1;
+    this.presetRefusals.set(client, refusals);
+    const worthAsking = refusals.count === 1 || (refusals.count <= PRESET_RETRIES && Date.now() - refusals.since < PRESET_RETRY_WINDOW_MS);
+    if (error.code === AUTH_REQUIRED && !client.exited && worthAsking) {
+      await new Promise<void>((resolve) => setTimeout(resolve, this.options.presetRetryDelayMs ?? PRESET_RETRY_DELAY_MS));
       return true;
     }
     this.rejectedPresets.set(preset, error.message);
@@ -1552,7 +1654,7 @@ export class AntigravityAcpController {
         await this.openChat(sessionId, chat, client);
         return client;
       } catch (error) {
-        if (!this.retriesAfterPreset(client, error)) throw error;
+        if (!(await this.retriesAfterPreset(client, error))) throw error;
       }
     }
   }
@@ -1673,6 +1775,7 @@ export class AntigravityAcpController {
     const mcpServers = offered && this.delegationPort() ? await this.delegationServers(chat) : [];
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
     let historyShown = false;
+    let loadedAgain = false;
     if (chat.record.acpSessionId) {
       const loadingId = chat.record.acpSessionId;
       const previousAcpSessionId = chat.acpSessionId;
@@ -1695,6 +1798,7 @@ export class AntigravityAcpController {
         );
         if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
         this.applySessionState(chat, loaded);
+        loadedAgain = true;
       } catch (error) {
         if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
         chat.items = previous;
@@ -1738,6 +1842,8 @@ export class AntigravityAcpController {
       this.applySessionState(chat, created);
       await this.applyLaunch(sessionId, client, chat.record.launch, chat.record.modelPreset);
     }
+    if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
+    if (loadedAgain) await this.restoreRoleModels(chat, client);
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
     await this.applyWorkerMode(chat, client);
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;

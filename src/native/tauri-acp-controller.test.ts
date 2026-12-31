@@ -85,6 +85,7 @@ class FakeProcess implements AcpProcess {
   newSessionErrorTimes = Infinity;
   newSessionConfig: unknown[] = CONFIG;
   setConfigError?: string;
+  loadConfig: unknown[] = CONFIG;
   abandonPermission = false;
   failSetMode = false;
   holdSetMode = false;
@@ -264,7 +265,7 @@ class FakeProcess implements AcpProcess {
           params: { sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: this.replay.assistant ?? "answer" } } },
         });
       }
-      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: CONFIG } });
+      if (id !== undefined) this.send({ jsonrpc: "2.0", id, result: { configOptions: this.loadConfig } });
       return;
     }
     if (method === "session/set_config_option" && this.setConfigError) {
@@ -1536,13 +1537,19 @@ describe("GJC model preset", () => {
 
   async function gjc(configured: string, rejected: Record<string, string> = {}, arrange?: (process: FakeProcess) => void) {
     const setting = { preset: configured };
+    const roleModels = {
+      snapshot: vi.fn(async (_session: unknown, scope: "session" | "global", preset: string | undefined) => ({ scope, activePreset: preset ?? null }) as never),
+      setSessionRole: vi.fn(async () => undefined),
+      changeDefaults: vi.fn(async () => undefined),
+    };
     const presets: (string | undefined)[] = [];
     const made: FakeProcess[] = [];
     const store = new NativeAcpSessionStore({ read: async () => null, write: async () => undefined }, undefined, GJC_ACP_STORE_CONFIG);
     await store.load();
     const base = await fixture(undefined, {
       store,
-      profile: { ...GJC_ACP_PROFILE, defaultModelPreset: async () => setting.preset },
+      presetRetryDelayMs: 0,
+      profile: { ...GJC_ACP_PROFILE, defaultModelPreset: async () => setting.preset, roleModels },
       spawn: async (_sessionId, _cwd, _readOnly, preset) => {
         const process = new FakeProcess();
         presets.push(preset);
@@ -1561,7 +1568,7 @@ describe("GJC model preset", () => {
     const notices = async (id: string) =>
       (await base.controller.getTranscript(id)).flatMap((item) => (item.kind === "notice" ? [JSON.stringify(item)] : []));
     const picked = (process: FakeProcess) => process.sent("session/set_config_option").map((params) => params.value);
-    return { ...base, store, setting, presets, made, open, notices, picked };
+    return { ...base, store, setting, presets, made, open, notices, picked, roleModels };
   }
 
   it("starts GJC on the saved preset and leaves the model it opened with alone", async () => {
@@ -1642,7 +1649,7 @@ describe("GJC model preset", () => {
     const unread = { astra: 'Authentication required: Model preset "astra" has no usable provider credentials.' };
     const once = await gjc("astra", unread, (process) => {
       process.newSessionErrorCode = -32000;
-      process.newSessionErrorTimes = 1;
+      process.newSessionErrorTimes = 3;
     });
     expect(await once.notices(await once.open())).toEqual([]);
     expect(once.presets).toEqual(["astra"]);
@@ -1653,7 +1660,58 @@ describe("GJC model preset", () => {
     });
     expect(await always.notices(await always.open())).toHaveLength(1);
     expect(always.presets).toEqual(["astra", undefined]);
+    expect(always.made[0]!.sent("session/new")).toHaveLength(4);
     always.controller.dispose();
+  });
+
+  it("keeps a chat's own role model and puts it back, with the preset's, when the chat is loaded again", async () => {
+    const { controller, store, made, open, picked, roleModels } = await gjc("astra", {}, (process) => {
+      process.replayUpdates = [];
+      process.loadConfig = [...presetConfig("astra"), { ...CONFIG[1]!, currentValue: "high" }];
+      process.configAfterSet = [...presetConfig("astra"), { ...CONFIG[1]!, currentValue: "low" }];
+    });
+    const id = await open();
+    expect(await controller.updateModelSettings(id, { type: "role", role: "planner", model: "a/b", thinking: null }, "session")).toEqual({ scope: "session", activePreset: "astra" });
+    await controller.updateModelSettings(id, { type: "role", role: "critic", model: "a/c" }, "session");
+    await controller.updateModelSettings(id, { type: "role", role: "critic", model: null }, "session");
+    expect(store.get(id)?.roleModels).toEqual({ planner: "a/b" });
+    expect(roleModels.changeDefaults).not.toHaveBeenCalled();
+
+    made[0]!.exit(0);
+    await flushTasks();
+    roleModels.setSessionRole.mockClear();
+    await controller.refreshSessionContext(id);
+    expect(picked(made[1]!)).toEqual(["astra", "high"]);
+    expect(roleModels.setSessionRole.mock.calls).toEqual([[{ acpSessionId: "acp-session-1", workspace: "/work/gjc" }, "planner", "a/b"]]);
+
+    await controller.setSessionConfig(id, "model", "astra");
+    expect(store.get(id)?.roleModels).toBeUndefined();
+    controller.dispose();
+  });
+
+  it("says so when a loaded chat's role models cannot be put back", async () => {
+    const { controller, made, open, notices, roleModels } = await gjc("astra", {}, (process) => {
+      process.replayUpdates = [];
+    });
+    const id = await open();
+    await controller.updateModelSettings(id, { type: "role", role: "planner", model: "a/b" }, "session");
+    made[0]!.exit(0);
+    await flushTasks();
+    roleModels.setSessionRole.mockRejectedValueOnce(new Error("gone"));
+    await controller.refreshSessionContext(id);
+    expect((await notices(id)).join()).toContain("gone");
+    controller.dispose();
+  });
+
+  it("sends a default to GJC without touching the chat's own role models", async () => {
+    const { controller, store, open, roleModels } = await gjc("astra");
+    const id = await open();
+    const change = { type: "fallbacks" as const, role: "critic", chain: ["a/b"] };
+    await controller.updateModelSettings(id, change, "global");
+    expect(roleModels.changeDefaults).toHaveBeenCalledWith({ acpSessionId: "acp-session-1", workspace: "/work/gjc" }, change);
+    expect(store.get(id)?.roleModels).toBeUndefined();
+    await expect(controller.updateModelSettings(id, change, "session")).rejects.toThrow("하위 에이전트");
+    controller.dispose();
   });
 
   it("does not hide other failures behind a second start", async () => {

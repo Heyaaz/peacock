@@ -25,6 +25,16 @@ export interface ModelSettingsModel {
 
 export type ModelRoleSection = "chat" | "kind";
 
+export const GJC_AGENT_ROLES = ["executor", "planner", "architect", "critic"] as const;
+export type GjcAgentRole = (typeof GJC_AGENT_ROLES)[number];
+
+export function isGjcAgentRole(value: string): value is GjcAgentRole {
+  return (GJC_AGENT_ROLES as readonly string[]).includes(value);
+}
+
+export type ModelSettingsScope = "session" | "global";
+export type ModelRoleSource = "session" | "preset" | "global" | "default";
+
 export interface ModelSettingsRole {
   id: string;
   tag: string;
@@ -36,6 +46,7 @@ export interface ModelSettingsRole {
   fallbacks: string[];
   cycle?: number;
   custom?: boolean;
+  source?: ModelRoleSource;
 }
 
 export interface ModelSettingsProvider {
@@ -45,6 +56,7 @@ export interface ModelSettingsProvider {
 }
 
 export interface ModelSettingsSnapshot {
+  scope?: ModelSettingsScope;
   models: ModelSettingsModel[];
   roles: ModelSettingsRole[];
   providers: ModelSettingsProvider[];

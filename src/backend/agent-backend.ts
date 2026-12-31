@@ -38,7 +38,7 @@ import type {
   WorkspaceFileIndex,
 } from "../../shared/agent-contract";
 import type { ModelUsageDesktopBridge } from "../../shared/model-usage";
-import type { ModelSettingsChange, ModelSettingsSnapshot } from "../../shared/model-settings";
+import type { ModelSettingsChange, ModelSettingsScope, ModelSettingsSnapshot } from "../../shared/model-settings";
 import type { BackendAction } from "./backend-actions";
 import type { RemoteAccessBridge, RemoteTerminalBridge } from "../../shared/remote-protocol";
 import type {
@@ -109,8 +109,8 @@ export interface AgentBackend {
   removeQueuedMessage?(sessionId: string, text: string, mode: QueuedMessage["mode"]): Promise<boolean>;
   setRuntimeMode?(sessionId: string, mode: RuntimeModeId, enabled: boolean): Promise<void>;
   getSessionStats?(sessionId: string): Promise<SessionUsageStats>;
-  getModelSettings?(sessionId: string): Promise<ModelSettingsSnapshot>;
-  updateModelSettings?(sessionId: string, change: ModelSettingsChange): Promise<ModelSettingsSnapshot>;
+  getModelSettings?(sessionId: string, scope?: ModelSettingsScope): Promise<ModelSettingsSnapshot>;
+  updateModelSettings?(sessionId: string, change: ModelSettingsChange, scope?: ModelSettingsScope): Promise<ModelSettingsSnapshot>;
   exportSessionHtml?(sessionId: string): Promise<string | null>;
   getSessionTree?(sessionId: string): Promise<SessionTreeEntry[]>;
   navigateSessionTree?(sessionId: string, entryId: string): Promise<string>;

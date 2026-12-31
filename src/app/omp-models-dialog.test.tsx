@@ -68,6 +68,59 @@ async function click(element: Element): Promise<void> {
   });
 }
 
+describe("OmpModelsDialog for GJC", () => {
+  const gjc = (scope: "session" | "global"): ModelSettingsSnapshot => ({
+    ...snapshot(),
+    scope,
+    activePreset: "astra",
+    roles:
+      scope === "session"
+        ? [
+            { id: "executor", tag: "EXECUTOR", description: "구현", section: "chat", autoModel: ASTRA, thinking: "low", fallbacks: [], source: "preset" },
+            { id: "planner", tag: "PLANNER", description: "계획", section: "chat", model: GROK, fallbacks: [], source: "session" },
+          ]
+        : [{ id: "executor", tag: "EXECUTOR", description: "구현", section: "chat", model: ERGO, thinking: "high", fallbacks: [GROK], source: "preset" }],
+  });
+
+  async function openGjc() {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const load = vi.fn(async (scope: "session" | "global") => gjc(scope));
+    const update = vi.fn(async (_change: ModelSettingsChange, scope?: "session" | "global") => gjc(scope!));
+    await act(async () => root!.render(createElement(OmpModelsDialog, { load, update, onClose: vi.fn(), agentLabel: "GJC" }) as ReactNode));
+    return { load, update };
+  }
+  const labels = () => [...(host?.querySelectorAll(".omp-models-footer button") ?? [])].map((element) => element.textContent?.trim());
+  const roleRows = () => [...(host?.querySelectorAll(".omp-models-role-row") ?? [])];
+
+  it("opens on this chat, says where each model comes from, and offers only what a chat can change", async () => {
+    const { load, update } = await openGjc();
+    expect(load).toHaveBeenCalledWith("session");
+    expect(roleRows().map((row) => row.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+    expect(roleRows()[0]!.textContent).toContain("프리셋");
+    expect(roleRows()[0]!.textContent).toContain(ASTRA);
+    expect(roleRows()[0]!.textContent).not.toContain("auto →");
+    expect(roleRows()[1]!.textContent).toContain("이 채팅");
+    expect(labels()).toEqual(["비우기", "닫기", "모델 고르기"]);
+    expect(button("비우기").disabled).toBe(true);
+    await click(roleRows()[1]!);
+    await click(button("비우기"));
+    expect(update).toHaveBeenCalledWith({ type: "role", role: "planner", model: null }, "session");
+  });
+
+  it("switches to the global defaults and drops a thinking level the new model does not have", async () => {
+    const { load, update } = await openGjc();
+    await click(button("전역 기본값"));
+    expect(load).toHaveBeenLastCalledWith("global");
+    expect(labels()).toEqual(["fallback 추가", "비우기", "생각 수준", "닫기", "모델 고르기"]);
+    await click(button("모델 고르기"));
+    await click([...(host?.querySelectorAll(".omp-models-row") ?? [])].find((row) => row.textContent?.includes(ASTRA))!);
+    await click(button("이 모델로 지정"));
+    expect(update).toHaveBeenCalledWith({ type: "role", role: "executor", model: ASTRA, thinking: null }, "global");
+  });
+});
+
 describe("OmpModelsDialog", () => {
   it("lists the roles with their models, cycle places and fallbacks", async () => {
     await open();
