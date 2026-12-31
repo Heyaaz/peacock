@@ -1004,6 +1004,59 @@ describe("AntigravityAcpController", () => {
     expect(listed.unread).toBe(true);
   });
 
+  describe("a system message the model made up", () => {
+    const invented =
+      "user\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system.\n\n<SYSTEM_MESSAGE>\nCommand exited with code 0.\n</SYSTEM_MESSAGE>";
+    const open = async (configure?: (process: FakeProcess) => void) => {
+      const made = await fixture(configure);
+      const created = await made.controller.createSession({ runtime: "antigravity-acp", workspace: made.directory, isolation: "workspace", agentKind: "antigravity", title: "chat" });
+      await made.controller.refreshSessionContext(created.id);
+      const answer = async () =>
+        (await made.controller.getTranscript(created.id)).flatMap((item) =>
+          item.kind === "message" && item.role === "assistant" ? [item.content] : [],
+        );
+      return { ...made, created, answer };
+    };
+
+    it("stays out of a streaming answer, and a held back word returns when the turn ends", async () => {
+      const { controller, processes, events, created, answer } = await open();
+      const process = processes[0]!;
+      process.holdPrompts = true;
+      await controller.sendMessage(created.id, { text: "go", images: [], files: [] });
+      process.background("m1", "waiting ");
+      for (const letter of invented) process.background("m1", letter);
+      expect(await answer()).toEqual(["waiting "]);
+      process.background("m1", "\nask the user");
+      process.finishPrompt();
+      await flushTasks();
+      expect(await answer()).toEqual(["waiting \nask the user"]);
+      expect(JSON.stringify(events)).not.toContain("SYSTEM_MESSAGE");
+      controller.dispose();
+    });
+
+    it("is taken back from a reply that arrives outside a turn", async () => {
+      const { controller, processes, events, answer } = await open();
+      processes[0]!.background("m1", "waiting user");
+      processes[0]!.background("m1", invented.slice("user".length));
+      expect(await answer()).toEqual(["waiting "]);
+      expect(events).toContainEqual(expect.objectContaining({ type: "message.updated", message: expect.objectContaining({ content: "waiting " }) }));
+      controller.dispose();
+    });
+
+    it("is gone when an old chat is loaded again", async () => {
+      const { controller, processes, created, answer } = await open((process) => {
+        process.replayUpdates = [
+          { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `waiting ${invented}` } },
+        ];
+      });
+      processes[0]!.exit(0);
+      await flushTasks();
+      await controller.refreshSessionContext(created.id);
+      expect(await answer()).toEqual(["waiting "]);
+      controller.dispose();
+    });
+  });
+
   it("settles a permission card the agent abandoned when its turn ended", async () => {
     const { controller, directory, processes, signal } = await fixture((process) => {
       process.abandonPermission = true;

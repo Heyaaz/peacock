@@ -38,6 +38,7 @@ import { parseManagedWorktree, parseSessionWorkLink, withTranscriptRevision } fr
 import { agentCatalogEntry } from "../../shared/agent-catalog";
 import { launchOptions } from "../../shared/agent-launch";
 import { localFilesBlock } from "../../shared/attachment-text";
+import { withoutInventedSystemMessages } from "../../shared/invented-system-message";
 import { safeModelPreset } from "../../shared/parallel-run";
 import { isDefaultSessionTitle } from "../../shared/session-title";
 import { matchCommandRule, normalizeRulePrefix } from "../../shared/command-rules";
@@ -303,6 +304,7 @@ interface AcpChat {
   items: TranscriptItem[];
   itemIndex: Map<string, number>;
   messages: Map<string, ChatMessage>;
+  receivedText: Map<string, string>;
   thoughts: Map<string, ThoughtActivity>;
   tools: Map<string, ToolActivity>;
   configs: AcpConfigOption[];
@@ -1619,6 +1621,7 @@ export class AntigravityAcpController {
       chat.items = [];
       chat.itemIndex.clear();
       chat.messages.clear();
+      chat.receivedText.clear();
       chat.thoughts.clear();
       chat.tools.clear();
       chat.plan = undefined;
@@ -1636,6 +1639,7 @@ export class AntigravityAcpController {
         chat.items = previous;
         chat.itemIndex.clear();
         chat.messages.clear();
+        chat.receivedText.clear();
         chat.thoughts.clear();
         chat.tools.clear();
         for (const [index, item] of previous.entries()) {
@@ -1840,13 +1844,24 @@ export class AntigravityAcpController {
     const key = update.messageId ?? `${chat.turnSeq}:${role}`;
     const id = `${chat.record.id}:msg:${key}`;
     const existing = chat.messages.get(id);
+    const received = (chat.receivedText.get(id) ?? existing?.content ?? "") + block.text;
+    chat.receivedText.set(id, received);
+    const content = role === "assistant" ? this.shownText(received, live) : received;
     if (existing) {
-      const next: ChatMessage = { ...existing, content: existing.content + block.text, streaming: live };
+      const next: ChatMessage = { ...existing, content, streaming: live };
       this.setItem(chat, next);
       if (role === "assistant" && !chat.replaying)
         this.options.emit(
           withTranscriptRevision(
-            { type: "message.delta", sessionId: chat.record.id, messageId: id, delta: block.text, streaming: live },
+            content.startsWith(existing.content)
+              ? {
+                  type: "message.delta",
+                  sessionId: chat.record.id,
+                  messageId: id,
+                  delta: content.slice(existing.content.length),
+                  streaming: live,
+                }
+              : { type: "message.updated", message: next },
             this.transcriptRevisionOf(chat),
           ),
         );
@@ -1859,7 +1874,7 @@ export class AntigravityAcpController {
       kind: "message",
       sessionId: chat.record.id,
       role,
-      content: block.text,
+      content,
       createdAt: clockLabel(Date.now()),
       streaming: live,
     };
@@ -1869,6 +1884,10 @@ export class AntigravityAcpController {
       if (live) chat.streamingMessages.add(id);
       else if (!chat.replaying) this.announceBackground(chat);
     }
+  }
+
+  private shownText(received: string, streaming: boolean): string {
+    return this.profile.agentKind === "antigravity" ? withoutInventedSystemMessages(received, streaming) : received;
   }
 
   private chunkThought(chat: AcpChat, update: AcpSessionUpdate): void {
@@ -1973,7 +1992,9 @@ export class AntigravityAcpController {
   private settleMessage(chat: AcpChat, id: string): void {
     const message = chat.messages.get(id);
     if (!message) return;
-    const settled: ChatMessage = { ...message, streaming: false };
+    const received = chat.receivedText.get(id);
+    const content = received === undefined ? message.content : this.shownText(received, false);
+    const settled: ChatMessage = { ...message, content, streaming: false };
     this.setItem(chat, settled);
     chat.streamingMessages.delete(id);
     if (!chat.replaying)
@@ -2522,6 +2543,7 @@ export class AntigravityAcpController {
         items: [],
         itemIndex: new Map(),
         messages: new Map(),
+        receivedText: new Map(),
         thoughts: new Map(),
         tools: new Map(),
         configs: [],
