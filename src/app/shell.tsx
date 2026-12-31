@@ -82,7 +82,7 @@ import {
   DeferredOmpModelsDialog,
   DeferredSettingsDialog,
 } from "./deferred-views";
-import type { ModelSettingsChange, ModelSettingsScope } from "../../shared/model-settings";
+import type { ModelSettingsChange, ModelSettingsScope, ModelSettingsSnapshot } from "../../shared/model-settings";
 import { PanelLauncher, panelLauncherItems, type PanelLauncherProps } from "./panel-launcher";
 import { ResizableSidePanel } from "./resizable-split";
 import { useCoveringPanels, waitingCardIds } from "./use-cards-first";
@@ -390,19 +390,33 @@ export default function App() {
   );
   const closeContextDialog = useCallback(() => setContextDialogFor(null), []);
   const [modelsDialogFor, setModelsDialogFor] = useState<string | null>(null);
+  const modelSettingsSeen = useRef(new Map<string, ModelSettingsSnapshot>());
+  const keepModelSettings = useCallback((sessionId: string, scope: ModelSettingsScope, snapshot: ModelSettingsSnapshot) => {
+    const seen = modelSettingsSeen.current;
+    seen.delete(sessionId + ":" + scope);
+    seen.set(sessionId + ":" + scope, snapshot);
+    if (seen.size > 20) seen.delete(seen.keys().next().value!);
+    return snapshot;
+  }, []);
+  const seenModelSettings = useCallback(
+    (scope: ModelSettingsScope) => (modelsDialogFor ? modelSettingsSeen.current.get(modelsDialogFor + ":" + scope) : undefined),
+    [modelsDialogFor],
+  );
   const loadModelSettings = useCallback(
     (scope: ModelSettingsScope) =>
       modelsDialogFor && backend.getModelSettings
-        ? backend.getModelSettings(modelsDialogFor, scope)
+        ? backend.getModelSettings(modelsDialogFor, scope).then((snapshot) => keepModelSettings(modelsDialogFor, scope, snapshot))
         : Promise.reject(new Error("no model settings")),
-    [backend, modelsDialogFor],
+    [backend, keepModelSettings, modelsDialogFor],
   );
   const updateModelSettings = useCallback(
     (change: ModelSettingsChange, scope?: ModelSettingsScope) =>
       modelsDialogFor && backend.updateModelSettings
-        ? backend.updateModelSettings(modelsDialogFor, change, scope)
+        ? backend
+            .updateModelSettings(modelsDialogFor, change, scope)
+            .then((snapshot) => keepModelSettings(modelsDialogFor, scope ?? "session", snapshot))
         : Promise.reject(new Error("no model settings")),
-    [backend, modelsDialogFor],
+    [backend, keepModelSettings, modelsDialogFor],
   );
   const switchDialogModel = useCallback(
     (value: string) => (modelsDialogFor ? backend.setSessionConfig(modelsDialogFor, "model", value) : Promise.resolve()),
@@ -2688,6 +2702,7 @@ export default function App() {
                   <DeferredOmpModelsDialog
                     load={loadModelSettings}
                     update={updateModelSettings}
+                    cached={seenModelSettings}
                     agentLabel={gjcChat ? "GJC" : "omp"}
                     onSwitchModel={!gjcChat && !remoteViewOnly && can.sessionConfig ? switchDialogModel : undefined}
                     onClose={closeModelsDialog}

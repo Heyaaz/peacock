@@ -30,6 +30,7 @@ export interface OmpModelsDialogProps {
   update: (change: ModelSettingsChange, scope?: ModelSettingsScope) => Promise<ModelSettingsSnapshot>;
   onSwitchModel?: (value: string) => Promise<void>;
   onClose: () => void;
+  cached?: (scope: ModelSettingsScope) => ModelSettingsSnapshot | undefined;
   agentLabel?: string;
   initialView?: View;
 }
@@ -134,38 +135,46 @@ function ProviderMark({ provider }: { provider: string }) {
   );
 }
 
-export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLabel = "omp", initialView = "roles" }: OmpModelsDialogProps) {
-  const [snapshot, setSnapshot] = useState<ModelSettingsSnapshot | null>(null);
+export function OmpModelsDialog({ load, update, onSwitchModel, onClose, cached, agentLabel = "omp", initialView = "roles" }: OmpModelsDialogProps) {
+  const [snapshot, setSnapshot] = useState<ModelSettingsSnapshot | null>(() => cached?.("session") ?? null);
   const [scope, setScope] = useState<ModelSettingsScope>("session");
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [refreshing, setRefreshing] = useState(true);
+  const busy = applying || refreshing;
+  const writes = useRef(0);
   const [view, setView] = useState<View>(initialView);
   const [provider, setProvider] = useState<string | null>(null);
   const [kind, setKind] = useState<KindFilter>("all");
   const [query, setQuery] = useState("");
   const [roleTab, setRoleTab] = useState<RoleTab>("all");
-  const [selectedModel, setSelectedModel] = useState<string | null>(null);
+  const [selectedModel, setSelectedModel] = useState<string | null>(() => snapshot?.currentModel ?? snapshot?.models[0]?.value ?? null);
   const [selectedRow, setSelectedRow] = useState<string>("role:default");
   const [pick, setPick] = useState<Pick | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+  const [providerCursor, setProviderCursor] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<Prompt>(null);
   const [draft, setDraft] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let current = true;
-    setBusy(true);
+    const before = writes.current;
+    setRefreshing(true);
     load(scope).then(
       (value) => {
         if (!current) return;
-        setBusy(false);
+        setRefreshing(false);
+        if (writes.current !== before) return;
         setSnapshot(value);
         setSelectedModel((selected) => selected ?? value.currentModel ?? value.models[0]?.value ?? null);
       },
       (error: unknown) => {
         if (!current) return;
-        setBusy(false);
+        setRefreshing(false);
         setLoadError(error instanceof Error ? error.message : String(error));
       },
     );
@@ -175,11 +184,13 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
   }, [load, scope]);
 
   const scoped = snapshot?.scope !== undefined;
+  const choosingProvider = scoped && pick !== null && browsing && !query.trim();
   const sessionOnly = snapshot?.scope === "session";
 
   const apply = useCallback(
     async (change: ModelSettingsChange): Promise<boolean> => {
-      setBusy(true);
+      writes.current += 1;
+    setApplying(true);
       setActionError("");
       try {
         setSnapshot(await (scoped ? update(change, scope) : update(change)));
@@ -188,7 +199,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
         setActionError(error instanceof Error ? error.message : String(error));
         return false;
       } finally {
-        setBusy(false);
+        setApplying(false);
       }
     },
     [update, scope, scoped],
@@ -231,32 +242,46 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
       if (event.key !== "Escape") return;
       event.preventDefault();
       if (prompt) setPrompt(null);
-      else if (pick) {
+      else if (pick && scoped && !choosingProvider) {
+        setQuery("");
+        setProvider(null);
+        setBrowsing(true);
+        searchRef.current?.focus();
+      } else if (pick) {
         setPick(null);
         setView("roles");
       } else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, pick, prompt]);
+  }, [onClose, pick, prompt, scoped, choosingProvider]);
 
   useEffect(() => {
     if (view === "models") searchRef.current?.focus();
-  }, [view]);
+    else if (!prompt) dialogRef.current?.focus();
+  }, [view, snapshot, prompt]);
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(".is-selected")?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedModel, selectedRow, view]);
+  }, [selectedModel, selectedRow, providerCursor, choosingProvider, view]);
 
   function openPick(next: Pick): void {
+    if (scoped && snapshot?.scope !== scope) return;
     setPick(next);
     setPrompt(null);
     setActionError("");
     setView("models");
     setQuery("");
+    if (scoped) {
+      setSelectedRow("role:" + next.role);
+      setProvider(null);
+      setKind("all");
+      setBrowsing(true);
+    }
     const role = roles.find((entry) => entry.id === next.role);
     const start = next.mode === "role" ? role?.model ?? role?.autoModel : undefined;
     setSelectedModel(start ?? selectedModel ?? models[0]?.value ?? null);
+    setProviderCursor(byValue.get(start ?? "")?.provider ?? snapshot?.providers[0]?.id ?? null);
   }
 
   async function confirmPick(value: string): Promise<void> {
@@ -280,7 +305,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
 
   async function switchModel(value: string): Promise<void> {
     if (!onSwitchModel) return;
-    setBusy(true);
+    writes.current += 1;
+    setApplying(true);
     setActionError("");
     try {
       await onSwitchModel(value);
@@ -288,12 +314,13 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
-      setBusy(false);
+      setApplying(false);
     }
   }
 
   function primaryModelAction(value: string | null): void {
     if (!value) return;
+    if (pick && scoped && !visibleModels.some((model) => model.value === value)) return;
     if (pick) void confirmPick(value);
     else setPrompt("assign");
   }
@@ -303,6 +330,13 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
     const index = visibleModels.findIndex((model) => model.value === selectedModel);
     const next = Math.min(visibleModels.length - 1, Math.max(0, (index < 0 ? -1 : index) + step));
     setSelectedModel(visibleModels[next]!.value);
+  }
+
+  function moveProvider(step: number): void {
+    const ids = (snapshot?.providers ?? []).map((entry) => entry.id);
+    if (ids.length === 0) return;
+    const index = ids.indexOf(providerCursor ?? "");
+    setProviderCursor(ids[Math.min(ids.length - 1, Math.max(0, (index < 0 ? -1 : index) + step))]!);
   }
 
   function moveRole(step: number): void {
@@ -315,14 +349,19 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
   function onDialogKey(event: ReactKeyboardEvent): void {
     if (prompt) return;
     if (event.target instanceof HTMLInputElement && event.target !== searchRef.current) return;
+    if (event.nativeEvent.isComposing || applying) return;
+    const onButton = event.target instanceof HTMLButtonElement && event.target.getAttribute("role") !== "option";
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      if (view === "models") moveModel(step);
+      if (choosingProvider) moveProvider(step);
+      else if (view === "models") moveModel(step);
       else moveRole(step);
-    } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
+    } else if (event.key === "Enter" && !onButton) {
       event.preventDefault();
-      if (view === "models") primaryModelAction(selectedModel);
+      if (choosingProvider) {
+        if (providerCursor) chooseProvider(providerCursor);
+      } else if (view === "models") primaryModelAction(selectedModel);
       else if (selectedRole) openPick({ mode: "role", role: selectedRole.id });
     }
   }
@@ -386,11 +425,20 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
     } else setDraft("");
   }
 
+  function chooseProvider(id: string | null): void {
+    setBrowsing(false);
+    setProvider(id);
+    setView("models");
+    if (pick && id && byValue.get(selectedModel ?? "")?.provider !== id) setSelectedModel(null);
+  }
+
   function changeScope(next: ModelSettingsScope): void {
     if (next === scope) return;
     setPrompt(null);
     setActionError("");
     setScope(next);
+    const known = cached?.(next);
+    if (known) setSnapshot(known);
   }
 
   function showRoles(): void {
@@ -402,7 +450,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
   if (loadError || !snapshot)
     return (
       <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-        <section className="omp-models-dialog is-loading" role="dialog" aria-modal="true" aria-label={t("모델")} onMouseDown={(event) => event.stopPropagation()}>
+        <section className={"omp-models-dialog" + (loadError ? " is-loading" : "")} role="dialog" aria-modal="true" aria-label={t("모델")} onMouseDown={(event) => event.stopPropagation()}>
           <header className="omp-models-header">
             <Settings2 size={15} aria-hidden="true" />
             <strong>{t("모델")}</strong>
@@ -410,9 +458,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
           {loadError ? (
             <p className="omp-models-status diff-error">{loadError}</p>
           ) : (
-            <div className="omp-models-status">
+            <div className="omp-models-status is-waiting" role="status" aria-label={t("{agent}에 모델 설정을 묻는 중…", { agent: agentLabel })}>
               <span className="mini-spinner" />
-              <small>{t("{agent}에 모델 설정을 묻는 중…", { agent: agentLabel })}</small>
             </div>
           )}
           <footer className="omp-models-footer">
@@ -430,6 +477,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="omp-models-dialog"
         role="dialog"
         aria-modal="true"
@@ -472,7 +521,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
                     : t("터미널의 GJC와 함께 쓰는 기본값입니다")}
             </span>
           )}
-          <span className="omp-models-count">{view === "models" ? visibleModels.length : flatRoleRows.length}</span>
+          <span className="omp-models-count">{choosingProvider ? providers.length : view === "models" ? visibleModels.length : flatRoleRows.length}</span>
         </header>
         <div className="omp-models-body">
           <nav className="omp-models-nav" aria-label={t("모델 분류")}>
@@ -483,11 +532,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
             </button>
             <button
               type="button"
-              className={view === "models" && !provider ? "is-active" : ""}
-              onClick={() => {
-                setProvider(null);
-                setView("models");
-              }}
+              className={view === "models" && !provider && !choosingProvider ? "is-active" : ""}
+              onClick={() => chooseProvider(null)}
             >
               <List size={13} aria-hidden="true" />
               <span>{t("모든 모델")}</span>
@@ -501,10 +547,7 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
                   key={entry.id}
                   type="button"
                   className={view === "models" && provider === entry.id ? "is-active" : ""}
-                  onClick={() => {
-                    setProvider(entry.id);
-                    setView("models");
-                  }}
+                  onClick={() => chooseProvider(entry.id)}
                 >
                   <ProviderMark provider={entry.id} />
                   <span>{entry.id}</span>
@@ -521,7 +564,44 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
               </span>
             ))}
           </nav>
-          {view === "models" ? (
+          {view === "models" && choosingProvider ? (
+            <div className="omp-models-main is-providers">
+              <div className="omp-models-table-head">
+                <span>
+                  {t("제공자")} <small>{providers.length}</small>
+                </span>
+                <span />
+                <span>{t("모델")}</span>
+                <span />
+              </div>
+              <div className="omp-models-list" ref={listRef} role="listbox" aria-label={t("제공자")}>
+                {providers.map((entry) => {
+                  const atCursor = entry.id === providerCursor;
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="option"
+                      aria-selected={atCursor}
+                      className={"omp-models-row" + (atCursor ? " is-selected" : "")}
+                      onClick={() => {
+                        chooseProvider(entry.id);
+                        searchRef.current?.focus();
+                      }}
+                    >
+                      <ProviderMark provider={entry.id} />
+                      <span className="omp-models-row-name">
+                        <span className="omp-models-value">{entry.id}</span>
+                      </span>
+                      <span />
+                      <span className="omp-models-num">{entry.models}</span>
+                      <span />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : view === "models" ? (
             <div className="omp-models-main">
               <div className="omp-models-filters" role="toolbar" aria-label={t("모델 종류")}>
                 <button type="button" className={kind === "all" ? "is-active" : ""} onClick={() => setKind("all")}>
@@ -565,8 +645,9 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
                       role="option"
                       aria-selected={model.value === selectedModel}
                       className={"omp-models-row" + (model.value === selectedModel ? " is-selected" : "") + (model.current ? " is-current" : "")}
-                      onClick={() => setSelectedModel(model.value)}
-                      onDoubleClick={() => (pick ? void confirmPick(model.value) : void switchModel(model.value))}
+                      disabled={scoped && pick !== null && applying}
+                      onClick={() => (scoped && pick ? void confirmPick(model.value) : setSelectedModel(model.value))}
+                      onDoubleClick={scoped ? undefined : () => (pick ? void confirmPick(model.value) : void switchModel(model.value))}
                     >
                       <ProviderMark provider={model.provider} />
                       <span className="omp-models-row-name">
@@ -651,8 +732,8 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
                           role="option"
                           aria-selected={key === selectedKey}
                           className={"omp-models-role-row" + (key === selectedKey ? " is-selected" : "")}
-                          onClick={() => setSelectedRow(key)}
-                          onDoubleClick={() => openPick({ mode: "role", role: role.id })}
+                          onClick={() => (scoped ? openPick({ mode: "role", role: role.id }) : setSelectedRow(key))}
+                          onDoubleClick={scoped ? undefined : () => openPick({ mode: "role", role: role.id })}
                         >
                           <span className="omp-models-role-name">
                             <b>{roleLabel(role)}</b>
@@ -855,9 +936,11 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
               <button type="button" className="button-secondary omp-models-push" onClick={onClose}>
                 {t("닫기")}
               </button>
-              <button type="button" className="button-primary" disabled={busy || !selectedRole} onClick={() => selectedRole && openPick({ mode: "role", role: selectedRole.id })}>
-                {t("모델 고르기")}
-              </button>
+              {!scoped && (
+                <button type="button" className="button-primary" disabled={busy || !selectedRole} onClick={() => selectedRole && openPick({ mode: "role", role: selectedRole.id })}>
+                  {t("모델 고르기")}
+                </button>
+              )}
             </>
           ) : (
             <>
@@ -867,6 +950,36 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
                     ? t("{role} 역할에 쓸 모델을 고르세요", { role: pick.role })
                     : t("{role} 역할에 fallback을 더합니다", { role: pick.role })}
                 </span>
+              )}
+              {scoped && pick?.mode === "role" && (
+                <>
+                  {!sessionOnly && (
+                    <button type="button" className="button-secondary" disabled={busy} onClick={() => openPick({ mode: "fallback", role: pick.role })}>
+                      {t("fallback 추가")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    disabled={busy || !selectedRole?.model}
+                    onClick={() => void apply({ type: "role", role: pick.role, model: null }).then((done) => done && showRoles())}
+                  >
+                    {t("비우기")}
+                  </button>
+                  {!sessionOnly && (
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      disabled={busy || !selectedRole?.model}
+                      onClick={() => {
+                        showRoles();
+                        openPrompt("thinking");
+                      }}
+                    >
+                      {t("생각 수준")}
+                    </button>
+                  )}
+                </>
               )}
               {!pick && onSwitchModel && (
                 <button
@@ -881,9 +994,11 @@ export function OmpModelsDialog({ load, update, onSwitchModel, onClose, agentLab
               <button type="button" className="button-secondary omp-models-push" onClick={() => (pick ? showRoles() : onClose())}>
                 {pick ? t("취소") : t("닫기")}
               </button>
-              <button type="button" className="button-primary" disabled={busy || !selectedModel} onClick={() => primaryModelAction(selectedModel)}>
-                {pick ? (pick.mode === "role" ? t("이 모델로 지정") : t("fallback으로 추가")) : t("역할 지정")}
-              </button>
+              {!(scoped && pick) && (
+                <button type="button" className="button-primary" disabled={busy || !selectedModel} onClick={() => primaryModelAction(selectedModel)}>
+                  {pick ? (pick.mode === "role" ? t("이 모델로 지정") : t("fallback으로 추가")) : t("역할 지정")}
+                </button>
+              )}
             </>
           )}
         </footer>

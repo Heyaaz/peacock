@@ -158,7 +158,7 @@ export interface AcpAgentProfile {
   deleteRemoteSession?: boolean;
   capabilitiesOverride?: Partial<SessionCapabilities>;
   defaultModelPreset?: () => Promise<string | undefined>;
-  roleModels?: Pick<GjcRoleModels, "snapshot" | "setSessionRole" | "changeDefaults">;
+  roleModels?: Pick<GjcRoleModels, "snapshot" | "setSessionRole" | "changeDefaults" | "warm">;
 }
 
 export const ANTIGRAVITY_ACP_PROFILE: AcpAgentProfile = {
@@ -1844,6 +1844,7 @@ export class AntigravityAcpController {
     }
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
     if (loadedAgain) await this.restoreRoleModels(chat, client);
+    if (!chat.record.delegationAccess) this.profile.roleModels?.warm();
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;
     await this.applyWorkerMode(chat, client);
     if (this.chats.get(sessionId) !== chat || chat.openedClient !== client) return;

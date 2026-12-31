@@ -1541,6 +1541,7 @@ describe("GJC model preset", () => {
       snapshot: vi.fn(async (_session: unknown, scope: "session" | "global", preset: string | undefined) => ({ scope, activePreset: preset ?? null }) as never),
       setSessionRole: vi.fn(async () => undefined),
       changeDefaults: vi.fn(async () => undefined),
+      warm: vi.fn(),
     };
     const presets: (string | undefined)[] = [];
     const made: FakeProcess[] = [];

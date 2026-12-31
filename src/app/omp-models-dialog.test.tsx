@@ -92,6 +92,7 @@ describe("OmpModelsDialog for GJC", () => {
     return { load, update };
   }
   const labels = () => [...(host?.querySelectorAll(".omp-models-footer button") ?? [])].map((element) => element.textContent?.trim());
+  const modelRows = () => [...(host?.querySelectorAll(".omp-models-row") ?? [])];
   const roleRows = () => [...(host?.querySelectorAll(".omp-models-role-row") ?? [])];
 
   it("opens on this chat, says where each model comes from, and offers only what a chat can change", async () => {
@@ -102,9 +103,10 @@ describe("OmpModelsDialog for GJC", () => {
     expect(roleRows()[0]!.textContent).toContain(ASTRA);
     expect(roleRows()[0]!.textContent).not.toContain("auto →");
     expect(roleRows()[1]!.textContent).toContain("이 채팅");
-    expect(labels()).toEqual(["비우기", "닫기", "모델 고르기"]);
+    expect(labels()).toEqual(["비우기", "닫기"]);
     expect(button("비우기").disabled).toBe(true);
     await click(roleRows()[1]!);
+    expect(labels()).toEqual(["비우기", "취소"]);
     await click(button("비우기"));
     expect(update).toHaveBeenCalledWith({ type: "role", role: "planner", model: null }, "session");
   });
@@ -113,11 +115,61 @@ describe("OmpModelsDialog for GJC", () => {
     const { load, update } = await openGjc();
     await click(button("전역 기본값"));
     expect(load).toHaveBeenLastCalledWith("global");
-    expect(labels()).toEqual(["fallback 추가", "비우기", "생각 수준", "닫기", "모델 고르기"]);
-    await click(button("모델 고르기"));
-    await click([...(host?.querySelectorAll(".omp-models-row") ?? [])].find((row) => row.textContent?.includes(ASTRA))!);
-    await click(button("이 모델로 지정"));
+    expect(labels()).toEqual(["fallback 추가", "비우기", "생각 수준", "닫기"]);
+    await click(roleRows()[0]!);
+    await click(modelRows()[0]!);
+    await click(modelRows().find((row) => row.textContent?.includes(ASTRA))!);
     expect(update).toHaveBeenCalledWith({ type: "role", role: "executor", model: ASTRA, thinking: null }, "global");
+  });
+
+  it("goes from a role to its providers, then to that provider's models", async () => {
+    const { update } = await openGjc();
+    await click(roleRows()[0]!);
+    expect(modelRows().map((row) => row.querySelector(".omp-models-value")?.textContent)).toEqual(["opencodex"]);
+    await click(modelRows()[0]!);
+    expect(modelRows()).toHaveLength(3);
+    await click(modelRows().find((row) => row.textContent?.includes(GROK))!);
+    expect(update).toHaveBeenCalledWith({ type: "role", role: "executor", model: GROK, thinking: null }, "session");
+    expect(roleRows()).toHaveLength(2);
+  });
+
+  it("opens on what it showed last while GJC answers, and keeps a change made meanwhile", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    let answer = (_: ModelSettingsSnapshot): void => undefined;
+    const load = () => new Promise<ModelSettingsSnapshot>((resolve) => (answer = resolve));
+    const changed = gjc("session");
+    changed.roles[0] = { ...changed.roles[0]!, model: GROK };
+    const update = vi.fn(async () => changed);
+    await act(async () => root!.render(createElement(OmpModelsDialog, { load, update, cached: gjc, onClose: vi.fn(), agentLabel: "GJC" }) as ReactNode));
+    expect(host.textContent).not.toContain("묻는 중");
+    await click(roleRows()[0]!);
+    await click(modelRows()[0]!);
+    await click(modelRows().find((row) => row.textContent?.includes(GROK))!);
+    await act(async () => answer(gjc("session")));
+    expect(roleRows()[0]!.textContent).toContain(GROK);
+  });
+
+  it("goes through the same steps with the arrow keys, Enter and Escape", async () => {
+    const { update } = await openGjc();
+    const press = (key: string) => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+    const at = () => host!.querySelector(".omp-models-list .is-selected")?.textContent;
+    await press("ArrowDown");
+    expect(at()).toContain("Planner");
+    await press("Enter");
+    expect(at()).toContain("opencodex");
+    await press("Enter");
+    expect(at()).toContain(GROK);
+    await press("Escape");
+    expect(modelRows()).toHaveLength(1);
+    await press("Enter");
+    await press("ArrowUp");
+    expect(at()).toContain(ASTRA);
+    await press("Enter");
+    expect(update).toHaveBeenCalledExactlyOnceWith({ type: "role", role: "planner", model: ASTRA, thinking: null }, "session");
+    await press("ArrowUp");
+    expect(at()).toContain("Executor");
   });
 });
 

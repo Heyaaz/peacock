@@ -60,6 +60,25 @@ describe("GJC role models", () => {
     expect(listModels).toHaveBeenCalledTimes(1);
   });
 
+  it("answers with the models it knows while it asks for them again", async () => {
+    let now = 0;
+    let release = (_: string): void => undefined;
+    const listModels = vi.fn(async () => LISTING);
+    const run = async () => JSON.stringify({ ok: true, result: { roles: [] } });
+    const client = new GjcRoleModels({ run, listModels, now: () => now });
+    client.warm();
+    now = 61_000;
+    listModels.mockImplementationOnce(() => new Promise<string>((resolve) => (release = resolve)));
+    expect((await client.snapshot(session, "session", undefined)).models).toHaveLength(3);
+    release("No models available.");
+    await Promise.resolve();
+    await vi.waitFor(async () => expect((await client.snapshot(session, "session", undefined)).models).toEqual([]));
+    expect(listModels).toHaveBeenCalledTimes(2);
+    now = 122_000;
+    listModels.mockRejectedValueOnce(new Error("offline"));
+    expect((await client.snapshot(session, "session", undefined)).models).toEqual([]);
+  });
+
   it("shows the saved defaults rather than what the preset replaced them with", async () => {
     const snapshot = await gjc().client.snapshot(session, "global", "astra");
     expect(snapshot.roles.map((role) => [role.id, role.model, role.thinking, role.fallbacks])).toEqual([

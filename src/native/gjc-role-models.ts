@@ -171,6 +171,10 @@ export class GjcRoleModels {
     };
   }
 
+  warm(): void {
+    void this.models().catch(() => undefined);
+  }
+
   async setSessionRole(session: GjcSessionRef, role: GjcAgentRole, model: string | null): Promise<void> {
     await this.control(session, "model.role.set", { role, modelId: model });
   }
@@ -197,14 +201,20 @@ export class GjcRoleModels {
   }
 
   private models(): Promise<ModelSettingsModel[]> {
-    if (!this.catalog || this.now() - this.catalog.at >= CATALOG_MS) {
-      const catalog = { at: this.now(), models: this.listModels().then(parseGjcModels) };
-      this.catalog = catalog;
-      catalog.models.catch(() => {
-        if (this.catalog === catalog) this.catalog = undefined;
-      });
-    }
-    return this.catalog.models;
+    const known = this.catalog;
+    if (known && this.now() - known.at < CATALOG_MS) return known.models;
+    const fresh = { at: this.now(), models: this.listModels().then(parseGjcModels) };
+    const shown = known ? { at: fresh.at, models: known.models } : fresh;
+    this.catalog = shown;
+    fresh.models.then(
+      () => {
+        if (this.catalog === shown) this.catalog = fresh;
+      },
+      () => {
+        if (this.catalog === shown) this.catalog = known;
+      },
+    );
+    return shown.models;
   }
 
   private async readRoles(session: GjcSessionRef): Promise<Record<string, unknown>> {
